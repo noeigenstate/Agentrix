@@ -25,6 +25,7 @@ function createEvents(spec, emit, now) {
   }
   return {
     ...stream,
+    captureReply: emit.captureReply,
     beginRound() { round = null; },
     context(update) {
       contextTokens = count(update.used);
@@ -56,6 +57,7 @@ function turnItems(events, turnId, replay = false) {
       put(textKey, kind, 'in-progress', { text: '' });
     }
     const item = items.get(textKey);
+    if (!replay && kind === 'agent-message') events.captureReply?.(turnId, textKey, { text });
     item.content = { text: bounded(item.content.text + text) };
     if (replay) return put(textKey, kind, 'completed', item.content);
     events.publish('item.delta', { channel: kind === 'reasoning-summary' ? 'reasoning-summary' : 'text', text: bounded(text) }, { itemId: textKey, replay });

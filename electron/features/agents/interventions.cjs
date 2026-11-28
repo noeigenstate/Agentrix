@@ -3,7 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { projectTeam } = require('../team/team.cjs');
 const { validText, runId } = require('../team/inbox.cjs');
 
-function createInterventions({ resolve, pushControl, sendDirect, noteInput = () => {}, now = Date.now }) {
+function createInterventions({ resolve, pushControl, sendDirect, noteInput = () => {}, onControl = () => {}, now = Date.now }) {
   const pending = new Map();
   function submit(terminalId, callId, text, stopping) {
     if (typeof terminalId !== 'string' || !terminalId || typeof callId !== 'string' || !/^(?:dispatch:|agent:)[\w-]{1,160}$/.test(callId)) return Promise.reject(new Error('无效的子代理。'));
@@ -26,12 +26,14 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
         const team = typeof target.projectPath === 'string' && projectTeam(target.projectPath);
         const deliver = async () => { await notify(); await sendDirect(target, control); };
         if (team) await team.recordControl(callId, target.title, control, deliver); else await deliver();
+        try { onControl(target, receipt, stopping); } catch {}
         return receipt;
       }
       if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}` || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error('此工作者的插话通道不可用。');
       const team = projectTeam(target.cwd), parent = projectTeam(target.projectPath);
       if (!team || !parent || fs.realpathSync.native(team.directory) !== fs.realpathSync.native(parent.directory)) throw new Error('此工作者的插话通道不可用。');
       await team.queueControl(target.runId, control, notify);
+      try { onControl(target, receipt, stopping); } catch {}
       if (!stopping) { try { noteInput(target, control.id, { text, at: control.at }); } catch {} }
       if (pushControl) {
         try {

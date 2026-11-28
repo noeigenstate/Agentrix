@@ -1,0 +1,170 @@
+const { execFile: runFile } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { promisify } = require('node:util');
+
+const exec = promisify(runFile);
+const SHA = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const GIT_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GH_REPO']);
+const ciFields = 'databaseId,headSha,workflowName,status,conclusion,url,startedAt,updatedAt';
+const hash = value => createHash('sha256').update(value).digest('hex');
+const dateOf = value => Date.parse(value) || null;
+
+async function command(execFile, cwd, file, args) {
+  const env = { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' };
+  for (const key of Object.keys(env)) if (GIT_ENV.has(key.toUpperCase())) delete env[key];
+  const { stdout } = await execFile(file, args, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 10000 });
+  return stdout;
+}
+
+function git(execFile, cwd, args) {
+  return command(execFile, cwd, 'git', ['--no-pager', '-c', 'log.showSignature=false', '-c', 'i18n.logOutputEncoding=UTF-8', ...args]);
+}
+
+async function revision(execFile, cwd, name) {
+  const value = await git(execFile, cwd, ['rev-parse', '--verify', '--quiet', name + '^{commit}']).catch(error => {
+    if (error.code === 1 || /not a git repository/.test(error.stderr || '')) return '';
+    throw error;
+  });
+  return SHA.test(value.trim()) ? value.trim().toLowerCase() : null;
+}
+
+function commitsOf(output, branch) {
+  const parts = output.split('\0'), commits = [];
+  let change, files;
+  for (let i = 0; i < parts.length; i++) {
+    const field = parts[i].replace(/^\n+/, '');
+    if (!field) continue;
+    if (field.startsWith('commit:') && SHA.test(field.slice(7))) {
+      const sha = field.slice(7), parents = parts[++i], timestamp = Number(parts[++i]), subject = parts[++i];
+      if (!Number.isSafeInteger(timestamp) || subject === undefined) throw new Error('Invalid Git commit record');
+      files = new Map();
+      change = { change_kind: 'commit', commit_sha: sha, parent_sha: parents.split(' ')[0] || null, branch, commit_subject: subject,
+        committed_at: timestamp * 1000, attribution_confidence: 'unknown', files: [] };
+      commits.push(change);
+      continue;
+    }
+    if (!change) throw new Error('Git returned file statistics without a commit');
+    const raw = /^:.* ([AMDRCTU])\d*$/.exec(field);
+    if (raw) {
+      const op = raw[1], old = parts[++i], filename = ['R', 'C'].includes(op) ? parts[++i] : old;
+      const file = { file_path: filename, op: op === 'T' ? 'M' : op, lines_added: null, lines_deleted: null,
+        ...(old !== filename && { old_path: old }) };
+      files.set(filename, file);
+      change.files.push(file);
+      continue;
+    }
+    const stat = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(field);
+    if (!stat) throw new Error('Invalid Git file statistics');
+    let filename = stat[3];
+    if (!filename) { i++; filename = parts[++i]; }
+    const file = files.get(filename);
+    if (!file) throw new Error('Git file statistics are missing a file status');
+    file.lines_added = stat[1] === '-' ? null : Number(stat[1]);
+    file.lines_deleted = stat[2] === '-' ? null : Number(stat[2]);
+  }
+  return commits;
+}
+
+async function syncNewCommits(db, repoRoot, { execFile = exec, writer = require('./write.cjs').createMemoryWriter(db) } = {}) {
+  const head = await revision(execFile, repoRoot, 'HEAD');
+  if (!head) return { added: 0, head };
+  const branch = (await git(execFile, repoRoot, ['symbolic-ref', '--short', '--quiet', 'HEAD'])
+    .catch(error => { if (error.code === 1) return ''; throw error; })).trim() || null;
+  const key = 'git.head:' + hash(JSON.stringify([repoRoot, branch]));
+  const last = db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value;
+  if (last === head) return { added: 0, head };
+  const previous = SHA.test(last) && await revision(execFile, repoRoot, last);
+  const output = await git(execFile, repoRoot, ['log', '--topo-order', '--reverse', '--diff-merges=first-parent', '--full-diff',
+    '--format=commit:%H%x00%P%x00%ct%x00%s', '--raw', '--numstat', '--no-abbrev', '--no-relative', '--no-ext-diff', '--no-textconv',
+    '--find-renames', '--find-copies', '-z', head, ...(previous ? ['^' + previous] : []), '--']);
+  const changes = commitsOf(output, branch);
+  const existing = db.prepare('SELECT id FROM changes WHERE commit_sha = ?');
+  let added = 0;
+  for (const change of changes) {
+    if (existing.get(change.commit_sha)) continue;
+    const result = writer.recordChange({ ...change, id: 'commit:' + change.commit_sha });
+    if (result?.change_id) added++;
+  }
+  // A deferred write can be retried from Git while the cursor still names the old head.
+  if (changes.every(change => existing.get(change.commit_sha))) {
+    db.prepare('INSERT INTO meta(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+      .run(key, head, Date.now());
+  }
+  return { added, head };
+}
+
+function checkStatus(run) {
+  if (run.status !== 'completed') return 'running';
+  if (run.conclusion === 'success') return 'pass';
+  if (['failure', 'timed_out', 'startup_failure', 'action_required'].includes(run.conclusion)) return 'fail';
+  return ['neutral', 'skipped', 'cancelled'].includes(run.conclusion) ? 'skipped' : 'error';
+}
+
+async function failedJobs(working, run) {
+  try {
+    const result = JSON.parse(await working(['run', 'view', String(run.databaseId), '--json', 'headSha,jobs']));
+    if (result.headSha !== run.headSha || !Array.isArray(result.jobs)) return [];
+    return result.jobs.filter(job => checkStatus(job) === 'fail' && typeof job.name === 'string').map(job => job.name);
+  } catch { return []; }
+}
+
+function linkedTasks(db, sha) {
+  return db.prepare(`
+    SELECT DISTINCT t.id, t.status, t.realized_state FROM tasks t
+    JOIN changes c ON c.commit_sha = ?
+    LEFT JOIN change_tasks ct ON ct.change_id = c.id
+    LEFT JOIN change_links l ON l.commit_change_id = c.id AND l.link_kind = 'commits' AND l.confidence = 'proven'
+    LEFT JOIN changes edited ON edited.id = l.target_change_id
+    LEFT JOIN runs r ON r.id = COALESCE(edited.run_id, c.run_id)
+    WHERE t.id IN (c.task_id, ct.task_id, edited.task_id, r.task_id)`).all(sha);
+}
+
+function updateTaskFromCi(db, writer, sha, rows, completeList) {
+  const failed = rows.find(row => row.status === 'fail'), passed = completeList && rows.length && rows.every(row => row.status === 'pass');
+  if (!failed && !passed) return;
+  let deferred = false;
+  for (const task of linkedTasks(db, sha)) {
+    const status = failed ? 'changes_requested' : 'verified';
+    const realized = failed ? 'regressed' : 'verified_ci';
+    if (task.status === 'cancelled' || (!failed && task.status === 'accepted') || task.status === status && task.realized_state === realized) continue;
+    try {
+      const result = writer.transitionTask({ kind: 'ci' }, { task_id: task.id, status, realized_state: realized, evidence_kind: 'ci_github',
+        evidence_ref: (failed || rows[0]).id });
+      deferred ||= result?.available === false;
+    } catch (error) {
+      if (error.code !== 'unverified_task') throw error;
+      deferred = true;
+    }
+  }
+  return deferred;
+}
+
+async function syncGitHubCi(db, repoRoot, { sha, limit = 10, execFile = exec, writer = require('./write.cjs').createMemoryWriter(db) } = {}) {
+  if (sha !== undefined && (typeof sha !== 'string' || !SHA.test(sha))) return { available: false, checksAdded: 0, reason: 'invalid_commit' };
+  const commit = await revision(execFile, repoRoot, sha || 'HEAD').catch(() => null);
+  if (!commit) return { available: false, checksAdded: 0, reason: 'commit_unavailable' };
+  const count = Number.isSafeInteger(limit) ? Math.min(30, Math.max(1, limit)) : 10;
+  const gh = args => command(execFile, repoRoot, 'gh', args);
+  let runs;
+  try { runs = JSON.parse(await gh(['run', 'list', '--commit', commit, '--limit', String(count + 1), '--json', ciFields])); }
+  catch (error) { return { available: false, checksAdded: 0, reason: error.code === 'ENOENT' ? 'gh_unavailable' : 'github_ci_unavailable' }; }
+  if (!Array.isArray(runs)) return { available: false, checksAdded: 0, reason: 'invalid_ci_results' };
+  const rows = [];
+  for (const run of runs.slice(0, count)) {
+    if (run?.headSha !== commit || !Number.isSafeInteger(run.databaseId) || run.databaseId <= 0) continue;
+    const status = checkStatus(run), at = dateOf(run.updatedAt);
+    if (status === 'running') continue;
+    const jobs = status === 'fail' ? await failedJobs(gh, run) : [];
+    rows.push({ id: `github:${commit}:${run.databaseId}:${status}:${at ?? 0}`, commit_sha: commit, source: 'ci_github',
+      command: typeof run.workflowName === 'string' && run.workflowName ? run.workflowName : 'GitHub Actions', status, ci_run_id: String(run.databaseId),
+      ci_url: typeof run.url === 'string' && /^https:\/\//.test(run.url) ? run.url : null,
+      started_at: dateOf(run.startedAt), finished_at: status === 'running' ? null : at,
+      summary: [run.conclusion, ...jobs].filter(Boolean).join('\n') });
+  }
+  const checksAdded = rows.length ? writer.recordChecks(rows) : 0;
+  if (typeof checksAdded !== 'number') return { available: false, checksAdded: 0, reason: checksAdded?.reason || 'memory_write_failed' };
+  const deferred = rows.length && updateTaskFromCi(db, writer, commit, rows, runs.length === rows.length);
+  return { available: true, checksAdded, ...(deferred && { reason: 'ci_task_update_deferred' }) };
+}
+
+module.exports = { syncNewCommits, syncGitHubCi };

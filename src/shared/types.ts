@@ -1,6 +1,7 @@
 import type { ThemeId } from './themes';
 import type { CodexPermissions } from './codex-permissions.ts';
 import type { AgyPermissions } from './agy-permissions.ts';
+import type { RoleCall } from './role-steps';
 import type { AgentEvent, AgentProvider, NativeAnswer, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 // A delivery the owner passed or sent back (the review card). submission counts from 1; note is the sent-back text.
@@ -167,7 +168,8 @@ export type GitCommit = { hash: string; parents: string[]; author: string; date:
 export type GitHistory = { commits: GitCommit[]; nextOffset: number | null };
 // One step an agent took (a tool call). The card shows the brief form; a review card reads the whole list for its checks.
 type AgentActionKind = 'edit' | 'command' | 'read' | 'search' | 'web' | 'skill' | 'mcp' | 'agent' | 'other';
-export type AgentActionBrief = { kind: AgentActionKind; tool: string; target: string; detail: string; done: boolean; output?: string; phrase?: string; object?: string; written?: string[] };
+// role: a conductor role call and the arguments it named, where its source gave them (src/shared/role-steps.ts).
+export type AgentActionBrief = { kind: AgentActionKind; tool: string; target: string; detail: string; done: boolean; output?: string; phrase?: string; object?: string; written?: string[]; role?: RoleCall };
 export type MainAgentTurn = { state: Project['codexActivity']; updatedAt: number; background: { text: string; summary: string; count: number; at: number } | null };
 export type PendingPrompt = { id: string; text: string; summary: string; state: 'queued' | 'working'; at: number };
 export type AgentAction = AgentActionBrief & { id: string; at: number; description: string; failed: boolean; server?: string; files?: { path: string; change: 'add' | 'update' | 'delete' | 'write' }[] };

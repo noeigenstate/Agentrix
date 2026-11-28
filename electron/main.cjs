@@ -14,6 +14,7 @@ const { registerWindowZoom } = require('./app/window-zoom.cjs');
 const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
 const { createProjectHandoff } = require('./app/project-handoff.cjs');
+const { createMainMemory, registerMemoryIpc } = require('./features/memory/ipc.cjs');
 const { createCloseGuards, createTerminalLifecycle, restoreTerminals } = require('./app/terminal-lifecycle.cjs');
 const { registerClipboardIpc } = require('./shared/clipboard-ipc.cjs');
 const { registerTerminalIpc } = require('./features/terminal/ipc.cjs');
@@ -59,7 +60,7 @@ const { writeFileAtomic } = require('./atomic-write.cjs');
 const { retryFileOperation } = require('./file-retry.cjs');
 const { folderHistory, launchCommand } = require('./features/agents/launch.cjs');
 const { READING_NOTE } = require('./features/agents/reading-note.cjs');
-const { writeHandoff, startupNote } = require('./features/agents/handoff.cjs');
+const { startupNote } = require('./features/agents/handoff.cjs');
 const { writeSeatMap } = require('./features/agents/call-seat.cjs');
 const { remember, roundsOf } = require('./features/agents/project-memory.cjs');
 const { agentSettings } = require('./features/agents/agent-settings.cjs');
@@ -146,8 +147,11 @@ const desktopGlassBackend = desktopGlassKind();
 let desktopGlassWindow = false, desktopGlassActive = false;
 const sessions = new Map();
 const readingHistory = new ReadingHistory(() => { if (window && store && !quitting) broadcast(); });
-const { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff } = createProjectHandoff({ app, getStore: () => store, sessions });
-const { setBranch, captureBranch, getBranch, forgetBranch, remoteBranch } = createGitRuntime({ getProjects: () => store.projects, execFile, broadcast });
+const memory = createMainMemory({ userData: app.getPath('userData'), report });
+const { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, writeHandoff, refreshHandoff, recordMemoryRound } =
+  createProjectHandoff({ app, getStore: () => store, sessions, memory, report });
+const { setBranch, captureBranch: probeBranch, getBranch, forgetBranch, remoteBranch } = createGitRuntime({ getProjects: () => store.projects, execFile, broadcast });
+function captureBranch(project) { probeBranch(project); memory.sync(project); }
 const projectGit = new ProjectGit(id => remoteFor(id));
 const startupErrors = new Map();
 const restorePlans = new Map();
@@ -225,6 +229,7 @@ const host = {
     try { store.recordClaudeFastMode(echo); } catch (error) { report(error); }
   },
   refreshClaudeAccounts, localClaudeMeters, checkClaude, codexExecutable, memoryFolder, memoryDir, scrubProjectSkills, remember, roundsOf,
+  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
   summarizeTask, promptText, isLocalAgentCommand, rememberClaudeSource, claudeConfigDir, findClaudeSession, TranscriptTail, claudeRecord,
   claudeConversation, monitorActivity, createTerminalEnvironment, withoutAppImage, writeBootstrap, startupNote, READING_NOTE,
   handoffFile, integrationDir,
@@ -331,6 +336,10 @@ function publicState() {
 
 const interventions = createInterventions({ resolve: resolveIntervention,
   noteInput: (target, messageId, message) => sessions.get(target.terminalId)?.calls?.ownerInput(target.callId, messageId, message),
+  onControl: (target, receipt, stopping) => {
+    const project = store.findTerminal(target.terminalId)?.project;
+    if (project) memory.recordControl(project, target, receipt, stopping);
+  },
   pushControl: (runId, control) => dispatchControl?.pushControl(runId, control),
   sendDirect: async () => { throw new Error('该子代理没有直达控制通道。'); } });
 // The agent chosen on a new project's card, typed at its terminal's first prompt (see agent:launch).
@@ -435,6 +444,7 @@ if (!app.requestSingleInstanceLock()) {
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, Notification, path, root, showWindow, saveDialogOptions,
       saveTarget, launchPlans, adapterOf, folderHistory, launchCommand, registerTerminalIpc, nativeSpecs, claudeConfigDir, writeFileAtomic,
       handoffFile, disposeTerminal, scheduleState, applyActivity, pollAfterSubmission,
+      registerMemoryIpc, openProjectMemory: memory.openProjectMemory, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },
       get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
       set quitting(value) { quitting = value; }, set updatesIpc(value) { updatesIpc = value; }, set filesIpc(value) { filesIpc = value; },
@@ -482,6 +492,7 @@ registerQuit({
   report: error => { console.error('Shutdown cleanup:', error); report(error); },
   disposeClaudeAccounts, sessions, disposeTerminal, workerTerminals, cleanupAskpass, fs, path, retryFileOperation, dashboard,
   flushRestore: () => store?.flushRestore(),
+  flushMemory: memory.flush,
   get quitting() { return quitting; }, set quitting(value) { quitting = value; },
   get window() { return window; }, get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
   get attentionTimer() { return attentionTimer; }, get voiceManager() { return voiceManager; }, get fileOperations() { return fileOperations; },

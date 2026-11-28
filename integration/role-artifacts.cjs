@@ -2,12 +2,14 @@ const fs = require('node:fs/promises');
 const { existsSync, lstatSync, readFileSync, writeFileSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const packaged = existsSync(path.join(__dirname, 'electron'));
 const { isOwnedDirectory } = packaged
   ? require('./electron/session-files.cjs') : require('../electron/session-files.cjs');
 const { readRoleResult } = packaged
   ? require('./electron/features/agents/dispatch-events.cjs') : require('../electron/features/agents/dispatch-events.cjs');
+const { ROLE_MCP_TOOLS } = packaged
+  ? require('./electron/features/cli-adapters/workers.cjs') : require('../electron/features/cli-adapters/workers.cjs');
 
 const PREFIX = 'agentrix-role-';
 const NAME = /^agentrix-role-[A-Za-z0-9]{6}$/;
@@ -15,6 +17,8 @@ const MARKER = '.agentrix-role';
 const RUN_ID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const ROLE_RESULT_SERVER = 'agentrix_role';
 const RESULT_FILE = 'result.json';
+const BINDING_FILE = '.agentrix-role-binding.json';
+const CHECK_STATE_FILE = '.agentrix-role-check-state.json';
 const FORMAT = 'agentrix.role-result';
 const ANSWER_BYTES = 200 * 1024;
 const DAY = 86400000;
@@ -71,6 +75,8 @@ function validInput(value, schema) {
     && (schema.maxLength === undefined || [...value].length <= schema.maxLength) && (!schema.enum || schema.enum.includes(value));
   if (schema.type === 'array') return Array.isArray(value) && value.length <= (schema.maxItems ?? Infinity)
     && value.every(item => validInput(item, schema.items));
+  if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= (schema.minimum ?? 0) && value <= (schema.maximum ?? Infinity);
+  if (schema.type === 'boolean') return typeof value === 'boolean';
   return value !== null && typeof value === 'object' && !Array.isArray(value) && schema.required.every(key => Object.hasOwn(value, key))
     && Object.entries(value).every(([key, field]) => Object.hasOwn(schema.properties, key) && validInput(field, schema.properties[key]));
 }
@@ -81,8 +87,35 @@ async function checkResultFolder(folder, runId) {
     || !RUN_ID.test(await readStamp(folder, MARKER, 36))) throw new Error('Invalid role result directory or run ID');
 }
 
-function roleResultServer(dispatchPath, runId, folder) {
-  return { command: process.execPath, args: [dispatchPath, 'mcp-role', runId, folder], env: { ELECTRON_RUN_AS_NODE: '1' } };
+function roleResultServer(dispatchPath, runId, folder, ssh = false) {
+  return { command: process.execPath, args: [dispatchPath, 'mcp-role', runId, folder], toolNames: ROLE_MCP_TOOLS,
+    env: { ELECTRON_RUN_AS_NODE: '1', ...(ssh && { AGENTRIX_REMOTE_ROLE_TOOLS: '1' }) } };
+}
+
+async function writeRoleBinding(folder, binding) {
+  await checkResultFolder(folder, binding.runId);
+  await fs.writeFile(path.join(folder, BINDING_FILE), JSON.stringify(binding), { mode: 0o600, flag: 'wx' });
+}
+
+async function readRoleBinding(folder, runId) {
+  await checkResultFolder(folder, runId);
+  const text = await readStamp(folder, BINDING_FILE, 24 * 1024);
+  if (!text) return null;
+  const binding = JSON.parse(text);
+  if (binding?.runId !== runId || !RUN_ID.test(binding.taskId) || !path.isAbsolute(binding.cwd ?? '') || !path.isAbsolute(binding.dbPath ?? '')) {
+    throw new Error('Invalid role memory binding');
+  }
+  return binding;
+}
+
+const verificationHash = rows => createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+
+async function readRoleCheckState(folder, { runId, at, calls, verification }) {
+  if (!folder || !calls) return null;
+  await checkResultFolder(folder, runId);
+  const value = JSON.parse(await readStamp(folder, CHECK_STATE_FILE, 128 * 1024) ?? 'null');
+  if (value?.runId !== runId || value.at !== at || value.calls !== calls || value.verificationHash !== verificationHash(verification.ran)) return null;
+  return typeof value.fingerprint === 'string' && Array.isArray(value.indexes) ? value : null;
 }
 
 async function readRoleResultFile(folder, runId) {
@@ -99,18 +132,22 @@ async function readRoleResultFile(folder, runId) {
   } finally { await handle.close(); }
 }
 
-async function writeRoleResult(folder, result) {
+async function writeRoleJson(folder, filename, result) {
   const text = JSON.stringify(result) + '\n';
-  readRoleResult(result);
-  const temporary = path.join(folder, `.${RESULT_FILE}-${randomUUID()}`);
+  const temporary = path.join(folder, `.${filename}-${randomUUID()}`);
   const handle = await fs.open(temporary, 'wx', 0o600);
   try {
     try { await handle.writeFile(text); } finally { await handle.close(); }
-    await fs.rename(temporary, path.join(folder, RESULT_FILE));
+    await fs.rename(temporary, path.join(folder, filename));
   } finally { await fs.rm(temporary, { force: true }); }
 }
 
-function createRoleResultTools({ folder, runId, now = Date.now }) {
+function writeRoleResult(folder, result) {
+  readRoleResult(result);
+  return writeRoleJson(folder, RESULT_FILE, result);
+}
+
+function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, checkEvidence }) {
   let tail = Promise.resolve();
   function finish_role(input) {
     const request = tail.then(async () => {
@@ -119,15 +156,22 @@ function createRoleResultTools({ folder, runId, now = Date.now }) {
       }
       await checkResultFolder(folder, runId);
       const previous = await readRoleResultFile(folder, runId);
-      const calls = (previous?.calls ?? 0) + 1;
+      const calls = (previous?.calls ?? 0) + 1, at = now();
+      const reported = input.verification?.ran;
+      if (checkEvidence && reported?.length) {
+        try {
+          const state = await checkEvidence(reported);
+          if (state) await writeRoleJson(folder, CHECK_STATE_FILE, { runId, at, calls, ...state, verificationHash: verificationHash(reported) });
+        } catch { /* The existing finish receipt remains usable when the code state cannot be captured. */ }
+      }
       await writeRoleResult(folder, { format: FORMAT, version: 1, runId, source: 'finish-role',
-        needsDecision: [], needsApproval: [], findings: [], ...input, calls, at: now() });
+        needsDecision: [], needsApproval: [], findings: [], ...input, calls, at });
       return { saved: true, calls };
     });
     tail = request.catch(() => {});
     return request;
   }
-  return { list: () => [finishRole], tools: { finish_role } };
+  return { list: () => [finishRole, ...(memoryTools?.list() ?? [])], tools: { finish_role, ...memoryTools?.tools } };
 }
 
 async function settleRoleResult({ folder, runId, answer, legacyDecision, warnings = [], now = Date.now }) {
@@ -240,4 +284,5 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
 }
 
 module.exports = { createRoleArtifacts, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,
-  ROLE_RESULT_SERVER, roleResultServer, createRoleResultTools, readRoleResultFile, settleRoleResult, roleNeedsDecision, roleChecks, roleResultFields };
+  ROLE_RESULT_SERVER, roleResultServer, createRoleResultTools, readRoleResultFile, settleRoleResult, roleNeedsDecision, roleChecks, roleResultFields,
+  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput };

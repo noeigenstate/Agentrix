@@ -62,7 +62,7 @@ function itemPayload(item, completed, renderImage = () => null, translate = valu
 // renderImage(item, mode) gives what is shown of a generated picture at once; settleImage(item, mode), when given,
 // resolves to what is known later (shown's fields), published under the same item. mode is 'live' for a picture
 // generated in this process; history replayed on resume says 'history' or 'later' (features/generated-images).
-function createEvents(spec, emit, now, renderImage, translate = value => value, settleImage = null) {
+function createEvents(spec, emit, now, renderImage, translate = value => value, settleImage = null, captureReply) {
   const rates = new TokenRates('codex');
   let sequence = 0, dropped = false, compacting = false;
   const events = [], items = new Map(), itemEvents = new Map(), completed = new Set(), children = new Set();
@@ -101,6 +101,11 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       publish('item.upsert', { ...first, content: imageContent(item, { images: first.content.images, ...later }, translate) }, { itemId, turnId, replay });
     }, () => {});
   }
+  function captureCompletedReply(item, turnId) {
+    if (item?.type === 'agentMessage' && typeof item.id === 'string' && typeof item.text === 'string') {
+      captureReply?.(turnId, item.id, { text: item.text, final: true });
+    }
+  }
   function notification(method, params) {
     if (!params.turnId || params.turnId === binding.turnId) rates.nativeCodex(method, params, now());
     if (method === 'item/started' || method === 'item/completed') {
@@ -124,6 +129,7 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
         else if (['spawnAgent', 'sendInput', 'resumeAgent'].includes(item.tool)) children.add(id);
       }
       const live = method === 'item/completed';
+      if (live) captureCompletedReply(item, params.turnId ?? binding.turnId);
       const payload = itemPayload(item, live, image => renderImage?.(image, 'live'), translate); items.set(item.id, payload);
       if (live) completed.add(item.id);
       if (live && spec.owner === 'dispatch' && item.status === 'declined') payload.providerStatus = 'declined';
@@ -131,6 +137,7 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
     } else if (['item/agentMessage/delta', 'item/commandExecution/outputDelta', 'item/reasoning/summaryTextDelta', 'item/plan/delta'].includes(method)) {
       if (completed.has(params.itemId) || typeof params.delta !== 'string') return;
       const channel = method.includes('outputDelta') ? 'output' : method.includes('reasoning') ? 'reasoning-summary' : method.includes('plan') ? 'plan' : 'text';
+      if (channel === 'text') captureReply?.(params.turnId ?? binding.turnId, params.itemId, { text: params.delta });
       const previous = items.get(params.itemId) || { kind: channel === 'output' ? 'command' : channel === 'reasoning-summary' ? 'reasoning-summary' : channel === 'plan' ? 'plan' : 'agent-message', status: 'running', content: {} };
       const current = { ...previous, content: { ...previous.content } };
       const field = channel === 'output' ? 'output' : 'text';
@@ -163,7 +170,10 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
     }
   }
   return { binding, publish, notification, settle, tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
-    finishTurn(status = 'interrupted') {
+    finishTurn(status = 'interrupted', turnItems) {
+      if (captureReply && Array.isArray(turnItems)) {
+        for (const item of turnItems) if (!completed.has(item?.id)) captureCompletedReply(item, binding.turnId);
+      }
       compacting = false;
       publish('context.compacting', { active: false });
       for (const [itemId, payload] of items) if (['command', 'tool', 'file-change'].includes(payload.kind) && UNFINISHED.includes(payload.status)

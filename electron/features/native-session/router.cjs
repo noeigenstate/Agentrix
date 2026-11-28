@@ -14,7 +14,8 @@ function createRouter({
   saveSession = () => {}, saveModelOptions = () => {}, invalidateSession = () => {}, saveInterrupted = () => {}, readHistory = async () => null,
   readCommands = async () => [],
   terminalSessions = () => [], observeTerminal = () => ({ state: 'unknown' }), prepareTerminal, activateNative = () => {},
-  prepareConversation = () => {}, retireTerminal = () => {}, switchOptions = {}, ...providers
+  prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
+  retireTerminal = () => {}, switchOptions = {}, ...providers
 }) {
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
@@ -73,10 +74,13 @@ function createRouter({
     const { native, nativePolicy } = nativeAdapterOf(spec.agent);
     const record = { spec, nativePolicy, runtime: null, lock: null, inputs: new Map(), staged, buffered: [] };
     record.stream = eventStream(spec);
-    const receive = event => {
-      if (record.staged) { record.buffered.push(event); return; }
-      forward(record, event);
+    const receive = (event, memoryOnly = false) => {
+      if (record.staged) { record.buffered.push([event, memoryOnly]); return; }
+      forward(record, event, memoryOnly);
     };
+    // The runtimes hand off assistant text before building the bounded renderer event.
+    if (observeNativeMemory && spec.owner === 'gui') receive.captureReply = (turnId, itemId, payload) =>
+      receive({ type: 'reply.capture', turnId, itemId, payload }, true);
     nativePolicy.configure?.(spec, () => settings.get(), () => selection(spec, true).path === nativePolicy.path);
     record.runtime = restoreFactory ? restoreFactory(spec, receive) : native.create(spec, receive);
     return record;
@@ -86,12 +90,19 @@ function createRouter({
     record.persisted = true;
     saveSession(record.spec.terminalId, { agent: record.spec.agent, providerSessionId, ...(record.nativePolicy.historyList && { cwd: record.spec.cwd }) });
   }
-  function forward(record, event) {
+  function rememberRuntimeEvent(spec, event) {
+    try { observeNativeMemory?.(spec, event); } catch {}
+  }
+  function forward(record, event, memoryOnly = false) {
     const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
-    if (sessions.get(id) !== record) return;
+    const active = sessions.get(id) === record;
+    if (!active && !record.releasing) return;
+    if (memoryOnly) { rememberRuntimeEvent(spec, event); return; }
     if (!validEvent(event) || event.projectId !== spec.projectId || event.terminalId !== id || event.runtimeSessionId !== spec.runtimeSessionId ||
       record.epoch && event.connectionEpoch !== record.epoch || event.sequence <= (record.sequence || 0)) return;
     record.epoch = event.connectionEpoch; record.sequence = event.sequence;
+    if (event.provider === agent) rememberRuntimeEvent(spec, event);
+    if (!active) return;
     const deferHistory = remoteNative(spec) && !nativePolicy.rememberModelOptions;
     // SSH has no local rollout check. A thread/start reply alone does not establish history.
     if (deferHistory && event.type === 'turn.started' && !event.replay) rememberSession(record, event.providerSessionId);
@@ -209,6 +220,11 @@ function createRouter({
       }
       const lock = spec.providerSessionId ? `${agent}:${spec.providerSessionId}` : null;
       if (lock && occupied.has(lock)) throw new Error('该会话正在其他终端运行。');
+      if (refreshHandoff) {
+        await refreshHandoff(spec);
+        resolveSpec(id, agent, false, true);
+        if (lock && occupied.has(lock)) throw new Error('该会话正在其他终端运行。');
+      }
       const record = makeRecord(spec); record.lock = lock;
       if (lock) occupied.add(lock);
       const runtime = record.runtime; sessions.set(id, record);
@@ -326,6 +342,7 @@ function createRouter({
         finally { finishPreparation?.(false); }
       };
       try {
+        if (refreshHandoff) await refreshHandoff(spec);
         record = makeRecord(spec, true, restoring?.restoreFactory);
         const initialized = await record.runtime[spec.providerSessionId ? 'resume' : 'start'](spec);
         if (initialized?.providerSessionId) spec.providerSessionId = initialized.providerSessionId;
@@ -344,7 +361,7 @@ function createRouter({
         if (spec.providerSessionId) { record.lock = `${spec.agent}:${spec.providerSessionId}`; occupied.add(record.lock); }
         record.staged = false;
         carryHistory(previousStream, record.stream, record.inputs);
-        for (const event of record.buffered) forward(record, event);
+        for (const [event, memoryOnly] of record.buffered) forward(record, event, memoryOnly);
         record.buffered = [];
         record.stream.publish('path.changed', { previous: 'terminal', selected: wirePath(target), reason: null });
         pathChanged(spec.agent, target, null); changed();
@@ -371,7 +388,9 @@ function createRouter({
       if (current(id, runtimeSessionId) !== record || record.turnRevision !== revision || record.continued || record.ownerInput || record.ownerStopped || !unfinished) return;
       record.continued = true;
       beforeSend();
-      const receipt = await record.runtime.send({ clientMessageId: randomUUID(), text: '继续', images: [] });
+      const message = { clientMessageId: randomUUID(), text: '继续', images: [] };
+      rememberNativeInput?.(record.spec, message, 'system');
+      const receipt = await record.runtime.send(message);
       if (!['queued', 'delivered', 'consumed'].includes(receipt.status)) throw new Error('恢复后的继续消息未确认投递，请查看会话状态。');
       return receipt;
     },
@@ -422,6 +441,7 @@ function createRouter({
         const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: null, threadId: null };
         const { newConversationIdentity, path } = previous.nativePolicy;
         finishPreparation = prepareConversation(spec);
+        if (refreshHandoff) await refreshHandoff(spec);
         next = makeRecord(spec, true);
         const started = await next.runtime.start();
         if (newConversationIdentity) spec.providerSessionId = newConversationIdentity(started);
@@ -433,7 +453,7 @@ function createRouter({
           next.persisted = !!newConversationIdentity;
         }
         next.staged = false;
-        for (const event of next.buffered) forward(next, event);
+        for (const [event, memoryOnly] of next.buffered) forward(next, event, memoryOnly);
         next.runtime.bindHost?.();
         next.buffered = [];
         const selected = wirePath(path);
@@ -456,7 +476,7 @@ function createRouter({
       if (current(id, runtimeSessionId) !== record) throw new Error('会话已变化，请刷新后重试。');
       return commands;
     },
-    async send(id, runtimeSessionId, message) {
+    async send(id, runtimeSessionId, message, source = 'unknown') {
       const record = current(id, runtimeSessionId), { nativePolicy } = record;
       if (record.spec.owner !== 'dispatch' && routingText(message.text)) throw routingOwned();
       requireStarted(record);
@@ -479,6 +499,7 @@ function createRouter({
       }
       if (!observation) { switches.input(id, runtimeSessionId); record.ownerStopped = false; }
       try {
+        if (!observation) rememberNativeInput?.(record.spec, message, source);
         const receipt = await record.runtime.send(message);
         return receipt.status === 'rejected' && !record.inputs.has(message.clientMessageId) ? unsent(record, message, receipt.reason || 'input_rejected') : receipt;
       }

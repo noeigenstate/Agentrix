@@ -30,12 +30,14 @@ from contextlib import contextmanager
 PAGE_BYTES = 256 * 1024
 MAX_READ = 256 * 1024
 MAX_MESSAGE = 2 * 1024 * 1024
+# The initial request carries more source than commands or replies do.
+MAX_OPEN_MESSAGE = 2304 * 1024
 # The open message carries the dispatch helper, its runtime modules and the rendered routing guide.
 # Leave room for JSON escaping and the envelope. tests/boundary-dispatch.test.cjs reads these names.
-DISPATCH_HELPER_BYTES = 256 * 1024
-DISPATCH_MODULE_COUNT = 80
+DISPATCH_HELPER_BYTES = 288 * 1024
+DISPATCH_MODULE_COUNT = 96
 EVENT_CONNECTION_LIMIT = 32
-DISPATCH_MODULE_BYTES = 768 * 1024
+DISPATCH_MODULE_BYTES = 864 * 1024
 ROUTING_GUIDE_BYTES = 512 * 1024
 DISPATCH_COMPANIONS = frozenset(("role-tools.cjs", "role-artifacts.cjs"))
 DISPATCH_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.I)
@@ -2205,19 +2207,25 @@ class Worker:
         name = re.sub(r"[^A-Za-z0-9-]", "", str(self.project_id or "terminal"))[:80] or "terminal"
         return os.path.join(tempfile.gettempdir(), "agentrix-handoff-" + str(os.getuid()), name + ".md")
 
-    def write_handoff(self, text):
-        """The handoff written for the CLI that starts here (the other computer keeps the memory); none when empty."""
+    def write_handoff(self, text, *, only_if_missing=False):
+        """Write the history sent by the desktop, or a short handoff when there is no text."""
         path = self.handoff_path()
-        if not isinstance(text, str) or not text.strip():
-            try: os.unlink(path)
-            except OSError: pass
-            return None
         folder = os.path.dirname(path)
         os.makedirs(folder, mode=0o700, exist_ok=True)
         if os.path.islink(folder) or os.stat(folder).st_uid != os.getuid(): raise ValueError("交接目录不安全。")
+        if only_if_missing and os.path.exists(path): return path
+        if not isinstance(text, str) or not text.strip(): text = "No earlier work is included in this handoff.\n"
         descriptor, temporary = tempfile.mkstemp(prefix=".handoff-", dir=folder)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output: output.write(text[:256 * 1024])
-        os.replace(temporary, path)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output: output.write(text[:256 * 1024])
+            if only_if_missing:
+                # Installing a startup note must not replace history written by another channel.
+                try: os.link(temporary, path)
+                except FileExistsError: pass
+            else:
+                os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary): os.unlink(temporary)
         return path
 
     def install_guide(self, guide):
@@ -2276,7 +2284,7 @@ class Worker:
         elif "{AGENTRIX_ROUTING}" in note:
             raise ValueError("Remote routing guide is missing.")
         if "{AGENTRIX_HANDOFF}" in note:
-            note = note.replace("{AGENTRIX_HANDOFF}", self.handoff_path())
+            note = note.replace("{AGENTRIX_HANDOFF}", self.write_handoff("", only_if_missing=True))
         if "{AGENTRIX_DISPATCH_NOTE}" in note:
             note = note.replace("{AGENTRIX_DISPATCH_NOTE}", self.install_dispatch())
         return note[:8000] if native or not set('"\\\n\r') & set(note) else ""
@@ -2790,14 +2798,14 @@ def serve(read_line, write, channels):
     accounts = RemoteClaudeAccounts()
     try:
         while True:
-            line = read_line(MAX_MESSAGE + 1)
+            line = read_line(MAX_OPEN_MESSAGE + 1)
             if not line: break
             # Open envelopes put channel first, allowing a bounded read to identify a failed channel.
             prefix = re.match(br'^\s*\{\s*"channel"\s*:\s*([0-9]{1,16})\s*[,}]', line)
             name = int(prefix.group(1)) if prefix else None
             try:
-                if len(line) > MAX_MESSAGE:
-                    while line and not line.endswith(b"\n"): line = read_line(MAX_MESSAGE + 1)
+                if len(line) > MAX_OPEN_MESSAGE:
+                    while line and not line.endswith(b"\n"): line = read_line(MAX_OPEN_MESSAGE + 1)
                     raise ValueError("远程请求过大。")
                 message = json.loads(line)
                 if not isinstance(message, dict): raise ValueError("Invalid remote message.")
@@ -2805,6 +2813,7 @@ def serve(read_line, write, channels):
                 if type(name) is not int or name <= 0:
                     name = None
                     raise ValueError("Invalid remote channel.")
+                if op != "open" and len(line) > MAX_MESSAGE: raise ValueError("远程请求过大。")
                 channel = channels.get(name)
                 if op == "open":
                     if channel is None:

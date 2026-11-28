@@ -134,8 +134,41 @@
     "tests/codex-scope-wrappers.test.cjs": [
       "electron/features/codex-app-server/BOUNDARY.md"
     ],
+    "tests/memory-backup.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
+    ],
+    "tests/memory-db.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
+    ],
+    "tests/memory-dispatch.test.cjs": [
+      "electron/features/memory/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
+    "tests/memory-git-ci.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
+    ],
+    "tests/memory-handoff.test.cjs": [
+      "electron/features/memory/BOUNDARY.md",
+      "electron/app/BOUNDARY.md"
+    ],
+    "tests/memory-import-legacy.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
+    ],
+    "tests/memory-main-writers.test.cjs": [
+      "electron/features/memory/BOUNDARY.md",
+      "electron/app/BOUNDARY.md"
+    ],
+    "tests/memory-native-fulltext.test.cjs": [
+      "electron/features/memory/BOUNDARY.md",
+      "electron/features/native-session/BOUNDARY.md"
+    ],
+    "tests/memory-role-tools.test.cjs": [
+      "electron/features/memory/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
     "tests/remote_worker_test.py": [
-      "electron/features/ssh/BOUNDARY.md"
+      "electron/features/ssh/BOUNDARY.md",
+      "integration/BOUNDARY.md"
     ],
     "tests/remote_claude_test.py": [
       "electron/features/ssh/BOUNDARY.md"
@@ -151,6 +184,10 @@
     ],
     "tests/reading-ready.test.cjs": [
       "src/features/reading/BOUNDARY.md"
+    ],
+    "tests/role-steps.test.cjs": [
+      "src/features/reading/BOUNDARY.md",
+      "src/features/native-session/BOUNDARY.md"
     ],
     "tests/native-cli-resolution.test.cjs": [
       "src/features/native-session/BOUNDARY.md"
@@ -393,6 +430,13 @@
     }
   },
   "dynamicLoads": {
+    "electron/features/memory/db.cjs": {
+      "targets": [
+        "electron/features/memory/write.cjs"
+      ],
+      "reason": "The database loads its writer on demand after opening a queue of pending writes. SQLite and its backup subprocess use Node built-ins.",
+      "digest": "270661b99cf00fa757e1e3ce2b57991411543b12025d01c26e3fd910d78bcd29"
+    },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
         "electron/features/agy-acp/index.cjs"
@@ -405,7 +449,7 @@
         "electron/features/agents/agent-command.cjs"
       ],
       "reason": "The shell event handler loads the Codex argument mapper when admitting a native launch.",
-      "digest": "b2df97b037916a196282946dd608984446be8be83c0d0de00af34c1d0f13e9c9"
+      "digest": "db2680ef6c045242c6a40d9618fad122d5d5402c6d9b680ffe6e709197dbef9d"
     },
     "electron/features/agents/agent-command.cjs": {
       "targets": [
@@ -467,7 +511,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "677b39cb0136faebc53a759d9b33ac34c07a95d9c4f62faf217520dbed1e5760",
+      "digest": "1efcbf0e018dffe2224a1a5ed0ef69f6b1854f5f4ee8855ebb6f309de86bd1fa",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -492,9 +536,12 @@
         "integration/dispatch-outbox.cjs",
         "integration/shims/intercept.cjs",
         "electron/features/cli-adapters/workers.cjs",
-        "electron/features/cli-adapters/worker-git.cjs"
+        "electron/features/cli-adapters/worker-git.cjs",
+        "electron/features/memory/db.cjs",
+        "electron/features/memory/write.cjs",
+        "electron/features/memory/query.cjs"
       ],
-      "reason": "Loads the same carried electron modules, outbox and intercept implementation beside the source or packaged helper. The static result companion is used only by an on-disk helper."
+      "reason": "Loads the carried Electron, outbox, intercept and memory modules beside the source or packaged helper. The static result companion is used only by an on-disk helper."
     },
     "electron/updates.cjs": {
       "digest": "06cf6481c911ae83aa814e3a80a2e3a572c59e6dfac0de86d47c24926438251d",
@@ -561,9 +608,10 @@
     "integration/role-artifacts.cjs": {
       "targets": [
         "./electron/session-files.cjs",
-        "./electron/features/agents/dispatch-events.cjs"
+        "./electron/features/agents/dispatch-events.cjs",
+        "./electron/features/cli-adapters/workers.cjs"
       ],
-      "reason": "The packaged role artifact helper uses the carried session-file and result wire helpers. Source checkouts import the original modules."
+      "reason": "The packaged role artifact helper uses the carried session-file, result wire and worker tool modules. Source checkouts import the original modules."
     }
   },
   "ignored": [

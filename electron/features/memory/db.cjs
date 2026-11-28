@@ -1,0 +1,861 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+
+const SCHEMA_VERSION = 2;
+const BUSY_TIMEOUT = 5000;
+const LOCK_RETRY = new Set(['ENOENT', 'EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY']);
+const waitCell = new Int32Array(new SharedArrayBuffer(4));
+const wait = ms => Atomics.wait(waitCell, 0, 0, ms);
+const sqliteCode = error => Number(error?.errcode) & 255;
+const isCorruption = error => [11, 26].includes(sqliteCode(error));
+const isBusy = error => [5, 6].includes(sqliteCode(error));
+const FILE_ERRORS = new Set(['EACCES', 'EPERM', 'EBUSY', 'ENOENT', 'ENOSPC', 'EROFS', 'EMFILE', 'EIO', 'EEXIST', 'ENOTDIR', 'EISDIR', 'EXDEV']);
+const isStorageError = error => [3, 5, 6, 8, 10, 11, 13, 14, 15, 26].includes(sqliteCode(error))
+  || FILE_ERRORS.has(error?.code);
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id                TEXT PRIMARY KEY,
+  parent_task_id    TEXT REFERENCES tasks(id),
+  title             TEXT NOT NULL,
+  description       TEXT NOT NULL,
+  seat              TEXT,
+  role_type         TEXT,
+  allow_globs_json  TEXT NOT NULL DEFAULT '[]',
+  read_only         INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+  status            TEXT NOT NULL CHECK (status IN (
+                      'planned','queued','running','waiting',
+                      'handed_back','verified','accepted',
+                      'changes_requested','blocked','failed','cancelled'
+                    )),
+  realized_state    TEXT NOT NULL DEFAULT 'unverified' CHECK (realized_state IN (
+                      'unverified','partial','verified_local','verified_ci','accepted','regressed'
+                    )),
+  created_by        TEXT NOT NULL CHECK (created_by IN ('owner','orchestrator','legacy')),
+  origin_source     TEXT NOT NULL DEFAULT 'live' CHECK (origin_source IN ('live','legacy_journal','legacy_detached')),
+  archived          INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+  created_at        INTEGER,
+  updated_at        INTEGER NOT NULL,
+  CHECK (created_at IS NOT NULL OR origin_source <> 'live')
+);
+
+CREATE TABLE IF NOT EXISTS task_deps (
+  task_id            TEXT NOT NULL REFERENCES tasks(id),
+  depends_on_task_id TEXT NOT NULL REFERENCES tasks(id),
+  kind               TEXT NOT NULL DEFAULT 'blocks' CHECK (kind IN ('blocks','follows','replaces')),
+  created_at         INTEGER NOT NULL,
+  PRIMARY KEY (task_id, depends_on_task_id),
+  CHECK (task_id <> depends_on_task_id)
+);
+
+CREATE TABLE IF NOT EXISTS task_events (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  id             TEXT NOT NULL UNIQUE,
+  task_id        TEXT NOT NULL REFERENCES tasks(id),
+  run_id         TEXT REFERENCES runs(id),
+  from_status    TEXT,
+  to_status      TEXT NOT NULL,
+  realized_state TEXT NOT NULL,
+  actor_kind     TEXT NOT NULL CHECK (actor_kind IN ('owner','orchestrator','role','system','ci','legacy')),
+  actor_seat     TEXT,
+  actor_model    TEXT,
+  evidence_kind  TEXT NOT NULL CHECK (evidence_kind IN (
+                   'plan_task','start_role','dispatch_started','owner_wait',
+                   'role_progress','finish_role','worker_exit','scope_violation',
+                   'permission_refusal','worker_error','stop_signal',
+                   'check_pass','check_fail','review_pass','review_reject',
+                   'ci_github','owner_grade','owner_action','bug_linked','legacy_import'
+                 )),
+  evidence_ref   TEXT,
+  note           TEXT,
+  occurred_at    INTEGER,
+  CHECK (occurred_at IS NOT NULL OR actor_kind = 'legacy')
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id                  TEXT PRIMARY KEY,
+  task_id             TEXT NOT NULL REFERENCES tasks(id),
+  seat                TEXT,
+  role_type           TEXT NOT NULL,
+  task_kind           TEXT,
+  agent               TEXT NOT NULL,
+  requested_model     TEXT,
+  observed_model      TEXT NOT NULL DEFAULT 'unreported',
+  effort              TEXT,
+  fast                INTEGER CHECK (fast IN (0, 1)),
+  routing_verdict     TEXT CHECK (routing_verdict IN ('ok','mismatch','unverified')),
+  provider_session_id TEXT,
+  cwd                 TEXT,
+  worktree_branch     TEXT,
+  base_commit         TEXT,
+  allow_globs_json    TEXT NOT NULL DEFAULT '[]',
+  read_only           INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+  small               INTEGER NOT NULL DEFAULT 0 CHECK (small IN (0, 1)),
+  brief_text          TEXT NOT NULL DEFAULT '',
+  answer_text         TEXT,
+  answer_source       TEXT CHECK (answer_source IN ('finish-role','final-text','legacy-heading','none')),
+  findings_json       TEXT NOT NULL DEFAULT '[]',
+  needs_decision_json TEXT,
+  needs_approval_json TEXT NOT NULL DEFAULT '[]',
+  refused_json        TEXT NOT NULL DEFAULT '[]',
+  unverified_json     TEXT NOT NULL DEFAULT '[]',
+  exit_code           INTEGER,
+  end_reason          TEXT,
+  started_at          INTEGER,
+  confirmed_at        INTEGER,
+  ended_at            INTEGER,
+  active_ms           INTEGER,
+  input_tokens        INTEGER,
+  cached_tokens       INTEGER,
+  output_tokens       INTEGER,
+  total_output_tokens INTEGER,
+  reported_cost_usd   REAL,
+  origin_source       TEXT NOT NULL DEFAULT 'live' CHECK (origin_source IN ('live','legacy_journal','legacy_detached')),
+  CHECK (started_at IS NOT NULL OR origin_source <> 'live')
+);
+
+CREATE TABLE IF NOT EXISTS changes (
+  id                     TEXT PRIMARY KEY,
+  task_id                TEXT REFERENCES tasks(id),
+  run_id                 TEXT REFERENCES runs(id),
+  change_kind            TEXT NOT NULL CHECK (change_kind IN (
+                           'worker_diff','commit','lead_edit','legacy_round_files','legacy_commit'
+                         )),
+  seat                   TEXT NOT NULL DEFAULT 'unknown',
+  agent                  TEXT NOT NULL DEFAULT 'unknown',
+  model                  TEXT NOT NULL DEFAULT 'unreported',
+  commit_sha             TEXT,
+  parent_sha             TEXT,
+  branch                 TEXT,
+  commit_subject         TEXT,
+  summary                TEXT NOT NULL DEFAULT '',
+  out_of_scope_count     INTEGER,
+  attribution_confidence TEXT NOT NULL CHECK (attribution_confidence IN ('proven','inferred','unknown')),
+  supersedes_id          TEXT REFERENCES changes(id),
+  committed_at           INTEGER,
+  recorded_at            INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS change_files (
+  change_id     TEXT NOT NULL REFERENCES changes(id),
+  file_path     TEXT NOT NULL,
+  old_path      TEXT,
+  op            TEXT NOT NULL CHECK (op IN ('A','M','D','R','C','U')),
+  lines_added   INTEGER,
+  lines_deleted INTEGER,
+  in_scope      INTEGER CHECK (in_scope IN (0, 1)),
+  PRIMARY KEY (change_id, file_path)
+);
+
+CREATE TABLE IF NOT EXISTS change_links (
+  commit_change_id TEXT NOT NULL REFERENCES changes(id),
+  target_change_id TEXT NOT NULL REFERENCES changes(id),
+  link_kind        TEXT NOT NULL CHECK (link_kind IN ('commits','reverts','amends','fixes')),
+  confidence       TEXT NOT NULL CHECK (confidence IN ('proven','inferred')),
+  evidence         TEXT NOT NULL,
+  created_at       INTEGER NOT NULL,
+  PRIMARY KEY (commit_change_id, target_change_id, link_kind)
+);
+
+CREATE TABLE IF NOT EXISTS checks (
+  id              TEXT PRIMARY KEY,
+  task_id         TEXT REFERENCES tasks(id),
+  run_id          TEXT REFERENCES runs(id),
+  change_id       TEXT REFERENCES changes(id),
+  commit_sha      TEXT,
+  source          TEXT NOT NULL CHECK (source IN ('finish_role','tool_observation','ci_github','owner','legacy')),
+  command         TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('pass','fail','skipped','error','running')),
+  exit_code       INTEGER,
+  summary         TEXT,
+  code_fingerprint TEXT,
+  ci_run_id       TEXT,
+  ci_job_name     TEXT,
+  ci_url          TEXT,
+  actor_seat      TEXT,
+  actor_model     TEXT,
+  started_at      INTEGER,
+  finished_at     INTEGER,
+  recorded_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bugs (
+  id                      TEXT PRIMARY KEY,
+  title                   TEXT NOT NULL,
+  description             TEXT NOT NULL,
+  severity                TEXT NOT NULL DEFAULT 'medium' CHECK (severity IN ('critical','high','medium','low','unknown')),
+  status                  TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','investigating','fixed','verified','wontfix','duplicate')),
+  found_by_kind           TEXT NOT NULL CHECK (found_by_kind IN ('owner','reviewer','qa','ci','orchestrator','legacy')),
+  found_by_seat           TEXT,
+  found_by_model          TEXT,
+  found_in_run_id         TEXT REFERENCES runs(id),
+  found_in_check_id       TEXT REFERENCES checks(id),
+  introduced_by_change_id TEXT REFERENCES changes(id),
+  introduced_by_commit    TEXT,
+  introduced_by_task_id   TEXT REFERENCES tasks(id),
+  introduced_by_run_id    TEXT REFERENCES runs(id),
+  introduced_by_seat      TEXT NOT NULL DEFAULT 'unknown',
+  introduced_by_model     TEXT NOT NULL DEFAULT 'unknown',
+  attribution_evidence    TEXT,
+  fixed_by_task_id        TEXT REFERENCES tasks(id),
+  fixed_by_change_id      TEXT REFERENCES changes(id),
+  fixed_by_commit         TEXT,
+  verified_by_check_id    TEXT REFERENCES checks(id),
+  supersedes_id           TEXT REFERENCES bugs(id),
+  created_at              INTEGER NOT NULL,
+  updated_at              INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bug_files (
+  bug_id     TEXT NOT NULL REFERENCES bugs(id),
+  file_path  TEXT NOT NULL,
+  line_start INTEGER,
+  line_end   INTEGER,
+  PRIMARY KEY (bug_id, file_path)
+);
+
+CREATE TABLE IF NOT EXISTS bug_events (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           TEXT NOT NULL UNIQUE,
+  bug_id       TEXT NOT NULL REFERENCES bugs(id),
+  event_kind   TEXT NOT NULL CHECK (event_kind IN ('created','status_changed','attributed','fixed','verified','reopened','corrected')),
+  payload_json TEXT NOT NULL,
+  actor_kind   TEXT NOT NULL CHECK (actor_kind IN ('owner','orchestrator','role','ci','system','legacy')),
+  actor_seat   TEXT,
+  occurred_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS timeline (
+  seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  id                  TEXT NOT NULL UNIQUE,
+  kind                TEXT NOT NULL CHECK (kind IN (
+                        'owner_ask','orchestrator_reply','owner_intervention','owner_stop',
+                        'owner_acceptance','role_finding','decision','system_notice',
+                        'legacy_round','legacy_memory'
+                      )),
+  speaker_kind        TEXT NOT NULL CHECK (speaker_kind IN ('owner','orchestrator','role','system','unknown')),
+  speaker_seat        TEXT,
+  speaker_agent       TEXT,
+  speaker_model       TEXT,
+  provider_session_id TEXT,
+  turn_id             TEXT,
+  task_id             TEXT REFERENCES tasks(id),
+  run_id              TEXT REFERENCES runs(id),
+  title               TEXT,
+  body                TEXT NOT NULL,
+  files_json          TEXT NOT NULL DEFAULT '[]',
+  metadata_json       TEXT NOT NULL DEFAULT '{}',
+  provenance          TEXT NOT NULL CHECK (provenance IN (
+                        'ipc_send','hook_user_prompt','native_event','finish_role',
+                        'intervention_ipc','grade_ipc','transcript_backfill',
+                        'system_recovery','legacy_import','legacy_session_join'
+                      )),
+  supersedes_id       TEXT REFERENCES timeline(id),
+  occurred_at         INTEGER,
+  recorded_at         INTEGER NOT NULL,
+  CHECK (occurred_at IS NOT NULL OR provenance IN ('legacy_import','legacy_session_join'))
+);
+
+CREATE TABLE IF NOT EXISTS rules (
+  id               TEXT PRIMARY KEY,
+  rule_key         TEXT NOT NULL,
+  version          INTEGER NOT NULL DEFAULT 1,
+  status           TEXT NOT NULL CHECK (status IN ('proposed','active','superseded','revoked')),
+  scope            TEXT NOT NULL DEFAULT 'project' CHECK (scope IN ('project','module','workflow')),
+  scope_paths_json TEXT NOT NULL DEFAULT '[]',
+  title            TEXT NOT NULL,
+  body             TEXT NOT NULL,
+  proposed_by_kind TEXT NOT NULL CHECK (proposed_by_kind IN ('owner','orchestrator','role')),
+  proposed_by_seat TEXT,
+  proposed_by_run  TEXT REFERENCES runs(id),
+  confirmed_by     TEXT CHECK (confirmed_by IN ('owner')),
+  confirmed_at     INTEGER,
+  confirm_evidence TEXT,
+  supersedes_id    TEXT REFERENCES rules(id),
+  created_at       INTEGER NOT NULL,
+  CHECK (
+    (status = 'proposed' AND confirmed_by IS NULL AND confirmed_at IS NULL) OR
+    (status IN ('active','superseded','revoked') AND confirmed_by = 'owner' AND confirmed_at IS NOT NULL)
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_status        ON tasks(archived, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_parent        ON tasks(parent_task_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_seat          ON tasks(seat, status);
+CREATE INDEX IF NOT EXISTS idx_task_deps_on        ON task_deps(depends_on_task_id);
+CREATE INDEX IF NOT EXISTS idx_task_events_task    ON task_events(task_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_task           ON runs(task_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_session        ON runs(provider_session_id);
+CREATE INDEX IF NOT EXISTS idx_changes_task        ON changes(task_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_changes_run         ON changes(run_id);
+CREATE INDEX IF NOT EXISTS idx_changes_commit      ON changes(commit_sha) WHERE commit_sha IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_change_files_path   ON change_files(file_path, change_id);
+CREATE INDEX IF NOT EXISTS idx_checks_task         ON checks(task_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_checks_run          ON checks(run_id);
+CREATE INDEX IF NOT EXISTS idx_checks_commit       ON checks(commit_sha) WHERE commit_sha IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_checks_status       ON checks(status, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bugs_status         ON bugs(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bugs_intro_change   ON bugs(introduced_by_change_id) WHERE introduced_by_change_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_bugs_intro_commit   ON bugs(introduced_by_commit) WHERE introduced_by_commit IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_bugs_intro_task     ON bugs(introduced_by_task_id) WHERE introduced_by_task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_bug_files_path      ON bug_files(file_path, bug_id);
+CREATE INDEX IF NOT EXISTS idx_timeline_time       ON timeline(occurred_at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_timeline_task       ON timeline(task_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_timeline_kind       ON timeline(kind, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_rules_active        ON rules(status, scope) WHERE status = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rules_key_ver ON rules(rule_key, version);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+  entity_type UNINDEXED,
+  entity_id   UNINDEXED,
+  task_id     UNINDEXED,
+  seat        UNINDEXED,
+  occurred_at UNINDEXED,
+  title,
+  body,
+  paths,
+  content = 'search_keys',
+  content_rowid = 'id',
+  tokenize = 'trigram'
+);
+
+CREATE TABLE check_files (
+  check_id TEXT NOT NULL REFERENCES checks(id),
+  file_path TEXT NOT NULL,
+  PRIMARY KEY (check_id, file_path)
+);
+CREATE INDEX idx_check_files_path ON check_files(file_path, check_id);
+CREATE INDEX idx_checks_fingerprint ON checks(command, code_fingerprint, recorded_at DESC) WHERE code_fingerprint IS NOT NULL;
+CREATE INDEX idx_checks_ci_run ON checks(ci_run_id) WHERE ci_run_id IS NOT NULL;
+CREATE INDEX idx_change_files_old_path ON change_files(old_path, change_id) WHERE old_path IS NOT NULL;
+CREATE INDEX idx_bugs_fixed_task ON bugs(fixed_by_task_id);
+CREATE INDEX idx_bugs_fixed_change ON bugs(fixed_by_change_id);
+CREATE INDEX idx_bugs_fixed_commit ON bugs(fixed_by_commit);
+CREATE INDEX idx_bug_events_bug ON bug_events(bug_id, seq);
+CREATE UNIQUE INDEX idx_rules_evidence ON rules(confirm_evidence) WHERE confirm_evidence IS NOT NULL;
+
+CREATE TABLE change_tasks (
+  change_id TEXT NOT NULL REFERENCES changes(id),
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  PRIMARY KEY (change_id, task_id)
+);
+CREATE INDEX idx_change_tasks_task ON change_tasks(task_id, change_id);
+
+CREATE TABLE bug_protections (
+  bug_id TEXT NOT NULL REFERENCES bugs(id),
+  command TEXT NOT NULL,
+  check_id TEXT REFERENCES checks(id),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (bug_id, command)
+);
+CREATE INDEX idx_bug_protections_command ON bug_protections(command);
+
+CREATE TABLE bug_regressions (
+  id TEXT PRIMARY KEY,
+  bug_id TEXT NOT NULL REFERENCES bugs(id),
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  check_id TEXT NOT NULL REFERENCES checks(id),
+  seat TEXT NOT NULL,
+  model TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  UNIQUE (bug_id, check_id)
+);
+CREATE INDEX idx_bug_regressions_run ON bug_regressions(run_id);
+
+CREATE TABLE memory_writes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE search_keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  task_id TEXT,
+  seat TEXT,
+  occurred_at INTEGER,
+  title TEXT,
+  body TEXT,
+  paths TEXT,
+  UNIQUE (entity_type, entity_id)
+);
+CREATE INDEX idx_search_keys_time ON search_keys(occurred_at DESC,id DESC);
+`;
+
+const documents = {
+  task: ['tasks', 'e.id', 'e.seat', 'e.updated_at', 'e.title', 'e.description', 'e.allow_globs_json'],
+  run: ['runs', 'e.task_id', 'e.seat', 'coalesce(e.ended_at, e.started_at)', 't.title',
+    "e.brief_text || char(10) || coalesce(e.answer_text, '') || char(10) || e.findings_json", 'e.allow_globs_json', 'LEFT JOIN tasks t ON t.id=e.task_id'],
+  change: ['changes', 'e.task_id', 'e.seat', 'e.recorded_at', 'e.commit_subject', 'e.summary',
+    '(SELECT json_group_array(name) FROM (SELECT file_path AS name FROM change_files WHERE change_id=e.id'
+    + ' UNION SELECT old_path FROM change_files WHERE change_id=e.id AND old_path IS NOT NULL))'],
+  check: ['checks', 'coalesce(e.task_id, r.task_id)', 'coalesce(e.actor_seat, r.seat)', 'e.recorded_at', 'e.command', 'e.summary',
+    '(SELECT json_group_array(p.file_path) FROM check_files p WHERE p.check_id=e.id)', 'LEFT JOIN runs r ON r.id=e.run_id'],
+  bug: ['bugs', 'coalesce(e.fixed_by_task_id, e.introduced_by_task_id)', 'e.found_by_seat', 'e.updated_at', 'e.title', 'e.description',
+    '(SELECT json_group_array(p.file_path) FROM bug_files p WHERE p.bug_id=e.id)'],
+  timeline: ['timeline', 'e.task_id', 'e.speaker_seat', 'e.occurred_at', 'e.title', 'e.body', 'e.files_json'],
+  rule: ['rules', 'NULL', 'e.proposed_by_seat', 'e.created_at', 'e.title', 'e.body', 'e.scope_paths_json'],
+};
+
+function indexSql(type, id) {
+  const [table, task, seat, at, title, body, paths, join = ''] = documents[type];
+  return 'INSERT INTO search_keys(entity_type,entity_id,task_id,seat,occurred_at,title,body,paths)\n'
+    + "SELECT '" + type + "', e.id, " + [task, seat, at, title, body, paths].join(', ') + ' FROM ' + table + ' e ' + join + ' WHERE e.id=' + id
+    + ' ON CONFLICT(entity_type,entity_id) DO UPDATE SET task_id=excluded.task_id,seat=excluded.seat,occurred_at=excluded.occurred_at,'
+    + 'title=excluded.title,body=excluded.body,paths=excluded.paths';
+}
+
+function indexTriggers() {
+  const add = 'INSERT INTO search_index(rowid,title,body,paths) VALUES(new.id,new.title,new.body,new.paths);';
+  const remove = "INSERT INTO search_index(search_index,rowid,title,body,paths) VALUES('delete',old.id,old.title,old.body,old.paths);";
+  const triggers = [
+    'CREATE TRIGGER search_add AFTER INSERT ON search_keys BEGIN ' + add + ' END;',
+    'CREATE TRIGGER search_update AFTER UPDATE ON search_keys WHEN old.title IS NOT new.title OR old.body IS NOT new.body OR old.paths IS NOT new.paths'
+    + ' BEGIN ' + remove + add + ' END;',
+  ];
+  for (const [type, [table]] of Object.entries(documents)) {
+    for (const event of ['INSERT', 'UPDATE']) {
+      triggers.push('CREATE TRIGGER index_' + type + '_' + event + ' AFTER ' + event + ' ON ' + table + ' BEGIN\n' + indexSql(type, 'new.id') + ';\nEND;');
+    }
+  }
+  for (const [type, table] of [['bug', 'bug_files'], ['check', 'check_files'], ['change', 'change_files']]) {
+    const parent = 'new.' + type + '_id';
+    const defer = table === 'change_files' ? " WHEN NOT EXISTS (SELECT 1 FROM meta WHERE key='memory.defer_changed_paths')" : '';
+    triggers.push('CREATE TRIGGER index_' + table + ' AFTER INSERT ON ' + table + defer + ' BEGIN\n' + indexSql(type, parent) + ';\nEND;');
+  }
+  return triggers.join('\n');
+}
+
+const appendOnly = [
+  'task_deps', 'task_events', 'changes', 'change_files', 'change_links', 'change_tasks', 'checks', 'check_files', 'bug_files',
+  'bug_events', 'bug_protections', 'bug_regressions', 'timeline', 'rules', 'memory_writes',
+];
+const snapshots = ['tasks', 'runs', 'bugs'];
+const migrations = [db => {
+  db.exec(SCHEMA);
+  db.exec(indexTriggers());
+  for (const table of [...appendOnly, ...snapshots]) {
+    for (const op of appendOnly.includes(table) ? ['UPDATE', 'DELETE'] : ['DELETE']) {
+      db.exec("CREATE TRIGGER protect_" + table + "_" + op + " BEFORE " + op + " ON " + table
+        + " BEGIN SELECT raise(ABORT, 'memory history is append-only'); END");
+    }
+  }
+}, db => db.exec(`
+ALTER TABLE checks ADD COLUMN code_fingerprint_inferred INTEGER NOT NULL DEFAULT 0 CHECK (code_fingerprint_inferred IN (0, 1));
+CREATE INDEX idx_checks_state_failed ON checks(code_fingerprint, recorded_at DESC) WHERE status IN ('fail','error');
+`)];
+
+function loadSqlite(env = process.env) {
+  if (env.AGENTRIX_REMOTE_ROLE_TOOLS === '1') return null;
+  try { return require('node:sqlite'); } catch { return null; }
+}
+
+function isSqliteAvailable(env) {
+  return Boolean(loadSqlite(env)?.DatabaseSync);
+}
+
+function memoryError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+function keepStandalonePrivate(common) {
+  const exclude = path.join(common, 'info', 'exclude');
+  let text = '';
+  try { text = fs.readFileSync(exclude, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const rules = ['memory.db', 'memory.db-wal', 'memory.db-shm', 'memory.db.recovering', 'db-init.lock*', 'pending-writes/', 'recovery-writes/', 'backups/'];
+  const existing = text.split(/\r?\n/);
+  const missing = rules.map(item => '/.agentrix/' + item).filter(rule => !existing.includes(rule));
+  if (!missing.length) return;
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.appendFileSync(exclude, '\n' + missing.join('\n') + '\n', { mode: 0o600 });
+}
+
+function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = {}) {
+  const remote = sshFolder || (/^ssh:\/\//.test(cwd) ? cwd : null);
+  if (remote) {
+    if (!userData) return null;
+    const key = createHash('sha1').update(remote).digest('hex').slice(0, 20);
+    const dir = path.join(userData, 'memory-db');
+    if (create) {
+      if (canWrite && !canWrite(dir)) return null;
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    return { dbPath: path.join(dir, key + '.db'), dir, isGit: false };
+  }
+  let common, root;
+  try {
+    [common, root] = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {
+      cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' },
+    }).replace(/\r?\n$/, '').split(/\r?\n/);
+  } catch (error) {
+    if (!/not a git repository/.test(error.stderr || '')) return null;
+  }
+  const teamDir = common && path.join(common, 'agentrix');
+  const primary = path.resolve(path.basename(common ?? '') === '.git' ? path.dirname(common) : root ?? cwd, '.agentrix');
+  const wasStandalone = common && (fs.existsSync(path.join(primary, 'memory.db')) || hasPending(primary));
+  const dir = wasStandalone && !fs.existsSync(path.join(teamDir, 'memory.db')) ? primary : teamDir ?? primary;
+  if (create) {
+    if (canWrite && (!canWrite(dir) || wasStandalone && !canWrite(common))) return null;
+    if (wasStandalone) keepStandalonePrivate(common);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  return { dbPath: path.join(dir, 'memory.db'), dir, isGit: Boolean(common), teamDir, gitRoot: root };
+}
+
+function clearDeadLock(lock) {
+  try {
+    const owners = fs.readdirSync(lock);
+    if (!owners.length) { fs.rmdirSync(lock); return; }
+    if (owners.length !== 1) return;
+    const match = /^(\d+)-[a-f0-9-]{36}$/.exec(owners[0]);
+    if (!match) return;
+    try { process.kill(Number(match[1]), 0); return; } catch (error) {
+      if (error.code !== 'ESRCH') return;
+    }
+    fs.unlinkSync(path.join(lock, owners[0]));
+    fs.rmdirSync(lock);
+  } catch (error) {
+    if (!LOCK_RETRY.has(error.code)) throw error;
+  }
+}
+
+function acquireInitLock(dir, { waitForLock = true } = {}) {
+  const lock = path.join(dir, 'db-init.lock');
+  const owner = process.pid + '-' + randomUUID();
+  const temporary = lock + '.' + owner;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(temporary, { mode: 0o700 });
+  try {
+    fs.closeSync(fs.openSync(path.join(temporary, owner), 'wx', 0o600));
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      try { fs.renameSync(temporary, lock); break; } catch (error) {
+        if (!LOCK_RETRY.has(error.code)) throw error;
+        clearDeadLock(lock);
+        if (!waitForLock || Date.now() >= deadline) throw memoryError('EBUSY', 'Memory database initialization is busy');
+        wait(25);
+      }
+    }
+  } finally {
+    if (fs.existsSync(temporary)) {
+      fs.rmSync(path.join(temporary, owner), { force: true });
+      fs.rmdirSync(temporary);
+    }
+  }
+  return () => {
+    fs.unlinkSync(path.join(lock, owner));
+    try { fs.rmdirSync(lock); } catch (error) {
+      if (!LOCK_RETRY.has(error.code)) throw error;
+    }
+  };
+}
+
+function runInTx(db, fn) {
+  if (db.isTransaction) return fn();
+  for (let attempt = 0; ; attempt++) {
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      let result;
+      try {
+        if (db.fileIdentity) verifyLocation(db);
+        result = fn();
+        if (typeof result?.then === 'function') throw new TypeError('Memory transactions must be synchronous');
+        db.exec('COMMIT');
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+      return result;
+    } catch (error) {
+      if (!isBusy(error) || db.waitForLock === false || attempt >= 6) throw error;
+      const delay = 25 * 2 ** attempt;
+      wait(delay + Math.floor(Math.random() * delay / 4));
+    }
+  }
+}
+
+function schemaVersion(db) {
+  const version = db.prepare('PRAGMA user_version').get().user_version;
+  if (version > SCHEMA_VERSION) {
+    throw memoryError('memory.unsupported_schema_version', 'Unsupported memory database schema version: ' + version);
+  }
+  return version;
+}
+
+function migrationBackup(dbPath, backupDir, version, waitForLock) {
+  fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  const target = path.join(backupDir, 'memory.v' + version + '.pre-migrate.db');
+  if (fs.existsSync(target)) return;
+  const temporary = target + '.' + randomUUID() + '.tmp';
+  try {
+    const script = "const s=require('node:sqlite');const d=new s.DatabaseSync(process.argv[1],{readOnly:true});"
+      + "s.backup(d,process.argv[2]).then(()=>d.close(),e=>{console.error(e);process.exitCode=1;});";
+    execFileSync(process.execPath, ['-e', script, dbPath, temporary], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: waitForLock ? 30_000 : 1_000, stdio: 'pipe',
+    });
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw memoryError('EBUSY', 'Memory database migration backup is busy');
+    throw error;
+  } finally { fs.rmSync(temporary, { force: true }); }
+}
+
+function connectDb(sqlite, dbPath, readOnly, waitForLock) {
+  const timeout = waitForLock ? BUSY_TIMEOUT : 0;
+  const db = new sqlite.DatabaseSync(dbPath, { readOnly, timeout });
+  try { db.exec('PRAGMA busy_timeout = ' + timeout); }
+  catch (error) { db.close(); throw error; }
+  db.waitForLock = waitForLock;
+  return db;
+}
+
+function migrate(db, version) {
+  for (let index = version; index < SCHEMA_VERSION; index++) migrations[index](db);
+  db.exec('PRAGMA user_version = ' + SCHEMA_VERSION);
+}
+
+function initialize(sqlite, dbPath, dir, backupDir, waitForLock) {
+  const unlock = acquireInitLock(dir, { waitForLock });
+  try {
+    const db = connectDb(sqlite, dbPath, false, waitForLock);
+    try {
+      const version = schemaVersion(db);
+      if (version >= SCHEMA_VERSION) return;
+      db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL');
+      runInTx(db, () => {
+        if (version > 0) migrationBackup(dbPath, backupDir ?? path.join(dir, 'backups'), version, waitForLock);
+        migrate(db, version);
+      });
+    } finally { db.close(); }
+  } finally { unlock(); }
+}
+
+function quickCheck(db) {
+  const check = db.prepare('PRAGMA quick_check(1)').get()?.quick_check;
+  if (check !== 'ok') throw Object.assign(memoryError('memory.db_corrupt', 'Memory database quick check failed'), { errcode: 11 });
+}
+
+function unavailable(dbPath, reason, error) {
+  return { available: false, dbPath, dir: path.dirname(dbPath), reason, error, close() {} };
+}
+
+const defaultSpoolDir = dbPath => dbPath === ':memory:' ? null : path.basename(dbPath) === 'memory.db'
+  ? path.dirname(dbPath) : path.join(path.dirname(dbPath), path.parse(dbPath).name);
+const recoveryMarkerOf = dbPath => dbPath + '.recovering';
+
+function verifyLocation(db) {
+  const previous = db.fileIdentity;
+  const current = fs.statSync(db.dbPath, { bigint: true, throwIfNoEntry: false });
+  if (!current || current.dev !== previous.dev || current.ino !== previous.ino || fs.existsSync(recoveryMarkerOf(db.dbPath))) {
+    throw Object.assign(memoryError('memory.db_replaced', 'Memory database changed on disk; reopen it'), { errcode: 8 });
+  }
+}
+
+function openMemoryDb(dbPath, {
+  readOnly = false, env = process.env, quickCheck: verify = false, spoolDir = defaultSpoolDir(dbPath),
+  backupDir = spoolDir && path.join(spoolDir, 'backups'), drain = true, inspectRecovery = false, waitForLock = true,
+} = {}) {
+  const sqlite = loadSqlite(env);
+  const unavailableAt = (reason, error) => ({ ...unavailable(dbPath, reason, error), spoolDir, backupDir });
+  if (!sqlite) return unavailableAt(env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' ? 'ssh_memory_on_desktop' : 'node_sqlite_unavailable');
+  let db;
+  try {
+    if (dbPath === ':memory:') {
+      db = new sqlite.DatabaseSync(dbPath);
+      runInTx(db, () => migrate(db, 0));
+      return Object.assign(db, { available: true, dbPath, dir: spoolDir, readOnly, spoolDir, backupDir, db });
+    }
+    if (!inspectRecovery && fs.existsSync(recoveryMarkerOf(dbPath))) return unavailableAt('memory_db_corrupt');
+    if (!fs.existsSync(dbPath)) {
+      if (readOnly) return unavailableAt('memory_db_missing');
+      initialize(sqlite, dbPath, path.dirname(dbPath), backupDir, waitForLock);
+    }
+    db = connectDb(sqlite, dbPath, readOnly, waitForLock);
+    if (schemaVersion(db) < SCHEMA_VERSION) {
+      db.close(); db = null;
+      if (readOnly) return unavailableAt('memory_schema_initializing');
+      initialize(sqlite, dbPath, path.dirname(dbPath), backupDir, waitForLock);
+      db = connectDb(sqlite, dbPath, false, waitForLock);
+    }
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 1000');
+    if (!readOnly) db.exec('PRAGMA synchronous = FULL');
+    if (verify) quickCheck(db);
+    const fileIdentity = fs.statSync(dbPath, { bigint: true });
+    Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
+    if (!readOnly && drain && spoolDir && hasPending(spoolDir)) {
+      const { applySpoolOperation } = require('./write.cjs');
+      db.spoolResult = drainSpool(db, spoolDir, (op, payload) => applySpoolOperation(db, op, payload));
+    }
+    return db;
+  } catch (error) {
+    db?.close();
+    if (!isStorageError(error)) throw error;
+    return unavailableAt(isCorruption(error) ? 'memory_db_corrupt' : 'memory_db_unavailable', error);
+  }
+}
+
+function isUnavailable(db) {
+  return !db || db.available === false;
+}
+
+function syncDirectory(dir) {
+  if (process.platform === 'win32') return;
+  const fd = fs.openSync(dir, 'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+let lastSpoolTime = 0, spoolSequence = 0;
+function spoolWrite(dir, op, payload, id = randomUUID()) {
+  const folder = path.join(dir, 'pending-writes');
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  // Keep dependent writes in order even when one process queues several in the same millisecond.
+  const at = Math.max(Date.now(), lastSpoolTime);
+  spoolSequence = at === lastSpoolTime ? spoolSequence + 1 : 0;
+  lastSpoolTime = at;
+  const file = path.join(folder, String(at).padStart(13, '0') + '-' + process.pid + '-' + String(spoolSequence).padStart(8, '0') + '-' + id + '.json');
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ version: 1, id, op, payload }) + '\n');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(temporary, file);
+    syncDirectory(folder);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+  return file;
+}
+
+function filesIn(dir) {
+  try { return fs.readdirSync(dir, { withFileTypes: true }).filter(item => item.isFile() && item.name.endsWith('.json')).map(item => item.name).sort(); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+
+function hasPending(dir) {
+  try { return filesIn(path.join(dir, 'pending-writes')).length > 0; } catch { return false; }
+}
+
+function rememberWrite(db, id) {
+  const inserted = rowStatement(db, 'INSERT INTO memory_writes(id) VALUES (?) ON CONFLICT(id) DO NOTHING RETURNING seq').get(id);
+  return inserted?.seq ?? rowStatement(db, 'SELECT seq FROM memory_writes WHERE id=?').get(id).seq;
+}
+
+function archiveWrite(dir, file, seq) {
+  try {
+    const folder = path.join(dir, 'recovery-writes');
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const name = String(seq).padStart(16, '0') + '-' + path.basename(file);
+    fs.renameSync(file, path.join(folder, name));
+    syncDirectory(folder);
+    syncDirectory(path.dirname(file));
+  } catch {
+    // A committed write may stay in pending-writes. Its receipt makes a retry harmless.
+  }
+}
+
+function replayFiles(db, dir, folder, apply, archive) {
+  let files;
+  const result = { applied: 0, failed: 0 };
+  try { files = filesIn(folder); } catch { return { applied: 0, failed: 1 }; }
+  do {
+    const failed = [];
+    for (const name of files) {
+      const file = path.join(folder, name);
+      try {
+        const item = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (item.version !== 1 || typeof item.id !== 'string' || typeof item.op !== 'string') throw new Error('Invalid memory spool entry');
+        const { seq, applied } = runInTx(db, () => {
+          const known = db.prepare('SELECT seq FROM memory_writes WHERE id=?').get(item.id);
+          if (known) return { seq: known.seq, applied: false };
+          apply(item.op, item.payload);
+          return { seq: rememberWrite(db, item.id), applied: true };
+        });
+        if (archive) archiveWrite(dir, file, seq);
+        if (applied) result.applied++;
+      } catch (error) {
+        if (error.code !== 'ENOENT') failed.push(name);
+      }
+    }
+    result.failed = failed.length;
+    if (failed.length >= files.length) break;
+    files = failed;
+  } while (files.length > 0);
+  return result;
+}
+
+function drainSpool(db, dir, apply) {
+  return isUnavailable(db) ? { applied: 0, failed: 0 } : replayFiles(db, dir, path.join(dir, 'pending-writes'), apply, true);
+}
+
+function replayRecoveryWrites(db, dir, apply) {
+  return replayFiles(db, dir, path.join(dir, 'recovery-writes'), apply, false);
+}
+
+const bytes = text => Buffer.byteLength(text, 'utf8');
+
+function prefixBytes(text, max) {
+  const buf = Buffer.from(text);
+  if (buf.length <= max) return text;
+  let end = Math.max(0, max);
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString('utf8');
+}
+
+const rowStatements = new WeakMap();
+
+function rowStatement(db, sql) {
+  let statements = rowStatements.get(db);
+  if (!statements) { statements = new Map(); rowStatements.set(db, statements); }
+  if (!statements.has(sql)) {
+    if (statements.size >= 100) statements.delete(statements.keys().next().value);
+    statements.set(sql, db.prepare(sql));
+  }
+  return statements.get(sql);
+}
+
+function batchChangedPaths(db, fn) {
+  db.exec("INSERT INTO meta(key,value,updated_at) VALUES('memory.defer_changed_paths','1',0)");
+  const changed = new Set();
+  fn(changed);
+  const update = db.prepare(indexSql('change', '?'));
+  for (const id of changed) update.run(id);
+  db.exec("DELETE FROM meta WHERE key='memory.defer_changed_paths'");
+}
+
+function insertRow(db, table, row, { duplicate = false } = {}) {
+  const columns = Object.keys(row);
+  const sql = 'INSERT INTO ' + table + ' (' + columns.join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')';
+  return rowStatement(db, sql + (duplicate ? ' ON CONFLICT DO NOTHING' : '')).run(...Object.values(row)).changes;
+}
+
+function updateRow(db, table, id, row) {
+  const columns = Object.keys(row);
+  if (!columns.length) return;
+  rowStatement(db, 'UPDATE ' + table + ' SET ' + columns.map(key => key + '=?').join(',') + ' WHERE id=?').run(...Object.values(row), id);
+}
+
+const getRow = (db, table, id) => id == null ? undefined : rowStatement(db, 'SELECT * FROM ' + table + ' WHERE id=?').get(id);
+const posixPath = file => typeof file === 'string' ? file.replaceAll('\\', '/').replace(/^\.\//, '') : null;
+
+function projectPath(file) {
+  const normalized = posixPath(file);
+  if (!normalized || /^\/|^[a-z]:/i.test(normalized) || normalized.split('/').some(part => !part || part === '..' || part === '.')) return null;
+  return normalized;
+}
+
+module.exports = {
+  SCHEMA_VERSION, isSqliteAvailable, resolveDbPath, openMemoryDb, runInTx, spoolWrite, drainSpool,
+  acquireInitLock, archiveWrite, batchChangedPaths, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
+  posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite, replayRecoveryWrites, updateRow,
+};

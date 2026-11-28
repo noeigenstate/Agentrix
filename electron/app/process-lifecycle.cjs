@@ -40,7 +40,11 @@ function quitSteps(host) {
   const run = operation => {
     try {
       const result = operation();
-      if (result && typeof result.then === 'function') drains.push(Promise.resolve(result).catch(report));
+      if (result && typeof result.then === 'function') {
+        const drain = Promise.resolve(result).catch(report);
+        drains.push(drain);
+        return drain;
+      }
     } catch (error) { report(error); }
   };
   run(disposeDispatchInbox);
@@ -51,7 +55,7 @@ function quitSteps(host) {
   run(() => fileOperations?.cancel());
   run(() => routing?.close());
   host.quitting = true;
-  run(() => nativeSessions?.close());
+  const nativeDrain = run(() => nativeSessions?.close());
   run(() => claudeRuntime?.close());
   run(() => updateManager?.dispose());
   run(() => projectAccounts.close());
@@ -73,7 +77,16 @@ function quitSteps(host) {
     path.join(fs.realpathSync(path.dirname(runtimeDir)), path.basename(runtimeDir))));
   run(() => dashboard.waitForQuit());
   run(() => labWindow?.waitForQuit());
+  if (host.flushMemory) run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain));
   return drains;
+}
+
+async function flushMemoryOnQuit(flush, nativeDrain) {
+  const deadline = Date.now() + 1500;
+  let timer;
+  try { await Promise.race([nativeDrain, new Promise(resolve => { timer = setTimeout(resolve, 250); })]); }
+  finally { clearTimeout(timer); }
+  await flush(Math.max(1, deadline - Date.now()));
 }
 
 function registerQuit(host) {

@@ -23,6 +23,8 @@ const { PLAIN_REPLIES } = require('../integration/dispatch.cjs');
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
 const session = '22222222-2222-4222-8222-222222222222';
+const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result'];
+const checkReuseRule = '- Use check_result before running a check. Do not rerun a check that already has a result for the same code state.\n';
 const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 
 test('Antigravity routing clears the prior turn and never borrows the configured model', () => {
@@ -369,7 +371,8 @@ test('Codex receives stdin/argv/cwd and reads its rollout for routing and final 
   assert.equal(policy.sandbox, 'danger-full-access'); assert.equal(policy.approvalPolicy, 'untrusted'); assert.equal(policy.serviceTier, 'fast');
   assert.equal(policy.config.model_reasoning_effort, 'max');
   assert.deepEqual(policy.config.mcp_servers.agentrix_role.args.slice(1, 3), ['mcp-role', start.id]);
-  assert.deepEqual(policy.config.mcp_servers.agentrix_role.tools, { finish_role: { approval_mode: 'approve' } });
+  assert.deepEqual(policy.config.mcp_servers.agentrix_role.tools,
+    Object.fromEntries(expectedRoleTools.map(name => [name, { approval_mode: 'approve' }])));
   assert.equal(capture.requests.find(request => request.method === 'turn/start' && request.params.threadId).params.input.at(-1).type, 'localImage');
   assert.ok(!log.includes('[dispatch]'));
   assert.equal(await fs.readFile(path.join(f.directory, 'codex/config.toml'), 'utf8'), 'service_tier = "flex"\n');
@@ -1252,6 +1255,7 @@ test('small role briefs trim context by permission and preserve the default byte
   // Pin the rest of the default brief without the shared rules.
   const withoutSharedRules = options => render(options).toString()
     .replace(`\n\n${PLAIN_REPLIES}\n\n# Task`, '\n\n# Task')
+    .replace(checkReuseRule, '')
     .replace(/^- Skip a named skill.*\n/m, '').replace(/^- Never ask the user\.[\s\S]*?(?=^- Report )/m, '');
   assert.deepEqual([read, write].map(options => createHash('sha256').update(withoutSharedRules(options)).digest('hex')),
     ['1ef644f7351015340074b31ed83469cd9b547bf76c29cb092305b06887319c01', 'a8017df3f69166a20ef0a42ce81c36b86fd864199b369bddc56ec0de1f2a89d4']);
@@ -1284,6 +1288,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
     for (const text of [codex, claude]) {
       assert.match(text, /same account and permissions as the orchestrator and can access the network/);
       assert.match(text, /Do not commit, push, or run git reset --hard. Do not change files outside the project/);
+      assert.ok(text.includes(checkReuseRule));
       assert.match(text, /^- Never ask the user\. Finish independent work\. Record exact refusals in finish_role\.needsApproval\./m);
       assert.match(text, /Decide implementation.+one line.+smaller.+other/);
       assert.match(text, /(?:options.+effects.+recommendation.+finish_role\.needsDecision|finish_role\.needsDecision.+options.+effects.+recommendation)/);
@@ -1330,7 +1335,9 @@ test('standing rules inline bounded standards for normal briefs and keep referen
   const oversized = section({ allow: ['src/**'] });
   assert.match(oversized, references);
   assert.doesNotMatch(oversized, /# Code standards|汉/);
-  assert.ok(Buffer.byteLength(oversized) < 1600, `the reference section stays short (${Buffer.byteLength(oversized)})`);
+  assert.ok(oversized.includes(checkReuseRule));
+  const referenceBytes = Buffer.byteLength(oversized.replace(checkReuseRule, ''));
+  assert.ok(referenceBytes < 1600, `the reference section stays short apart from the check reuse rule (${referenceBytes})`);
   await fs.unlink(path.join(directory, extension));
   const codex = '.codex/skills/code-standard/SKILL.md';
   await fs.mkdir(path.dirname(path.join(directory, codex)), { recursive: true });
@@ -1349,7 +1356,7 @@ test('a read-only Claude headless role disables writing tools and detects tracke
   assert.equal(value('--permission-mode'), 'dontAsk');
   const shell = process.platform === 'win32' ? ',PowerShell' : '';
   assert.equal(value('--tools'), 'Read,Glob,Grep,LS,Bash' + shell);
-  assert.equal(value('--allowedTools'), 'Bash' + shell + ',mcp__agentrix_role__finish_role');
+  assert.equal(value('--allowedTools'), ['Bash' + shell, ...expectedRoleTools.map(name => 'mcp__agentrix_role__' + name)].join(','));
   assert.ok(args.includes('--strict-mcp-config'));
   assert.ok(value('--disallowedTools').split(',').includes('Bash(git commit *)'));
   assert.ok(value('--disallowedTools').split(',').includes('Write'));

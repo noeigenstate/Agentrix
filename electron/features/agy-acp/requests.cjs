@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const { workerRefusal } = require('../cli-adapters/workers.cjs');
 const { commandPhrase } = require('../../command-phrase.cjs');
-const { ROLE_SERVER, ROLE_TOOL, errorWithCode } = require('./session.cjs');
+const { ROLE_SERVER, ROLE_TOOLS, errorWithCode } = require('./session.cjs');
 
 const READ_TOOLS = new Set(['view_file', 'view_file_outline', 'view_code_item', 'list_dir', 'grep_search', 'find_by_name']);
 const EDIT_TOOLS = new Set(['write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
@@ -59,7 +59,7 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
     if (params?.sessionId !== providerSessionId() || !active() || !params.toolCall || !Array.isArray(params.options) || pending.size >= 100)
       return rpc.respond(id, { outcome: { outcome: 'cancelled' } });
     const intent = toolIntent(params.toolCall), requestId = randomUUID(), itemId = params.toolCall.toolCallId || null;
-    if (!owner && trustedRoleTool && intent.tool === ROLE_TOOL) return respond(id, params.options, 'allow');
+    if (!owner && trustedRoleTool && ROLE_TOOLS.has(intent.tool)) return respond(id, params.options, 'allow');
     if (owner && spec.permissions !== 'ask') return respond(id, params.options, 'allow');
     const policyReason = owner ? null : refusal(spec, intent);
     const payload = { requestId, kind: kindOf(intent.operation), blocking: true, title: 'agy 工具审批',

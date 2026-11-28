@@ -1,6 +1,6 @@
 const { deniedAction } = require('../agents/start-failure.cjs');
 const { READ_TOOLS, EDIT_TOOLS, workerPolicy } = require('../claude-runtime/decide.cjs');
-const FINISH_ROLE_TOOL = 'mcp__agentrix_role__finish_role';
+const roleMcpNames = server => (server.toolNames ?? ['finish_role']).map(name => `mcp__agentrix_role__${name}`);
 const DENIALS = {
   unsupported_tool: '此角色不允许使用该工具。',
   read_only: '此角色是只读的，不能使用编辑工具。',
@@ -23,9 +23,10 @@ function toolIntent(toolName, input, cwd) {
 function createPolicy(spec, audit = () => {}) {
   const cwd = spec.worktree || spec.cwd;
   const { refusal: check } = workerPolicy(spec.readOnly);
+  const roleTools = spec.owner === 'dispatch' && spec.roleServer ? new Set(roleMcpNames(spec.roleServer)) : null;
   return (name, input) => {
-    if (spec.owner === 'dispatch' && spec.roleServer && name === FINISH_ROLE_TOOL) {
-      const decision = { behavior: 'allow', reasonCode: 'allowed', reason: 'The role can submit its result.' };
+    if (roleTools?.has(name)) {
+      const decision = { behavior: 'allow', reasonCode: 'allowed', reason: 'The role can use its Agentrix tools.' };
       audit({ toolName: name, operation: 'report', ...decision });
       return decision;
     }
@@ -42,4 +43,4 @@ function createPolicy(spec, audit = () => {}) {
     return decision;
   };
 }
-module.exports = { createPolicy, toolIntent, workerTools, FINISH_ROLE_TOOL };
+module.exports = { createPolicy, toolIntent, workerTools, roleMcpNames };

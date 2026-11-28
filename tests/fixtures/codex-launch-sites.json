@@ -12,6 +12,10 @@
     "id": "electron/agents.cjs:deafbd7807ab5930efafd70d"
   },
   {
+    "text": "terminal.write(id, data, answer)",
+    "id": "electron/app/application-ipc.cjs:0819b847a4247f84ff757072"
+  },
+  {
     "text": "execFile(path.join(process.env.SystemRoot || 'C:\\\\Windows', 'System32/ie4uinit.exe'), ['-show'], { windowsHide: true, timeout: 5000 }, () => {})",
     "id": "electron/app/platform-startup.cjs:49ddd8fb24835a8236eeaec1"
   },
@@ -114,6 +118,10 @@
   {
     "text": "run(() => labWindow?.waitForQuit())",
     "id": "electron/app/process-lifecycle.cjs:38857967db727c07c46fabdd"
+  },
+  {
+    "text": "run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain))",
+    "id": "electron/app/process-lifecycle.cjs:b3acd1cf4182022e65235492"
   },
   {
     "text": "routing.launch(project, remote, s.skillSessionId, { agent: s.agent, started })",
@@ -396,6 +404,50 @@
     "id": "electron/features/lab-aa/container.cjs:26ab6bd89a8b508b03ea74de"
   },
   {
+    "text": "execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {\n      cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' },\n    })",
+    "id": "electron/features/memory/db.cjs:dc03dc2bba84912dbc81e568"
+  },
+  {
+    "text": "execFileSync(process.execPath, ['-e', script, dbPath, temporary], {\n      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: 30_000, stdio: 'pipe',\n    })",
+    "id": "electron/features/memory/db.cjs:d341c297cf539a2cf62ea835"
+  },
+  {
+    "text": "db.prepare('INSERT INTO memory_writes(id) VALUES (?) ON CONFLICT(id) DO NOTHING').run(id)",
+    "id": "electron/features/memory/db.cjs:57ddd85e7ad17dcbd0533182"
+  },
+  {
+    "text": "update.run(id)",
+    "id": "electron/features/memory/db.cjs:f5f9352f0ac890cf68a31e1a"
+  },
+  {
+    "text": "rowStatement(db, sql + (duplicate ? ' ON CONFLICT DO NOTHING' : '')).run(...Object.values(row))",
+    "id": "electron/features/memory/db.cjs:e4c05fafd7a79a6252230bda"
+  },
+  {
+    "text": "rowStatement(db, 'UPDATE ' + table + ' SET ' + columns.map(key => key + '=?').join(',') + ' WHERE id=?').run(...Object.values(row), id)",
+    "id": "electron/features/memory/db.cjs:7c55299f231f61e836e2b435"
+  },
+  {
+    "text": "execFile(file, args, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 10000 })",
+    "id": "electron/features/memory/git-ci-sync.cjs:ef6c56eea18396db7fc6053c"
+  },
+  {
+    "text": "db.prepare('INSERT INTO meta(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')\n      .run(key, head, Date.now())",
+    "id": "electron/features/memory/git-ci-sync.cjs:f72132e6d5014e6726e90885"
+  },
+  {
+    "text": "db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')\n    .run(key, json(value), at)",
+    "id": "electron/features/memory/import-legacy.cjs:0a797eebe2c118bfbaf459b7"
+  },
+  {
+    "text": "db.prepare('INSERT OR IGNORE INTO meta(key, value, updated_at) VALUES (?, ?, ?)').run(key, '1', Date.now())",
+    "id": "electron/features/memory/ipc.cjs:fde4ee54002e19ce4889e6f6"
+  },
+  {
+    "text": "execFileSync('git', args, {\n    cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024,\n    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },\n  })",
+    "id": "electron/features/memory/query.cjs:2b92fc4028cff345bdec0f36"
+  },
+  {
     "text": "routing?.launch?.(project, true, sessionId, { agent, started: true })",
     "id": "electron/features/native-session/host-inputs.cjs:8aa8771b40f8389cba5639de"
   },
@@ -620,8 +672,8 @@
     "id": "integration/dispatch.cjs:4cb826e3f7425925b1702275"
   },
   {
-    "text": "resolveExecutable(options.agent, commandOf({ ...effective, roleConfig }), env, claudeFile)",
-    "id": "integration/dispatch.cjs:1873dcf6e76c688644e0b963"
+    "text": "resolveExecutable(options.agent, commandOf({ ...effective, roleConfig, roleToolNames: roleServer?.toolNames }), env, claudeFile)",
+    "id": "integration/dispatch.cjs:6726b0be0ce3c6900b0a915f"
   },
   {
     "text": "launch(command.file, command.args, { cwd: options.cwd, env: workerEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,\n        detached: process.platform !== 'win32' })",

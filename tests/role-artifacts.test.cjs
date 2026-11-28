@@ -12,6 +12,7 @@ const { createRoleArtifacts, stampRoleArtifacts, trackRoleProcess, sweepRoleArti
 const { createRoleTools, serve } = require('../integration/role-tools.cjs');
 const { startDetached } = require('../integration/dispatch.cjs');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
+const { ROLE_MCP_TOOLS } = require('../electron/features/cli-adapters/workers.cjs');
 const { started, ended } = require('./helpers/dispatch-events.cjs');
 
 async function fixture(t) {
@@ -41,7 +42,7 @@ test('the role result MCP exposes one tool and stores a single versioned JSON li
   const { root } = await fixture(t), { folder } = await createRoleArtifacts(root), runId = randomUUID();
   const roleServer = roleResultServer(path.join(root, 'dispatch.cjs'), runId, folder);
   assert.deepEqual(roleServer, { command: process.execPath, args: [path.join(root, 'dispatch.cjs'), 'mcp-role', runId, folder],
-    env: { ELECTRON_RUN_AS_NODE: '1' } });
+    env: { ELECTRON_RUN_AS_NODE: '1' }, toolNames: ROLE_MCP_TOOLS });
   const roles = createRoleResultTools({ folder, runId, now: () => 123 });
   const args = { answer: '# Answer\nA line', findings: ['checked'],
     needsDecision: [{ question: 'Proceed?', options: [{ label: 'Yes', effect: 'Publish' }], recommendation: 'Yes' }],
@@ -80,7 +81,9 @@ test('Codex puts the result MCP in the read-only worker thread configuration', a
     const config = rows.find(row => row.method === 'thread/start').params;
     assert.equal(config.sandbox, 'danger-full-access');
     assert.equal(config.approvalPolicy, 'untrusted');
-    assert.deepEqual(config.config.mcp_servers, { agentrix_role: { ...roleServer, tools: { finish_role: { approval_mode: 'approve' } } } });
+    const { toolNames, ...server } = roleServer;
+    assert.deepEqual(config.config.mcp_servers, { agentrix_role: { ...server,
+      tools: Object.fromEntries(toolNames.map(name => [name, { approval_mode: 'approve' }])) } });
   } finally { await runtime.close(); }
 });
 

@@ -1,0 +1,579 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const { globRegExp } = require('../../boundaries.cjs');
+const { bytes, getRow, isCorruption, isStorageError, isUnavailable, posixPath, prefixBytes, projectPath } = require('./db.cjs');
+
+const RESPONSE_BYTES = 12 * 1024;
+const ENTRY_BYTES = 64 * 1024;
+const tables = { task: 'tasks', run: 'runs', change: 'changes', check: 'checks', bug: 'bugs', timeline: 'timeline', rule: 'rules' };
+const DONE = ['verified', 'accepted', 'failed', 'cancelled'];
+const ACTIVE = ['planned', 'queued', 'running', 'waiting', 'blocked', 'changes_requested', 'handed_back'];
+const DAY = 24 * 60 * 60 * 1000;
+const json = (value, fallback = []) => {
+  try { return JSON.parse(value) ?? fallback; } catch { return fallback; }
+};
+const placeholders = values => values.map(() => '?').join(',');
+const limitOf = (value, fallback, max, min = 1) => Number.isSafeInteger(value) ? Math.max(min, Math.min(value, max)) : fallback;
+const sizeOf = value => bytes(JSON.stringify(value));
+const pathOf = value => projectPath(posixPath(value)?.replace(/\/+$/, ''));
+const clip = (value, max = 240) => {
+  if (!value) return '';
+  const prefix = prefixBytes(value, max);
+  return prefix === value ? value : prefixBytes(prefix, max - 3) + '…';
+};
+
+function resultList(result, key) {
+  while (result[key].length && sizeOf(result) > RESPONSE_BYTES) {
+    result[key].pop();
+    result.has_more = true;
+  }
+  return result;
+}
+
+function pathBounds(file) {
+  return [file, file + '/', file + '0'];
+}
+
+const pathSql = column => '(' + column + '=? OR (' + column + '>=? AND ' + column + '<?))';
+
+function scopesOf(files) {
+  return (files || []).map(pathOf).filter(Boolean).map(file => file.includes('*')
+    ? globRegExp(file) : { test: name => name === file || name.startsWith(file + '/') });
+}
+
+function scopesIntersect(left, right) {
+  const bothLiteral = !left.includes('*') && !right.includes('*');
+  if (bothLiteral) return left === right || left.startsWith(right + '/') || right.startsWith(left + '/');
+  if (!left.includes('*') && globRegExp(right).test(left) || !right.includes('*') && globRegExp(left).test(right)) return true;
+  return globIntersection(left, right);
+}
+
+// Each glob becomes a small state graph. Walk pairs of states to find a name both patterns can match.
+function globStates(pattern) {
+  const tokens = (pattern.includes('*') ? pattern : pattern + '/**').match(/\*\*\/?|\*|./gu) || [];
+  const states = Array.from({ length: tokens.length + 1 }, () => ({ next: [], empty: [] }));
+  for (const [index, token] of tokens.entries()) {
+    const state = states[index], next = index + 1;
+    if (token === '*') {
+      state.empty.push(next);
+      state.next.push(['component', index]);
+    } else if (token.startsWith('**')) {
+      state.empty.push(next);
+      if (next === tokens.length) state.next.push(['any', index]);
+      else {
+        const loop = states.length;
+        states.push({ empty: [], next: [['any', loop], ['/', next]] });
+        state.next.push(['any', loop], ['/', next]);
+      }
+    } else state.next.push([token, next]);
+  }
+  return { states, end: tokens.length };
+}
+
+function globIntersection(left, right) {
+  const a = globStates(left), b = globStates(right);
+  const visit = [[0, 0]], seen = new Set();
+  const compatible = (x, y) => x === y || x === 'any' || y === 'any' || x === 'component' && y !== '/' || y === 'component' && x !== '/';
+  for (let i = 0; i < visit.length; i++) {
+    const [x, y] = visit[i], id = x * b.states.length + y;
+    if (seen.has(id)) continue;
+    if (x === a.end && y === b.end) return true;
+    seen.add(id);
+    for (const to of a.states[x].empty) visit.push([to, y]);
+    for (const to of b.states[y].empty) visit.push([x, to]);
+    for (const [type, to] of a.states[x].next) {
+      for (const [other, target] of b.states[y].next) if (compatible(type, other)) visit.push([to, target]);
+    }
+  }
+  return false;
+}
+
+function listActiveRules(db, allowGlobs) {
+  const rows = db.prepare(
+    "SELECT r.* FROM rules r WHERE r.status='active' AND r.confirmed_by='owner' AND NOT EXISTS ("
+    + "SELECT 1 FROM rules next WHERE next.rule_key=r.rule_key AND next.version>r.version AND next.confirmed_by='owner') ORDER BY r.created_at DESC, r.id",
+  ).all();
+  if (allowGlobs == null) return rows;
+  const allow = allowGlobs.map(pathOf).filter(Boolean);
+  return rows.filter(row => row.scope === 'project' || json(row.scope_paths_json).some(pattern => allow.some(file => scopesIntersect(pattern, file))));
+}
+
+const searchStatus = "CASE entity_type WHEN 'task' THEN (SELECT status FROM tasks WHERE id=entity_id)"
+  + " WHEN 'run' THEN (SELECT status FROM tasks WHERE id=search_index.task_id) WHEN 'check' THEN (SELECT status FROM checks WHERE id=entity_id)"
+  + " WHEN 'bug' THEN (SELECT status FROM bugs WHERE id=entity_id) WHEN 'rule' THEN (SELECT status FROM rules WHERE id=entity_id) END";
+const searchModel = "CASE entity_type WHEN 'run' THEN (SELECT observed_model FROM runs WHERE id=entity_id)"
+  + " WHEN 'change' THEN (SELECT model FROM changes WHERE id=entity_id) WHEN 'timeline' THEN (SELECT speaker_model FROM timeline WHERE id=entity_id)"
+  + " WHEN 'check' THEN (SELECT coalesce(c.actor_model,r.observed_model) FROM checks c LEFT JOIN runs r ON r.id=c.run_id WHERE c.id=entity_id)"
+  + " WHEN 'bug' THEN (SELECT found_by_model FROM bugs WHERE id=entity_id) END";
+
+const escapeLike = value => value.replace(/[\\%_]/g, '\\$&');
+
+function search(db, args = {}) {
+  const started = performance.now(), max = limitOf(args.limit, 10, 30), offset = limitOf(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
+  const terms = String(args.query ?? '').trim().split(/\s+/).filter(Boolean);
+  const fts = terms.length > 0 && terms.every(term => [...term].length >= 3);
+  const mode = fts ? 'fts5' : 'like_fallback';
+  const where = [], values = [];
+  if (fts) {
+    where.push('search_index MATCH ?');
+    values.push(terms.map(term => '"' + term.replaceAll('"', '""') + '"').join(' AND '));
+  } else {
+    for (const term of terms) {
+      const pattern = '%' + escapeLike(term) + '%';
+      where.push("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR paths LIKE ? ESCAPE '\\')");
+      values.push(pattern, pattern, pattern);
+    }
+  }
+  if (args.kinds?.length) {
+    where.push('entity_type IN (' + placeholders(args.kinds) + ')');
+    values.push(...args.kinds);
+  }
+  if (args.seat != null) { where.push('seat=?'); values.push(args.seat); }
+  if (args.since_ms != null) { where.push('occurred_at>=?'); values.push(args.since_ms); }
+  if (args.status != null) { where.push(searchStatus + '=?'); values.push(args.status); }
+  if (args.file != null) {
+    const file = pathOf(args.file);
+    if (!file) return { mode, took_ms: performance.now() - started, items: [], has_more: false };
+    where.push('EXISTS(SELECT 1 FROM json_each(search_index.paths) WHERE ' + pathSql('value') + ')');
+    values.push(...pathBounds(file));
+  }
+  const filter = where.length ? ' WHERE ' + where.join(' AND ') : '';
+  const snippet = fts ? "snippet(search_index,6,'','','…',36)" : 'substr(body,max(1,instr(lower(body),lower(?))-32),260)';
+  const columns = 'entity_type,entity_id,task_id,seat,' + searchModel + ' AS model,occurred_at,substr(title,1,260) AS title,'
+    + snippet + ' AS snippet,paths';
+  const source = fts ? 'search_index' : 'search_keys AS search_index';
+  const order = fts ? 'rank,occurred_at DESC,search_index.rowid DESC' : 'occurred_at DESC,search_index.id DESC';
+  const rows = db.prepare('SELECT ' + columns + ' FROM ' + source + filter + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?')
+    .all(...(fts ? [] : [terms[0] ?? '']), ...values, max + 1, offset);
+  const items = rows.slice(0, max).map(item => ({ ...item, title: clip(item.title), snippet: clip(item.snippet, 400), paths: json(item.paths).slice(0, 20) }));
+  return resultList({ mode, took_ms: performance.now() - started, items, has_more: rows.length > max }, 'items');
+}
+
+function entryData(db, type, id) {
+  const row = getRow(db, tables[type], id);
+  if (!row) return null;
+  switch (type) {
+    case 'task': return { ...row, depends_on: dependencies(db, id), events: db.prepare('SELECT * FROM task_events WHERE task_id=? ORDER BY seq').all(id) };
+    case 'change': return { ...row, files: db.prepare('SELECT * FROM change_files WHERE change_id=? ORDER BY file_path').all(id) };
+    case 'check': return { ...row, files: db.prepare('SELECT file_path FROM check_files WHERE check_id=? ORDER BY file_path').all(id).map(file => file.file_path) };
+    case 'bug': return {
+      ...row, files: db.prepare('SELECT * FROM bug_files WHERE bug_id=? ORDER BY file_path').all(id),
+      protections: db.prepare('SELECT * FROM bug_protections WHERE bug_id=? ORDER BY command').all(id),
+      regressions: db.prepare('SELECT * FROM bug_regressions WHERE bug_id=? ORDER BY recorded_at,id').all(id),
+      events: db.prepare('SELECT * FROM bug_events WHERE bug_id=? ORDER BY seq').all(id),
+    };
+    default: return row;
+  }
+}
+
+function getEntry(db, { entity_type, entity_id, byte_offset = 0 }) {
+  if (!Object.hasOwn(tables, entity_type) || typeof entity_id !== 'string' || !Number.isSafeInteger(byte_offset) || byte_offset < 0) return null;
+  const data = entryData(db, entity_type, entity_id);
+  if (!data) return null;
+  const base = { entity_type, entity_id }, full = { ...base, data, next_byte_offset: null };
+  if (!byte_offset && sizeOf(full) <= ENTRY_BYTES) return full;
+  const raw = Buffer.from(JSON.stringify(data));
+  if (byte_offset >= raw.length || (raw[byte_offset] & 0xc0) === 0x80) return null;
+  const tail = raw.subarray(byte_offset, byte_offset + ENTRY_BYTES + 4).toString('utf8');
+  const page = end => {
+    const part = prefixBytes(tail, end);
+    const next = byte_offset + bytes(part);
+    return { ...base, encoding: 'json', data: part, next_byte_offset: next < raw.length ? next : null };
+  };
+  let low = 0, high = Math.min(raw.length - byte_offset, ENTRY_BYTES);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (sizeOf(page(middle)) <= ENTRY_BYTES) low = middle;
+    else high = middle - 1;
+  }
+  return page(low);
+}
+
+const latestCommitSql = task => 'SELECT commit_sha FROM ('
+  + 'SELECT rowid AS seq,commit_sha,coalesce(committed_at,recorded_at) AS at FROM changes WHERE task_id=' + task + ' AND commit_sha IS NOT NULL'
+  + ' UNION ALL SELECT c.rowid,c.commit_sha,coalesce(c.committed_at,c.recorded_at) FROM change_tasks ct JOIN changes c ON c.id=ct.change_id'
+  + ' WHERE ct.task_id=' + task + ' AND c.commit_sha IS NOT NULL) ORDER BY at DESC,seq DESC LIMIT 1';
+const latestCommit = (db, taskId) => db.prepare(latestCommitSql('?')).get(taskId, taskId)?.commit_sha ?? null;
+
+function dependencies(db, id) {
+  return db.prepare(
+    'SELECT t.id,t.status,t.title FROM task_deps d JOIN tasks t ON t.id=d.depends_on_task_id WHERE d.task_id=? ORDER BY d.created_at,t.id',
+  ).all(id);
+}
+
+function taskBoard(db, args = {}) {
+  const filters = [], values = [];
+  if (!args.include_archived) filters.push('archived=0');
+  if (args.status?.length) { filters.push('status IN (' + placeholders(args.status) + ')'); values.push(...args.status); }
+  if (args.parent_task_id != null) { filters.push('parent_task_id=?'); values.push(args.parent_task_id); }
+  if (args.seat != null) { filters.push('seat=?'); values.push(args.seat); }
+  const where = filters.length ? ' WHERE ' + filters.join(' AND ') : '';
+  const counts = Object.fromEntries(db.prepare('SELECT status,count(*) AS n FROM tasks' + where + ' GROUP BY status').all(...values).map(row => [row.status, row.n]));
+  const find = done => 'SELECT id,parent_task_id,title,seat,status,realized_state,updated_at FROM tasks' + where
+    + (where ? ' AND ' : ' WHERE ') + "status " + (done ? 'IN' : 'NOT IN') + " ('" + DONE.join("','") + "') ORDER BY updated_at DESC,id DESC LIMIT ?";
+  const rows = db.prepare(
+    'WITH active AS (' + find(false) + '), done AS (' + find(true) + '), chosen AS (SELECT * FROM active UNION ALL SELECT * FROM done)'
+    + (args.lean ? " SELECT t.*,'[]' AS deps,NULL AS run,NULL AS latest_commit,0 AS open_bugs FROM chosen t" : taskBoardDetails),
+  ).all(...values, 60, ...values, limitOf(args.include_done_limit, 10, 100, 0));
+  const tasks = rows.map(({ deps, run, ...row }) => ({
+    ...row, title: clip(row.title), depends_on: json(deps).map(dep => ({ ...dep, title: clip(dep.title) })), active_run: json(run, null),
+  }));
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  return resultList({ counts, tasks, has_more: tasks.length < total }, 'tasks');
+}
+
+const taskBoardDetails = `
+  SELECT t.*,
+    (SELECT json_group_array(json_object('id',item.id,'status',item.status,'title',substr(item.title,1,240)))
+       FROM task_deps d JOIN tasks item ON item.id=d.depends_on_task_id WHERE d.task_id=t.id) AS deps,
+    (SELECT json_object('run_id',r.id,'agent',r.agent,'model',r.observed_model,'started_at',r.started_at)
+       FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL ORDER BY r.started_at DESC,r.rowid DESC LIMIT 1) AS run,
+    (${latestCommitSql('t.id')}) AS latest_commit,
+    (SELECT count(*) FROM bugs b WHERE (b.introduced_by_task_id=t.id OR b.fixed_by_task_id=t.id)
+       AND b.status IN ('open','investigating')) AS open_bugs
+    FROM chosen t
+`;
+
+function getMyTask(db, binding) {
+  const run = getRow(db, 'runs', binding?.runId);
+  if (!run || run.task_id !== binding?.taskId || binding?.seat != null && run.seat !== binding.seat) return null;
+  const task = getRow(db, 'tasks', run.task_id);
+  const { description, allow_globs_json, ...card } = task;
+  const result = {
+    ...card, title: clip(card.title), task_id: task.id, description: clip(description, 5 * 1024), allow: json(run.allow_globs_json ?? allow_globs_json),
+    depends_on: dependencies(db, task.id).map(dep => ({ ...dep, title: clip(dep.title, 160), latest_commit: latestCommit(db, dep.id) })),
+    latest_commit: latestCommit(db, task.id),
+    run: { id: run.id, seat: run.seat, agent: run.agent, model: run.observed_model, started_at: run.started_at, ended_at: run.ended_at },
+  };
+  return resultList(resultList(result, 'depends_on'), 'allow');
+}
+
+function fileHistory(db, args = {}) {
+  const max = limitOf(args.limit, 15, 50), filters = [], values = [];
+  if (args.path != null) {
+    const file = pathOf(args.path);
+    if (!file) return { entries: [], has_more: false };
+    filters.push('c.id IN (SELECT change_id FROM change_files WHERE ' + pathSql('file_path')
+      + ' UNION SELECT change_id FROM change_files WHERE ' + pathSql('old_path') + ')');
+    values.push(...pathBounds(file), ...pathBounds(file));
+  }
+  if (args.task_id != null) {
+    filters.push('(c.task_id=? OR c.id IN (SELECT change_id FROM change_tasks WHERE task_id=?))');
+    values.push(args.task_id, args.task_id);
+  }
+  const where = filters.length ? ' WHERE ' + filters.join(' AND ') : '';
+  const rows = db.prepare(
+    'SELECT c.id AS change_id,c.task_id,t.title AS task_title,c.run_id,c.seat,c.agent,c.model,c.change_kind,c.commit_sha,c.commit_subject,'
+    + 'c.attribution_confidence,t.realized_state,c.recorded_at FROM changes c LEFT JOIN tasks t ON t.id=c.task_id'
+    + where + ' ORDER BY c.recorded_at DESC,c.rowid DESC LIMIT ?',
+  ).all(...values, max + 1);
+  const entries = rows.slice(0, max).map(row => {
+    const files = db.prepare('SELECT file_path,old_path,op,lines_added,lines_deleted FROM change_files WHERE change_id=? ORDER BY file_path LIMIT 26').all(row.change_id);
+    const checks = args.include_checks === false ? {} : db.prepare(
+      "SELECT count(*) FILTER (WHERE status='pass') AS passed,count(*) FILTER (WHERE status IN ('fail','error')) AS failed,"
+      + "count(*) FILTER (WHERE status='skipped') AS skipped FROM checks WHERE change_id=? OR run_id=? OR commit_sha=?",
+    ).get(row.change_id, row.run_id, row.commit_sha);
+    const bugs = args.include_bugs === false ? [] : db.prepare(
+      'SELECT id,title,status,severity FROM bugs WHERE introduced_by_change_id=? OR fixed_by_change_id=? OR introduced_by_commit=? OR fixed_by_commit=?'
+      + ' ORDER BY updated_at DESC,id LIMIT 10',
+    ).all(row.change_id, row.change_id, row.commit_sha, row.commit_sha).map(bug => ({ ...bug, title: clip(bug.title) }));
+    return { ...row, task_title: clip(row.task_title) || null, commit_subject: clip(row.commit_subject) || null, files: files.slice(0, 25),
+      files_truncated: files.length > 25, checks: { passed: 0, failed: 0, skipped: 0, ...checks }, bugs };
+  });
+  return resultList({ entries, has_more: rows.length > max }, 'entries');
+}
+
+function fingerprintGit(cwd, args) {
+  return execFileSync('git', args, {
+    cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
+}
+
+function gitNames(buffer) {
+  const names = buffer.toString('utf8');
+  if (!Buffer.from(names).equals(buffer)) throw new Error('Unsupported Git filename encoding');
+  return names.split('\0').filter(Boolean);
+}
+
+function fingerprintFiles(root) {
+  const files = new Map();
+  const records = gitNames(fingerprintGit(root, ['ls-files', '-t', '--stage', '--cached', '--others', '--exclude-standard', '-z']));
+  for (const record of records) {
+    if (record.startsWith('? ')) {
+      const file = record.slice(2);
+      if (!files.has(file)) files.set(file, {});
+      continue;
+    }
+    const end = record.indexOf('\t');
+    const [mode, object, stage] = record.slice(2, end).split(' ');
+    if (stage !== '0') throw new Error('Unmerged code state');
+    files.set(record.slice(end + 1), { mode, object });
+  }
+  return files;
+}
+
+function digestFile(file, stat) {
+  const digest = createHash('sha256');
+  if (stat.size <= 32n * 1024n * 1024n) {
+    digest.update(fs.readFileSync(file));
+  } else {
+    const fd = fs.openSync(file, 'r'), buffer = Buffer.allocUnsafe(128 * 1024);
+    try {
+      for (let count; (count = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) digest.update(buffer.subarray(0, count));
+    } finally { fs.closeSync(fd); }
+  }
+  return digest.digest('hex');
+}
+
+function fingerprintItem(root, file, indexed) {
+  const absolute = path.join(root, file);
+  const stat = fs.lstatSync(absolute, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return ['missing', null];
+  let part;
+  if (indexed.mode === '160000' && stat.isDirectory()) {
+    const isCheckout = fs.lstatSync(path.join(absolute, '.git'), { throwIfNoEntry: false });
+    const result = isCheckout ? codeFingerprint(absolute) : 'gitlink:' + indexed.object;
+    if (!result) throw new Error('Indeterminate submodule code state');
+    part = ['submodule', result];
+  } else if (stat.isSymbolicLink()) part = ['symlink', fs.readlinkSync(absolute, { encoding: 'buffer' }).toString('hex')];
+  else if (stat.isFile()) {
+    const executable = process.platform === 'win32' ? indexed.mode === '100755' : (stat.mode & 0o111n) !== 0n;
+    part = [executable ? 'executable' : 'regular', digestFile(absolute, stat)];
+  } else throw new Error('Unsupported working-tree entry');
+  const after = fs.lstatSync(absolute, { bigint: true });
+  if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) {
+    throw new Error('A file changed while reading the code state');
+  }
+  return part;
+}
+
+function codeFingerprint(cwd, gitRoot) {
+  try {
+    if (!cwd || /^ssh:\/\//.test(cwd)) return null;
+    const root = gitRoot ?? fingerprintGit(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').replace(/\r?\n$/, '');
+    const files = fingerprintFiles(root);
+    const digest = createHash('sha256');
+    for (const file of [...files.keys()].sort()) {
+      digest.update(JSON.stringify([file, ...fingerprintItem(root, file, files.get(file))]) + '\n');
+    }
+    return 'sha256-v1:' + digest.digest('hex');
+  } catch { return null; }
+}
+
+function findCheckResult(db, args = {}) {
+  const fingerprint = args.code_fingerprint ?? args.codeFingerprint ?? (args.cwd ? codeFingerprint(args.cwd) : null);
+  if (!fingerprint || typeof args.command !== 'string' || !args.command.trim()) return null;
+  const found = db.prepare(
+    "SELECT * FROM checks WHERE command=? AND code_fingerprint=? AND status IN ('pass','fail')"
+    + ' ORDER BY recorded_at DESC,rowid DESC LIMIT 1',
+  ).get(args.command, fingerprint);
+  return found ? { ...found } : null;
+}
+
+const failedCheckColumns = 'c.id,c.command,c.status,c.summary,c.recorded_at,c.code_fingerprint,c.code_fingerprint_inferred,c.run_id,c.change_id,c.commit_sha,'
+  + 'coalesce(c.task_id,r.task_id,v.task_id) AS task_id';
+const checkJoins = ' FROM checks c LEFT JOIN runs r ON r.id=c.run_id LEFT JOIN changes v ON v.id=c.change_id';
+
+function currentFailedChecks(db, fingerprint, since, limit) {
+  return db.prepare(
+    'SELECT ' + failedCheckColumns + checkJoins
+    + " WHERE c.code_fingerprint=? AND c.status IN ('fail','error') AND c.recorded_at>=?"
+    + " AND NOT EXISTS (SELECT 1 FROM checks later WHERE later.command=c.command AND later.code_fingerprint=c.code_fingerprint"
+    + " AND later.status IN ('pass','fail','error') AND (later.recorded_at>c.recorded_at OR (later.recorded_at=c.recorded_at AND later.rowid>c.rowid)))"
+    + ' ORDER BY c.recorded_at DESC,c.rowid DESC LIMIT ?',
+  ).all(fingerprint, since, limit);
+}
+
+function relatedFailures(db, args = {}) {
+  const limit = limitOf(args.limit, 10, 30), since = args.since_ms ?? 0;
+  const inBrief = Object.hasOwn(args, 'code_fingerprint');
+  const results = args.code_fingerprint ? currentFailedChecks(db, args.code_fingerprint, since, limit + 1) : [];
+  if (results.length <= limit) appendRelatedFailures(db, args, since, limit, results, inBrief);
+  return resultList({ checks: results.slice(0, limit), has_more: results.length > limit }, 'checks');
+}
+
+function appendRelatedFailures(db, args, since, limit, results, inBrief) {
+  const taskId = args.task_id ?? args.taskId ?? null;
+  const task = getRow(db, 'tasks', taskId);
+  const supplied = args.files ?? args.paths ?? args.allow ?? args.allow_globs ?? [];
+  const taskFiles = task ? db.prepare(
+    'SELECT f.file_path FROM change_files f JOIN changes h ON h.id=f.change_id WHERE h.task_id=?'
+    + ' UNION SELECT f.file_path FROM change_files f JOIN change_tasks l ON l.change_id=f.change_id WHERE l.task_id=?'
+    + ' UNION SELECT f.file_path FROM check_files f JOIN checks c ON c.id=f.check_id LEFT JOIN runs r ON r.id=c.run_id WHERE c.task_id=? OR r.task_id=?',
+  ).all(taskId, taskId, taskId, taskId).map(row => row.file_path) : [];
+  const patterns = scopesOf([...supplied, ...json(task?.allow_globs_json), ...taskFiles]);
+  const rows = db.prepare(
+    "WITH RECURSIVE wanted(id) AS (SELECT ? WHERE ? IS NOT NULL UNION SELECT d.depends_on_task_id FROM task_deps d JOIN wanted w ON w.id=d.task_id)"
+    + ' SELECT ' + failedCheckColumns
+    + ",(EXISTS(SELECT 1 FROM wanted w WHERE w.id=coalesce(c.task_id,r.task_id,v.task_id)) OR EXISTS("
+    + " SELECT 1 FROM wanted w JOIN change_tasks l ON l.task_id=w.id JOIN changes h ON h.id=l.change_id"
+    + " WHERE h.id=c.change_id OR h.commit_sha=c.commit_sha)) AS relevant"
+    + checkJoins + " WHERE c.status IN ('fail','error') AND c.recorded_at>=?"
+    + (inBrief ? ' AND c.code_fingerprint IS NULL' : '') + ' ORDER BY c.recorded_at DESC,c.rowid DESC',
+  );
+  const files = db.prepare(
+    'SELECT file_path FROM check_files WHERE check_id=? UNION SELECT file_path FROM change_files WHERE change_id=?'
+    + ' UNION SELECT f.file_path FROM change_files f JOIN changes c ON c.id=f.change_id WHERE c.run_id=? OR c.commit_sha=?',
+  );
+  const current = new Set(results.map(row => row.command));
+  for (const candidate of rows.iterate(taskId, taskId, since)) {
+    const { relevant, ...row } = candidate;
+    if (current.has(row.command)) continue;
+    const matching = relevant || patterns.length &&
+      files.all(row.id, row.change_id, row.run_id, row.commit_sha).some(file => patterns.some(pattern => pattern.test(file.file_path)));
+    if (!matching) continue;
+    results.push(row);
+    if (results.length > limit) break;
+  }
+}
+
+function protectedBugs(db, args = {}) {
+  const patterns = scopesOf(Array.isArray(args) ? args : args.files ?? args.paths ?? args.allow ?? []);
+  if (!patterns.length) return { bugs: [], has_more: false };
+  const records = db.prepare(
+    'SELECT b.id,b.title,b.status,b.severity,b.fixed_by_task_id,b.fixed_by_change_id,b.fixed_by_commit,b.updated_at FROM bugs b'
+    + " WHERE (b.status IN ('fixed','verified') OR EXISTS (SELECT 1 FROM bug_protections p WHERE p.bug_id=b.id)"
+    + " OR EXISTS (SELECT 1 FROM bug_events e WHERE e.bug_id=b.id AND e.event_kind IN ('fixed','verified')))"
+    + ' AND NOT EXISTS(SELECT 1 FROM bugs replacement WHERE replacement.supersedes_id=b.id) ORDER BY b.updated_at DESC,b.id DESC',
+  );
+  const files = db.prepare(
+    'SELECT file_path FROM bug_files WHERE bug_id=? UNION SELECT file_path FROM change_files WHERE change_id=?'
+    + ' UNION SELECT f.file_path FROM change_files f JOIN changes c ON c.id=f.change_id WHERE c.commit_sha=?',
+  );
+  const protect = db.prepare('SELECT command,check_id FROM bug_protections WHERE bug_id=? ORDER BY command');
+  const list = [], limit = limitOf(args.limit, 10, 30);
+  for (const bug of records.iterate()) {
+    const affected = files.all(bug.id, bug.fixed_by_change_id, bug.fixed_by_commit).map(item => item.file_path);
+    if (!affected.some(file => patterns.some(pattern => pattern.test(file)))) continue;
+    list.push({ ...bug, title: clip(bug.title), files: affected, protections: protect.all(bug.id) });
+    if (list.length > limit) break;
+  }
+  return resultList({ bugs: list.slice(0, limit), has_more: list.length > limit }, 'bugs');
+}
+
+function section(heading, lines, budget) {
+  if (!lines.length || budget < 8) return '';
+  const text = '## ' + heading + '\n' + lines.join('\n') + '\n';
+  return prefixBytes(text, budget).trimEnd() + '\n';
+}
+
+function contextResult(header, sections, footer, limit) {
+  const markdown = prefixBytes([header, ...sections.filter(Boolean), footer].filter(Boolean).join('\n'), limit).trimEnd();
+  return { markdown, bytes: bytes(markdown) };
+}
+
+function formatBriefFailure(check) {
+  const codeState = check.code_fingerprint_inferred ? ' (inferred code state)' : check.code_fingerprint ? '' : ' (code state unknown)';
+  return '- Failed check ' + clip(check.command, 140) + ' | ' + clip(check.summary, 100) + codeState;
+}
+
+function buildBriefContext(db, { taskId, allow = [], brief = '', small = false, code_fingerprint } = {}) {
+  const task = getRow(db, 'tasks', taskId);
+  const budget = small ? 1536 : 4096;
+  const deps = task ? dependencies(db, task.id) : [];
+  const taskLines = task ? [
+    '- ' + task.id + ' | ' + task.status + ' | ' + clip(task.title),
+    ...(task.parent_task_id ? ['- Parent task ' + task.parent_task_id] : []),
+    ...deps.map(dep => '- Depends on ' + dep.id + ' | ' + dep.status + ' | ' + (latestCommit(db, dep.id) ?? 'commit unknown') + ' | ' + clip(dep.title, 100)),
+    '- Allowed files ' + (allow.length ? allow.join(', ') : '(no file changes)'),
+  ] : [];
+  const rules = listActiveRules(db, allow).map(rule => '- ' + clip(rule.title, 150) + ': ' + clip(rule.body, 650));
+  const sections = [section('Your task', taskLines, small ? 720 : 960), section('Owner rules', rules, small ? 650 : 960)];
+  if (!small) {
+    const tasks = taskBoard(db, { status: ACTIVE, include_done_limit: 0, lean: true }).tasks.filter(item => item.id !== taskId).slice(0, 12);
+    sections.push(section('Project tasks', tasks.map(item => '- ' + item.id + ' | ' + (item.seat ?? 'unassigned') + ' | ' + item.status + ' | ' + item.title), 960));
+    const fromBrief = brief.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) || [];
+    const scopes = [...allow, ...fromBrief], history = [];
+    const state = code_fingerprint === undefined ? {} : { code_fingerprint };
+    const failures = relatedFailures(db, { task_id: taskId, files: scopes, limit: 2, ...state }).checks;
+    const protectedIssues = protectedBugs(db, { files: scopes, limit: 2 }).bugs;
+    history.push(...failures.map(formatBriefFailure));
+    for (const bug of protectedIssues) history.push('- Fixed issue ' + bug.title + ' | ' + bug.protections.map(item => item.command).join(', '));
+    for (const name of scopes.filter(file => !file.includes('*')).slice(0, 3)) {
+      for (const change of fileHistory(db, { path: name, limit: 1, include_checks: false }).entries) {
+        history.push('- ' + name + ' | ' + (change.commit_subject ?? change.change_kind));
+      }
+    }
+    if (history.length < 3 && brief) {
+      const query = brief.match(/[\p{L}\d_.-]{3,}/gu)?.slice(0, 2).join(' ');
+      if (query) for (const item of search(db, { query, kinds: ['change', 'bug', 'timeline'], limit: 2 }).items) {
+        if (item.task_id !== taskId) history.push('- ' + item.title + ' | ' + item.snippet);
+      }
+    }
+    sections.push(section('Related records', [...new Set(history)].slice(0, 5), 960));
+  }
+  return contextResult('', sections, 'Use my_task, task_board, memory_search or file_history for details.', budget);
+}
+
+function recentConversation(dialogue, budget) {
+  const heading = '## Recent conversation\n';
+  const messages = [];
+  let remaining = budget - bytes(heading);
+  for (const row of dialogue) {
+    const label = '### ' + (row.kind === 'owner_ask' ? 'Owner' : 'Orchestrator') + '\n';
+    const room = remaining - bytes(label) - 1;
+    if (room < 4) break;
+    const body = clip(row.body, 900);
+    if (messages.length && bytes(body) > room) break;
+    const message = label + clip(body, room) + '\n';
+    messages.push(message);
+    remaining -= bytes(message);
+  }
+  return messages.length ? heading + messages.reverse().join('') : '';
+}
+
+function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024 } = {}) {
+  const budget = Math.max(0, limitOf(maxBytes, 16 * 1024, 16 * 1024, 0) - 3);
+  const rules = listActiveRules(db);
+  const board = taskBoard(db, { status: [...ACTIVE, 'verified', 'accepted'], include_done_limit: 5, lean: true });
+  const bugs = db.prepare("SELECT title,status,severity FROM bugs WHERE status IN ('open','investigating') ORDER BY updated_at DESC LIMIT 12").all();
+  const checks = db.prepare("SELECT command,summary FROM checks WHERE status IN ('fail','error') AND recorded_at>=? ORDER BY recorded_at DESC LIMIT 12").all(Date.now() - 7 * DAY);
+  const dialogue = db.prepare(
+    "SELECT kind,body FROM timeline WHERE kind IN ('owner_ask','orchestrator_reply') ORDER BY occurred_at DESC,seq DESC LIMIT 12",
+  ).all();
+  if (!(rules.length || board.tasks.length || bugs.length || checks.length || dialogue.length)) return { markdown: '', bytes: 0, empty: true };
+
+  const header = '# Project memory for ' + clip(folderLabel, 240) + '\n';
+  const footer = 'Use memory_search, task_board or file_history for details.';
+  let remaining = budget - bytes(header) - bytes(footer) - 1;
+  const recent = recentConversation(dialogue, Math.min(6 * 1024 - 380, remaining - 1));
+  if (recent) remaining -= bytes(recent) + 1;
+  const summaries = [
+    ['Owner rules', rules.map(rule => '- ' + clip(rule.title, 160) + ': ' + clip(rule.body, 1000)), 3 * 1024 - 32],
+    ['Tasks', board.tasks.map(task => '- ' + task.id + ' | ' + task.status + ' | ' + task.title), 4 * 1024 - 32],
+    ['Open issues and failed checks', [
+      ...bugs.map(bug => '- ' + clip(bug.title) + ' | ' + bug.severity),
+      ...checks.map(check => '- ' + clip(check.command) + ' | ' + clip(check.summary)),
+    ], 3 * 1024 - 32],
+  ];
+  const sections = [];
+  for (const [title, lines, cap] of summaries) {
+    const part = section(title, lines, Math.min(cap, remaining - 2));
+    if (!part) continue;
+    sections.push(part);
+    remaining -= bytes(part) + 1;
+  }
+  return { ...contextResult(header, [...sections, recent], footer, budget), empty: false };
+}
+
+const reads = {
+  search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
+  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs,
+};
+
+function createMemoryReader(db) {
+  return Object.fromEntries(Object.entries(reads).map(([name, read]) => [name, (...args) => {
+    if (isUnavailable(db)) return { available: false, reason: db?.reason ?? 'memory_db_unavailable' };
+    try { return read(db, ...args); } catch (error) {
+      if (!isStorageError(error)) throw error;
+      const reason = isCorruption(error) ? 'memory_db_corrupt' : 'memory_db_unavailable';
+      if (isCorruption(error)) Object.assign(db, { available: false, reason, error });
+      return { available: false, reason };
+    }
+  }]));
+}
+
+module.exports = { createMemoryReader, codeFingerprint, formatBriefFailure };

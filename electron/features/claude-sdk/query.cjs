@@ -1,7 +1,7 @@
 const { apiEnvironment } = require('./credentials.cjs');
 const { billingIdentityError } = require('./identity.cjs');
 const { routeSettings } = require('./routing.cjs');
-const { workerTools, FINISH_ROLE_TOOL } = require('./policy.cjs');
+const { workerTools, roleMcpNames } = require('./policy.cjs');
 const { READ_ONLY_MODE, READ_ONLY_DENIED, WORKER_DENIED } = require('../claude-runtime/decide.cjs');
 const { seatHookOutput, observedAgentSeat, liveSeatMap } = require('../routing/agent-seat.cjs');
 const fs = require('node:fs');
@@ -63,6 +63,7 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
   const resultServer = worker && spec.roleServer;
   // The SDK serializes this descriptor into --mcp-config in the child's argv.
   const roleServer = spec.roleServer && { type: 'stdio', ...spec.roleServer };
+  if (resultServer) delete roleServer.toolNames;
   if (!worker && roleServer?.env) roleServer.env = Object.fromEntries(Object.entries(roleServer.env).filter(([name]) => ROLE_ENV.has(name.toUpperCase())));
   const workerDenied = readOnly ? READ_ONLY_DENIED : [...WORKER_DENIED, 'mcp__*'];
   const seatsNow = () => liveSeatMap(bootstrap) ?? spec.seatsMap;
@@ -81,7 +82,7 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
     ...(!readOnly && { allowDangerouslySkipPermissions: true }), includePartialMessages: true,
     settingSources: ['user', 'project', 'local'],
     ...(worker && { tools: workerTools(readOnly), disallowedTools: workerDenied.filter(tool => !resultServer || tool !== 'mcp__*') }),
-    ...(resultServer && { strictMcpConfig: true, allowedTools: [FINISH_ROLE_TOOL] }),
+    ...(resultServer && { strictMcpConfig: true, allowedTools: roleMcpNames(resultServer) }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: [spec.owner === 'gui' ? NATIVE_CONTEXT : IDENTITY_CONTEXT,
       spec.owner === 'gui' && !Object.entries(spec.env || process.env).some(([name, value]) => name.toUpperCase() === 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' && value === '1')
         ? 'The fork subagent runs in the background, so you can keep chatting with the user while it works.' : null,

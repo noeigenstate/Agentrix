@@ -3,18 +3,10 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  {
-    title: "面板简化",
-    text: "用量面板只显示通道和额度，打开项目就能看到额度，角色列表也和总指挥用同一种排法。",
-  },
-  { title: "agy 支持", text: "Google Antigravity CLI 可以用作原生主会话和派发角色。模型可在「模型分工」里选择，使用前请自行安装并登录 agy。" },
-  { title: "看板简化", text: "数据看板按任务的测试结果显示各模型的可靠性。" },
-  { title: "角色排序", text: "在「模型分工」里可以拖动角色卡片调整顺序。" },
-  { title: "启动入口", text: "启动项目时，可以直接选择已安装的 Antigravity。" },
-  { title: "技能归项目", text: "Agentrix 不再替你管理技能。技能放在每个项目自己的 skills 文件夹里，助手像读写其他项目文件一样读写它。", highlight: true },
-  { title: "设置简化", text: "设置移除了技能页，技能开关、触发方式、版本记录和待确认修改也一并取消。" },
-  { title: "内置规则", text: "Agentrix 启动会话时不再自动提供代码规范、界面规范和日常话回复这三份规则。" },
-  { title: "旧技能", text: "旧的共用技能还在 Agentrix 数据目录的 skills 文件夹，之前因同名被移走的项目技能还在同一数据目录的 skill-replaced 文件夹。" },
-  { title: "角色改动", text: "角色可以直接修改任务范围内的项目技能，改动会保存在项目文件里。" },
-  { title: "分工照旧", text: "总指挥模式继续按你设定的角色和模型分派任务。" },
+  { title: "协作记忆", text: "每个项目有一份共用的开发记录，任务、改动、检查结果和缺陷都记在里面，角色开工时自动拿到和自己任务有关的部分。", highlight: true },
+  { title: "不重复测", text: "角色跑过的检查会连同当时的代码状态一起记下，代码没变时，后面的角色直接看结果，不用再跑一遍。" },
+  { title: "保护修复", text: "修好的缺陷带一条保护检查，后来的改动让它失败时，那个任务会自动退回返工。" },
+  { title: "角色进展", text: "阅读视图里，总指挥调用角色的步骤改成直白的说法，例如「后端 已开始：修复登录」「等待 前端 完成」。" },
+  { title: "交接更短", text: "新会话开工前读到的近期工作摘要更短，更早的细节可以按需查询。" },
+  { title: "新项目", text: "在还没有历史的项目里发第一条消息，不再出现一次读取失败。" },
 ];

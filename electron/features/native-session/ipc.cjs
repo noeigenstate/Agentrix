@@ -25,7 +25,11 @@ function registerIpc({ handle, router, settings, claude, remoteModels }) {
     assert(id(terminalId) && adapterOf(agent)?.nativePolicy.remoteProcessOptions);
     return remoteModels(terminalId, agent);
   });
-  handle('native:send', (terminalId, runtimeSessionId, clientMessageId, value, images) => { binding(terminalId, runtimeSessionId); assert(id(clientMessageId) && text(value, 262144, !!images?.length) && validImages(images)); return router.send(terminalId, runtimeSessionId, { clientMessageId, text: value, images }); });
+  handle('native:send', (terminalId, runtimeSessionId, clientMessageId, value, images) => {
+    binding(terminalId, runtimeSessionId);
+    assert(id(clientMessageId) && text(value, 262144, !!images?.length) && validImages(images));
+    return router.send(terminalId, runtimeSessionId, { clientMessageId, text: value, images }, 'owner');
+  });
   handle('native:interrupt', (terminalId, runtimeSessionId) => { binding(terminalId, runtimeSessionId); return router.interrupt(terminalId, runtimeSessionId); });
   handle('native:stop', (terminalId, runtimeSessionId) => { binding(terminalId, runtimeSessionId); return router.stop(terminalId, runtimeSessionId); });
   handle('native:answer', (terminalId, runtimeSessionId, requestId, answer) => {

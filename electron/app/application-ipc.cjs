@@ -7,6 +7,7 @@ function registerApplicationIpc(host) {
     allowEditorClose, liveTerminalCount, registerFilesIpc, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
     send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc, registerWindowIpc, requestQuit } = host;
   const { handle, listen } = createIpcAdapter({ ipcMain, getWindow: () => host.window, devUrl, t, report });
+  host.registerMemoryIpc?.({ handle, findProject, openProjectMemory: host.openProjectMemory, broadcast });
   if (nativeSessions) nativeSessions.register(handle);
   else registerUnavailableNative(handle);
   registerTitlebarState(host, listen);
@@ -14,7 +15,10 @@ function registerApplicationIpc(host) {
   workerTerminals.register({ handle, listen, getWebContents: () => host.window?.webContents, report });
   registerAgentsIpc({ handle, agents, openExternal: url => shell.openExternal(url), getSession: id => sessions.get(id), findProject,
     routingOwned: projectId => routing.routingOwned(projectId),
-    gradeDelivery: (grade, project, session) => dashboard.grade(grade, project, session),
+    gradeDelivery: (grade, project, session) => {
+      dashboard.grade(grade, project, session);
+      host.recordGrade?.(grade, project, session);
+    },
     readingPage: (id, request) => readingHistory.page(id, request.key, request.cursor),
     // The legacy reply IPC remains inert; no planner relay requests are emitted.
     listAgentCommands, interventions, relayResult() {}, t });
@@ -27,7 +31,9 @@ function registerApplicationIpc(host) {
   registerAppWorkspace(host, handle);
   host.filesIpc = registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell,
     getActiveFileTree: () => host.activeFileTree, setActiveFileTree: value => { host.activeFileTree = value; }, setActiveTerminal: value => { host.activeTerminal = value; }, send });
-  registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEditor, allowEditorClose, getWindow: () => host.window, dialog, t });
+  registerGitIpc({ handle, findProject, projectGit,
+    setBranch: (id, branch) => { setBranch(id, branch); if (branch) host.syncProjectCommits?.(store.findTerminal(id)?.project); },
+    affectsEditor, allowEditorClose, getWindow: () => host.window, dialog, t });
   registerVoiceIpc({ handle, voiceManager });
   registerEditorIpc({ handle, listen });
   registerReadingIpc(host, handle);
@@ -157,10 +163,26 @@ function registerAgentLaunch(host, handle) {
   });
 }
 
+function observeOwnerTerminalWrites(listen, sessions, now = Date.now) {
+  return (channel, callback) => listen(channel, channel !== 'terminal:write' ? callback : (id, data, answer) => {
+    const s = sessions.get(id), previous = s?.submissions?.sent, mixed = s?.memoryMixedInput;
+    const result = callback(id, data, answer);
+    const sent = s?.submissions?.sent;
+    if (s && !s.submissions?.hasText) s.memoryMixedInput = false;
+    if (!s?.cliActive || s.nativeStructured || answer === true || !sent?.length || previous === sent || mixed) return result;
+    const at = now();
+    s.memoryOwnerSubmissions = (s.memoryOwnerSubmissions ?? []).filter(item => item.at >= at - 30000);
+    for (const text of sent) if (text && text.length < 4000) s.memoryOwnerSubmissions.push({ text, at });
+    s.memoryOwnerSubmissions = s.memoryOwnerSubmissions.slice(-64);
+    return result;
+  });
+}
+
 function registerAppTerminal(host, { handle, listen }) {
   const { registerTerminalIpc, findProject, sessions, nativeSpecs, startTerminal, claudeConfigDir, writeFileAtomic,
     store, fs, handoffFile, confirmTerminalClose, restorePlans, disposeTerminal, startupErrors, broadcast, scheduleState, applyActivity, pollAfterSubmission, send } = host;
-  return registerTerminalIpc({ handle, listen, findProject, getSession: id => sessions.get(id), hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal,
+  const terminal = registerTerminalIpc({ handle, listen: observeOwnerTerminalWrites(listen, sessions), findProject,
+    getSession: id => sessions.get(id), hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal,
     fastSettings: { claudeConfigDir, writeFileAtomic, onQuit: fn => host.app?.once('will-quit', fn),
       report: error => { console.error('Fast settings:', error.message); host.report?.(error); } },
     addTerminal: id => store.addTerminal(id), removeTerminal: id => { store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {}); },
@@ -168,7 +190,16 @@ function registerAppTerminal(host, { handle, listen }) {
     disposeTerminal, clearStartupError: id => startupErrors.delete(id), broadcast, getProjectById: id => store.projects.find(p => p.id === id),
     acknowledgeProject: id => store.acknowledge(id), expectCompletion: id => store.expectCompletion(id), scheduleState, applyActivity, pollAfterSubmission, send,
     getActiveTerminal: () => host.activeTerminal, setActiveTerminal: value => { host.activeTerminal = value; }, setActiveFileTree: value => { host.activeFileTree = value; } });
+  return { ...terminal, write(id, data, answer) {
+    const s = sessions.get(id);
+    const result = terminal.write(id, data, answer);
+    if (s) {
+      s.memoryMixedInput = s.submissions?.hasText === true;
+      s.memoryOwnerSubmissions = [];
+    }
+    return result;
+  } };
 }
 
 module.exports = { registerApplicationIpc, registerCallFile, registerTitlebarState, registerImageSave, registerAgentLaunch,
-  registerAppTerminal, registerAppWorkspace, removeProject };
+  registerAppTerminal, registerAppWorkspace, removeProject, observeOwnerTerminalWrites };

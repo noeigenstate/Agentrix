@@ -153,7 +153,10 @@ test('worktrees share team state and outside git the helper behaves as before', 
   const plain = await start(f, { cwd: f.runtime, edits: [['a.js', 'outside git']] });
   const result = await output(plain), captured = await json(plain.capture);
   assert.equal(result.code, 0); assert.match(result.stdout, /scope unchecked/); assert.doesNotMatch(result.stdout, / · roundtable /);
-  assert.equal(captured.brief, briefOf({ cwd: f.runtime, allow: ['src/a.js'] }, Buffer.from('Whole plan.\n')).toString());
+  assert.match(captured.brief, /^## Your task\n- [\da-f-]+ \| queued \| Task A\n- Allowed files src\/a\.js/);
+  const scope = captured.brief.indexOf('# Files you may change');
+  assert.ok(scope > 0);
+  assert.equal(captured.brief.slice(scope), briefOf({ cwd: f.runtime, allow: ['src/a.js'] }, Buffer.from('Whole plan.\n')).toString());
   assert.doesNotMatch(captured.brief, /# Project memory|# Working now|# Roundtable before work/);
   assert.match(briefOf({ cwd: f.runtime, allow: [] }, Buffer.from('plain')).toString(), /# Plain replies[\s\S]*# Task\n\nplain$/);
 });
@@ -168,7 +171,7 @@ test('a scoped build starts while a worker with overlapping scope is still runni
   assert.deepEqual(entries.map(entry => entry.pid).sort(), [first.child.pid, second.child.pid].sort());
   assert.ok(entries.every(entry => entry.allow[0] === 'src/a.js'));
   assert.notEqual(entries.find(entry => entry.title === 'First').pid, (await json(first.capture)).pid);
-  assert.match((await json(second.capture)).brief, /# Working now[\s\S]*First.*src\/a\.js/);
+  assert.match((await json(second.capture)).brief, /## Project tasks\n- [\da-f-]+ \| unassigned \| running \| src\/a\.js \| First/);
   for (const worker of [first, second]) await worker.release();
   for (const worker of [first, second]) assert.equal((await output(worker)).code, 0);
   assert.deepEqual(team.live(), []);

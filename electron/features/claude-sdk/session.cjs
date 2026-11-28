@@ -54,7 +54,10 @@ function createClaudeSession(spec, emit, dependencies) {
   };
   const setState = (next, reason = null) => { state = next; publish('session.state', { state, reason }); };
   const requests = createRequests({ publish, state: next => { if (!closed && !stopping) setState(next); } });
-  const normalize = createNormalizer(publish, clean), policy = createPolicy(spec, audit);
+  const captureReply = emit.captureReply && ((itemId, update) => {
+    emit.captureReply(turnId, itemId, typeof update.text === 'string' ? { ...update, text: clean(update.text) } : update);
+  });
+  const normalize = createNormalizer(publish, clean, captureReply), policy = createPolicy(spec, audit);
   function publishRouting(run, observed) {
     if (observed === run.routingObserved) return;
     run.routingObserved = observed;

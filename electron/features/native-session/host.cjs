@@ -7,7 +7,7 @@ const { expireQuotaWindows } = require('./usage.cjs');
 function roleEnded(deps, s, project, event) {
   if (!s?.nativeStructured || !s.nativeRuntimeSessionId || !deps.routing?.seatsInfo(project.id)?.conductor) return;
   const text = `[Agentrix] Role run ${event.id} has ended (${event.reason}${event.exitCode == null ? '' : `, exit ${event.exitCode}`}). Read it with role_result and report to the owner.`;
-  deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId: deps.randomUUID(), text }).catch(deps.report);
+  deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId: deps.randomUUID(), text }, 'system').catch(deps.report);
 }
 
 // The owner switched a running session's mode. A native session hears it as its next message; Claude Code in a terminal
@@ -17,7 +17,8 @@ function tellMode(deps, s, project) {
   const delivery = deps.adapterOf(s.agent)?.notes.message(text, { native: s.nativeStructured });
   if (!delivery) return;
   if (!s.nativeStructured) { s.modeNote = delivery.hook && !s.modeNote ? text : null; return; }
-  if (s.nativeRuntimeSessionId) deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId: deps.randomUUID(), text: delivery.send }).catch(deps.report);
+  if (s.nativeRuntimeSessionId) deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId,
+    { clientMessageId: deps.randomUUID(), text: delivery.send }, 'system').catch(deps.report);
 }
 
 function tellRemoteRouting(deps, s, project, remote, modeChanged) {
@@ -200,6 +201,7 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose }) {
   if (!readOnly) bindHost();
   try {
     const info = await remote.ready;
+    if (!readOnly && !signal?.aborted) await refreshNativeHandoff(deps, spec, remote, info.cwd || spec.cwd);
     if (signal?.aborted) throw new Error('session_closed');
     if (processOptions && info.nativeAgent !== agent) throw Object.assign(new Error('Remote SSH worker does not support this CLI.'), { code: 'ssh_worker_outdated' });
     // The host's alias and address are redacted from a failed start's reason.
@@ -210,8 +212,15 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose }) {
   finally { signal?.removeEventListener('abort', cancel); }
 }
 
+function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
+  if (!deps.refreshHandoff || spec.kind === 'ssh' && !remote) return;
+  return deps.refreshHandoff(deps.findProject(spec.terminalId), spec.terminalId, cwd, remote).catch(() => {});
+}
+
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
   return { directory, claude: deps.claudeRuntime, codex, ...providers, resolveSpec: deps.nativeSpec,
+    ...(deps.refreshHandoff && { refreshHandoff: spec => refreshNativeHandoff(deps, spec) }),
+    rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory,
     prepareConversation: spec => {
       const project = deps.findProject(spec.terminalId), previous = spec.skillSessionId || spec.sessionId, skillSessionId = deps.randomUUID();
       const { nativePolicy } = deps.adapterOf(spec.agent);

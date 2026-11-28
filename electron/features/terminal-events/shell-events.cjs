@@ -1,3 +1,5 @@
+const paths = require('node:path');
+
 async function openNativeFromShell(deps, project, s, event, adapter = deps.adapterOf(event.agent ?? deps.legacyRestoreAgent ?? 'codex')) {
   try {
     const { routingOwned } = require('../agents/agent-command.cjs');
@@ -54,7 +56,10 @@ function onEvent(deps, event, remote) {
   s.approval?.context('shell-event', [event.type, event.sequence]);
   if (event.type === 'shell-ready' || event.type === 'shell-prompt') resetShellState(deps, s, project, event);
   else if (event.type === 'agent-started') { startAgent(deps, s, project, event, shellAdapter); return; }
-  else if (event.type === 'agent-exited') exitAgent(deps, s, project, event);
+  else if (event.type === 'agent-exited') {
+    exitAgent(deps, s, project, event);
+    deps.syncProjectCommits?.(project, s.agentCwd);
+  }
   else if (event.type === 'turn-complete') {
     if (s.agent === 'codex' && event.threadId && event.turnId && s.cliStateMeta?.turnId === event.turnId
       && (s.cliProviderId || s.rootThreadId || s.reportedThreadId) === event.threadId) {
@@ -68,7 +73,10 @@ function onEvent(deps, event, remote) {
     return;
   } else return;
   deps.broadcast();
-  if (event.type === 'shell-prompt') { void deps.resumeAfterPrompt(project, s); deps.launchAfterPrompt(project, s); }
+  if (event.type === 'shell-prompt') {
+    deps.syncProjectCommits?.(project, event.cwd || project.path);
+    void deps.resumeAfterPrompt(project, s); deps.launchAfterPrompt(project, s);
+  }
 }
 
 function resetShellState(deps, s, project, event) {
@@ -81,6 +89,7 @@ function resetShellState(deps, s, project, event) {
   if (s.completionWork?.reset()) deps.store.expectCompletion(project.id, false);
   s.ready = event.type === 'shell-prompt';
   s.inputDirty = false;
+  s.memoryOwnerSubmissions = [];
   s.status = 'shell';
   // A prompt after the launch command was typed means the agent ended before it started: show the terminal.
   if (!deps.launchPlans.has(s.terminalId)) s.agentStarting = false;
@@ -118,10 +127,13 @@ function startAgent(deps, s, project, event, shellAdapter) {
   }
   // The work done in this folder before, brought up to date for the CLI that starts now (handoff.cjs).
   if (project.kind !== 'ssh') {
-    void deps.writeHandoff(deps.handoffFile(s.terminalId), event.cwd || project.path, { memoryDir: deps.memoryDir(), codexHome: event.codexHome || s.codexHome || undefined }).catch(() => {});
+    const options = { memoryDir: deps.memoryDir(), codexHome: event.codexHome || s.codexHome || undefined };
+    void deps.writeHandoff(deps.handoffFile(s.terminalId), event.cwd || project.path, options, project).catch(() => {});
     void deps.scrubProjectSkills(project).catch(() => {});
   } else void deps.sshHandoff(project, s).catch(() => {});
   const claudeResumeId = hookSession ? s.claudeResumeId : null;
+  // An interrupted terminal restore can inject its first prompt before it accepts keys from the owner.
+  s.memoryRestoringPrompt = Boolean(claudeResumeId && restored?.interrupted);
   const keepClaudeHistory = claudeResumeId && s.claudeSessionId === claudeResumeId && s.claudeTranscript;
   if (!keepClaudeHistory) s.claudeSessionId = null;
   s.ready = false;
@@ -131,6 +143,7 @@ function startAgent(deps, s, project, event, shellAdapter) {
   s.status = 'codex';
   s.error = null;
   s.submissions.reset();
+  s.memoryOwnerSubmissions = [];
   s.codexActivity = 'unknown'; s.activitySince = (deps.now ?? Date.now)(); s.activityInputAt = s.activityConfirmedInputAt = 0;
   s.activitySnapshot = s.activityRawSnapshot = null;
   // The kept tail has already replayed its prefix, including outstanding workers.
@@ -161,6 +174,65 @@ function startAgent(deps, s, project, event, shellAdapter) {
   deps.broadcast();
 }
 
+const CODEX_ENDS = new Set(['task_complete', 'turn_completed', 'turn_aborted', 'turn_interrupted']);
+const rolloutText = value => typeof value === 'string' ? value : Array.isArray(value)
+  ? value.filter(part => typeof part?.text === 'string').map(part => part.text).join('\n') : '';
+
+function codexTerminalMemory(deps, project, s, cwd) {
+  if (!deps.recordMemoryRound) return () => {};
+  let round, session;
+  const open = id => round ||= { id, inputs: new Map(), replies: new Map(), formats: new Map() };
+  return record => {
+    const { type, payload } = record;
+    if (!payload || record.workOnly) return;
+    if (type === 'session_meta') { session = payload.id; return; }
+    const at = Date.parse(record.timestamp) + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
+    if (!Number.isFinite(at) || at < s.activitySince) return;
+    if (type === 'turn_context' || type === 'event_msg' && ['task_started', 'turn_started'].includes(payload.type)) {
+      const id = payload.turn_id || payload.id;
+      if (id && id !== round?.id) round = null;
+      if (id) open(id);
+      return;
+    }
+    if (type === 'event_msg' && CODEX_ENDS.has(payload.type)) {
+      if (!round || payload.turn_id && payload.turn_id !== round.id) return;
+      const providerId = session || s.reportedThreadId || s.rootThreadId;
+      if (providerId) finishCodexMemory(deps, project, s, cwd, providerId, round, at, payload.type);
+      round = null; return;
+    }
+    if (!round) return;
+    const item = payload.item, structured = type === 'event_msg' && payload.type === 'item_completed';
+    const typeOf = structured ? { UserMessage: 'user', AgentMessage: 'assistant' }[item?.type] : type === 'event_msg'
+      ? { user_message: 'user', agent_message: 'assistant' }[payload.type] : type === 'response_item' && payload.type === 'message' ? payload.role : null;
+    if (typeOf !== 'user' && typeOf !== 'assistant') return;
+    const text = rolloutText(structured ? item.content : payload.content ?? payload.message);
+    if (!text) return;
+    const parts = typeOf === 'user' ? round.inputs : round.replies;
+    const signature = `${typeOf}:${text}`;
+    const format = structured ? 'item' : type;
+    // The same rollout may include an event message and its structured item.
+    // Equal text in two different items of the same format is still two messages.
+    if (round.formats.has(signature) && round.formats.get(signature) !== format) return;
+    round.formats.set(signature, format);
+    const key = item?.id || payload.id || `${at}:${parts.size}`;
+    if (typeOf === 'assistant') { parts.set(key, text); return; }
+    const sent = s.memoryOwnerSubmissions ?? [], matches = sent.filter(item => text.trim() === item.text && at >= item.at - 500 && at <= item.at + 30000);
+    const source = item?.origin?.kind ?? payload.origin?.kind ?? payload.promptSource;
+    const owner = (source == null || source === 'human') && matches.length === 1 && sent.splice(sent.indexOf(matches[0]), 1).length;
+    parts.set(key, { body: text, occurred_at: at, speaker_kind: owner ? 'owner' : source === 'system' ? 'system' : 'unknown' });
+  };
+}
+
+function finishCodexMemory(deps, project, s, cwd, providerId, round, at, status) {
+  const key = `terminal:codex:${providerId}:${round.id}`;
+  const fields = { speaker_agent: s.agent, provider_session_id: providerId, turn_id: round.id };
+  const entries = [...round.inputs].map(([id, entry]) => ({ ...fields, ...entry, id: `${key}:in:${id}`,
+    kind: entry.speaker_kind === 'owner' ? 'owner_ask' : 'system_notice', provenance: entry.speaker_kind === 'owner' ? 'ipc_send' : 'transcript_backfill' }));
+  entries.push({ ...fields, id: key + ':reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', provenance: 'transcript_backfill',
+    speaker_model: s.agentSettings?.model ?? null, occurred_at: at, body: [...round.replies.values()].join('\n\n'), metadata: { status } });
+  deps.recordMemoryRound(project, cwd, { entries, completed: true });
+}
+
 function watchCodexActivity(deps, project, s, event) {
   const remoteSince = Number.isFinite(event.sentAt) ? event.sentAt : s.activitySince;
   s.activityMonitor?.stop();
@@ -178,13 +250,15 @@ function watchCodexActivity(deps, project, s, event) {
     if (s.completionWork) s.completionWork.reading = !ready;
     deps.usageHistory(s, ready);
   };
+  const rememberRecord = codexTerminalMemory(deps, project, s, event.cwd || project.path);
   const onRecord = record => {
     if (!readCurrent()) return;
     s.completionWork?.record(record, 'codex', project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
     if (record.workOnly) return;
     deps.codexConversation(s.conversation, record, event.cwd || project.path); deps.describeActions(s, event.cwd || project.path, deps.codexRecord(s.actions, record, event.cwd || project.path));
     deps.noteSettings(s, 'codex', record);
-    if (record?.type === 'event_msg' && ['task_complete', 'turn_completed', 'turn_aborted', 'turn_interrupted'].includes(record.payload?.type)) {
+    rememberRecord(record);
+    if (record?.type === 'event_msg' && CODEX_ENDS.has(record.payload?.type)) {
       const at = Date.parse(record.timestamp) + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
       s.promptQueue.finish(Number.isFinite(at) ? at : (deps.now ?? Date.now)());
     }
@@ -243,6 +317,7 @@ function exitAgent(deps, s, project, event) {
   s.activitySnapshot = s.activityRawSnapshot = null;
   s.ready = false;
   s.cliActive = false;
+  s.memoryOwnerSubmissions = [];
   s.status = 'shell';
   s.reportedThreadId = null;
   if (!deps.quitting) deps.store.setRestore(s.terminalId, { codex: false });
@@ -251,6 +326,147 @@ function exitAgent(deps, s, project, event) {
 }
 
 const MAX_NATIVE_MESSAGES = 512;
+const WIRE_PREVIEW = { 'claude-sdk': 65536, 'codex-app-server': 262144, 'agy-acp': 262144 };
+
+function fileOf(spec, change) {
+  if (typeof change.path !== 'string' || !change.path || change.path.includes('\0')) return null;
+  const path = spec.kind === 'ssh' ? paths.posix : paths;
+  const relative = path.relative(spec.cwd, path.resolve(spec.cwd, change.path));
+  if (!relative || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return null;
+  const kind = change.kind?.type || change.kind;
+  const op = { add: 'A', delete: 'D', edit: 'M', update: 'M' }[kind] || 'U';
+  return { file_path: relative.split(path.sep).join('/'), op, lines_added: null, lines_deleted: null };
+}
+
+function rememberNativeItem(turn, event, spec) {
+  const { type, payload, itemId } = event, content = payload.content || {};
+  if (type === 'reply.capture') {
+    if (payload.discarded) { turn.replies.delete(itemId); return; }
+    if (typeof itemId !== 'string' || typeof payload.text !== 'string') return;
+    const previous = turn.replies.get(itemId);
+    if (payload.alternate && previous?.captured) {
+      if (previous.final !== payload.text && !previous.alternates?.has(payload.text)) {
+        (previous.alternates ||= new Set()).add(payload.text);
+        turn.replies.set(Symbol(), { final: payload.text, parts: [], captured: true });
+      }
+      return;
+    }
+    const item = previous?.captured ? previous : { parts: [], captured: true };
+    if (payload.final || payload.alternate) { item.final = payload.text; item.parts = []; }
+    else if (item.final === undefined) item.parts.push(payload.text);
+    turn.replies.set(itemId, item);
+    return;
+  }
+  if (type === 'item.dropped') turn.possiblyIncomplete = true;
+  if (type === 'item.delta' && payload.channel === 'text') {
+    const item = turn.replies.get(itemId) || { parts: [] };
+    if (!item.captured) { item.parts.push(payload.text); turn.replies.set(itemId, item); }
+  }
+  if (type !== 'item.upsert') return;
+  if (payload.kind === 'agent-message' && ['completed', 'interrupted'].includes(payload.status)) {
+    if (content.discarded) { turn.replies.delete(itemId); return; }
+    if (typeof content.text === 'string') {
+      const item = turn.replies.get(itemId) || { parts: [] };
+      if (!item.captured) { item.final = content.text; turn.replies.set(itemId, item); }
+    }
+  }
+  if (payload.kind === 'file-change' && payload.status === 'completed' && Array.isArray(content.changes)) {
+    for (const change of content.changes) {
+      const file = fileOf(spec, change);
+      if (file) turn.files.set(file.file_path, file);
+    }
+  }
+}
+
+function nativeReply({ parts, final, captured }) {
+  if (captured && final !== undefined) return final;
+  const streamed = parts.join('');
+  // The UI sends a bounded final view of some large items. Its ordered deltas still carry their full text.
+  if (final === undefined || streamed.length > final.length && (streamed.startsWith(final) || streamed.endsWith(final))) return streamed;
+  return final;
+}
+
+function createNativeRoundMemory(deps) {
+  const records = new WeakMap();
+  const stateOf = spec => {
+    if (!records.has(spec)) records.set(spec, { inputs: new Map(), seen: new Set(), ended: new Set(), model: null, turn: null });
+    return records.get(spec);
+  };
+  function rememberInput(spec, message, source) {
+    if (!deps.recordMemoryRound || spec.owner !== 'gui') return;
+    const { inputs } = stateOf(spec);
+    inputs.set(message.clientMessageId, { text: message.text, source, imageCount: message.images?.length || 0, at: (deps.now ?? Date.now)() });
+    if (inputs.size > MAX_NATIVE_MESSAGES) inputs.delete(inputs.keys().next().value);
+  }
+  function nameInput(state, turn, scope, id, fallback) {
+    if (!id || state.seen.has(id)) return;
+    const input = state.inputs.get(id) || fallback;
+    if (!input) return;
+    state.inputs.delete(id);
+    state.seen.add(id);
+    if (state.seen.size > MAX_NATIVE_MESSAGES) state.seen.delete(state.seen.values().next().value);
+    const source = input.source || 'unknown';
+    turn.inputs.push({ id: `native-in:${scope.runtime}:${id}`, kind: source === 'owner' ? 'owner_ask' : 'system_notice', speaker_kind: source,
+      provenance: source === 'owner' ? 'ipc_send' : 'native_event', speaker_agent: scope.agent, turn_id: turn.id,
+      body: input.text, occurred_at: input.at, metadata: { imageCount: input.imageCount || 0 } });
+  }
+  function observe(spec, event) {
+    if (!deps.recordMemoryRound || spec.owner !== 'gui' || event.replay || event.runId) return;
+    const state = stateOf(spec), { type, turnId, payload } = event;
+    if (type === 'routing.updated') { state.model = payload.observed?.model || null; return; }
+    if (type === 'input.receipt' && payload.status === 'rejected') state.inputs.delete(payload.clientMessageId);
+    if (type === 'session.state' && ['stopped', 'disconnected', 'failed'].includes(payload.state) && state.turn) {
+      finish(spec, state, { ...event, payload: { status: 'unknown' } });
+      return;
+    }
+    if (!turnId || state.ended.has(turnId)) return;
+    if ((type === 'turn.started' || !state.turn && type === 'turn.completed') && state.turn?.id !== turnId) {
+      state.turn = { id: turnId, at: event.receivedAtMs, inputs: [], replies: new Map(), files: new Map() };
+    }
+    const turn = state.turn;
+    if (turn?.id !== turnId) return;
+    const scope = { runtime: spec.runtimeSessionId, agent: spec.agent };
+    if (type === 'turn.started' || type === 'input.receipt' && payload.status === 'consumed') nameInput(state, turn, scope, payload.clientMessageId);
+    if (type === 'item.upsert' && payload.kind === 'user-message' && !payload.content?.unsent && typeof payload.content?.text === 'string') {
+      nameInput(state, turn, scope, payload.content.clientMessageId || event.itemId, { text: payload.content.text, at: event.receivedAtMs });
+    }
+    rememberNativeItem(turn, event, spec);
+    if (type === 'turn.completed') finish(spec, state, event);
+  }
+  function finish(spec, state, event) {
+    const turn = state.turn;
+    state.ended.add(turn.id);
+    if (state.ended.size > MAX_NATIVE_MESSAGES) state.ended.delete(state.ended.values().next().value);
+    state.turn = null;
+    const project = deps.store.projects.find(project => project.id === spec.projectId);
+    if (!project) return;
+    const model = state.model;
+    void Promise.resolve().then(() => finishNativeRound(deps, project, spec, model, turn, event)).catch(() => {});
+  }
+  return { rememberNativeInput: rememberInput, observeNativeMemory: observe };
+}
+
+function finishNativeRound(deps, project, spec, model, turn, event) {
+  const session = event.providerSessionId || spec.providerSessionId || null;
+  const key = `native:${spec.agent}:${session || spec.runtimeSessionId}:${turn.id}`;
+  const items = [...turn.replies.values()];
+  const parts = items.map(nativeReply);
+  const reply = parts.filter(text => text !== '').join('\n\n');
+  const preview = WIRE_PREVIEW[event.transport];
+  const possiblyIncomplete = turn.possiblyIncomplete || event.payload.status === 'unknown'
+    || items.some((item, index) => !item.captured && (parts[index].length === preview || item.parts.some(text => text.length === preview)));
+  const files = [...turn.files.values()];
+  const entries = [...turn.inputs, { id: key + ':reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', speaker_agent: spec.agent,
+    speaker_model: model, provenance: 'native_event', turn_id: turn.id, body: reply, occurred_at: event.receivedAtMs,
+    files: files.map(file => file.file_path), metadata: { status: event.payload.status, ...(possiblyIncomplete && { possiblyIncomplete: true }) } }];
+  for (const entry of entries) entry.provider_session_id = session;
+  const ask = turn.inputs.filter(input => input.speaker_kind !== 'system').map(input => input.body).join('\n\n');
+  return deps.recordMemoryRound(project, spec.cwd, { entries,
+    ...(files.length && { change: { id: key + ':files', change_kind: 'lead_edit', agent: spec.agent, model: model || 'unreported',
+      attribution_confidence: 'unknown', files } }),
+    legacy: { key, agent: spec.agent, session, at: turn.at, ask: ask.slice(0, 4000), reply: reply.slice(0, 4000),
+      files: files.slice(0, 40).map(file => file.file_path), checks: [] } });
+}
 
 function trackNativeInput(s, event) {
   const { type, payload, receivedAtMs, itemId } = event;
@@ -333,8 +549,21 @@ function structuredEvent(deps, id, event) {
   deps.scheduleState();
 }
 
+function recordTranscriptCompleteness(writeRound, project, cwd, round) {
+  if (project.kind !== 'ssh') return writeRound(project, cwd, round);
+  // The SSH worker clips transcript text and can skip whole lines. Its live native streams are separate.
+  const entries = round.entries.map(entry => entry.kind === 'orchestrator_reply' && entry.provenance === 'transcript_backfill'
+    ? { ...entry, metadata: { ...entry.metadata, possiblyIncomplete: true } }
+    : entry);
+  return writeRound(project, cwd, { ...round, entries });
+}
+
 function createShellEvents(deps) {
+  const writeRound = deps.recordMemoryRound;
   return {
+    // Main shares this callback with both terminal transcript readers.
+    ...(writeRound && { recordMemoryRound: recordTranscriptCompleteness.bind(null, writeRound) }),
+    ...createNativeRoundMemory(deps),
     onEvent: onEvent.bind(null, deps),
     structuredEvent: structuredEvent.bind(null, deps),
     openCodexFromShell: openNativeFromShell.bind(null, deps),

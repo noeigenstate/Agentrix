@@ -1184,7 +1184,7 @@ function sessionView(events, bridge, base = {}) {
     useMentions: { get: () => readingFile('useMentions.ts').useMentions }, MentionPalette: { get: () => harness.load('src/features/reading/MentionPalette.tsx').MentionPalette },
     commandList: { get: () => readingFile('CommandList.tsx').commandList }, composerAria: { get: () => readingFile('CommandList.tsx').composerAria },
   });
-  const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {} };
+  const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, RoleStepLabel() {} };
   const harness = hookHarness('src/features/native-session/NativeSessionView.tsx', {
     './routing-command.ts': routingCommand,
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] },

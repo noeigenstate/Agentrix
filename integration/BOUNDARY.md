@@ -29,7 +29,7 @@ SSH applies seat sidecar updates in channel order. A failed update leaves the pr
 
 `wait_roles` returns when any selected role ends, its receipt is lost, a selected hidden terminal starts waiting for the owner, or the timeout elapses.
 A wait returns immediately while a selected role has an active owner wait. Summary rows retain the wait and current menu id and kind.
-Wait returns full details for roles whose lifecycle or owner-wait state changed during the call. Other selected roles get one-line summaries.
+Wait returns full details for roles whose lifecycle or owner-wait state changed during the call, including the reason when they end. Other selected roles get one-line summaries.
 For a recognised hidden Claude menu, the wait line also reports the menu id, kind, title and offered options. The conversation's
 `answer_role` uses that id through the authenticated control channel. The worker checks the current PTY sequence and choice.
 The helper retains up to 20 worker refusals in receipts and the authenticated end event. A successful run with refusals ends with reason `permission` and its original exit code.
@@ -61,6 +61,15 @@ Local MCP roles own marked temp folders for their briefs, answers and logs. The 
 The MCP sweeps asynchronously on startup and when it observes an end, at most once a minute. It expires settled folders after seven days,
 removes marked orphans after 30 days, and can evict read results oldest first above 256 folders. POSIX ownership and mode are checked again before removal,
 links are removed without following them, and failed removals back off without consuming the sweep cap. `role_result` explains when cleanup removed an answer.
+
+Local dispatch records task admission, confirmed routing and handback in project memory alongside the team journal.
+Role memory tools get the task identity from the private run directory. Dispatch reads the code fingerprint at admission and
+`finish_role` reads it again for reported checks. Different fingerprints mark the handback state as inferred.
+Briefs include recent failed checks from the current checkout across tasks. Related checks with no fingerprint are marked unknown.
+Local dispatch shares the desktop's recovery receipts. An occupied SQLite write lock sends dispatch writes to the durable queue immediately.
+Handback and replay both save protection failures and their task state in one transaction.
+The desktop and dispatch use the same memory path after Git initialization. SSH retains the team receipts and reports memory as
+available on the desktop. The database, write and query modules travel in the dispatch runtime.
 
 When a dynamic load changes, review its declared targets and reason in `scripts/affected-tests-map.json`, then run
 `node scripts/affected-tests.mjs --repin <repo-relative file>` and `node --test tests/affected-tests.test.cjs`.
@@ -113,6 +122,7 @@ The wire contract and its baseline are checked by `tests/wire-format.test.cjs` a
 - `electron/features/dashboard/records-routing.cjs`
 - `electron/features/routing/agent-seat.cjs` and `electron/features/agents/call-seat.cjs` (Claude Agent and Task hook seat routing, model family and launch seat resolution)
 - `electron/features/cli-adapters/workers.cjs` and `electron/features/cli-adapters/worker-git.cjs` (worker approvals, terminal answers and linked worktree detection)
+- `electron/features/memory/*.cjs` (project memory reader, writer and database connection)
 
 ## Invariants
 - A worker is known only from the helper's declarations, never shell commands, prompt filenames or stdout; events require the session's key at admission and project, well-formed fields and at most 16 KB, are persisted to the run's outbox, MAC'd and sequenced before main is woken, and are acknowledged and applied once; a declaration creates a starting row with an unconfirmed notice after 15 s without a start; a missing acknowledgment replays on a wake or the 60 s sweep without restarting the model request, and a terminal restart retains admitted-run authority without accepting another run under its earlier key; refusals count each (run, seq, code) once and log once per (run, code) without owner banners — dispatch-input records carry provider/session/input identifiers and channel origins, never message text; resumed owner inputs retain admitted owner control IDs, while initial/resumed helper briefs remain planner input. Source facts persist in the team journal and are validated by main; guessed routing is misleading and any local process can reach the pipe — test: `tests/dispatch-e2e.test.cjs` › "main preserves the admitted row and inbox across host restart and reports a forged late event by code"; test: `tests/dispatch-e2e.test.cjs` › "main binds delivery before launch and publishes the fifteen-second starting notice without a worker start"; test: `tests/dispatch-inbox.test.cjs` › "an unadmittable frame is counted once across wakes and sweeps and logged once per run and code"; test: `tests/dispatch-inbox.test.cjs` › "any order, duplication or loss of wake-ups applies each event once in seq order; a forged MAC or an unknown key is refused with its code"; test: `tests/dispatch-outbox.test.cjs` › "a failed wake retains signed events on disk and only an authenticated acknowledgment removes them"; test: `tests/dispatch-events.test.cjs` › "Bash commands, prompt filenames and helper stdout text never create or update a call"; test: `tests/dispatch-events.test.cjs` › "bad keys, projects, unknown ids, malformed fields and oversized payloads are rejected"

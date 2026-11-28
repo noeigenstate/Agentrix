@@ -1,4 +1,4 @@
-const { claudeAction, claudeOwnRecord, claudeToolInterrupted, codexActions, codexFailed, resolvePath } = require('./agent-actions.cjs');
+const { claudeAction, claudeOwnRecord, claudeToolInterrupted, codexActions, codexFailed, resolvePath, roleOutput } = require('./agent-actions.cjs');
 const { IMAGE_LIMIT } = require('./oversized-record.cjs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -108,8 +108,9 @@ function generatedImage(item, at) {
 }
 const bounded = text => text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT)}\n\n…` : text;
 // A step as the reading view shows it; an edit names the files it left (not deleted ones), so the documents, pages and
-// videos among them can be previewed. Keep their cwd here; the project folder may be a parent of it.
+// videos among them can be previewed. Keep their cwd here; the project folder may be a parent of it. A role call keeps the arguments it named.
 const brief = (action, cwd = action.cwd) => ({ kind: action.kind, tool: action.tool, target: action.target, detail: action.detail, done: action.done, failed: action.failed, phrase: action.phrase, object: action.object,
+  ...(action.role ? { role: action.role } : {}),
   ...(action.kind === 'edit' && action.files?.length ? { written: action.files.filter(file => file.change !== 'delete').map(file => cwd ? resolvePath(cwd, file.path.replace(/\\/g, '/')) : file.path).slice(0, 8) } : {}) });
 
 // Entries keep their order; a later record about the same entry (a tool that finished) replaces it.
@@ -147,11 +148,14 @@ class ConversationLog {
     this.list.splice(index, 1); this.changed({ reset: true });
   }
   // A tool whose result arrived. prefix: a Codex call id covers every step its script made.
-  finish(id, failed = false, prefix = false) {
+  // result: what the tool returned; only a role call keeps part of it (roleOutput), and only when the call made no other step.
+  finish(id, failed = false, prefix = false, result = undefined) {
+    const steps = this.list.filter(entry => entry.role === 'tool' && !entry.tool.done && (prefix ? entry.id.startsWith(`${id}:`) : entry.id === id));
+    const output = steps.length === 1 && steps[0].tool.role ? roleOutput(result, failed) : undefined;
     for (let index = 0; index < this.list.length; index++) {
       const entry = this.list[index];
-      if (entry.role !== 'tool' || entry.tool.done || !(prefix ? entry.id.startsWith(`${id}:`) : entry.id === id)) continue;
-      const next = { ...entry, tool: { ...entry.tool, done: true, failed } };
+      if (!steps.includes(entry)) continue;
+      const next = { ...entry, tool: { ...entry.tool, done: true, failed, ...(output !== undefined ? { output } : {}) } };
       this.list[index] = next; this.changed({ entry: next });
     }
   }
@@ -295,7 +299,9 @@ function claudeConversation(log, record, cwd, { queueOnly = false } = {}) {
   if (record.type === 'user') {
     if (Array.isArray(content) && content.some(block => block.type === 'tool_result')) {
       if (record.isMeta || claudeOwnRecord(record)) return;
-      for (const block of content) if (block.type === 'tool_result') log.finish(String(block.tool_use_id || ''), block.is_error === true && !claudeToolInterrupted(record, block));
+      for (const block of content) {
+        if (block.type === 'tool_result') log.finish(String(block.tool_use_id || ''), block.is_error === true && !claudeToolInterrupted(record, block), false, block.content);
+      }
       return;
     }
     const original = promptText(content, record);
@@ -376,7 +382,9 @@ function codexConversation(log, record, cwd) {
     codexUserMessage(log, record, payload, payload.id, 'response');
     return;
   }
-  if (['custom_tool_call_output', 'function_call_output', 'local_shell_call_output'].includes(payload.type)) { log.finish(String(payload.call_id || ''), codexFailed(payload), true); return; }
+  if (['custom_tool_call_output', 'function_call_output', 'local_shell_call_output'].includes(payload.type)) {
+    log.finish(String(payload.call_id || ''), codexFailed(payload), true, payload.output); return;
+  }
   for (const action of codexActions(payload, at, log.cwd || cwd)) log.put({ id: action.id, at, role: 'tool', tool: brief(action) });
 }
 

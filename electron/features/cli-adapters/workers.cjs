@@ -84,7 +84,8 @@ const READ_TOOLS = ['Read', 'Glob', 'Grep', 'LS'];
 const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 const WORKER_DENIED = ['EnterPlanMode'];
 const READ_ONLY_DENIED = [...EDIT_TOOLS, ...WORKER_DENIED, 'ExitPlanMode', 'AskUserQuestion', 'mcp__*'];
-const roleResultConfig = server => ({ mcpServers: { agentrix_role: server } });
+const ROLE_MCP_TOOLS = Object.freeze(['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result']);
+const roleResultConfig = ({ toolNames, ...server }) => ({ mcpServers: { agentrix_role: server } });
 
 const FORBIDDEN_GIT_OPERATIONS = ['commit', 'push', 'reset --hard'];
 // The older terminal hook embeds this regexp in a standalone script.
@@ -133,7 +134,7 @@ function workerRefusal({ cwd, readOnly, allow = [] }, { operation, command, path
 
 const isReadOnly = options => options.readOnly || ['plan', READ_ONLY_MODE].includes(options.permission);
 
-function workerToolArgs(readOnly, platform = process.platform, configFile) {
+function workerToolArgs(readOnly, platform = process.platform, configFile, roleTools = ['finish_role']) {
   const shells = platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
   const gitRules = shells.flatMap(shell => FORBIDDEN_GIT_OPERATIONS.map(operation => {
     const command = operation.includes(' ') ? operation.replace(' ', ' *') + '*' : operation + ' *';
@@ -141,7 +142,7 @@ function workerToolArgs(readOnly, platform = process.platform, configFile) {
   }));
   const tools = readOnly ? ['--tools', [...READ_TOOLS, ...shells].join(',')] : [];
   const denied = readOnly ? READ_ONLY_DENIED.filter(tool => !configFile || tool !== 'mcp__*') : WORKER_DENIED;
-  const allowed = configFile ? [...shells, 'mcp__agentrix_role__finish_role'] : shells;
+  const allowed = configFile ? [...shells, ...roleTools.map(name => `mcp__agentrix_role__${name}`)] : shells;
   return [...tools, '--allowedTools', allowed.join(','), '--disallowedTools', [...denied, ...gitRules].join(','),
     ...(configFile ? ['--mcp-config', configFile, '--strict-mcp-config'] : [])];
 }
@@ -153,13 +154,14 @@ function workerToolEnvironment(env, platform = process.platform) {
 }
 
 const claudePermission = readOnly => readOnly ? READ_ONLY_MODE : 'acceptEdits';
-const claudePolicy = (readOnly, platform, configFile, server) => ({ args: workerToolArgs(readOnly, platform, configFile), mode: claudePermission(readOnly),
+const claudePolicy = (readOnly, platform, configFile, server) => ({ args: workerToolArgs(readOnly, platform, configFile, server?.toolNames), mode: claudePermission(readOnly),
   refusal: ({ cwd, allow }, intent) => workerRefusal({ cwd, allow, readOnly }, intent),
   ...(server && { mcpConfig: roleResultConfig(server) }) });
 
 function claudeCommand(options) {
   const settings = options.fast || options.fastFromSeat ? ['--settings', JSON.stringify({ fastMode: options.fast })] : [];
-  const { args, mode } = claudePolicy(isReadOnly(options), undefined, options.roleConfig);
+  const readOnly = isReadOnly(options), mode = claudePermission(readOnly);
+  const args = workerToolArgs(readOnly, undefined, options.roleConfig, options.roleToolNames);
   return ['-p', ...(options.resume ? ['--resume', options.resume] : []), '--model', options.model,
     '--effort', options.effort, ...settings, '--permission-mode', mode, ...args, '--output-format', 'stream-json', '--verbose'];
 }
@@ -287,6 +289,7 @@ function workerRules(rules) {
       'Run no GUI smoke test and never read or write the system clipboard.',
       ...(rules.commands ? [rules.commands] : []),
       'Run only the tests the task touches, never the whole suite.',
+      'Use check_result before running a check. Do not rerun a check that already has a result for the same code state.',
       'Skip a named skill only if it is neither installed nor present under the repository\'s skills/ folder. Do not search elsewhere.',
       'Never ask the user. Finish independent work. Record exact refusals in finish_role.needsApproval. Do not work around them.',
       ...(small ? ['Decide implementation (one line with why), take the smaller viable approach (note the other), '
@@ -373,6 +376,6 @@ function sameWorkerModel(left, right) {
 }
 
 module.exports = { workerOf, workerIds, brokerMethods, claudeSettings, codexSettings, claudeFastModeEcho, agentOfModel, manifestOfModel,
-  workerManifest, workerLocalModel, workerModelKey,
+  workerManifest, workerLocalModel, workerModelKey, ROLE_MCP_TOOLS,
   defaultWorkerRules: codexWorker.rules, isReadOnly, word, count,
   READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED, workerToolArgs, workerToolEnvironment, forbiddenGit, workerRefusal };

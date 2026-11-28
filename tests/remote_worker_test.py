@@ -572,12 +572,32 @@ class RemoteFilesTest(unittest.TestCase):
             self.worker.startup_note("Read {AGENTRIX_ROUTING}")
         self.assertFalse(Path(self.worker.guide_state_dir).exists())
 
+    def test_startup_note_names_a_readable_handoff_before_empty_history_arrives(self):
+        folder = Path(self.temp.name) / "handoff"
+        folder.mkdir(mode=0o700)
+        handoff = folder / "terminal.md"
+        placeholder = "No earlier work is included in this handoff.\n"
+        with mock.patch.object(self.worker, "handoff_path", return_value=handoff.as_posix()), \
+             mock.patch.object(remote.os, "getuid", return_value=folder.stat().st_uid, create=True):
+            for native in (False, True):
+                with self.subTest(native=native):
+                    template = "Read {AGENTRIX_HANDOFF}"
+                    expected = "Read " + handoff.as_posix()
+                    self.assertEqual(self.worker.startup_note(template, native=native), expected)
+                    self.assertEqual(handoff.read_text(encoding="utf-8"), placeholder)
+                    self.worker.write_handoff("# Earlier work\n")
+                    self.assertEqual(self.worker.startup_note(template, native=native), expected)
+                    self.assertEqual(handoff.read_text(encoding="utf-8"), "# Earlier work\n")
+                    self.assertEqual(self.worker.write_handoff(""), handoff.as_posix())
+                    self.assertEqual(handoff.read_text(encoding="utf-8"), placeholder)
+                    handoff.unlink()
+
     def test_startup_note_truncates_after_expanding_every_placeholder(self):
         note = "{AGENTRIX_ROUTING} " * 220 + "{AGENTRIX_HANDOFF} " * 80
         guide = {"key": "a" * 64, "text": "Routing rules."}
         filename = self.worker.install_guide(guide)
         handoff = "/synthetic/" + "handoff" * 30 + ".md"
-        with mock.patch.object(self.worker, "handoff_path", return_value=handoff):
+        with mock.patch.object(self.worker, "write_handoff", return_value=handoff):
             result = self.worker.startup_note(note, guide=guide)
         expanded = note.replace("{AGENTRIX_ROUTING}", filename).replace("{AGENTRIX_HANDOFF}", handoff)
         self.assertLess(len(note), 8000)
@@ -1382,15 +1402,15 @@ assert.deepEqual(trace(pairs.map(pair => pair[0])), trace(pairs.map(pair => pair
         self.assertEqual(claude[1]["message"]["content"][0]["input"]["file_path"], "/srv/a.py")
         self.assertLessEqual(len(claude[1]["message"]["content"][0]["input"]["new_string"]), 600)
         self.assertLess(len(json.dumps(found)), 8000, "outputs and pictures stay on this computer")
-        # The handoff lies in a private folder, at the path the note names; empty removes it.
+        # The handoff lies in a private folder, at the path the note names.
         self.worker.project_id = "terminal-1"
         path = self.worker.write_handoff("# Earlier work\n")
         self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
         self.assertEqual(path, self.worker.handoff_path())
         self.assertEqual(Path(path).read_text(encoding="utf-8"), "# Earlier work\n")
         self.assertEqual(os.stat(os.path.dirname(path)).st_mode & 0o777, 0o700)
-        self.assertIsNone(self.worker.write_handoff(""))
-        self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.worker.write_handoff(""), path)
+        self.assertEqual(Path(path).read_text(encoding="utf-8"), "No earlier work is included in this handoff.\n")
 
     def test_transcript_window_history_live_budget_and_rebinding(self):
         home = Path(self.temp.name) / "window-home"
@@ -1612,7 +1632,7 @@ assert.deepEqual(trace(pairs.map(pair => pair[0])), trace(pairs.map(pair => pair
             self.assertFalse([m for m in written if m.get("id") == 8])
             # A partial oversized open is drained, and malformed opens affect only their named channel.
             second = channels[2].worker
-            lines.put(b'{"channel":4,"op":"open","guide":"' + b"x" * remote.MAX_MESSAGE)
+            lines.put(b'{"channel":4,"op":"open","guide":"' + b"x" * remote.MAX_OPEN_MESSAGE)
             lines.put(b'more data"}\n')
             self.assertIn("过大", wait(lambda m: m["type"] == "error" and m.get("channel") == 4)["error"])
             lines.put(b'{"channel":5,"op":"open",broken}\n')

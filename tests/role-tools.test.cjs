@@ -120,7 +120,9 @@ test('role wait and result return structured refusals while status summarizes th
   });
   const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
   await tools.start_role({ seat: 'reviewer', title: 'Review', brief: 'Inspect', readOnly: true });
-  assert.deepEqual((await tools.wait_roles())[0].refused, refused);
+  const [waited] = await tools.wait_roles();
+  assert.deepEqual(waited.refused, refused);
+  assert.equal(waited.reason, 'permission');
   const { roles: [summary] } = await tools.roles_status();
   assert.equal(summary.refusedCount, 1);
   assert.equal(summary.reason, 'permission');
@@ -520,7 +522,10 @@ test('role timing follows the engine across delayed queries, running roles, stop
       assert.equal(result.seconds, state === 'running' ? 16 : state === 'legacy' ? 89 : 31);
       assert.equal(result.endedAt, state === 'running' ? null : new Date(state === 'legacy' ? now : endedAt).toISOString());
       if (state === 'legacy') assert.deepEqual({ legacy: result.legacy, reason: result.reason }, { legacy: true, reason: 'unknown' });
-      if (state === 'stopped') assert.equal(result.stop, `[dispatch] stop queued ${id}`);
+      if (state === 'stopped') {
+        assert.equal(result.stop, `[dispatch] stop queued ${id}`);
+        assert.equal(result.reason, 'killed');
+      }
       const final = await tools.role_result({ id });
       assert.equal(final.seconds, result.seconds);
       assert.equal(final.endedAt, result.endedAt);
@@ -556,6 +561,7 @@ test('wait_roles selects running roles, returns on the first ending across folde
   const roles = await waiting;
   assert.deepEqual(roles.map(({ id, state }) => [id, state]), [['run-1', 'ended'], ['run-2', 'running']]);
   assert.match(roles[0].end, /ended run-1/);
+  assert.equal(roles[0].reason, 'exit');
   assert.equal(roles[1].activity, undefined);
   for (const options of [{ seconds: 2 }, { ids: ['run-2', 'run-2'], seconds: 540 }]) {
     const remaining = await tools.wait_roles(options);
@@ -661,7 +667,8 @@ test('a wait failure leaves every role running and only its unknown receipt ends
   waitResponse = [dispatchEvent('unknown-run', 'missing'), endEvent('recovered')];
   const roles = new Map((await tools.wait_roles()).map(role => [role.id, role]));
   assert.equal(roles.get('missing').end, 'lost: unknown run missing');
-  assert.equal(roles.get('recovered').reason, undefined);
+  assert.equal(roles.get('missing').reason, 'lost');
+  assert.equal(roles.get('recovered').reason, 'exit');
   assert.equal((await tools.role_result({ id: 'missing' })).answer, null);
   assert.equal((await tools.role_result({ id: 'recovered' })).answer, 'Answer after recovery');
   assert.deepEqual(await tools.wait_roles(), []);
@@ -759,7 +766,7 @@ test('the MCP server lists the role tools and answers a call as an error result'
   assert.match(start.description, /never commit, push, or run git reset --hard.*Read-only roles must leave project files untouched/);
   assert.match(start.inputSchema.properties.readOnly.description, /Leave project files untouched.*Claude roles can run commands and tests/);
   assert.deepEqual(replies[1].result.tools.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name),
-    ['roles_status', 'wait_roles', 'role_result']);
+    ['roles_status', 'wait_roles', 'role_result', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result']);
   assert.equal(replies[2].result.isError, true);
   assert.match(replies[2].result.content[0].text, /Conductor mode is off/);
   assert.equal(replies[3].error.code, -32601);

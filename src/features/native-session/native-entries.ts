@@ -3,6 +3,7 @@
 // event carried stays empty (no time is 0, no output is made up); a thinking summary is not part of the reading view's conversation.
 import type { AgentActionBrief, ConversationEntry } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { roleCallOf } from '../../shared/role-steps.ts';
 import { splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
 import { isOver, type NativeItem, type NativeModel } from './native-model.ts';
 import { noticeText } from './native-notices.ts';
@@ -26,7 +27,9 @@ function toolStep(item: NativeItem, state: StepMark): Step {
   const { name, server, fields, path, result } = toolOf(item);
   const kind = server ? 'mcp' : KINDS.find(([pattern]) => pattern.test(name))?.[1] ?? 'other';
   const target = server ? `${server} · ${name}` : (kind === 'read' && path) || fieldOf(fields, ...TARGET_FIELDS[kind] ?? []) || name;
-  return { kind, tool: name, target, detail: '', ...marks(state), output: result };
+  // A conductor role call keeps the seat, title and run ids it named, so the feed can say which role does what.
+  const role = roleCallOf(name, server, fields);
+  return { kind, tool: name, target, detail: '', ...marks(state), output: result, ...(role && { role }) };
 }
 
 function commandStep(item: NativeItem, state: StepMark): Step {

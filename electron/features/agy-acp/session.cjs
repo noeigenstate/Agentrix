@@ -2,13 +2,13 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createRpc } = require('../../shared/stdio-rpc.cjs');
-const { workerLocalModel: localModel, workerModelKey } = require('../cli-adapters/workers.cjs');
+const { workerLocalModel: localModel, workerModelKey, ROLE_MCP_TOOLS } = require('../cli-adapters/workers.cjs');
 const { stopProcess } = require('../codex-app-server/index.cjs');
 const { cliEnvironment, supportedExecutable } = require('./locator.cjs');
 
 const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ROLE_SERVER = 'agentrix_role';
-const ROLE_TOOL = 'mcp_agentrix_role_finish_role';
+const ROLE_TOOLS = new Set(ROLE_MCP_TOOLS.map(name => `mcp_${ROLE_SERVER}_${name}`));
 const errorWithCode = (code, message = code) => Object.assign(new Error(message), { code });
 const config = (options, id) => Array.isArray(options) ? options.find(option => option?.id === id) : undefined;
 const TRANSPORT = 'agy-acp';
@@ -117,6 +117,6 @@ function effectiveOptions(options) {
 }
 
 module.exports = {
-  SESSION_ID, ROLE_SERVER, ROLE_TOOL, TRANSPORT, errorWithCode, config, modelKey, profileOf, createConnection, projectExtensions, initialize, openSession, setConfig, configure,
+  SESSION_ID, ROLE_SERVER, ROLE_TOOLS, TRANSPORT, errorWithCode, config, modelKey, profileOf, createConnection, projectExtensions, initialize, openSession, setConfig, configure,
   effectiveOptions,
 };

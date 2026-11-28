@@ -8,15 +8,15 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `electron/app/application-ipc.cjs`
 - `electron/app/public-state.cjs`
 - `electron/app/session-presentation.cjs`
+- `electron/app/project-handoff.cjs`
 - `electron/app/project-previews.cjs`
 - `electron/app/window-host.cjs`
 - `electron/app/window-startup.cjs`
 - `electron/features/agents/usage-host.cjs`
 
 ## Interface
-- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, restore, and disposal
+- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, and `restoreTerminals` after CLI discovery
 - `createCloseGuards` (`electron/app/terminal-lifecycle.cjs`) — terminal close and application quit confirmation
-- `restoreTerminals` (`electron/app/terminal-lifecycle.cjs`) — stagger startup restores after the CLI discovery wait
 
 - `registerQuit` (`electron/app/process-lifecycle.cjs`) — drain workers and release application resources before quit
 - `startEventServer` (`electron/app/process-lifecycle.cjs`) — route worker ingress first along with `startHookServer`, and resolve the current lead with `workerParent`
@@ -28,6 +28,8 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `createWindowHost` (`electron/app/window-host.cjs`) — theme, menus, indicators and completion notifications
 - `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading
 
+- `createProjectHandoff` (`electron/app/project-handoff.cjs`) — project memory scope, launch-note files and the legacy round archive, with an injected database writer and reader
+
 - `createUsageHost` (`electron/features/agents/usage-host.cjs`) — usage meters, account watchers, CLI checks and model probes
 
 ## May import
@@ -38,6 +40,10 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `electron/conversation-timing.cjs` (publication delay)
 - `electron/app/mac-menu.cjs` (native menu template)
 - `electron/i18n.cjs` (main-process translation)
+- `electron/features/agents/handoff.cjs` (startup notes and bounded handoff files)
+- `electron/features/agents/project-memory.cjs` (legacy round archive)
+- `electron/features/agents/skill-privacy.cjs` (project skill scrubbing)
+- `electron/conversation.cjs` (remote transcript records for the legacy archive)
 
 ## Invariants
 - Terminal exit removes abandoned runtime files for its own session — test: `tests/main-terminal-cleanup.test.cjs` › "normal terminal exit also removes abandoned settings"

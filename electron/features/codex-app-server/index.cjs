@@ -30,6 +30,8 @@ const PERMISSIONS = {
   ask: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
 };
 const permissionMode = value => typeof value === 'string' && Object.hasOwn(PERMISSIONS, value) ? value : 'full';
+const dispatchRoleServer = ({ toolNames = ['finish_role'], ...server }) => ({ ...server,
+  tools: Object.fromEntries(toolNames.map(name => [name, { approval_mode: 'approve' }])) });
 const SANDBOX_TYPES = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
 // Windows and an SSH host answer a writable request read-only when their Codex has no Windows sandbox configured.
 const REMOTE_WRITE = '远端 Codex 只给了只读沙箱，无法使用「先询问」。远端是 Windows 时，请在远端 Codex 用户配置的 [windows] 中设置 sandbox = "unelevated"（Agentrix 不会改远端的配置），或改用「全部放开」或「按 Codex 配置」。';
@@ -181,7 +183,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // What a picture's later read and copy find reaches a session that is still open only.
       const settle = settleImage && (async (item, mode) => { const later = await settleImage(item, spec, mode); return closed ? null : later; });
       let currentUsage = null;
-      const events = createEvents(spec, event => { if (event.type === 'usage.updated') currentUsage = event.payload; emit(event); }, now, render, translate, settle), receipts = new Map(), finished = new Set();
+      function emitEvent(event) { if (event.type === 'usage.updated') currentUsage = event.payload; emit(event); }
+      const events = createEvents(spec, emitEvent, now, render, translate, settle, emit.captureReply), receipts = new Map(), finished = new Set();
       let rpc, child, requests, state = 'stopped', closed = false, sending = Promise.resolve(), origin = 'user', clientMessageId = null;
       let lockKey, active = false, threadResponse, permissionEvidence, accountGeneration = 0, limitsRead = null;
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
@@ -279,7 +282,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
               : mergeLimits(previous, { ordinaryUsageAllowed: true }, scope, now());
             scopes.set(scope, limit); events.publish('limits.updated', limit);
           }
-          events.finishTurn(outcome.status); events.publish('turn.completed', outcome);
+          events.finishTurn(outcome.status, turn.items); events.publish('turn.completed', outcome);
           manualCommand = null; setState('idle');
           if (limited && outcome.terminalReason === 'usageLimitExceeded') {
             const entry = receipts.get(clientMessageId);
@@ -438,9 +441,9 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           const options = { cwd: wireCwd, model: spec.model ?? null, serviceTier: spec.fast === false ? 'default' : spec.fast === true ? 'fast' : null,
             ...threadPolicy(), approvalsReviewer: 'user' };
           const config = { ...(spec.effort && { model_reasoning_effort: spec.effort }), ...(context ? { developer_instructions: context } : {}),
-            // The worker may submit its result without a separate approval.
+            // Only the registered worker tools are approved without a separate request.
             ...(spec.roleServer && { mcp_servers: spec.owner === 'dispatch'
-              ? { agentrix_role: { ...spec.roleServer, tools: { finish_role: { approval_mode: 'approve' } } } }
+              ? { agentrix_role: dispatchRoleServer(spec.roleServer) }
               : { agentrix: spec.roleServer } }) };
           const requestThread = (options, resumeId) => rpc.request(resumeId ? 'thread/resume' : 'thread/start', {
             ...options, ...(resumeId && { threadId: resumeId, excludeTurns: true }), config: { ...config, ...options.config },

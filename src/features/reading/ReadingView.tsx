@@ -4,6 +4,7 @@ import type { AgentCommand, ProjectTerminal } from '../../shared/types';
 import { leadRoutingFailure, leadRoutingNotices, leadRoutingPending, leadRoutingScope, leadRoutingSnapshot, pendingRoutingWords,
   routingNotice as formatRoutingNotice, subscribeLeadRouting, unverifiedSwitchWords } from '../../shared/lead-routing-notices.ts';
 import { actionText } from '../agents/action-text';
+import { roleLines, type RoleRuns, type SeatNames } from '../../shared/role-steps.ts';
 import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { beginScreenPaste, bindApproval, readScreen, useScreen } from '../terminal/terminal-screen';
@@ -53,6 +54,8 @@ import { quoteExcerpt, withQuote, type MessageQuote } from './message-quote';
 import { ConversationDecorations, ConversationFeed } from './ConversationFeed';
 export { Markdown } from './Markdown';
 export { groupSummary } from './ResultCard';
+// A terminal's working step names only its tool (main keeps no role call's arguments for it), so a role call reads with no role or task named.
+const NO_NAMES: SeatNames = new Map(), NO_RUNS: RoleRuns = new Map();
 
 // The draft's way across a run-mode switch, bound to this terminal by the grid (this view never reaches the bridge): `offer` states the draft as it
 // is now, `incoming` is a draft the previous session left for this one and `take` hands it over once, `locked` is main holding the draft while
@@ -988,7 +991,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     // Without a choice to answer here (one the reading view cannot lay out), the terminal is a click away.
     : hasChoice && state.message != null ? <div className="reading-status is-waiting" role="status"><span>{t('等待你确认：{message}', { message: state.message })}</span>
       {!screen.choice && <button type="button" className="text-button" onClick={onShowTerminal}>{t('切换到终端')}</button>}</div>
-    : shownWorking ? <WorkingLine key={terminal.sessionId} agent={kind} label={terminal.action ? t('正在{step}', { step: actionText(terminal.action) }) : t('{agent} 正在思考', { agent })} />
+    : shownWorking ? <WorkingLine key={terminal.sessionId} agent={kind} label={terminal.action ? roleLines(terminal.action, NO_NAMES, NO_RUNS, t)?.[0] ?? t('正在{step}', { step: actionText(terminal.action) }) : t('{agent} 正在思考', { agent })} />
     : null;
   // The latest round once it has ended gets its status above the result and its actions under it; nothing while the agent
   // works or waits, and nothing for earlier rounds.

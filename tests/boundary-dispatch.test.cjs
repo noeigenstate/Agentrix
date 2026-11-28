@@ -145,7 +145,9 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   assert.deepEqual(dispatchCompanions, ['role-tools.cjs', 'role-artifacts.cjs']);
   assert.ok(dispatchCompanions.every(file => !(file in carried)));
   const helper = ['dispatch.cjs', ...dispatchCompanions].reduce((bytes, file) => bytes + Buffer.byteLength(read(`integration/${file}`)), 0);
-  assert.ok(count === 57, `SSH carries ${count} runtime modules; expected 57`);
+  assert.ok(count === 60, `SSH carries ${count} runtime modules; expected 60`);
+  assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')).sort(),
+    ['features/memory/db.cjs', 'features/memory/query.cjs', 'features/memory/write.cjs']);
   assert.equal(carried['shared/stdio-rpc.cjs'], read('electron/shared/stdio-rpc.cjs'));
   assert.equal(carried['features/agy-acp/index.cjs'], read('electron/features/agy-acp/index.cjs'));
   assert.equal(carried['features/agy-acp/usage-reader.cjs'], read('electron/features/agy-acp/usage-reader.cjs'));
@@ -154,8 +156,8 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);
   const { MAX_SSH_GUIDE_BYTES } = require('../electron/features/routing/store.cjs');
   assert.equal(MAX_SSH_GUIDE_BYTES, limit('ROUTING_GUIDE_BYTES'));
-  assert.ok(limit('DISPATCH_HELPER_BYTES') + limit('DISPATCH_MODULE_BYTES') + MAX_SSH_GUIDE_BYTES <= limit('MAX_MESSAGE') * 0.75,
-    'the helper, its modules and the routing guide leave a quarter of MAX_MESSAGE for escaping and the envelope');
+  assert.ok(limit('DISPATCH_HELPER_BYTES') + limit('DISPATCH_MODULE_BYTES') + MAX_SSH_GUIDE_BYTES <= limit('MAX_OPEN_MESSAGE') * 0.75,
+    'the helper, its modules and the routing guide leave a quarter of MAX_OPEN_MESSAGE for escaping and the envelope');
 });
 
 // Main's event loop also serves the pipe, the window and every terminal: a synchronous Git call for a team lookup stalled the control

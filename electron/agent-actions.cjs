@@ -54,13 +54,56 @@ function mcpTool(name) {
   return match ? { server: match[1], tool: match[2] } : null;
 }
 
-const CLAUDE_KINDS = { Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Read: 'read', Bash: 'command', PowerShell: 'command', BashOutput: 'command', Grep: 'search', Glob: 'search', WebFetch: 'web', WebSearch: 'web', Skill: 'skill', Agent: 'agent', Task: 'agent' };
+// The conductor's role tools (integration/role-tools.cjs) in each CLI's spelling, the same names src/shared/role-steps.ts roleToolOf reads.
+const ROLE_TOOLS = ['start_role', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'];
+const ROLE_NAMES = new Map(['agentrix', 'agentrix_role'].flatMap(server => ROLE_TOOLS.flatMap(tool =>
+  [`mcp__${server}__${tool}`, `${server}.${tool}`, `mcp_${server}_${tool}`].map(name => [name, tool]))));
+const word = value => (typeof value === 'string' && value.trim() ? clip(value, 240) : undefined);
+// A role call with the seat, title and run ids its arguments named (the reading view's RoleCall), or null for any other tool.
+function roleCall(name, input) {
+  const call = ROLE_NAMES.get(name);
+  if (!call) return null;
+  input = input && typeof input === 'object' ? input : {};
+  const seat = word(input.seat), title = word(input.title), id = word(input.id);
+  const ids = Array.isArray(input.ids) ? input.ids.map(word).filter(Boolean) : [];
+  return { call, ...(seat && { seat }), ...(title && { title }), ...(id && { id }), ...(ids.length && { ids }) };
+}
+// One run of a role call's result, cut to what its step says: who, which task, its state and end reason, whether it waits on an answer,
+// and startSeconds, whose presence marks a run that a wait saw change.
+const ROW_FIELDS = ['id', 'seat', 'title', 'state', 'reason', 'startSeconds'];
+function roleRow(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const kept = ROW_FIELDS.filter(key => key in row && (row[key] === null || typeof row[key] !== 'object'))
+    .map(key => [key, typeof row[key] === 'string' ? clip(row[key], 240) : row[key]]);
+  return { ...Object.fromEntries(kept), ...(row.waiting != null || row.menu != null ? { waiting: true } : {}) };
+}
+const ROLE_RUNS = value => Array.isArray(value) ? value.map(roleRow) : Array.isArray(value?.roles) ? { roles: value.roles.map(roleRow) } : roleRow(value);
+// Codex's script tool heads what the script printed with these lines.
+const SCRIPT_HEAD = /^(?:Script \w+|Wall time [\d.]+ seconds|Output:)$/;
+// What a role call returned, for its step: the runs it named as JSON (ROLE_RUNS), or for a failed call the first line of its message.
+// result: the tool_result content or the Codex output, a string or text parts. Nothing else of the result is kept.
+function roleOutput(result, failed) {
+  const texts = (typeof result === 'string' ? [result] : Array.isArray(result) ? result.map(part => typeof part === 'string' ? part : part?.text) : [])
+    .filter(text => typeof text === 'string');
+  for (const text of texts) {
+    let value; try { value = JSON.parse(text); } catch { continue; }
+    // Codex can hand back the MCP result itself, its text parts inside content.
+    if (Array.isArray(value?.content)) return roleOutput(value.content, failed || value.isError === true);
+    const runs = value && typeof value === 'object' ? ROLE_RUNS(value) : null;
+    if (runs) return JSON.stringify(runs);
+  }
+  const line = failed && texts.join('\n').split(/\r?\n/).map(row => row.trim()).find(row => row && !SCRIPT_HEAD.test(row));
+  return line ? clip(line, 160) : undefined;
+}
+const withRole = (action, name, input) => { const role = roleCall(name, input); return role ? Object.assign(action, { role }) : action; };
+
+const CLAUDE_KINDS ={ Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Read: 'read', Bash: 'command', PowerShell: 'command', BashOutput: 'command', Grep: 'search', Glob: 'search', WebFetch: 'web', WebSearch: 'web', Skill: 'skill', Agent: 'agent', Task: 'agent' };
 // One tool_use block of a Claude Code transcript.
 function claudeAction(block, at, cwd) {
   const name = String(block.name || ''), input = block.input && typeof block.input === 'object' ? block.input : {};
   const action = { id: String(block.id || ''), at, kind: CLAUDE_KINDS[name] || 'other', tool: name, target: '', detail: '', description: '', done: false, failed: false };
   const mcp = mcpTool(name);
-  if (mcp) { action.kind = 'mcp'; action.target = `${mcp.server} · ${mcp.tool}`; action.server = mcp.server; }
+  if (mcp) { action.kind = 'mcp'; action.target = `${mcp.server} · ${mcp.tool}`; action.server = mcp.server; withRole(action, name, input); }
   else if (action.kind === 'edit' || action.kind === 'read') {
     const file = input.file_path || input.notebook_path;
     action.target = projectPath(file, cwd);
@@ -97,6 +140,13 @@ function scriptString(input, key) {
   const match = new RegExp(`(?:\\b${key}|"${key}"|'${key}')\\s*:\\s*${LITERAL}`).exec(input);
   return match ? literalValue(match[1]) : null;
 }
+// A literal list of literal strings, ids: ["a", "b"]; an entry that is not a literal is left out.
+function scriptList(input, key) {
+  const match = new RegExp(`(?:\\b${key}|"${key}"|'${key}')\\s*:\\s*\\[([^\\]]*)\\]`).exec(input);
+  return match ? [...match[1].matchAll(new RegExp(LITERAL, 'g'))].map(item => literalValue(item[1])) : null;
+}
+// The arguments a script gave a role tool, as far as they are written out literally.
+const scriptRoleInput = rest => ({ seat: scriptString(rest, 'seat'), title: scriptString(rest, 'title'), id: scriptString(rest, 'id'), ids: scriptList(rest, 'ids') });
 // A call's first argument when it is a string: tools.apply_patch("*** Begin Patch\n*** Add File: …").
 function scriptArgument(input) {
   const match = new RegExp(`^\\s*${LITERAL}`).exec(input);
@@ -138,7 +188,9 @@ function codexActions(payload, at, cwd) {
       else if (name === 'write_stdin') continue;
       else {
         const mcp = mcpTool(name) || (name.includes('.') ? { server: name.split('.')[0], tool: name.split('.').slice(1).join('.') } : null);
-        actions.push({ id: `${id}:${actions.length}`, at, kind: mcp ? 'mcp' : 'other', tool: name, target: mcp ? `${mcp.server} · ${mcp.tool}` : name, detail: '', description: '', done: false, failed: false, ...(mcp ? { server: mcp.server } : {}) });
+        const action = { id: `${id}:${actions.length}`, at, kind: mcp ? 'mcp' : 'other', tool: name, target: mcp ? `${mcp.server} · ${mcp.tool}` : name,
+          detail: '', description: '', done: false, failed: false, ...(mcp ? { server: mcp.server } : {}) };
+        actions.push(mcp ? withRole(action, name, scriptRoleInput(rest)) : action);
       }
     }
     if (!actions.length && payload.name === 'apply_patch') actions.push(codexCommand(`${id}:0`, at, `apply_patch\n${input}`, cwd));
@@ -147,7 +199,10 @@ function codexActions(payload, at, cwd) {
   if (payload.type === 'function_call' || payload.type === 'local_shell_call') {
     let args = {}; try { args = typeof payload.arguments === 'string' ? JSON.parse(payload.arguments) : payload.action || {}; } catch { }
     const name = String(payload.name || 'shell'), mcp = mcpTool(name);
-    if (mcp) return [{ id: `${id}:0`, at, kind: 'mcp', tool: name, target: `${mcp.server} · ${mcp.tool}`, detail: '', description: '', done: false, failed: false, server: mcp.server }];
+    if (mcp) {
+      const action = { id: `${id}:0`, at, kind: 'mcp', tool: name, target: `${mcp.server} · ${mcp.tool}`, detail: '', description: '', done: false, failed: false, server: mcp.server };
+      return [withRole(action, name, args)];
+    }
     const command = Array.isArray(args.command) ? args.command.join(' ') : args.command || args.cmd || args.input || '';
     if (['shell', 'exec_command', 'local_shell', 'apply_patch', 'container.exec'].includes(name)) return [codexCommand(`${id}:0`, at, name === 'apply_patch' ? `apply_patch\n${command}` : command, typeof args.workdir === 'string' ? resolvePath(cwd, args.workdir) : cwd)];
     return [{ id: `${id}:0`, at, kind: 'other', tool: name, target: name, detail: '', description: '', done: false, failed: false }];
@@ -274,4 +329,5 @@ async function skillDescription(name, cwd, file) {
   return '';
 }
 
-module.exports = { ActionLog, TranscriptTail, claudeAction, claudeRecord, claudeOwnRecord, claudePrompt, claudeToolInterrupted, codexActions, codexRecord, codexFailed, commandPhrase, PHRASES, skillDescription, projectPath, resolvePath };
+module.exports = { ActionLog, TranscriptTail, claudeAction, claudeRecord, claudeOwnRecord, claudePrompt, claudeToolInterrupted, codexActions, codexRecord, codexFailed,
+  commandPhrase, PHRASES, roleOutput, skillDescription, projectPath, resolvePath };

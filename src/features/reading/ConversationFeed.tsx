@@ -7,6 +7,8 @@ import { t } from '../../shared/i18n';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { modelName } from '../../shared/model-name.ts';
 import { routingNotice, type LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
+import { roleLines, roleOf, roleRuns, type RoleRuns } from '../../shared/role-steps.ts';
+import { useSeatNames } from '../../shared/useSeatNames.ts';
 import { stepVerb } from '../agents/action-text';
 import { showPopup } from '../files/file-popup.ts';
 import { withoutDelivery } from '../home/delivery.ts';
@@ -130,7 +132,20 @@ export function AssistantReply({ entry, agent, projectId, result = false, pathOf
 const quietOutput = (entry: ConversationEntry) => !entry.id.startsWith('shell:') && !entry.id.startsWith('native:') && entry.tool?.kind !== 'edit';
 const failureReason = (output: string) => { const line = output.split(/\r?\n/).find(row => row.trim())?.trim() || ''; return line.length > 140 ? `${line.slice(0, 139)}…` : line; };
 
-function ToolGroup({ entries, live, projectId, hideToolOutput = false, onError }: { entries: ConversationEntry[]; live: boolean; projectId: string; hideToolOutput?: boolean; onError: (message: string) => void }) {
+type Tool = NonNullable<ConversationEntry['tool']>;
+// A role call's lines, with the team's names for its roles (role-steps.ts): the step it is drawn as gives each line its row.
+function RoleLines({ tool, projectId, runs, children }: { tool: Tool; projectId: string; runs: RoleRuns; children: (line: string, index: number) => ReactNode }) {
+  const names = useSeatNames(projectId);
+  return <>{(roleLines(tool, names, runs, t) ?? []).map(children)}</>;
+}
+// What a role step in hand reads as, on the working line.
+export function RoleStepLabel({ tool, projectId, runs }: { tool: Tool; projectId: string; runs: RoleRuns }) {
+  return <RoleLines tool={tool} projectId={projectId} runs={runs}>{(line, index) => index ? null : line}</RoleLines>;
+}
+
+function ToolGroup({ entries, live, projectId, runs, hideToolOutput = false, onError }: {
+  entries: ConversationEntry[]; live: boolean; projectId: string; runs: RoleRuns; hideToolOutput?: boolean; onError: (message: string) => void;
+}) {
   const running = entries.some(entry => !entry.tool?.done);
   const [open, setOpen] = useState(false);
   const failed = entries.filter(entry => entry.tool?.failed).length;
@@ -151,14 +166,18 @@ function ToolGroup({ entries, live, projectId, hideToolOutput = false, onError }
       {edited.length > 3 && <small className="reading-tools-more">+{edited.length - 3}</small>}
       {shown ? <CaretUp size={13} weight="bold" className="reading-tools-caret" /> : <CaretDown size={13} weight="bold" className="reading-tools-caret" />}
     </button>
-    {shown && <ul className="reading-tools-tree">{entries.map(entry => {
-      const tool = entry.tool!, quiet = hideToolOutput && quietOutput(entry), output = quiet ? '' : tool.output || '', reason = quiet && tool.failed ? failureReason(tool.output || '') : '';
-      return <li key={entry.id} className={`${tool.done ? '' : 'is-running'} ${tool.failed ? 'is-failed' : ''} reading-tool-${tool.kind}`}>
+    {shown && <ul className="reading-tools-tree">{entries.flatMap(entry => {
+      // A role call reads as what its role does, a line for each role a wait returned; the JSON it returned is never shown, a failure keeps one reason.
+      const tool = entry.tool!, role = !!roleOf(tool), quiet = role || hideToolOutput && quietOutput(entry);
+      const output = quiet ? '' : tool.output || '', reason = quiet && tool.failed ? failureReason(tool.output || '') : '';
+      const step = (key: string, head: ReactNode) => <li key={key} className={`${tool.done ? '' : 'is-running'} ${tool.failed ? 'is-failed' : ''} reading-tool-${tool.kind}`}>
         <StepState running={!tool.done} failed={tool.failed} unconfirmed={unconfirmed(tool)} filled />
-        <b>{stepVerb(tool)}</b><code title={tool.target}><PathText text={tool.target} literal={tool.kind === 'read' || tool.kind === 'edit'} /></code>{tool.detail && <small title={tool.detail}><PathText text={tool.detail} /></small>}
+        {head}{tool.detail && <small title={tool.detail}><PathText text={tool.detail} /></small>}
         {reason && <small className="reading-tool-reason" title={reason}>{reason}</small>}
         {output && <pre className="reading-tool-output">{output}</pre>}
       </li>;
+      return role ? <RoleLines key={entry.id} tool={tool} projectId={projectId} runs={runs}>{(line, index) => step(`${entry.id}:${index}`, <b>{line}</b>)}</RoleLines>
+        : [step(entry.id, <><b>{stepVerb(tool)}</b><code title={tool.target}><PathText text={tool.target} literal={tool.kind === 'read' || tool.kind === 'edit'} /></code></>)];
     })}</ul>}
     {drawing && <ImageProgress step={drawing.id} />}
     {files.length > 0 && <FileCards projectId={projectId} files={files} renderMarkdown={text => <Markdown text={text} />} onError={onError} />}
@@ -177,6 +196,8 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, hideTo
   const copies = useMemo(() => generatedCopies(entries), [entries]);
   const pathOf = useMemo(() => (target: string) => replyLinkPath(projectId, target, copies), [projectId, copies]);
   const agent = adapterOf(kind)!.manifest.label;
+  // The role calls' names and tasks come from the whole conversation: a stop or a wait names only a run id that an earlier call told.
+  const runs = useMemo(() => roleRuns(entries.flatMap(entry => entry.tool ? [entry.tool] : [])), [entries]);
   // The newest round is the one after your last message; earlier ones keep their words but speak more quietly.
   let latestUser = -1, latestAgent = -1;
   for (let index = turns.length - 1; index >= 0; index--) {
@@ -218,7 +239,7 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, hideTo
                 const state = block.entries.some(entry => !entry.tool?.done) ? 'running' : block.entries.some(entry => entry.tool?.failed) ? 'failed' : null;
                 return <Fragment key={block.id}>
                   <AgentTurnItem at={at} showTime={showTime} kind="tools" state={state}>
-                    <ToolGroup entries={block.entries} live={block === grouped.at(-1) && (live || decorations !== null)} projectId={projectId} hideToolOutput={hideToolOutput} onError={onError} />
+                    <ToolGroup entries={block.entries} live={block === grouped.at(-1) && (live || decorations !== null)} projectId={projectId} runs={runs} hideToolOutput={hideToolOutput} onError={onError} />
                   </AgentTurnItem>
                   {index === latestAgent && block.entries.some(entry => entry.id === decorations?.anchor) && <div className="result-block">{decorations?.beforeResult}{decorations?.afterResult}</div>}
                 </Fragment>;

@@ -1,14 +1,39 @@
 require('./fixtures/team-isolation.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { writeHandoff, startupNote } = require('../electron/features/agents/handoff.cjs');
+const { createProjectHandoff } = require('../electron/app/project-handoff.cjs');
 const { encodeClaudeCwd } = require('../electron/claude-sessions.cjs');
 
 const line = value => JSON.stringify(value) + '\n';
+
+test('a fresh terminal can read the handoff named in its startup note before and after an empty memory lookup', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-empty-handoff-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'project');
+  await fs.mkdir(cwd);
+  const host = createProjectHandoff({ app: { getPath: () => root }, memory: {
+    async openProjectMemory() { return { available: true, empty: true }; },
+  } });
+  const file = host.handoffFile('terminal');
+  const note = startupNote('Reading view note.', file);
+  const placeholder = 'No earlier work is included in this handoff.';
+  const pending = host.writeHandoff(file, cwd);
+  try {
+    assert.ok(note.includes(file.replace(/\\/g, '/')));
+    assert.equal(readFileSync(file, 'utf8').trim(), placeholder);
+  } finally { await pending; }
+  assert.equal((await fs.readFile(file, 'utf8')).trim(), placeholder);
+
+  await fs.writeFile(file, '# Work from another folder\n');
+  assert.equal(await host.writeHandoff(file, cwd), false);
+  assert.equal((await fs.readFile(file, 'utf8')).trim(), placeholder);
+});
 
 test('a CLI starting in a folder gets the latest rounds of both CLIs there, newest first, kept for good', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-handoff-'));
@@ -56,7 +81,7 @@ test('a CLI starting in a folder gets the latest rounds of both CLIs there, newe
   const whole = await fs.readFile(path.join(memoryDir, book), 'utf8');
   assert.ok(whole.includes('验证码加好了'));
   assert.equal(whole.startsWith('﻿'), process.platform === 'win32', 'the whole memory is read the same way');
-  // A folder where nothing was ever done gets no handoff.
+  // A folder where nothing was ever done has no history to report.
   const empty = path.join(root, 'empty'); await fs.mkdir(empty);
   assert.equal(await writeHandoff(path.join(root, 'out', 'empty.md'), empty, { memoryDir, codexHome, claudeHome }), false);
 });

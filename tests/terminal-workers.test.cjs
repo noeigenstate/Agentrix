@@ -15,6 +15,7 @@ const { createHmac, randomUUID } = require('node:crypto');
 const { run, runDetached, detachedRuns } = require('../integration/dispatch.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { roleResultServer } = require('../integration/role-artifacts.cjs');
+const { ROLE_MCP_TOOLS } = require('../electron/features/cli-adapters/workers.cjs');
 const { started: dispatchStarted } = require('./helpers/dispatch-events.cjs');
 const { workerPermission } = require('../integration/agent-event.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
@@ -417,7 +418,7 @@ test("billing follows the lead's mode and no client identity is set", async t =>
   for (const flag of ['-p', '--print', '--output-format', '--input-format']) assert.ok(!args.includes(flag), `no ${flag}`);
   assert.deepEqual(args.slice(args.indexOf('--permission-mode'), args.indexOf('--permission-mode') + 2), ['--permission-mode', 'acceptEdits']);
   const shells = process.platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
-  assert.equal(args[args.indexOf('--allowedTools') + 1], [...shells, 'mcp__agentrix_role__finish_role'].join(','));
+  assert.equal(args[args.indexOf('--allowedTools') + 1], [...shells, ...ROLE_MCP_TOOLS.map(name => `mcp__agentrix_role__${name}`)].join(','));
   assert.ok(args.includes('--strict-mcp-config'));
   const config = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'));
   assert.deepEqual(Object.keys(config.mcpServers), ['agentrix_role']);
