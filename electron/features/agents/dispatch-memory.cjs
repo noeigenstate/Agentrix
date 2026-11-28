@@ -1,0 +1,293 @@
+// Local collaboration memory for a dispatch. SSH helpers leave these reads and writes on the desktop.
+const fs = require('node:fs');
+const path = require('node:path');
+const { diffStatsBetween, matches } = require('../../boundaries.cjs');
+const { taskKind } = require('../dashboard/records-routing.cjs');
+const { isReadOnly } = require('../cli-adapters/workers.cjs');
+
+let loadedMemoryModules;
+function memoryModules() {
+  try {
+    return loadedMemoryModules ??= { ...require('../memory/db.cjs'), ...require('../memory/write.cjs'), ...require('../memory/query.cjs') };
+  } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    return null;
+  }
+}
+
+function roleMemoryUnavailable(env) {
+  const modules = memoryModules();
+  return modules && !modules.isSqliteAvailable(env) ? 'node_sqlite_unavailable' : null;
+}
+
+const memoryUnavailable = reason => ({ available: false, reason });
+
+function openDispatchMemory(cwd, { env = process.env, dbPath, readOnly = false, dispatch = false, waitForLock = !dispatch, existing = false } = {}) {
+  const modules = memoryModules();
+  if (!modules) return memoryUnavailable('memory_modules_unavailable');
+  const location = dbPath ? { dbPath, dir: path.dirname(dbPath) } : modules.resolveDbPath(cwd, { create: !readOnly && !existing, canWrite: memoryWriteRoot });
+  if (!location) return memoryUnavailable('memory_db_unavailable');
+  if ((dbPath || existing) && !readOnly && !memoryWriteRoot(location.dir)) return memoryUnavailable('memory_db_unavailable');
+  let db, reason;
+  if (existing && !fs.existsSync(location.dbPath)) reason = 'memory_db_missing';
+  else {
+    db = modules.openMemoryDb(location.dbPath, { env, readOnly, drain: !dispatch, waitForLock });
+    reason = db.reason;
+    if (dispatch && !readOnly && db.available) {
+      try { db.exec('PRAGMA synchronous=NORMAL'); }
+      catch (error) {
+        db.close(); db = null;
+        if (!modules.isStorageError(error)) throw error;
+        reason = modules.isCorruption(error) ? 'memory_db_corrupt' : 'memory_db_unavailable';
+      }
+    }
+  }
+  return { available: !reason, reason, db, ...location,
+    reader: reason ? null : modules.createMemoryReader(db),
+    writer: readOnly ? null : modules.createMemoryWriter(db, { spoolDir: location.dir }),
+    latestCiChecks: sha => modules.latestCiChecks(db, sha),
+    deferWrites: () => modules.createMemoryWriter(null, { spoolDir: location.dir }),
+    pendingRunWrites: id => queuedRunWrites(location.dir, 'pending-writes', id),
+    close: () => db?.close() };
+}
+
+function queuedRunWrites(dir, queue, id) {
+  const ops = new Set();
+  const folder = path.join(dir, queue);
+  let files;
+  try { files = fs.readdirSync(folder, { withFileTypes: true }); }
+  catch { return ops; }
+  for (const file of files) {
+    if (!file.isFile() || !file.name.endsWith('.json')) continue;
+    try {
+      const { version, op, payload } = JSON.parse(fs.readFileSync(path.join(folder, file.name), 'utf8'));
+      const [input] = payload?.args ?? [];
+      const run = typeof input === 'string' ? input : input?.run_id ?? input?.runId;
+      if (version === 1 && run === id) ops.add(op);
+    } catch { /* A concurrent replay may already have moved this file. */ }
+  }
+  return ops;
+}
+
+function memoryWriteRoot(directory) {
+  const roots = process.env.AGENTRIX_TEAM_WRITE_ROOTS;
+  if (!roots) return true;
+  try {
+    const actual = fs.realpathSync.native(fs.existsSync(directory) ? directory : path.dirname(directory));
+    return roots.split(path.delimiter).filter(Boolean).some(root => {
+      try {
+        const relative = path.relative(fs.realpathSync.native(root), actual);
+        return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
+      } catch { return false; }
+    });
+  } catch { return false; }
+}
+
+function readCodeFingerprint(cwd, gitRoot) {
+  return memoryModules()?.codeFingerprint?.(cwd, gitRoot) ?? null;
+}
+
+function dispatchMemoryWriter(memory, notice) {
+  let writer = memory?.writer;
+  return (op, ...args) => {
+    try {
+      const result = writer?.[op](...args);
+      if (result?.available === false) {
+        notice(result.spooled ? 'memory_write_spooled' : 'memory_write_unavailable', op);
+        writer = memory.deferWrites?.() ?? writer;
+      }
+      return result;
+    } catch (error) {
+      // Invocation and evidence errors are not queued as if they were storage errors.
+      if (op === 'createRun' && error?.code?.startsWith('memory.')) throw error;
+      notice('memory_write_unavailable', op);
+      return null;
+    }
+  };
+}
+
+const briefMemoryBudget = small => small ? 1536 : 4096;
+
+function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_fingerprint) {
+  if (!taskId || !memory?.reader) return '';
+  try {
+    const task = memory.reader.getMyTask({ runId: id, taskId });
+    if (!task || task.available === false) return '';
+    const text = brief.toString('utf8'), small = !!options.small;
+    const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
+    const footer = 'Use my_task, task_board, memory_search, file_history or check_result for details.';
+    const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450),
+      !small && briefTaskBoard(memory.db, taskId)].filter(Boolean);
+    const remaining = briefMemoryBudget(small) - Buffer.byteLength([...sections, '', footer].join('\n\n'));
+    sections.push(briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining));
+    return [...sections.filter(Boolean), footer].join('\n\n');
+  } catch {
+    notice('memory_write_unavailable', 'brief');
+    return '';
+  }
+}
+
+function utf8Prefix(text, limit) {
+  const buffer = Buffer.from(text);
+  if (buffer.length <= limit) return text;
+  let end = limit;
+  while ((buffer[end] & 0xc0) === 0x80) end--;
+  return buffer.toString('utf8', 0, end);
+}
+
+function fitBriefItems(items, separator, limit) {
+  let used = 0, count = 0;
+  for (const item of items) {
+    const size = Buffer.byteLength(item) + (count ? Buffer.byteLength(separator) : 0);
+    if (used + size > limit) break;
+    used += size; count++;
+  }
+  return items.slice(0, count).join(separator);
+}
+
+function briefSection(heading, lines, limit) {
+  const title = '## ' + heading + '\n';
+  const content = fitBriefItems(lines, '\n', limit - Buffer.byteLength(title));
+  return content ? title + content : '';
+}
+
+const briefTitle = (value, limit) => utf8Prefix(String(value).replace(/[\r\n]+/g, ' '), limit);
+
+function briefTask(task, allow, limit) {
+  const scope = fitBriefItems(allow, ', ', 210);
+  const lines = [
+    `- ${task.task_id} | ${task.status} | ${briefTitle(task.title, 175)}`,
+    '- Allowed files ' + (allow.length ? scope || '(see my_task)' : '(no file changes)'),
+    ...(task.parent_task_id ? ['- Parent task ' + task.parent_task_id] : []),
+    ...task.depends_on.map(dep => `- Depends on ${dep.id} | ${dep.status} | ${dep.latest_commit ?? 'commit unknown'} | ${briefTitle(dep.title, 100)}`),
+  ];
+  return briefSection('Your task', lines, limit);
+}
+
+function briefOwnerRules(reader, files, limit) {
+  const rules = reader.listActiveRules(files);
+  if (!Array.isArray(rules) || !rules.length) return '';
+  const heading = 'Owner rules';
+  const bodyLimit = limit - Buffer.byteLength('## ' + heading + '\n');
+  const lines = rules.map(rule => utf8Prefix('- ' + briefTitle(rule.title, 150) + ': ' + utf8Prefix(rule.body, 650), bodyLimit).trimEnd());
+  return briefSection(heading, lines, limit);
+}
+
+function briefRelatedRecords(reader, { taskId, files, brief, small, code_fingerprint }, limit) {
+  const count = small ? 1 : 2;
+  const failures = reader.recentFailedChecks?.({ task_id: taskId, files, limit: count, code_fingerprint })?.checks ?? [];
+  const bugs = reader.protectedBugs?.({ files, limit: count })?.bugs ?? [];
+  const lines = [...new Set([
+    ...failures.map(memoryModules().formatBriefFailure),
+    ...bugs.map(bug => '- Fixed issue ' + utf8Prefix(bug.title, 110) + ' | ' + utf8Prefix(bug.protections.map(item => item.command).join(', '), 140)),
+  ])];
+  if (!small && lines.length < 5) lines.push(...briefFileHistory(reader, files, brief, taskId, 5 - lines.length));
+  return briefSection('Related checks and fixes', lines, Math.min(small ? 530 : 1010, limit));
+}
+
+function briefTaskBoard(db, taskId) {
+  const active = db.prepare("SELECT id,seat,status,title,coalesce((SELECT r.allow_globs_json FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL "
+    + "ORDER BY r.started_at DESC,r.rowid DESC LIMIT 1),t.allow_globs_json) AS scope FROM tasks t "
+    + "WHERE id<>? AND archived=0 AND status IN ('planned','queued','running','waiting','blocked','changes_requested','handed_back') "
+    + "ORDER BY updated_at DESC,id DESC LIMIT 12").all(taskId);
+  if (!active.length) return '';
+  const lines = active.map(({ id, seat, status, title, scope }) =>
+    '- ' + id + ' | ' + (seat ?? 'unassigned') + ' | ' + status + ' | '
+    + fitBriefItems(JSON.parse(scope), ', ', 110) + ' | ' + utf8Prefix(title.replace(/\s+/g, ' '), 125));
+  return briefSection('Project tasks', lines, 1010);
+}
+
+function briefFileHistory(reader, files, brief, taskId, limit) {
+  const path = files.find(file => !/[*?]/.test(file));
+  const history = path ? reader.fileHistory?.({ path, limit: Math.min(3, limit), include_checks: false, include_bugs: false })?.entries ?? [] : [];
+  if (history.length) return history.map(row => '- ' + path + ' | ' + utf8Prefix(row.commit_subject ?? row.change_kind, 120));
+  if (limit < 4) return [];
+  const query = brief.match(/[\p{L}\d_.-]{3,}/gu)?.slice(0, 2).join(' ');
+  const matches = query ? reader.search?.({ query, kinds: ['change', 'bug', 'timeline'], limit: 2 })?.items ?? [] : [];
+  return matches.filter(item => item.task_id !== taskId).map(item => '- ' + utf8Prefix(item.title, 120) + ' | ' + utf8Prefix(item.snippet, 120));
+}
+
+function memoryRunInput(id, options, brief, head, startedAt) {
+  return { run_id: id, task_id: options.taskId, parent_task_id: options.parentTaskId, depends_on: options.dependsOn,
+    title: options.title, description: brief, brief_text: brief, role_type: options.role, task_kind: taskKind(options),
+    seat: options.seat ?? null, agent: options.agent, requested_model: options.model, cwd: options.cwd, worktree_branch: head?.branch ?? null,
+    base_commit: head?.commit ?? null, allow: options.allow, read_only: isReadOnly(options), small: !!options.small, started_at: startedAt };
+}
+
+function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint, notice = () => {} }) {
+  let memory;
+  try { memory = openMemory(options.cwd, { env, dispatch: true }); }
+  catch { notice('memory_write_unavailable', 'open'); }
+  const writeMemory = dispatchMemoryWriter(memory, notice);
+  try {
+    const run = writeMemory('createRun', memoryRunInput(id, options, brief.toString('utf8'), head, Date.now()));
+    const taskId = run?.task_id;
+    const memoryRun = taskId || run?.spooled || run?.pending;
+    const codeState = memoryRun ? fingerprint(options.cwd, env, memory?.gitRoot) : null;
+    const memoryContext = run?.available === false ? '' : dispatchMemoryContext(memory, id, taskId, options, brief, notice, codeState);
+    const memorySeat = options.seat ?? run?.seat ?? (taskId ? memory?.reader?.getEntry({ entity_type: 'task', entity_id: taskId })?.data?.seat : null);
+    return { memory, writeMemory, taskId, memoryRun, memoryContext, codeState, memorySeat };
+  } catch (error) {
+    memory?.close?.();
+    throw error;
+  }
+}
+
+function memoryChange(before, after, dirtyBytes, changed, allow, outOfScope) {
+  if (!changed?.length) return null;
+  let files;
+  try { files = diffStatsBetween(before, after, dirtyBytes, changed); }
+  catch { files = changed.map(file_path => ({ file_path, op: 'U', lines_added: null, lines_deleted: null })); }
+  return {
+    change_kind: 'worker_diff', attribution_confidence: 'proven', out_of_scope_count: outOfScope.length,
+    files: files.map(file => ({ ...file, in_scope: matches(allow, file.file_path) && (!file.old_path || matches(allow, file.old_path)) })),
+  };
+}
+
+function memoryFinalInput(runId, taskId, report) {
+  const { result, answer, reason, exitCode, needsDecision, codeState, startCodeState, measured, change, route, verdict, sessionId, refused, confirmed } = report;
+  const body = result?.answer ?? answer;
+  const bounded = utf8Prefix(body, 200 * 1024);
+  const reports = result?.verification?.ran ?? [];
+  const inferred = codeState != null && codeState !== startCodeState;
+  const checks = reports.flatMap(row => typeof row?.command === 'string' && row.command.trim()
+    ? [{ command: row.command, status: row.result, summary: row.note, code_fingerprint: codeState, code_fingerprint_inferred: inferred }] : []);
+  const unverified = [...(result?.verification?.unverified ?? []),
+    ...(body !== bounded ? ['The full legacy answer exceeded 200 KiB. It is retained in the role artifact.'] : []),
+    ...(checks.length < reports.length ? ['A reported check had no command. The original report is in the role artifact.'] : [])];
+  return { run_id: runId, task_id: taskId, exit_code: exitCode, reason, ended_at: Date.now(), needs_decision: needsDecision,
+    answer_text: bounded, answer_source: result?.source ?? (answer ? 'final-text' : 'none'), findings: result?.findings,
+    needs_decision_json: needsDecision ? result?.needsDecision : null,
+    needs_approval: result?.needsApproval, refused, unverified, change,
+    checks,
+    provider_session_id: confirmed ? sessionId : null, observed_model: confirmed ? route.model : 'unreported',
+    effort: confirmed ? route.effort : null, fast: confirmed ? route.fast : null, routing_verdict: confirmed ? verdict : null,
+    active_ms: measured.activeMs, input_tokens: measured.inputTokens, cached_tokens: measured.cachedTokens, output_tokens: measured.outputTokens,
+    total_output_tokens: measured.totalOutputTokens, reported_cost_usd: measured.reportedCostUsd };
+}
+
+function settleDetachedMemory(entry, reason, env, notice) {
+  let memory;
+  try {
+    memory = openDispatchMemory(entry.cwd, { env, dispatch: true, existing: true });
+    if (!memory.writer) return;
+    const pending = queuedRunWrites(memory.dir, 'pending-writes', entry.id);
+    if (pending.has('finalizeRun')) return;
+    const record = memory.reader?.getEntry({ entity_type: 'run', entity_id: entry.id });
+    if (record?.data?.ended_at != null) return;
+    if (!record?.data && !pending.has('createRun')) {
+      if (memory.reader && record?.available !== false) return;
+      const archived = queuedRunWrites(memory.dir, 'recovery-writes', entry.id);
+      if (archived.has('finalizeRun') || !entry.memoryAdmitted && !archived.has('createRun')) return;
+    }
+    // Preserve the order of a queued admission, routing or wait before the handback.
+    const writer = pending.size ? memory.deferWrites() : memory.writer;
+    const result = writer.finalizeRun({ run_id: entry.id, reason, ended_at: Date.now(), exit_code: entry.exitCode || 1 });
+    if (result?.available === false) notice(result.spooled ? 'memory_write_spooled' : 'memory_write_unavailable', 'finalizeRun');
+  } catch (error) {
+    if (error.code !== 'memory.run_already_finalized') notice('memory_write_unavailable', 'finalizeRun');
+  } finally { memory?.close?.(); }
+}
+
+module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, dispatchMemoryContext,
+  memoryChange, memoryFinalInput, settleDetachedMemory, roleMemoryUnavailable };

@@ -70,6 +70,7 @@ Local dispatch shares the desktop's recovery receipts. An occupied SQLite write 
 Handback and replay both save protection failures and their task state in one transaction.
 The desktop and dispatch use the same memory path after Git initialization. SSH retains the team receipts and reports memory as
 available on the desktop. The runtime loads the database, write and query modules only for local memory operations.
+The local dispatch memory module is installed with the desktop helper and omitted from the SSH runtime.
 
 When a dynamic load changes, review its declared targets and reason in `scripts/affected-tests-map.json`, then run
 `node scripts/affected-tests.mjs --repin <repo-relative file>` and `node --test tests/affected-tests.test.cjs`.
@@ -96,6 +97,7 @@ The wire contract and its baseline are checked by `tests/wire-format.test.cjs` a
 - `electron/features/agents/dispatch-inbox.cjs`
 - `electron/features/agents/dispatch-control.cjs`
 - `electron/features/agents/dispatch-registration.cjs`
+- `electron/features/agents/dispatch-memory.cjs`
 
 ## Interface
 - `createDispatchControl` (`electron/features/agents/dispatch-control.cjs`) — the authenticated execution-control channel and its helper client, connectDispatchControl; registration refusals carry a closed code, and authenticated refusals also carry leadMode on the frame and client error.

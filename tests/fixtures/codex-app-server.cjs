@@ -72,25 +72,29 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return;
     }
     notify('item/agentMessage/delta', { turnId, itemId: 'message-' + turns, delta: 'partial 汉字' });
-    // Signing in to another account mid-turn: Codex says the account changed, then reports the new account's quota.
-    if (process.env.SYNTHETIC_CODEX_NEXT_ACCOUNT) setTimeout(() => {
-      account = process.env.SYNTHETIC_CODEX_NEXT_ACCOUNT;
-      notify('account/updated', {});
-      notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: { usedPercent: 60, windowDurationMins: 300, resetsAt: 200 } } });
-    }, 20);
     if (mode === 'approval') send({ id: 91, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId: 'command', approvalId: 'a', command: 'echo example' } });
     if (mode === 'unread-worker' && params.input?.some(item => item.text?.includes('业主插话'))) setTimeout(() => {
       notify('item/completed', { turnId, item: { type: 'userMessage', id: 'resumed-input', clientId: params.clientUserMessageId, content: params.input } });
       notify('item/completed', { turnId, item: { type: 'agentMessage', id: 'resumed-answer', text: 'Correction handled', phase: 'final_answer' } });
       notify('turn/completed', { turn: { id: turnId, status: 'completed' } });
     }, 20);
-    if (!['hold', 'approval', 'worker', 'unread-worker'].includes(mode)) setTimeout(() => {
+    const completeTurn = () => {
       if (mode === 'structured') notify('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 10, cachedInputTokens: 2, cacheWriteInputTokens: 0, outputTokens: 3, reasoningOutputTokens: 1, totalTokens: 13 },
         last: { inputTokens: 10, cachedInputTokens: 2, cacheWriteInputTokens: 0, outputTokens: 3, reasoningOutputTokens: 1, totalTokens: 13 }, modelContextWindow: 456789 } });
       notify('item/completed', { turnId, item: { type: 'agentMessage', id: 'message-' + turns, text: 'final answer', phase: 'final_answer' } });
       notify('turn/completed', { turn: { id: turnId, status: mode === 'spend-limit' ? 'failed' : 'completed', durationMs: mode === 'structured' ? 123 : null,
         ...(mode === 'spend-limit' ? { error: { codexErrorInfo: 'usageLimitExceeded', message: 'Never expose this raw provider error' } } : {}) } });
-    }, 60);
+    };
+    if (process.env.SYNTHETIC_CODEX_NEXT_ACCOUNT) {
+      // The test acknowledges each usage report before the stand-in changes accounts or completes the turn.
+      process.once('message', command => {
+        if (command !== 'switch-account') return;
+        account = process.env.SYNTHETIC_CODEX_NEXT_ACCOUNT;
+        notify('account/updated', {});
+        notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: { usedPercent: 60, windowDurationMins: 300, resetsAt: 200 } } });
+        process.once('message', command => { if (command === 'complete-turn') completeTurn(); });
+      });
+    } else if (!['hold', 'approval', 'worker', 'unread-worker'].includes(mode)) setTimeout(completeTurn, 60);
     return;
   } else if (request.method === 'turn/steer') {
     if (mode === 'disconnect') return process.exit(1);

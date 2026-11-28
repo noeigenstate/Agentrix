@@ -35,7 +35,9 @@ agrees does it become the stable release.
   A failed job is step 9; a code defect needs a new commit and the next beta number, keeping the old tag.
 - **Before requesting stable approval:** dispatch the workflow on `beta` with `build_only=false` and `full_matrix=true`,
   fix all failures and
-  obtain a green full-platform run. Then report the beta and that result to the owner. Nothing merges to `main` and no
+  obtain a green full-platform run. When the beta changes how data is stored or recorded, also audit a copy of real
+  data written by the installed beta (see `skills/collab-memory-changes`): 1.6.8-beta.1 was green on every platform and
+  real use still showed about fifty defects. Then report the beta and that result to the owner. Nothing merges to `main` and no
   stable tag exists until the owner approves. Stable releases always require the full matrix.
 - **After the owner approves:** on `beta`, `npm version X.Y.Z --no-git-tag-version`, replace the `docs/usage.md`
   versions (step 2), finish the notes, commit `Release X.Y.Z: …`; then `git switch main`, `git merge --ff-only beta`,

@@ -47,8 +47,8 @@ test('the carried intercept runtime includes the nine launchers in a CJS envelop
   const install = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agx-packed-shims-'));
   t.after(() => fs.promises.rm(install, { recursive: true, force: true }));
   await require('../scripts/after-pack.cjs').copyDispatchRuntime(install);
-  for (const file of ['db.cjs', 'query.cjs', 'write.cjs']) {
-    const relative = `features/memory/${file}`;
+  const localMemory = ['features/agents/dispatch-memory.cjs', ...['db.cjs', 'query.cjs', 'write.cjs'].map(file => `features/memory/${file}`)];
+  for (const relative of localMemory) {
     assert.equal(fs.readFileSync(path.join(install, 'electron', relative), 'utf8'), read(`electron/${relative}`));
   }
   const bundleFile = path.join(install, 'electron/shims/launchers.cjs');
@@ -149,7 +149,9 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   const bytes = Object.values(carried).reduce((sum, text) => sum + Buffer.byteLength(text), 0);
   assert.deepEqual(dispatchCompanions, ['role-tools.cjs', 'role-artifacts.cjs']);
   assert.ok(dispatchCompanions.every(file => !(file in carried)));
-  const helper = ['dispatch.cjs', ...dispatchCompanions].reduce((bytes, file) => bytes + Buffer.byteLength(read(`integration/${file}`)), 0);
+  const helpers = ['dispatch.cjs', ...dispatchCompanions].map(file => read(`integration/${file}`));
+  const helper = helpers.reduce((bytes, text) => bytes + Buffer.byteLength(text), 0);
+  const crlfHelper = helpers.reduce((bytes, text) => bytes + Buffer.byteLength(text.replace(/\r?\n/g, '\r\n')), 0);
   assert.equal(carried['shared/stdio-rpc.cjs'], read('electron/shared/stdio-rpc.cjs'));
   assert.equal(carried['features/agy-acp/index.cjs'], read('electron/features/agy-acp/index.cjs'));
   assert.equal(carried['features/agy-acp/usage-reader.cjs'], read('electron/features/agy-acp/usage-reader.cjs'));
@@ -157,7 +159,9 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
   assert.ok(count === 57, `SSH carries ${count} runtime modules; expected 57`);
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
+  assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);
+  assert.ok(crlfHelper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${crlfHelper}-byte CRLF helper leaves under 25% of DISPATCH_HELPER_BYTES`);
   const { MAX_SSH_GUIDE_BYTES } = require('../electron/features/routing/store.cjs');
   assert.equal(MAX_SSH_GUIDE_BYTES, limit('ROUTING_GUIDE_BYTES'));
   assert.ok(limit('DISPATCH_HELPER_BYTES') + limit('DISPATCH_MODULE_BYTES') + MAX_SSH_GUIDE_BYTES <= limit('MAX_OPEN_MESSAGE') * 0.75,

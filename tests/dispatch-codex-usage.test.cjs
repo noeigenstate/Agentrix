@@ -12,6 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const net = require('node:net');
+const { EventEmitter, once } = require('node:events');
 const { spawn } = require('node:child_process');
 const { randomUUID, randomBytes } = require('node:crypto');
 const { run } = require('../integration/dispatch.cjs');
@@ -45,7 +46,20 @@ async function dispatchCodex(t, env, { control = true } = {}) {
   const accountKey = randomBytes(32).toString('hex');
   const lifetime = resources(t), root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-dispatch-usage-'));
   t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  const events = [], server = await createEventServer(event => events.push(event)); lifetime.defer('close events', () => server.close());
+  const events = [], observed = new EventEmitter(), switching = Boolean(env.SYNTHETIC_CODEX_NEXT_ACCOUNT);
+  const ended = once(observed, 'dispatch-end');
+  const beforeSwitch = switching && once(observed, 'initial quota');
+  const afterSwitch = switching && once(observed, 'new quota');
+  const server = await createEventServer(event => {
+    events.push(event);
+    if (event.type === 'dispatch-end') observed.emit('dispatch-end');
+    if (switching && event.type === 'dispatch-account') {
+      const percent = event.limits?.limitsById?.codex?.primary?.usedPercent;
+      if (percent === 25) observed.emit('initial quota');
+      if (percent === 60) observed.emit('new quota');
+    }
+  });
+  lifetime.defer('close events', () => server.close());
   const brief = path.join(root, 'brief.md'), out = path.join(root, 'answer.md'), bootstrap = path.join(root, 'bootstrap.json');
   fs.writeFileSync(brief, 'Synthetic task');
   const binding = { pipeName: server.name.startsWith('agentrix-') ? server.name : server.address, projectId: 't', sessionKey: 'planner-key' };
@@ -56,15 +70,25 @@ async function dispatchCodex(t, env, { control = true } = {}) {
     Object.assign(binding, { controlAddress: address, controlCapability: 'synthetic-capability' });
   }
   fs.writeFileSync(bootstrap, JSON.stringify(binding));
-  const code = await run(['codex', '--role', 'review', '--title', 'Synthetic usage', '--model', 'synthetic-model', '--effort', 'high',
+  let peer;
+  const running = run(['codex', '--role', 'review', '--title', 'Synthetic usage', '--model', 'synthetic-model', '--effort', 'high',
     '--cwd', root, '--brief', brief, '--out', out], { env: { PATH: '', HOME: root, USERPROFILE: root, CODEX_HOME: root, AGENTRIX_BOOTSTRAP: bootstrap, ...env },
     stdout: { write() {} },
     resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server.cjs'), ...args] }),
-    launch: (file, args, options) => lifetime.child(spawn(file, args, options)) });
+    launch: (file, args, options) => {
+      peer = lifetime.child(spawn(file, args, switching ? { ...options, stdio: [...options.stdio, 'ipc'] } : options));
+      return peer;
+    } });
+  async function switchAccounts() {
+    if (!switching) return;
+    await lifetime.wait(beforeSwitch, 'initial dispatch-account report');
+    peer.send('switch-account');
+    await lifetime.wait(afterSwitch, 'updated dispatch-account report');
+    peer.send('complete-turn');
+  }
+  const [code] = await Promise.all([running, switchAccounts()]);
   assert.equal(code, 0);
-  for (let n = 0; !events.some(event => event.type === 'dispatch-end') && n < 200; n++) await new Promise(resolve => setTimeout(resolve, 10));
-  // Anything the helper still had in flight arrives now or never.
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await lifetime.wait(ended, 'dispatch-end event');
   return { events, accountKey, bootstrap };
 }
 
@@ -157,8 +181,7 @@ test('a dispatched Codex worker reports its app-server account and quota between
 test('a worker that signs in to another account reads it again: the next report names the new account', async t => {
   const { events, accountKey } = await dispatchCodex(t, { SYNTHETIC_CODEX_ACCOUNT: JSON.stringify(first), SYNTHETIC_CODEX_NEXT_ACCOUNT: JSON.stringify(second) });
   const reports = events.filter(event => event.type === 'dispatch-account');
-  // However soon after the switch the start is confirmed, the report reads the account then: it names the new one.
-  assert.ok(reports.length > 0);
+  assert.equal(reports[0].connection.scopeId, accountScopeId(first, accountKey));
   assert.equal(reports.at(-1).connection.scopeId, accountScopeId(second, accountKey));
   assert.equal(reports.at(-1).limits.limitsById.codex.primary.usedPercent, 60);
   assert.ok(!reports.some(event => event.connection.scopeId === accountScopeId(first, accountKey) && event.limits?.limitsById.codex?.primary?.usedPercent === 60),

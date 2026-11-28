@@ -430,6 +430,15 @@
     }
   },
   "dynamicLoads": {
+    "electron/features/agents/dispatch-memory.cjs": {
+      "targets": [
+        "electron/features/memory/db.cjs",
+        "electron/features/memory/write.cjs",
+        "electron/features/memory/query.cjs"
+      ],
+      "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks and handback.",
+      "digest": "06a1c79f3260506e0909432fde9106a4bf617676fb68f8e971c0a03ed5ac3306"
+    },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
@@ -511,7 +520,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "82379261df79f1be493bab7c9a9a92ed9a9e22423ea62015fbfc4d458b6ff136",
+      "digest": "7a125a7a72a01f683cf20c81817bd5c64c45d077a85a12943f614c8ad2a2f7a4",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -537,11 +546,9 @@
         "integration/shims/intercept.cjs",
         "electron/features/cli-adapters/workers.cjs",
         "electron/features/cli-adapters/worker-git.cjs",
-        "electron/features/memory/db.cjs",
-        "electron/features/memory/write.cjs",
-        "electron/features/memory/query.cjs"
+        "electron/features/agents/dispatch-memory.cjs"
       ],
-      "reason": "Loads the carried Electron, outbox, intercept and memory modules beside the source or packaged helper. The static result companion is used only by an on-disk helper."
+      "reason": "Loads the carried Electron, outbox and intercept modules beside the source or packaged helper. The desktop alone loads the dispatch memory module, which imports the database, reader and writer. The static result companion is used only by an on-disk helper."
     },
     "electron/updates.cjs": {
       "digest": "06cf6481c911ae83aa814e3a80a2e3a572c59e6dfac0de86d47c24926438251d",
