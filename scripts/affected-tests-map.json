@@ -434,8 +434,8 @@
       "targets": [
         "electron/features/memory/write.cjs"
       ],
-      "reason": "The database loads its writer on demand after opening a queue of pending writes. SQLite and its backup subprocess use Node built-ins.",
-      "digest": "270661b99cf00fa757e1e3ce2b57991411543b12025d01c26e3fd910d78bcd29"
+      "reason": "The database loads its writer on demand for migrations and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
+      "digest": "b1ff802aa87419e1a543994764736bb8245b4628c1c8a0603ecf262a95f0b386"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -449,7 +449,7 @@
         "electron/features/agents/agent-command.cjs"
       ],
       "reason": "The shell event handler loads the Codex argument mapper when admitting a native launch.",
-      "digest": "db2680ef6c045242c6a40d9618fad122d5d5402c6d9b680ffe6e709197dbef9d"
+      "digest": "5a6c7cfda39ef29423af695136d728fee668211f58e95f6b55dd8c1883c59b11"
     },
     "electron/features/agents/agent-command.cjs": {
       "targets": [
@@ -511,7 +511,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "1efcbf0e018dffe2224a1a5ed0ef69f6b1854f5f4ee8855ebb6f309de86bd1fa",
+      "digest": "82379261df79f1be493bab7c9a9a92ed9a9e22423ea62015fbfc4d458b6ff136",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -549,14 +549,14 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "fe85111dbf7fadfd1fbb55bbb5b1d55c2142a181d0adac3cac8ce8424c7f91ea",
+      "digest": "96150381ad1d36540e3285036d1f903bb71c10180c08bcd1155b542ecefef835",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "e6758695d07b569f1d2cc672919aa887b02e60e39b2bef5479f0b09a983a2f3a",
+      "digest": "720f1f75e1817ccf0d92fd156e3848a004d7119fb823d1dceef79f5c944487aa",
       "targets": [
         "electron/features/agents/dispatch-events.cjs"
       ],

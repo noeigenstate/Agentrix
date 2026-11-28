@@ -263,6 +263,7 @@ test('M9: SDK execution is limited to one request on its verified Claude run bin
 for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${action} to a fake app-server before its turn ends`, { timeout: 15000, skip: action === 'npm' && process.platform !== 'win32' }, async t => {
   const lifetime = resources(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-native-dispatch-'))), repo = path.join(root, 'repo'); fs.mkdirSync(repo);
+  t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   execFileSync('git', ['init', '-q'], { cwd: repo, windowsHide: true });
   const team = projectTeam(repo, true), bootstrap = path.join(root, 'bootstrap.json'), brief = path.join(root, 'brief.md'), out = path.join(root, 'answer.md');
   fs.writeFileSync(brief, 'Synthetic task');
@@ -297,7 +298,6 @@ for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${actio
     if (!finished) for (const worker of team.live()) await team.queueControl(worker.id, { id: randomUUID(), type: 'stop', at: Date.now(), noResume: true }).catch(() => {});
     await result;
   });
-  t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   for (let n = 0; !stdout.includes('[dispatch] started') && n < 400 && !finished; n++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.match(stdout, /\[dispatch\] started/);
   if (action === 'npm') {

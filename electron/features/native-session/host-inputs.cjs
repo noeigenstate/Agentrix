@@ -3,6 +3,8 @@ const { adapters, adapterOf, defaultNativeAgent, legacyRestoreAgent, supportsNat
 const fs = require('node:fs');
 const path = require('node:path');
 
+const leadMemorySeat = launch => launch?.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id ?? null : null;
+
 // What the native sessions read from the app shell: each agent's connection and subscription limits as the running
 // sessions and the account reads give them, the CLI checks, the spec a connection test runs with, and a native
 // session's environment and spec. `deps` is the app shell (main.cjs), read on every call so its late values are current; these
@@ -137,9 +139,10 @@ function createHostInputs(deps) {
     if (modelOptions && savedThread && providerSessionId === savedThread) Object.assign(runOptions, saved.nativeModelOptions);
     const sessionId = randomUUID(), sessionKey = randomUUID(), controlCapability = randomUUID();
     if (project.kind === 'ssh') {
-      routing?.launch?.(project, true, sessionId, { agent, started: true });
+      const launchInfo = routing?.launch?.(project, true, sessionId, { agent, started: true });
       const spec = { agent, owner: 'gui', kind: 'ssh', projectId: project.id, terminalId: id,
-        sessionId, sessionKey, cwd, env: {}, ...runOptions, providerSessionId, ...(launchModelOptions && { launchModelOptions }) };
+        sessionId, sessionKey, cwd, env: {}, ...runOptions, memorySeat: leadMemorySeat(launchInfo),
+        providerSessionId, ...(launchModelOptions && { launchModelOptions }) };
       nativeSpecs.set(id, spec); return spec;
     }
     // The outbox is beside this file and outlives a host process restart.
@@ -154,7 +157,7 @@ function createHostInputs(deps) {
     const shellEnv = deps.nativeEnvironment(bootstrapFile, launch?.codexHome, { planner: false });
     const context = deps.startupNote(deps.READING_NOTE, deps.handoffFile(id), path.join(project.path, 'skills'), launchInfo);
     const spec = { agent, owner: 'gui', projectId: project.id, terminalId: id, cwd, env, shellEnv, context,
-      sessionId, sessionKey, bootstrapFile, controlCapability, ...runOptions, seatsMap: launchInfo?.agentSeats, providerSessionId,
+      sessionId, sessionKey, bootstrapFile, controlCapability, ...runOptions, memorySeat: leadMemorySeat(launchInfo), seatsMap: launchInfo?.agentSeats, providerSessionId,
       roleServer: roleServer(env, agent), ...(launchModelOptions && { launchModelOptions }) };
     const encodeSeats = seats => JSON.stringify({ format: 'agentrix.seat-map', version: 1, seats: seats ?? null });
     env.AGENTRIX_SEATS = nativePolicy.envSeats?.(dispatchSnapshot ?? encodeSeats(null)) ?? encodeSeats(spec.seatsMap);

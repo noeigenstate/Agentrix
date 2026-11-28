@@ -93,6 +93,9 @@ function createRouter({
   function rememberRuntimeEvent(spec, event) {
     try { observeNativeMemory?.(spec, event); } catch {}
   }
+  function rememberRuntimeInput(spec, message, source) {
+    try { rememberNativeInput?.(spec, message, source); } catch {}
+  }
   function forward(record, event, memoryOnly = false) {
     const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
     const active = sessions.get(id) === record;
@@ -389,7 +392,7 @@ function createRouter({
       record.continued = true;
       beforeSend();
       const message = { clientMessageId: randomUUID(), text: '继续', images: [] };
-      rememberNativeInput?.(record.spec, message, 'system');
+      rememberRuntimeInput(record.spec, message, 'system');
       const receipt = await record.runtime.send(message);
       if (!['queued', 'delivered', 'consumed'].includes(receipt.status)) throw new Error('恢复后的继续消息未确认投递，请查看会话状态。');
       return receipt;
@@ -499,7 +502,7 @@ function createRouter({
       }
       if (!observation) { switches.input(id, runtimeSessionId); record.ownerStopped = false; }
       try {
-        if (!observation) rememberNativeInput?.(record.spec, message, source);
+        if (!observation) rememberRuntimeInput(record.spec, message, source);
         const receipt = await record.runtime.send(message);
         return receipt.status === 'rejected' && !record.inputs.has(message.clientMessageId) ? unsent(record, message, receipt.reason || 'input_rejected') : receipt;
       }

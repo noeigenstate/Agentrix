@@ -1,7 +1,7 @@
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const {
-  archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError, prefixBytes,
-  projectPath, rememberWrite, runInTx, spoolWrite, updateRow,
+  FULL_COMMIT_ID, archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError, normalizeTimelineKind, prefixBytes,
+  projectPath, rememberWrite, resolveCommitId, rowStatement, runInTx, spoolWrite, timelineId, updateRow,
 } = require('./db.cjs');
 
 const RUN_COLUMNS = 'seat role_type task_kind agent requested_model observed_model effort routing_verdict provider_session_id cwd worktree_branch base_commit brief_text';
@@ -11,8 +11,11 @@ const CHANGE_COLUMNS = 'task_id run_id commit_sha parent_sha branch commit_subje
 const BUG_COLUMNS = 'found_by_seat found_by_model found_in_run_id found_in_check_id fixed_by_task_id fixed_by_change_id fixed_by_commit verified_by_check_id';
 const TIMELINE_COLUMNS = 'speaker_seat speaker_agent speaker_model provider_session_id turn_id task_id run_id title supersedes_id';
 const STARTED = new Set(['running', 'waiting', 'blocked']);
+const UNREADY_FOR_VERIFICATION = new Set(['queued', 'running', 'cancelled']);
+const VERIFIED_REALIZATIONS = new Set(['verified_local', 'verified_ci', 'accepted']);
 const LOCAL_EVIDENCE = new Set(['check_pass', 'review_pass']);
 const USER_TRANSITIONS = new Set(['planned', 'verified', 'changes_requested', 'blocked', 'cancelled']);
+const CURRENT_BUG = "b.status NOT IN ('wontfix','duplicate') AND NOT EXISTS (SELECT 1 FROM bugs newer WHERE newer.supersedes_id=b.id)";
 const FINAL_STATES = {
   exit: 'handed_back', scope: 'changes_requested', permission: 'blocked', killed: 'cancelled',
   error: 'failed', capacity: 'failed', unconfirmed: 'failed', lost: 'failed',
@@ -79,6 +82,7 @@ function dependsOn(db, taskId, dependencies, at) {
   for (const item of array(dependencies)) {
     const id = typeof item === 'string' ? item : item.depends_on_task_id ?? item.task_id ?? item.id;
     if (cycle.get(text(id, 'Dependency'), taskId)) fail('task_dependency_cycle', 'The dependency would create a cycle');
+    hadRecord(db, 'tasks', id);
     insertRow(db, 'task_deps', { task_id: taskId, depends_on_task_id: id, kind: item.kind ?? 'blocks', created_at: at }, { duplicate: true });
   }
 }
@@ -107,6 +111,7 @@ function plan(db, context, input, status = 'planned') {
     allow_globs_json: listJson(row.allow_globs_json ?? row.allow_globs ?? row.allow),
     read_only: bit(row.read_only) ?? 0, status, created_by: row.created_by ?? 'orchestrator', created_at: at, updated_at: at,
   };
+  if (task.parent_task_id != null) hadRecord(db, 'tasks', task.parent_task_id);
   const previous = getRow(db, 'tasks', id);
   if (previous) ensureDuplicate(previous, task, ['created_at', 'updated_at', 'status']);
   else insertRow(db, 'tasks', task);
@@ -115,6 +120,24 @@ function plan(db, context, input, status = 'planned') {
     id: 'plan:' + id, at, kind: 'plan_task', ref: id, actor: { kind: task.created_by }, initial: true,
   });
   return { task_id: id, status };
+}
+
+function activeRun(db, taskId) {
+  return db.prepare('SELECT id FROM runs WHERE task_id=? AND ended_at IS NULL').get(taskId);
+}
+
+function latestRun(db, taskId) {
+  return db.prepare('SELECT id,started_at FROM runs WHERE task_id=? ORDER BY ended_at IS NULL DESC,ended_at DESC,rowid DESC LIMIT 1').get(taskId);
+}
+
+function checkBlockingDependencies(db, taskId) {
+  const unmet = db.prepare(`
+    SELECT t.id FROM task_deps d JOIN tasks t ON t.id=d.depends_on_task_id
+    WHERE d.task_id=? AND d.kind='blocks' AND (t.status NOT IN ('handed_back','verified','accepted')
+      OR EXISTS (SELECT 1 FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL))
+    ORDER BY t.id LIMIT 1
+  `).get(taskId);
+  if (unmet) fail('unmet_dependency', 'A blocking dependency has not been handed back: ' + unmet.id);
 }
 
 function createRun(db, context, input) {
@@ -129,7 +152,12 @@ function createRun(db, context, input) {
   const taskId = row.task_id ?? context.id;
   if (!row.task_id) plan(db, context, { ...row, task_id: taskId }, 'queued');
   const task = hadRecord(db, 'tasks', taskId);
-  if (row.task_id) dependsOn(db, taskId, row.depends_on, started);
+  if (activeRun(db, taskId)) fail('task_already_running', 'This task already has an active run');
+  if (row.task_id) {
+    if (row.parent_task_id != null) hadRecord(db, 'tasks', row.parent_task_id);
+    dependsOn(db, taskId, row.depends_on, started);
+  }
+  checkBlockingDependencies(db, taskId);
   const run = {
     ...pick(row, RUN_COLUMNS), id, task_id: taskId, seat: row.seat ?? task.seat, role_type: row.role_type ?? row.role ?? task.role_type ?? 'unknown',
     agent: row.agent ?? 'unknown', requested_model: row.requested_model ?? row.model ?? null, observed_model: row.observed_model ?? 'unreported',
@@ -140,18 +168,14 @@ function createRun(db, context, input) {
   insertRow(db, 'runs', run);
   taskEvent(db, task, {
     id: 'start-role:' + id, at: started, kind: 'start_role', ref: id, run,
-    status: currentRun(db, run) ? 'queued' : task.status, actor: { kind: 'orchestrator', seat: run.seat },
+    status: 'queued', realized: 'unverified', actor: { kind: 'orchestrator', seat: run.seat },
   });
   return { run_id: id, task_id: taskId };
 }
 
-function currentRun(db, run) {
-  return db.prepare('SELECT id FROM runs WHERE task_id=? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(run.task_id)?.id === run.id;
-}
-
 function runTaskEvent(db, context, run, kind, status, note, actor) {
   const task = hadRecord(db, 'tasks', run.task_id);
-  const writable = currentRun(db, run) && ['queued', 'running', 'waiting', 'blocked'].includes(task.status);
+  const writable = task.status === 'queued' || STARTED.has(task.status);
   taskEvent(db, task, {
     id: context.id, at: context.at, kind, status: writable && status ? status : task.status, ref: run.id, note, run, actor,
   });
@@ -184,7 +208,7 @@ function updateRunWait(db, context, runId, waiting) {
 
 function updateMyTask(db, context, binding, input) {
   const bound = shape(binding), row = shape(input), run = getRow(db, 'runs', bound.run_id);
-  if (!run || run.task_id !== bound.task_id || !bound.seat || run.seat !== bound.seat || run.ended_at != null || !currentRun(db, run)) {
+  if (!run || run.task_id !== bound.task_id || (run.seat || null) !== (bound.seat || null) || run.ended_at != null) {
     fail('unbound_task', 'Role can only update its own current running task');
   }
   if (!STARTED.has(row.status)) fail('role_status_forbidden', 'The requested status is outside the role’s permission');
@@ -204,7 +228,7 @@ function checkEvidence(db, taskId, ref) {
   const exact = getRow(db, 'checks', ref);
   const where = exact ? 'c.id=?' : '(c.run_id=? OR c.commit_sha=?)';
   return db.prepare(
-    'SELECT c.* FROM checks c LEFT JOIN runs r ON r.id=c.run_id LEFT JOIN changes h ON h.id=c.change_id WHERE ' + where
+    'SELECT c.*,r.task_id AS evidence_run_task_id FROM checks c LEFT JOIN runs r ON r.id=c.run_id LEFT JOIN changes h ON h.id=c.change_id WHERE ' + where
     + ' AND (coalesce(c.task_id,r.task_id,h.task_id)=? OR EXISTS (SELECT 1 FROM changes v'
     + ' LEFT JOIN change_tasks ct ON ct.change_id=v.id'
     + " LEFT JOIN change_links l ON l.commit_change_id=v.id AND l.link_kind='commits' AND l.confidence='proven'"
@@ -214,52 +238,89 @@ function checkEvidence(db, taskId, ref) {
   ).all(...(exact ? [ref] : [ref, ref]), taskId, taskId);
 }
 
+function hasFailedChecks(db, runId) {
+  return runId != null && db.prepare("SELECT 1 FROM checks WHERE run_id=? AND status IN ('fail','error') LIMIT 1").get(runId);
+}
+
+function latestCiChecks(db, sha) {
+  return db.prepare(`
+    WITH observations AS (
+      SELECT rowid,id,command,ci_run_id,ci_job_name,status,coalesce(finished_at,started_at,recorded_at) AS checked_at
+      FROM checks WHERE source='ci_github' AND commit_sha=? AND ci_run_id IS NOT NULL
+    ), workflows AS (
+      SELECT command,ci_run_id,row_number() OVER (
+        PARTITION BY command ORDER BY max(checked_at) DESC,cast(ci_run_id AS INTEGER) DESC,max(rowid) DESC
+      ) AS attempt
+      FROM observations GROUP BY command,ci_run_id
+    ), results AS (
+      SELECT o.id,o.status,row_number() OVER (PARTITION BY o.command,o.ci_job_name ORDER BY o.checked_at DESC,o.rowid DESC) AS version
+      FROM observations o JOIN workflows w USING (command,ci_run_id) WHERE w.attempt=1
+    )
+    SELECT id,status FROM results WHERE version=1
+  `).all(sha);
+}
+
+function checkCiEvidence(db, checks, status) {
+  const ci = checks.filter(check => check.source === 'ci_github' && check.ci_run_id && check.commit_sha);
+  const commits = new Set(ci.map(check => check.commit_sha));
+  if (commits.size !== 1) fail('invalid_evidence', 'Stored GitHub CI results for one linked commit are required');
+  const latest = latestCiChecks(db, ci[0].commit_sha);
+  const referenced = new Set(ci.map(check => check.id));
+  if (status === 'verified' && (!ci.some(check => check.status === 'pass') || !latest.length || latest.some(check => check.status !== 'pass'))) {
+    fail('unverified_task', 'The latest results of all workflows on the commit must pass before verification');
+  }
+  if (status === 'changes_requested' && !latest.some(check => referenced.has(check.id) && ['fail', 'error'].includes(check.status))) {
+    fail('unverified_task', 'Requesting changes requires a current failed workflow result');
+  }
+}
+
 function transitionEvidence(db, task, row) {
-  const ref = text(row.evidence_ref, 'Evidence reference');
-  const checks = checkEvidence(db, task.id, ref);
+  const { evidence_ref: ref, evidence_kind: kind } = row;
   const run = getRow(db, 'runs', ref);
   const relatedRun = run?.task_id === task.id ? run : undefined;
-  if (row.evidence_kind === 'check_pass') {
-    const hasFailures = db.prepare("SELECT 1 FROM checks WHERE run_id=? AND status IN ('fail','error') LIMIT 1");
-    if (!checks.some(check => check.status === 'pass' && (!check.run_id || !hasFailures.get(check.run_id)))) {
-      throw memoryError('unverified_task', 'A passing check with no failed checks in its run is required');
+  if (kind === 'check_pass') {
+    const latest = latestRun(db, task.id);
+    const passing = checkEvidence(db, task.id, ref).some(check => {
+      if (check.status !== 'pass' || check.source === 'ci_github' || hasFailedChecks(db, check.run_id)) return false;
+      if (!latest) return true;
+      if (check.evidence_run_task_id === task.id && check.run_id !== latest.id) return false;
+      return latest.started_at == null || (check.started_at ?? check.finished_at ?? check.recorded_at) >= latest.started_at;
+    });
+    if (!passing) fail('unverified_task', 'A current passing check with no failed checks in its run is required');
+  } else if (kind === 'check_fail') {
+    if (!checkEvidence(db, task.id, ref).some(check => ['fail', 'error'].includes(check.status))) {
+      fail('invalid_evidence', 'A failed check for this task is required');
     }
-  } else if (row.evidence_kind === 'check_fail') {
-    if (!checks.some(check => ['fail', 'error'].includes(check.status))) fail('invalid_evidence', 'A failed check for this task is required');
-  } else if (row.evidence_kind === 'ci_github') {
-    const ci = checks.filter(check => check.source === 'ci_github' && check.ci_run_id);
-    if (!ci.length) fail('invalid_evidence', 'A stored GitHub CI result for this task is required');
-    const latest = db.prepare(
-      "SELECT status FROM (SELECT status,row_number() OVER (PARTITION BY ci_job_name ORDER BY coalesce(finished_at,recorded_at) DESC,rowid DESC) AS n"
-      + " FROM checks WHERE source='ci_github' AND ci_run_id=?) WHERE n=1",
-    );
-    const statuses = [...new Set(ci.map(check => check.ci_run_id))].flatMap(id => latest.all(id).map(check => check.status));
-    if (row.status === 'verified' && (!statuses.length || statuses.some(status => status !== 'pass'))) {
-      throw memoryError('unverified_task', 'CI must have passed before the task can be verified');
-    }
-    if (row.status === 'changes_requested' && !ci.some(check => ['fail', 'error'].includes(check.status))) {
-      fail('invalid_evidence', 'Requesting changes requires failed CI evidence');
-    }
-  } else if (row.evidence_kind.startsWith('review_')) {
+  } else if (kind === 'ci_github') {
+    checkCiEvidence(db, checkEvidence(db, task.id, ref), row.status);
+  } else if (kind.startsWith('review_')) {
     if (!run || run.ended_at == null || !/^(review|审查)$/i.test(run.role_type)) fail('invalid_evidence', 'A completed review run is required');
     if (run.task_id !== task.id && !db.prepare(
-      'SELECT 1 FROM task_deps WHERE task_id=? AND depends_on_task_id=? UNION SELECT 1 FROM tasks WHERE id=? AND parent_task_id=?',
-    ).get(task.id, run.task_id, run.task_id, task.id)) fail('invalid_evidence', 'The review is not linked to this task');
-    if (row.evidence_kind === 'review_pass' && run.end_reason !== 'exit') fail('invalid_evidence', 'The review did not complete successfully');
+      'SELECT 1 FROM task_deps WHERE (task_id=? AND depends_on_task_id=?) OR (task_id=? AND depends_on_task_id=?)'
+      + ' UNION SELECT 1 FROM tasks WHERE id=? AND parent_task_id=?',
+    ).get(task.id, run.task_id, run.task_id, task.id, run.task_id, task.id)) fail('invalid_evidence', 'The review is not linked to this task');
+    if (kind === 'review_pass' && (run.end_reason !== 'exit' || hasFailedChecks(db, run.id))) {
+      fail('invalid_evidence', 'The review did not complete successfully');
+    }
+  } else if (kind === 'stop_signal') {
+    const latest = latestRun(db, task.id);
+    if (!latest && task.status === 'planned' && row.status === 'cancelled' && ref === task.id) return;
+    if (relatedRun?.ended_at == null || relatedRun.end_reason !== 'killed' || latest.id !== ref || activeRun(db, task.id)) {
+      fail('invalid_evidence', 'Stopping a task requires its latest stopped run');
+    }
   } else if (!relatedRun) fail('invalid_evidence', 'A stored run for this task is required');
   return relatedRun;
 }
 
 function provesOwnerTaskAction(db, id, taskId, outcome) {
-  const proof = db.prepare('SELECT kind,speaker_kind,provenance,metadata_json,task_id,occurred_at FROM timeline WHERE id=?').get(id);
+  const proof = db.prepare('SELECT kind,speaker_kind,provenance,metadata_json,task_id,occurred_at FROM timeline WHERE id=?').get(timelineId(db, id));
   if (proof?.speaker_kind !== 'owner' || proof.task_id != null && proof.task_id !== taskId) return false;
-  if (proof.task_id == null) {
-    const { last_handback } = db.prepare('SELECT max(ended_at) AS last_handback FROM runs WHERE task_id=?').get(taskId);
-    if (last_handback == null || proof.occurred_at <= last_handback) return false;
-  }
-  if (proof.kind === 'owner_ask') return ['ipc_send', 'hook_user_prompt'].includes(proof.provenance);
-  if (proof.kind === 'owner_intervention') return proof.provenance === 'intervention_ipc';
-  return proof.kind === 'owner_acceptance' && proof.provenance === 'grade_ipc' && decoded(proof.metadata_json)?.outcome === outcome;
+  if (activeRun(db, taskId)) return false;
+  const { last_handback } = db.prepare('SELECT max(ended_at) AS last_handback FROM runs WHERE task_id=?').get(taskId);
+  if (last_handback == null || proof.occurred_at <= last_handback) return false;
+  if (proof.kind === 'owner_ask') return knownOwnerInput(proof);
+  if (proof.kind === 'owner_intervention') return outcome === 'sent-back' && proof.provenance === 'intervention_ipc';
+  return proof.kind === 'owner_acceptance' && proof.provenance === 'grade_ipc' && roundMetadata(proof).outcome === outcome;
 }
 
 function transitionTask(db, context, actor, input) {
@@ -277,7 +338,9 @@ function transitionTask(db, context, actor, input) {
     fail('invalid_evidence', 'Evidence kind is outside the orchestrator’s permission');
   }
   const ref = text(row.evidence_ref, 'Evidence reference');
-  if (row.status === 'accepted' && !ownerAction) fail('owner_acceptance_required', 'Acceptance requires a recorded owner action');
+  if (row.status === 'accepted' && (!ownerAction || UNREADY_FOR_VERIFICATION.has(task.status))) {
+    fail('owner_acceptance_required', 'Acceptance requires a handed-back task and a recorded owner action');
+  }
   if (ownerAction) {
     const outcome = row.status === 'accepted' ? 'passed' : 'sent-back';
     if (!provesOwnerTaskAction(db, ref, task.id, outcome)) {
@@ -286,13 +349,14 @@ function transitionTask(db, context, actor, input) {
   }
   let realized = row.realized_state ?? task.realized_state;
   if (row.status === 'verified') {
+    if (UNREADY_FOR_VERIFICATION.has(task.status) || activeRun(db, task.id)) fail('unverified_task', 'The task must be handed back before verification');
     if (kind === 'ci_github') realized = 'verified_ci';
     else if (LOCAL_EVIDENCE.has(kind)) realized = 'verified_local';
-    else throw memoryError('unverified_task', 'Verification requires a passing stored check, independent review or CI');
+    else fail('unverified_task', 'Verification requires a passing stored check, independent review or CI');
   } else if (row.status === 'accepted') realized = 'accepted';
-  else if (row.realized_state === 'accepted' || row.realized_state === 'verified_ci' || row.realized_state === 'verified_local') {
+  else if (VERIFIED_REALIZATIONS.has(row.realized_state)) {
     fail('invalid_evidence', 'The requested status cannot set this realization level');
-  }
+  } else if (row.status === 'changes_requested' && VERIFIED_REALIZATIONS.has(realized)) realized = 'regressed';
   const run = ownerAction ? undefined : transitionEvidence(db, task, row);
   taskEvent(db, task, { id: row.id ?? context.id, at: stamp(row.occurred_at, context.at), kind, ref, status: row.status, realized, run, actor, note: row.note });
 }
@@ -332,7 +396,7 @@ function recordChange(db, context, input) {
 function linkCommit(db, context, input) {
   const row = shape(input), change = { ...row, ...shape(row.change) };
   const sha = text(change.commit_sha ?? change.sha, 'Commit SHA').toLowerCase();
-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) fail('invalid_input', 'Commit SHA must be the full Git object ID');
+  if (!FULL_COMMIT_ID.test(sha)) fail('invalid_input', 'Commit SHA must be the full Git object ID');
   const known = db.prepare("SELECT id FROM changes WHERE commit_sha=? AND change_kind IN ('legacy_commit','commit') ORDER BY recorded_at DESC LIMIT 1").get(sha);
   const id = change.change_id ?? change.id ?? known?.id ?? 'commit:' + sha;
   if (!known || known.id !== id) recordChange(db, context, { ...change, id, commit_sha: sha, change_kind: 'commit' });
@@ -355,14 +419,21 @@ function linkCommit(db, context, input) {
 }
 
 function protectionCommandKey(command) {
-  // Preserve quoted and escaped argument contents while folding separators.
   const words = command.match(/(?:\\[\s'"\\]|"(?:\\.|[^"\\])*"|'[^']*'|[^\s])+/gu) ?? [];
-  return words.map(word => word.replace(/^(['"]?)\.\/(?=[^/"'\s])/, '$1')).join(' ');
+  return words.map((word, index) => {
+    if (/^(--test-(name|skip)-pattern|--grep|-g)$/.test(words[index - 1])) return word;
+    const relative = word.replace(/^(['"]?)\.[\\/](?=[^/"'\s])/, '$1');
+    if (!/^['"]/.test(relative) && /\\[\s'"\\]/.test(relative)) return relative;
+    const file = /^(['"]?)(?:[a-z]:[\\/])?(?:[\p{L}\p{N}._@ -]+[\\/])+[\p{L}\p{N}._@ -]+\.[\p{L}\p{N}]+\1$/iu;
+    return file.test(relative) ? relative.replaceAll('\\', '/') : relative;
+  }).join(' ');
 }
 
-function protectionCommands(db) {
+function protectionCommands(db, bugId = null) {
   const commands = new Map();
-  for (const { bug_id, command } of db.prepare('SELECT bug_id,command FROM bug_protections').iterate()) {
+  const query = 'SELECT p.bug_id,p.command FROM bug_protections p JOIN bugs b ON b.id=p.bug_id WHERE ' + CURRENT_BUG;
+  const rows = bugId == null ? db.prepare(query).iterate() : db.prepare(query + ' AND p.bug_id=?').iterate(bugId);
+  for (const { bug_id, command } of rows) {
     const key = protectionCommandKey(command);
     if (!commands.has(key)) commands.set(key, new Set());
     commands.get(key).add(bug_id);
@@ -384,8 +455,7 @@ function protectionFailure(db, context, input) {
   const row = shape(input), run = hadRecord(db, 'runs', row.run_id), check = hadRecord(db, 'checks', row.check_id);
   if (check.run_id !== run.id || check.status !== 'fail') fail('invalid_evidence', 'A failed protection check from the specified run is required');
   const key = protectionCommandKey(check.command);
-  const protections = db.prepare('SELECT command FROM bug_protections WHERE bug_id=?').all(row.bug_id);
-  if (!protections.some(item => protectionCommandKey(item.command) === key)) fail('invalid_evidence', 'The failed command does not protect this bug');
+  if (!protectionCommands(db, row.bug_id ?? '').has(key)) fail('invalid_evidence', 'The failed command does not protect this bug');
   return appendRegression(db, row.bug_id, run, check.id, stamp(row.recorded_at, context.at));
 }
 
@@ -407,7 +477,9 @@ function recordChecks(db, context, rows) {
       check.actor_seat = run.seat;
       check.actor_model = run.observed_model;
     }
-    written += putAppend(db, 'checks', check, ['recorded_at']);
+    // GitHub can return job details after the workflow result is already visible.
+    const excluded = check.source === 'ci_github' ? ['recorded_at', 'summary'] : ['recorded_at'];
+    written += putAppend(db, 'checks', check, excluded);
     for (const file of array(row.files)) insertRow(db, 'check_files', { check_id: id, file_path: repoPath(file) }, { duplicate: true });
     if (run && check.status === 'fail') {
       protections ??= protectionCommands(db);
@@ -418,10 +490,10 @@ function recordChecks(db, context, rows) {
 }
 
 function recordTaskRegression(db, at, run) {
-  const regression = db.prepare('SELECT check_id FROM bug_regressions WHERE run_id=? ORDER BY rowid LIMIT 1').get(run.id);
-  if (!regression || !currentRun(db, run)) return;
+  const regression = db.prepare('SELECT r.check_id FROM bug_regressions r JOIN bugs b ON b.id=r.bug_id WHERE r.run_id=? AND '
+    + CURRENT_BUG + ' ORDER BY r.rowid LIMIT 1').get(run.id);
+  if (!regression) return;
   const task = hadRecord(db, 'tasks', run.task_id);
-  if (task.status === 'changes_requested' && task.realized_state === 'regressed') return;
   taskEvent(db, task, {
     id: 'role-regression:' + run.id, at, kind: 'check_fail', ref: regression.check_id, run,
     status: 'changes_requested', realized: 'regressed', actor: { kind: 'orchestrator' }, note: 'A check protecting a fixed defect failed.',
@@ -441,6 +513,7 @@ function finalizeRun(db, context, input) {
   }
   const ended = stamp(row.ended_at ?? row.at, context.at), at = { ...context, at: ended };
   const answer = row.answer_text ?? row.answer ?? null;
+  const answerSource = row.answer_source ?? (answer == null ? 'none' : 'final-text');
   if (answer != null && (typeof answer !== 'string' || bytes(answer) > 200 * 1024)) fail('invalid_input', 'Role answer exceeds 200 KiB');
   const reason = row.end_reason ?? row.reason ?? 'unknown';
   const decision = row.needs_decision_json == null ? row.needs_decision ?? null : decoded(row.needs_decision_json);
@@ -464,7 +537,7 @@ function finalizeRun(db, context, input) {
     return { ...value, id: value.id ?? value.check_id ?? 'run-check:' + run.id + ':' + index, run_id: run.id, change_id: value.change_id ?? result?.change_id };
   }));
   updateRow(db, 'runs', run.id, {
-    ...pick(row, END_COLUMNS), ended_at: ended, end_reason: reason, answer_text: answer, answer_source: row.answer_source ?? (answer == null ? 'none' : 'final-text'),
+    ...pick(row, END_COLUMNS), ended_at: ended, end_reason: reason, answer_text: answer, answer_source: answerSource,
     findings_json: JSON.stringify(findings), needs_decision_json: decision == null ? null : JSON.stringify(decision),
     needs_approval_json: listJson(row.needs_approval_json ?? row.needs_approval), refused_json: listJson(row.refused_json ?? row.refused),
     unverified_json: listJson(row.unverified_json ?? row.unverified ?? row.verification?.unverified),
@@ -475,7 +548,9 @@ function finalizeRun(db, context, input) {
     provenance: 'finish_role',
   });
   const status = reason === 'exit' && waiting ? 'waiting' : FINAL_STATES[reason] ?? 'failed';
-  const evidence = { scope: 'scope_violation', permission: 'permission_refusal', killed: 'stop_signal', exit: 'finish_role' }[reason] ?? 'worker_error';
+  const evidence = {
+    scope: 'scope_violation', permission: 'permission_refusal', killed: 'stop_signal', exit: answerSource === 'finish-role' ? 'finish_role' : 'worker_exit',
+  }[reason] ?? 'worker_error';
   runTaskEvent(db, at, run, evidence, status, row.note, { kind: 'system', seat: run.seat, model: run.observed_model });
   recordTaskRegression(db, ended, run);
   return { change_id: result?.change_id ?? null, checks_written: checksWritten };
@@ -483,17 +558,27 @@ function finalizeRun(db, context, input) {
 
 function attribution(db, row) {
   const source = pick(row, 'introduced_by_change_id introduced_by_commit introduced_by_task_id introduced_by_run_id attribution_evidence');
-  const { introduced_by_change_id: changeId, introduced_by_commit: sha, introduced_by_task_id: taskId, introduced_by_run_id: runId } = source;
-  if (!changeId && !sha && !taskId && !runId) return source;
-  text(row.attribution_evidence, 'Attribution evidence');
+  const { introduced_by_change_id: changeId, introduced_by_commit: supplied, introduced_by_task_id: taskId, introduced_by_run_id: runId } = source;
+  if (!changeId && !supplied && !taskId && !runId) return source;
+  const evidence = text(row.attribution_evidence, 'Attribution evidence');
+  const sha = resolveCommitId(db, supplied), unresolved = sha && !FULL_COMMIT_ID.test(sha);
+  if (supplied) {
+    const note = '\nUnresolved Git commit ID: ' + supplied;
+    const base = evidence.endsWith(note) ? evidence.slice(0, -note.length) : evidence;
+    source.attribution_evidence = unresolved ? base + note : base;
+  }
   const change = changeId == null ? null : hadRecord(db, 'changes', changeId);
-  if (change?.commit_sha && sha && change.commit_sha !== sha) fail('invalid_evidence', 'The change has a different commit');
+  if (change?.commit_sha && sha && change.commit_sha !== sha) {
+    const matchingPrefix = unresolved && /^[a-f\d]{4,63}$/i.test(sha) && change.commit_sha.startsWith(sha.toLowerCase());
+    if (!matchingPrefix) fail('invalid_evidence', 'The change has a different commit');
+  }
+  const commit = unresolved ? null : sha ?? null;
   const candidates = db.prepare(
     "SELECT DISTINCT w.* FROM runs w JOIN changes c ON c.run_id=w.id WHERE c.attribution_confidence='proven' AND (c.id=? OR c.commit_sha=?)"
     + " UNION SELECT DISTINCT w.* FROM runs w JOIN changes d ON d.run_id=w.id"
     + " JOIN change_links l ON l.target_change_id=d.id JOIN changes c ON c.id=l.commit_change_id"
     + " WHERE l.link_kind='commits' AND l.confidence='proven' AND d.attribution_confidence='proven' AND (c.id=? OR c.commit_sha=?)",
-  ).all(changeId ?? null, sha ?? null, changeId ?? null, sha ?? null);
+  ).all(changeId ?? null, commit, changeId ?? null, commit);
   const explicit = runId == null ? null : hadRecord(db, 'runs', runId);
   if (explicit && (change?.run_id && change.run_id !== runId || taskId && explicit.task_id !== taskId)) {
     fail('invalid_evidence', 'The attributed run does not match the change or task');
@@ -523,17 +608,22 @@ function linkRegression(db, context, bug, actor) {
   });
 }
 
+const unresolvedFix = sha => sha && !FULL_COMMIT_ID.test(sha) ? { unresolved_fixed_by_commit: sha } : {};
+
 function reportBug(db, context, actor, input) {
   const row = shape(input), id = row.bug_id ?? row.id ?? context.id;
   const foundBy = row.found_by_kind ?? (actor?.kind === 'role' ? 'reviewer' : actor?.kind ?? 'orchestrator');
   const attrs = attribution(db, row);
+  const old = getRow(db, 'bugs', id), byLead = (actor?.kind ?? 'orchestrator') === 'orchestrator';
+  if ('fixed_by_commit' in row) row.fixed_by_commit = resolveCommitId(db, row.fixed_by_commit);
   const bug = {
     ...pick(row, BUG_COLUMNS), ...attrs, id, title: text(row.title, 'Bug title'), description: text(row.description, 'Bug description'),
-    severity: row.severity ?? 'unknown', status: 'open', found_by_kind: foundBy, found_by_seat: actor?.seat ?? row.found_by_seat ?? null,
-    found_by_model: actor?.model ?? row.found_by_model ?? null, supersedes_id: row.supersedes_id ?? null,
+    severity: row.severity ?? 'unknown', status: 'open', found_by_kind: foundBy,
+    found_by_seat: actor?.seat ?? row.found_by_seat ?? (old ? old.found_by_seat : byLead ? 'orchestrator' : null),
+    found_by_model: actor?.model ?? row.found_by_model ?? (old ? old.found_by_model : byLead ? 'unreported' : null),
+    supersedes_id: row.supersedes_id ?? null,
     created_at: context.at, updated_at: context.at,
   };
-  const old = getRow(db, 'bugs', id);
   if (old) {
     ensureDuplicate(old, bug, ['status', 'created_at', 'updated_at']);
     return { bug_id: id };
@@ -547,7 +637,7 @@ function reportBug(db, context, actor, input) {
     }, { duplicate: true });
   }
   const eventActor = actor ?? { kind: 'orchestrator' };
-  bugEvent(db, context, bug, bug.supersedes_id ? 'corrected' : 'created', eventActor, { ...bug, files });
+  bugEvent(db, context, bug, bug.supersedes_id ? 'corrected' : 'created', eventActor, { ...bug, files, ...unresolvedFix(bug.fixed_by_commit) });
   linkRegression(db, context, bug, eventActor);
   return { bug_id: id };
 }
@@ -569,6 +659,7 @@ function protectBug(db, context, input) {
 function updateBug(db, context, actor, input) {
   const row = shape(input), bug = hadRecord(db, 'bugs', row.bug_id);
   const attrs = attribution(db, { ...bug, ...row });
+  if ('fixed_by_commit' in row) row.fixed_by_commit = resolveCommitId(db, row.fixed_by_commit);
   const patch = { ...pick(row, 'status fixed_by_task_id fixed_by_change_id fixed_by_commit verified_by_check_id'), ...attrs };
   const updated = Object.fromEntries(Object.entries(patch).filter(([key, value]) => value !== bug[key]));
   if (updated.verified_by_check_id != null && hadRecord(db, 'checks', updated.verified_by_check_id).status !== 'pass') {
@@ -581,7 +672,7 @@ function updateBug(db, context, actor, input) {
     updateRow(db, 'bugs', bug.id, { ...updated, updated_at: Math.max(bug.updated_at, context.at) });
     const kind = { fixed: 'fixed', verified: 'verified', open: 'reopened' }[updated.status]
       ?? (updated.introduced_by_task_id || updated.introduced_by_change_id || updated.introduced_by_commit ? 'attributed' : 'status_changed');
-    bugEvent(db, context, bug, kind, actor ?? { kind: 'orchestrator' }, { ...updated, note: row.note });
+    bugEvent(db, context, bug, kind, actor ?? { kind: 'orchestrator' }, { ...updated, note: row.note, ...unresolvedFix(updated.fixed_by_commit) });
     if (Object.keys(updated).some(key => key.startsWith('introduced_by_'))) linkRegression(db, context, { ...bug, ...updated }, actor ?? { kind: 'orchestrator' });
   }
   const commands = stringList(row.protection_commands ?? row.protects);
@@ -590,18 +681,296 @@ function updateBug(db, context, actor, input) {
   for (const command of commands) protectBug(db, context, { bug_id: bug.id, command });
 }
 
+const terminalReply = "kind='orchestrator_reply' AND provenance IN ('native_event','transcript_backfill')"
+  + " AND (id GLOB 'terminal:*:reply' OR id GLOB 'native:*:reply')";
+const legacyRound = "kind='legacy_round' AND provenance='legacy_import' AND json_valid(metadata_json)";
+const missingTerminalAgent = /^terminal(?:-in)?:(undefined|unknown):/;
+const providerAgent = value => typeof value === 'string' && /^[a-z][\w-]*$/i.test(value) && !['null', 'undefined', 'unknown'].includes(value) ? value : null;
+const onlyAgent = values => {
+  const agents = new Set(values.map(providerAgent).filter(Boolean));
+  return agents.size === 1 ? agents.values().next().value : null;
+};
+
+function roundMetadata(row) {
+  try { return JSON.parse(row.metadata_json) ?? {}; } catch { return {}; }
+}
+
+function timelineInTurn(db, row) {
+  if (!row.provider_session_id || !row.turn_id) return [];
+  return rowStatement(db, 'SELECT * FROM timeline WHERE provider_session_id=? AND turn_id=? AND id<>?').all(row.provider_session_id, row.turn_id, row.id);
+}
+
+const promptHash = row => createHash('sha1').update(`${row.occurred_at}\n${row.body}`).digest('hex').slice(0, 16);
+const gatheredKey = key => typeof key === 'string' && /^([^:]+):(.+):([0-9a-f]{16})$/.exec(key);
+
+function legacyTextMatches(live, old, lastPart = false) {
+  if (!old.body) return false;
+  if (live.body === old.body) return true;
+  const part = '\n\n' + old.body;
+  if (old.possiblyTruncatedAt4000 && old.body.length === 4000) {
+    return live.body.startsWith(old.body) || lastPart && live.body.includes(part);
+  }
+  return lastPart && live.body.endsWith(part);
+}
+
+function legacyByTime(db, row, candidates, prompts) {
+  // The archive timestamps the prompt, while a live reply is timestamped when the turn ends.
+  let start = -Infinity, next = Infinity;
+  for (const old of candidates) {
+    if (old.occurred_at == null) continue;
+    if (old.occurred_at <= row.occurred_at) start = Math.max(start, old.occurred_at);
+    else next = Math.min(next, old.occurred_at);
+  }
+  const matches = candidates.filter(old => old.part === 'reply' && old.occurred_at === start)
+    .filter(old => legacyTextMatches(row, { ...old, body: getRow(db, 'timeline', old.id).body }));
+  if (matches.length !== 1 || prompts.some(prompt => prompt.occurred_at >= start && prompt.occurred_at <= row.occurred_at)) return [];
+  const others = rowStatement(db, `SELECT body FROM timeline WHERE provider_session_id=? AND ${terminalReply}
+    AND occurred_at>=? AND occurred_at<? AND id<>?`).all(row.provider_session_id, start, Number.isFinite(next) ? next : Number.MAX_SAFE_INTEGER, row.id);
+  const found = { ...matches[0], body: getRow(db, 'timeline', matches[0].id).body };
+  return others.some(other => legacyTextMatches(other, found)) ? [] : matches;
+}
+
+function archivedRound(db, row, peers, agent) {
+  const key = row.id.slice(0, -':reply'.length);
+  const lookup = rowStatement(db, `SELECT * FROM timeline WHERE ${legacyRound} AND json_extract(metadata_json,'$.key')=?`);
+  const direct = lookup.all(key);
+  if (agent && missingTerminalAgent.test(key)) direct.push(...lookup.all(key.replace(missingTerminalAgent, `terminal:${agent}:`)));
+  const compatible = old => (!row.provider_session_id || !old.provider_session_id || row.provider_session_id === old.provider_session_id)
+    && (!agent || !providerAgent(old.speaker_agent) || agent === old.speaker_agent);
+  if (direct.some(old => compatible(old) && roundMetadata(old).part === 'reply')) return direct.filter(compatible);
+  if (!row.provider_session_id) return [];
+  const candidates = rowStatement(db, `SELECT id, speaker_agent, occurred_at, json_extract(metadata_json,'$.key') AS key,
+    json_extract(metadata_json,'$.part') AS part, json_extract(metadata_json,'$.possiblyTruncatedAt4000') AS possiblyTruncatedAt4000
+    FROM timeline WHERE provider_session_id=? AND ${legacyRound}`).all(row.provider_session_id)
+    .filter(compatible).filter(old => {
+      const parts = gatheredKey(old.key);
+      return parts && parts[2] === row.provider_session_id && (!agent || parts[1] === agent);
+    });
+  const prompts = peers.filter(peer => peer.body && peer.occurred_at != null
+    && (peer.kind === 'owner_ask' || peer.kind === 'session_input' || peer.kind === 'system_notice' && /^(?:terminal-in:|native-in:|terminal:[\s\S]*:in:)/.test(peer.id)));
+  const hashes = new Set(prompts.map(promptHash));
+  const byPrompt = candidates.filter(old => hashes.has(old.key.slice(-16)) && old.occurred_at != null && old.occurred_at <= row.occurred_at);
+  // A transcript can contain an empty placeholder for a prompt before capturing its actual reply.
+  const promptReplies = byPrompt.filter(old => old.part === 'reply' && legacyTextMatches(row, { ...old, body: getRow(db, 'timeline', old.id).body }, true));
+  const matches = byPrompt.filter(old => old.part === 'ask');
+  if (promptReplies.length === 1) matches.push(promptReplies[0]);
+  else if (promptReplies.length === 0) matches.push(...legacyByTime(db, row, candidates, prompts));
+  return matches.map(old => getRow(db, 'timeline', old.id));
+}
+
+function redirectTimeline(db, from, to) {
+  rowStatement(db, 'UPDATE timeline SET supersedes_id=CASE WHEN id=? THEN NULL ELSE ? END WHERE supersedes_id=?').run(to, to, from);
+  rowStatement(db, 'UPDATE timeline_aliases SET timeline_id=? WHERE timeline_id=?').run(to, from);
+  insertRow(db, 'timeline_aliases', { id: from, timeline_id: to }, { duplicate: true });
+}
+
+function repairTimelineRow(db, row, patch, copyId) {
+  db.exec("INSERT INTO meta(key,value,updated_at) VALUES('memory.reconcile_timeline','1',0)");
+  try {
+    const id = patch.id ?? row.id;
+    if (id !== row.id) db.exec('PRAGMA defer_foreign_keys=ON');
+    updateRow(db, 'timeline', row.id, patch);
+    if (id !== row.id) redirectTimeline(db, row.id, id);
+    if (copyId) {
+      redirectTimeline(db, copyId, id);
+      rowStatement(db, 'DELETE FROM timeline WHERE id=?').run(copyId);
+    }
+    return getRow(db, 'timeline', id);
+  } finally { db.exec("DELETE FROM meta WHERE key='memory.reconcile_timeline'"); }
+}
+
+function mergeTimelineCopy(db, kept, copy) {
+  const meta = roundMetadata(kept), archived = roundMetadata(copy), isLegacy = kept.kind === 'legacy_round';
+  const body = isLegacy ? copy.body : kept.body || copy.body;
+  const files = JSON.stringify([...new Set([...JSON.parse(kept.files_json), ...JSON.parse(copy.files_json)])]);
+  const capture = { ...meta.roundCapture };
+  if (body !== kept.body && !Object.hasOwn(capture, 'body')) capture.body = kept.body;
+  if (files !== kept.files_json) capture.files_json ??= kept.files_json;
+  const evidence = {
+    id: copy.id, at: copy.occurred_at, agent: copy.speaker_agent, model: copy.speaker_model, provenance: copy.provenance,
+    metadata: archived, files: JSON.parse(copy.files_json),
+  };
+  if (isLegacy || !body.includes(copy.body)) evidence.body = copy.body;
+  if (isLegacy) meta.possiblyTruncatedAt4000 = archived.possiblyTruncatedAt4000;
+  const metadata = { ...meta, roundCapture: capture, archivedReplies: [...(meta.archivedReplies ?? []), evidence] };
+  return repairTimelineRow(db, kept, { body, files_json: files, metadata_json: JSON.stringify(metadata) }, copy.id);
+}
+
+function registerLegacyReply(db, id, key) {
+  if (!key) return;
+  // A legacy round can be rewritten with a later reply under the same key.
+  const stableId = 'legacy:round:' + key + ':reply', known = timelineId(db, stableId);
+  if (known === stableId) insertRow(db, 'timeline_aliases', { id: stableId, timeline_id: id });
+  else if (known !== id) mergeTimelineCopy(db, getRow(db, 'timeline', known), getRow(db, 'timeline', id));
+}
+
+function fixTerminalAgent(db, row, agent) {
+  if (!missingTerminalAgent.test(row.id)) return row;
+  const speaker_agent = agent ?? providerAgent(row.speaker_agent) ?? 'unknown';
+  const prefix = missingTerminalAgent.exec(row.id)[0];
+  let id = prefix.replace(/:[^:]+:$/, `:${speaker_agent}:`) + row.id.slice(prefix.length);
+  if (row.id === id) return row.speaker_agent === speaker_agent ? row : repairTimelineRow(db, row, { speaker_agent });
+  const existing = getRow(db, 'timeline', id);
+  if (existing) {
+    if (existing.provider_session_id === row.provider_session_id && existing.turn_id === row.turn_id && existing.kind === row.kind
+      && existing.provenance === row.provenance && existing.body === row.body) return mergeTimelineCopy(db, existing, row);
+    // Keep both observations if a repaired ID would overwrite different evidence.
+    id += ':recovered:' + row.seq;
+  }
+  return repairTimelineRow(db, row, { id, speaker_agent });
+}
+
+function reconcileLiveReply(db, row) {
+  const peers = timelineInTurn(db, row);
+  const observed = [row.speaker_agent, getRow(db, 'runs', row.run_id)?.agent, ...peers.map(peer => peer.speaker_agent)];
+  const archive = archivedRound(db, row, peers, providerAgent(row.speaker_agent) ?? onlyAgent(observed));
+  const agent = onlyAgent([...observed, ...archive.map(old => providerAgent(old.speaker_agent) ?? gatheredKey(roundMetadata(old).key)?.[1])]);
+  for (const copy of archive) if (roundMetadata(copy).part === 'reply') row = mergeTimelineCopy(db, row, copy);
+  row = fixTerminalAgent(db, row, agent);
+  if (agent) for (const peer of peers) {
+    if (!missingTerminalAgent.test(peer.id)) continue;
+    const repaired = fixTerminalAgent(db, peer, agent);
+    if (repaired.id === row.id) row = repaired;
+  }
+  return row;
+}
+
+function affectedReplies(db, scopes) {
+  const sameSession = rowStatement(db, `SELECT id FROM timeline WHERE provider_session_id=? AND ${terminalReply}`);
+  const direct = rowStatement(db, `SELECT id FROM timeline WHERE id=? AND ${terminalReply}`);
+  const ids = new Set(), sessions = new Set();
+  for (const { key, session } of scopes) {
+    if (session) sessions.add(session);
+    if (key && /^(?:terminal|native):/.test(key)) {
+      const found = direct.get(key + ':reply');
+      if (found) ids.add(found.id);
+    }
+  }
+  for (const session of sessions) for (const row of sameSession.all(session)) ids.add(row.id);
+  return ids;
+}
+
+function repairTimelineRounds(db, scopes) {
+  if (!scopes) {
+    const revisions = db.prepare(`SELECT id, json_extract(metadata_json,'$.key') AS key FROM timeline
+      WHERE ${legacyRound} AND json_extract(metadata_json,'$.part')='reply' ORDER BY seq`).all();
+    for (const { id, key } of revisions) registerLegacyReply(db, id, key);
+  }
+  const ids = scopes ? affectedReplies(db, scopes) : db.prepare(`SELECT id FROM timeline WHERE ${terminalReply} ORDER BY seq`).all().map(row => row.id);
+  for (const id of ids) {
+    const row = getRow(db, 'timeline', id);
+    if (row) reconcileLiveReply(db, row);
+  }
+  if (!scopes) {
+    const malformed = db.prepare("SELECT * FROM timeline WHERE id GLOB 'terminal-in:undefined:*' OR id GLOB 'terminal:undefined:*'").all();
+    for (const row of malformed) {
+      fixTerminalAgent(db, row, onlyAgent([row.speaker_agent, ...timelineInTurn(db, row).map(peer => peer.speaker_agent)]));
+    }
+  }
+}
+
+const knownOwnerInput = row => row.kind === 'owner_ask' && row.speaker_kind === 'owner' && ['ipc_send', 'hook_user_prompt'].includes(row.provenance);
+const knownSystemInput = row => row.kind === 'system_notice' && row.speaker_kind === 'system' && ['native_event', 'transcript_backfill'].includes(row.provenance);
+const inputObservation = row => knownOwnerInput(row) || knownSystemInput(row) || row.kind === 'session_input';
+const replyObservation = row => row.kind === 'orchestrator_reply' && ['native_event', 'transcript_backfill'].includes(row.provenance);
+
+function sameTimelineScope(previous, next) {
+  return ['provider_session_id', 'turn_id', 'speaker_agent', 'task_id', 'run_id']
+    .every(key => previous[key] == null || next[key] == null || previous[key] === next[key]);
+}
+
+function inputPatch(previous, next, { alias = false, final = previous } = {}) {
+  if (!inputObservation(previous) || !inputObservation(next) || previous.body !== next.body || !sameTimelineScope(previous, next)) return;
+  if (alias && (!previous.provider_session_id || previous.provider_session_id !== next.provider_session_id)) return;
+  const before = previous.speaker_kind, after = next.speaker_kind;
+  if (before === after ? !alias : before !== 'unknown' && after !== 'unknown') return;
+  const source = before === 'unknown' && after !== 'unknown' ? next : previous;
+  return {
+    ...pick(source, 'kind speaker_kind provenance occurred_at metadata_json task_id run_id'),
+    speaker_agent: previous.speaker_agent ?? next.speaker_agent ?? null,
+    provider_session_id: previous.provider_session_id ?? next.provider_session_id ?? null,
+    turn_id: final.turn_id ?? previous.turn_id ?? next.turn_id ?? null,
+  };
+}
+
+function replyPatch(stored, previous, next) {
+  if (!replyObservation(previous) || !replyObservation(next) || !sameTimelineScope(previous, next)) return;
+  if (![previous.speaker_kind, next.speaker_kind].every(kind => kind === 'orchestrator' || kind === 'unknown')) return;
+  const partial = roundMetadata(previous).possiblyIncomplete === true, incoming = roundMetadata(next).possiblyIncomplete === true;
+  if (partial === incoming) return;
+  const complete = partial ? next : previous, incomplete = partial ? previous : next;
+  if (!complete.body.includes(incomplete.body)) return;
+  if (!partial) return {};
+  const metadata = roundMetadata(complete), { archivedReplies } = roundMetadata(stored);
+  const files = JSON.stringify([...new Set([...JSON.parse(stored.files_json), ...JSON.parse(complete.files_json)])]);
+  const fields = Object.entries(pick(complete, 'speaker_agent speaker_model speaker_seat turn_id provider_session_id task_id run_id'));
+  const retained = Object.fromEntries(fields.filter(([, value]) => value != null));
+  const capture = Object.fromEntries(fields.filter(([key, value]) => value == null && stored[key] != null));
+  const speaker = complete.speaker_kind === 'unknown' ? previous.speaker_kind : complete.speaker_kind;
+  if (speaker !== complete.speaker_kind) capture.speaker_kind = complete.speaker_kind;
+  if (files !== complete.files_json) capture.files_json = complete.files_json;
+  if (archivedReplies) metadata.archivedReplies = archivedReplies;
+  if (archivedReplies || Object.keys(capture).length) metadata.roundCapture = capture;
+  return {
+    ...retained, body: complete.body, occurred_at: complete.occurred_at, provenance: complete.provenance, speaker_kind: speaker,
+    files_json: files, metadata_json: JSON.stringify(metadata),
+  };
+}
+
+function replayTimeline(db, prior, entry, hasTime) {
+  const { roundCapture, archivedReplies, ...meta } = roundMetadata(prior);
+  const original = roundCapture ? { ...prior, ...roundCapture, metadata_json: JSON.stringify(meta) } : prior;
+  const alias = prior.id !== entry.id;
+  const patch = inputPatch(original, entry, { alias: alias && !missingTerminalAgent.test(entry.id) }) ?? replyPatch(prior, original, entry);
+  if (patch) {
+    return Object.entries(patch).some(([key, value]) => prior[key] !== value) ? repairTimelineRow(db, prior, patch) : prior;
+  }
+  const excluded = hasTime ? ['recorded_at'] : ['occurred_at', 'recorded_at'];
+  if (alias && missingTerminalAgent.test(entry.id)) excluded.push('id', 'speaker_agent');
+  if (inputObservation(original) && inputObservation(entry) && entry.turn_id == null) excluded.push('turn_id');
+  ensureDuplicate(original, entry, excluded);
+  return prior;
+}
+
+function provisionalInput(db, entry, id, canonicalId) {
+  if (!inputObservation(entry) || !entry.provider_session_id || id === entry.id) fail('invalid_input', 'A final transcript input needs a distinct receipt ID and a session');
+  const resolved = timelineId(db, id);
+  if (resolved !== id && resolved !== canonicalId) fail('conflicting_record', 'The receipt already belongs to another transcript input');
+  return getRow(db, 'timeline', resolved);
+}
+
 function appendTimeline(db, context, input) {
   const row = shape(input), id = row.id ?? context.id;
   const run = linkedRun(db, row);
+  const speaker = row.speaker_kind ?? 'unknown', kind = normalizeTimelineKind(row.kind, speaker, row.provenance);
+  if (kind === 'session_input' && speaker !== 'unknown') fail('invalid_input', 'A session input requires an unconfirmed speaker');
   const entry = {
-    ...pick(row, TIMELINE_COLUMNS), id, kind: row.kind, speaker_kind: row.speaker_kind ?? 'unknown',
+    ...pick(row, TIMELINE_COLUMNS), id, kind, speaker_kind: speaker,
     task_id: row.task_id ?? run?.task_id ?? null, body: typeof row.body === 'string' ? row.body : text(row.body, 'Timeline body'),
     files_json: JSON.stringify(array(row.files_json ?? row.files).map(repoPath)),
     metadata_json: JSON.stringify(decoded(row.metadata_json) ?? row.metadata ?? {}),
     provenance: row.provenance, occurred_at: stamp(row.occurred_at ?? row.at, context.at), recorded_at: stamp(row.recorded_at, context.at),
   };
-  const inserted = Boolean(putAppend(db, 'timeline', entry, row.occurred_at == null && row.at == null ? ['occurred_at', 'recorded_at'] : ['recorded_at']));
-  return { seq: getRow(db, 'timeline', id).seq, id, inserted };
+  if (entry.supersedes_id) entry.supersedes_id = timelineId(db, entry.supersedes_id);
+  const canonicalId = timelineId(db, id);
+  const receiptId = row.provisional_id == null ? null : text(row.provisional_id, 'Receipt ID');
+  const receipt = receiptId ? provisionalInput(db, entry, receiptId, canonicalId) : null;
+  let stored = getRow(db, 'timeline', canonicalId);
+  if (stored) stored = replayTimeline(db, stored, entry, row.occurred_at != null || row.at != null);
+  if (receipt && receipt.id !== stored?.id) {
+    const final = stored ?? entry, patch = inputPatch(receipt, final, { alias: true, final });
+    if (!patch) fail('conflicting_record', 'The receipt does not match this transcript input');
+    stored = stored ? repairTimelineRow(db, stored, patch, receipt.id) : repairTimelineRow(db, receipt, { ...patch, id });
+  }
+  const inserted = !stored;
+  if (inserted) {
+    insertRow(db, 'timeline', entry);
+    stored = getRow(db, 'timeline', id);
+    if (replyObservation(entry) && /^(?:terminal|native):.*:reply$/.test(id)) stored = reconcileLiveReply(db, stored);
+    else if (missingTerminalAgent.test(id)) stored = fixTerminalAgent(db, stored, onlyAgent(timelineInTurn(db, stored).map(peer => peer.speaker_agent)));
+  }
+  if (receiptId && !receipt) insertRow(db, 'timeline_aliases', { id: receiptId, timeline_id: stored.id });
+  return { seq: stored.seq, id: stored.id, inserted };
 }
 
 function ownerEvidence(proof, status = 'active') {
@@ -697,4 +1066,4 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
   return writer;
 }
 
-module.exports = { createMemoryWriter, applySpoolOperation, provesOwnerTaskAction };
+module.exports = { createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds };

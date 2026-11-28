@@ -98,17 +98,22 @@ async function gather(dir, cwd, homes = {}) {
     if (!transcript?.list) continue;
     for (const source of await transcript.list(cwd, homes[`${agent}Home`])) sources.push({ ...source, agent });
   }
-  const rounds = [];
+  const rounds = [], read = new Map();
   for (const source of sources) {
     let stat; try { stat = await fs.stat(source.filename); } catch { continue; }
-    const mark = `${stat.size}:${stat.mtimeMs}`;
-    const previous = looked.get(source.filename);
-    if (previous !== mark) rounds.push(...roundsOf(await conversation(source.agent, source.filename, cwd).catch(() => []), source.agent, source.id));
-    looked.delete(source.filename);
-    looked.set(source.filename, mark);
+    const key = JSON.stringify([dir, cwd, source.filename]), mark = `${stat.size}:${stat.mtimeMs}`;
+    if (looked.get(key) === mark) continue;
+    const entries = await conversation(source.agent, source.filename, cwd).catch(() => null);
+    if (!entries) continue;
+    rounds.push(...roundsOf(entries, source.agent, source.id));
+    read.set(key, mark);
+  }
+  const changed = await remember(dir, cwd, rounds);
+  for (const [key, mark] of read) {
+    looked.set(key, mark);
     if (looked.size > 10000) looked.delete(looked.keys().next().value);
   }
-  return remember(dir, cwd, rounds);
+  return changed;
 }
 
 // The whole memory as Markdown, newest first, for an agent that needs to look further back than the handoff.

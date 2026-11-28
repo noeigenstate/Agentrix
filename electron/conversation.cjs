@@ -151,7 +151,7 @@ class ConversationLog {
   // result: what the tool returned; only a role call keeps part of it (roleOutput), and only when the call made no other step.
   finish(id, failed = false, prefix = false, result = undefined) {
     const steps = this.list.filter(entry => entry.role === 'tool' && !entry.tool.done && (prefix ? entry.id.startsWith(`${id}:`) : entry.id === id));
-    const output = steps.length === 1 && steps[0].tool.role ? roleOutput(result, failed) : undefined;
+    const output = steps.length === 1 && steps[0].tool.role ? roleOutput(result, failed, steps[0].tool.role.call) : undefined;
     for (let index = 0; index < this.list.length; index++) {
       const entry = this.list[index];
       if (!steps.includes(entry)) continue;

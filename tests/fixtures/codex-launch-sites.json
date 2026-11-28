@@ -72,8 +72,8 @@
     "id": "electron/app/process-lifecycle.cjs:a81afd19a3912ce6b8950920"
   },
   {
-    "text": "run(() => disposeTerminal(id))",
-    "id": "electron/app/process-lifecycle.cjs:61e20e11898e05fdffc8200d"
+    "text": "run(() => disposeTerminal(id, { preserveNative: !!nativeSessions }))",
+    "id": "electron/app/process-lifecycle.cjs:4b1d4f7087d3805fde92f515"
   },
   {
     "text": "run(() => host.flushRestore?.())",
@@ -120,8 +120,8 @@
     "id": "electron/app/process-lifecycle.cjs:38857967db727c07c46fabdd"
   },
   {
-    "text": "run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain))",
-    "id": "electron/app/process-lifecycle.cjs:b3acd1cf4182022e65235492"
+    "text": "run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain, host.quitTimeout ?? QUIT_TIMEOUT))",
+    "id": "electron/app/process-lifecycle.cjs:adf7c18754d69a0358656574"
   },
   {
     "text": "routing.launch(project, remote, s.skillSessionId, { agent: s.agent, started })",
@@ -408,8 +408,20 @@
     "id": "electron/features/memory/db.cjs:dc03dc2bba84912dbc81e568"
   },
   {
-    "text": "execFileSync(process.execPath, ['-e', script, dbPath, temporary], {\n      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: waitForLock ? 30_000 : 1_000, stdio: 'pipe',\n    })",
-    "id": "electron/features/memory/db.cjs:905b5c1c734f031f87d84c96"
+    "text": "execFileSync('git', ['rev-parse', '--resolve-git-dir', gitLocation], options)",
+    "id": "electron/features/memory/db.cjs:cb8b6846b39fb08e8b6cce35"
+  },
+  {
+    "text": "execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--disambiguate=' + value.toLowerCase()], options)",
+    "id": "electron/features/memory/db.cjs:1ffdc20b637bb4b00a9aecf8"
+  },
+  {
+    "text": "execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--verify', match + '^{commit}'], options)",
+    "id": "electron/features/memory/db.cjs:6a38303c0fb4744b77b21dec"
+  },
+  {
+    "text": "source.prepare('VACUUM INTO ?').run(temporary)",
+    "id": "electron/features/memory/db.cjs:a659feb94dbef940a397884d"
   },
   {
     "text": "update.run(id)",
@@ -436,12 +448,24 @@
     "id": "electron/features/memory/import-legacy.cjs:0a797eebe2c118bfbaf459b7"
   },
   {
-    "text": "db.prepare('INSERT OR IGNORE INTO meta(key, value, updated_at) VALUES (?, ?, ?)').run(key, '1', Date.now())",
-    "id": "electron/features/memory/ipc.cjs:fde4ee54002e19ce4889e6f6"
+    "text": "db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')\n          .run(key, stamp, Date.now())",
+    "id": "electron/features/memory/ipc.cjs:7cd7d7936ba5a04367ec32ad"
   },
   {
     "text": "execFileSync('git', args, {\n    cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024,\n    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },\n  })",
     "id": "electron/features/memory/query.cjs:2b92fc4028cff345bdec0f36"
+  },
+  {
+    "text": "rowStatement(db, 'UPDATE timeline SET supersedes_id=CASE WHEN id=? THEN NULL ELSE ? END WHERE supersedes_id=?').run(to, to, from)",
+    "id": "electron/features/memory/write.cjs:a272c5d19147294f3204d5a7"
+  },
+  {
+    "text": "rowStatement(db, 'UPDATE timeline_aliases SET timeline_id=? WHERE timeline_id=?').run(to, from)",
+    "id": "electron/features/memory/write.cjs:449057936baf1f89690527bf"
+  },
+  {
+    "text": "rowStatement(db, 'DELETE FROM timeline WHERE id=?').run(copyId)",
+    "id": "electron/features/memory/write.cjs:28d98aefe0e1138db6a23dbf"
   },
   {
     "text": "routing?.launch?.(project, true, sessionId, { agent, started: true })",

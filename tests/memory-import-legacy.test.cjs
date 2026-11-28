@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -7,9 +8,11 @@ const test = require('node:test');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { importLegacyProject } = require('../electron/features/memory/import-legacy.cjs');
 const { createMemoryReader } = require('../electron/features/memory/query.cjs');
+const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
+const { assertLatency } = require('./helpers/latency-budget.cjs');
 
 function location(t) {
-  const base = fs.realpathSync(os.tmpdir()), directory = fs.mkdtempSync(path.join(base, 'agentrix-memory-legacy-'));
+  const base = fs.realpathSync.native(os.tmpdir()), directory = fs.mkdtempSync(path.join(base, 'agentrix-memory-legacy-'));
   t.after(() => {
     assert.equal(path.dirname(path.resolve(directory)), base);
     const objects = path.join(directory, 'repo', '.git', 'objects');
@@ -29,6 +32,171 @@ function location(t) {
 function writeRows(file, rows) {
   fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
 }
+
+test('both arrival orders keep one live reply for each round with repeated text and preserve distinct rounds', async t => {
+  const { directory } = location(t), archiveFile = path.join(directory, 'archive.jsonl');
+  const session = 'repeated-session', at = 1_790_000_000_000;
+  const reply = 'A repeated reply ' + '长'.repeat(4200);
+  const round = (time, ask) => ({ key: 'claude:' + session + ':' + createHash('sha1').update(time + '\n' + ask).digest('hex').slice(0, 16),
+    agent: 'claude', session, at: time, ask, reply: reply.slice(0, 4000), files: ['src/result.cjs'] });
+  const rounds = [round(at, 'First prompt'), round(at + 40, 'Second prompt'), round(at + 80, 'Archive-only prompt')];
+  writeRows(archiveFile, rounds);
+  for (const importFirst of [false, true]) {
+    const db = openMemoryDb(':memory:');
+    try {
+      const writer = createMemoryWriter(db), read = createMemoryReader(db);
+      if (importFirst) await importLegacyProject(db, { archiveFile });
+      for (const [index, row] of rounds.slice(0, 2).entries()) {
+        const turn_id = 'turn-' + index, fields = { speaker_agent: 'claude', provider_session_id: session, turn_id, provenance: 'transcript_backfill' };
+        writer.appendTimeline({ ...fields, id: `terminal-in:claude:${session}:prompt-${index}`, kind: 'system_notice', body: row.ask, occurred_at: row.at });
+        const entry = { ...fields, id: `terminal:claude:${session}:${turn_id}:reply`, kind: 'orchestrator_reply', speaker_kind: 'orchestrator',
+          body: reply, occurred_at: row.at + 20 };
+        assert.equal(writer.appendTimeline(entry).inserted, true);
+        assert.equal(writer.appendTimeline(entry).inserted, false);
+      }
+      await importLegacyProject(db, { archiveFile });
+      assert.equal((await importLegacyProject(db, { archiveFile })).timeline, 0);
+      const found = read.search({ query: 'repeated reply', kinds: ['timeline'] }).items;
+      assert.equal(found.length, 3);
+      assert.equal(found.filter(row => row.entity_id.startsWith('terminal:')).length, 2);
+      const live = read.getEntry({ entity_type: 'timeline', entity_id: `terminal:claude:${session}:turn-0:reply` });
+      assert.equal(live.data.body, reply);
+      assert.deepEqual(JSON.parse(live.data.files_json), ['src/result.cjs']);
+    } finally { db.close(); }
+  }
+});
+
+test('bulk legacy import reclaims WAL space without waiting for an active reader', async t => {
+  const { directory } = location(t), archiveFile = path.join(directory, 'archive.jsonl'), filename = path.join(directory, 'memory.db');
+  const db = openMemoryDb(filename), reader = openMemoryDb(filename, { readOnly: true });
+  try {
+    const bulk = '0123456789 Example text. '.repeat(167);
+    writeRows(archiveFile, Array.from({ length: 2500 }, (_, i) => ({ key: 'old-round-' + i, reply: bulk + i })));
+    reader.exec('BEGIN');
+    assert.equal(reader.prepare('SELECT count(*) AS n FROM timeline').get().n, 0);
+    assert.equal((await importLegacyProject(db, { archiveFile })).timeline, 2500);
+    assert.equal(reader.prepare('SELECT count(*) AS n FROM timeline').get().n, 0);
+    assert.ok(fs.statSync(filename + '-wal').size > 8 * 1024 ** 2);
+    const start = performance.now();
+    await importLegacyProject(db, { archiveFile: path.join(directory, 'missing.jsonl') });
+    const checkpointMs = performance.now() - start;
+    assertLatency(t, 'Checkpoint attempt with a reader holding the WAL', checkpointMs, 250);
+    reader.exec('COMMIT');
+    assert.equal((await importLegacyProject(db, { archiveFile })).timeline, 0);
+    assert.equal(fs.statSync(filename + '-wal').size, 0);
+    assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 5000);
+  } finally { reader.close(); db.close(); }
+});
+
+test('legacy reply updates preserve one searchable record for the same archive key', async t => {
+  const { directory } = location(t), archiveFile = path.join(directory, 'archive.jsonl');
+  const db = openMemoryDb(':memory:'), read = createMemoryReader(db);
+  const round = { key: 'claude:example:abcd1234abcd1234', agent: 'claude', session: 'example', at: 100 };
+  try {
+    writeRows(archiveFile, [{ ...round, reply: 'An earlier reply' }]);
+    await importLegacyProject(db, { archiveFile });
+    const [first] = read.search({ query: 'earlier reply' }).items;
+    writeRows(archiveFile, [{ ...round, reply: 'A completed reply' }]);
+    await importLegacyProject(db, { archiveFile });
+    assert.deepEqual(read.search({ query: 'reply' }).items.map(row => row.entity_id), [first.entity_id]);
+    assert.equal(read.getEntry(first).data.body, 'A completed reply');
+    assert.equal((await importLegacyProject(db, { archiveFile })).timeline, 0);
+  } finally { db.close(); }
+});
+
+test('an observed different prompt prevents merging a later turn with the same reply text', async t => {
+  const { directory } = location(t), archiveFile = path.join(directory, 'archive.jsonl');
+  const db = openMemoryDb(':memory:'), writer = createMemoryWriter(db), read = createMemoryReader(db);
+  const reply = 'The same reply to different prompts', session = 'example', at = 100;
+  const key = 'claude:example:' + createHash('sha1').update(at + '\nEarlier prompt').digest('hex').slice(0, 16);
+  try {
+    writeRows(archiveFile, [{ key, agent: 'claude', session, at, ask: 'Earlier prompt', reply }]);
+    await importLegacyProject(db, { archiveFile });
+    const fields = { speaker_agent: 'claude', provider_session_id: session, turn_id: 'later', provenance: 'transcript_backfill' };
+    writer.appendTimeline({ ...fields, id: 'session-prompt-later', kind: 'session_input', body: 'Later prompt', occurred_at: 110 });
+    writer.appendTimeline({ ...fields, id: 'terminal:claude:example:later:reply', kind: 'orchestrator_reply', body: reply, occurred_at: 120 });
+    assert.equal(read.search({ query: 'same reply' }).items.length, 2);
+  } finally { db.close(); }
+});
+
+test('a blank terminal reply cannot consume an archive copy of a later full reply', async t => {
+  const { directory } = location(t), archiveFile = path.join(directory, 'archive.jsonl');
+  const session = 'example', at = 100, ask = 'The matching prompt', reply = 'The complete reply worth keeping';
+  const key = 'claude:example:' + createHash('sha1').update(at + '\n' + ask).digest('hex').slice(0, 16);
+  writeRows(archiveFile, [{ key, agent: 'claude', session, at, ask, reply }]);
+  for (const importFirst of [true, false]) {
+    const db = openMemoryDb(':memory:'), writer = createMemoryWriter(db), read = createMemoryReader(db);
+    try {
+      if (importFirst) await importLegacyProject(db, { archiveFile });
+      const fields = { speaker_agent: 'claude', provider_session_id: session, provenance: 'transcript_backfill' };
+      writer.appendTimeline({ ...fields, turn_id: 'blank', id: 'terminal-in:claude:example:prompt', kind: 'system_notice', body: ask, occurred_at: at });
+      writer.appendTimeline({ ...fields, turn_id: 'blank', id: 'terminal:claude:example:blank:reply', kind: 'orchestrator_reply', body: '', occurred_at: 110 });
+      const full = 'terminal:claude:example:full:reply';
+      writer.appendTimeline({ ...fields, turn_id: 'full', id: full, kind: 'orchestrator_reply', body: reply, occurred_at: 120 });
+      if (!importFirst) await importLegacyProject(db, { archiveFile });
+      assert.deepEqual(read.search({ query: 'reply worth keeping' }).items.map(row => row.entity_id), [full]);
+    } finally { db.close(); }
+  }
+});
+
+test('the shared native turn key matches without a provider session or a common timestamp', async t => {
+  const { directory } = location(t), archiveFile = path.join(directory, 'archive.jsonl');
+  const db = openMemoryDb(':memory:'), writer = createMemoryWriter(db), read = createMemoryReader(db);
+  const key = 'native:codex:runtime:turn';
+  try {
+    writer.appendTimeline({ id: key + ':reply', speaker_agent: 'codex', kind: 'orchestrator_reply', body: 'A full native reply', provenance: 'native_event', occurred_at: 200 });
+    writeRows(archiveFile, [{ key, agent: 'codex', at: 100, reply: 'A cached native reply' }]);
+    await importLegacyProject(db, { archiveFile });
+    assert.deepEqual(read.search({ query: 'native reply' }).items.map(row => row.entity_id), [key + ':reply']);
+    const entry = read.getEntry({ entity_type: 'timeline', entity_id: key + ':reply' }).data;
+    assert.equal(entry.body, 'A full native reply');
+    assert.equal(JSON.parse(entry.metadata_json).archivedReplies[0].body, 'A cached native reply');
+  } finally { db.close(); }
+});
+
+test('legacy import resumes a detached run when its finish evidence arrives later', async t => {
+  const { teamDir } = location(t), db = openMemoryDb(':memory:');
+  const started = 1_790_000_000_000, ended = started + 3000;
+  const receipt = { id: 'delayed-run', argv: ['--title', 'Previously started'], createdAt: started, confirmedAt: started };
+  try {
+    fs.writeFileSync(path.join(teamDir, 'detached', receipt.id + '.json'), JSON.stringify(receipt));
+    await importLegacyProject(db, { teamDir });
+    assert.equal(db.prepare('SELECT status FROM tasks').get().status, 'running');
+    writeRows(path.join(teamDir, 'journal.jsonl'),
+      [{ type: 'end', id: receipt.id, time: ended, reason: 'error', session: 'proved-session', outputTokens: 3 }]);
+    await importLegacyProject(db, { teamDir });
+    await importLegacyProject(db, { teamDir });
+    const run = db.prepare('SELECT * FROM runs').get();
+    assert.deepEqual([run.ended_at, run.end_reason, run.provider_session_id, run.output_tokens], [ended, 'error', 'proved-session', 3]);
+    assert.equal(db.prepare('SELECT status FROM tasks').get().status, 'failed');
+    assert.deepEqual(db.prepare('SELECT to_status FROM task_events ORDER BY seq').all().map(row => row.to_status), ['running', 'failed']);
+  } finally { db.close(); }
+});
+
+test('legacy import leaves placeholder descriptions and empty run text out of both search indexes', async t => {
+  const { teamDir } = location(t), db = openMemoryDb(':memory:');
+  const reader = createMemoryReader(db), writer = createMemoryWriter(db);
+  try {
+    db.prepare("INSERT INTO tasks(id,title,description,status,created_by,origin_source,updated_at) VALUES(?,?,?,'handed_back','legacy','legacy_journal',1)")
+      .run('prior-task', 'Prior archived task', 'unknown');
+    db.exec("INSERT INTO runs(id,task_id,role_type,agent,origin_source) VALUES ('prior-run','prior-task','test','codex','legacy_journal')");
+    const { task_id } = writer.planTask({ title: 'Live task', description: 'unknown' });
+    writeRows(path.join(teamDir, 'journal.jsonl'), [
+      { type: 'end', id: 'new-archive', title: 'New archived task', time: 20 },
+      { type: 'end', id: 'no-title', time: 21 },
+    ]);
+    writeRows(path.join(teamDir, 'memory.jsonl'), [{ source: 'findings', runId: 'no-title', at: 22, text: 'A real finding' }]);
+    await importLegacyProject(db, { teamDir });
+    const search = query => reader.search({ query, kinds: ['task', 'run'] }).items;
+    assert.deepEqual(search('unknown').map(row => row.entity_id), [task_id]);
+    assert.deepEqual(search('un').map(row => row.entity_id), [task_id]);
+    const archived = search('archived task');
+    assert.deepEqual(archived.map(row => row.entity_id).sort(), ['legacy:jrn:new-archive', 'new-archive', 'prior-run', 'prior-task']);
+    assert.ok(archived.every(row => row.snippet === ''));
+    assert.equal(search('real finding')[0].entity_id, 'no-title');
+    assert.equal(reader.getEntry({ entity_type: 'task', entity_id: 'prior-task' }).data.description, 'unknown');
+  } finally { db.close(); }
+});
 
 test('legacy sources join only proven IDs and sessions, preserve old records and replay idempotently', async t => {
   const { directory, teamDir } = location(t);

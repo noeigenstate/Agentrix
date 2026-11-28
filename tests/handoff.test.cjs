@@ -35,6 +35,47 @@ test('a fresh terminal can read the handoff named in its startup note before and
   assert.equal((await fs.readFile(file, 'utf8')).trim(), placeholder);
 });
 
+test('a slow old folder cannot delay or overwrite the handoff for the terminal’s new folder', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-switch-handoff-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const old = path.join(root, 'old'), next = path.join(root, 'next'), oldRead = Promise.withResolvers(), newRead = Promise.withResolvers();
+  const host = createProjectHandoff({ app: { getPath: () => root }, memory: {
+    openProjectMemory: (project, _op, _data, cwd) => cwd === old ? oldRead.promise : newRead.promise,
+  } });
+  const file = host.handoffFile('terminal');
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, '# Old folder notes');
+  const stale = host.writeHandoff(file, old), current = host.writeHandoff(file, next);
+  try {
+    assert.equal(readFileSync(file, 'utf8').trim(), 'No earlier work is included in this handoff.');
+    newRead.resolve({ empty: false, markdown: '# New folder notes' });
+    assert.equal(await current, true);
+    oldRead.resolve({ empty: false, markdown: '# Late old notes' });
+    await stale;
+    assert.equal((await fs.readFile(file, 'utf8')).trim(), '# New folder notes');
+  } finally {
+    oldRead.resolve({ empty: true, available: true });
+    newRead.resolve({ empty: true, available: true });
+    await Promise.allSettled([stale, current]);
+  }
+});
+
+test('a stalled database read leaves a usable handoff and releases native startup', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-handoff-timeout-')), entered = Promise.withResolvers();
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cwd = await fs.mkdtemp(path.join(root, 'project-'));
+  const host = createProjectHandoff({ app: { getPath: () => root }, memory: { openProjectMemory() {
+    entered.resolve();
+    return new Promise(() => {});
+  } } });
+  const pending = host.refreshHandoff({ id: 'project', kind: 'local', path: cwd }, 'terminal', cwd);
+  await entered.promise;
+  t.mock.timers.tick(1000);
+  assert.equal(await pending, false);
+  assert.equal((await fs.readFile(host.handoffFile('terminal'), 'utf8')).trim(), 'No earlier work is included in this handoff.');
+});
+
 test('a CLI starting in a folder gets the latest rounds of both CLIs there, newest first, kept for good', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-handoff-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -60,6 +101,9 @@ test('a CLI starting in a folder gets the latest rounds of both CLIs there, newe
     { type: 'session_meta', payload: { id: codexId, cwd, source: 'cli' } }, message('UserMessage', '把验证码的过期时间改成 5 分钟'), message('AgentMessage', '改成 5 分钟了。'),
   ].map(line).join(''));
 
+  await fs.writeFile(memoryDir, 'temporarily unavailable');
+  await assert.rejects(writeHandoff(file, cwd, { memoryDir, codexHome, claudeHome }));
+  await fs.unlink(memoryDir);
   assert.equal(await writeHandoff(file, cwd, { memoryDir, codexHome, claudeHome }), true);
   const text = await fs.readFile(file, 'utf8');
   // On Windows the agents read it through PowerShell 5.1, which takes a file without a byte-order mark for the system

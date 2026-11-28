@@ -1,16 +1,17 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { openMemoryDb } = require('../electron/features/memory/db.cjs');
+const { openMemoryDb, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
 const { createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { createBackupScheduler, exportBackupJsonl, rebuildFromBackup } = require('../electron/features/memory/backup.cjs');
 
 function location(t) {
-  const base = fs.realpathSync(os.tmpdir()), directory = fs.mkdtempSync(path.join(base, 'agentrix-memory-backup-'));
+  const base = fs.realpathSync.native(os.tmpdir()), directory = fs.mkdtempSync(path.join(base, 'agentrix-memory-backup-'));
   t.after(() => {
     assert.equal(path.dirname(path.resolve(directory)), base);
     fs.rmSync(directory, { recursive: true, force: true });
@@ -21,6 +22,43 @@ function location(t) {
 function timeline(writer, id, body) {
   return writer.appendTimeline({ id, kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body });
 }
+
+function rewriteBackupVersion(file, version, edit = () => {}) {
+  const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  records.pop();
+  records[0].version = version;
+  for (const { table, row } of records.slice(1)) edit(table, row);
+  const rows = records.length - 1, body = records.map(record => JSON.stringify(record) + '\n').join('');
+  fs.writeFileSync(file, body + JSON.stringify({ rows, sha256: createHash('sha256').update(body).digest('hex') }) + '\n');
+  return rows;
+}
+
+test('a receipt is pruned only after both retained backups include its write', async t => {
+  const { filename, backupDir } = location(t), db = openMemoryDb(filename), writer = createMemoryWriter(db);
+  const receipts = () => fs.readdirSync(path.join(path.dirname(filename), 'recovery-writes')).sort();
+  let latest;
+  try {
+    timeline(writer, 'first', 'In both snapshots');
+    const [first] = receipts();
+    await exportBackupJsonl(db);
+    assert.deepEqual(receipts(), [first]);
+    timeline(writer, 'second', 'In the newest snapshot');
+    const [, second] = receipts();
+    latest = await exportBackupJsonl(db);
+    assert.deepEqual(receipts(), [second]);
+    timeline(writer, 'third', 'Committed after the newest snapshot');
+    assert.equal(receipts().length, 2);
+  } finally { db.close(); }
+  fs.writeFileSync(filename, 'corrupted database');
+  fs.truncateSync(latest.file, 20);
+  const rebuilt = await rebuildFromBackup(filename, backupDir);
+  assert.equal(path.basename(rebuilt.usedBackup), 'memory-backup.1.jsonl');
+  assert.equal(rebuilt.replayed, 2);
+  const restored = openMemoryDb(filename);
+  try {
+    assert.deepEqual(restored.prepare("SELECT id FROM timeline WHERE kind='owner_ask' ORDER BY seq").all().map(row => row.id), ['first', 'second', 'third']);
+  } finally { restored.close(); }
+});
 
 test('corrupt databases rebuild from the previous backup plus committed and pending writes', async t => {
   const { filename, backupDir } = location(t);
@@ -75,12 +113,9 @@ test('a version 1 JSONL backup restores old checks without changing their code f
     createMemoryWriter(db, { spoolDir: null }).recordChecks([{ id: 'v1-check', command: 'test', status: 'fail', code_fingerprint: 'v1-state' }]);
     ({ file } = await exportBackupJsonl(db, backupDir));
   } finally { db.close(); }
-  const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
-  const { rows } = records.pop();
-  records[0].version = 1;
-  for (const { table, row } of records) if (table === 'checks') delete row.code_fingerprint_inferred;
-  const body = records.map(record => JSON.stringify(record) + '\n').join('');
-  fs.writeFileSync(file, body + JSON.stringify({ rows, sha256: createHash('sha256').update(body).digest('hex') }) + '\n');
+  const rows = rewriteBackupVersion(file, 1, (table, row) => {
+    if (table === 'checks') delete row.code_fingerprint_inferred;
+  });
   fs.writeFileSync(filename, 'broken database');
   const rebuilt = await rebuildFromBackup(filename, backupDir);
   assert.equal(rebuilt.restoredRows, rows);
@@ -90,6 +125,61 @@ test('a version 1 JSONL backup restores old checks without changing their code f
     assert.equal(check.id, 'v1-check');
     assert.equal(check.code_fingerprint_inferred, 0);
   } finally { modern.close(); }
+});
+
+for (const version of [2, 3]) {
+  test(`a v${version} JSONL backup restores duplicate active runs and old captured inputs`, async t => {
+    const { filename, backupDir } = location(t), db = openMemoryDb(filename);
+    let file;
+    try {
+      db.exec(`
+        DROP INDEX idx_runs_active_task;
+        INSERT INTO tasks(id,title,description,status,created_by,created_at,updated_at)
+          VALUES('task','Example','Task brief','running','orchestrator',1,1);
+        INSERT INTO runs(id,task_id,role_type,agent,started_at,brief_text) VALUES
+          ('older','task','role','codex',1,'Keep the old brief'),('newest','task','role','codex',2,'Current brief');
+        INSERT INTO timeline(id,kind,speaker_kind,body,provenance,occurred_at,recorded_at)
+          VALUES('old-prompt','system_notice','unknown','Captured input body','transcript_backfill',1,1);
+      `);
+      ({ file } = await exportBackupJsonl(db));
+    } finally { db.close(); }
+    const rows = rewriteBackupVersion(file, version);
+    fs.writeFileSync(filename, 'damaged database');
+    const result = await rebuildFromBackup(filename, backupDir);
+    assert.equal(result.restoredRows, rows);
+    assert.equal(result.invalidBackups, 0);
+    const rebuilt = openMemoryDb(filename);
+    try {
+      assert.equal(rebuilt.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+      const runs = rebuilt.prepare('SELECT id,ended_at,end_reason FROM runs ORDER BY started_at').all().map(row => ({ ...row }));
+      assert.deepEqual(runs, [{ id: 'older', ended_at: 2, end_reason: 'superseded' }, { id: 'newest', ended_at: null, end_reason: null }]);
+      assert.equal(rebuilt.prepare("SELECT evidence_ref FROM task_events WHERE id='migration:duplicate-run:older'").get().evidence_ref, 'newest');
+      assert.throws(() => rebuilt.exec("UPDATE runs SET ended_at=NULL WHERE id='older'"), /UNIQUE constraint/);
+      assert.deepEqual(rebuilt.prepare('PRAGMA foreign_key_check').all(), []);
+      const reader = createMemoryReader(rebuilt), [hit] = reader.search({ query: 'captured input', kinds: ['timeline'] }).items;
+      assert.equal(reader.getEntry(hit).data.kind, 'session_input');
+    } finally { rebuilt.close(); }
+  });
+}
+
+test('a current backup exports and restores an unattributed session input', async t => {
+  const { filename, backupDir } = location(t), db = openMemoryDb(filename);
+  try {
+    createMemoryWriter(db).appendTimeline({ id: 'input', kind: 'session_input', provenance: 'native_event', body: 'Native captured prompt' });
+    const { file } = await exportBackupJsonl(db);
+    const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.equal(records[0].version, SCHEMA_VERSION);
+    assert.equal(records.find(record => record.table === 'timeline').row.kind, 'session_input');
+  } finally { db.close(); }
+  fs.writeFileSync(filename, 'damaged database');
+  const result = await rebuildFromBackup(filename, backupDir);
+  assert.equal(result.invalidBackups, 0);
+  const rebuilt = openMemoryDb(filename);
+  try {
+    const read = createMemoryReader(rebuilt), [hit] = read.search({ query: 'captured prompt', kinds: ['timeline'] }).items;
+    const { id, kind, speaker_kind } = read.getEntry(hit).data;
+    assert.deepEqual({ id, kind, speaker_kind }, { id: 'input', kind: 'session_input', speaker_kind: 'unknown' });
+  } finally { rebuilt.close(); }
 });
 
 test('scheduled snapshots rotate and a healthy database stays in place', async t => {
@@ -118,6 +208,60 @@ test('scheduled snapshots rotate and a healthy database stays in place', async t
   } finally { db.close(); }
 });
 
+test('the scheduler picks up receipts written by another process before and after watching', async t => {
+  const { filename, backupDir } = location(t), db = openMemoryDb(filename);
+  const file = path.join(backupDir, 'memory-backup.jsonl');
+  const writeElsewhere = id => execFileSync(process.execPath, ['--no-warnings', '-e', `
+    const db = require('./electron/features/memory/db.cjs').openMemoryDb(process.argv[1]);
+    const writer = require('./electron/features/memory/write.cjs').createMemoryWriter(db);
+    writer.planTask({ title: process.argv[2], description: 'Written outside the desktop' });
+    db.close();
+  `, filename, id], { cwd: path.join(__dirname, '..'), windowsHide: true, stdio: 'pipe' });
+  const scheduler = createBackupScheduler({ getDb: () => db, backupDirOf: () => backupDir, pollMs: 100 });
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    timeline(createMemoryWriter(db), 'first', 'Existing snapshot');
+    await exportBackupJsonl(db);
+    const before = fs.readFileSync(file, 'utf8');
+    writeElsewhere('First external task');
+    await scheduler.watch('project');
+    await scheduler.flushAll();
+    const first = fs.readFileSync(file, 'utf8');
+    assert.match(first, /First external task/);
+    assert.equal(fs.readFileSync(path.join(backupDir, 'memory-backup.1.jsonl'), 'utf8'), before);
+    t.mock.timers.tick(100);
+    await scheduler.flushAll();
+    assert.equal(fs.readFileSync(path.join(backupDir, 'memory-backup.1.jsonl'), 'utf8'), before);
+    writeElsewhere('Second external task');
+    t.mock.timers.tick(100);
+    await scheduler.flushAll();
+    assert.match(fs.readFileSync(file, 'utf8'), /Second external task/);
+    assert.equal(fs.readFileSync(path.join(backupDir, 'memory-backup.1.jsonl'), 'utf8'), first);
+  } finally { scheduler.dispose(); db.close(); }
+});
+
+test('rebuilding an old backup also cleans its derived search text', async t => {
+  const { filename, backupDir } = location(t), db = openMemoryDb(filename);
+  try {
+    db.exec(`
+      INSERT INTO tasks(id,title,description,status,created_by,origin_source,updated_at)
+        VALUES ('old-task','Archived task','unknown','handed_back','legacy','legacy_journal',1);
+      INSERT INTO runs(id,task_id,role_type,agent,origin_source) VALUES ('old-run','old-task','test','codex','legacy_journal');
+    `);
+    await exportBackupJsonl(db);
+  } finally { db.close(); }
+  fs.writeFileSync(filename, 'damaged database');
+  await rebuildFromBackup(filename, backupDir);
+  const reopened = openMemoryDb(filename, { readOnly: true });
+  try {
+    const read = createMemoryReader(reopened);
+    assert.deepEqual(read.search({ query: 'unknown' }).items, []);
+    const found = read.search({ query: 'archived task' }).items;
+    assert.deepEqual(found.map(row => row.entity_id).sort(), ['old-run', 'old-task']);
+    assert.ok(found.every(row => row.snippet === ''));
+  } finally { reopened.close(); }
+});
+
 test('an interrupted rebuild resumes from backup without creating an empty database', async t => {
   const { filename, backupDir } = location(t);
   const database = openMemoryDb(filename);
@@ -136,4 +280,20 @@ test('an interrupted rebuild resumes from backup without creating an empty datab
     assert.equal(createMemoryReader(reopened).getEntry({ entity_type: 'timeline', entity_id: 'before-interruption' }).data.body, 'Saved before rebuild');
     assert.equal(fs.existsSync(filename + '.recovering'), false);
   } finally { reopened.close(); }
+});
+
+test('discarding a rebuild leaves queued writes available to the healthy database', async t => {
+  const { filename, backupDir } = location(t), db = openMemoryDb(filename);
+  try {
+    timeline(createMemoryWriter(db), 'existing', 'Existing healthy record');
+    await exportBackupJsonl(db);
+    const queued = timeline(createMemoryWriter(null, { spoolDir: db.spoolDir }), 'queued', 'Queued before a redundant rebuild');
+    assert.equal(queued.spooled, true);
+    assert.equal((await rebuildFromBackup(filename, backupDir)).alreadyRecovered, true);
+  } finally { db.close(); }
+  const opened = openMemoryDb(filename);
+  try {
+    assert.equal(opened.prepare("SELECT body FROM timeline WHERE id='queued'").get()?.body, 'Queued before a redundant rebuild');
+    assert.equal(opened.spoolResult.applied, 1);
+  } finally { opened.close(); }
 });

@@ -215,10 +215,19 @@ test('receipt pruning removes only old settled receipts and their launcher logs'
   assert.equal(fs.existsSync(store.file(running)), true);
 });
 
+test('detached receipt watches use the physical Windows directory', async t => {
+  const store = receipts(t), watcher = new EventEmitter();
+  watcher.close = () => {};
+  const watch = t.mock.method(fs, 'watch', () => watcher);
+  assert.equal(await store.observe(() => 'ready', 0), 'ready');
+  const expected = process.platform === 'win32' ? fs.realpathSync.native(store.directory) : store.directory;
+  assert.deepEqual(watch.mock.calls.map(call => call.arguments[0]), [expected]);
+});
+
 test('concurrent reader process cannot break four hundred receipt replacements', async t => {
   const store = receipts(t), id = randomUUID(); store.create({ id, createdAt: Date.now() });
   const code = `const fs=require('node:fs'); const file=process.argv[1];
-    const watcher=fs.watch(require('node:path').dirname(file),()=>{fs.readFile(file,()=>{});});
+    const watcher=fs.watch(fs.realpathSync.native(require('node:path').dirname(file)),()=>{fs.readFile(file,()=>{});});
     process.on('message',()=>{watcher.close();process.disconnect();});process.send('ready');`;
   const reader = spawn(process.execPath, ['-e', code, store.file(id)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true });
   const closed = once(reader, 'close'); t.after(() => { if (reader.exitCode === null) reader.kill(); });
@@ -565,7 +574,12 @@ async function fixture(t) {
   fs.writeFileSync(brief, 'Synthetic task');
   fs.writeFileSync(worker, `const fs=require('node:fs'); const release=process.env.SYNTHETIC_RELEASE;
     (async()=>{for await(const chunk of process.stdin){};
-    const watcher=fs.watch(require('node:path').dirname(release),()=>{if(fs.existsSync(release)){watcher.close();process.stdout.write(JSON.stringify({type:'result',subtype:'success',session_id:process.env.SYNTHETIC_SESSION,result:'done'})+'\\n');}});
+    const directory=fs.realpathSync.native(require('node:path').dirname(release));
+    const watcher=fs.watch(directory,()=>{
+      if(!fs.existsSync(release)) return;
+      watcher.close();
+      process.stdout.write(JSON.stringify({type:'result',subtype:'success',session_id:process.env.SYNTHETIC_SESSION,result:'done'})+'\\n');
+    });
     process.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:process.env.SYNTHETIC_SESSION,model:'claude-sonnet-5-5',effort:'high',fast_mode:false})+'\\n');})();`);
   const env = { ...dispatchEnvironment(), HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex') };
   for (const key of Object.keys(env)) if (/^CLAUDECODE$|^ANTHROPIC_/.test(key)) delete env[key];

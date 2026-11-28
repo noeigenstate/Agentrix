@@ -24,7 +24,8 @@ const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
 const session = '22222222-2222-4222-8222-222222222222';
 const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result'];
-const checkReuseRule = '- Use check_result before running a check. Do not rerun a check that already has a result for the same code state.\n';
+const checkReuseRule = '- Use check_result before running a check. Skip a rerun only when check.reusable is true. '
+  + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.\n';
 const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 
 test('Antigravity routing clears the prior turn and never borrows the configured model', () => {
@@ -1370,7 +1371,7 @@ test('a read-only Claude headless role disables writing tools and detects tracke
   assert.equal(await fs.readFile(path.join(f.directory, 'src/new.js'), 'utf8'), 'created');
 });
 
-test('a worker that changes files outside --allow ends out of scope, with the files, and its findings reach the ledger', async t => {
+test('a shared checkout reports unattributed edits and the worker findings still reach the ledger', async t => {
   const answer = 'Done.\n\n## Findings for the ledger\n\n- Shortcut taken through other/b.js.\n';
   const lines = [...codex, { write: 'src/a.js', text: 'allowed change' }, { write: 'other/b.js', text: 'outside change' }, { write: 'answer.md', text: answer }];
   const { finished, events, directory } = await fixture(t, lines, {
@@ -1378,18 +1379,19 @@ test('a worker that changes files outside --allow ends out of scope, with the fi
     setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': '', 'other/b.js': '', 'ledger.md': '# Ledger\n' }),
   });
   const { stdout } = await finished;
-  assert.match(stdout, /reason scope · OUT OF SCOPE: other\/b\.js · out-of-scope changes left live .* · out /);
+  assert.match(stdout, /reason exit · files changed during run: 2 \(author unknown\) · out /);
   const end = events.find(event => event.type === 'dispatch-end');
-  assert.equal(end.reason, 'scope');
-  assert.deepEqual(end.outOfScope, ['other/b.js']);
+  assert.equal(end.reason, 'exit');
+  assert.deepEqual(end.filesChanged, ['other/b.js', 'src/a.js']);
+  assert.equal(end.outOfScope, undefined);
   assert.match(await fs.readFile(path.join(directory, 'ledger.md'), 'utf8'), /Exact dispatch task[\s\S]*Shortcut taken through other\/b\.js/);
 });
 
-test('a worker that stays within --allow ends with scope ok', async t => {
+test('a shared checkout reports in-scope edits without assigning their author', async t => {
   const { finished } = await fixture(t, [...codex, { write: 'src/a.js', text: 'allowed change' }], {
     extra: ['--allow', 'src/**'], setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': '' }),
   });
-  assert.match((await finished).stdout, /reason exit · scope ok · out /);
+  assert.match((await finished).stdout, /reason exit · files changed during run: 1 \(author unknown\) · out /);
 });
 
 test('dispatch keeps in-scope skill edits on successful and failed runs', async t => {

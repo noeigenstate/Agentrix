@@ -3,10 +3,12 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { globRegExp } = require('../../boundaries.cjs');
-const { bytes, getRow, isCorruption, isStorageError, isUnavailable, posixPath, prefixBytes, projectPath } = require('./db.cjs');
+const { bytes, getRow, isCorruption, isStorageError, isUnavailable, posixPath, prefixBytes, projectPath, timelineId } = require('./db.cjs');
 
 const RESPONSE_BYTES = 12 * 1024;
 const ENTRY_BYTES = 64 * 1024;
+const HISTORY_FILES = 5;
+const HISTORY_FILE_BYTES = 1024;
 const tables = { task: 'tasks', run: 'runs', change: 'changes', check: 'checks', bug: 'bugs', timeline: 'timeline', rule: 'rules' };
 const DONE = ['verified', 'accepted', 'failed', 'cancelled'];
 const ACTIVE = ['planned', 'queued', 'running', 'waiting', 'blocked', 'changes_requested', 'handed_back'];
@@ -97,7 +99,8 @@ function listActiveRules(db, allowGlobs) {
   ).all();
   if (allowGlobs == null) return rows;
   const allow = allowGlobs.map(pathOf).filter(Boolean);
-  return rows.filter(row => row.scope === 'project' || json(row.scope_paths_json).some(pattern => allow.some(file => scopesIntersect(pattern, file))));
+  return rows.filter(row => row.scope === 'project' || row.scope === 'workflow'
+    || json(row.scope_paths_json).some(pattern => allow.some(file => scopesIntersect(pattern, file))));
 }
 
 const searchStatus = "CASE entity_type WHEN 'task' THEN (SELECT status FROM tasks WHERE id=entity_id)"
@@ -147,12 +150,16 @@ function search(db, args = {}) {
   const order = fts ? 'rank,occurred_at DESC,search_index.rowid DESC' : 'occurred_at DESC,search_index.id DESC';
   const rows = db.prepare('SELECT ' + columns + ' FROM ' + source + filter + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?')
     .all(...(fts ? [] : [terms[0] ?? '']), ...values, max + 1, offset);
-  const items = rows.slice(0, max).map(item => ({ ...item, title: clip(item.title), snippet: clip(item.snippet, 400), paths: json(item.paths).slice(0, 20) }));
+  const items = rows.slice(0, max).map(item => {
+    const result = { ...item, title: clip(item.title), snippet: clip(item.snippet, 400), paths: json(item.paths).slice(0, 20) };
+    while (result.paths.length && sizeOf(result) > RESPONSE_BYTES - 256) result.paths.pop();
+    return result;
+  });
   return resultList({ mode, took_ms: performance.now() - started, items, has_more: rows.length > max }, 'items');
 }
 
 function entryData(db, type, id) {
-  const row = getRow(db, tables[type], id);
+  const row = getRow(db, tables[type], type === 'timeline' ? timelineId(db, id) : id);
   if (!row) return null;
   switch (type) {
     case 'task': return { ...row, depends_on: dependencies(db, id), events: db.prepare('SELECT * FROM task_events WHERE task_id=? ORDER BY seq').all(id) };
@@ -252,12 +259,15 @@ function getMyTask(db, binding) {
 
 function fileHistory(db, args = {}) {
   const max = limitOf(args.limit, 15, 50), filters = [], values = [];
+  const offset = limitOf(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
+  let fileBounds = [];
   if (args.path != null) {
     const file = pathOf(args.path);
-    if (!file) return { entries: [], has_more: false };
+    if (!file) return { entries: [], has_more: false, next_offset: null };
     filters.push('c.id IN (SELECT change_id FROM change_files WHERE ' + pathSql('file_path')
       + ' UNION SELECT change_id FROM change_files WHERE ' + pathSql('old_path') + ')');
-    values.push(...pathBounds(file), ...pathBounds(file));
+    fileBounds = [...pathBounds(file), ...pathBounds(file)];
+    values.push(...fileBounds);
   }
   if (args.task_id != null) {
     filters.push('(c.task_id=? OR c.id IN (SELECT change_id FROM change_tasks WHERE task_id=?))');
@@ -267,10 +277,15 @@ function fileHistory(db, args = {}) {
   const rows = db.prepare(
     'SELECT c.id AS change_id,c.task_id,t.title AS task_title,c.run_id,c.seat,c.agent,c.model,c.change_kind,c.commit_sha,c.commit_subject,'
     + 'c.attribution_confidence,t.realized_state,c.recorded_at FROM changes c LEFT JOIN tasks t ON t.id=c.task_id'
-    + where + ' ORDER BY c.recorded_at DESC,c.rowid DESC LIMIT ?',
-  ).all(...values, max + 1);
+    + where + ' ORDER BY c.recorded_at DESC,c.rowid DESC LIMIT ? OFFSET ?',
+  ).all(...values, max + 1, offset);
+  const matching = fileBounds.length ? 'CASE WHEN ' + pathSql('file_path') + ' OR ' + pathSql('old_path') + ' THEN 0 ELSE 1 END,' : '';
+  const findFiles = db.prepare('SELECT file_path,old_path,op,lines_added,lines_deleted FROM change_files WHERE change_id=? ORDER BY '
+    + matching + 'file_path LIMIT ?');
   const entries = rows.slice(0, max).map(row => {
-    const files = db.prepare('SELECT file_path,old_path,op,lines_added,lines_deleted FROM change_files WHERE change_id=? ORDER BY file_path LIMIT 26').all(row.change_id);
+    const samples = findFiles.all(row.change_id, ...fileBounds, HISTORY_FILES + 1);
+    const files = samples.slice(0, HISTORY_FILES);
+    while (files.length && sizeOf(files) > HISTORY_FILE_BYTES) files.pop();
     const checks = args.include_checks === false ? {} : db.prepare(
       "SELECT count(*) FILTER (WHERE status='pass') AS passed,count(*) FILTER (WHERE status IN ('fail','error')) AS failed,"
       + "count(*) FILTER (WHERE status='skipped') AS skipped FROM checks WHERE change_id=? OR run_id=? OR commit_sha=?",
@@ -279,10 +294,13 @@ function fileHistory(db, args = {}) {
       'SELECT id,title,status,severity FROM bugs WHERE introduced_by_change_id=? OR fixed_by_change_id=? OR introduced_by_commit=? OR fixed_by_commit=?'
       + ' ORDER BY updated_at DESC,id LIMIT 10',
     ).all(row.change_id, row.change_id, row.commit_sha, row.commit_sha).map(bug => ({ ...bug, title: clip(bug.title) }));
-    return { ...row, task_title: clip(row.task_title) || null, commit_subject: clip(row.commit_subject) || null, files: files.slice(0, 25),
-      files_truncated: files.length > 25, checks: { passed: 0, failed: 0, skipped: 0, ...checks }, bugs };
+    return { ...row, task_title: clip(row.task_title) || null, commit_subject: clip(row.commit_subject) || null, files,
+      files_truncated: samples.length > files.length, checks: { passed: 0, failed: 0, skipped: 0, ...checks }, bugs };
   });
-  return resultList({ entries, has_more: rows.length > max }, 'entries');
+  const has_more = rows.length > max;
+  const result = resultList({ entries, has_more, next_offset: has_more ? offset + entries.length : null }, 'entries');
+  if (result.has_more) result.next_offset = offset + result.entries.length;
+  return result;
 }
 
 function fingerprintGit(cwd, args) {
@@ -303,7 +321,7 @@ function fingerprintFiles(root) {
   const records = gitNames(fingerprintGit(root, ['ls-files', '-t', '--stage', '--cached', '--others', '--exclude-standard', '-z']));
   for (const record of records) {
     if (record.startsWith('? ')) {
-      const file = record.slice(2);
+      const file = record.slice(2).replace(/\/$/, '');
       if (!files.has(file)) files.set(file, {});
       continue;
     }
@@ -333,12 +351,8 @@ function fingerprintItem(root, file, indexed) {
   const stat = fs.lstatSync(absolute, { bigint: true, throwIfNoEntry: false });
   if (!stat) return ['missing', null];
   let part;
-  if (indexed.mode === '160000' && stat.isDirectory()) {
-    const isCheckout = fs.lstatSync(path.join(absolute, '.git'), { throwIfNoEntry: false });
-    const result = isCheckout ? codeFingerprint(absolute) : 'gitlink:' + indexed.object;
-    if (!result) throw new Error('Indeterminate submodule code state');
-    part = ['submodule', result];
-  } else if (stat.isSymbolicLink()) part = ['symlink', fs.readlinkSync(absolute, { encoding: 'buffer' }).toString('hex')];
+  if (stat.isDirectory()) part = fingerprintDirectory(absolute, indexed);
+  else if (stat.isSymbolicLink()) part = ['symlink', fs.readlinkSync(absolute, { encoding: 'buffer' }).toString('hex')];
   else if (stat.isFile()) {
     const executable = process.platform === 'win32' ? indexed.mode === '100755' : (stat.mode & 0o111n) !== 0n;
     part = [executable ? 'executable' : 'regular', digestFile(absolute, stat)];
@@ -350,10 +364,26 @@ function fingerprintItem(root, file, indexed) {
   return part;
 }
 
+const gitRootOf = cwd => fingerprintGit(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').replace(/\r?\n$/, '');
+
+function fingerprintDirectory(absolute, indexed) {
+  const submodule = indexed.mode === '160000';
+  if (indexed.mode && !submodule) throw new Error('Unsupported working-tree entry');
+  const checkout = fs.lstatSync(path.join(absolute, '.git'), { throwIfNoEntry: false });
+  if (!checkout && submodule) return ['submodule', 'gitlink:' + indexed.object];
+  const root = checkout && gitRootOf(absolute);
+  if (!root || path.relative(fs.realpathSync.native(absolute), fs.realpathSync.native(root))) {
+    throw new Error('Unsupported working-tree directory');
+  }
+  const fingerprint = codeFingerprint(absolute, root);
+  if (!fingerprint) throw new Error('Indeterminate nested repository code state');
+  return [submodule ? 'submodule' : 'nested-repository', fingerprint];
+}
+
 function codeFingerprint(cwd, gitRoot) {
   try {
     if (!cwd || /^ssh:\/\//.test(cwd)) return null;
-    const root = gitRoot ?? fingerprintGit(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').replace(/\r?\n$/, '');
+    const root = gitRoot ?? gitRootOf(cwd);
     const files = fingerprintFiles(root);
     const digest = createHash('sha256');
     for (const file of [...files.keys()].sort()) {
@@ -363,36 +393,49 @@ function codeFingerprint(cwd, gitRoot) {
   } catch { return null; }
 }
 
+const withReuse = row => ({ ...row, reusable: Boolean(row.code_fingerprint) && row.code_fingerprint_inferred === 0 });
+
 function findCheckResult(db, args = {}) {
   const fingerprint = args.code_fingerprint ?? args.codeFingerprint ?? (args.cwd ? codeFingerprint(args.cwd) : null);
   if (!fingerprint || typeof args.command !== 'string' || !args.command.trim()) return null;
   const found = db.prepare(
     "SELECT * FROM checks WHERE command=? AND code_fingerprint=? AND status IN ('pass','fail')"
-    + ' ORDER BY recorded_at DESC,rowid DESC LIMIT 1',
+    + ' ORDER BY code_fingerprint_inferred,recorded_at DESC,rowid DESC LIMIT 1',
   ).get(args.command, fingerprint);
-  return found ? { ...found } : null;
+  return found ? withReuse(found) : null;
 }
 
 const failedCheckColumns = 'c.id,c.command,c.status,c.summary,c.recorded_at,c.code_fingerprint,c.code_fingerprint_inferred,c.run_id,c.change_id,c.commit_sha,'
   + 'coalesce(c.task_id,r.task_id,v.task_id) AS task_id';
 const checkJoins = ' FROM checks c LEFT JOIN runs r ON r.id=c.run_id LEFT JOIN changes v ON v.id=c.change_id';
+const noLaterPass = state => " AND NOT EXISTS (SELECT 1 FROM checks later WHERE later.command=c.command AND later.status='pass'"
+  + ' AND later.code_fingerprint_inferred=0 AND (' + state + ')'
+  + ' AND (later.recorded_at>c.recorded_at OR (later.recorded_at=c.recorded_at AND later.rowid>c.rowid)))';
 
 function currentFailedChecks(db, fingerprint, since, limit) {
-  return db.prepare(
+  const rows = db.prepare(
     'SELECT ' + failedCheckColumns + checkJoins
     + " WHERE c.code_fingerprint=? AND c.status IN ('fail','error') AND c.recorded_at>=?"
-    + " AND NOT EXISTS (SELECT 1 FROM checks later WHERE later.command=c.command AND later.code_fingerprint=c.code_fingerprint"
-    + " AND later.status IN ('pass','fail','error') AND (later.recorded_at>c.recorded_at OR (later.recorded_at=c.recorded_at AND later.rowid>c.rowid)))"
-    + ' ORDER BY c.recorded_at DESC,c.rowid DESC LIMIT ?',
-  ).all(fingerprint, since, limit);
+    + noLaterPass('later.code_fingerprint=c.code_fingerprint')
+    + ' ORDER BY c.code_fingerprint_inferred,c.recorded_at DESC,c.rowid DESC',
+  );
+  const checks = [], commands = new Set();
+  for (const row of rows.iterate(fingerprint, since)) {
+    if (commands.has(row.command)) continue;
+    checks.push(row);
+    if (checks.length >= limit) break;
+    commands.add(row.command);
+  }
+  return checks;
 }
 
 function relatedFailures(db, args = {}) {
-  const limit = limitOf(args.limit, 10, 30), since = args.since_ms ?? 0;
+  const limit = limitOf(args.limit, 10, 30);
   const inBrief = Object.hasOwn(args, 'code_fingerprint');
-  const results = args.code_fingerprint ? currentFailedChecks(db, args.code_fingerprint, since, limit + 1) : [];
+  const results = args.code_fingerprint ? currentFailedChecks(db, args.code_fingerprint, args.since_ms ?? 0, limit + 1) : [];
+  const since = args.since_ms ?? (inBrief ? Date.now() - 7 * DAY : 0);
   if (results.length <= limit) appendRelatedFailures(db, args, since, limit, results, inBrief);
-  return resultList({ checks: results.slice(0, limit), has_more: results.length > limit }, 'checks');
+  return resultList({ checks: results.slice(0, limit).map(withReuse), has_more: results.length > limit }, 'checks');
 }
 
 function appendRelatedFailures(db, args, since, limit, results, inBrief) {
@@ -412,7 +455,8 @@ function appendRelatedFailures(db, args, since, limit, results, inBrief) {
     + " SELECT 1 FROM wanted w JOIN change_tasks l ON l.task_id=w.id JOIN changes h ON h.id=l.change_id"
     + " WHERE h.id=c.change_id OR h.commit_sha=c.commit_sha)) AS relevant"
     + checkJoins + " WHERE c.status IN ('fail','error') AND c.recorded_at>=?"
-    + (inBrief ? ' AND c.code_fingerprint IS NULL' : '') + ' ORDER BY c.recorded_at DESC,c.rowid DESC',
+    + (inBrief ? ' AND c.code_fingerprint IS NULL' : '') + noLaterPass('c.code_fingerprint IS NULL OR later.code_fingerprint=c.code_fingerprint')
+    + ' ORDER BY c.recorded_at DESC,c.rowid DESC',
   );
   const files = db.prepare(
     'SELECT file_path FROM check_files WHERE check_id=? UNION SELECT file_path FROM change_files WHERE change_id=?'
@@ -426,6 +470,7 @@ function appendRelatedFailures(db, args, since, limit, results, inBrief) {
       files.all(row.id, row.change_id, row.run_id, row.commit_sha).some(file => patterns.some(pattern => pattern.test(file.file_path)));
     if (!matching) continue;
     results.push(row);
+    current.add(row.command);
     if (results.length > limit) break;
   }
 }
@@ -435,8 +480,7 @@ function protectedBugs(db, args = {}) {
   if (!patterns.length) return { bugs: [], has_more: false };
   const records = db.prepare(
     'SELECT b.id,b.title,b.status,b.severity,b.fixed_by_task_id,b.fixed_by_change_id,b.fixed_by_commit,b.updated_at FROM bugs b'
-    + " WHERE (b.status IN ('fixed','verified') OR EXISTS (SELECT 1 FROM bug_protections p WHERE p.bug_id=b.id)"
-    + " OR EXISTS (SELECT 1 FROM bug_events e WHERE e.bug_id=b.id AND e.event_kind IN ('fixed','verified')))"
+    + " WHERE b.status NOT IN ('wontfix','duplicate') AND EXISTS (SELECT 1 FROM bug_protections p WHERE p.bug_id=b.id)"
     + ' AND NOT EXISTS(SELECT 1 FROM bugs replacement WHERE replacement.supersedes_id=b.id) ORDER BY b.updated_at DESC,b.id DESC',
   );
   const files = db.prepare(
@@ -466,7 +510,8 @@ function contextResult(header, sections, footer, limit) {
 }
 
 function formatBriefFailure(check) {
-  const codeState = check.code_fingerprint_inferred ? ' (inferred code state)' : check.code_fingerprint ? '' : ' (code state unknown)';
+  const codeState = check.code_fingerprint_inferred ? ' (inferred code state, rerun to confirm)'
+    : check.code_fingerprint ? ' (observed code state)' : ' (code state unknown)';
   return '- Failed check ' + clip(check.command, 140) + ' | ' + clip(check.summary, 100) + codeState;
 }
 
@@ -480,15 +525,15 @@ function buildBriefContext(db, { taskId, allow = [], brief = '', small = false, 
     ...deps.map(dep => '- Depends on ' + dep.id + ' | ' + dep.status + ' | ' + (latestCommit(db, dep.id) ?? 'commit unknown') + ' | ' + clip(dep.title, 100)),
     '- Allowed files ' + (allow.length ? allow.join(', ') : '(no file changes)'),
   ] : [];
-  const rules = listActiveRules(db, allow).map(rule => '- ' + clip(rule.title, 150) + ': ' + clip(rule.body, 650));
+  const fromBrief = (brief || task?.description || '').match(/[\p{L}\d_.-]+(?:[/\\][\p{L}\d_.-]+)+/gu) ?? [];
+  const scopes = [...allow, ...fromBrief];
+  const rules = listActiveRules(db, scopes).map(rule => '- ' + clip(rule.title, 150) + ': ' + clip(rule.body, 650));
   const sections = [section('Your task', taskLines, small ? 720 : 960), section('Owner rules', rules, small ? 650 : 960)];
   if (!small) {
     const tasks = taskBoard(db, { status: ACTIVE, include_done_limit: 0, lean: true }).tasks.filter(item => item.id !== taskId).slice(0, 12);
     sections.push(section('Project tasks', tasks.map(item => '- ' + item.id + ' | ' + (item.seat ?? 'unassigned') + ' | ' + item.status + ' | ' + item.title), 960));
-    const fromBrief = brief.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) || [];
-    const scopes = [...allow, ...fromBrief], history = [];
-    const state = code_fingerprint === undefined ? {} : { code_fingerprint };
-    const failures = relatedFailures(db, { task_id: taskId, files: scopes, limit: 2, ...state }).checks;
+    const history = [];
+    const failures = relatedFailures(db, { task_id: taskId, files: scopes, limit: 2, code_fingerprint }).checks;
     const protectedIssues = protectedBugs(db, { files: scopes, limit: 2 }).bugs;
     history.push(...failures.map(formatBriefFailure));
     for (const bug of protectedIssues) history.push('- Fixed issue ' + bug.title + ' | ' + bug.protections.map(item => item.command).join(', '));
@@ -508,12 +553,14 @@ function buildBriefContext(db, { taskId, allow = [], brief = '', small = false, 
   return contextResult('', sections, 'Use my_task, task_board, memory_search or file_history for details.', budget);
 }
 
+const conversationLabels = { owner_ask: 'Owner', orchestrator_reply: 'Orchestrator', session_input: '输入（发送者未证实）' };
+
 function recentConversation(dialogue, budget) {
   const heading = '## Recent conversation\n';
   const messages = [];
   let remaining = budget - bytes(heading);
   for (const row of dialogue) {
-    const label = '### ' + (row.kind === 'owner_ask' ? 'Owner' : 'Orchestrator') + '\n';
+    const label = '### ' + conversationLabels[row.kind] + '\n';
     const room = remaining - bytes(label) - 1;
     if (room < 4) break;
     const body = clip(row.body, 900);
@@ -531,9 +578,9 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024 } = {}
   const board = taskBoard(db, { status: [...ACTIVE, 'verified', 'accepted'], include_done_limit: 5, lean: true });
   const bugs = db.prepare("SELECT title,status,severity FROM bugs WHERE status IN ('open','investigating') ORDER BY updated_at DESC LIMIT 12").all();
   const checks = db.prepare("SELECT command,summary FROM checks WHERE status IN ('fail','error') AND recorded_at>=? ORDER BY recorded_at DESC LIMIT 12").all(Date.now() - 7 * DAY);
-  const dialogue = db.prepare(
-    "SELECT kind,body FROM timeline WHERE kind IN ('owner_ask','orchestrator_reply') ORDER BY occurred_at DESC,seq DESC LIMIT 12",
-  ).all();
+  const kinds = Object.keys(conversationLabels);
+  const dialogue = db.prepare(`SELECT kind,body FROM timeline WHERE kind IN (${placeholders(kinds)}) ORDER BY occurred_at DESC,seq DESC LIMIT 12`)
+    .all(...kinds);
   if (!(rules.length || board.tasks.length || bugs.length || checks.length || dialogue.length)) return { markdown: '', bytes: 0, empty: true };
 
   const header = '# Project memory for ' + clip(folderLabel, 240) + '\n';

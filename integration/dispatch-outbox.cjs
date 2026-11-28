@@ -175,7 +175,9 @@ class DetachedRuns {
         if (signal?.aborted) { finish(null, null); return; }
         signal?.addEventListener('abort', abort, { once: true });
         try {
-          watcher = watch(this.directory, inspect);
+          // libuv compares file events with the physical Windows path and can abort on an 8.3 directory alias.
+          const watchDirectory = process.platform === 'win32' ? fs.realpathSync.native(this.directory) : this.directory;
+          watcher = watch(watchDirectory, inspect);
           watcher.on('error', () => { watcher?.close(); watcher = undefined; });
         } catch { /* The polling fallback also covers failure to subscribe. */ }
         timer = schedule(() => { void inspect().then(() => finish(null, null)); }, timeout);

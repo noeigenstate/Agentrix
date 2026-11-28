@@ -1,4 +1,6 @@
 const paths = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+const { canMatchOwner, inputFields, inputLookup, inputReceiptId, mergeInputReceipt, takeOwnerSubmission, transcriptSource } = require('./memory-input.cjs');
 
 async function openNativeFromShell(deps, project, s, event, adapter = deps.adapterOf(event.agent ?? deps.legacyRestoreAgent ?? 'codex')) {
   try {
@@ -81,6 +83,7 @@ function onEvent(deps, event, remote) {
 
 function resetShellState(deps, s, project, event) {
   s.cliState = s.cliStateMeta = s.cliProviderId = null;
+  s.codexReadEvent = null;
   deps.endSkillSession(s);
   s.needsInput = null; s.agentCommand = null; deps.stopUsageAccount(s);
   s.claudeResumeId = null; s.claudeFollowRequest = (s.claudeFollowRequest || 0) + 1;
@@ -90,6 +93,7 @@ function resetShellState(deps, s, project, event) {
   s.ready = event.type === 'shell-prompt';
   s.inputDirty = false;
   s.memoryOwnerSubmissions = [];
+  s.memoryRestoringPrompt = null;
   s.status = 'shell';
   // A prompt after the launch command was typed means the agent ended before it started: show the terminal.
   if (!deps.launchPlans.has(s.terminalId)) s.agentStarting = false;
@@ -103,6 +107,7 @@ function startAgent(deps, s, project, event, shellAdapter) {
   const hookSession = shellAdapter?.terminal?.hookSession;
   if (hookSession) deps.startHookLaunch(s, event.sequence);
   s.cliState = s.cliStateMeta = s.cliProviderId = null;
+  s.codexReadEvent = null;
   s.needsInput = null;
   s.agentStarting = false;
   const restored = deps.store.findTerminal(s.terminalId)?.record.restore;
@@ -132,8 +137,6 @@ function startAgent(deps, s, project, event, shellAdapter) {
     void deps.scrubProjectSkills(project).catch(() => {});
   } else void deps.sshHandoff(project, s).catch(() => {});
   const claudeResumeId = hookSession ? s.claudeResumeId : null;
-  // An interrupted terminal restore can inject its first prompt before it accepts keys from the owner.
-  s.memoryRestoringPrompt = Boolean(claudeResumeId && restored?.interrupted);
   const keepClaudeHistory = claudeResumeId && s.claudeSessionId === claudeResumeId && s.claudeTranscript;
   if (!keepClaudeHistory) s.claudeSessionId = null;
   s.ready = false;
@@ -179,32 +182,42 @@ const rolloutText = value => typeof value === 'string' ? value : Array.isArray(v
   ? value.filter(part => typeof part?.text === 'string').map(part => part.text).join('\n') : '';
 
 function codexTerminalMemory(deps, project, s, cwd) {
-  if (!deps.recordMemoryRound) return () => {};
+  if (!deps.recordMemoryRound) return {};
   let round, session;
   const open = id => round ||= { id, inputs: new Map(), replies: new Map(), formats: new Map() };
-  return record => {
+  const providerId = () => session || s.reportedThreadId || s.rootThreadId;
+  function finish(at, status) {
+    const ended = round, identity = providerId();
+    round = null;
+    if (ended && identity) finishCodexMemory(deps, project, s, cwd, identity, ended, at, status);
+  }
+  function retire() {
+    if (round?.replies.size) finish(round.replyAt, 'unknown');
+  }
+  function recordMemory(record) {
     const { type, payload } = record;
     if (!payload || record.workOnly) return;
     if (type === 'session_meta') { session = payload.id; return; }
     const at = Date.parse(record.timestamp) + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
-    if (!Number.isFinite(at) || at < s.activitySince) return;
+    if (!Number.isFinite(at)) return;
+    const historical = at < s.activitySince;
     if (type === 'turn_context' || type === 'event_msg' && ['task_started', 'turn_started'].includes(payload.type)) {
       const id = payload.turn_id || payload.id;
-      if (id && id !== round?.id) round = null;
+      if (id && id !== round?.id) { retire(); round = null; }
       if (id) open(id);
       return;
     }
     if (type === 'event_msg' && CODEX_ENDS.has(payload.type)) {
       if (!round || payload.turn_id && payload.turn_id !== round.id) return;
-      const providerId = session || s.reportedThreadId || s.rootThreadId;
-      if (providerId) finishCodexMemory(deps, project, s, cwd, providerId, round, at, payload.type);
-      round = null; return;
+      if (historical && !round.replies.size) { round = null; return; }
+      finish(Date.parse(record.timestamp), payload.type);
+      return;
     }
     if (!round) return;
     const item = payload.item, structured = type === 'event_msg' && payload.type === 'item_completed';
     const typeOf = structured ? { UserMessage: 'user', AgentMessage: 'assistant' }[item?.type] : type === 'event_msg'
       ? { user_message: 'user', agent_message: 'assistant' }[payload.type] : type === 'response_item' && payload.type === 'message' ? payload.role : null;
-    if (typeOf !== 'user' && typeOf !== 'assistant') return;
+    if (typeOf !== 'user' && (typeOf !== 'assistant' || historical)) return;
     const text = rolloutText(structured ? item.content : payload.content ?? payload.message);
     if (!text) return;
     const parts = typeOf === 'user' ? round.inputs : round.replies;
@@ -214,22 +227,44 @@ function codexTerminalMemory(deps, project, s, cwd) {
     // Equal text in two different items of the same format is still two messages.
     if (round.formats.has(signature) && round.formats.get(signature) !== format) return;
     round.formats.set(signature, format);
-    const key = item?.id || payload.id || `${at}:${parts.size}`;
-    if (typeOf === 'assistant') { parts.set(key, text); return; }
-    const sent = s.memoryOwnerSubmissions ?? [], matches = sent.filter(item => text.trim() === item.text && at >= item.at - 500 && at <= item.at + 30000);
-    const source = item?.origin?.kind ?? payload.origin?.kind ?? payload.promptSource;
-    const owner = (source == null || source === 'human') && matches.length === 1 && sent.splice(sent.indexOf(matches[0]), 1).length;
-    parts.set(key, { body: text, occurred_at: at, speaker_kind: owner ? 'owner' : source === 'system' ? 'system' : 'unknown' });
-  };
+    const occurredAt = Date.parse(record.timestamp);
+    const key = item?.id || payload.id || `${occurredAt}:${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
+    if (typeOf === 'assistant') { parts.set(key, text); round.replyAt = occurredAt; return; }
+    const identity = providerId();
+    if (!identity || parts.has(key)) return;
+    const origin = structured ? { ...payload, ...item } : payload;
+    const sent = !historical && canMatchOwner(origin) && takeOwnerSubmission(s, text, at);
+    const source = transcriptSource(deps, text, origin, sent ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
+    parts.set(key, true);
+    const entry = { ...codexMemoryFields(identity, round.id), ...inputFields(source), body: text, occurred_at: occurredAt,
+      id: `terminal:codex:${identity}:${round.id}:in:${key}`, provenance: source === 'owner' ? 'ipc_send' : 'transcript_backfill', metadata: { terminalId: s.terminalId } };
+    const final = mergeInputReceipt(entry, sent?.receipt);
+    if (historical && !deps.recordMemoryRound.recoversInputs) return;
+    deps.recordMemoryRound(project, cwd, { entries: [final],
+      ...(final === entry && { inputLookup: inputLookup('codex-terminal', identity, null, { time: true, only: historical }) }) });
+  }
+  return { record: recordMemory, retire };
+}
+
+const codexMemoryFields = (session, turn) => ({ speaker_agent: 'codex', provider_session_id: session, turn_id: turn });
+
+function rememberTerminalInput(deps, s, submission) {
+  const session = s.reportedThreadId || s.rootThreadId;
+  if (!s.codexReadEvent || typeof session !== 'string' || !session || s.needsInput || s.cliState?.state === 'waiting' || /^[/!]/.test(submission.text)) return;
+  const project = deps.store.projects.find(project => project.id === s.projectId);
+  if (!project) return;
+  const receipt = submission.receipt = { ...codexMemoryFields(session, null), ...inputFields('owner'),
+    id: inputReceiptId('codex-terminal', session, randomUUID()), body: submission.text,
+    occurred_at: submission.at - (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0), provenance: 'ipc_send', metadata: { terminalId: s.terminalId } };
+  deps.recordMemoryRound(project, s.agentCwd || project.path, { entries: [receipt] });
 }
 
 function finishCodexMemory(deps, project, s, cwd, providerId, round, at, status) {
   const key = `terminal:codex:${providerId}:${round.id}`;
-  const fields = { speaker_agent: s.agent, provider_session_id: providerId, turn_id: round.id };
-  const entries = [...round.inputs].map(([id, entry]) => ({ ...fields, ...entry, id: `${key}:in:${id}`,
-    kind: entry.speaker_kind === 'owner' ? 'owner_ask' : 'system_notice', provenance: entry.speaker_kind === 'owner' ? 'ipc_send' : 'transcript_backfill' }));
-  entries.push({ ...fields, id: key + ':reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', provenance: 'transcript_backfill',
-    speaker_model: s.agentSettings?.model ?? null, occurred_at: at, body: [...round.replies.values()].join('\n\n'), metadata: { status } });
+  const body = [...round.replies.values()].join('\n\n');
+  const entries = body ? [{ ...codexMemoryFields(providerId, round.id), id: key + ':reply', kind: 'orchestrator_reply',
+    speaker_kind: 'orchestrator', provenance: 'transcript_backfill', speaker_model: s.agentSettings?.model ?? null, speaker_seat: s.memorySeat ?? null,
+    occurred_at: at, body, metadata: { status, terminalId: s.terminalId, ...(status === 'unknown' && { possiblyIncomplete: true }) } }] : [];
   deps.recordMemoryRound(project, cwd, { entries, completed: true });
 }
 
@@ -250,14 +285,14 @@ function watchCodexActivity(deps, project, s, event) {
     if (s.completionWork) s.completionWork.reading = !ready;
     deps.usageHistory(s, ready);
   };
-  const rememberRecord = codexTerminalMemory(deps, project, s, event.cwd || project.path);
+  const memory = codexTerminalMemory(deps, project, s, event.cwd || project.path);
   const onRecord = record => {
     if (!readCurrent()) return;
     s.completionWork?.record(record, 'codex', project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
     if (record.workOnly) return;
     deps.codexConversation(s.conversation, record, event.cwd || project.path); deps.describeActions(s, event.cwd || project.path, deps.codexRecord(s.actions, record, event.cwd || project.path));
     deps.noteSettings(s, 'codex', record);
-    rememberRecord(record);
+    memory.record?.(record);
     if (record?.type === 'event_msg' && CODEX_ENDS.has(record.payload?.type)) {
       const at = Date.parse(record.timestamp) + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
       s.promptQueue.finish(Number.isFinite(at) ? at : (deps.now ?? Date.now)());
@@ -303,11 +338,15 @@ function watchCodexActivity(deps, project, s, event) {
     // A rollout here is read as it is written; over SSH the server is asked more often while the agent works.
     { interval: () => deps.readEvery(s), watch: () => reader?.filename || null },
   );
+  if (!memory.retire) return;
+  const monitor = s.activityMonitor, stop = monitor.stop;
+  if (stop) monitor.stop = () => { memory.retire(); stop.call(monitor); };
 }
 
 function exitAgent(deps, s, project, event) {
   s.calls?.endSession();
   s.cliState = s.cliStateMeta = s.cliProviderId = null;
+  s.codexReadEvent = null;
   deps.readingHistory.close(s.terminalId);
   deps.endSkillSession(s);
   s.needsInput = null; s.agentCommand = null; deps.stopUsageAccount(s);
@@ -327,6 +366,36 @@ function exitAgent(deps, s, project, event) {
 
 const MAX_NATIVE_MESSAGES = 512;
 const WIRE_PREVIEW = { 'claude-sdk': 65536, 'codex-app-server': 262144, 'agy-acp': 262144 };
+const NATIVE_INPUT_PROOF = {
+  'claude-sdk': { consumed: true, timedEcho: true, replayId: 'item', replayWithoutTurn: true },
+  'codex-app-server': { completedItem: true, replayId: 'client' },
+  'agy-acp': { consumed: true },
+};
+const nativeInputChannel = spec => `${spec.agent}-native`;
+
+function nativeInputEntry(spec, session, input, id, turnId) {
+  return { id, ...inputFields(input.source), provenance: input.source === 'owner' ? 'ipc_send' :
+    input.source === 'unknown' ? 'transcript_backfill' : 'native_event', speaker_agent: spec.agent,
+    provider_session_id: session, turn_id: turnId, body: input.text, occurred_at: input.at,
+    metadata: { imageCount: input.imageCount || 0, terminalId: spec.terminalId } };
+}
+
+function matchingNativeInput(state, event) {
+  const { clientMessageId, text } = event.payload.content;
+  const byId = state.inputs.get(clientMessageId || event.itemId);
+  if (byId && (byId.text === text || text.length === WIRE_PREVIEW[event.transport] && byId.text.startsWith(text))) return byId;
+  if (clientMessageId || !event.turnId) return null;
+  const matched = [...state.inputs.values()].filter(input => !input.finalized && input.turnId === event.turnId && input.text === text);
+  return matched.length === 1 ? matched[0] : null;
+}
+
+function rememberNativeInput(state, message, source, at) {
+  const { inputs } = state;
+  if (inputs.has(message.clientMessageId)) return;
+  inputs.set(message.clientMessageId, { id: message.clientMessageId, text: message.text, source: source || 'unknown',
+    imageCount: message.images?.length || 0, at });
+  if (inputs.size > MAX_NATIVE_MESSAGES) inputs.delete(inputs.keys().next().value);
+}
 
 function fileOf(spec, change) {
   if (typeof change.path !== 'string' || !change.path || change.path.includes('\0')) return null;
@@ -386,50 +455,115 @@ function nativeReply({ parts, final, captured }) {
   return final;
 }
 
-function createNativeRoundMemory(deps) {
-  const records = new WeakMap();
+function createNativeInputMemory(deps, writeRound) {
+  const write = (spec, round) => {
+    const project = deps.store.projects.find(project => project.id === spec.projectId);
+    if (project) void Promise.resolve().then(() => writeRound(project, spec.cwd, round)).catch(() => {});
+  };
+  function acceptInput(spec, state, session, event, id, queued) {
+    const input = state.inputs.get(id);
+    if (!input) return;
+    if (!queued && state.turn && state.turn.id === event.turnId) {
+      state.turn.inputs.set(id, input);
+      input.turnId = event.turnId;
+    }
+    if (!input.receipt && !input.finalized) {
+      const channel = nativeInputChannel(spec);
+      const receiptId = session ? inputReceiptId(channel, session, id) : inputReceiptId(`${channel}-unbound`, spec.runtimeSessionId, id);
+      input.receipt = nativeInputEntry(spec, session || null, input, receiptId, null);
+      write(spec, { entries: [input.receipt] });
+    }
+    return input;
+  }
+
+  function bindAcceptedOwner(spec, session, input) {
+    const prior = input.receipt;
+    if (prior?.speaker_kind !== 'owner' || prior.provider_session_id) return;
+    input.receipt = { ...prior, provider_session_id: session };
+    // The session binding corroborates the existing input. The same-ID replay fills its provider and preserves the IPC evidence.
+    write(spec, { entries: [{ ...input.receipt, ...inputFields('unknown'), provenance: 'native_event' }] });
+  }
+
+  function finalizeInput(spec, state, session, input, key, turnId, lookup) {
+    const id = `native-in:${spec.agent}:${session}:${key}`;
+    if (input.finalized || state.seen.has(id)) return;
+    state.seen.add(id);
+    if (state.seen.size > MAX_NATIVE_MESSAGES) state.seen.delete(state.seen.values().next().value);
+    input.finalized = true;
+    if (input.receipt && !input.receipt.provider_session_id) return;
+    const entry = nativeInputEntry(spec, session, input, id, turnId ?? null);
+    const final = mergeInputReceipt(entry, input.receipt);
+    if (final !== input.receipt) write(spec, { entries: [final], ...(lookup && { inputLookup: lookup }) });
+  }
+
+  function observeInput(spec, state, session, event) {
+    const { type, payload, turnId, itemId } = event;
+    const proof = NATIVE_INPUT_PROOF[event.transport] ?? {};
+    if (type === 'turn.started') acceptInput(spec, state, session, event, payload.clientMessageId, false);
+    if (type === 'input.receipt') {
+      if (payload.status === 'rejected') state.inputs.delete(payload.clientMessageId);
+      else if (['queued', 'delivered', 'consumed'].includes(payload.status)) {
+        const input = acceptInput(spec, state, session, event, payload.clientMessageId, payload.status === 'queued');
+        // Claude supplies the input UUID and agy supplies the accepted request ID on consumption.
+        if (session && input && payload.status === 'consumed' && proof.consumed) finalizeInput(spec, state, session, input, input.id, input.turnId);
+      }
+    }
+    if (!session || type !== 'item.upsert' || payload.kind !== 'user-message' || payload.status !== 'completed'
+        || payload.content?.unsent || typeof payload.content?.text !== 'string' || !itemId) return;
+    const input = matchingNativeInput(state, event);
+    if (input) {
+      const turn = state.turn?.id === turnId ? state.turn : null;
+      if (turn) { turn.inputs.set(input.id, input); input.turnId = turnId; }
+      // Claude and agy publish an optimistic echo before passing the prompt to the CLI.
+      if (!proof.completedItem && !(proof.timedEcho && (event.replay || event.occurredAtMs != null))) return;
+      finalizeInput(spec, state, session, input, itemId, turnId || input.turnId);
+      return;
+    }
+    if (event.replay && (!proof.replayId || !writeRound.recoversInputs)) return;
+    const text = payload.content.text, source = transcriptSource(deps, text, null, null, spec.context);
+    const fallback = { text, source, at: event.occurredAtMs ?? event.receivedAtMs };
+    const key = payload.content.clientMessageId || (proof.replayId === 'item' ? itemId : null);
+    const lookup = event.replay && key && inputLookup(nativeInputChannel(spec), session, key, { only: true });
+    if (!event.replay || lookup) finalizeInput(spec, state, session, fallback, itemId, proof.replayWithoutTurn && event.replay ? null : turnId, lookup);
+  }
+  return { observeInput, bindAcceptedOwner };
+}
+
+function createNativeRoundMemory(deps, writeRound) {
+  const records = new WeakMap(), { observeInput, bindAcceptedOwner } = createNativeInputMemory(deps, writeRound);
   const stateOf = spec => {
     if (!records.has(spec)) records.set(spec, { inputs: new Map(), seen: new Set(), ended: new Set(), model: null, turn: null });
     return records.get(spec);
   };
-  function rememberInput(spec, message, source) {
-    if (!deps.recordMemoryRound || spec.owner !== 'gui') return;
-    const { inputs } = stateOf(spec);
-    inputs.set(message.clientMessageId, { text: message.text, source, imageCount: message.images?.length || 0, at: (deps.now ?? Date.now)() });
-    if (inputs.size > MAX_NATIVE_MESSAGES) inputs.delete(inputs.keys().next().value);
-  }
-  function nameInput(state, turn, scope, id, fallback) {
-    if (!id || state.seen.has(id)) return;
-    const input = state.inputs.get(id) || fallback;
-    if (!input) return;
-    state.inputs.delete(id);
-    state.seen.add(id);
-    if (state.seen.size > MAX_NATIVE_MESSAGES) state.seen.delete(state.seen.values().next().value);
-    const source = input.source || 'unknown';
-    turn.inputs.push({ id: `native-in:${scope.runtime}:${id}`, kind: source === 'owner' ? 'owner_ask' : 'system_notice', speaker_kind: source,
-      provenance: source === 'owner' ? 'ipc_send' : 'native_event', speaker_agent: scope.agent, turn_id: turn.id,
-      body: input.text, occurred_at: input.at, metadata: { imageCount: input.imageCount || 0 } });
-  }
+  const remember = (spec, message, source) => {
+    if (writeRound && spec.owner === 'gui') rememberNativeInput(stateOf(spec), message, source, (deps.now ?? Date.now)());
+  };
+
   function observe(spec, event) {
-    if (!deps.recordMemoryRound || spec.owner !== 'gui' || event.replay || event.runId) return;
+    if (!writeRound || spec.owner !== 'gui' || event.runId) return;
     const state = stateOf(spec), { type, turnId, payload } = event;
-    if (type === 'routing.updated') { state.model = payload.observed?.model || null; return; }
-    if (type === 'input.receipt' && payload.status === 'rejected') state.inputs.delete(payload.clientMessageId);
+    const session = event.providerSessionId || spec.providerSessionId;
+    if (event.replay) { if (type === 'item.upsert') observeInput(spec, state, session, event); return; }
+    // A fresh Claude SDK query can queue its first prompt before the CLI announces its session ID.
+    if (session && state.sessionId !== session) {
+      state.sessionId = session;
+      for (const input of state.inputs.values()) bindAcceptedOwner(spec, session, input);
+    }
+    if (type === 'routing.updated') {
+      // Codex's thread settings and reroutes carry the server's model in effective.
+      state.model = payload.observed?.model || (event.transport === 'codex-app-server' ? payload.effective?.model : null) || null;
+      return;
+    }
     if (type === 'session.state' && ['stopped', 'disconnected', 'failed'].includes(payload.state) && state.turn) {
       finish(spec, state, { ...event, payload: { status: 'unknown' } });
       return;
     }
-    if (!turnId || state.ended.has(turnId)) return;
-    if ((type === 'turn.started' || !state.turn && type === 'turn.completed') && state.turn?.id !== turnId) {
-      state.turn = { id: turnId, at: event.receivedAtMs, inputs: [], replies: new Map(), files: new Map() };
+    if (turnId && !state.ended.has(turnId) && (type === 'turn.started' || !state.turn && type === 'turn.completed') && state.turn?.id !== turnId) {
+      state.turn = { id: turnId, at: event.receivedAtMs, inputs: new Map(), replies: new Map(), files: new Map() };
     }
+    observeInput(spec, state, session, event);
     const turn = state.turn;
-    if (turn?.id !== turnId) return;
-    const scope = { runtime: spec.runtimeSessionId, agent: spec.agent };
-    if (type === 'turn.started' || type === 'input.receipt' && payload.status === 'consumed') nameInput(state, turn, scope, payload.clientMessageId);
-    if (type === 'item.upsert' && payload.kind === 'user-message' && !payload.content?.unsent && typeof payload.content?.text === 'string') {
-      nameInput(state, turn, scope, payload.content.clientMessageId || event.itemId, { text: payload.content.text, at: event.receivedAtMs });
-    }
+    if (!turn || turn.id !== turnId) return;
     rememberNativeItem(turn, event, spec);
     if (type === 'turn.completed') finish(spec, state, event);
   }
@@ -443,7 +577,7 @@ function createNativeRoundMemory(deps) {
     const model = state.model;
     void Promise.resolve().then(() => finishNativeRound(deps, project, spec, model, turn, event)).catch(() => {});
   }
-  return { rememberNativeInput: rememberInput, observeNativeMemory: observe };
+  return { rememberNativeInput: remember, observeNativeMemory: observe };
 }
 
 function finishNativeRound(deps, project, spec, model, turn, event) {
@@ -456,11 +590,12 @@ function finishNativeRound(deps, project, spec, model, turn, event) {
   const possiblyIncomplete = turn.possiblyIncomplete || event.payload.status === 'unknown'
     || items.some((item, index) => !item.captured && (parts[index].length === preview || item.parts.some(text => text.length === preview)));
   const files = [...turn.files.values()];
-  const entries = [...turn.inputs, { id: key + ':reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', speaker_agent: spec.agent,
-    speaker_model: model, provenance: 'native_event', turn_id: turn.id, body: reply, occurred_at: event.receivedAtMs,
-    files: files.map(file => file.file_path), metadata: { status: event.payload.status, ...(possiblyIncomplete && { possiblyIncomplete: true }) } }];
-  for (const entry of entries) entry.provider_session_id = session;
-  const ask = turn.inputs.filter(input => input.speaker_kind !== 'system').map(input => input.body).join('\n\n');
+  const entries = [{ id: key + ':reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', speaker_agent: spec.agent,
+    provider_session_id: session, speaker_model: model, speaker_seat: spec.memorySeat ?? null, provenance: 'native_event',
+    turn_id: turn.id, body: reply, occurred_at: event.occurredAtMs ?? event.receivedAtMs,
+    files: files.map(file => file.file_path),
+    metadata: { status: event.payload.status, terminalId: spec.terminalId, ...(possiblyIncomplete && { possiblyIncomplete: true }) } }];
+  const ask = [...turn.inputs.values()].filter(input => input.source === 'owner').map(input => input.text).join('\n\n');
   return deps.recordMemoryRound(project, spec.cwd, { entries,
     ...(files.length && { change: { id: key + ':files', change_kind: 'lead_edit', agent: spec.agent, model: model || 'unreported',
       attribution_confidence: 'unknown', files } }),
@@ -560,10 +695,13 @@ function recordTranscriptCompleteness(writeRound, project, cwd, round) {
 
 function createShellEvents(deps) {
   const writeRound = deps.recordMemoryRound;
+  const recordMemoryRound = writeRound && Object.assign((project, cwd, round) => Promise.resolve()
+    .then(() => recordTranscriptCompleteness(writeRound, project, cwd, round)).catch(() => deps.report?.('memory_write_failed')),
+  { recoversInputs: writeRound.recoversInputs });
   return {
     // Main shares this callback with both terminal transcript readers.
-    ...(writeRound && { recordMemoryRound: recordTranscriptCompleteness.bind(null, writeRound) }),
-    ...createNativeRoundMemory(deps),
+    ...(recordMemoryRound && { recordMemoryRound, rememberTerminalInput: rememberTerminalInput.bind(null, deps) }),
+    ...createNativeRoundMemory(deps, writeRound),
     onEvent: onEvent.bind(null, deps),
     structuredEvent: structuredEvent.bind(null, deps),
     openCodexFromShell: openNativeFromShell.bind(null, deps),

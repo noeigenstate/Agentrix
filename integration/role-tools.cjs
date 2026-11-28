@@ -41,9 +41,10 @@ const MEMORY_READS = [
     { entity_type: kinds, entity_id: str, byte_offset: integer(0) }, ['entity_type', 'entity_id'], true),
   definition('task_board', 'Read project tasks and upstream status. Imported tasks are hidden by default.',
     { status: strings, parent_task_id: str, seat: str, include_done_limit: integer(0, 50), include_archived: flag }, [], true),
-  definition('file_history', 'Read recorded changes, checks and bugs for a project path or task.',
-    { path: str, task_id: str, include_bugs: flag, include_checks: flag, limit: integer(1, 50) }, [], true),
-  definition('check_result', 'Look up an exact command at the current code state. A code_fingerprint_inferred value of 1 means the recorded code state was inferred.',
+  definition('file_history', 'Read recorded changes, checks and bugs for a project path or task. Pass next_offset as offset when has_more is true.',
+    { path: str, task_id: str, include_bugs: flag, include_checks: flag, limit: integer(1, 50), offset: integer(0) }, [], true),
+  definition('check_result', 'Look up an exact command at the current code state, including failures. Skip a rerun only when check.reusable is true. '
+    + 'When check.reusable is false, the code state was inferred. Rerun the check to confirm.',
     { command: str }, ['command'], true),
 ];
 const ROLE_MEMORY = [...MEMORY_READS,
@@ -57,13 +58,14 @@ const LEAD_MEMORY = [...MEMORY_READS,
     { title: str, description: str, seat: str, parent_task_id: str, depends_on: strings, allow: strings, read_only: flag }, ['title', 'description']),
   definition('update_task', 'Change task status using recorded evidence. For acceptance, cite an owner_action linked to this task or received after its last handback.', {
     task_id: str, status: oneOf('planned', 'verified', 'changes_requested', 'blocked', 'cancelled', 'accepted'),
-    realized_state: oneOf('unverified', 'partial', 'verified_local', 'verified_ci', 'accepted'),
+    realized_state: oneOf('unverified', 'partial', 'verified_local', 'verified_ci', 'accepted', 'regressed'),
     evidence_kind: oneOf('check_pass', 'check_fail', 'review_pass', 'review_reject', 'ci_github', 'stop_signal', 'owner_action'), evidence_ref: str, note: str,
   }, ['task_id', 'status', 'evidence_kind', 'evidence_ref']),
   definition('record_commit', 'Read a commit from this Git repository and link it to recorded tasks and role changes.',
     { sha: str, task_ids: strings, run_ids: strings, note: str }, ['sha']),
   definition('report_bug', 'Record a defect. Linking its introduction needs evidence Agentrix can trace.', {
     title: str, description: str, severity: oneOf('critical', 'high', 'medium', 'low'), files: strings, found_in_run_id: str, found_in_check_id: str,
+    found_by_model: { ...str, description: 'The reporting model, when observed in this conversation.' },
     ...attributionFields, introduced_by_change_id: str, introduced_by_task_id: str,
   }, ['title', 'description']),
   definition('update_bug', 'Update a defect and add the checks that protect its fix.', {
@@ -74,7 +76,7 @@ const LEAD_MEMORY = [...MEMORY_READS,
 ];
 const TOOLS = [
   { name: 'start_role',
-    description: 'Start a role with its seat settings. Returns a run id and any worktree base and source. '
+    description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
       + 'Claude roles can run commands and decide whether to run tests and which task-related tests to run. '
       + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched.',
     inputSchema: { type: 'object', required: ['seat', 'title', 'brief'], properties: {
@@ -118,8 +120,32 @@ const TOOLS = [
 
 const leadActor = Object.freeze({ kind: 'orchestrator' });
 const readOps = { memory_search: 'search', memory_get: 'getEntry', task_board: 'taskBoard', file_history: 'fileHistory' };
-const writeOps = { plan_task: 'planTask', update_task: 'transitionTask', report_bug: 'reportBug', update_bug: 'updateBug' };
+const writeOps = { update_task: 'transitionTask', update_bug: 'updateBug' };
 const memoryStatus = reason => ({ available: false, reason });
+const queuedTask = () => ({ ...memoryStatus('memory_write_spooled'), spooled: true });
+
+function readBoundTask(memory, binding, reopen) {
+  const task = memory?.reader?.getMyTask(binding);
+  if (task?.task_id) return task;
+  if (!memory?.pendingRunWrites?.(binding.runId).has('createRun')) {
+    // Replay may have moved the admission out of the queue after the first read.
+    return (task === null ? memory.reader.getMyTask(binding) : task) ?? (memory?.available ? null : memoryStatus(memory?.reason ?? 'memory_db_unavailable'));
+  }
+  const replay = reopen();
+  try {
+    const recovered = replay?.reader?.getMyTask(binding);
+    return recovered?.task_id ? recovered : queuedTask();
+  } finally { replay?.close?.(); }
+}
+
+function updateBoundTask(memory, binding, args) {
+  const run = binding.seat == null ? memory.reader?.getMyTask(binding)?.run : null;
+  if (!run && binding.seat == null) return memoryStatus(memory.reason ?? 'role_seat_unavailable');
+  const pending = memory.pendingRunWrites?.(binding.runId);
+  if (pending?.has('finalizeRun')) return memoryStatus('role_run_ended');
+  const writer = pending?.size ? memory.deferWrites() : memory.writer;
+  return writer.updateMyTask(run ? { ...binding, seat: run.seat } : binding, args);
+}
 
 function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, openMemory, fingerprint, observedCheck, conductor, gitTools }) {
   return Object.fromEntries(definitions.map(({ name, inputSchema, annotations }) => [name, async (args = {}) => {
@@ -129,9 +155,15 @@ function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, 
     if (!cwd) return memoryStatus('role_task_unbound');
     const readOnly = annotations?.readOnlyHint === true;
     if (conductor && !readOnly && !conductor()) throw new Error('Conductor mode is off: project memory cannot be changed.');
-    const memory = openMemory(cwd, { env, dbPath: binding?.dbPath, readOnly });
+    const options = { env, dbPath: binding?.dbPath, readOnly, waitForLock: false };
+    const memory = openMemory(cwd, options);
     try {
-      if (!memory?.available) return memoryStatus(memory?.reason ?? 'memory_db_unavailable');
+      if (name === 'my_task') return readBoundTask(memory, binding, () => openMemory(cwd, { ...options, readOnly: false }));
+      if (readOnly ? !memory?.available : !memory?.writer) return memoryStatus(memory?.reason ?? 'memory_db_unavailable');
+      if (!memory.available && ((name === 'record_commit' && args.run_ids?.length) ||
+        (name === 'report_bug' || name === 'update_bug') && Object.keys(args).some(key => key.startsWith('introduced_by_')))) {
+        return memoryStatus(memory.reason ?? 'memory_db_unavailable');
+      }
       let result;
       if (Object.hasOwn(readOps, name)) result = await memory.reader[readOps[name]](args);
       else if (name === 'check_result') {
@@ -140,10 +172,13 @@ function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, 
         const check = memory.reader.findCheckResult({ command: args.command, code_fingerprint: state });
         if (check?.available !== false) observedCheck?.(args.command, state);
         return check?.available === false ? check : { found: Boolean(check), code_fingerprint: state, check };
-      } else if (name === 'my_task') result = memory.reader.getMyTask(binding);
-      else if (name === 'update_my_task') result = memory.writer.updateMyTask(binding, args);
+      } else if (name === 'update_my_task') result = updateBoundTask(memory, binding, args);
       else if (name === 'record_commit' || name === 'sync_ci') result = await gitTools[name](memory, cwd, args);
-      else result = name === 'plan_task' ? memory.writer.planTask(args) : memory.writer[writeOps[name]](leadActor, args);
+      else if (name === 'report_bug') {
+        const { found_by_model, ...bug } = args;
+        result = memory.writer.reportBug({ ...leadActor, model: found_by_model?.trim() || undefined }, bug);
+      } else if (name === 'plan_task') result = memory.writer.planTask(args);
+      else result = memory.writer[writeOps[name]](leadActor, args);
       if (result?.available === false) return { available: false, reason: result.reason, ...(result.spooled && { spooled: true }) };
       if (name === 'memory_get' && result) return boundedEntry(result, args.byte_offset ?? 0);
       return result ?? (readOnly ? null : { saved: true });
@@ -206,10 +241,12 @@ async function recordCommit(memory, folder, args, execute) {
   if (commit !== sha || !/^\d+$/.test(timestamp)) throw new Error('Git did not return the requested commit');
   const files = commitFiles(stats);
   const paths = new Set(files.flatMap(file => [file.file_path, file.old_path].filter(Boolean)));
-  const roleFiles = memory.db.prepare("SELECT f.file_path,f.old_path FROM change_files f JOIN changes c ON c.id=f.change_id WHERE c.run_id=? AND c.change_kind='worker_diff'");
-  for (const runId of args.run_ids ?? []) {
-    if (roleFiles.all(runId).some(file => !paths.has(file.file_path) || file.old_path && !paths.has(file.old_path))) {
-      throw new Error('The commit does not contain the recorded paths for run ' + runId);
+  if (args.run_ids?.length) {
+    const roleFiles = memory.db.prepare("SELECT f.file_path,f.old_path FROM change_files f JOIN changes c ON c.id=f.change_id WHERE c.run_id=? AND c.change_kind='worker_diff'");
+    for (const runId of args.run_ids) {
+      if (roleFiles.all(runId).some(file => !paths.has(file.file_path) || file.old_path && !paths.has(file.old_path))) {
+        throw new Error('The commit does not contain the recorded paths for run ' + runId);
+      }
     }
   }
   return memory.writer.linkCommit({ ...args, commit_sha: sha, parent_sha: parents.split(' ')[0] || null,
@@ -224,21 +261,26 @@ function ciStatus(value) {
 }
 
 function applyCiTaskStatus(memory, sha, rows, complete) {
-  const failed = rows.find(row => row.status === 'fail');
-  if (!failed && (!complete || !rows.every(row => row.status === 'pass'))) return;
+  const currentIds = new Set(memory.latestCiChecks(sha).map(row => row.id));
+  const current = rows.filter(row => currentIds.has(row.id));
+  const failed = current.find(row => row.status === 'fail');
+  if (!failed && (!complete || !current.length || !current.every(row => row.status === 'pass'))) return;
   const tasks = memory.db.prepare('SELECT DISTINCT t.id, t.status, t.realized_state FROM tasks t JOIN changes c ON c.commit_sha=? '
     + "LEFT JOIN change_tasks ct ON ct.change_id=c.id LEFT JOIN change_links l ON l.commit_change_id=c.id AND l.link_kind='commits' AND l.confidence='proven' "
     + 'LEFT JOIN changes work ON work.id=l.target_change_id WHERE t.id IN (c.task_id, ct.task_id, work.task_id)').all(sha);
   const status = failed ? 'changes_requested' : 'verified', realized = failed ? 'regressed' : 'verified_ci';
+  let deferred;
   for (const task of tasks) {
     if (task.status === 'cancelled' || (!failed && task.status === 'accepted') || task.status === status && task.realized_state === realized) continue;
     try {
-      memory.writer.transitionTask({ kind: 'ci' }, { task_id: task.id, status, realized_state: realized,
-        evidence_kind: 'ci_github', evidence_ref: (failed ?? rows[0]).id });
+      const result = memory.writer.transitionTask({ kind: 'ci' }, { task_id: task.id, status, realized_state: realized,
+        evidence_kind: 'ci_github', evidence_ref: (failed ?? current[0]).id });
+      if (result?.available === false && (!deferred || !result.spooled)) deferred = result;
     } catch (error) {
       if (error.code !== 'memory.unverified_task') throw error;
     }
   }
+  return deferred;
 }
 
 async function syncCi(memory, folder, { commit_sha, limit = 10 }, execute) {
@@ -269,8 +311,8 @@ async function syncCi(memory, folder, { commit_sha, limit = 10 }, execute) {
   }
   const checksAdded = rows.length ? memory.writer.recordChecks(rows) : 0;
   if (checksAdded?.available === false) return checksAdded;
-  if (rows.length) applyCiTaskStatus(memory, sha, rows, rows.length === runs.length);
-  return { available: true, checksAdded, running };
+  const deferred = rows.length ? applyCiTaskStatus(memory, sha, rows, rows.length === runs.length) : null;
+  return deferred ?? { available: true, checksAdded, running };
 }
 
 function excludeDependencies(exclude) {
@@ -410,9 +452,9 @@ function summarize(run) {
 }
 
 function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
-  now = Date.now, tempRoot = os.tmpdir(), cleanup = false, openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, gitExec = exec }) {
+  now = Date.now, tempRoot = os.tmpdir(), cleanup = false, openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, gitExec = exec,
+  ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' }) {
   const runs = new Map();
-  const ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1';
   let lastRoleCwd;
   let nextSweep = 0, sweeping = false;
   function sweep() {
@@ -556,6 +598,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const pending = events.find(event => event.type === 'dispatch.detached');
         if (!started && !pending) {
           const failure = events.find(event => event.type === 'dispatch.failed' || event.type === 'dispatch.start-failed');
+          if (failure?.code?.startsWith('memory.')) throw Object.assign(new Error(failure.message), { code: failure.code });
           throw new Error(failure ? renderDispatchLine(failure) : 'The role did not start.');
         }
         const runId = (started ?? pending).id, status = timing.get(runId);
@@ -564,7 +607,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         Object.assign(run, { startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: status?.ownerWait ?? null, ownerWait: status?.ownerWait });
         runs.set(runId, run);
         lastRoleCwd = work;
-        return { id: runId, seat, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }),
+        return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }),
           ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
       } catch (error) {
         if (waitingId) runs.delete(waitingId);
@@ -664,38 +707,42 @@ function formatRoleRows(roles, indent) {
   return rows.length ? `[\n${rows.join(',\n')}\n${padding.slice(2)}]` : '[]';
 }
 
-function toolResultText(name, result) {
+function toolResultText(name, result, args) {
   if (name === 'wait_roles') return formatRoleRows(result, 2);
   if (name === 'roles_status') {
     const { roles, ...counts } = result;
     const fields = [`"roles": ${formatRoleRows(roles, 4)}`, ...Object.entries(counts).map(([key, value]) => `${JSON.stringify(key)}: ${value}`)];
     return `{\n  ${fields.join(',\n  ')}\n}`;
   }
-  if (Object.hasOwn(readOps, name) || name === 'my_task' || name === 'check_result') return memoryResultText(name, result);
+  if (Object.hasOwn(readOps, name) || name === 'my_task' || name === 'check_result') return memoryResultText(name, result, args.offset);
   return JSON.stringify(result, null, 2);
 }
 
-function memoryResultText(name, result) {
+function memoryResultText(name, result, offset = 0) {
   const limit = (name === 'memory_get' ? 64 * 1024 : 12 * 1024) - 256;
   const fits = value => Buffer.byteLength(JSON.stringify(value)) <= limit;
   const text = JSON.stringify(result);
   if (fits(text)) return text;
   const list = { memory_search: 'items', task_board: 'tasks', file_history: 'entries' }[name];
   if (list && Array.isArray(result?.[list])) {
-    const shortened = { ...result, [list]: [], has_more: true };
-    for (const item of result[list]) {
-      shortened[list].push(item);
-      if (!fits(JSON.stringify(shortened))) { shortened[list].pop(); break; }
+    const history = name === 'file_history';
+    const items = result[list].slice(0, -1);
+    const shortened = { ...result, [list]: items, has_more: true };
+    while (items.length) {
+      if (history) shortened.next_offset = offset + items.length;
+      const candidate = JSON.stringify(shortened);
+      if (fits(candidate)) return candidate;
+      items.pop();
     }
-    return JSON.stringify(shortened);
+    if (!history) return JSON.stringify(shortened);
   }
   if (name === 'my_task' && result?.task_id) {
     const { task_id, status, realized_state, parent_task_id, latest_commit, run } = result;
     return JSON.stringify({ task_id, status, realized_state, parent_task_id, latest_commit, run, has_more: true });
   }
   if (name === 'check_result' && result?.found) {
-    const { id, status, run_id } = result.check;
-    return JSON.stringify({ found: true, code_fingerprint: result.code_fingerprint, check: { id, status, run_id }, has_more: true });
+    const { id, status, run_id, reusable } = result.check;
+    return JSON.stringify({ found: true, code_fingerprint: result.code_fingerprint, check: { id, status, run_id, reusable }, has_more: true });
   }
   return JSON.stringify({ available: false, reason: 'memory_result_too_large' });
 }
@@ -729,8 +776,9 @@ async function serve({ roles, name = 'agentrix', input = process.stdin, output =
   const callTool = async (id, params) => {
     try {
       if (roles.available?.() === false) throw new Error('Conductor mode is off: the team roles are unavailable.');
-      const result = await roles.tools[params.name](params.arguments || {}, controller.signal);
-      reply(id, { result: { content: [{ type: 'text', text: toolResultText(params.name, result) }] } });
+      const args = params.arguments || {};
+      const result = await roles.tools[params.name](args, controller.signal);
+      reply(id, { result: { content: [{ type: 'text', text: toolResultText(params.name, result, args) }] } });
     }
     catch (error) { reply(id, { result: { content: [{ type: 'text', text: String(error?.message || error) }], isError: true } }); }
   };

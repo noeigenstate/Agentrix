@@ -6,10 +6,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable, Writable } = require('node:stream');
 const { test } = require('node:test');
+const { promisify } = require('node:util');
 require('./fixtures/team-isolation.cjs');
 const { createRoleMemoryTools, createRoleTools, serve } = require('../integration/role-tools.cjs');
 const { createRoleArtifacts, readRoleBinding, roleResultServer, writeRoleBinding } = require('../integration/role-artifacts.cjs');
-const { openDispatchMemory, readCodeFingerprint } = require('../integration/dispatch.cjs');
+const { openDispatchMemory, readCodeFingerprint, run, startMemoryRun } = require('../integration/dispatch.cjs');
+const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { ROLE_MCP_TOOLS, workerToolArgs } = require('../electron/features/cli-adapters/workers.cjs');
 const { createPolicy } = require('../electron/features/claude-sdk/policy.cjs');
 const { createRequests } = require('../electron/features/agy-acp/requests.cjs');
@@ -17,7 +19,7 @@ const { ROLE_SERVER } = require('../electron/features/agy-acp/session.cjs');
 const { started } = require('./helpers/dispatch-events.cjs');
 
 function fixture(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-memory-tools-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-memory-tools-')));
   const close = [];
   t.after(async () => {
     for (const dispose of close) dispose();
@@ -78,7 +80,7 @@ test('memory MCP with same-signature stand-ins binds role writes and never opens
   }
 });
 
-test('start_role forwards optional task dependencies and preserves its legacy receipt shape', async t => {
+test('release regression: start_role forwards optional dependencies and includes the task title in its receipt', async t => {
   const { cwd, root, env } = fixture(t);
   const id = randomUUID(), task = randomUUID(), parent = randomUUID(), needed = randomUUID(), calls = [];
   const { tools } = createRoleTools({ cwd, env, tempRoot: root, engine: async (args, { onEvent }) => {
@@ -89,12 +91,92 @@ test('start_role forwards optional task dependencies and preserves its legacy re
   const role = { seat: 'developer', title: 'Dispatch', brief: 'Keep the full brief', allow: ['a.js'] };
   await assert.rejects(tools.start_role({ ...role, task_id: task, parent_task_id: parent }), /only used when creating/);
   const receipt = await tools.start_role({ ...role, task_id: task, depends_on: [needed, needed] });
-  assert.deepEqual(Object.keys(receipt).sort(), ['id', 'seat', 'started']);
+  assert.deepEqual(Object.keys(receipt).sort(), ['id', 'seat', 'started', 'title']);
   assert.equal(receipt.id, id);
+  assert.equal(receipt.title, role.title);
   assert.equal(calls[0][calls[0].indexOf('--task-id') + 1], task);
   assert.equal(calls[0][calls[0].indexOf('--depends-on') + 1], needed);
   await tools.start_role({ ...role, parent_task_id: parent });
   assert.equal(calls[1][calls[1].indexOf('--parent-task-id') + 1], parent);
+});
+
+test('start_role tells the conductor why memory refused admission', async t => {
+  const { cwd, env, root } = fixture(t), missing = randomUUID();
+  const roles = createRoleTools({ cwd, env, tempRoot: root, engine: (args, options) => run(args.filter(arg => arg !== '--detach'), {
+    ...options, resolveExecutable: () => assert.fail('A refused role tried to resolve a CLI'), launch: () => assert.fail('A refused role was launched'),
+  }) });
+  const input = { seat: 'developer', title: 'Deliver', brief: 'Existing assignment', readOnly: true, task_id: missing };
+  const message = 'The task, parent task, or a dependency could not be found.';
+  await assert.rejects(roles.tools.start_role(input), { code: 'memory.unknown_record', message });
+  assert.equal(await rpc(roles, 'start_role', input), message);
+});
+
+test('release regression: eligible lead and role memory writes spool and replay while SQLite is unavailable', async t => {
+  const { cwd, env, git, close } = fixture(t), memory = openDispatchMemory(cwd, { env });
+  close.push(memory.close);
+  const binding = { ...setupRole(memory), cwd }, sha = git('rev-parse', 'HEAD');
+  const worker = createRoleMemoryTools({ binding, env });
+  const realExec = promisify(require('node:child_process').execFile);
+  const lead = createRoleTools({ cwd, env, gitExec: (file, args, options) => file === 'git' ? realExec(file, args, options)
+    : Promise.resolve({ stdout: JSON.stringify([{ databaseId: 5, headSha: sha, workflowName: 'unit', status: 'completed', conclusion: 'success' }]) }) });
+  const actor = { kind: 'orchestrator' };
+  const { bug_id } = memory.writer.reportBug(actor, { title: 'Found issue', description: 'Change this record' });
+  const { task_id, run_id } = memory.writer.createRun({ title: 'Finished task', description: 'Update in the queue' });
+  const evidence = 'failed-check:' + randomUUID();
+  memory.writer.finalizeRun({ run_id, reason: 'exit', checks: [{ id: evidence, command: 'node --test failed', status: 'fail' }] });
+  const recovery = memory.dbPath + '.recovering';
+  fs.writeFileSync(recovery, 'fixture recovery');
+  try {
+    const queued = [
+      [lead.tools.plan_task, { title: 'Queued plan', description: 'Save later' }],
+      [worker.tools.update_my_task, { status: 'waiting', note: 'Queued role progress' }],
+      [lead.tools.update_task, { task_id, status: 'changes_requested', evidence_kind: 'check_fail', evidence_ref: evidence }],
+      [lead.tools.report_bug, { title: 'Queued defect', description: 'Save later' }],
+      [lead.tools.update_bug, { bug_id, note: 'Queued defect note' }],
+      [lead.tools.record_commit, { sha }],
+      [lead.tools.sync_ci, { commit_sha: sha }],
+    ];
+    for (const [tool, args] of queued) {
+      const result = await tool(args);
+      assert.equal(result.available, false);
+      assert.equal(result.spooled, true, JSON.stringify(args));
+    }
+    const refused = await lead.tools.record_commit({ sha, run_ids: [binding.runId] });
+    assert.equal(refused.reason, 'memory_db_corrupt');
+    assert.equal(refused.spooled, undefined);
+    assert.equal((await lead.tools.task_board({})).reason, 'memory_db_corrupt');
+  } finally { fs.unlinkSync(recovery); }
+  const replay = openDispatchMemory(cwd, { env });
+  close.push(replay.close);
+  assert.deepEqual(replay.db.spoolResult, { applied: 7, failed: 0 });
+  assert.equal(replay.reader.getMyTask(binding).status, 'waiting');
+  assert.equal(replay.db.prepare('SELECT count(*) AS count FROM checks WHERE ci_run_id=?').get('5').count, 1);
+});
+
+test('release regression: my_task reports a bound queued admission and replays it once the lock clears', async t => {
+  const { cwd, env, close } = fixture(t), memory = openDispatchMemory(cwd, { env });
+  close.push(memory.close);
+  const id = randomUUID();
+  let worker, binding;
+  memory.db.exec('BEGIN IMMEDIATE');
+  try {
+    const admitted = startMemoryRun({ id, env, brief: Buffer.from('Queued assignment'),
+      options: { cwd, title: 'Queued task', role: 'exec', agent: 'claude', seat: 'developer', allow: ['a.js'] } });
+    close.push(admitted.memory.close);
+    admitted.writeMemory('confirmRun', id, { observed_model: 'fixture-model' });
+    binding = { runId: id, taskId: admitted.taskId, seat: 'developer', cwd, dbPath: memory.dbPath };
+    worker = createRoleMemoryTools({ binding, env });
+    const start = performance.now(), waiting = await worker.tools.my_task({});
+    const elapsedMs = performance.now() - start;
+    assertLatency(t, 'my_task with a held SQLite write lock', elapsedMs, 250);
+    assert.deepEqual(waiting, { available: false, reason: 'memory_write_spooled', spooled: true });
+    const progress = await worker.tools.update_my_task({ status: 'waiting', note: 'Keep this update behind admission' });
+    assert.equal(progress.spooled, true);
+  } finally { memory.db.exec('ROLLBACK'); }
+  const result = await worker.tools.my_task({});
+  assert.equal(result.task_id, binding.taskId);
+  assert.equal(result.status, 'waiting');
+  assert.equal(result.run.model, 'fixture-model');
 });
 
 test('real role tools bind writes to a live seat and reuse only an exact command in the same code state', async t => {
@@ -126,6 +208,57 @@ test('real role tools bind writes to a live seat and reuse only an exact command
   assert.equal(memory.reader.getMyTask(other).status, 'running');
   await assert.rejects(lead.tools.update_task({ task_id: other.taskId, status: 'accepted', evidence_kind: 'check_pass', evidence_ref: binding.runId }),
     { code: 'memory.task_status_forbidden' });
+});
+
+test('file history keeps the next offset in sync with the entries sent within the MCP byte limit', async t => {
+  const { cwd, env, close } = fixture(t);
+  const memory = openDispatchMemory(cwd, { env });
+  close.push(memory.close);
+  const { task_id } = memory.writer.planTask({ title: '"'.repeat(240), description: 'Record file revisions' });
+  const ids = Array.from({ length: 30 }, (_, i) => 'change-' + i);
+  for (const id of ids) memory.writer.recordChange({ id, task_id, recorded_at: 1000, files: [{ file_path: 'a.js', op: 'M' }] });
+  const roles = createRoleTools({ cwd, env });
+  const args = { path: 'a.js', limit: 50 };
+  const queryPage = memory.reader.fileHistory(args);
+  const seen = [];
+  let offset = 0;
+  for (;;) {
+    const content = await rpc(roles, 'file_history', offset ? { ...args, offset } : args);
+    assert.ok(Buffer.byteLength(JSON.stringify(content)) <= 12 * 1024);
+    const page = JSON.parse(content);
+    if (offset === 0) assert.ok(page.entries.length < queryPage.entries.length, 'the MCP limit shortens the query page');
+    seen.push(...page.entries.map(entry => entry.change_id));
+    if (!page.has_more) {
+      assert.equal(page.next_offset, null);
+      break;
+    }
+    assert.ok(page.entries.length > 0);
+    assert.equal(page.next_offset, seen.length);
+    offset = page.next_offset;
+  }
+  assert.deepEqual(seen, ids.toReversed());
+  assert.deepEqual(await roles.tools.file_history({ ...args, offset: ids.length }), { entries: [], has_more: false, next_offset: null });
+  for (const invalid of [-1, 0.5]) await assert.rejects(roles.tools.file_history({ ...args, offset: invalid }), /Invalid file_history arguments/);
+});
+
+test('check result preserves reuse and failure status in both full and shortened replies', async t => {
+  const { cwd, env, close } = fixture(t);
+  const memory = openDispatchMemory(cwd, { env });
+  close.push(memory.close);
+  const code_fingerprint = readCodeFingerprint(cwd);
+  assert.ok(code_fingerprint);
+  const binding = { ...setupRole(memory), cwd };
+  const roles = createRoleMemoryTools({ binding, env });
+  for (const [inferred, shortened] of [[0, false], [0, true], [1, false], [1, true]]) {
+    const command = `test ${inferred} ${shortened}`;
+    const summary = shortened ? '\\'.repeat(4096) : 'Failure detail';
+    memory.writer.recordChecks([{ command, status: 'fail', summary, code_fingerprint, code_fingerprint_inferred: inferred }]);
+    const result = JSON.parse(await rpc(roles, 'check_result', { command }));
+    assert.equal(result.found, true);
+    assert.equal(result.check.status, 'fail');
+    assert.equal(result.has_more, shortened ? true : undefined);
+    assert.equal(result.check.reusable, inferred === 0);
+  }
 });
 
 test('lead tools verify commits and CI through Git evidence, and page complete records within the MCP limits', async t => {
@@ -164,6 +297,56 @@ test('lead tools verify commits and CI through Git evidence, and page complete r
   assert.ok(Buffer.byteLength(JSON.stringify(board)) <= 12 * 1024);
 });
 
+test('lead CI sync restores a task using the latest result of each workflow in an unordered response', async t => {
+  const { cwd, env, git } = fixture(t), sha = git('rev-parse', 'HEAD');
+  const runRow = (databaseId, workflowName, conclusion, minute) => ({ databaseId, headSha: sha, workflowName, status: 'completed',
+    conclusion, updatedAt: `2026-01-01T00:0${minute}:00Z` });
+  const failed = runRow(5, 'tests', 'failure', 1);
+  const passes = [runRow(6, 'lint', 'success', 1), runRow(7, 'tests', 'success', 2)];
+  let runs = [failed];
+  const realExec = promisify(require('node:child_process').execFile);
+  const roles = createRoleTools({ cwd, env, gitExec: (file, args, options) => {
+    if (file === 'git') return realExec(file, args, options);
+    return { stdout: JSON.stringify(args[1] === 'list' ? runs : { headSha: sha, jobs: [] }) };
+  } });
+  const { task_id } = await roles.tools.plan_task({ title: 'Build', description: 'Wait for both workflows' });
+  await roles.tools.record_commit({ sha, task_ids: [task_id] });
+  const sync = () => roles.tools.sync_ci({ commit_sha: sha });
+  const current = async () => (await roles.tools.task_board({})).tasks.find(task => task.id === task_id);
+  await sync();
+  assert.equal((await current()).realized_state, 'regressed');
+  runs = [failed, ...passes];
+  assert.deepEqual(await sync(), { available: true, checksAdded: 2, running: 0 });
+  assert.equal((await current()).realized_state, 'verified_ci');
+  runs = [failed];
+  assert.equal((await sync()).checksAdded, 0);
+  assert.equal((await current()).status, 'verified');
+});
+
+test('update_task accepts an explicit regression backed by a failed check', async t => {
+  const { cwd, env, close } = fixture(t), memory = openDispatchMemory(cwd, { env });
+  close.push(memory.close);
+  const { taskId, runId } = setupRole(memory), check = randomUUID();
+  memory.writer.finalizeRun({ run_id: runId, reason: 'exit', checks: [{ id: check, command: 'test regression', status: 'fail' }] });
+  const roles = createRoleTools({ cwd, env });
+  const result = await roles.tools.update_task({ task_id: taskId, status: 'changes_requested', realized_state: 'regressed',
+    evidence_kind: 'check_fail', evidence_ref: check });
+  assert.deepEqual(result, { saved: true });
+  assert.equal(memory.db.prepare('SELECT realized_state FROM tasks WHERE id=?').get(taskId).realized_state, 'regressed');
+});
+
+test('report_bug records the observed conductor model when supplied', async t => {
+  const { cwd, env, close } = fixture(t), memory = openDispatchMemory(cwd, { env });
+  close.push(memory.close);
+  const roles = createRoleTools({ cwd, env });
+  const input = { title: 'Defect', description: 'Reported by the conductor' };
+  const observed = JSON.parse(await rpc(roles, 'report_bug', { ...input, found_by_model: 'observed-lead-model' }));
+  const unreported = await roles.tools.report_bug(input);
+  const row = memory.db.prepare('SELECT found_by_seat,found_by_model FROM bugs WHERE id=?');
+  assert.deepEqual({ ...row.get(observed.bug_id) }, { found_by_seat: 'orchestrator', found_by_model: 'observed-lead-model' });
+  assert.deepEqual({ ...row.get(unreported.bug_id) }, { found_by_seat: 'orchestrator', found_by_model: 'unreported' });
+});
+
 test('memory gap 7: an unlinked owner message must follow the latest handback to accept a task', async t => {
   const { cwd, env, close } = fixture(t);
   const roles = createRoleTools({ cwd, env });
@@ -174,8 +357,8 @@ test('memory gap 7: an unlinked owner message must follow the latest handback to
   const accept = { task_id, status: 'accepted', evidence_kind: 'owner_action' };
   const approval = { kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body: '通过' };
   const acceptUsing = evidence_ref => roles.tools.update_task({ ...accept, evidence_ref });
-  const handBack = (started_at, ended_at) => {
-    const { run_id } = memory.writer.createRun({ task_id, started_at });
+  const handBack = (started_at, ended_at, taskId = task_id) => {
+    const { run_id } = memory.writer.createRun({ task_id: taskId, started_at });
     memory.writer.finalizeRun({ run_id, ended_at, reason: 'exit' });
   };
   const invalid = [
@@ -207,8 +390,12 @@ test('memory gap 7: an unlinked owner message must follow the latest handback to
   assert.deepEqual({ ...saved }, { status: 'accepted', realized_state: 'accepted' });
   const event = memory.db.prepare("SELECT actor_kind,evidence_kind,evidence_ref FROM task_events WHERE task_id=? AND to_status='accepted' ORDER BY seq DESC").get(task_id);
   assert.deepEqual({ ...event }, { actor_kind: 'orchestrator', evidence_kind: 'owner_action', evidence_ref: id });
-  const linked = memory.writer.appendTimeline({ ...approval, task_id: other.task_id, occurred_at: 5 });
-  await roles.tools.update_task({ ...accept, task_id: other.task_id, evidence_ref: linked.id });
+  const acceptOther = evidence_ref => roles.tools.update_task({ ...accept, task_id: other.task_id, evidence_ref });
+  const early = memory.writer.appendTimeline({ ...approval, task_id: other.task_id, occurred_at: 5 });
+  await assert.rejects(acceptOther(early.id), { code: 'memory.owner_acceptance_required' });
+  handBack(6, 7, other.task_id);
+  const linked = memory.writer.appendTimeline({ ...approval, task_id: other.task_id, occurred_at: 8 });
+  await acceptOther(linked.id);
   assert.equal(memory.db.prepare('SELECT status FROM tasks WHERE id=?').get(other.task_id).status, 'accepted');
 });
 

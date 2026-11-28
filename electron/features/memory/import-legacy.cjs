@@ -3,7 +3,8 @@ const path = require('node:path');
 const { execFile: execute } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createHash } = require('node:crypto');
-const { batchChangedPaths, getRow, insertRow, isUnavailable, projectPath, runInTx, updateRow } = require('./db.cjs');
+const { batchChangedPaths, checkpointMemoryWal, getRow, insertRow, isUnavailable, projectPath, runInTx, timelineId, updateRow } = require('./db.cjs');
+const { registerLegacyReply, repairTimelineRounds } = require('./write.cjs');
 
 const exec = promisify(execute);
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -129,7 +130,7 @@ function makeLegacyRun(journal, receipt, now) {
   const verdict = typeof routing === 'string' ? routing : routing?.verdict;
   return {
     task: {
-      id: taskId, title, description: 'unknown', role_type: role, seat, allow_globs_json: allow, read_only: flags.has('--read-only') ? 1 : 0,
+      id: taskId, title, description: '', role_type: role, seat, allow_globs_json: allow, read_only: flags.has('--read-only') ? 1 : 0,
       status, created_by: 'legacy', origin_source: origin, archived: 1, created_at: at, updated_at: finished ?? at ?? now,
     },
     run: {
@@ -150,6 +151,29 @@ function makeLegacyRun(journal, receipt, now) {
   };
 }
 
+function legacyRunEvent(db, task, run, from = null) {
+  insertRow(db, 'task_events', {
+    id: 'legacy:event:' + run.id + (from ? ':finish' : ''), task_id: task.id, run_id: run.id, from_status: from,
+    to_status: task.status, realized_state: 'unverified', actor_kind: 'legacy',
+    evidence_kind: 'legacy_import', evidence_ref: run.id, occurred_at: run.ended_at ?? run.started_at,
+  }, { duplicate: true });
+}
+
+function completeImportedRun(db, existing, task, run) {
+  if (existing.origin_source === 'live' || existing.ended_at != null || run.ended_at == null) return existing;
+  const finishFields = ['ended_at', 'end_reason', 'exit_code', 'active_ms', 'input_tokens', 'cached_tokens', 'output_tokens', 'total_output_tokens'];
+  const values = Object.fromEntries(finishFields.filter(field => run[field] != null).map(field => [field, run[field]]));
+  if (existing.provider_session_id == null && run.provider_session_id != null) values.provider_session_id = run.provider_session_id;
+  if (run.observed_model !== 'unreported') values.observed_model = run.observed_model;
+  updateRow(db, 'runs', existing.id, values);
+  const previous = getRow(db, 'tasks', existing.task_id);
+  if (previous?.archived && ['planned', 'queued', 'running'].includes(previous.status)) {
+    updateRow(db, 'tasks', previous.id, { status: task.status, updated_at: Math.max(previous.updated_at, task.updated_at) });
+    legacyRunEvent(db, { ...task, id: previous.id }, run, previous.status);
+  }
+  return { ...existing, ...values };
+}
+
 function importRuns(db, journal, receipts, summary, now) {
   const ends = new Map(), byRun = new Map(), bySession = new Map();
   for (const row of journal) {
@@ -164,12 +188,9 @@ function importRuns(db, journal, receipts, summary, now) {
     if (!existing) {
       summary.tasks += insertRow(db, 'tasks', task, { duplicate: true });
       summary.runs += insertRow(db, 'runs', run, { duplicate: true });
-      insertRow(db, 'task_events', {
-        id: 'legacy:event:' + id, task_id: task.id, run_id: id, to_status: task.status, realized_state: 'unverified', actor_kind: 'legacy',
-        evidence_kind: 'legacy_import', evidence_ref: id, occurred_at: run.ended_at ?? run.started_at,
-      }, { duplicate: true });
+      legacyRunEvent(db, task, run);
       existing = run;
-    }
+    } else existing = completeImportedRun(db, existing, task, run);
     byRun.set(id, existing);
     const session = existing.provider_session_id, when = time(end?.time, existing.ended_at);
     if (end && session && when != null) {
@@ -183,10 +204,12 @@ function importRuns(db, journal, receipts, summary, now) {
 
 function legacyTimeline(db, summary, now, row) {
   const { kind = 'legacy_memory', speaker_kind = 'unknown', run, ...values } = row;
-  summary.timeline += insertRow(db, 'timeline', {
+  const inserted = insertRow(db, 'timeline', {
     kind, speaker_kind, run_id: run?.id ?? null, task_id: run?.task_id ?? null, recorded_at: now,
     provenance: 'legacy_import', ...values,
   }, { duplicate: true });
+  summary.timeline += inserted;
+  return inserted;
 }
 
 function importControl(db, summary, now, row, run) {
@@ -274,10 +297,10 @@ function archiveChecks(db, summary, now, round, rawId, at) {
   }
 }
 
-function archiveFiles(db, summary, now, round, id, at, repoRoot, indexed) {
+function archiveFiles(db, summary, now, round, id, at, archiveRoot, indexed) {
   const files = (Array.isArray(round.files) ? round.files : []).map(file => {
     if (typeof file !== 'string') return null;
-    return projectPath(path.isAbsolute(file) && repoRoot ? path.relative(repoRoot, file) : file);
+    return projectPath(path.isAbsolute(file) && archiveRoot ? path.relative(archiveRoot, file) : file);
   }).filter(Boolean);
   if (!files.length) return;
   summary.changes += insertRow(db, 'changes', {
@@ -290,10 +313,12 @@ function archiveFiles(db, summary, now, round, id, at, repoRoot, indexed) {
   }
 }
 
-function importArchive(db, summary, now, rows, repoRoot, indexed) {
+function importArchive(db, summary, now, rows, archiveRoot, indexed) {
+  const touched = [];
   for (const round of rows) {
     const key = string(round.key);
     const id = 'legacy:round:' + (key ?? hash(round)), at = time(round.at);
+    const session = string(round.session);
     const files = Array.isArray(round.files) ? round.files.filter(file => typeof file === 'string') : [];
     const versions = {
       ask: { speaker_kind: 'unknown', agent: null, text: round.ask },
@@ -301,18 +326,25 @@ function importArchive(db, summary, now, rows, repoRoot, indexed) {
     };
     for (const [part, row] of Object.entries(versions)) {
       if (typeof row.text !== 'string' || !row.text.length) continue;
-      legacyTimeline(db, summary, now, {
-        id: id + ':' + part + ':' + hash(row.text), kind: 'legacy_round', speaker_kind: row.speaker_kind, speaker_agent: row.agent,
-        speaker_model: part === 'reply' ? 'unreported' : null, provider_session_id: string(round.session), occurred_at: at,
+      const entryId = id + ':' + part + ':' + hash(row.text);
+      if (part === 'reply' && timelineId(db, entryId) !== entryId) continue;
+      const inserted = legacyTimeline(db, summary, now, {
+        id: entryId, kind: 'legacy_round', speaker_kind: row.speaker_kind, speaker_agent: row.agent,
+        speaker_model: part === 'reply' ? 'unreported' : null, provider_session_id: session, occurred_at: at,
         body: row.text, files_json: json(files), metadata_json: json({ key, part, possiblyTruncatedAt4000: row.text.length === 4000 }),
       });
+      if (inserted) {
+        if (part === 'reply') registerLegacyReply(db, entryId, key);
+        if (key || session) touched.push({ key, session });
+      }
     }
     if (![round.ask, round.reply].some(value => typeof value === 'string' && value.length)) {
       legacyTimeline(db, summary, now, { id: id + ':raw:' + hash(round), kind: 'legacy_round', occurred_at: at, body: json(round) });
     }
-    archiveFiles(db, summary, now, round, id + ':files', at, repoRoot, indexed);
+    archiveFiles(db, summary, now, round, id + ':files', at, archiveRoot, indexed);
     archiveChecks(db, summary, now, round, id, at);
   }
+  if (touched.length) repairTimelineRounds(db, touched);
 }
 
 async function gitOutput(execFile, cwd, args) {
@@ -391,9 +423,10 @@ async function gitHistory(execFile, repoRoot, previous) {
 }
 
 function importGit(db, summary, history, indexed) {
+  const existing = db.prepare("SELECT id FROM changes WHERE commit_sha=? AND change_kind IN ('commit','legacy_commit') ORDER BY change_kind='commit' DESC LIMIT 1");
   for (const commit of history.commits) {
-    const id = 'legacy:git:' + commit.sha;
-    const inserted = insertRow(db, 'changes', {
+    const known = existing.get(commit.sha), id = known?.id ?? 'legacy:git:' + commit.sha;
+    const inserted = known ? 0 : insertRow(db, 'changes', {
       id, change_kind: 'legacy_commit', seat: 'unknown', model: 'unknown', commit_sha: commit.sha, parent_sha: commit.parent,
       commit_subject: commit.subject, attribution_confidence: 'unknown', committed_at: commit.at, recorded_at: commit.at,
     }, { duplicate: true });
@@ -412,7 +445,7 @@ function mark(db, key, value, at) {
     .run(key, json(value), at);
 }
 
-async function importLegacyProject(db, { teamDir, archiveFile, repoRoot, execFile = exec } = {}) {
+async function importLegacyProject(db, { teamDir, archiveFile, repoRoot, archiveRoot = repoRoot, execFile = exec } = {}) {
   const start = performance.now(), now = Date.now();
   const summary = {
     tasks: 0, runs: 0, bugs: 0, timeline: 0, changes: 0, change_files: 0, checks: 0, git_commits: 0,
@@ -432,7 +465,7 @@ async function importLegacyProject(db, { teamDir, archiveFile, repoRoot, execFil
     importJournal(db, summary, now, journal, links);
     importMemory(db, summary, now, memory, links);
     batchChangedPaths(db, indexed => {
-      importArchive(db, summary, now, rounds, repoRoot, indexed);
+      importArchive(db, summary, now, rounds, archiveRoot, indexed);
       importGit(db, summary, git, indexed);
     });
     if (git.head) mark(db, 'legacy.git_head', git.head, now);
@@ -441,6 +474,7 @@ async function importLegacyProject(db, { teamDir, archiveFile, repoRoot, execFil
       skipped: summary.skipped, malformed: summary.malformed, unprojected: summary.unprojected,
     }, now);
   });
+  checkpointMemoryWal(db);
   return { ...summary, took_ms: performance.now() - start };
 }
 

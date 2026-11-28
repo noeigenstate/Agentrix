@@ -38,18 +38,20 @@ async function handoffText(memoryDir, folder, label = folder, withBook = true) {
 }
 
 // The terminal can start while the project memory is still being read.
-function ensureHandoff(file) {
-  if (!existsSync(file)) writeFileAtomic(file, EMPTY_HANDOFF);
+function ensureHandoff(file, replace = false) {
+  if (replace || !existsSync(file)) writeFileAtomic(file, EMPTY_HANDOFF);
 }
 
-async function writeHandoff(file, cwd, { memoryDir, codexHome, claudeHome, readContext } = {}) {
+async function writeHandoff(file, cwd, { memoryDir, codexHome, claudeHome, readContext, current = () => true } = {}) {
   const context = await readContext?.({ folderLabel: cwd, maxBytes: CONTEXT_LIMIT });
+  if (context?.timedOut || !current()) return false;
   let text = context?.empty === false ? boundedContext(context.markdown) : null;
   if (!context || context.available === false) {
     await gather(memoryDir, cwd, { codexHome, claudeHome });
     text = await handoffText(memoryDir, cwd);
   }
   else if (context.empty) text = await handoffText(memoryDir, cwd);
+  if (!current()) return false;
   writeFileAtomic(file, text ? forAgents(text) : EMPTY_HANDOFF);
   return !!text;
 }

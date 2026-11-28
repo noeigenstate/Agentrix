@@ -4,7 +4,7 @@ import { ArrowCounterClockwise, ArrowsOutSimple, CheckCircle, ChatCircle, CopySi
 import type { ConversationEntry } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { t } from '../../shared/i18n';
-import { roleOf } from '../../shared/role-steps.ts';
+import { roleLines, rolePart, type RoleRuns, type SeatNames } from '../../shared/role-steps.ts';
 import './result-card.css';
 import { openLinkInPopup, showPopup } from '../files/file-popup';
 import { stepTime } from './Timeline';
@@ -135,18 +135,21 @@ export function ResultActions({ result, projectId, canSend, onContinue, onRetry,
 
 type ConversationEntryTool = NonNullable<ConversationEntry['tool']>;
 // What a group of steps did, by kind, in the order the kinds first came: "读取 2 个文件 · 运行 1 条命令".
-// A conductor role call is a part of its own (role), whichever kind its source gave it.
-const GROUP_PARTS: Record<ConversationEntryTool['kind'] | 'role', string> = {
+// A conductor role call is a part of its own (role), and so is a project record step (record), whichever kind its source gave it.
+const GROUP_PARTS: Record<ConversationEntryTool['kind'] | 'role' | 'record', string> = {
   read: '读取 {count} 个文件', edit: '编辑 {count} 个文件', command: '运行 {count} 条命令', search: '搜索 {count} 处', web: '访问 {count} 个网页',
   skill: '使用 {count} 个技能', mcp: '调用 {count} 个 MCP 工具', agent: '派出 {count} 个子代理', other: '调用 {count} 个工具', role: '角色进展 {count} 条',
+  record: '项目记录 {count} 条',
 };
+const NO_NAMES: SeatNames = new Map(), NO_RUNS: RoleRuns = new Map();
 export function groupSummary(entries: readonly ConversationEntry[]) {
   const counts = new Map<keyof typeof GROUP_PARTS, number>();
-  // An edit counts the files it changed (its target names them, "a、b"), every other step counts once.
+  // An edit counts the files it changed (its target names them, "a、b"), a role step the lines it is drawn as (a wait tells each role), every other step once.
   for (const entry of entries) if (entry.tool) {
-    const files = entry.tool.kind === 'edit' ? Math.max(1, entry.tool.written?.length || entry.tool.target.split('、').filter(Boolean).length) : 1;
-    const part = roleOf(entry.tool) ? 'role' : entry.tool.kind;
-    counts.set(part, (counts.get(part) || 0) + files);
+    const part = rolePart(entry.tool) ?? entry.tool.kind;
+    const count = part === 'edit' ? Math.max(1, entry.tool.written?.length || entry.tool.target.split('、').filter(Boolean).length)
+      : part === 'role' ? roleLines(entry.tool, NO_NAMES, NO_RUNS, t)?.length ?? 1 : 1;
+    counts.set(part, (counts.get(part) || 0) + count);
   }
   return [...counts].map(([kind, count]) => t(GROUP_PARTS[kind], { count })).join(' · ');
 }

@@ -9,6 +9,7 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `electron/app/public-state.cjs`
 - `electron/app/session-presentation.cjs`
 - `electron/app/project-handoff.cjs`
+- `electron/app/memory-input-recovery.cjs`
 - `electron/app/project-previews.cjs`
 - `electron/app/window-host.cjs`
 - `electron/app/window-startup.cjs`
@@ -43,6 +44,7 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `electron/features/agents/handoff.cjs` (startup notes and bounded handoff files)
 - `electron/features/agents/project-memory.cjs` (legacy round archive)
 - `electron/features/agents/skill-privacy.cjs` (project skill scrubbing)
+- `electron/features/memory/db.cjs` and `electron/features/terminal-events/memory-input.cjs` (read and reconcile input receipts after restart)
 - `electron/conversation.cjs` (remote transcript records for the legacy archive)
 
 ## Invariants

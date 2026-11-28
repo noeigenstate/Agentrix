@@ -228,6 +228,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const launch = deps.routing.launch(project, project.kind === 'ssh', skillSessionId, { agent: spec.agent, started: true });
       Object.assign(spec, { skillSessionId, model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast === true : null,
         seatsMap: launch?.agentSeats,
+        memorySeat: launch?.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id : null,
         env: { ...spec.env, AGENTRIX_SEATS: project.kind === 'ssh' ? JSON.stringify(launch?.agentSeats ?? null) : deps.writeSeatMap(launch?.agentSeats) } });
       nativePolicy.observeSubagents?.(spec, nativeSubagent.bind(null, deps));
       if (project.kind !== 'ssh') spec.context = deps.startupNote(deps.READING_NOTE, deps.handoffFile(spec.terminalId), deps.path.join(project.path, 'skills'),

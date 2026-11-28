@@ -1,6 +1,8 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const { createSessionMachine, reduce, cliFields, SCREEN_IDLE_MS } = require('./session-machine.cjs');
+const { canMatchOwner, inputFields, inputLookup, inputReceiptId, mergeInputReceipt, takeOwnerSubmission, transcriptSource } = require('./memory-input.cjs');
 const { AgentCalls } = require('../agents/agent-calls.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 
@@ -39,104 +41,137 @@ function localTranscript(file, root) {
   return null;
 }
 
-function terminalSource(record) {
-  if (record?.promptSource === 'system' || ['system', 'automatic'].includes(record?.turnOrigin) || record?.origin?.kind === 'system') return 'system';
-  if (record?.promptSource === 'sdk' || record?.turnOrigin && record.turnOrigin !== 'human' || record?.humanTurn === false
-    || record?.origin?.kind && record.origin.kind !== 'human') return 'unknown';
-  return null;
-}
-
-function claimClaudeSubmission(s, state, body, id, at) {
-  const eligible = [...state.hooks.values()].filter(hook => Math.abs(hook.at - at) < 30000
-    && (hook.preview ? body.startsWith(hook.body) : body === hook.body));
-  const hook = state.hooks.get(id) || (eligible.length === 1 ? eligible[0] : null);
+function claimClaudeHook(state, body, id, at) {
+  const matches = hook => hook.preview ? body.startsWith(hook.body) : body === hook.body;
+  const exact = state.hooks.get(id);
+  const eligible = exact ? [] : [...state.hooks.values()].filter(hook => Math.abs(hook.at - at) < 30000 && matches(hook));
+  const first = eligible[0];
+  const sameSource = first && eligible.every(item => item.receipt?.speaker_kind === first.receipt?.speaker_kind);
+  const hook = exact && matches(exact) ? exact : sameSource ? first : null;
   if (hook) state.hooks.delete(hook.id);
-  const sent = s.memoryOwnerSubmissions ?? [];
-  const matches = hook ? sent.filter(item => item.at <= hook.at + 500 && item.at >= hook.at - 30000 && item.text === body.trim()) : [];
-  const owner = matches.length === 1 && sent.splice(sent.indexOf(matches[0]), 1).length;
-  return { hook, owner: !!owner };
+  return hook;
 }
 
 const terminalText = value => typeof value === 'string' ? value : Array.isArray(value)
   ? value.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : '';
 const openClaudeMemoryTurn = state => state.turn ||= { inputs: [], replies: new Map(), model: null };
+const claudeMemoryFields = session => ({ speaker_agent: 'claude', provider_session_id: session });
+const restoreContinuation = (s, session, body, at) => s.memoryRestoringPrompt?.sessionId === session
+  && body.trim() === '继续' && at >= s.memoryRestoringPrompt.at - 500 && at <= s.memoryRestoringPrompt.at + 30000;
 
-function recordClaudeInput(s, state, record, at, id) {
-  const input = record.attachment?.type === 'queued_command' ? record.attachment.prompt : record.message?.content;
+function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurredAt) {
+  const enqueued = record.type === 'queue-operation', attachment = record.attachment?.type === 'queued_command';
+  const input = enqueued ? record.content : attachment ? record.attachment.prompt : record.message?.content;
   if (Array.isArray(input) && input.some(block => ['tool_result', 'tool_use'].includes(block?.type))) return;
-  const body = terminalText(input);
-  if (!body) return;
-  const round = openClaudeMemoryTurn(state);
-  if (round.inputs.some(entry => entry.id === id || entry.queued !== !!record.attachment && entry.body === body)) return;
-  const { hook, owner } = claimClaudeSubmission(s, state, body, record.prompt_id || record.promptId || id, at);
-  const source = terminalSource(record.attachment ?? record) || hook?.source || (owner ? 'owner' : 'unknown');
-  round.inputs.push({ id: hook?.id || id, at, body, source, queued: !!record.attachment });
+  const body = terminalText(input), origin = attachment ? { ...record, ...record.attachment } : record;
+  if (!body.trim() || deps.isLocalAgentCommand?.('claude', body.trim())) return;
+  const queued = attachment || record.promptSource === 'queued';
+  const round = enqueued ? null : openClaudeMemoryTurn(state);
+  if (queued && round.inputs.some(item => item.queued && item.attachment !== attachment && item.body === body)) return;
+  if (round) {
+    round.inputs.push({ body, queued, attachment });
+    round.id ||= round.end?.id || id;
+  }
+  const pending = queued ? state.queue.findIndex(item => item.body === body && item.at <= at + 500) : -1;
+  const promptId = record.prompt_id || record.promptId || id;
+  const hook = claimClaudeHook(state, body, promptId, at);
+  state.recentInputs.set(promptId, { body, at });
+  if (state.recentInputs.size > 64) state.recentInputs.delete(state.recentInputs.keys().next().value);
+  if (pending >= 0) { state.queue.splice(pending, 1); return; }
+  if (enqueued) {
+    state.queue.push({ body, at });
+    if (state.queue.length > 1000) state.queue.shift();
+  }
+  const resumed = restoreContinuation(s, state.sessionId, body, at);
+  if (resumed) s.memoryRestoringPrompt = null;
+  const submitted = canMatchOwner(origin) && (hook?.receipt?.speaker_kind === 'owner' || s.cliActive && at >= (s.activitySince || 0)
+    && takeOwnerSubmission(s, body, at));
+  const source = transcriptSource(deps, body, origin, resumed ? 'system' : submitted ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
+  const entry = { ...claudeMemoryFields(state.sessionId), id: `terminal-in:claude:${state.sessionId}:${id}`, body, turn_id: round?.id ?? null,
+    ...inputFields(source), occurred_at: occurredAt,
+    provenance: source === 'owner' ? (hook ? 'hook_user_prompt' : 'ipc_send') : 'transcript_backfill', metadata: { terminalId: s.terminalId } };
+  const final = mergeInputReceipt(entry, hook?.receipt);
+  deps.recordMemoryRound(project, cwd, { entries: [final],
+    ...(final === entry && !hook?.receipt && { inputLookup: inputLookup('claude-terminal', state.sessionId, promptId, { time: true }) }) });
 }
 
 function createClaudeMemory(deps) {
   const sessions = new WeakMap();
   const clock = deps.Date ?? Date;
   const stateOf = (s, sessionId) => {
-    if (sessions.get(s)?.sessionId !== sessionId) sessions.set(s, { sessionId, hooks: new Map(), turn: null, endedAt: 0 });
+    if (sessions.get(s)?.sessionId !== sessionId) {
+      sessions.set(s, { sessionId, hooks: new Map(), seenHooks: new Set(), seen: new Set(), recentInputs: new Map(), queue: [], turn: null, endedAt: 0 });
+    }
     return sessions.get(s);
   };
 
-  function hook(s, event, at) {
-    if (!deps.recordMemoryRound || s.nativeStructured || event.hookEvent !== 'UserPromptSubmit' || event.agentId || typeof event.prompt !== 'string') return;
-    const state = stateOf(s, event.sessionId);
-    const id = event.promptId || event.eventId;
-    if (state.hooks.has(id)) return;
-    const source = terminalSource(event.memoryOrigin || event) || (s.memoryRestoringPrompt ? 'unknown' : null);
-    s.memoryRestoringPrompt = false;
-    state.hooks.set(id, { id, at, body: event.prompt, source,
-      preview: s.hooks?.channel !== 'http' && event.prompt.length === 2000 });
+  function hook(project, s, cwd, event, at) {
+    const promptEvent = event.hookEvent === 'UserPromptSubmit' || project.kind === 'ssh' && event.hookEvent == null && event.state === 'working';
+    if (!deps.recordMemoryRound || s.nativeStructured || !promptEvent || event.agentId || typeof event.prompt !== 'string') return;
+    if (!event.prompt.trim() || deps.isLocalAgentCommand?.('claude', event.prompt.trim())) return;
+    const state = stateOf(s, event.sessionId), origin = event.memoryOrigin || event;
+    const promptId = typeof event.promptId === 'string' && event.promptId.length <= 200 ? event.promptId : null;
+    const id = promptId || event.eventId;
+    if (state.seenHooks.has(id)) return;
+    state.seenHooks.add(id);
+    if (state.seenHooks.size > 256) state.seenHooks.delete(state.seenHooks.values().next().value);
+    const preview = s.hooks?.channel !== 'http' && event.prompt.length >= 2000;
+    const observed = [...state.recentInputs].some(([key, input]) => (key === promptId || !promptId && Math.abs(input.at - at) <= 500)
+      && (preview ? input.body.startsWith(event.prompt) : input.body === event.prompt));
+    if (observed) return;
+    const resumed = restoreContinuation(s, event.sessionId, event.prompt, at);
+    const sent = !resumed && canMatchOwner(origin) && takeOwnerSubmission(s, event.prompt, at, preview);
+    const body = sent && preview ? sent.text : event.prompt;
+    // A queued transcript row already preserves this input when the provider later submits it to the model.
+    if (!sent && state.queue.some(input => preview ? input.body.startsWith(body) : input.body === body)) return;
+    const source = transcriptSource(deps, body, origin, resumed ? 'system' : sent ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
+    const receipt = preview && !sent ? null : { ...claudeMemoryFields(event.sessionId), ...inputFields(source),
+      id: inputReceiptId('claude-terminal', event.sessionId, id), body, occurred_at: Number.isFinite(event.sentAt) ? event.sentAt : at,
+      provenance: source === 'owner' ? 'hook_user_prompt' : 'transcript_backfill', metadata: { terminalId: s.terminalId } };
+    state.hooks.set(id, { id, at, body, preview: preview && !sent, receipt });
     if (state.hooks.size > 64) state.hooks.delete(state.hooks.keys().next().value);
+    if (receipt) deps.recordMemoryRound(project, cwd, { entries: [receipt] });
   }
 
-  function flush(project, s, sessionId, id, at, status) {
+  function flush(project, s, cwd, sessionId, at, status, boundaryId) {
     if (!deps.recordMemoryRound || s.nativeStructured || !sessionId) return;
-    const state = stateOf(s, sessionId), round = state.turn;
+    const state = sessions.get(s), round = state?.sessionId === sessionId && state.turn;
     if (!round) return;
-    if (!round.inputs.length) {
-      const pending = [...state.hooks.values()].filter(hook => hook.at > state.endedAt && hook.at <= at);
-      if (pending.length === 1) {
-        const hook = pending[0], { owner } = claimClaudeSubmission(s, state, hook.body, hook.id, hook.at);
-        round.inputs.push({ ...hook, source: hook.source || (owner && !hook.preview ? 'owner' : 'unknown') });
-      }
-    }
     state.turn = null; state.endedAt = Math.max(state.endedAt, at);
-    const turn = round.inputs[0]?.id || id;
-    if (!turn) return;
-    const key = `terminal:${s.agent}:${sessionId}:${turn}`;
-    const fields = { speaker_agent: s.agent, provider_session_id: sessionId, turn_id: turn };
-    const entries = round.inputs.map(input => ({ ...fields, id: `terminal-in:${s.agent}:${sessionId}:${input.id}`,
-      kind: input.source === 'owner' ? 'owner_ask' : 'system_notice', speaker_kind: input.source,
-      provenance: input.source === 'owner' ? 'hook_user_prompt' : 'transcript_backfill', occurred_at: input.at, body: input.body,
-      ...(input.preview && { metadata: { incomplete: true } }) }));
-    entries.push({ ...fields, id: key + ':reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator',
-      speaker_model: round.model, provenance: 'transcript_backfill', occurred_at: at,
-      body: [...round.replies.values()].join('\n\n'), metadata: { status } });
-    deps.recordMemoryRound(project, s.agentCwd || project.path, { entries, completed: true });
+    const replies = [...round.replies];
+    const last = replies.at(-1);
+    const turn = round.id || boundaryId || last?.[0];
+    const entries = last ? [{ ...claudeMemoryFields(sessionId), id: `terminal:claude:${sessionId}:${turn}:reply`, turn_id: turn,
+      kind: 'orchestrator_reply', speaker_kind: 'orchestrator', speaker_model: round.model, speaker_seat: round.seat, provenance: 'transcript_backfill',
+      occurred_at: last[1].at, body: replies.map(([, reply]) => reply.text).join('\n\n'),
+      metadata: { status, terminalId: s.terminalId, ...(status === 'unknown' && { possiblyIncomplete: true }) } }] : [];
+    deps.recordMemoryRound(project, cwd, { entries, completed: true });
   }
 
-  function record(project, s, sessionId, value) {
+  function record(project, s, cwd, sessionId, value) {
     if (!deps.recordMemoryRound || s.nativeStructured || value.workOnly || value.isSidechain || value.parent_tool_use_id || value.isMeta || value.isCompactSummary
       || value.isVisibleInTranscriptOnly || value.queueTranscriptOnly || value.sessionId && value.sessionId !== sessionId) return;
-    const at = clock.parse(value.timestamp) + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
-    if (!Number.isFinite(at) || at < (s.activitySince || 0)) return;
-    const state = stateOf(s, sessionId), id = value.uuid || `${value.type}:${at}`;
-    if (at <= state.endedAt) return;
-    if (value.type === 'user' || value.attachment?.type === 'queued_command') {
-      recordClaudeInput(s, state, value, at, id);
+    const occurredAt = clock.parse(value.timestamp), at = occurredAt + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
+    if (!Number.isFinite(at)) return;
+    const state = stateOf(s, sessionId), timed = `${value.type}:${occurredAt}`;
+    const id = value.uuid || (value.type === 'queue-operation'
+      ? `${timed}:${createHash('sha256').update(terminalText(value.content)).digest('hex').slice(0, 16)}` : timed);
+    if (state.seen.has(id)) return;
+    state.seen.add(id);
+    if (state.seen.size > 1000) state.seen.delete(state.seen.values().next().value);
+    if (value.type === 'user' || value.attachment?.type === 'queued_command' || value.type === 'queue-operation' && value.operation === 'enqueue') {
+      recordClaudeInput(deps, project, s, cwd, state, value, id, at, occurredAt);
       const end = state.turn?.end;
-      if (end && state.turn.inputs.length) flush(project, s, sessionId, end.id, Math.max(at, end.at), end.status);
+      if (end && state.turn.inputs.length) flush(project, s, cwd, sessionId, Math.max(at, end.at), end.status, end.id);
     }
+    if (at < state.endedAt) return;
     if (value.type === 'assistant' && value.message?.model !== '<synthetic>') {
       const body = terminalText(value.message?.content);
       if (body) {
         const round = openClaudeMemoryTurn(state);
-        round.replies.set(id, body);
+        round.replies.set(id, { text: body, at: occurredAt });
         if (value.message.model) round.model = value.message.model;
+        if (s.cliActive && at >= (s.activitySince || 0)) round.seat = s.memorySeat ?? null;
       }
     }
     const end = claudeTranscript.record(value);
@@ -144,10 +179,18 @@ function createClaudeMemory(deps) {
       const status = end.interrupted ? 'interrupted' : 'completed';
       // Claude can put the first user record after its reply. Match it before writing the turn.
       if (state.turn && !state.turn.inputs.length && value.type === 'assistant' && state.hooks.size) state.turn.end = { id, at, status };
-      else flush(project, s, sessionId, id, at, status);
+      else flush(project, s, cwd, sessionId, at, status, id);
     }
   }
-  return { hook, record, flush };
+  function retire(project, s, cwd, sessionId) {
+    const state = sessions.get(s);
+    if (state?.sessionId !== sessionId) return;
+    const end = state.turn?.end;
+    flush(project, s, cwd, sessionId, end?.at ?? state.endedAt, end?.status ?? 'unknown', end?.id);
+    state.queue.length = 0;
+    state.hooks.clear();
+  }
+  return { hook, record, flush, retire };
 }
 
 // A terminal's Claude Code and Codex activity: hook events, the transcript Claude writes and the turn snapshots
@@ -158,6 +201,7 @@ function createClaudeMemory(deps) {
 function createClaudeActivity(deps) {
   const { Date = globalThis.Date, setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout } = deps;
   const memory = createClaudeMemory(deps);
+  const sessionCwd = (project, s) => s.agentCwd || deps.store?.findTerminal?.(s.terminalId)?.record.restore?.cwd || project.path;
   // Publication observes an existing tracker, including the host retained during a switch; it never creates one.
   function dispatchOf(s) {
     while (s.switchPreviousHost) s = s.switchPreviousHost;
@@ -184,6 +228,7 @@ function createClaudeActivity(deps) {
     const { sessions, store, claudeConfigDir, prepareReading, callsOf, TranscriptTail, monitorActivity, readEvery, usageHistory,
       claudeConversation, describeActions, claudeRecord, noteSettings, applyActivity } = deps;
     const remote = project.kind === 'ssh', paths = remote ? path.posix : path;
+    const cwd = sessionCwd(project, s);
     const reported = typeof event.transcriptPath === 'string' && paths.isAbsolute(event.transcriptPath) ? paths.resolve(event.transcriptPath) : '';
     if (!reported || paths.basename(reported) !== `${event.sessionId}.jsonl`) return;
     // The worker checks remote paths against its own Claude projects folder before reading them.
@@ -216,7 +261,7 @@ function createClaudeActivity(deps) {
       s.activityMonitor?.stop();
       const onRecord = record => {
         if (!readCurrent()) return;
-        memory.record(project, s, event.sessionId, record);
+        memory.record(project, s, cwd, event.sessionId, record);
         if (!remote && !s.nativeStructured) {
           const echo = claudeTranscript.fastModeEcho(record);
           if (echo) deps.noteClaudeFastMode?.(echo);
@@ -264,8 +309,12 @@ function createClaudeActivity(deps) {
         }
         return s.activityRawSnapshot && { ...s.activityRawSnapshot, workVersion: s.completionWork?.version, reading: !!s.completionWork?.reading, transcriptRead: true };
       }, snapshot => applyActivity(project, s, snapshot), { interval: () => readEvery(s), watch: () => remote ? null : tail.filename });
-      const stop = s.activityMonitor.stop;
-      s.activityMonitor.stop = () => { callsOf(s, project).stopSubagents(); stop.call(s.activityMonitor); };
+      const monitor = s.activityMonitor, stop = monitor.stop;
+      monitor.stop = () => {
+        memory.retire(project, s, cwd, event.sessionId);
+        callsOf(s, project).stopSubagents();
+        stop.call(monitor);
+      };
     } else void s.activityMonitor?.poll();
   }
 
@@ -274,7 +323,7 @@ function createClaudeActivity(deps) {
     const { sessions, store, findClaudeSession, followClaude } = deps;
     if (project.kind === 'ssh') return false;
     const request = s.claudeFollowRequest = (s.claudeFollowRequest || 0) + 1;
-    const cwd = store.findTerminal(s.terminalId)?.record.restore?.cwd || project.path;
+    const cwd = sessionCwd(project, s);
     const file = await findClaudeSession(cwd, id);
     if (!file || sessions.get(s.terminalId) !== s || (!s.cliActive && s.claudeResumeId !== id) || (s.cliActive && s.agent !== 'claude')) return false;
     if (s.claudeFollowRequest !== request) return s.claudeSessionId === id && s.claudeTranscript?.filename === file;
@@ -436,7 +485,9 @@ function createClaudeActivity(deps) {
     if (['complete', 'interrupted'].includes(snapshot.state) && snapshot.threadId) {
       const agent = activityOf(s) ? s.agent : 'codex', folder = memoryFolder(project, s);
       if (!s.nativeStructured) {
-        if (activityOf(s) && (snapshot.transcriptRead || !s.activityMonitor)) memory.flush(project, s, snapshot.threadId, snapshot.turnId, snapshot.updatedAt, snapshot.state);
+        if (hooksOf(s) && (snapshot.transcriptRead || !s.activityMonitor)) {
+          memory.flush(project, s, sessionCwd(project, s), snapshot.threadId, snapshot.updatedAt, snapshot.state === 'complete' ? 'completed' : 'interrupted');
+        }
         setTimeout(() => { void remember(memoryDir(), folder, roundsOf(s.conversation.list, agent, snapshot.threadId)).catch(() => {}); }, 1500).unref?.();
       }
       if (project.kind !== 'ssh') void scrubProjectSkills(project).catch(() => {});
@@ -462,7 +513,7 @@ function createClaudeActivity(deps) {
     const bound = s.cliProviderId || s.claudeSessionId || s.claudeResumeId;
     if (at < Math.max(s.activitySince || 0, s.activityInputAt || 0, s.cliStateMeta?.at || 0) || s.cliStateMeta?.events.has(event.eventId)
       || event.state !== 'session' && bound && bound !== event.sessionId) return;
-    memory.hook(s, event, at);
+    memory.hook(project, s, sessionCwd(project, s), event, at);
     // Claude Code runs its prompt hooks for automatic turns and some local slash commands (/context, /doctor, /compact)
     // too. Neither is an owner round: an automatic one starts nothing, and a local one opens a screen or prints a line.
     const typed = event.state === 'working' && typeof event.prompt === 'string';

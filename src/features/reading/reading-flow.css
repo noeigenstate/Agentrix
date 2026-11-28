@@ -106,6 +106,8 @@
 .reading-tools-tree li { position: relative; display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px; padding: 3px 0; font-size: calc(12px * var(--reading-text)); }
 .reading-tools-tree li::before { content: ''; position: absolute; left: -18px; top: 50%; width: 12px; border-top: 1px solid var(--flow-line); }
 .reading-tools-tree li > b { font-weight: 500; color: var(--flow-muted); white-space: nowrap; }
+/* A role step's sentence carries its task's title, which can be long: one line to the card's edge with an ellipsis, its tooltip says it whole. */
+.reading-tools-tree li.is-role > b { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .reading-tools-tree li > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); color: var(--flow-muted); }
 .reading-tools-tree li > small { grid-column: 3; font-size: calc(11.5px * var(--reading-text)); color: var(--flow-faint); overflow-wrap: anywhere; }
 /* What a step printed, under its line, in a well: the steps of a session that keeps their output (the native view). */

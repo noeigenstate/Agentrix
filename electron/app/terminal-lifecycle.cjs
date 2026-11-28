@@ -101,6 +101,7 @@ async function resumeAfterPrompt(deps, project, session) {
       deps.store.expectCompletion(project.id, restore.interrupted === true);
       session.ready = false;
       session.claudeResumeId = restore.threadId || null;
+      if (restore.threadId && restore.interrupted) session.memoryRestoringPrompt = { sessionId: restore.threadId, at: (deps.now ?? Date.now)() };
       if (project.kind === 'ssh') session.gate.input(command); else session.gate.afterPrompt(command);
       // Remote SessionStart hooks bind the server transcript; never search this computer for that path.
       if (restore.threadId && project.kind !== 'ssh') await deps.followClaudeSession(project, session, restore.threadId);

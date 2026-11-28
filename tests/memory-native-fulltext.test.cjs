@@ -13,6 +13,7 @@ const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+const { promptText } = require('../electron/prompt-queue.cjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const { temporary } = require('./helpers/agy-runtime.cjs');
 
@@ -48,7 +49,7 @@ function codexFixture() {
   const threadId = 'memory-thread';
   const child = rpcPeer((method, params, result, reject, send, oversizedText) => {
     if (method === 'initialize') return result({ userAgent: 'codex/0.166.0' });
-    if (method === 'thread/start') return result({ thread: { id: threadId }, cwd: params.cwd, sandbox: { type: 'dangerFullAccess' } });
+    if (method === 'thread/start') return result({ thread: { id: threadId }, cwd: params.cwd, sandbox: { type: 'dangerFullAccess' }, model: 'provider-model' });
     if (!params.threadId) return reject(-32602, 'missing threadId');
     if (method !== 'turn/start') return reject(-32601, 'unexpected method');
     const scenario = params.input[0].text, turnId = 'turn-' + scenario, itemId = 'reply-' + scenario;
@@ -56,11 +57,13 @@ function codexFixture() {
     const notice = (method, data) => send({ method, params: { threadId, turnId, ...data } });
     result({ turn });
     notice('turn/started', { turn });
+    notice('item/completed', { item: { id: `input-${scenario}`, type: 'userMessage', clientId: params.clientUserMessageId, content: params.input } });
     const delta = text => notice('item/agentMessage/delta', { itemId, delta: text });
     if (scenario === 'lost') {
       delta(SURVIVING);
       oversizedText('{"method":"item/agentMessage/delta","params":{"delta":"', '"}}');
     } else if (scenario === 'final') {
+      notice('model/rerouted', { toModel: 'rerouted-model' });
       delta(LONG.slice(0, 95));
       notice('item/completed', { item: { id: itemId, type: 'agentMessage', text: LONG } });
     } else if (scenario === 'turn-items') {
@@ -121,7 +124,7 @@ function claudeFixture(root, published) {
       assistant('2', SAME_PREVIEW + '二');
       assistant('3', SAME_PREVIEW + '一');
     }
-    fake.emit({ type: 'result', uuid: 'result-' + id, subtype: 'success', terminal_reason: 'completed', total_cost_usd: 0,
+    fake.emit({ type: 'result', uuid: 'result-' + id, user_message_uuid: scenario, subtype: 'success', terminal_reason: 'completed', total_cost_usd: 0,
       usage: { input_tokens: 2, output_tokens: 3 } });
   } };
 }
@@ -139,9 +142,11 @@ async function nativeFixture(t, agent) {
   const { factory, reply } = providers[agent](root, published);
   let saved, atWrite;
   const callbacks = createShellEvents({ store: { projects: [project] }, recordMemoryRound: (target, folder, data) => {
-    atWrite = events.findLast(event => event.type === 'session.state');
     const write = memory.openProjectMemory(target, 'write', data, folder);
-    write.then(saved.resolve, saved.reject);
+    if (data.entries.some(entry => entry.kind === 'orchestrator_reply')) {
+      atWrite = events.findLast(event => event.type === 'session.state');
+      write.then(saved.resolve, saved.reject);
+    }
     return write;
   } });
   const terminalId = 'terminal';
@@ -162,13 +167,20 @@ async function nativeFixture(t, agent) {
     assert.equal((await saved.promise).available, true);
     const db = openMemoryDb(dbPath, { readOnly: true });
     try {
-      const row = db.prepare("SELECT body, metadata_json FROM timeline WHERE kind = 'orchestrator_reply' ORDER BY seq DESC LIMIT 1").get();
+      const row = db.prepare("SELECT body, metadata_json, speaker_model FROM timeline WHERE kind = 'orchestrator_reply' ORDER BY seq DESC LIMIT 1").get();
       assert.ok(row);
+      const inputs = db.prepare("SELECT id, provider_session_id FROM timeline WHERE kind = 'owner_ask' AND body = ?").all(scenario);
+      assert.equal(inputs.length, 1);
+      assert.ok(inputs[0].provider_session_id);
+      if (agent !== 'claude' || scenario !== 'lost') {
+        assert.ok(inputs[0].id.startsWith(`native-in:${agent}:`));
+        assert.equal(db.prepare('SELECT count(*) AS n FROM timeline_aliases WHERE timeline_id = ?').get(inputs[0].id).n, 1);
+      }
       assert.ok(atWrite.type === 'session.state' && ['idle', 'failed'].includes(atWrite.payload.state), 'publish the turn outcome before starting the write');
       const publicEvents = events.slice(start);
       assert.ok(publicEvents.every(event => event.type !== 'reply.capture'));
       assert.ok(Buffer.byteLength(JSON.stringify(router.snapshot(terminalId))) <= READ_BUDGET);
-      return { body: row.body, metadata: JSON.parse(row.metadata_json), publicEvents };
+      return { body: row.body, model: row.speaker_model, metadata: JSON.parse(row.metadata_json), publicEvents };
     } finally { db.close(); }
   };
 }
@@ -178,16 +190,20 @@ for (const agent of ['codex', 'claude', 'agy']) test(`${agent} saves replies bef
   assert.ok(Buffer.byteLength(LONG) > READ_BUDGET && Buffer.byteLength(LONG) < MAX_FRAME);
   const streamed = await run('delta');
   assert.equal(streamed.body, agent === 'claude' ? '  ' + LONG : LONG);
-  assert.deepEqual(streamed.metadata, { status: 'completed' });
+  assert.deepEqual(streamed.metadata, { status: 'completed', terminalId: 'terminal' });
   const delta = streamed.publicEvents.find(event => event.type === 'item.delta');
   assert.equal(delta.payload.text.length, preview);
   const final = await run('final');
   assert.equal(final.body, agent === 'agy' ? PARTS.join('') : LONG + (agent === 'claude' ? '<secret>' : ''));
-  assert.deepEqual(final.metadata, { status: 'completed' });
+  assert.deepEqual(final.metadata, { status: 'completed', terminalId: 'terminal' });
   const finalItem = final.publicEvents.findLast(event => event.type === 'item.upsert' && event.payload.kind === 'agent-message');
   assert.equal(finalItem.payload.content.text.length, preview);
   assert.ok(!JSON.stringify(final.publicEvents).includes(SYNTHETIC_KEY));
-  if (agent === 'codex') assert.equal((await run('turn-items')).body, PARTS.join(''));
+  if (agent === 'codex') {
+    assert.equal(streamed.model, 'provider-model');
+    assert.equal(final.model, 'rerouted-model');
+    assert.equal((await run('turn-items')).body, PARTS.join(''));
+  }
   if (agent === 'claude') {
     const samePreview = await run('same-preview');
     assert.equal(samePreview.body, SAME_PREVIEW + '一\n\n' + SAME_PREVIEW + '二');
@@ -198,4 +214,49 @@ for (const agent of ['codex', 'claude', 'agy']) test(`${agent} saves replies bef
   assert.equal(lost.metadata.possiblyIncomplete, true);
   assert.equal(lost.metadata.status, agent === 'claude' ? 'unknown' : 'completed');
   if (agent !== 'claude') assert.ok(lost.publicEvents.some(event => event.type === 'item.dropped'));
+});
+
+for (const [agent, transport] of [['claude', 'claude-sdk'], ['codex', 'codex-app-server'], ['agy', 'agy-acp']]) {
+  test(`${agent} reconciles an accepted input with its final provider observation`, async () => {
+    const project = { id: 'project' }, spec = { agent, owner: 'gui', projectId: project.id, terminalId: 'terminal', runtimeSessionId: 'runtime' };
+    const saved = [], { rememberNativeInput, observeNativeMemory } = createShellEvents({ store: { projects: [project] }, promptText,
+      recordMemoryRound: (_project, _cwd, { entries }) => saved.push(...entries) });
+    const text = 'Accepted text before the provider record';
+    const observe = (type, payload, extra = {}) => observeNativeMemory(spec, { type, payload, transport, receivedAtMs: 1700000000000,
+      providerSessionId: 'provider', turnId: 'turn', ...extra });
+    rememberNativeInput(spec, { text, clientMessageId: 'client' }, 'owner');
+    observe('input.receipt', { clientMessageId: 'client', status: 'queued' });
+    observe('input.receipt', { clientMessageId: 'client', status: 'queued' });
+    await Promise.resolve();
+    assert.deepEqual(saved.map(row => [row.provider_session_id, row.kind, row.body]), [['provider', 'owner_ask', text]]);
+    const provisionalId = saved[0].id;
+    observe('turn.started', { clientMessageId: 'client', origin: 'user' });
+    const confirmed = { kind: 'user-message', status: 'completed', content: { text, clientMessageId: 'client' } };
+    observe('item.upsert', confirmed, { itemId: agent === 'claude' ? 'client' : 'provider-item', occurredAtMs: 1700000000001 });
+    observe('input.receipt', { clientMessageId: 'client', status: 'consumed' });
+    observe('item.upsert', confirmed, { itemId: agent === 'claude' ? 'client' : 'provider-item', occurredAtMs: 1700000000001 });
+    await Promise.resolve();
+    assert.equal(saved.length, 2);
+    assert.notEqual(saved[1].id, provisionalId);
+    assert.equal(saved[1].provisional_id, provisionalId);
+    assert.equal(saved[1].body, saved[0].body);
+    assert.equal(saved[1].turn_id, 'turn');
+  });
+}
+
+test('a fresh Claude SDK session flushes its accepted input as soon as the provider identity arrives', async () => {
+  const project = { id: 'project' }, spec = { agent: 'claude', owner: 'gui', projectId: project.id, runtimeSessionId: 'runtime' };
+  const saved = [], { rememberNativeInput, observeNativeMemory } = createShellEvents({ store: { projects: [project] },
+    recordMemoryRound: (_project, _cwd, { entries }) => saved.push(...entries) });
+  const text = 'First input of a fresh session';
+  rememberNativeInput(spec, { text, clientMessageId: 'client' }, 'owner');
+  const event = { transport: 'claude-sdk', receivedAtMs: 1700000000000, providerSessionId: null, turnId: 'turn' };
+  observeNativeMemory(spec, { ...event, type: 'turn.started', payload: { origin: 'user', clientMessageId: 'client' } });
+  observeNativeMemory(spec, { ...event, type: 'input.receipt', payload: { clientMessageId: 'client', status: 'queued' } });
+  await Promise.resolve();
+  assert.deepEqual(saved.map(row => [row.kind, row.provider_session_id, row.body]), [['owner_ask', null, text]]);
+  observeNativeMemory(spec, { ...event, providerSessionId: 'provider', type: 'routing.updated', payload: { observed: { model: 'observed' } } });
+  await Promise.resolve();
+  assert.equal(saved[1].id, saved[0].id);
+  assert.deepEqual([saved[1].kind, saved[1].provider_session_id, saved[1].body], ['session_input', 'provider', text]);
 });

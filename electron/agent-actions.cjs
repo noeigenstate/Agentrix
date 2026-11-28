@@ -54,19 +54,24 @@ function mcpTool(name) {
   return match ? { server: match[1], tool: match[2] } : null;
 }
 
-// The conductor's role tools (integration/role-tools.cjs) in each CLI's spelling, the same names src/shared/role-steps.ts roleToolOf reads.
+// The conductor's role tools and the project record tools beside them (integration/role-tools.cjs) in each CLI's spelling,
+// the same names src/shared/role-steps.ts roleToolOf reads; change both together.
 const ROLE_TOOLS = ['start_role', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'];
-const ROLE_NAMES = new Map(['agentrix', 'agentrix_role'].flatMap(server => ROLE_TOOLS.flatMap(tool =>
+const RECORD_TOOLS = new Set(['plan_task', 'update_task', 'record_commit', 'sync_ci', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
+  'file_history', 'check_result', 'my_task', 'update_my_task', 'finish_role']);
+const ROLE_NAMES = new Map(['agentrix', 'agentrix_role'].flatMap(server => [...ROLE_TOOLS, ...RECORD_TOOLS].flatMap(tool =>
   [`mcp__${server}__${tool}`, `${server}.${tool}`, `mcp_${server}_${tool}`].map(name => [name, tool]))));
 const word = value => (typeof value === 'string' && value.trim() ? clip(value, 240) : undefined);
-// A role call with the seat, title and run ids its arguments named (the reading view's RoleCall), or null for any other tool.
+// The arguments a step says, as src/shared/role-steps.ts roleCallOf reads them: the seat and title, a run id, or what a record step looks up.
+const CALL_FIELDS = ['seat', 'title', 'id', 'query', 'command', 'path'];
+// A role or record call with the arguments its step names (the reading view's RoleCall), or null for any other tool.
 function roleCall(name, input) {
   const call = ROLE_NAMES.get(name);
   if (!call) return null;
   input = input && typeof input === 'object' ? input : {};
-  const seat = word(input.seat), title = word(input.title), id = word(input.id);
+  const fields = CALL_FIELDS.map(key => [key, word(input[key])]).concat([['sha', word(input.sha) ?? word(input.commit_sha)]]).filter(([, value]) => value);
   const ids = Array.isArray(input.ids) ? input.ids.map(word).filter(Boolean) : [];
-  return { call, ...(seat && { seat }), ...(title && { title }), ...(id && { id }), ...(ids.length && { ids }) };
+  return { call, ...Object.fromEntries(fields), ...(ids.length && { ids }) };
 }
 // One run of a role call's result, cut to what its step says: who, which task, its state and end reason, whether it waits on an answer,
 // and startSeconds, whose presence marks a run that a wait saw change.
@@ -80,15 +85,17 @@ function roleRow(row) {
 const ROLE_RUNS = value => Array.isArray(value) ? value.map(roleRow) : Array.isArray(value?.roles) ? { roles: value.roles.map(roleRow) } : roleRow(value);
 // Codex's script tool heads what the script printed with these lines.
 const SCRIPT_HEAD = /^(?:Script \w+|Wall time [\d.]+ seconds|Output:)$/;
-// What a role call returned, for its step: the runs it named as JSON (ROLE_RUNS), or for a failed call the first line of its message.
-// result: the tool_result content or the Codex output, a string or text parts. Nothing else of the result is kept.
-function roleOutput(result, failed) {
+// What a role call returned, for its step: the runs it named as JSON (ROLE_RUNS), for a record call only { available: false } when the project record
+// could not be reached, or for a failed call the first line of its message.
+// result: the tool_result content or the Codex output, a string or text parts. call: the step's role call. Nothing else of the result is kept.
+function roleOutput(result, failed, call) {
   const texts = (typeof result === 'string' ? [result] : Array.isArray(result) ? result.map(part => typeof part === 'string' ? part : part?.text) : [])
     .filter(text => typeof text === 'string');
   for (const text of texts) {
     let value; try { value = JSON.parse(text); } catch { continue; }
     // Codex can hand back the MCP result itself, its text parts inside content.
-    if (Array.isArray(value?.content)) return roleOutput(value.content, failed || value.isError === true);
+    if (Array.isArray(value?.content)) return roleOutput(value.content, failed || value.isError === true, call);
+    if (RECORD_TOOLS.has(call)) { if (value?.available === false) return JSON.stringify({ available: false }); continue; }
     const runs = value && typeof value === 'object' ? ROLE_RUNS(value) : null;
     if (runs) return JSON.stringify(runs);
   }
@@ -145,8 +152,8 @@ function scriptList(input, key) {
   const match = new RegExp(`(?:\\b${key}|"${key}"|'${key}')\\s*:\\s*\\[([^\\]]*)\\]`).exec(input);
   return match ? [...match[1].matchAll(new RegExp(LITERAL, 'g'))].map(item => literalValue(item[1])) : null;
 }
-// The arguments a script gave a role tool, as far as they are written out literally.
-const scriptRoleInput = rest => ({ seat: scriptString(rest, 'seat'), title: scriptString(rest, 'title'), id: scriptString(rest, 'id'), ids: scriptList(rest, 'ids') });
+// The arguments a script gave a role or record tool, as far as they are written out literally.
+const scriptRoleInput = rest => ({ ...Object.fromEntries([...CALL_FIELDS, 'sha', 'commit_sha'].map(key => [key, scriptString(rest, key)])), ids: scriptList(rest, 'ids') });
 // A call's first argument when it is a string: tools.apply_patch("*** Begin Patch\n*** Add File: …").
 function scriptArgument(input) {
   const match = new RegExp(`^\\s*${LITERAL}`).exec(input);

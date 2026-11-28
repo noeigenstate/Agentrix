@@ -9,7 +9,7 @@ const { StringDecoder } = require('node:string_decoder');
 const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { setImmediate } = require('node:timers');
 
-// Plain Node cannot read app.asar. Packaged and SSH helpers carry these same pure modules beside them.
+// Plain Node cannot read app.asar. Packaged and SSH helpers carry their runtime modules beside them.
 const bundled = module.agentrixRuntimeLayout === 'bundled';
 const runtime = path.join(__dirname, bundled || fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { TokenRates } = require(path.join(runtime, 'features/agents/token-rate.cjs'));
@@ -50,13 +50,22 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   'shared/reason.cjs', 'shared/reasons/claude.cjs', 'shared/reasons/dispatch.cjs', 'shared/reasons/term.cjs', 'shared/reasons/codex.cjs',
   'shared/agentrix-shims.cjs', 'shared/stdio-rpc.cjs', 'shared/native-events.cjs',
   'features/agy-acp/index.cjs', 'features/agy-acp/session.cjs', 'features/agy-acp/events.cjs', 'features/agy-acp/requests.cjs',
-  'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs',
-  'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs'];
-const runtimeFiles = () => ({
-  ...Object.fromEntries(RUNTIME_FILES.map(file => [file, fs.readFileSync(path.join(runtime, file), 'utf8')])),
-  'dispatch-outbox.cjs': fs.readFileSync(outboxFile, 'utf8'),
-  ...shimRuntimeFiles(),
-});
+  'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs'];
+const LOCAL_MEMORY_FILES = ['features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs'];
+
+function runtimeFiles() {
+  const shared = {
+    ...Object.fromEntries(RUNTIME_FILES.map(file => [file, fs.readFileSync(path.join(runtime, file), 'utf8')])),
+    'dispatch-outbox.cjs': fs.readFileSync(outboxFile, 'utf8'),
+    ...shimRuntimeFiles(),
+  };
+  // Local packaging enumerates the files. SSH sends the JSON projection, which keeps SQLite on the desktop.
+  const files = { ...shared };
+  for (const file of LOCAL_MEMORY_FILES) {
+    Object.defineProperty(files, file, { enumerable: true, get: () => fs.readFileSync(path.join(runtime, file), 'utf8') });
+  }
+  return Object.defineProperty(files, 'toJSON', { value: () => shared });
+}
 
 let loadedMemoryModules;
 function memoryModules() {
@@ -70,21 +79,54 @@ function memoryModules() {
 }
 
 const memoryUnavailable = reason => ({ available: false, reason });
+const isSshDispatch = env => env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' || isCarriedSshHelper();
 
-function openDispatchMemory(cwd, { env = process.env, dbPath, readOnly = false, dispatch = false } = {}) {
-  if (env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' || isCarriedSshHelper()) return memoryUnavailable('ssh_memory_on_desktop');
+function openDispatchMemory(cwd, { env = process.env, dbPath, readOnly = false, dispatch = false, waitForLock = !dispatch, existing = false } = {}) {
+  if (isSshDispatch(env)) return memoryUnavailable('ssh_memory_on_desktop');
   const modules = memoryModules();
   if (!modules) return memoryUnavailable('memory_modules_unavailable');
-  const location = dbPath ? { dbPath, dir: path.dirname(dbPath) } : modules.resolveDbPath(cwd, { create: !readOnly, canWrite: memoryWriteRoot });
+  const location = dbPath ? { dbPath, dir: path.dirname(dbPath) } : modules.resolveDbPath(cwd, { create: !readOnly && !existing, canWrite: memoryWriteRoot });
   if (!location) return memoryUnavailable('memory_db_unavailable');
-  if (dbPath && !readOnly && !memoryWriteRoot(location.dir)) return memoryUnavailable('memory_db_unavailable');
-  const db = modules.openMemoryDb(location.dbPath, { env, readOnly, drain: !dispatch, waitForLock: !dispatch });
-  if (dispatch && db.available) db.exec('PRAGMA synchronous=NORMAL');
-  return { available: db.available !== false, reason: db.reason, db, ...location,
-    reader: db.available === false ? null : modules.createMemoryReader(db),
+  if ((dbPath || existing) && !readOnly && !memoryWriteRoot(location.dir)) return memoryUnavailable('memory_db_unavailable');
+  let db, reason;
+  if (existing && !fs.existsSync(location.dbPath)) reason = 'memory_db_missing';
+  else {
+    db = modules.openMemoryDb(location.dbPath, { env, readOnly, drain: !dispatch, waitForLock });
+    reason = db.reason;
+    if (dispatch && !readOnly && db.available) {
+      try { db.exec('PRAGMA synchronous=NORMAL'); }
+      catch (error) {
+        db.close(); db = null;
+        if (!modules.isStorageError(error)) throw error;
+        reason = modules.isCorruption(error) ? 'memory_db_corrupt' : 'memory_db_unavailable';
+      }
+    }
+  }
+  return { available: !reason, reason, db, ...location,
+    reader: reason ? null : modules.createMemoryReader(db),
     writer: readOnly ? null : modules.createMemoryWriter(db, { spoolDir: location.dir }),
+    latestCiChecks: sha => modules.latestCiChecks(db, sha),
     deferWrites: () => modules.createMemoryWriter(null, { spoolDir: location.dir }),
-    close: () => db.close() };
+    pendingRunWrites: id => queuedRunWrites(location.dir, 'pending-writes', id),
+    close: () => db?.close() };
+}
+
+function queuedRunWrites(dir, queue, id) {
+  const ops = new Set();
+  const folder = path.join(dir, queue);
+  let files;
+  try { files = fs.readdirSync(folder, { withFileTypes: true }); }
+  catch { return ops; }
+  for (const file of files) {
+    if (!file.isFile() || !file.name.endsWith('.json')) continue;
+    try {
+      const { version, op, payload } = JSON.parse(fs.readFileSync(path.join(folder, file.name), 'utf8'));
+      const [input] = payload?.args ?? [];
+      const run = typeof input === 'string' ? input : input?.run_id ?? input?.runId;
+      if (version === 1 && run === id) ops.add(op);
+    } catch { /* A concurrent replay may already have moved this file. */ }
+  }
+  return ops;
 }
 
 function memoryWriteRoot(directory) {
@@ -102,7 +144,7 @@ function memoryWriteRoot(directory) {
 }
 
 function readCodeFingerprint(cwd, env = process.env, gitRoot) {
-  if (env.AGENTRIX_REMOTE_ROLE_TOOLS === '1') return null;
+  if (isSshDispatch(env)) return null;
   return memoryModules()?.codeFingerprint?.(cwd, gitRoot) ?? null;
 }
 
@@ -132,13 +174,19 @@ function dispatchMemoryWriter(memory, notice) {
 
 const briefMemoryBudget = small => small ? 1536 : 4096;
 
-function dispatchMemoryContext(memory, taskId, options, brief, notice, code_fingerprint) {
+function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_fingerprint) {
   if (!taskId || !memory?.reader) return '';
   try {
-    const input = { taskId, allow: options.allow, brief: brief.toString('utf8'), small: !!options.small, code_fingerprint };
-    const { markdown } = memory.reader.buildBriefContext({ ...input, small: true });
-    if (!markdown) return '';
-    return appendBriefRecords(memory, input, markdown);
+    const task = memory.reader.getMyTask({ runId: id, taskId });
+    if (!task || task.available === false) return '';
+    const text = brief.toString('utf8'), small = !!options.small;
+    const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
+    const footer = 'Use my_task, task_board, memory_search, file_history or check_result for details.';
+    const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450),
+      !small && briefTaskBoard(memory.db, taskId)].filter(Boolean);
+    const remaining = briefMemoryBudget(small) - Buffer.byteLength([...sections, '', footer].join('\n\n'));
+    sections.push(briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining));
+    return [...sections.filter(Boolean), footer].join('\n\n');
   } catch {
     notice('memory_write_unavailable', 'brief');
     return '';
@@ -153,10 +201,43 @@ function utf8Prefix(text, limit) {
   return buffer.toString('utf8', 0, end);
 }
 
-function appendBriefRecords(memory, { taskId, allow, brief, small, code_fingerprint }, markdown) {
-  const { reader, db } = memory;
-  const limit = briefMemoryBudget(small);
-  const files = [...allow, ...(brief.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
+function fitBriefItems(items, separator, limit) {
+  let used = 0, count = 0;
+  for (const item of items) {
+    const size = Buffer.byteLength(item) + (count ? Buffer.byteLength(separator) : 0);
+    if (used + size > limit) break;
+    used += size; count++;
+  }
+  return items.slice(0, count).join(separator);
+}
+
+function briefSection(heading, lines, limit) {
+  const title = '## ' + heading + '\n';
+  const content = fitBriefItems(lines, '\n', limit - Buffer.byteLength(title));
+  return content ? title + content : '';
+}
+
+function briefTask(task, allow, limit) {
+  const scope = fitBriefItems(allow, ', ', 210);
+  const lines = [
+    `- ${task.task_id} | ${task.status} | ${utf8Prefix(oneLine(task.title), 175)}`,
+    '- Allowed files ' + (allow.length ? scope || '(see my_task)' : '(no file changes)'),
+    ...(task.parent_task_id ? ['- Parent task ' + task.parent_task_id] : []),
+    ...task.depends_on.map(dep => `- Depends on ${dep.id} | ${dep.status} | ${dep.latest_commit ?? 'commit unknown'} | ${utf8Prefix(oneLine(dep.title), 100)}`),
+  ];
+  return briefSection('Your task', lines, limit);
+}
+
+function briefOwnerRules(reader, files, limit) {
+  const rules = reader.listActiveRules(files);
+  if (!Array.isArray(rules) || !rules.length) return '';
+  const heading = 'Owner rules';
+  const bodyLimit = limit - Buffer.byteLength('## ' + heading + '\n');
+  const lines = rules.map(rule => utf8Prefix('- ' + utf8Prefix(oneLine(rule.title), 150) + ': ' + utf8Prefix(rule.body, 650), bodyLimit).trimEnd());
+  return briefSection(heading, lines, limit);
+}
+
+function briefRelatedRecords(reader, { taskId, files, brief, small, code_fingerprint }, limit) {
   const count = small ? 1 : 2;
   const failures = reader.recentFailedChecks?.({ task_id: taskId, files, limit: count, code_fingerprint })?.checks ?? [];
   const bugs = reader.protectedBugs?.({ files, limit: count })?.bugs ?? [];
@@ -165,12 +246,7 @@ function appendBriefRecords(memory, { taskId, allow, brief, small, code_fingerpr
     ...bugs.map(bug => '- Fixed issue ' + utf8Prefix(bug.title, 110) + ' | ' + utf8Prefix(bug.protections.map(item => item.command).join(', '), 140)),
   ])];
   if (!small && lines.length < 5) lines.push(...briefFileHistory(reader, files, brief, taskId, 5 - lines.length));
-  const board = !small && db?.available ? briefTaskBoard(db, taskId) : '';
-  const relevant = lines.length ? '\n\n## Related checks and fixes\n' + utf8Prefix(lines.join('\n'), small ? 500 : 984) : '';
-  const footer = '\n\nUse my_task, task_board, memory_search, file_history or check_result for details.';
-  const added = board + relevant + footer;
-  const content = markdown.replace(/\n*Use my_task, task_board,[^\n]+$/, '');
-  return utf8Prefix(content, limit - Buffer.byteLength(added)).trimEnd() + added;
+  return briefSection('Related checks and fixes', lines, Math.min(small ? 530 : 1010, limit));
 }
 
 function briefTaskBoard(db, taskId) {
@@ -181,8 +257,8 @@ function briefTaskBoard(db, taskId) {
   if (!active.length) return '';
   const lines = active.map(({ id, seat, status, title, scope }) =>
     '- ' + id + ' | ' + (seat ?? 'unassigned') + ' | ' + status + ' | '
-    + utf8Prefix(JSON.parse(scope).join(', '), 110) + ' | ' + utf8Prefix(title.replace(/\s+/g, ' '), 125));
-  return '\n\n## Project tasks\n' + utf8Prefix(lines.join('\n'), 990);
+    + fitBriefItems(JSON.parse(scope), ', ', 110) + ' | ' + utf8Prefix(title.replace(/\s+/g, ' '), 125));
+  return briefSection('Project tasks', lines, 1010);
 }
 
 function briefFileHistory(reader, files, brief, taskId, limit) {
@@ -198,9 +274,15 @@ function briefFileHistory(reader, files, brief, taskId, limit) {
 function memoryRunInput(id, options, brief, head, startedAt) {
   return { run_id: id, task_id: options.taskId, parent_task_id: options.parentTaskId, depends_on: options.dependsOn,
     title: options.title, description: brief, brief_text: brief, role_type: options.role, task_kind: taskKind(options),
-    seat: options.seat ?? (options.taskId ? 'unknown' : null), agent: options.agent, requested_model: options.model, cwd: options.cwd, worktree_branch: head?.branch ?? null,
+    seat: options.seat ?? null, agent: options.agent, requested_model: options.model, cwd: options.cwd, worktree_branch: head?.branch ?? null,
     base_commit: head?.commit ?? null, allow: options.allow, read_only: isReadOnly(options), small: !!options.small, started_at: startedAt };
 }
+
+const memoryAdmissionFailures = new Map([
+  ['memory.task_already_running', 'This task already has a running role.'],
+  ['memory.unmet_dependency', 'A blocking dependency has not been handed back yet.'],
+  ['memory.unknown_record', 'The task, parent task, or a dependency could not be found.'],
+]);
 
 function startMemoryRun({ options, brief, head, env, id, openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, notice = () => {} }) {
   let memory;
@@ -212,22 +294,23 @@ function startMemoryRun({ options, brief, head, env, id, openMemory = openDispat
     const taskId = run?.task_id;
     const memoryRun = taskId || run?.spooled || run?.pending;
     const codeState = memoryRun ? fingerprint(options.cwd, env, memory?.gitRoot) : null;
-    const memoryContext = run?.available === false ? '' : dispatchMemoryContext(memory, taskId, options, brief, notice, codeState);
-    return { memory, writeMemory, taskId, memoryRun, memoryContext, codeState };
+    const memoryContext = run?.available === false ? '' : dispatchMemoryContext(memory, id, taskId, options, brief, notice, codeState);
+    const memorySeat = options.seat ?? run?.seat ?? (taskId ? memory?.reader?.getEntry({ entity_type: 'task', entity_id: taskId })?.data?.seat : null);
+    return { memory, writeMemory, taskId, memoryRun, memoryContext, codeState, memorySeat };
   } catch (error) {
     memory?.close?.();
     throw error;
   }
 }
 
-function memoryChange(before, after, dirtyBytes, changed, allow, readOnly) {
+function memoryChange(before, after, dirtyBytes, changed, allow, outOfScope) {
   if (!changed?.length) return null;
   let files;
   try { files = diffStatsBetween(before, after, dirtyBytes, changed); }
   catch { files = changed.map(file_path => ({ file_path, op: 'U', lines_added: null, lines_deleted: null })); }
   return {
-    change_kind: 'worker_diff', attribution_confidence: 'unknown',
-    files: files.map(file => ({ ...file, in_scope: readOnly ? null : matches(allow, file.file_path) && (!file.old_path || matches(allow, file.old_path)) })),
+    change_kind: 'worker_diff', attribution_confidence: 'proven', out_of_scope_count: outOfScope.length,
+    files: files.map(file => ({ ...file, in_scope: matches(allow, file.file_path) && (!file.old_path || matches(allow, file.old_path)) })),
   };
 }
 
@@ -705,11 +788,11 @@ function dispatchArguments(argv) {
   return { args, jsonl };
 }
 
-function scopeReport(checking, changed, outOfScope, readOnly, team) {
+function scopeReport(checking, changed, outOfScope, attributable, team) {
   if (!checking) return { state: 'off', count: 0, files: [] };
   if (changed === null) return { state: 'unchecked', count: 0, files: [], unavailable: team ? 'working-tree' : 'git' };
-  const files = readOnly ? changed : outOfScope;
-  const state = !files.length ? 'ok' : readOnly ? 'changed' : 'out-of-scope';
+  const files = attributable ? outOfScope : changed;
+  const state = !files.length ? 'ok' : attributable ? 'out-of-scope' : 'changed';
   return { state, count: files.length, files: files.slice(0, 10) };
 }
 
@@ -1071,9 +1154,34 @@ function reportReceiptStart(entry, emit) {
 }
 
 function reportReceiptEnd(entry, emit, lost = false) {
+  const reason = entry.legacy ? 'unknown' : lost ? 'lost' : entry.startFailed?.code === 'timeout' ? 'unconfirmed' : 'error';
   emit(entry.ended ?? detachedEnd(entry.id, { exitCode: entry.exitCode, out: entry.out,
-    source: entry.legacy ? 'legacy' : 'detached', reason: entry.legacy ? 'unknown' : lost ? 'lost' : 'error',
+    source: entry.legacy ? 'legacy' : 'detached', reason,
     warnings: lost ? [{ code: 'helper_lost' }] : [] }), !entry.ended ? legacyLine(entry, 'ended') : null);
+}
+
+function settleDetachedMemory(entry, reason, env, emit) {
+  if (typeof entry?.cwd !== 'string' || !path.isAbsolute(entry.cwd) || entry.ended || legacyLine(entry, 'ended')) return;
+  let memory;
+  try {
+    memory = openDispatchMemory(entry.cwd, { env, dispatch: true, existing: true });
+    if (!memory.writer) return;
+    const pending = queuedRunWrites(memory.dir, 'pending-writes', entry.id);
+    if (pending.has('finalizeRun')) return;
+    const record = memory.reader?.getEntry({ entity_type: 'run', entity_id: entry.id });
+    if (record?.data?.ended_at != null) return;
+    if (!record?.data && !pending.has('createRun')) {
+      if (memory.reader && record?.available !== false) return;
+      const archived = queuedRunWrites(memory.dir, 'recovery-writes', entry.id);
+      if (archived.has('finalizeRun') || !entry.memoryAdmitted && !archived.has('createRun')) return;
+    }
+    // Preserve the order of a queued admission, routing or wait before the handback.
+    const writer = pending.size ? memory.deferWrites() : memory.writer;
+    const result = writer.finalizeRun({ run_id: entry.id, reason, ended_at: Date.now(), exit_code: entry.exitCode || 1 });
+    if (result?.available === false) emit(dispatchEvent('notice', entry.id, { code: result.spooled ? 'memory_write_spooled' : 'memory_write_unavailable', detail: 'finalizeRun' }));
+  } catch (error) {
+    if (error.code !== 'memory.run_already_finalized') emit(dispatchEvent('notice', entry.id, { code: 'memory_write_unavailable', detail: 'finalizeRun' }));
+  } finally { memory?.close?.(); }
 }
 
 function detachedLaunchState(current, emit, onTiming, store, continued) {
@@ -1187,6 +1295,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     // A cached read after exit can predate the child's final rename. Only fresh disk state may authorize settlement.
     current = await store.update(id, { settled: true, exitCode: failure.code || 1 }, { unlessEnded: true }).catch(() => null)
       || read(id, { fresh: true }) || current;
+    settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'lost', env, emit);
   }
   if (current?.started || legacyLine(current, 'started') || current?.settled || failure) {
     return detachedLaunchState(current ?? { id }, emit, onTiming, store, announcedWait);
@@ -1199,6 +1308,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     const failure = startFailed(id, 'timeout', `admission not confirmed within ${timeout / 1000} s`);
     if (stopped) {
       current = await store.update(id, { settled: true, exitCode: 1, ...receiptEvent('startFailed', failure) }, { unlessEnded: true }).catch(() => null);
+      settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'unconfirmed', env, emit);
       if (current?.started || current?.ended || legacyLine(current, 'started')) return detachedLaunchState(current, emit, onTiming, store, announcedWait);
     } else {
       // Without evidence of exit the caller must retain the worker's worktree.
@@ -1250,7 +1360,7 @@ async function runDetached(file, deps = {}) {
     try { output(event); } catch { /* Planner output cannot interrupt signed events or worker cleanup. */ }
   };
   let ownerWaitSequence = 0, needsDecision = false;
-  const detached = { id, admitted: () => receipt({ admitted: true }),
+  const detached = { id, admitted: memoryAdmitted => receipt({ admitted: true, ...(memoryAdmitted && { memoryAdmitted }) }),
     ownerWaiting: (detail, menu = null) => {
       const ownerWait = menu ? `waiting on ${menu.kind} [${menu.id}]: ${menu.title}`
         + menu.options.map(({ number, label }) => ` · ${number}. ${label}`).join('')
@@ -1294,13 +1404,14 @@ function helperAlive(pid, entry) {
   });
 }
 
-async function waitDetached(options, { store = detachedRuns(options.cwd), observe, onTiming,
+async function waitDetached(options, { env = process.env, store = detachedRuns(options.cwd), observe, onTiming,
   alive = helperAlive, untilAny = false, signal, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
   const pending = new Set(options.ids); let unknown = false;
   let completed = false, observing = true;
   const done = () => !pending.size || (untilAny && (completed || unknown));
   const read = receiptReader(store, emit);
   const finish = (id, entry, lost = false) => {
+    if (lost || entry.startFailed?.code === 'timeout') settleDetachedMemory(entry, lost ? 'lost' : 'unconfirmed', env, emit);
     reportDetachedTiming(onTiming, entry);
     const line = legacyLine(entry, 'startFailed');
     if (!(entry.started || legacyLine(entry, 'started')) && (entry.startFailed || line)) {
@@ -1322,7 +1433,7 @@ async function waitDetached(options, { store = detachedRuns(options.cwd), observ
       if (await alive(entry.helperPid, entry) !== false || !observing) return;
       // The helper publishes settlement before closing its socket. The earlier read may have missed that write.
       const latest = read(id, { fresh: true });
-      if (latest !== undefined) finish(id, latest ?? entry, !latest?.settled);
+      if (latest !== undefined) finish(id, latest ?? entry, !latest?.settled && !latest?.ended && !legacyLine(latest, 'ended'));
     }));
     return done() || hasResult ? true : undefined;
   };
@@ -1348,13 +1459,13 @@ async function run(argv, deps = {}) {
   if (argv[0] === 'intercept') return require(path.join(shimDirectory, 'intercept.cjs')).intercept(argv.slice(1), { env });
   if (argv[0] === 'mcp') {
     const { serve, createRoleTools } = require('./role-tools.cjs');
-    return serve({ roles: createRoleTools({ env, engine: run, cleanup: true }) }).then(() => 0);
+    return serve({ roles: createRoleTools({ env, ssh: isSshDispatch(env), engine: run, cleanup: true }) }).then(() => 0);
   }
   if (argv[0] === 'mcp-role') {
     const [, runId, folder] = argv;
     const { createRoleResultTools, readRoleBinding, ROLE_RESULT_SERVER } = require('./role-artifacts.cjs');
     const { serve, createRoleMemoryTools } = require('./role-tools.cjs');
-    const ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' || isCarriedSshHelper();
+    const ssh = isSshDispatch(env);
     const binding = ssh ? null : await readRoleBinding(folder, runId).catch(() => null);
     const localModules = ssh ? null : memoryModules();
     const unavailable = !ssh && localModules && !localModules.isSqliteAvailable(env) ? 'node_sqlite_unavailable' : null;
@@ -1377,7 +1488,7 @@ async function run(argv, deps = {}) {
   if (argv[0] === 'stop') return stopWorker(argv, emit);
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
-      if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { emit, onTiming, untilAny, signal });
+      if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal });
       return await startDetached(argv, { env, emit, launch, source, onTiming, roleArtifacts });
     } catch (error) { return fail(error.message); }
   }
@@ -1410,7 +1521,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let interventions = 0, stops = 0, completedUsage = null, resumeSession = null, segmentConfirmed = false;
   let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed;
   let artifacts, localArtifacts, roleFolder, roleServer, roleConfig;
-  let memory, taskId, memoryRun, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
+  let memory, taskId, memoryRun, memorySeat, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
   const recordTreeStopFailure = error => { treeStopError ||= error; spawnError ||= error; };
   const stopFailureFor = reason => reason === 'killed' && treeStopError ? diagnosticLine(treeStopError.message) || 'Unknown error' : null;
@@ -1571,7 +1682,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   // A model reported after the start went out (app-server's turn can start before its session file names the model, or
   // the server reroutes) is sent on. Transcript-verified workers clear that observation when the next turn starts.
   const reroute = () => {
-    if (!started) return;
+    if (!started || endSent || memorySettled) return;
     if (segmentConfirmed) recordMemoryConfirmation();
     if (output.model === null && !worker.observedRouting) return;
     const route = output.routing();
@@ -1580,18 +1691,22 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     const routing = roleRouting();
     if (routing) detached?.routing?.(routing);
   };
-  let memoryRoute;
-  function recordMemoryConfirmation(confirmedAt) {
-    if (!memoryRun) return;
+  let memoryRoute, memoryConfirmedAt;
+  function recordMemoryConfirmation(confirmedAt, final = false) {
+    if (!memoryRun || memorySettled) return;
+    memoryConfirmedAt ??= confirmedAt;
     const { model, effort, fast } = output.memoryRouting();
+    // Keep the early dispatch receipt for adapters that confirm before reporting their first model.
+    if (worker.confirmMemoryWithFirstModel && (memoryRoute || model === 'unreported' && !final)) return;
     const evidence = { provider_session_id: output.sessionId, observed_model: model, effort, fast, routing_verdict: routeVerdict() };
     const serialized = JSON.stringify(evidence);
     if (!confirmedAt && memoryRoute === serialized) return;
     memoryRoute = serialized;
-    writeMemory('confirmRun', id, { ...evidence, confirmed_at: confirmedAt });
+    writeMemory('confirmRun', id, { ...evidence, confirmed_at: memoryConfirmedAt });
   }
   let lastMemoryWait = null;
   function ownerWaiting(detail, menu = null) {
+    if (memorySettled || endSent) return;
     detached?.ownerWaiting?.(detail, menu);
     const waiting = menu?.title || detail || null;
     if (memoryRun && waiting !== lastMemoryWait) writeMemory('updateRunWait', id, waiting);
@@ -1599,6 +1714,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
   function finishMemory(report, codeState, change, exitCode) {
     if (!memoryRun || memorySettled) return;
+    if (started && !memoryRoute) recordMemoryConfirmation(undefined, true);
     memorySettled = true;
     const at = performance.now();
     const payload = memoryFinalInput(id, taskId, { ...report, codeState, startCodeState, change, exitCode, measured: usage(),
@@ -1810,10 +1926,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     beforeGit = gitState(options.cwd);
     const taskBrief = fs.readFileSync(options.brief);
     let memoryContext;
-    if (!labMeter && env.AGENTRIX_REMOTE_ROLE_TOOLS !== '1' && !isCarriedSshHelper()) {
+    if (!labMeter && !isSshDispatch(env)) {
       const at = performance.now();
       const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit.head, env, id, openMemory, notice });
-      ({ memory, writeMemory, memoryRun, taskId, memoryContext, codeState: startCodeState } = admitted);
+      ({ memory, writeMemory, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
     }
     const repo = scoped || options.readOnly ? repoFiles(options.cwd) : undefined;
@@ -1821,6 +1937,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (scoped || options.readOnly) before = snapshot(options.cwd, repo);
     const checking = scoped || Boolean(before);
     const restoreRoot = scoped && !options.readOnly ? isolatedRoot(options.cwd) : null;
+    const exclusiveScope = () => Boolean(restoreRoot && !scopeRestoreBlocked);
     const dirtyBytes = new Map();
     let capturedBytes = 0;
     for (const { file } of (options.readOnly ? [] : before?.status ?? [])) {
@@ -1834,7 +1951,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     function restoreScope(files) {
       if (!files?.length) return;
-      if (scopeRestoreBlocked || !restoreRoot) { scopeRestoreReport = { code: 'scope_left_live', detail: true }; return; }
       let restored = 0, quarantine;
       const restoredNote = () => { scopeRestoreReport = { code: 'scope_restored', count: restored, quarantine }; };
       const preserveCurrent = (filename, file) => {
@@ -1889,7 +2005,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext });
     log = fs.createWriteStream(options.out + '.log');
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
-    detached?.admitted();
+    detached?.admitted(Boolean(taskId));
     async function openControl() {
       if (controlOpening || ending) return;
       controlOpening = true; controlAttemptAt = Date.now();
@@ -1934,9 +2050,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       artifacts = require('./role-artifacts.cjs');
       if (!roleArtifacts) localArtifacts = await artifacts.createRoleArtifacts();
       roleFolder = (roleArtifacts ?? localArtifacts).folder;
-      roleServer = artifacts.roleResultServer(__filename, id, roleFolder, env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' || isCarriedSshHelper());
+      roleServer = artifacts.roleResultServer(__filename, id, roleFolder, isSshDispatch(env));
       if (taskId && memory.dbPath) {
-        const binding = { runId: id, taskId, seat: options.seat ?? null, dbPath: memory.dbPath, cwd: options.cwd, gitRoot: memory.gitRoot };
+        const binding = { runId: id, taskId, seat: memorySeat ?? null, dbPath: memory.dbPath, cwd: options.cwd, gitRoot: memory.gitRoot };
         try { await artifacts.writeRoleBinding(roleFolder, binding); }
         catch { notice('memory_write_unavailable', 'role_binding'); }
       }
@@ -1998,6 +2114,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
     }
     function acceptNative(event) {
+      if (endSent || memorySettled) return;
       observePermission(event);
       if (event.providerSessionId) output.sessionId = event.providerSessionId;
       if (event.type === 'worker.notice' && !event.replay) {
@@ -2054,18 +2171,20 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       log.write(JSON.stringify(event) + '\n');
     }
     finalize = async result => {
-      const { after, changed, outOfScope } = inspectScope();
-      const change = memoryRun ? memoryChange(before, after, dirtyBytes, changed, options.allow, options.readOnly) : null;
+      const { after, changed, outOfScope: observedOutOfScope } = inspectScope();
+      const change = memoryRun && exclusiveScope() ? memoryChange(before, after, dirtyBytes, changed, options.allow, observedOutOfScope) : null;
+      let attributable = false;
       const restore = () => {
         checkBoard();
-        // A read-only worker has no approved writes. Tree snapshots and the board
-        // cannot tell shell writes apart from owner or peer edits, even in a linked worktree.
-        if (!options.readOnly) restoreScope(outOfScope);
+        // A tree snapshot cannot identify the author of edits in a shared checkout or during a read-only role.
+        attributable = exclusiveScope();
+        if (attributable) restoreScope(observedOutOfScope);
       };
       // Drain board notifications before taking the lock for the final exclusive check.
       await new Promise(resolve => setImmediate(resolve));
       try { if (team) await team.locked(restore); else restore(); }
       catch (error) { notice('scope_restore_failed', oneLine(error.message)); }
+      const outOfScope = attributable ? observedOutOfScope : null;
       await rejectDeferredControls();
       await receiptTail;
       const route = output.routing();
@@ -2101,14 +2220,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const bookkeeping = await recordTeam({ answer, findings, header, reason });
       await inputTail.catch(() => {});
       if (!team) { try { recordFindings(options, findings ?? answer, header, id); } catch {} }
-      const filesChanged = options.readOnly ? changed : null;
-      const scope = scopeReport(checking, changed, outOfScope, options.readOnly, team);
+      const scope = scopeReport(checking, changed, outOfScope, attributable, team);
       const exitCode = Number.isInteger(result.code) ? (result.code === 0 && unconfirmed ? 1 : result.code) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
-      if (change) {
-        if (restoreRoot && !scopeRestoreBlocked && !options.readOnly) change.attribution_confidence = 'proven';
-        change.out_of_scope_count = options.readOnly ? null : outOfScope?.length ?? null;
-      }
-      finishMemory({ result: roleResult, answer, reason, needsDecision }, codeState, change, exitCode);
+      finishMemory({ result: roleResult, answer, reason, needsDecision }, codeState, attributable ? change : null, exitCode);
       const measured = usage(), { outputTokens, activeMs } = measured;
       const rate = outputTokens !== null && activeMs > 0 ? { outputTokens, activeMs } : null;
       const stopFailure = stopFailureFor(reason);
@@ -2118,7 +2232,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
         ...(outOfScope?.length ? { outOfScope: outOfScope.slice(0, 50) } : {}), ...(refused.length && { refused }), ...(checks && { checks }),
         endedAt: Date.now() },
-      filesChanged));
+      attributable ? null : changed));
       endSent = true;
       ended({ exitCode, reason, rate, scope, bookkeeping, restore: scopeRestoreReport, needsDecision, resultSource,
         routing: worker.brokerMethod && !unconfirmed ? routeVerdict() : null, treeStopFailure: stopFailure });
@@ -2144,7 +2258,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         drained = new Promise(resolve => { drain = resolve; });
         const codeState = memory?.reader ? readCodeFingerprint(options.cwd, env, memory.gitRoot) : null;
         brief = briefOf(options, Buffer.from(messages.splice(0).map(text => `业主插话：${text}`).join('\n\n') + '\n\n继续执行当前任务。'), team,
-          { id, repo, before: checking ? before : undefined, memoryContext: dispatchMemoryContext(memory, taskId, options, taskBrief, notice, codeState) });
+          { id, repo, before: checking ? before : undefined, memoryContext: dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState) });
       }
       if (controlClient || usesAppServer || sshRuntime) {
         if (killed) throw new Error('Dispatch interrupted before launch');
@@ -2277,7 +2391,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1);
         if (messages.length && (result.code === 0 || segmentStopped) && !killed && !noResume && !spawnError && output.sessionId) {
           const { changed, outOfScope } = inspectScope();
-          if (checking && (changed === null || outOfScope.length)) break;
+          if (checking && (changed === null || outOfScope.length && exclusiveScope())) break;
           resumeSession = output.sessionId; controlClient?.close(); controlClient = null;
           // The rejected correction is known not to have executed; resume only that input, on the same billing path.
           if (!sshRuntime) {
@@ -2346,7 +2460,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (!messages.length || killed || noResume || unconfirmed || spawnError) break;
       if (checking) {
         const { changed, outOfScope } = inspectScope();
-        if (changed === null || outOfScope.length) break;
+        if (changed === null || outOfScope.length && exclusiveScope()) break;
       }
       resumeSession = output.sessionId;
     }
@@ -2354,6 +2468,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     clearInterval(inboxTimer); clearInterval(rateTimer);
     return await finalize(result);
   } catch (error) {
+    const refusal = memoryAdmissionFailures.get(error.code);
+    if (refusal) {
+      failed(refusal, 1, error.code);
+      return 1;
+    }
     if (finalize && child) {
       spawnError ||= error;
       notice('runtime_failed', oneLine(error.message));

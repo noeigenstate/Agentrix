@@ -60,6 +60,7 @@ class RemoteFilesTest(unittest.TestCase):
         repo = MODULE_PATH.parent.parent
         script = "process.stdout.write(JSON.stringify(require('./integration/dispatch.cjs').runtimeFiles()))"
         modules = json.loads(subprocess.check_output([node, "-e", script], cwd=repo, encoding="utf-8"))
+        self.assertEqual([name for name in modules if name.startswith("features/memory/")], [])
         fake_node = Path(self.temp.name) / "fake-node"
         module = self.install_agy_usage_helper(fake_node, modules)
         self.assertEqual(module.read_text(encoding="utf-8"), modules["features/agy-acp/usage-reader.cjs"])

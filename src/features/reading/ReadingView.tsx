@@ -3,8 +3,6 @@ import { ArrowDown, Image as ImageIcon, Info, PaperPlaneRight, Stop } from '@pho
 import type { AgentCommand, ProjectTerminal } from '../../shared/types';
 import { leadRoutingFailure, leadRoutingNotices, leadRoutingPending, leadRoutingScope, leadRoutingSnapshot, pendingRoutingWords,
   routingNotice as formatRoutingNotice, subscribeLeadRouting, unverifiedSwitchWords } from '../../shared/lead-routing-notices.ts';
-import { actionText } from '../agents/action-text';
-import { roleLines, type RoleRuns, type SeatNames } from '../../shared/role-steps.ts';
 import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { beginScreenPaste, bindApproval, readScreen, useScreen } from '../terminal/terminal-screen';
@@ -51,11 +49,9 @@ import { AgentCommandRun } from './AgentCommandRun';
 import { QuoteChip } from './ReadingQuote';
 import { quoteExcerpt, withQuote, type MessageQuote } from './message-quote';
 
-import { ConversationDecorations, ConversationFeed } from './ConversationFeed';
+import { ConversationDecorations, ConversationFeed, StepLabel } from './ConversationFeed';
 export { Markdown } from './Markdown';
 export { groupSummary } from './ResultCard';
-// A terminal's working step names only its tool (main keeps no role call's arguments for it), so a role call reads with no role or task named.
-const NO_NAMES: SeatNames = new Map(), NO_RUNS: RoleRuns = new Map();
 
 // The draft's way across a run-mode switch, bound to this terminal by the grid (this view never reaches the bridge): `offer` states the draft as it
 // is now, `incoming` is a draft the previous session left for this one and `take` hands it over once, `locked` is main holding the draft while
@@ -136,6 +132,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const entries = useMemo(() => conversationEntries.filter(entry => !entry.queued && !hidden?.has(entry.id) && notices.get(entry.id) !== null),
     [conversationEntries, hidden, notices]);
   const roundEntries = useMemo(() => notices.size ? entries.filter(entry => !notices.has(entry.id)) : entries, [entries, notices]);
+  const steps = useMemo(() => entries.flatMap(entry => entry.tool ? [entry.tool] : []), [entries]);
   const { pending, echo, cancelEcho } = usePendingPrompts(terminal.id, readingSession, conversationEntries, thread);
   // Queued records wait after the active turn, with or without a renderer echo. They never start a new agent turn.
   const cards = useMemo(() => pendingPromptCards(pending, conversationEntries.filter(entry => !hidden?.has(entry.id))), [pending, conversationEntries, hidden]);
@@ -991,7 +988,9 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     // Without a choice to answer here (one the reading view cannot lay out), the terminal is a click away.
     : hasChoice && state.message != null ? <div className="reading-status is-waiting" role="status"><span>{t('等待你确认：{message}', { message: state.message })}</span>
       {!screen.choice && <button type="button" className="text-button" onClick={onShowTerminal}>{t('切换到终端')}</button>}</div>
-    : shownWorking ? <WorkingLine key={terminal.sessionId} agent={kind} label={terminal.action ? roleLines(terminal.action, NO_NAMES, NO_RUNS, t)?.[0] ?? t('正在{step}', { step: actionText(terminal.action) }) : t('{agent} 正在思考', { agent })} />
+    // A role call names its role and task here as in the feed (a wait or stop names only the run, which earlier calls told).
+    : shownWorking ? <WorkingLine key={terminal.sessionId} agent={kind}
+      label={terminal.action ? <StepLabel tool={terminal.action} projectId={projectId} steps={steps} /> : t('{agent} 正在思考', { agent })} />
     : null;
   // The latest round once it has ended gets its status above the result and its actions under it; nothing while the agent
   // works or waits, and nothing for earlier rounds.

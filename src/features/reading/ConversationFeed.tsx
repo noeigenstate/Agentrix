@@ -1,15 +1,15 @@
 import { createContext, Fragment, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { CaretDown, CaretUp, Robot } from '@phosphor-icons/react';
-import type { ConversationEntry, GeneratedPicture } from '../../shared/types';
+import type { AgentActionBrief, ConversationEntry, GeneratedPicture } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { t } from '../../shared/i18n';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { modelName } from '../../shared/model-name.ts';
 import { routingNotice, type LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
-import { roleLines, roleOf, roleRuns, type RoleRuns } from '../../shared/role-steps.ts';
+import { recordedStep, roleLines, roleOf, roleRuns, type RoleRuns } from '../../shared/role-steps.ts';
 import { useSeatNames } from '../../shared/useSeatNames.ts';
-import { stepVerb } from '../agents/action-text';
+import { actionText, stepVerb } from '../agents/action-text';
 import { showPopup } from '../files/file-popup.ts';
 import { withoutDelivery } from '../home/delivery.ts';
 import { Markdown } from './Markdown';
@@ -142,6 +142,11 @@ function RoleLines({ tool, projectId, runs, children }: { tool: Tool; projectId:
 export function RoleStepLabel({ tool, projectId, runs }: { tool: Tool; projectId: string; runs: RoleRuns }) {
   return <RoleLines tool={tool} projectId={projectId} runs={runs}>{(line, index) => index ? null : line}</RoleLines>;
 }
+// A terminal working line's words for the step in hand: a role call as the feed says it, from the conversation's steps, any other step by what it does.
+export function StepLabel({ tool, projectId, steps }: { tool: AgentActionBrief; projectId: string; steps: readonly AgentActionBrief[] }) {
+  const runs = useMemo(() => roleRuns(steps), [steps]), step = recordedStep(tool, steps);
+  return roleOf(step) ? <RoleStepLabel tool={{ failed: false, ...step }} projectId={projectId} runs={runs} /> : <>{t('正在{step}', { step: actionText(step) })}</>;
+}
 
 function ToolGroup({ entries, live, projectId, runs, hideToolOutput = false, onError }: {
   entries: ConversationEntry[]; live: boolean; projectId: string; runs: RoleRuns; hideToolOutput?: boolean; onError: (message: string) => void;
@@ -170,13 +175,13 @@ function ToolGroup({ entries, live, projectId, runs, hideToolOutput = false, onE
       // A role call reads as what its role does, a line for each role a wait returned; the JSON it returned is never shown, a failure keeps one reason.
       const tool = entry.tool!, role = !!roleOf(tool), quiet = role || hideToolOutput && quietOutput(entry);
       const output = quiet ? '' : tool.output || '', reason = quiet && tool.failed ? failureReason(tool.output || '') : '';
-      const step = (key: string, head: ReactNode) => <li key={key} className={`${tool.done ? '' : 'is-running'} ${tool.failed ? 'is-failed' : ''} reading-tool-${tool.kind}`}>
+      const step = (key: string, head: ReactNode) => <li key={key} className={`${tool.done ? '' : 'is-running'} ${tool.failed ? 'is-failed' : ''} reading-tool-${tool.kind}${role ? ' is-role' : ''}`}>
         <StepState running={!tool.done} failed={tool.failed} unconfirmed={unconfirmed(tool)} filled />
         {head}{tool.detail && <small title={tool.detail}><PathText text={tool.detail} /></small>}
         {reason && <small className="reading-tool-reason" title={reason}>{reason}</small>}
         {output && <pre className="reading-tool-output">{output}</pre>}
       </li>;
-      return role ? <RoleLines key={entry.id} tool={tool} projectId={projectId} runs={runs}>{(line, index) => step(`${entry.id}:${index}`, <b>{line}</b>)}</RoleLines>
+      return role ? <RoleLines key={entry.id} tool={tool} projectId={projectId} runs={runs}>{(line, index) => step(`${entry.id}:${index}`, <b title={line}>{line}</b>)}</RoleLines>
         : [step(entry.id, <><b>{stepVerb(tool)}</b><code title={tool.target}><PathText text={tool.target} literal={tool.kind === 'read' || tool.kind === 'edit'} /></code></>)];
     })}</ul>}
     {drawing && <ImageProgress step={drawing.id} />}

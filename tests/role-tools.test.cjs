@@ -189,7 +189,7 @@ test('start_role resolves a developer specialty through its enabled base seat', 
   });
   const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
   const started = await tools.start_role({ seat: 'developer/frontend', title: 'Inspect', brief: 'Read the code', readOnly: true });
-  assert.deepEqual(started, { id: 'run-1', seat: 'developer/frontend',
+  assert.deepEqual(started, { id: 'run-1', seat: 'developer/frontend', title: 'Inspect',
     started: 'codex model gpt-6.2-sol effort high fast unreported · routing ok · pid 7 session synthetic' });
 });
 

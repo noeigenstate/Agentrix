@@ -85,10 +85,12 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 `;
 
 async function fixture(t, { agent = 'codex', descendant = false, badSession = false, outsideScope = false, readOnly = false, untimedRound = null, closeWithSignal = false } = {}) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-owner-dispatch-'))), repo = path.join(root, 'repo');
-  fs.mkdirSync(path.join(repo, 'src'), { recursive: true }); fs.writeFileSync(path.join(repo, '.gitignore'), '.dispatch/\n'); fs.writeFileSync(path.join(repo, 'src/a.js'), 'base');
-  const git = args => execFileSync('git', args, { cwd: repo, stdio: 'ignore', windowsHide: true });
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-owner-dispatch-'))), main = path.join(root, 'repo');
+  fs.mkdirSync(path.join(main, 'src'), { recursive: true }); fs.writeFileSync(path.join(main, '.gitignore'), '.dispatch/\n'); fs.writeFileSync(path.join(main, 'src/a.js'), 'base');
+  const git = args => execFileSync('git', args, { cwd: main, stdio: 'ignore', windowsHide: true });
   git(['init', '-q']); git(['add', '-A']); git(['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'base']);
+  const repo = outsideScope ? path.join(root, 'exclusive') : main;
+  if (outsideScope) git(['worktree', 'add', '-qb', 'fixture-role', repo]);
   const team = projectTeam(repo, true), events = [], server = await createEventServer(event => events.push(event));
   const worker = path.join(root, 'worker.cjs'), brief = path.join(root, 'brief.md'), out = path.join(repo, '.dispatch/answer.md');
   fs.mkdirSync(path.dirname(out)); fs.writeFileSync(worker, fakeWorker); fs.writeFileSync(brief, 'Original synthetic scope.');

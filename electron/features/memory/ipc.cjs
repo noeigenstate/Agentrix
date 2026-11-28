@@ -1,9 +1,11 @@
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { stat } = require('node:fs/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
 const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
 
 const QUIT_LIMIT = 1500;
+const LEGACY_IMPORT_VERSION = 2;
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
 const unavailable = () => ({ available: false, reason: 'memory_unavailable' });
 
@@ -134,12 +136,14 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     }
     const { dbPath, dir } = location, spoolDir = scope.remote ? path.join(dir, path.basename(dbPath, '.db')) : dir;
     const backupDir = path.join(spoolDir, 'backups');
-    let db = dbs.get(dbPath);
+    let db = dbs.get(dbPath), fresh = false;
     if (db?.available === false) { db.close(); dbs.delete(dbPath); db = undefined; }
     if (!db) {
       db = storage.openMemoryDb(dbPath, { quickCheck: true, backupDir, spoolDir });
       if (db.available) {
         dbs.set(dbPath, db);
+        fresh = true;
+        void backups.watch(dbPath);
         if (db.spoolResult?.applied) backups.markDirty(dbPath);
       } else if (db.reason === 'memory_db_corrupt' && !repairs.has(dbPath)) {
         const repair = rebuildFromBackup(dbPath, backupDir, { ...legacySources(scope, location), spoolDir });
@@ -147,7 +151,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
         void repair.catch(() => {}).finally(() => repairs.delete(dbPath));
       }
     }
-    return { db, location, spoolDir };
+    return { db, location, spoolDir, fresh };
   };
 }
 
@@ -184,17 +188,47 @@ function writeMemoryBatch(storage, applySpoolOperation, db, spoolDir, data) {
   return { available: true };
 }
 
-function createMemoryOperations(userData, modules) {
-  const { storage, applySpoolOperation, createMemoryWriter, createMemoryReader, createBackupScheduler,
-    rebuildFromBackup, importLegacyProject, provesOwnerTaskAction } = modules;
-  const dbs = new Map(), gitJobs = new Map(), imports = new Map();
-  const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
-  const legacySources = (scope, location) => ({
+function createLegacyImports(userData, importLegacyProject, backups) {
+  const pending = new Map();
+  const sources = (scope, location) => ({
     archiveFile: path.join(userData, 'memory', createHash('sha1').update(scope.remote || process.platform !== 'win32' ? scope.folder : scope.folder.toLowerCase())
       .digest('hex').slice(0, 20) + '.jsonl'),
     teamDir: location.teamDir,
+    archiveRoot: scope.remote ? null : location.gitRoot ?? scope.cwd,
   });
-  const open = createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources });
+  function refresh(db, scope, location) {
+    const legacy = sources(scope, location);
+    const key = 'desktop.legacy:' + path.basename(legacy.archiveFile);
+    const jobKey = JSON.stringify([db.dbPath, key]);
+    if (!pending.has(jobKey)) {
+      const job = (async () => {
+        const info = await stat(legacy.archiveFile, { bigint: true }).catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        const fileStamp = info && [info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String);
+        const stamp = JSON.stringify([LEGACY_IMPORT_VERSION, legacy.archiveRoot, fileStamp]);
+        if (db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value === stamp) return;
+        const result = await importLegacyProject(db, legacy);
+        if (result?.available === false) return;
+        db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+          .run(key, stamp, Date.now());
+        backups.markDirty(db.dbPath);
+      })().catch(() => {}).finally(() => pending.delete(jobKey));
+      pending.set(jobKey, job);
+    }
+    return pending.get(jobKey);
+  }
+  return { sources, refresh, flush: () => Promise.all(pending.values()) };
+}
+
+function createMemoryOperations(userData, modules) {
+  const { storage, applySpoolOperation, createMemoryWriter, createMemoryReader, createBackupScheduler,
+    rebuildFromBackup, importLegacyProject, provesOwnerTaskAction } = modules;
+  const dbs = new Map(), gitJobs = new Map();
+  const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
+  const imports = createLegacyImports(userData, importLegacyProject, backups);
+  const open = createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources: imports.sources });
 
   function gitSync(db, scope, writer) {
     if (!gitJobs.has(scope.cwd)) {
@@ -207,24 +241,10 @@ function createMemoryOperations(userData, modules) {
     return gitJobs.get(scope.cwd);
   }
 
-  async function handoff(db, scope, location, data) {
-    const legacy = legacySources(scope, location);
-    const key = 'desktop.legacy:' + path.basename(legacy.archiveFile);
-    if (!imports.has(key) && !db.prepare('SELECT 1 FROM meta WHERE key = ?').get(key)) {
-      const job = importLegacyProject(db, legacy).then(result => {
-        if (result?.available === false) return;
-        db.prepare('INSERT OR IGNORE INTO meta(key, value, updated_at) VALUES (?, ?, ?)').run(key, '1', Date.now());
-        backups.markDirty(db.dbPath);
-      }).catch(() => {}).finally(() => imports.delete(key));
-      imports.set(key, job);
-    }
-    if (imports.has(key)) await imports.get(key);
-    return createMemoryReader(db).buildHandoffContext(data);
-  }
-
   return async function operate(op, data, scope) {
     if (op === 'flush') {
       try {
+        await imports.flush();
         for (const [key, db] of dbs) if (db.available) backups.markDirty(key);
         await backups.flushAll(data);
       }
@@ -233,7 +253,8 @@ function createMemoryOperations(userData, modules) {
     }
     const opened = open(scope);
     if (!opened) return unavailable();
-    const { db, location, spoolDir } = opened;
+    const { db, location, spoolDir, fresh } = opened;
+    const legacy = db.available && (fresh || op === 'handoff') ? imports.refresh(db, scope, location) : null;
     if (op === 'write') {
       const result = writeMemoryBatch(storage, applySpoolOperation, db, spoolDir, data);
       if (result.available && (data.entries.length || data.change)) backups.markDirty(db.dbPath);
@@ -241,8 +262,14 @@ function createMemoryOperations(userData, modules) {
     }
     if (!db.available) return unavailable();
     const writer = createMemoryWriter(db, { spoolDir });
-    if (op === 'handoff') return handoff(db, scope, location, data);
-    if (op === 'git') return location.isGit ? gitSync(db, scope, writer) : { added: 0, head: null };
+    if (op === 'handoff') {
+      await legacy;
+      return createMemoryReader(db).buildHandoffContext(data);
+    }
+    if (op === 'git') {
+      await legacy;
+      return location.isGit ? gitSync(db, scope, writer) : { added: 0, head: null };
+    }
     if (op === 'ci') {
       if (!location.isGit) return { available: false, checksAdded: 0, reason: 'git_unavailable' };
       const result = await syncGitHubCi(db, scope.cwd, { ...data, writer });

@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { run } = require('../integration/dispatch.cjs');
+const { run, openDispatchMemory } = require('../integration/dispatch.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 
 async function until(predicate) {
@@ -147,11 +147,14 @@ for (const aliasPeer of [false, true]) test('N1: disjoint workers sharing a link
   fs.writeFileSync(x.writeGate, 'go'); fs.writeFileSync(y.writeGate, 'go');
   await until(() => fs.existsSync(x.written) && fs.existsSync(y.written));
   fs.writeFileSync(y.release, 'done'); assert.equal(await y.result, 0);
-  assert.match(y.stdout(), /OUT OF SCOPE: a\/base.txt, a\/new.txt.*left live/);
+  assert.equal(y.end().reason, 'exit');
+  assert.deepEqual(y.end().scope.files, ['a/base.txt', 'a/new.txt', 'b/base.txt', 'b/new.txt']);
+  assert.match(y.stdout(), /files changed during run: 4 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'a/base.txt'), 'utf8'), 'worker X edit');
   assert.equal(fs.readFileSync(path.join(f.linked, 'a/new.txt'), 'utf8'), 'worker X new');
   fs.writeFileSync(x.release, 'done'); assert.equal(await x.result, 0);
-  assert.match(x.stdout(), /OUT OF SCOPE: b\/base.txt, b\/new.txt.*left live/);
+  assert.equal(x.end().reason, 'exit');
+  assert.match(x.stdout(), /files changed during run: 4 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/base.txt'), 'utf8'), 'worker Y edit');
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/new.txt'), 'utf8'), 'worker Y new');
 });
@@ -164,7 +167,8 @@ test('overlapping workers keep in-scope skill edits and preserve peer changes', 
   fs.writeFileSync(x.writeGate, 'go'); fs.writeFileSync(y.writeGate, 'go');
   await until(() => fs.existsSync(x.written) && fs.existsSync(y.written));
   fs.writeFileSync(y.release, 'done'); assert.equal(await y.result, 0);
-  assert.match(y.stdout(), /OUT OF SCOPE: a\/base.txt, a\/new.txt.*left live/);
+  assert.equal(y.end().reason, 'exit');
+  assert.match(y.stdout(), /files changed during run: 3 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'skills/sample/SKILL.md'), 'utf8'), 'In-scope worker edit.');
   assert.equal(fs.readFileSync(path.join(f.linked, 'a/base.txt'), 'utf8'), 'peer edit');
   assert.equal(fs.readFileSync(path.join(f.linked, 'a/new.txt'), 'utf8'), 'peer new file');
@@ -177,7 +181,9 @@ for (const main of [false, true]) test(`N1: exclusive scope violations are quara
   const worker = f.start('exclusive', 'a/**',
     [['b/base.txt', 'worker violation'], ['b/new.txt', 'new worker violation'], ['skills/sample/SKILL.md', 'outside scope']], cwd);
   fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
-  assert.equal(await worker.result, 0); assert.match(worker.stdout(), /OUT OF SCOPE/);
+  assert.equal(await worker.result, 0);
+  assert.equal(worker.end().reason, main ? 'exit' : 'scope');
+  assert.match(worker.stdout(), main ? /files changed during run: 3 \(author unknown\)/ : /OUT OF SCOPE/);
   assert.equal(fs.readFileSync(path.join(cwd, 'b/base.txt'), 'utf8'), main ? 'worker violation' : 'original');
   assert.equal(fs.readFileSync(path.join(cwd, 'skills/sample/SKILL.md'), 'utf8'), main ? 'outside scope' : 'Original skill.');
   if (main) assert.equal(fs.readFileSync(path.join(cwd, 'b/new.txt'), 'utf8'), 'new worker violation');
@@ -187,6 +193,13 @@ for (const main of [false, true]) test(`N1: exclusive scope violations are quara
     assert.equal(fs.readFileSync(path.join(quarantine, 'b/new.txt'), 'utf8'), 'new worker violation');
     assert.equal(fs.readFileSync(path.join(quarantine, 'skills/sample/SKILL.md'), 'utf8'), 'outside scope');
     assert.equal(fs.existsSync(path.join(cwd, 'b/new.txt')), false); assert.match(worker.stdout(), /restored 3/);
+    const memory = openDispatchMemory(cwd, { readOnly: true });
+    try {
+      const entry = memory.reader.fileHistory({ path: 'b/new.txt' }).entries.find(row => row.run_id === worker.end().id);
+      assert.equal(entry.attribution_confidence, 'proven');
+      const file = entry.files.find(row => row.file_path === 'b/new.txt');
+      assert.deepEqual([file.op, file.lines_added, file.lines_deleted], ['A', 1, 0]);
+    } finally { memory.close(); }
   }
 });
 
@@ -194,7 +207,9 @@ for (const kind of ['unknown', 'nameless', 'replaced']) test(`N1: ${kind} board 
   const f = fixture(t); boardEvent(t, kind);
   const worker = f.start('uncertain-event', 'a/**', [['b/base.txt', 'unattributed edit']]);
   fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
-  assert.equal(await worker.result, 0); assert.match(worker.stdout(), /OUT OF SCOPE: .*left live/);
+  assert.equal(await worker.result, 0);
+  assert.equal(worker.end().reason, 'exit');
+  assert.match(worker.stdout(), /files changed during run: 1 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/base.txt'), 'utf8'), 'unattributed edit');
 });
 
@@ -233,7 +248,9 @@ test('N1: unavailable board history makes a linked worktree report-only', { time
   t.mock.method(fs, 'watch', () => { throw new Error('Synthetic watcher unavailable'); });
   const worker = f.start('uncertain', 'a/**', [['b/base.txt', 'uncertain author edit'], ['b/new.txt', 'uncertain author new']]);
   fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
-  assert.equal(await worker.result, 0); assert.match(worker.stdout(), /OUT OF SCOPE: .*left live/);
+  assert.equal(await worker.result, 0);
+  assert.equal(worker.end().reason, 'exit');
+  assert.match(worker.stdout(), /files changed during run: 2 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/base.txt'), 'utf8'), 'uncertain author edit');
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/new.txt'), 'utf8'), 'uncertain author new');
 });

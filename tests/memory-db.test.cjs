@@ -1,11 +1,14 @@
 const assert = require('node:assert/strict');
 const { execFile, execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { promisify } = require('node:util');
 require('./fixtures/team-isolation.cjs');
+const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { openMemoryDb, resolveDbPath, runInTx, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
 const { codeFingerprint, createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
@@ -143,15 +146,188 @@ test('an existing v1 database keeps its checks when the fingerprint evidence fie
     createMemoryWriter(original).recordChecks([{ id: 'old-check', command: 'test', status: 'pass', code_fingerprint: 'old-state' }]);
     original.exec('DROP INDEX idx_checks_state_failed; ALTER TABLE checks DROP COLUMN code_fingerprint_inferred; PRAGMA user_version=1');
   } finally { original.close(); }
-  const modern = openMemoryDb(filename, { waitForLock: false });
+  const started = performance.now(), modern = openMemoryDb(filename, { waitForLock: false });
+  const migrationMs = performance.now() - started;
   assert.equal(modern.available, true, modern.error);
   try {
+    assertLatency(t, 'Migration without waiting for another writer', migrationMs, 1000);
     const check = createMemoryReader(modern).findCheckResult({ command: 'test', code_fingerprint: 'old-state' });
     assert.equal(modern.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
     assert.equal(check.id, 'old-check');
     assert.equal(check.code_fingerprint_inferred, 0);
     assert.ok(fs.existsSync(path.join(dir, 'backups', 'memory.v1.pre-migrate.db')));
   } finally { modern.close(); }
+});
+
+test('a v3 database backs up duplicate active runs before closing the older ones', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  const original = openMemoryDb(filename);
+  try {
+    const write = createMemoryWriter(original);
+    const { task_id } = begin(write, 'Duplicate admission');
+    original.exec('DROP INDEX IF EXISTS idx_runs_active_task; PRAGMA user_version=3');
+    const insert = original.prepare("INSERT INTO runs(id,task_id,role_type,agent,started_at,answer_text) VALUES(?,?,'role','codex',?,?)");
+    const started = Date.now() + 1;
+    insert.run('previous', task_id, started, 'Preserve this record');
+    insert.run('surviving', task_id, started, null);
+  } finally { original.close(); }
+  const db = openMemoryDb(filename);
+  try {
+    assert.equal(db.available, true, db.error);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    assert.deepEqual(db.prepare('SELECT id FROM runs WHERE ended_at IS NULL').all().map(row => row.id), ['surviving']);
+    assert.equal(db.prepare("SELECT answer_text FROM runs WHERE id='previous'").get().answer_text, 'Preserve this record');
+    assert.equal(db.prepare("SELECT end_reason FROM runs WHERE id='previous'").get().end_reason, 'superseded');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM task_events WHERE id LIKE 'migration:duplicate-run:%'").get().n, 2);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    const backup = new DatabaseSync(path.join(dir, 'backups', 'memory.v3.pre-migrate.db'), { readOnly: true });
+    try {
+      assert.equal(backup.prepare('PRAGMA user_version').get().user_version, 3);
+      assert.equal(backup.prepare('SELECT count(*) AS n FROM runs WHERE ended_at IS NULL').get().n, 3);
+    } finally { backup.close(); }
+  } finally { db.close(); }
+});
+
+test('opening a v2 database merges proven reply copies and repairs old terminal IDs', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  const old = openMemoryDb(filename), at = 1_790_000_000_000;
+  const key = 'claude:session:' + createHash('sha1').update(at + '\nThe matching prompt').digest('hex').slice(0, 16);
+  const legacy = 'legacy:round:' + key + ':reply:archived';
+  const live = 'terminal:undefined:session:known:reply', input = 'terminal-in:undefined:session:prompt';
+  const unknown = 'terminal:undefined:session:unproven:reply';
+  const reply = 'A distinctive reply that remains searchable';
+  const insert = old.prepare(`INSERT INTO timeline(id,kind,speaker_kind,speaker_agent,provider_session_id,turn_id,body,files_json,
+    metadata_json,provenance,occurred_at,recorded_at,supersedes_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  try {
+    insert.run(legacy, 'legacy_round', 'orchestrator', 'claude', 'session', null, reply, '["old.cjs"]',
+      JSON.stringify({ key, part: 'reply' }), 'legacy_import', at, at, null);
+    insert.run(input, 'system_notice', 'unknown', null, 'session', 'known', 'The matching prompt', '[]', '{}', 'transcript_backfill', at, at, null);
+    insert.run(live, 'orchestrator_reply', 'orchestrator', null, 'session', 'known', reply, '["new.cjs"]', '{}', 'transcript_backfill', at + 10, at, null);
+    insert.run(unknown, 'orchestrator_reply', 'orchestrator', null, 'session', 'unproven', 'Other reply', '[]', '{}', 'transcript_backfill', at + 20, at, null);
+    insert.run('note', 'system_notice', 'system', null, null, null, 'Follow-up', '[]', '{}', 'system_recovery', at, at, legacy);
+    old.exec('PRAGMA user_version=2');
+  } finally { old.close(); }
+  const db = openMemoryDb(filename);
+  try {
+    const read = createMemoryReader(db), id = 'terminal:claude:session:known:reply';
+    assert.deepEqual(read.search({ query: 'distinctive reply' }).items.map(row => row.entity_id), [id]);
+    const entry = entity_id => read.getEntry({ entity_type: 'timeline', entity_id }).data;
+    assert.equal(entry(legacy).id, id);
+    assert.equal(entry(live).speaker_agent, 'claude');
+    assert.deepEqual(JSON.parse(entry(id).files_json), ['new.cjs', 'old.cjs']);
+    assert.equal(entry(input).id, 'terminal-in:claude:session:prompt');
+    assert.equal(entry(input).kind, 'session_input');
+    assert.equal(entry('note').supersedes_id, id);
+    assert.equal(entry(unknown).id, 'terminal:unknown:session:unproven:reply');
+    assert.equal(entry(unknown).speaker_agent, 'unknown');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM timeline').get().n, 4);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    const before = new DatabaseSync(path.join(dir, 'backups', 'memory.v2.pre-migrate.db'), { readOnly: true });
+    try {
+      assert.equal(before.prepare('PRAGMA user_version').get().user_version, 2);
+      assert.equal(before.prepare('SELECT count(*) AS n FROM timeline WHERE id IN (?,?)').get(live, legacy).n, 2);
+    } finally { before.close(); }
+    assert.throws(() => db.exec("DELETE FROM timeline WHERE id='note'"), /append-only/);
+  } finally { db.close(); }
+});
+
+test('v4 migration reclassifies captured inputs while preserving timeline links and sequence', t => {
+  const filename = path.join(makeDir(t), 'memory.db'), original = openMemoryDb(filename);
+  try {
+    original.exec(`
+      INSERT INTO timeline(seq,id,kind,speaker_kind,body,provenance,supersedes_id,occurred_at,recorded_at) VALUES
+        (1,'backfill','system_notice','unknown','Unattributed prompt in transcript','transcript_backfill',NULL,1,1),
+        (2,'native','system_notice','unknown','Native input','native_event','backfill',2,2),
+        (3,'system','system_notice','system','Known system prompt','transcript_backfill',NULL,3,3),
+        (4,'recovery','system_notice','unknown','Recovery notice','system_recovery',NULL,4,4),
+        (5,'owner','owner_ask','owner','Known owner prompt','ipc_send',NULL,5,5);
+      INSERT INTO timeline_aliases VALUES('old-backfill','backfill');
+      UPDATE sqlite_sequence SET seq=25 WHERE name='timeline';
+      PRAGMA user_version=4;
+    `);
+  } finally { original.close(); }
+
+  const db = openMemoryDb(filename, { waitForLock: false });
+  try {
+    const read = createMemoryReader(db), entry = entity_id => read.getEntry({ entity_type: 'timeline', entity_id }).data;
+    assert.equal(entry('old-backfill').kind, 'session_input');
+    assert.equal(entry('native').kind, 'session_input');
+    assert.equal(entry('native').supersedes_id, 'backfill');
+    assert.equal(entry('system').kind, 'system_notice');
+    assert.equal(entry('recovery').kind, 'system_notice');
+    assert.equal(entry('owner').kind, 'owner_ask');
+    assert.equal(entry('backfill').seq, 1);
+    assert.deepEqual(read.search({ query: 'unattributed prompt', kinds: ['timeline'] }).items.map(row => row.entity_id), ['backfill']);
+    const added = createMemoryWriter(db).appendTimeline({ kind: 'session_input', body: 'New prompt for search', provenance: 'native_event' });
+    assert.equal(added.seq, 26);
+    assert.equal(read.search({ query: 'new prompt' }).items[0].entity_id, added.id);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.throws(() => db.exec("UPDATE timeline SET body='changed' WHERE id='backfill'"), /append-only/);
+    const backup = new DatabaseSync(path.join(path.dirname(filename), 'backups', 'memory.v4.pre-migrate.db'), { readOnly: true });
+    try {
+      assert.equal(backup.prepare('PRAGMA user_version').get().user_version, 4);
+      assert.equal(backup.prepare("SELECT kind FROM timeline WHERE id='backfill'").get().kind, 'system_notice');
+    } finally { backup.close(); }
+  } finally { db.close(); }
+});
+
+test('CLI migration and later writes keep archived placeholders out of search', t => {
+  const filename = path.join(makeDir(t), 'memory.db'), original = openMemoryDb(filename);
+  try {
+    original.exec(`
+      INSERT INTO tasks(id,title,description,status,created_by,origin_source,created_at,updated_at) VALUES
+        ('archived-task','unknown','unreported','handed_back','legacy','legacy_journal',1,1),
+        ('live-task','Live literal','unknown','planned','orchestrator','live',1,1);
+      INSERT INTO runs(id,task_id,role_type,agent,brief_text,origin_source,ended_at) VALUES
+        ('archived-run','archived-task','test','codex','unknown','legacy_journal',1),
+        ('empty-run','archived-task','test','codex','','legacy_journal',1);
+      UPDATE search_keys SET title='unknown',body='unreported' WHERE entity_id='archived-task';
+      UPDATE search_keys SET title='unknown',body='unknown'||char(10)||char(10)||'[]' WHERE entity_id='archived-run';
+      UPDATE search_keys SET title='unknown',body=char(10)||char(10)||'[]' WHERE entity_id='empty-run';
+      PRAGMA user_version=4;
+    `);
+  } finally { original.close(); }
+
+  const db = openMemoryDb(filename, { waitForLock: false });
+  try {
+    const read = createMemoryReader(db);
+    const hits = query => read.search({ query, kinds: ['task', 'run'] }).items.map(row => row.entity_id);
+    assert.deepEqual(hits('unknown'), ['live-task']);
+    assert.deepEqual(hits('unreported'), []);
+    assert.deepEqual(hits('un'), ['live-task']);
+    const projected = id => ({ ...db.prepare('SELECT title,body FROM search_keys WHERE entity_id=?').get(id) });
+    assert.deepEqual(projected('empty-run'), { title: null, body: null });
+    db.exec(`
+      UPDATE tasks SET title='Archived title',updated_at=2 WHERE id='archived-task';
+      UPDATE runs SET answer_text='Useful result',brief_text='unreported' WHERE id='archived-run';
+    `);
+    assert.deepEqual(hits('unreported'), []);
+    assert.deepEqual(hits('useful result'), ['archived-run']);
+    assert.deepEqual(projected('empty-run'), { title: 'Archived title', body: null });
+    assert.equal(read.getEntry({ entity_type: 'task', entity_id: 'archived-task' }).data.description, 'unreported');
+  } finally { db.close(); }
+});
+
+test('later same-turn provider evidence repairs an already stored unknown reply', t => {
+  const { write, read } = memory(t);
+  const entry = { provider_session_id: 'session', turn_id: 'round', occurred_at: 100, kind: 'orchestrator_reply',
+    provenance: 'transcript_backfill', body: 'A single distinct reply' };
+  const outdated = 'terminal:undefined:session:round:reply', corrected = 'terminal:claude:session:round:reply';
+  assert.equal(write.appendTimeline({ ...entry, id: outdated }).id, 'terminal:unknown:session:round:reply');
+  write.appendTimeline({ ...entry, id: corrected, speaker_agent: 'claude' });
+  assert.deepEqual(read.search({ query: 'single distinct' }).items.map(row => row.entity_id), [corrected]);
+  assert.equal(read.getEntry({ entity_type: 'timeline', entity_id: outdated }).data.id, corrected);
+});
+
+test('search returns a usable first page when a result names many long paths', t => {
+  const { write, read } = memory(t);
+  const files = Array.from({ length: 20 }, (_, index) => 'generated/' + 'nested/'.repeat(140) + 'file-' + index);
+  write.appendTimeline({ id: 'many-paths', kind: 'orchestrator_reply', body: 'Searchable large change', provenance: 'native_event', files });
+  const result = read.search({ query: 'Searchable large' });
+  assert.deepEqual(result.items.map(row => row.entity_id), ['many-paths']);
+  assert.equal(result.has_more, false);
+  assert.ok(result.items[0].paths.every(file => files.includes(file)));
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 12 * 1024);
 });
 
 test('role completion keeps realization unverified and only the owner can accept', t => {
@@ -161,7 +337,8 @@ test('role completion keeps realization unverified and only the owner can accept
   assert.throws(() => write.updateMyTask({ ...binding, seat: 'reviewer' }, { status: 'waiting', note: 'Waiting' }), { code: 'memory.unbound_task' });
   assert.throws(() => write.updateMyTask(binding, { status: 'verified', note: 'Claim' }), { code: 'memory.role_status_forbidden' });
   assert.equal(write.updateMyTask(binding, { status: 'waiting', note: 'Waiting' }).status, 'waiting');
-  const result = { ...run, end_reason: 'exit', needs_decision_json: [], answer_text: 'Done', checks: [{ command: 'node --test', status: 'pass' }] };
+  const ended_at = Date.now() + 1;
+  const result = { ...run, end_reason: 'exit', ended_at, needs_decision_json: [], answer_text: 'Done', checks: [{ command: 'node --test', status: 'pass' }] };
   const end = write.finalizeRun(result);
   assert.equal(end.checks_written, 1);
   assert.equal(write.finalizeRun(result).checks_written, 0);
@@ -173,11 +350,11 @@ test('role completion keeps realization unverified and only the owner can accept
   const checkId = db.prepare('SELECT id FROM checks WHERE run_id=?').get(run.run_id).id;
   assert.throws(() => write.transitionTask({ kind: 'orchestrator' }, {
     task_id: run.task_id, status: 'verified', evidence_kind: 'check_pass', evidence_ref: 'missing-check',
-  }), { code: 'unverified_task' });
+  }), { code: 'memory.unverified_task' });
   write.transitionTask({ kind: 'orchestrator' }, { task_id: run.task_id, status: 'verified', evidence_kind: 'check_pass', evidence_ref: checkId });
   const proof = write.appendTimeline({
     task_id: run.task_id, kind: 'owner_acceptance', speaker_kind: 'owner', provenance: 'grade_ipc', body: 'Accepted',
-    metadata: { outcome: 'passed' },
+    occurred_at: ended_at + 1, metadata: { outcome: 'passed' },
   });
   write.transitionTask({ kind: 'owner' }, { task_id: run.task_id, status: 'accepted', evidence_kind: 'owner_grade', evidence_ref: proof.id });
   assert.equal(read.getMyTask(binding).realized_state, 'accepted');
@@ -274,7 +451,9 @@ test('initializing Git keeps queued writes when the standalone database has not 
 test('recent failures follow transitive dependencies and shared files, with summaries', t => {
   const { write, read } = memory(t);
   const a = begin(write, 'Base task');
+  write.finalizeRun({ ...a, reason: 'exit' });
   const b = begin(write, 'Middle task', { depends_on: [a.task_id] });
+  write.finalizeRun({ ...b, reason: 'exit' });
   const c = begin(write, 'Leaf task', { depends_on: [b.task_id] });
   const fileTask = begin(write, 'Other owner of a file');
   write.recordChange({ run_id: c.run_id, files: ['src/shared/leaf.cjs'] });

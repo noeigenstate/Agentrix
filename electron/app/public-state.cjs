@@ -1,7 +1,9 @@
 const { projectSvgForTheme } = require('../project-svg.cjs');
 
+// A role or record call keeps the short arguments its step names (agent-actions.cjs roleCall), so the working line can say it.
 function briefAction(action) {
-  return action ? { kind: action.kind, tool: action.tool, target: action.target, detail: action.detail, done: action.done, phrase: action.phrase, object: action.object } : null;
+  return action ? { kind: action.kind, tool: action.tool, target: action.target, detail: action.detail, done: action.done, failed: action.failed, phrase: action.phrase, object: action.object,
+    ...(action.role ? { role: action.role } : {}) } : null;
 }
 
 function terminalUsage(s, dispatchedOnly) {
@@ -118,4 +120,4 @@ function createPublicState(host) {
   return { findProject, folderOf, publicState, terminalIds, shownTerminalIds, reorderTerminals, disposeProjectTerminals };
 }
 
-module.exports = { createPublicState, terminalUsage };
+module.exports = { briefAction, createPublicState, terminalUsage };

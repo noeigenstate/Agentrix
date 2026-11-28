@@ -3,7 +3,9 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 5;
+const FULL_COMMIT_ID = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const WAL_TRUNCATE_BYTES = 8 * 1024 ** 2;
 const BUSY_TIMEOUT = 5000;
 const LOCK_RETRY = new Set(['ENOENT', 'EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY']);
 const waitCell = new Int32Array(new SharedArrayBuffer(4));
@@ -14,6 +16,77 @@ const isBusy = error => [5, 6].includes(sqliteCode(error));
 const FILE_ERRORS = new Set(['EACCES', 'EPERM', 'EBUSY', 'ENOENT', 'ENOSPC', 'EROFS', 'EMFILE', 'EIO', 'EEXIST', 'ENOTDIR', 'EISDIR', 'EXDEV']);
 const isStorageError = error => [3, 5, 6, 8, 10, 11, 13, 14, 15, 26].includes(sqliteCode(error))
   || FILE_ERRORS.has(error?.code);
+
+const sessionInputSources = ['transcript_backfill', 'native_event'];
+
+function normalizeTimelineKind(kind, speaker, provenance) {
+  return kind === 'system_notice' && speaker === 'unknown' && sessionInputSources.includes(provenance) ? 'session_input' : kind;
+}
+
+function timelineTable(name, sessionInput = false) {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+  seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  id                  TEXT NOT NULL UNIQUE,
+  kind                TEXT NOT NULL CHECK (kind IN (
+                        'owner_ask','orchestrator_reply','owner_intervention','owner_stop',
+                        'owner_acceptance','role_finding','decision','system_notice',
+                        'legacy_round','legacy_memory'${sessionInput ? ",'session_input'" : ''}
+                      )),
+  speaker_kind        TEXT NOT NULL CHECK (speaker_kind IN ('owner','orchestrator','role','system','unknown')),
+  speaker_seat        TEXT,
+  speaker_agent       TEXT,
+  speaker_model       TEXT,
+  provider_session_id TEXT,
+  turn_id             TEXT,
+  task_id             TEXT REFERENCES tasks(id),
+  run_id              TEXT REFERENCES runs(id),
+  title               TEXT,
+  body                TEXT NOT NULL,
+  files_json          TEXT NOT NULL DEFAULT '[]',
+  metadata_json       TEXT NOT NULL DEFAULT '{}',
+  provenance          TEXT NOT NULL CHECK (provenance IN (
+                        'ipc_send','hook_user_prompt','native_event','finish_role',
+                        'intervention_ipc','grade_ipc','transcript_backfill',
+                        'system_recovery','legacy_import','legacy_session_join'
+                      )),
+  supersedes_id       TEXT REFERENCES ${name}(id),
+  occurred_at         INTEGER,
+  recorded_at         INTEGER NOT NULL,
+  ${sessionInput ? "CHECK (kind <> 'session_input' OR speaker_kind = 'unknown')," : ''}
+  CHECK (occurred_at IS NOT NULL OR provenance IN ('legacy_import','legacy_session_join'))
+);`;
+}
+
+const TIMELINE_INDEXES = `
+CREATE INDEX IF NOT EXISTS idx_timeline_time ON timeline(occurred_at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_timeline_task ON timeline(task_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_timeline_kind ON timeline(kind, occurred_at DESC);
+`;
+
+const TIMELINE_ROUNDS = `
+CREATE TABLE IF NOT EXISTS timeline_aliases (
+  id TEXT PRIMARY KEY,
+  timeline_id TEXT NOT NULL REFERENCES timeline(id) ON UPDATE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_timeline_alias_target ON timeline_aliases(timeline_id);
+CREATE INDEX IF NOT EXISTS idx_timeline_session_turn ON timeline(provider_session_id, turn_id) WHERE provider_session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_timeline_supersedes ON timeline(supersedes_id) WHERE supersedes_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_timeline_archive_key ON timeline(json_extract(metadata_json, '$.key'))
+  WHERE kind='legacy_round' AND provenance='legacy_import' AND json_valid(metadata_json);
+`;
+
+const TIMELINE_TRIGGERS = `
+CREATE TRIGGER IF NOT EXISTS unindex_timeline_delete AFTER DELETE ON timeline BEGIN
+  DELETE FROM search_keys WHERE entity_type='timeline' AND entity_id=old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS unindex_timeline_id AFTER UPDATE OF id ON timeline WHEN old.id<>new.id BEGIN
+  DELETE FROM search_keys WHERE entity_type='timeline' AND entity_id=old.id;
+END;
+${['UPDATE', 'DELETE'].map(op => `
+CREATE TRIGGER protect_timeline_${op} BEFORE ${op} ON timeline
+  WHEN NOT EXISTS (SELECT 1 FROM meta WHERE key='memory.reconcile_timeline')
+  BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;`).join('')}
+`;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -233,36 +306,7 @@ CREATE TABLE IF NOT EXISTS bug_events (
   occurred_at  INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS timeline (
-  seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
-  id                  TEXT NOT NULL UNIQUE,
-  kind                TEXT NOT NULL CHECK (kind IN (
-                        'owner_ask','orchestrator_reply','owner_intervention','owner_stop',
-                        'owner_acceptance','role_finding','decision','system_notice',
-                        'legacy_round','legacy_memory'
-                      )),
-  speaker_kind        TEXT NOT NULL CHECK (speaker_kind IN ('owner','orchestrator','role','system','unknown')),
-  speaker_seat        TEXT,
-  speaker_agent       TEXT,
-  speaker_model       TEXT,
-  provider_session_id TEXT,
-  turn_id             TEXT,
-  task_id             TEXT REFERENCES tasks(id),
-  run_id              TEXT REFERENCES runs(id),
-  title               TEXT,
-  body                TEXT NOT NULL,
-  files_json          TEXT NOT NULL DEFAULT '[]',
-  metadata_json       TEXT NOT NULL DEFAULT '{}',
-  provenance          TEXT NOT NULL CHECK (provenance IN (
-                        'ipc_send','hook_user_prompt','native_event','finish_role',
-                        'intervention_ipc','grade_ipc','transcript_backfill',
-                        'system_recovery','legacy_import','legacy_session_join'
-                      )),
-  supersedes_id       TEXT REFERENCES timeline(id),
-  occurred_at         INTEGER,
-  recorded_at         INTEGER NOT NULL,
-  CHECK (occurred_at IS NOT NULL OR provenance IN ('legacy_import','legacy_session_join'))
-);
+${timelineTable('timeline')}
 
 CREATE TABLE IF NOT EXISTS rules (
   id               TEXT PRIMARY KEY,
@@ -307,9 +351,7 @@ CREATE INDEX IF NOT EXISTS idx_bugs_intro_change   ON bugs(introduced_by_change_
 CREATE INDEX IF NOT EXISTS idx_bugs_intro_commit   ON bugs(introduced_by_commit) WHERE introduced_by_commit IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_bugs_intro_task     ON bugs(introduced_by_task_id) WHERE introduced_by_task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_bug_files_path      ON bug_files(file_path, bug_id);
-CREATE INDEX IF NOT EXISTS idx_timeline_time       ON timeline(occurred_at DESC, seq DESC);
-CREATE INDEX IF NOT EXISTS idx_timeline_task       ON timeline(task_id, occurred_at DESC);
-CREATE INDEX IF NOT EXISTS idx_timeline_kind       ON timeline(kind, occurred_at DESC);
+${TIMELINE_INDEXES}
 CREATE INDEX IF NOT EXISTS idx_rules_active        ON rules(status, scope) WHERE status = 'active';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rules_key_ver ON rules(rule_key, version);
 
@@ -391,9 +433,10 @@ CREATE INDEX idx_search_keys_time ON search_keys(occurred_at DESC,id DESC);
 `;
 
 const documents = {
-  task: ['tasks', 'e.id', 'e.seat', 'e.updated_at', 'e.title', 'e.description', 'e.allow_globs_json'],
-  run: ['runs', 'e.task_id', 'e.seat', 'coalesce(e.ended_at, e.started_at)', 't.title',
-    "e.brief_text || char(10) || coalesce(e.answer_text, '') || char(10) || e.findings_json", 'e.allow_globs_json', 'LEFT JOIN tasks t ON t.id=e.task_id'],
+  task: ['tasks', 'e.id', 'e.seat', 'e.updated_at', searchText('e.title', 'e'), searchText('e.description', 'e'), 'e.allow_globs_json'],
+  run: ['runs', 'e.task_id', 'e.seat', 'coalesce(e.ended_at, e.started_at)', searchText('t.title', 't'),
+    `nullif(concat_ws(char(10), ${searchText('e.brief_text', 'e')}, ${searchText('e.answer_text', 'e')}, nullif(trim(e.findings_json), '[]')), '')`,
+    'e.allow_globs_json', 'LEFT JOIN tasks t ON t.id=e.task_id'],
   change: ['changes', 'e.task_id', 'e.seat', 'e.recorded_at', 'e.commit_subject', 'e.summary',
     '(SELECT json_group_array(name) FROM (SELECT file_path AS name FROM change_files WHERE change_id=e.id'
     + ' UNION SELECT old_path FROM change_files WHERE change_id=e.id AND old_path IS NOT NULL))'],
@@ -405,12 +448,23 @@ const documents = {
   rule: ['rules', 'NULL', 'e.proposed_by_seat', 'e.created_at', 'e.title', 'e.body', 'e.scope_paths_json'],
 };
 
-function indexSql(type, id) {
+function searchText(value, source) {
+  const trimmed = `trim(${value}, char(9)||char(10)||char(13)||' ')`;
+  return `CASE WHEN ${trimmed}='' OR (${source}.origin_source<>'live' AND ${trimmed} IN ('unknown','unreported')) THEN NULL ELSE ${value} END`;
+}
+
+function indexSql(type, filter = '1') {
   const [table, task, seat, at, title, body, paths, join = ''] = documents[type];
   return 'INSERT INTO search_keys(entity_type,entity_id,task_id,seat,occurred_at,title,body,paths)\n'
-    + "SELECT '" + type + "', e.id, " + [task, seat, at, title, body, paths].join(', ') + ' FROM ' + table + ' e ' + join + ' WHERE e.id=' + id
+    + "SELECT '" + type + "', e.id, " + [task, seat, at, title, body, paths].join(', ') + ' FROM ' + table + ' e ' + join + ' WHERE ' + filter
     + ' ON CONFLICT(entity_type,entity_id) DO UPDATE SET task_id=excluded.task_id,seat=excluded.seat,occurred_at=excluded.occurred_at,'
     + 'title=excluded.title,body=excluded.body,paths=excluded.paths';
+}
+
+function indexDocumentTriggers(type) {
+  const [table] = documents[type];
+  return ['INSERT', 'UPDATE'].map(event => `CREATE TRIGGER index_${type}_${event} AFTER ${event} ON ${table}
+    BEGIN ${indexSql(type, 'e.id=new.id')}; END;`).join('\n');
 }
 
 function indexTriggers() {
@@ -421,15 +475,11 @@ function indexTriggers() {
     'CREATE TRIGGER search_update AFTER UPDATE ON search_keys WHEN old.title IS NOT new.title OR old.body IS NOT new.body OR old.paths IS NOT new.paths'
     + ' BEGIN ' + remove + add + ' END;',
   ];
-  for (const [type, [table]] of Object.entries(documents)) {
-    for (const event of ['INSERT', 'UPDATE']) {
-      triggers.push('CREATE TRIGGER index_' + type + '_' + event + ' AFTER ' + event + ' ON ' + table + ' BEGIN\n' + indexSql(type, 'new.id') + ';\nEND;');
-    }
-  }
+  for (const type of Object.keys(documents)) triggers.push(indexDocumentTriggers(type));
   for (const [type, table] of [['bug', 'bug_files'], ['check', 'check_files'], ['change', 'change_files']]) {
     const parent = 'new.' + type + '_id';
     const defer = table === 'change_files' ? " WHEN NOT EXISTS (SELECT 1 FROM meta WHERE key='memory.defer_changed_paths')" : '';
-    triggers.push('CREATE TRIGGER index_' + table + ' AFTER INSERT ON ' + table + defer + ' BEGIN\n' + indexSql(type, parent) + ';\nEND;');
+    triggers.push('CREATE TRIGGER index_' + table + ' AFTER INSERT ON ' + table + defer + ' BEGIN\n' + indexSql(type, 'e.id=' + parent) + ';\nEND;');
   }
   return triggers.join('\n');
 }
@@ -439,6 +489,63 @@ const appendOnly = [
   'bug_events', 'bug_protections', 'bug_regressions', 'timeline', 'rules', 'memory_writes',
 ];
 const snapshots = ['tasks', 'runs', 'bugs'];
+
+function enforceSingleActiveRun(db) {
+  const older = db.prepare(`
+    WITH active AS (
+      SELECT id, first_value(id) OVER (PARTITION BY task_id ORDER BY started_at DESC, rowid DESC) AS retained_id
+      FROM runs WHERE ended_at IS NULL
+    )
+    SELECT old.id, old.task_id, old.end_reason, kept.id AS retained_id, t.status, t.realized_state,
+      coalesce(kept.started_at, kept.confirmed_at, old.started_at, old.confirmed_at, t.updated_at) AS ended_at
+    FROM active a JOIN runs old ON old.id=a.id JOIN runs kept ON kept.id=a.retained_id JOIN tasks t ON t.id=old.task_id
+    WHERE old.id<>kept.id
+  `).all();
+  for (const run of older) {
+    updateRow(db, 'runs', run.id, { ended_at: run.ended_at, end_reason: run.end_reason ?? 'superseded' });
+    insertRow(db, 'task_events', {
+      id: 'migration:duplicate-run:' + run.id, task_id: run.task_id, run_id: run.id, from_status: run.status, to_status: run.status,
+      realized_state: run.realized_state, actor_kind: 'system', evidence_kind: 'worker_error', evidence_ref: run.retained_id,
+      note: 'Closed an older active record during database migration.', occurred_at: run.ended_at,
+    });
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_active_task ON runs(task_id) WHERE ended_at IS NULL');
+}
+
+function migrateSessionInputs(db) {
+  const kind = `CASE WHEN kind='system_notice' AND speaker_kind='unknown' AND provenance IN ('${sessionInputSources.join("','")}')
+    THEN 'session_input' ELSE kind END`;
+  const columns = db.prepare('PRAGMA table_info(timeline)').all().map(({ name }) => name === 'kind' ? kind : name);
+  // Keep alias and supersession references valid while replacing the table with the expanded CHECK constraint.
+  db.exec(`
+    ${timelineTable('timeline_v5', true)}
+    CREATE TEMP TABLE saved_timeline_aliases AS SELECT id,timeline_id FROM timeline_aliases;
+    DROP TABLE timeline_aliases;
+    INSERT INTO timeline_v5 SELECT ${columns.join(',')} FROM timeline;
+    DELETE FROM sqlite_sequence WHERE name='timeline_v5';
+    INSERT INTO sqlite_sequence(name,seq) SELECT 'timeline_v5',seq FROM sqlite_sequence WHERE name='timeline';
+    DROP TABLE timeline;
+    ALTER TABLE timeline_v5 RENAME TO timeline;
+    ${TIMELINE_INDEXES}
+    ${TIMELINE_ROUNDS}
+    INSERT INTO timeline_aliases SELECT id,timeline_id FROM saved_timeline_aliases;
+    DROP TABLE saved_timeline_aliases;
+    ${TIMELINE_TRIGGERS}
+    ${indexDocumentTriggers('timeline')}
+  `);
+}
+
+function migrateSearchProjections(db) {
+  // CLI opens and backup rebuilds use the same persisted projections as the desktop importer.
+  for (const type of ['task', 'run']) {
+    db.exec(`DROP TRIGGER index_${type}_INSERT; DROP TRIGGER index_${type}_UPDATE; ${indexDocumentTriggers(type)}`);
+    db.exec(indexSql(type));
+  }
+  db.exec(`CREATE TRIGGER IF NOT EXISTS index_run_task_title AFTER UPDATE OF title,origin_source ON tasks
+    WHEN old.title IS NOT new.title OR old.origin_source IS NOT new.origin_source
+    BEGIN ${indexSql('run', 'e.task_id=new.id')}; END;`);
+}
+
 const migrations = [db => {
   db.exec(SCHEMA);
   db.exec(indexTriggers());
@@ -451,7 +558,21 @@ const migrations = [db => {
 }, db => db.exec(`
 ALTER TABLE checks ADD COLUMN code_fingerprint_inferred INTEGER NOT NULL DEFAULT 0 CHECK (code_fingerprint_inferred IN (0, 1));
 CREATE INDEX idx_checks_state_failed ON checks(code_fingerprint, recorded_at DESC) WHERE status IN ('fail','error');
-`)];
+`), db => {
+  db.exec(`
+    ${TIMELINE_ROUNDS}
+    DROP TRIGGER protect_timeline_UPDATE;
+    DROP TRIGGER protect_timeline_DELETE;
+    ${TIMELINE_TRIGGERS}
+    CREATE TRIGGER IF NOT EXISTS search_delete AFTER DELETE ON search_keys BEGIN
+      INSERT INTO search_index(search_index,rowid,title,body,paths) VALUES('delete',old.id,old.title,old.body,old.paths);
+    END;
+  `);
+  require('./write.cjs').repairTimelineRounds(db);
+}, enforceSingleActiveRun, db => {
+  migrateSessionInputs(db);
+  migrateSearchProjections(db);
+}];
 
 function loadSqlite(env = process.env) {
   if (env.AGENTRIX_REMOTE_ROLE_TOOLS === '1') return null;
@@ -508,6 +629,30 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = 
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   return { dbPath: path.join(dir, 'memory.db'), dir, isGit: Boolean(common), teamDir, gitRoot: root };
+}
+
+function resolveCommitId(db, value) {
+  if (typeof value !== 'string') return value;
+  if (FULL_COMMIT_ID.test(value)) return value.toLowerCase();
+  if (!/^[a-f\d]{4,63}$/i.test(value) || !db.dbPath || db.dbPath === ':memory:') return value;
+  const dir = path.dirname(db.dbPath);
+  const gitLocation = path.basename(dir) === 'agentrix' ? path.dirname(dir)
+    : path.basename(dir) === '.agentrix' ? path.join(path.dirname(dir), '.git') : null;
+  if (!gitLocation || !fs.existsSync(gitLocation)) return value;
+  const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
+  for (const key of Object.keys(env)) {
+    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(key)) delete env[key];
+  }
+  const options = { env, encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'] };
+  try {
+    const gitDir = fs.statSync(gitLocation).isDirectory() ? gitLocation
+      : execFileSync('git', ['rev-parse', '--resolve-git-dir', gitLocation], options).trim();
+    const [match, ...others] = execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--disambiguate=' + value.toLowerCase()], options).trim().split(/\s+/);
+    if (!FULL_COMMIT_ID.test(match) || others.length) return value;
+    // Tags can peel to a commit too. Require Git to resolve the original object itself as a commit.
+    const commit = execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--verify', match + '^{commit}'], options).trim();
+    return commit === match ? match : value;
+  } catch { return value; }
 }
 
 function clearDeadLock(lock) {
@@ -590,22 +735,21 @@ function schemaVersion(db) {
   return version;
 }
 
-function migrationBackup(dbPath, backupDir, version, waitForLock) {
+function migrationBackup(sqlite, dbPath, backupDir, version, waitForLock) {
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
   const target = path.join(backupDir, 'memory.v' + version + '.pre-migrate.db');
   if (fs.existsSync(target)) return;
   const temporary = target + '.' + randomUUID() + '.tmp';
+  const source = connectDb(sqlite, dbPath, true, waitForLock);
   try {
-    const script = "const s=require('node:sqlite');const d=new s.DatabaseSync(process.argv[1],{readOnly:true});"
-      + "s.backup(d,process.argv[2]).then(()=>d.close(),e=>{console.error(e);process.exitCode=1;});";
-    execFileSync(process.execPath, ['-e', script, dbPath, temporary], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: waitForLock ? 30_000 : 1_000, stdio: 'pipe',
-    });
+    // The migration holds the write lock. A separate reader can still snapshot the last committed WAL state.
+    source.exec('PRAGMA synchronous = FULL');
+    source.prepare('VACUUM INTO ?').run(temporary);
     fs.renameSync(temporary, target);
-  } catch (error) {
-    if (error.code === 'ETIMEDOUT') throw memoryError('EBUSY', 'Memory database migration backup is busy');
-    throw error;
-  } finally { fs.rmSync(temporary, { force: true }); }
+  } finally {
+    source.close();
+    fs.rmSync(temporary, { force: true });
+  }
 }
 
 function connectDb(sqlite, dbPath, readOnly, waitForLock) {
@@ -631,7 +775,7 @@ function initialize(sqlite, dbPath, dir, backupDir, waitForLock) {
       if (version >= SCHEMA_VERSION) return;
       db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL');
       runInTx(db, () => {
-        if (version > 0) migrationBackup(dbPath, backupDir ?? path.join(dir, 'backups'), version, waitForLock);
+        if (version > 0) migrationBackup(sqlite, dbPath, backupDir ?? path.join(dir, 'backups'), version, waitForLock);
         migrate(db, version);
       });
     } finally { db.close(); }
@@ -794,12 +938,29 @@ function replayFiles(db, dir, folder, apply, archive) {
   return result;
 }
 
-function drainSpool(db, dir, apply) {
-  return isUnavailable(db) ? { applied: 0, failed: 0 } : replayFiles(db, dir, path.join(dir, 'pending-writes'), apply, true);
+function drainSpool(db, dir, apply, { archive = true } = {}) {
+  if (isUnavailable(db)) return { applied: 0, failed: 0 };
+  const result = replayFiles(db, dir, path.join(dir, 'pending-writes'), apply, archive);
+  if (result.applied >= 100) checkpointMemoryWal(db);
+  return result;
 }
 
 function replayRecoveryWrites(db, dir, apply) {
   return replayFiles(db, dir, path.join(dir, 'recovery-writes'), apply, false);
+}
+
+function checkpointMemoryWal(db) {
+  if (isUnavailable(db) || db.readOnly || !db.isOpen || db.isTransaction || db.dbPath === ':memory:') return;
+  try {
+    const wal = fs.statSync(db.dbPath + '-wal', { throwIfNoEntry: false });
+    if (!wal || wal.size < WAL_TRUNCATE_BYTES) return;
+    const { timeout } = db.prepare('PRAGMA busy_timeout').get();
+    db.exec('PRAGMA busy_timeout=0');
+    try { db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get(); }
+    finally { db.exec('PRAGMA busy_timeout=' + timeout); }
+  } catch (error) {
+    if (!isStorageError(error)) throw error;
+  }
 }
 
 const bytes = text => Buffer.byteLength(text, 'utf8');
@@ -828,7 +989,7 @@ function batchChangedPaths(db, fn) {
   db.exec("INSERT INTO meta(key,value,updated_at) VALUES('memory.defer_changed_paths','1',0)");
   const changed = new Set();
   fn(changed);
-  const update = db.prepare(indexSql('change', '?'));
+  const update = db.prepare(indexSql('change', 'e.id=?'));
   for (const id of changed) update.run(id);
   db.exec("DELETE FROM meta WHERE key='memory.defer_changed_paths'");
 }
@@ -846,6 +1007,7 @@ function updateRow(db, table, id, row) {
 }
 
 const getRow = (db, table, id) => id == null ? undefined : rowStatement(db, 'SELECT * FROM ' + table + ' WHERE id=?').get(id);
+const timelineId = (db, id) => id == null ? id : getRow(db, 'timeline_aliases', id)?.timeline_id ?? id;
 const posixPath = file => typeof file === 'string' ? file.replaceAll('\\', '/').replace(/^\.\//, '') : null;
 
 function projectPath(file) {
@@ -855,7 +1017,8 @@ function projectPath(file) {
 }
 
 module.exports = {
-  SCHEMA_VERSION, isSqliteAvailable, resolveDbPath, openMemoryDb, runInTx, spoolWrite, drainSpool,
-  acquireInitLock, archiveWrite, batchChangedPaths, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
-  posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite, replayRecoveryWrites, updateRow,
+  SCHEMA_VERSION, FULL_COMMIT_ID, isSqliteAvailable, resolveDbPath, resolveCommitId, openMemoryDb, runInTx, spoolWrite, drainSpool, enforceSingleActiveRun,
+  acquireInitLock, archiveWrite, batchChangedPaths, bytes, checkpointMemoryWal, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
+  normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
+  replayRecoveryWrites, rowStatement, syncDirectory, timelineId, updateRow,
 };

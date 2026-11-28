@@ -53,6 +53,7 @@ function createSessionPresentation(host) {
     s.skillSessionId = randomUUID();
     const remote = project.kind === 'ssh';
     const launch = routing.launch(project, remote, s.skillSessionId, { agent: s.agent, started });
+    s.memorySeat = launch.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id : null;
     if (remote) {
       const note = startupNote(READING_NOTE, '{AGENTRIX_HANDOFF}', path.posix.join(project.path, 'skills'), launch, '{AGENTRIX_DISPATCH}');
       void s.terminal.request('launch-note', { sequence, note, guide: remoteGuide(launch.guide) }).catch(report);

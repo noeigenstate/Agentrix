@@ -11,6 +11,7 @@ const { createEventStream } = require('../electron/features/native-session/event
 const { registerIpc } = require('../electron/features/native-session/ipc.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createClaudeActivity } = require('../electron/features/terminal-events/claude-activity.cjs');
+const { inputReceiptId } = require('../electron/features/terminal-events/memory-input.cjs');
 const { createInterventions } = require('../electron/features/agents/interventions.cjs');
 const { observeOwnerTerminalWrites } = require('../electron/app/application-ipc.cjs');
 const { registerQuit } = require('../electron/app/process-lifecycle.cjs');
@@ -19,8 +20,10 @@ const { writeMemoryBook } = require('../electron/features/agents/project-memory.
 const { isLocalAgentCommand } = require('../electron/agent-commands.cjs');
 const { promptText } = require('../electron/prompt-queue.cjs');
 const { SubmissionTracker } = require('../electron/terminal-input.cjs');
+const { TranscriptTail } = require('../electron/transcript-tail.cjs');
 const { createMainMemory, registerMemoryIpc } = require('../electron/features/memory/ipc.cjs');
 const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
+const { createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 
 function profile(t) {
@@ -34,7 +37,7 @@ function profile(t) {
   return { root, cwd, project, memory, warnings, dbPath: resolveDbPath(cwd).dbPath };
 }
 
-function fakeNativeRouter(project, callbacks, { start = () => {}, reply } = {}) {
+function fakeNativeRouter(project, callbacks, { start = () => {}, close = () => {}, reply, memorySeat } = {}) {
   const streams = new Map();
   const provider = { facts: () => [], create(spec, emit) {
     let state = 'stopped', next = 0;
@@ -47,8 +50,9 @@ function fakeNativeRouter(project, callbacks, { start = () => {}, reply } = {}) 
         const turnId = 'turn-' + ++next, itemId = 'answer-' + next;
         stream.turn(turnId);
         stream.publish('turn.started', { origin: 'user', clientMessageId: message.clientMessageId });
-        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: message.text.slice(0, 16), clientMessageId: message.clientMessageId } },
-          { itemId: message.clientMessageId });
+        const text = spec.agent === 'claude' ? message.text.slice(0, 65536) : message.text;
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text, clientMessageId: message.clientMessageId } },
+          { itemId: message.clientMessageId, occurredAtMs: Date.now() });
         const model = { model: 'observed-' + spec.agent };
         stream.publish('routing.updated', { observed: model, effective: model });
         if (reply) reply(stream, itemId, spec);
@@ -58,11 +62,11 @@ function fakeNativeRouter(project, callbacks, { start = () => {}, reply } = {}) 
       },
       canContinueInterrupted: async () => true,
       snapshot: () => ({ state }),
-      async close() { state = 'stopped'; },
+      async close() { await close(stream); state = 'stopped'; },
     };
   } };
   return { streams, router: createRouter({ claude: provider, codex: provider, agy: provider, settings: { get: () => ({ claudePath: 'api-only' }) },
-    resolveSpec: terminalId => ({ projectId: project.id, terminalId, cwd: project.path, owner: 'gui' }),
+    resolveSpec: terminalId => ({ projectId: project.id, terminalId, cwd: project.path, owner: 'gui', memorySeat }),
     terminal: () => assert.fail('native fixture changed path'), emit() {}, ...callbacks }) };
 }
 
@@ -70,11 +74,11 @@ test('every native provider writes the whole turn and uses its sending channel t
   const { root, cwd, project, memory, dbPath } = profile(t);
   const writes = [], longReply = '完整回答🙂\n'.repeat(30000);
   const archive = createProjectHandoff({ app: { getPath: () => root }, sessions: new Map(), memory: { record(project, folder, data) {
-    assert.equal(folder, cwd);
+    assert.equal(fs.realpathSync.native(folder), fs.realpathSync.native(cwd));
     writes.push(memory.openProjectMemory(project, 'write', data));
   }, sync() {} } });
   const callbacks = createShellEvents({ store: { projects: [project] }, recordMemoryRound: archive.recordMemoryRound });
-  const { router, streams } = fakeNativeRouter(project, callbacks, { reply(stream, itemId) {
+  const { router, streams } = fakeNativeRouter(project, callbacks, { memorySeat: 'orchestrator', reply(stream, itemId) {
     for (const part of longReply.match(/[\s\S]{1,8000}/gu)) stream.publish('item.delta', { channel: 'text', text: part }, { itemId });
     stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: longReply.slice(0, 65536) } }, { itemId });
     stream.publish('item.upsert', { kind: 'file-change', status: 'completed', content: { changes: [{ path: 'src/file.cjs', kind: 'edit' }] } }, { itemId: 'file' });
@@ -98,7 +102,7 @@ test('every native provider writes the whole turn and uses its sending channel t
     stream.publish('turn.completed', { status: 'completed' }, { replay: true });
   }
   await Promise.all(writes);
-  assert.equal(writes.length, 9);
+  assert.equal(writes.length, 24);
   const legacy = await writeMemoryBook(archive.memoryDir(), cwd);
   assert.equal(legacy.rounds.length, 9);
   assert.deepEqual([...new Set(legacy.rounds.map(round => round.agent))].sort(), ['agy', 'claude', 'codex']);
@@ -111,7 +115,10 @@ test('every native provider writes the whole turn and uses its sending channel t
       assert.equal(turns[0].body, owner);
       assert.equal(turns[0].provenance, 'ipc_send');
       assert.ok(turns[0].provider_session_id);
+      assert.equal(turns[4].kind, 'session_input');
+      assert.ok(turns.filter(row => ['owner', 'unknown'].includes(row.speaker_kind)).every(row => row.id.startsWith(`native-in:${agent}:`)));
       assert.ok(turns.filter(row => row.kind === 'orchestrator_reply').every(row => row.body === longReply && row.speaker_model === 'observed-' + agent));
+      assert.ok(turns.filter(row => row.kind === 'orchestrator_reply').every(row => row.speaker_seat === 'orchestrator'));
     }
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM changes WHERE change_kind = 'lead_edit'").get().n, 9);
   } finally { db.close(); }
@@ -142,13 +149,375 @@ test('a pending or failed memory write lets native turns complete and accept ano
   const { runtimeSessionId } = await router.start('terminal', { agent: 'codex' });
   for (const id of ['first', 'second', 'third']) await router.send('terminal', runtimeSessionId, { clientMessageId: id, text: id });
   assert.deepEqual(completed, ['turn-1', 'turn-2', 'turn-3']);
-  assert.equal(writes, 3);
   pending.reject(new Error('synthetic asynchronous writer failure'));
+  assert.equal(writes, 9);
+});
+
+test('a native input capture failure never rejects an otherwise valid send', async t => {
+  const project = { id: 'project', path: 'fixture' };
+  const { router } = fakeNativeRouter(project, { rememberNativeInput() { throw new Error('synthetic input capture failure'); } });
+  t.after(() => router.close());
+  const { runtimeSessionId } = await router.start('terminal', { agent: 'codex' });
+  assert.deepEqual(await router.send('terminal', runtimeSessionId, { clientMessageId: 'one', text: 'Work' }, 'owner'), { status: 'consumed' });
+});
+
+test('a queued native owner input is searchable before either turn ends', async t => {
+  const { project, memory, dbPath } = profile(t);
+  const handlers = new Map(), settled = [], writes = [];
+  const callbacks = createShellEvents({ store: { projects: [project] }, recordMemoryRound: (_project, cwd, data) => {
+    writes.push(memory.openProjectMemory(project, 'write', data, cwd));
+  } });
+  const provider = { create(spec, emit) {
+    const stream = createEventStream(spec, emit);
+    settled.push(() => {
+      stream.publish('turn.completed', { status: 'completed' });
+      stream.turn('two');
+      stream.publish('turn.started', { origin: 'user', clientMessageId: 'second' });
+      stream.publish('input.receipt', { clientMessageId: 'second', status: 'consumed' });
+      stream.publish('turn.completed', { status: 'completed' });
+    });
+    return {
+      start() { stream.provider('provider'); stream.publish('session.state', { state: 'idle' }); },
+      send({ clientMessageId }) {
+        stream.publish('input.receipt', { clientMessageId, status: 'queued' });
+        if (clientMessageId === 'first') {
+          stream.turn('one');
+          stream.publish('turn.started', { origin: 'user', clientMessageId });
+          stream.publish('session.state', { state: 'running' });
+        }
+        return { status: 'queued' };
+      },
+      snapshot: () => ({ state: 'running' }),
+      close() {},
+    };
+  } };
+  const router = createRouter({ agy: provider, claude: { facts: () => [] }, settings: { get: () => ({}) }, emit() {}, ...callbacks,
+    resolveSpec: terminalId => ({ projectId: project.id, terminalId, cwd: project.path, owner: 'gui' }) });
+  t.after(() => router.close());
+  registerIpc({ handle: (name, handler) => handlers.set(name, handler), router });
+  const { runtimeSessionId } = await router.start('terminal', { agent: 'agy' });
+  await handlers.get('native:send')('terminal', runtimeSessionId, 'first', 'first owner prompt');
+  await handlers.get('native:send')('terminal', runtimeSessionId, 'second', 'second owner prompt');
+  await memory.openProjectMemory(project, 'write', { entries: [] });
+  const db = openMemoryDb(dbPath, { readOnly: true });
+  try {
+    const asks = db.prepare("SELECT body FROM timeline WHERE kind = 'owner_ask' ORDER BY seq");
+    const expected = [{ body: 'first owner prompt' }, { body: 'second owner prompt' }];
+    assert.deepEqual(asks.all().map(row => ({ ...row })), expected);
+    const { items } = createMemoryReader(db).search({ query: 'second owner prompt', kinds: ['timeline'] });
+    assert.equal(items.length, 1);
+    assert.match(items[0].snippet, /second owner prompt/);
+    settled[0]();
+    await Promise.resolve();
+    await Promise.all(writes);
+    assert.deepEqual(asks.all().map(row => ({ ...row })), expected);
+  } finally { db.close(); }
+});
+
+function claudeMemoryFixture(project, s, extra = {}) {
+  const entries = [], sessions = new Map([[s.terminalId, s]]);
+  const deps = { sessions, store: { projects: [project], setRestore() {}, expectCompletion() {} },
+    recordMemoryRound: (_project, cwd, data) => entries.push(...data.entries.map(entry => ({ ...entry, cwd }))),
+    promptText, isLocalAgentCommand, summarizeTask: () => '', broadcast() {}, scheduleState() {}, refreshClaudeAccounts() {},
+    memoryFolder: () => project.path, memoryDir: () => 'ignored',
+    callsOf: () => ({ setFolder() {}, bindBackground() {}, backgroundRecord() {}, remoteRecords() {}, remoteSubagents: () => [], stopSubagents() {} }),
+    usageHistory() {}, claudeConversation() {}, describeActions() {}, claudeRecord() {}, noteSettings() {},
+    monitorActivity: read => ({ poll: read, stop() {} }), setTimeout: () => ({ unref() {} }), ...extra,
+  };
+  Object.assign(deps, createClaudeActivity(deps));
+  Object.assign(deps, createShellEvents(deps));
+  return { deps, entries };
+}
+
+test('Claude triage input source preserves unproven inputs and recognizes CLI notices', async () => {
+  const at = 1700000000000, project = { id: 'project', kind: 'ssh', path: '/fixture' };
+  const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {}, conversation: { endHistory() {} } };
+  const bodies = ['Ordinary restored input', 'Sent by an SDK of unknown ownership', '[Request interrupted by user for tool use]',
+    '<task-notification>Finished</task-notification>', '继续'];
+  const records = bodies.map((body, index) => ({ type: 'user', uuid: `row-${index}`, sessionId: 'provider',
+    timestamp: new Date(at + index).toISOString(), message: { content: body },
+    ...(index === 1 && { promptSource: 'sdk', humanTurn: false }), ...(index === 4 && { turnOrigin: 'automatic' }) }));
+  s.terminal = { request: async () => ({ records, historyDone: true }) };
+  const { deps, entries } = claudeMemoryFixture(project, s);
+  deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
+  await s.activityMonitor.poll();
+  assert.deepEqual(entries.map(row => [row.kind, row.speaker_kind, row.body]), bodies.map((body, index) => (
+    index < 2 ? ['session_input', 'unknown', body] : ['system_notice', 'system', body]
+  )));
+});
+
+function claudePromptSession(terminalId, at, records) {
+  return { terminalId, sessionId: 'pty', agent: 'claude', cliActive: true, activitySince: at,
+    promptQueue: { list: () => [], finish() {} }, conversation: { settle() {}, endHistory() {}, list: [] }, actions: { settle() {} },
+    terminal: { request: async () => ({ records: records(), historyDone: true }) }, hooks: { channel: 'http' } };
+}
+
+function claudePromptEvent(at, text, id, promptId) {
+  return { state: 'working', hookEvent: 'UserPromptSubmit', sessionId: 'provider', eventId: `provider:${id}`, promptId,
+    sentAt: at, prompt: text, transcriptPath: '/fixture/provider.jsonl' };
+}
+
+test('Claude persists prompt receipts before the transcript and attaches each receipt once', async () => {
+  const at = Date.now(), project = { id: 'project', kind: 'ssh', path: '/fixture' }, text = 'Repeat this prompt';
+  let records = [];
+  const s = claudePromptSession('terminal', at - 1, () => records);
+  const { deps, entries } = claudeMemoryFixture(project, s);
+  const first = claudePromptEvent(at, text, 'one', 'one'), second = claudePromptEvent(at + 1, text, 'two', 'two');
+  s.memoryOwnerSubmissions = [{ text, at }, { text, at: at + 1 }];
+  deps.claudeActivity(project, s, first);
+  deps.claudeActivity(project, s, first);
+  deps.claudeActivity(project, s, second);
+  await Promise.resolve();
+  assert.deepEqual(entries.map(row => [row.kind, row.speaker_kind, row.body]), [
+    ['owner_ask', 'owner', text], ['owner_ask', 'owner', text],
+  ]);
+  const receipts = entries.map(row => row.id);
+  assert.notEqual(receipts[0], receipts[1]);
+  records = ['one', 'two'].map((uuid, index) => ({ type: 'user', uuid, sessionId: 'provider',
+    timestamp: new Date(at + 5 + index).toISOString(), message: { content: text } }));
+  await s.activityMonitor.poll();
+  await s.activityMonitor.poll();
+  assert.deepEqual(entries.slice(2).map(row => [row.provisional_id, row.kind, row.body]), receipts.map(id => [id, 'owner_ask', text]));
+});
+
+for (const speaker of ['owner', 'system']) test(`Claude restart reconciles a persisted prompt receipt with ${speaker} evidence`, async t => {
+  const { root, project, cwd, memory, dbPath } = profile(t);
+  const at = Date.now(), file = path.join(root, 'provider.jsonl'), body = 'Recover this accepted input after restart';
+  const writes = [], dispatched = [];
+  let records = [];
+  class Tail {
+    constructor(filename) { this.filename = filename; }
+    async read(visit) { records.forEach(visit); }
+  }
+  function open(s) {
+    const { recordMemoryRound } = createProjectHandoff({ app: { getPath: () => root }, memory: {
+      record: (target, folder, data) => writes.push(memory.openProjectMemory(target, 'write', data, folder)),
+    } });
+    const { deps } = claudeMemoryFixture(project, s, { recordMemoryRound, TranscriptTail: Tail, claudeConfigDir: () => root, prepareReading() {} });
+    const write = deps.recordMemoryRound;
+    deps.recordMemoryRound = (...args) => dispatched.push(write(...args));
+    return deps;
+  }
+  async function drain() {
+    await Promise.all(dispatched.splice(0));
+    assert.ok((await Promise.all(writes.splice(0))).every(result => result.available));
+  }
+  const first = claudePromptSession('terminal', at - 1, () => records);
+  if (speaker === 'owner') first.memoryOwnerSubmissions = [{ text: body, at }];
+  open(first).claudeActivity(project, first, { ...claudePromptEvent(at, body, 'event'), transcriptPath: file });
+  await drain();
+  let db = openMemoryDb(dbPath, { readOnly: true });
+  const receipt = db.prepare('SELECT id, body, speaker_kind FROM timeline').get();
+  db.close();
+  assert.equal(receipt.body, body);
+  assert.equal(receipt.speaker_kind, speaker === 'owner' ? 'owner' : 'unknown');
+  records = [{ type: 'user', uuid: 'durable-input', sessionId: 'provider', timestamp: new Date(at + 5).toISOString(),
+    message: { content: body }, ...(speaker === 'system' && { turnOrigin: 'automatic' }) }];
+  for (let restart = 0; restart < 2; restart++) {
+    const resumed = claudePromptSession('terminal', at + 10000, () => records);
+    open(resumed).followClaude(project, resumed, { sessionId: 'provider', transcriptPath: file });
+    await resumed.activityMonitor.poll();
+    await drain();
+  }
+  db = openMemoryDb(dbPath, { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare('SELECT id,kind,speaker_kind,body FROM timeline').all().map(row => ({ ...row })), [
+      { id: 'terminal-in:claude:provider:durable-input', kind: speaker === 'owner' ? 'owner_ask' : 'system_notice', speaker_kind: speaker, body },
+    ]);
+    assert.equal(db.prepare('SELECT timeline_id FROM timeline_aliases WHERE id = ?').get(receipt.id).timeline_id, 'terminal-in:claude:provider:durable-input');
+  } finally { db.close(); }
+});
+
+test('native replay merges input receipts only when it has the matching request identity', async t => {
+  const { root, project, cwd, memory, dbPath } = profile(t);
+  const writes = [], dispatches = [];
+  const callbacks = () => {
+    const { recordMemoryRound } = createProjectHandoff({ app: { getPath: () => root }, memory: {
+      record: (target, folder, data) => writes.push(memory.openProjectMemory(target, 'write', data, folder)),
+    } });
+    const capture = (...args) => dispatches.push(recordMemoryRound(...args));
+    capture.recoversInputs = recordMemoryRound.recoversInputs;
+    return createShellEvents({ store: { projects: [project] }, recordMemoryRound: capture });
+  };
+  const drain = async () => {
+    await Promise.resolve();
+    await Promise.all(dispatches.splice(0));
+    assert.ok((await Promise.all(writes.splice(0))).every(result => result.available));
+  };
+  const scenarios = [
+    { agent: 'claude', transport: 'claude-sdk', session: 'provider-claude', itemId: 'client', keyed: true },
+    { agent: 'codex', transport: 'codex-app-server', session: 'provider-codex', itemId: 'provider-item', keyed: true },
+    { agent: 'codex', transport: 'codex-app-server', session: 'codex-without-client-id', itemId: 'provider-item', keyed: false },
+    { agent: 'agy', transport: 'agy-acp', session: 'provider-agy', itemId: 'history:text:1', keyed: false },
+  ];
+  for (const { agent, transport, session, itemId, keyed } of scenarios) {
+    const body = `Recover ${agent} after restarting before the provider item`;
+    const spec = { agent, owner: 'gui', projectId: project.id, terminalId: 'terminal', cwd, runtimeSessionId: 'initial' };
+    const base = { providerSessionId: session, turnId: 'turn', receivedAtMs: Date.now(), transport };
+    const initial = callbacks();
+    initial.rememberNativeInput(spec, { clientMessageId: 'client', text: body }, 'owner');
+    initial.observeNativeMemory(spec, { ...base, providerSessionId: agent === 'claude' ? null : base.providerSessionId,
+      type: 'input.receipt', payload: { clientMessageId: 'client', status: keyed ? 'queued' : 'delivered' } });
+    if (agent === 'claude') initial.observeNativeMemory(spec, { ...base, type: 'routing.updated', payload: { observed: { model: 'observed' } } });
+    await drain();
+    const payload = { kind: 'user-message', status: 'completed', content: { text: body, ...(keyed && { clientMessageId: 'client' }) } };
+    callbacks().observeNativeMemory({ ...spec, runtimeSessionId: 'different' }, { ...base, providerSessionId: 'unrelated', type: 'item.upsert', payload, itemId, replay: true });
+    await drain();
+    for (const runtimeSessionId of ['restored', 'restored-again']) {
+      const restored = callbacks();
+      restored.observeNativeMemory({ ...spec, runtimeSessionId }, { ...base, turnId: agent === 'claude' ? null : 'turn',
+        type: 'item.upsert', payload, itemId, replay: true });
+      await drain();
+    }
+  }
+  const db = openMemoryDb(dbPath, { readOnly: true });
+  try {
+    const rows = db.prepare('SELECT id, kind, speaker_kind FROM timeline ORDER BY seq').all().map(row => ({ ...row }));
+    assert.deepEqual(rows, [
+      { id: 'native-in:claude:provider-claude:client', kind: 'owner_ask', speaker_kind: 'owner' },
+      { id: 'native-in:codex:provider-codex:provider-item', kind: 'owner_ask', speaker_kind: 'owner' },
+      { id: inputReceiptId('codex-native', 'codex-without-client-id', 'client'), kind: 'owner_ask', speaker_kind: 'owner' },
+      { id: inputReceiptId('agy-native', 'provider-agy', 'client'), kind: 'owner_ask', speaker_kind: 'owner' },
+    ]);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM timeline_aliases').get().n, 2);
+  } finally { db.close(); }
+});
+
+test('Claude restoration writes stable transcript identity before the shell reports its agent', async t => {
+  const { root, project, cwd, memory, dbPath } = profile(t);
+  const writes = [];
+  const work = path.join(cwd, 'subfolder'), file = path.join(root, 'provider.jsonl');
+  fs.mkdirSync(work);
+  const actualCwd = fs.realpathSync.native(work), at = Date.now() - 60000;
+  const transcript = [
+    { type: 'user', uuid: 'prompt', message: { content: 'Historical prompt' } },
+    { type: 'user', uuid: 'automatic', turnOrigin: 'automatic', message: { content: '继续' } },
+    { type: 'user', uuid: 'notice', message: { content: '<task-notification>internal</task-notification>' } },
+    { type: 'assistant', uuid: 'reply', message: { model: 'observed-model', content: 'Historical reply', stop_reason: 'end_turn' } },
+  ];
+  fs.writeFileSync(file, transcript.map((value, index) => JSON.stringify({ ...value, sessionId: 'provider', timestamp: new Date(at + index) })).join('\n') + '\n');
+  const restore = async () => {
+    const s = { terminalId: 'terminal', claudeResumeId: 'provider', actions: { reset() {} },
+      conversation: { beginHistory() {}, endHistory() {}, reset() {} }, promptQueue: {} };
+    const store = { projects: [project], findTerminal: () => ({ record: { restore: { cwd: actualCwd } } }), setRestore() {} };
+    const { deps, entries } = claudeMemoryFixture(project, s, { store, TranscriptTail, claudeConfigDir: () => root,
+      findClaudeSession: async () => file, prepareReading() {}, callsOf: () => ({ setFolder() {}, bindBackground() {}, backgroundRecord() {} }) });
+    const record = deps.recordMemoryRound;
+    deps.recordMemoryRound = (target, folder, data) => {
+      record(target, folder, data);
+      writes.push(memory.openProjectMemory(target, 'write', data, folder));
+    };
+    assert.equal(await deps.followClaudeSession(project, s, 'provider'), true);
+    return entries;
+  };
+  const first = await restore();
+  assert.deepEqual(await restore(), first);
+  assert.ok(first.every(row => row.id.includes(':claude:provider:') && row.speaker_agent === 'claude' && row.cwd === actualCwd));
+  assert.deepEqual(first.map(row => [row.speaker_kind, row.body]), [
+    ['unknown', 'Historical prompt'], ['system', '继续'], ['system', '<task-notification>internal</task-notification>'],
+    ['orchestrator', 'Historical reply'],
+  ]);
+  const reply = first.find(row => row.kind === 'orchestrator_reply');
+  assert.equal(reply.id, 'terminal:claude:provider:prompt:reply', 'keep the transcript’s existing turn key when repairing its provider');
+  assert.equal(reply.occurred_at, at + 3);
+  assert.equal(reply.speaker_model, 'observed-model');
+  assert.equal(reply.metadata.terminalId, 'terminal');
+  assert.ok((await Promise.all(writes)).every(write => write.available));
+  const db = openMemoryDb(dbPath, { readOnly: true });
+  try { assert.equal(db.prepare('SELECT count(*) AS n FROM timeline').get().n, first.length); }
+  finally { db.close(); }
+});
+
+test('Claude remembers two different replies with the same transcript timestamp', async () => {
+  const at = Date.now(), project = { id: 'project', kind: 'ssh', path: '/fixture' };
+  const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {}, conversation: { endHistory() {} } };
+  const records = ['First', 'Second'].flatMap((body, index) => [
+    { type: 'user', uuid: 'prompt-' + index, message: { content: body + ' prompt' } },
+    { type: 'assistant', uuid: 'reply-' + index, message: { content: body + ' reply', stop_reason: 'end_turn' } },
+  ]).map(row => ({ ...row, timestamp: new Date(at).toISOString(), sessionId: 'provider' }));
+  s.terminal = { request: async () => ({ records, historyDone: true }) };
+  const { deps, entries } = claudeMemoryFixture(project, s);
+  deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
+  await s.activityMonitor.poll();
+  await s.activityMonitor.poll();
+  assert.deepEqual(entries.filter(row => row.kind === 'orchestrator_reply').map(row => row.body), ['First reply', 'Second reply']);
+});
+
+test('Claude queue receipts record each identical owner send before dequeue and only once', async () => {
+  const at = Date.now(), project = { id: 'project', kind: 'ssh', path: '/fixture' }, text = 'check the next file';
+  const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {},
+    conversation: { endHistory() {} }, memoryOwnerSubmissions: [{ text, at }, { text, at: at + 2 }] };
+  let rows = [];
+  s.terminal = { request: async () => ({ records: rows, historyDone: true }) };
+  const { deps, entries } = claudeMemoryFixture(project, s);
+  deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
+  const row = (offset, value) => ({ ...value, timestamp: new Date(at + offset).toISOString(), sessionId: 'provider' });
+  rows = [
+    row(1, { type: 'queue-operation', operation: 'enqueue', uuid: 'queue-first', content: text }),
+    row(3, { type: 'queue-operation', operation: 'enqueue', uuid: 'queue-second', content: text }),
+  ];
+  await s.activityMonitor.poll();
+  assert.deepEqual(entries.map(entry => [entry.speaker_kind, entry.body, entry.occurred_at]), [
+    ['owner', text, at + 1], ['owner', text, at + 3],
+  ]);
+  rows = [
+    row(4, { type: 'attachment', uuid: 'dequeued-first', attachment: { type: 'queued_command', prompt: text } }),
+    row(4, { type: 'user', uuid: 'echo-first', promptSource: 'queued', message: { content: text } }),
+    row(5, { type: 'assistant', uuid: 'reply-first', message: { content: 'First reply', stop_reason: 'end_turn' } }),
+    row(6, { type: 'attachment', uuid: 'dequeued-second', attachment: { type: 'queued_command', prompt: text } }),
+    row(6, { type: 'user', uuid: 'echo-second', promptSource: 'queued', message: { content: text } }),
+    row(7, { type: 'assistant', uuid: 'reply-second', message: { content: 'Second reply', stop_reason: 'end_turn' } }),
+  ];
+  await s.activityMonitor.poll();
+  assert.deepEqual(entries.map(entry => [entry.speaker_kind, entry.body]), [
+    ['owner', text], ['owner', text], ['orchestrator', 'First reply'], ['orchestrator', 'Second reply'],
+  ]);
+});
+
+test('terminal transcript processing continues while the memory writer throws or remains pending', async () => {
+  const at = Date.now(), project = { id: 'project', kind: 'ssh', path: '/fixture' }, read = [];
+  const slowWrite = Promise.withResolvers();
+  const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {}, conversation: { endHistory() {} } };
+  const records = ['First prompt', 'Second prompt'].map((text, index) => ({
+    type: 'user', uuid: 'prompt-' + index, sessionId: 'provider', timestamp: new Date(at + index).toISOString(), message: { content: text },
+  }));
+  s.terminal = { request: async () => ({ records, historyDone: true }) };
+  let writes = 0;
+  const { deps } = claudeMemoryFixture(project, s, {
+    claudeConversation: (_log, record) => read.push(record.uuid),
+    recordMemoryRound() {
+      if (++writes === 1) throw new Error('synthetic terminal writer failure');
+      return slowWrite.promise;
+    },
+  });
+  deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
+  await s.activityMonitor.poll();
+  assert.deepEqual(read, ['prompt-0', 'prompt-1']);
+  assert.equal(writes, 2);
+  slowWrite.resolve();
+});
+
+test('closing a Claude transcript saves the reply already received without a final stop', async () => {
+  const at = Date.now(), project = { id: 'project', kind: 'ssh', path: '/fixture' };
+  const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {}, conversation: { endHistory() {} } };
+  s.terminal = { request: async () => ({ historyDone: true, records: [{
+    type: 'assistant', uuid: 'partial', sessionId: 'provider', timestamp: new Date(at).toISOString(),
+    message: { model: 'observed', content: 'Last text before exit', stop_reason: null },
+  }] }) };
+  const { deps, entries } = claudeMemoryFixture(project, s);
+  deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
+  await s.activityMonitor.poll();
+  assert.deepEqual(entries, []);
+  s.activityMonitor.stop();
+  s.activityMonitor.stop();
+  await Promise.resolve();
+  assert.deepEqual(entries.map(row => [row.speaker_kind, row.body, row.occurred_at, row.metadata.status, row.metadata.possiblyIncomplete]),
+    [['orchestrator', 'Last text before exit', at, 'unknown', true]]);
 });
 
 test('Claude SSH terminal matches owner input and marks replies from its compacted transcript', async () => {
   const start = Date.now(), project = { id: 'project', kind: 'ssh', path: '/fixture' };
-  const s = { terminalId: 'terminal', projectId: project.id, sessionId: 'pty', agent: 'claude', cliActive: true, activitySince: start - 100,
+  const s = { terminalId: 'terminal', projectId: project.id, sessionId: 'pty', agent: 'claude', memorySeat: 'orchestrator', cliActive: true, activitySince: start - 100,
     hooks: { channel: 'command-async' }, submissions: new SubmissionTracker(), promptQueue: { list: () => [], finish() {} },
     actions: { settle() {} }, conversation: { settle() {}, endHistory() {}, list: [] }, activityClockOffset: 0 };
   const entries = [], sessions = new Map([[s.terminalId, s]]);
@@ -177,11 +546,14 @@ test('Claude SSH terminal matches owner input and marks replies from its compact
   deps.claudeActivity(project, s, { state: 'working', hookEvent: 'UserPromptSubmit', prompt: owner.slice(0, 2000), promptId: 'owner',
     sessionId: 'provider', eventId: 'provider:prompt', sentAt: start + 1, transcriptPath: '/fixture/provider.jsonl' });
   await s.activityMonitor.poll();
-  assert.deepEqual(entries.map(row => row.speaker_kind), ['owner', 'orchestrator', 'system', 'unknown', 'orchestrator']);
+  assert.deepEqual(entries.map(row => row.speaker_kind), ['owner', 'owner', 'orchestrator', 'system', 'unknown', 'orchestrator']);
   assert.equal(entries[0].body, owner);
   assert.equal(entries[0].provenance, 'hook_user_prompt');
-  assert.equal(entries[1].body, reply);
-  assert.deepEqual(entries[1].metadata, { status: 'completed', possiblyIncomplete: true });
+  assert.equal(entries[1].body, owner);
+  assert.equal(entries[1].provisional_id, entries[0].id);
+  assert.equal(entries[2].body, reply);
+  assert.equal(entries[2].speaker_seat, 'orchestrator');
+  assert.deepEqual(entries[2].metadata, { status: 'completed', terminalId: s.terminalId, possiblyIncomplete: true });
 });
 
 for (const kind of ['local', 'ssh']) test(`a legacy Codex terminal records its ${kind} rollout with source completeness`, async () => {
@@ -212,8 +584,126 @@ for (const kind of ['local', 'ssh']) test(`a legacy Codex terminal records its $
   Object.assign(deps, createShellEvents(deps));
   deps.watchCodexActivity(project, s, { cwd: project.path });
   await s.activityMonitor.poll();
-  assert.deepEqual(saved.map(row => [row.speaker_kind, row.body]), [['unknown', 'Unknown terminal input'], ['orchestrator', body]]);
+  assert.deepEqual(saved.map(row => [row.kind, row.speaker_kind, row.body]), [
+    ['session_input', 'unknown', 'Unknown terminal input'], ['orchestrator_reply', 'orchestrator', body],
+  ]);
   assert.equal(saved[1].metadata.possiblyIncomplete, kind === 'ssh' ? true : undefined);
+});
+
+test('a legacy Codex terminal records its input before task_complete, then ignores the matching item', async () => {
+  const at = Date.now(), text = 'A message sent during work', project = { id: 'project', kind: 'ssh', path: '/fixture' };
+  const saved = [], s = { terminalId: 'terminal', agent: 'codex', cliActive: true, activitySince: at - 1, promptQueue: { finish() {} },
+    memoryOwnerSubmissions: [{ text, at }] };
+  const event = (offset, payload) => ({ type: 'event_msg', timestamp: new Date(at + offset).toISOString(), payload });
+  let records = [
+    { type: 'session_meta', payload: { id: 'provider' } },
+    event(1, { type: 'task_started', turn_id: 'turn' }),
+    event(2, { type: 'user_message', message: text }),
+  ];
+  s.terminal = { request: async () => ({ snapshot: null, records }) };
+  const deps = { sessions: new Map([[s.terminalId, s]]), monitorActivity: read => ({ poll: read, stop() {} }),
+    codexConversation() {}, describeActions() {}, codexRecord() {}, noteSettings() {},
+    recordMemoryRound: (_project, _cwd, { entries }) => saved.push(...entries) };
+  Object.assign(deps, createShellEvents(deps));
+  deps.watchCodexActivity(project, s, { cwd: project.path });
+  await s.activityMonitor.poll();
+  assert.deepEqual(saved.map(row => [row.speaker_kind, row.body]), [['owner', text]]);
+  records = [
+    event(3, { type: 'item_completed', item: { id: 'echo', type: 'UserMessage', content: [{ text }] } }),
+    event(4, { type: 'agent_message', message: 'Reply' }),
+    event(5, { type: 'task_complete', turn_id: 'turn' }),
+  ];
+  await s.activityMonitor.poll();
+  assert.deepEqual(saved.map(row => [row.speaker_kind, row.body]), [['owner', text], ['orchestrator', 'Reply']]);
+  records = [
+    event(6, { type: 'task_started', turn_id: 'next' }),
+    event(7, { type: 'agent_message', message: 'Reply before disconnect' }),
+  ];
+  await s.activityMonitor.poll();
+  s.activityMonitor.stop();
+  await Promise.resolve();
+  assert.deepEqual([saved[2]?.body, saved[2]?.occurred_at, saved[2]?.metadata?.status, saved[2]?.metadata?.possiblyIncomplete],
+    ['Reply before disconnect', at + 7, 'unknown', true]);
+});
+
+test('a bound legacy Codex terminal persists its submitted input and joins the rollout receipt', async () => {
+  const at = Date.now(), text = 'Remember the submitted text', project = { id: 'project', kind: 'ssh', path: '/fixture' };
+  const s = { terminalId: 'terminal', projectId: project.id, reportedThreadId: 'provider', agent: 'codex', cliActive: true,
+    activitySince: at - 1, submissions: new SubmissionTracker(), promptQueue: { finish() {} } };
+  const saved = [], sessions = new Map([[s.terminalId, s]]);
+  s.terminal = { request: async () => ({ snapshot: null, records: [
+    { type: 'event_msg', timestamp: new Date(at + 1).toISOString(), payload: { type: 'task_started', turn_id: 'turn' } },
+    { type: 'event_msg', timestamp: new Date(at + 2).toISOString(), payload: { type: 'user_message', message: text } },
+  ] }) };
+  const deps = { sessions, store: { projects: [project] }, monitorActivity: read => ({ poll: read }),
+    codexConversation() {}, describeActions() {}, codexRecord() {}, noteSettings() {}, isLocalAgentCommand,
+    recordMemoryRound: (_project, _cwd, { entries }) => saved.push(...entries) };
+  Object.assign(deps, createShellEvents(deps));
+  deps.watchCodexActivity(project, s, { cwd: project.path });
+  const ownerWrite = observeOwnerTerminalWrites((_name, handler) => handler, sessions, () => at, deps.rememberTerminalInput);
+  const send = ownerWrite('terminal:write', (_id, data) => s.submissions.write(data));
+  send(s.terminalId, text + '\r', true);
+  s.needsInput = { message: 'A CLI question' };
+  send(s.terminalId, 'Reply to a dialog\r');
+  s.needsInput = null;
+  send(s.terminalId, text + '\r');
+  await Promise.resolve();
+  assert.deepEqual(saved.map(row => [row.kind, row.body]), [['owner_ask', text]]);
+  await s.activityMonitor.poll();
+  assert.deepEqual(saved.slice(1).map(row => [row.provisional_id, row.body]), [[saved[0].id, text]]);
+});
+
+test('quit keeps memory open for the final native reply after the old 250 ms window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let beforeQuit;
+  const stopped = Promise.withResolvers(), shutdown = Promise.withResolvers(), steps = [];
+  registerQuit({ app: { on: (_name, callback) => { beforeQuit = callback; }, quit: shutdown.resolve }, platform: 'win32',
+    quitting: true, report: assert.fail, nativeSessions: { close: () => stopped.promise.then(() => steps.push('last reply')) },
+    sessions: new Map(), disposeDispatchInbox() {}, disposeClaudeAccounts() {}, cleanupAskpass() {},
+    projectAccounts: { close() {} }, codexAccounts: { dispose() {} }, claudeAccounts: { dispose() {} },
+    workerTerminals: { closeAll() {} }, dashboard: { waitForQuit() {} },
+    flushMemory: () => steps.push('flush'),
+  });
+  beforeQuit({ preventDefault() {} });
+  t.mock.timers.tick(251);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(steps, []);
+  stopped.resolve();
+  await shutdown.promise;
+  assert.deepEqual(steps, ['last reply', 'flush']);
+});
+
+test('terminal disposal leaves the native router in charge of draining the last reply on quit', async t => {
+  const project = { id: 'project', path: 'fixture' }, release = Promise.withResolvers(), stopping = Promise.withResolvers(), quit = Promise.withResolvers();
+  const steps = [];
+  const callbacks = createShellEvents({ store: { projects: [project] }, recordMemoryRound: (_project, _cwd, { entries }) => {
+    steps.push(...entries.filter(entry => entry.kind === 'orchestrator_reply').map(entry => entry.body));
+  } });
+  const { router, streams } = fakeNativeRouter(project, callbacks, { async close(stream) {
+    stopping.resolve();
+    await release.promise;
+    stream.publish('session.state', { state: 'stopped' });
+  } });
+  await router.start('terminal', { agent: 'codex' });
+  const stream = streams.get('codex');
+  stream.turn('last');
+  stream.publish('turn.started', { origin: 'automatic', clientMessageId: null });
+  stream.publish('item.delta', { channel: 'text', text: 'Last reply' }, { itemId: 'reply' });
+  let beforeQuit;
+  registerQuit({ app: { on: (_name, callback) => { beforeQuit = callback; }, quit: quit.resolve }, platform: 'win32', quitting: true,
+    report: assert.fail, nativeSessions: router, sessions: new Map([['terminal', {}]]),
+    disposeTerminal(id, options) { if (!options?.preserveNative) void router.forget(id); },
+    disposeDispatchInbox() {}, disposeClaudeAccounts() {}, cleanupAskpass() {},
+    projectAccounts: { close() {} }, codexAccounts: { dispose() {} }, claudeAccounts: { dispose() {} },
+    workerTerminals: { closeAll() {} }, dashboard: { waitForQuit() {} }, flushMemory: () => steps.push('flush'),
+  });
+  beforeQuit({ preventDefault() {} });
+  try {
+    await stopping.promise;
+    assert.equal(router.has('terminal'), true);
+  } finally { release.resolve(); await quit.promise; }
+  assert.deepEqual(steps, ['Last reply', 'flush']);
 });
 
 test('owner controls and valid quoted acceptance are persisted, while forged speaker evidence is rejected', async t => {

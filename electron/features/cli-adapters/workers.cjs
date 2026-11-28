@@ -289,7 +289,8 @@ function workerRules(rules) {
       'Run no GUI smoke test and never read or write the system clipboard.',
       ...(rules.commands ? [rules.commands] : []),
       'Run only the tests the task touches, never the whole suite.',
-      'Use check_result before running a check. Do not rerun a check that already has a result for the same code state.',
+      'Use check_result before running a check. Skip a rerun only when check.reusable is true. '
+        + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.',
       'Skip a named skill only if it is neither installed nor present under the repository\'s skills/ folder. Do not search elsewhere.',
       'Never ask the user. Finish independent work. Record exact refusals in finish_role.needsApproval. Do not work around them.',
       ...(small ? ['Decide implementation (one line with why), take the smaller viable approach (note the other), '
@@ -310,6 +311,7 @@ const claudeWorker = Object.freeze({
   resultServer: roleResultConfig,
   roleArgs: readOnly => ['--permission', claudePermission(readOnly)],
   nativeUsage: claudeUsage, multilineOutput: true, pinEffort: true, cliEnvironment: workerToolEnvironment,
+  confirmMemoryWithFirstModel: true,
   brokerMethod: 'claude-sdk.run', leadMode: structured => structured ? 'native' : 'terminal', terminalAnswers: true, routingVerdict: claudeRoutingVerdict,
   acceptsRateRecord: (meter, record) => (!record.isSidechain || meter.sidechain) && !!(record.uuid || record.message || meter.pending.size),
   applyRateRecord: (meter, record) => meter.claude(record),

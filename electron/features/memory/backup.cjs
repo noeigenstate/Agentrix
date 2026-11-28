@@ -2,11 +2,12 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const {
-  SCHEMA_VERSION, acquireInitLock, batchChangedPaths, bytes, drainSpool, insertRow, isUnavailable, memoryError,
-  openMemoryDb, quickCheck, recoveryMarkerOf, replayRecoveryWrites, runInTx,
+  SCHEMA_VERSION, acquireInitLock, batchChangedPaths, bytes, checkpointMemoryWal, drainSpool, enforceSingleActiveRun, insertRow,
+  isUnavailable, memoryError, normalizeTimelineKind, openMemoryDb, quickCheck, recoveryMarkerOf, replayRecoveryWrites, runInTx, syncDirectory,
 } = require('./db.cjs');
-const { applySpoolOperation, createMemoryWriter } = require('./write.cjs');
+const { applySpoolOperation, createMemoryWriter, repairTimelineRounds } = require('./write.cjs');
 const { importLegacyProject } = require('./import-legacy.cjs');
 
 const FORMAT = 'agentrix.memory-backup';
@@ -14,7 +15,7 @@ const CURRENT = 'memory-backup.jsonl';
 const PREVIOUS = 'memory-backup.1.jsonl';
 const TABLES = [
   'meta', 'tasks', 'task_deps', 'runs', 'task_events', 'changes', 'change_files', 'change_tasks', 'change_links',
-  'checks', 'check_files', 'bugs', 'bug_files', 'bug_events', 'bug_protections', 'bug_regressions', 'timeline', 'rules', 'memory_writes',
+  'checks', 'check_files', 'bugs', 'bug_files', 'bug_events', 'bug_protections', 'bug_regressions', 'timeline', 'timeline_aliases', 'rules', 'memory_writes',
 ];
 const invalidBackup = () => memoryError('memory.invalid_backup', 'Memory backup is incomplete or invalid');
 
@@ -33,14 +34,14 @@ function readBackup(text, apply) {
     if (footerRead) throw invalidBackup();
     const record = JSON.parse(line);
     if (version === undefined) {
-      if (record?.format !== FORMAT || ![1, SCHEMA_VERSION].includes(record.version)) throw invalidBackup();
+      if (record?.format !== FORMAT || !Number.isInteger(record.version) || record.version < 1 || record.version > SCHEMA_VERSION) throw invalidBackup();
       version = record.version;
     } else if (typeof record?.sha256 === 'string') {
       if (record.rows !== rows || digest.digest('hex') !== record.sha256) throw invalidBackup();
       footerRead = true;
       continue;
     } else {
-      if (typeof record?.table !== 'string') throw invalidBackup();
+      if (!TABLES.includes(record?.table)) throw invalidBackup();
       apply?.(record, version);
       rows++;
     }
@@ -50,37 +51,89 @@ function readBackup(text, apply) {
   return rows;
 }
 
-async function keepPrevious(file, previous, temporary) {
+async function backupWrites(file) {
+  const receipts = new Set();
+  let writeSeq = 0;
   try {
-    readBackup(await fsp.readFile(file, 'utf8'));
+    readBackup(await fsp.readFile(file, 'utf8'), ({ table, row }) => {
+      if (table !== 'memory_writes') return;
+      if (typeof row?.id !== 'string' || !Number.isSafeInteger(row.seq) || row.seq < 1) throw invalidBackup();
+      receipts.add(row.id);
+      writeSeq = Math.max(writeSeq, row.seq);
+    });
+    return { receipts, writeSeq };
   } catch (error) {
-    if (['ENOENT', 'memory.invalid_backup'].includes(error.code) || error instanceof SyntaxError) return;
+    if (['ENOENT', 'memory.invalid_backup'].includes(error.code) || error instanceof SyntaxError) return null;
     throw error;
   }
+}
+
+async function keepPrevious(file, previous, temporary) {
+  const current = await backupWrites(file);
+  if (!current) return (await backupWrites(previous))?.receipts;
   try {
     await fsp.copyFile(file, temporary, fs.constants.COPYFILE_EXCL);
     const fd = await fsp.open(temporary, 'r+');
     try { await fd.sync(); } finally { await fd.close(); }
     await fsp.rename(temporary, previous);
   } finally { await fsp.rm(temporary, { force: true }); }
+  return current.receipts;
+}
+
+async function pruneRecoveryWrites(spoolDir, current, previous) {
+  if (!previous?.size || !current.size) return;
+  const folder = path.join(spoolDir, 'recovery-writes');
+  let files;
+  try { files = await fsp.readdir(folder, { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  let changed = false;
+  for (const entry of files) {
+    if (!entry.isFile()) continue;
+    const id = /^\d{16}-\d{13}-\d+-\d{8}-(.+)\.json$/.exec(entry.name)?.[1];
+    if (!id || !current.has(id) || !previous.has(id)) continue;
+    const file = path.join(folder, entry.name);
+    try {
+      const row = JSON.parse(await fsp.readFile(file, 'utf8'));
+      if (row?.version === 1 && row.id === id) { await fsp.unlink(file); changed = true; }
+    } catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
+  }
+  if (changed) syncDirectory(folder);
+}
+
+async function withBackupLock(dir, action) {
+  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + 15_000;
+  let unlock;
+  while (!unlock) {
+    try { unlock = acquireInitLock(dir, { waitForLock: false }); } catch (error) {
+      if (error.code !== 'EBUSY' || Date.now() >= deadline) throw error;
+      await delay(25);
+    }
+  }
+  try { return await action(); } finally { unlock(); }
 }
 
 async function writeBackup(db, backupDir) {
   if (isUnavailable(db) || !backupDir) throw memoryError('memory.backup_unavailable', 'Memory backup has no open database or destination');
-  await fsp.mkdir(backupDir, { recursive: true, mode: 0o700 });
   const file = path.join(backupDir, CURRENT), temporary = file + '.' + randomUUID() + '.tmp';
   const source = db.dbPath === ':memory:' ? db : openMemoryDb(db.dbPath, { readOnly: true });
   if (isUnavailable(source)) throw source.error ?? memoryError('memory.backup_unavailable', 'Memory backup could not read the database');
   try {
     const fd = await fsp.open(temporary, 'wx', 0o600);
-    let rows = 0, length = 0, chunk = '';
-    const digest = createHash('sha256');
+    let rows = 0, length = 0, chunk = '', writeSeq = 0;
+    const digest = createHash('sha256'), receipts = new Set();
     try {
       source.exec('BEGIN');
       for (const record of snapshot(source)) {
         const line = JSON.stringify(record) + '\n';
         digest.update(line);
         if (record.table) rows++;
+        if (record.table === 'memory_writes') {
+          receipts.add(record.row.id);
+          writeSeq = Math.max(writeSeq, record.row.seq);
+        }
         chunk += line; length += bytes(line);
         if (length >= 256 * 1024 && source !== db) {
           await fd.writeFile(chunk);
@@ -94,9 +147,14 @@ async function writeBackup(db, backupDir) {
       if (source.isTransaction) source.exec('ROLLBACK');
       await fd.close();
     }
-    await keepPrevious(file, path.join(backupDir, PREVIOUS), temporary + '.previous');
+    const previous = await keepPrevious(file, path.join(backupDir, PREVIOUS), temporary + '.previous');
     await fsp.rename(temporary, file);
-    return { file, rows };
+    syncDirectory(backupDir);
+    // A receipt is still needed if recovery has to start from the retained older snapshot.
+    if (db.spoolDir && db.backupDir && path.resolve(backupDir) === path.resolve(db.backupDir)) {
+      await pruneRecoveryWrites(db.spoolDir, receipts, previous);
+    }
+    return { file, rows, writeSeq };
   } finally {
     if (source !== db) source.close();
     await fsp.rm(temporary, { force: true });
@@ -109,7 +167,10 @@ function exportBackupJsonl(db, backupDir = db?.backupDir) {
   if (!backupDir) return writeBackup(db, backupDir);
   const key = path.resolve(backupDir);
   const previous = exportsByDirectory.get(key);
-  const job = (previous ?? Promise.resolve()).catch(() => {}).then(() => writeBackup(db, backupDir)).finally(() => {
+  const job = (previous ?? Promise.resolve()).catch(() => {}).then(() => withBackupLock(backupDir, () => writeBackup(db, backupDir))).then(result => {
+    checkpointMemoryWal(db);
+    return result;
+  }).finally(() => {
     if (exportsByDirectory.get(key) === job) exportsByDirectory.delete(key);
   });
   exportsByDirectory.set(key, job);
@@ -119,21 +180,25 @@ function exportBackupJsonl(db, backupDir = db?.backupDir) {
 function restoreRows(db, text) {
   const columns = Object.fromEntries(TABLES.map(table => [table, db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name)]));
   return runInTx(db, () => {
-    db.exec('PRAGMA defer_foreign_keys = ON');
-    let count;
+    db.exec('PRAGMA defer_foreign_keys = ON; DROP INDEX idx_runs_active_task');
+    let count, backupVersion;
     batchChangedPaths(db, indexed => {
       count = readBackup(text, (record, version) => {
+        backupVersion = version;
         if (!record || typeof record !== 'object') throw invalidBackup();
         const { table, row } = record;
         if (!Object.hasOwn(columns, table) || !row || Array.isArray(row) || typeof row !== 'object') throw invalidBackup();
         const expected = version === 1 && table === 'checks' ? columns.checks.filter(key => key !== 'code_fingerprint_inferred') : columns[table];
         if (expected.length !== Object.keys(row).length || !expected.every(key => Object.hasOwn(row, key))) throw invalidBackup();
         if (Object.values(row).some(value => value !== null && !['string', 'number'].includes(typeof value))) throw invalidBackup();
+        if (table === 'timeline') row.kind = normalizeTimelineKind(row.kind, row.speaker_kind, row.provenance);
         insertRow(db, table, row);
         if (table === 'change_files') indexed.add(row.change_id);
       });
     });
+    if (backupVersion && backupVersion < 3) repairTimelineRounds(db);
     if (db.prepare('PRAGMA foreign_key_check').get()) throw invalidBackup();
+    enforceSingleActiveRun(db);
     return count;
   });
 }
@@ -191,9 +256,8 @@ function publishRebuild(dbPath, temp, backupDir) {
   } finally { unlock(); }
 }
 
-async function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
+async function rebuild(dbPath, backupDir, legacyOpts) {
   const spoolDir = legacyOpts.spoolDir ?? path.dirname(backupDir);
-  await fsp.mkdir(backupDir, { recursive: true, mode: 0o700 });
   const temp = path.join(path.dirname(dbPath), 'memory.rebuild-' + randomUUID() + '.db');
   let db;
   try {
@@ -201,13 +265,13 @@ async function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
     if (isUnavailable(db)) throw db.error ?? memoryError('memory.recovery_unavailable', 'Memory database could not be rebuilt');
     const initial = await restoreBackup(db, backupDir);
     const apply = (op, payload) => applySpoolOperation(db, op, payload);
-    const archived = replayRecoveryWrites(db, spoolDir, apply), pending = drainSpool(db, spoolDir, apply);
+    // Leave pending files in place until a published database can acknowledge them.
+    const archived = replayRecoveryWrites(db, spoolDir, apply), pending = drainSpool(db, spoolDir, apply, { archive: false });
     const imported = await importLegacyProject(db, legacyOpts);
     const extra = archived.failed ? replayRecoveryWrites(db, spoolDir, apply) : { applied: 0, failed: 0 };
-    const final = drainSpool(db, spoolDir, apply);
+    const final = drainSpool(db, spoolDir, apply, { archive: false });
     const replayed = archived.applied + pending.applied + extra.applied + final.applied;
     const pendingFailed = extra.failed + final.failed;
-    runInTx(db, () => db.exec("INSERT INTO search_index(search_index) VALUES('rebuild')"));
     const notice = createMemoryWriter(db, { spoolDir: null }).appendTimeline({
       kind: 'system_notice', speaker_kind: 'system', provenance: 'system_recovery', title: 'Project memory database recovered',
       body: 'Rebuilt the project memory database from available records. The damaged files were preserved.',
@@ -225,10 +289,57 @@ async function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
   }
 }
 
-function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_000, maxDelayMs = 600_000 }) {
+function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
+  return withBackupLock(backupDir, () => rebuild(dbPath, backupDir, legacyOpts));
+}
+
+function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollMs }) {
+  let timer, stopped = false;
+  function check(id, state) {
+    if (stopped || state.checkedAt == null || state.loading || state.job) return;
+    try {
+      const db = getDb(id);
+      if (isUnavailable(db)) return;
+      const { seq } = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM memory_writes').get();
+      if (seq !== state.writeSeq) dirty(id, state, state.checkedAt);
+      state.checkedAt = Date.now();
+    } catch (error) { onError?.(id, error); }
+  }
+  return {
+    start(id, state) {
+      if (state.checkedAt != null) return state.loading;
+      state.checkedAt = Date.now();
+      const dir = backupDirOf(id);
+      state.loading = (dir ? backupWrites(path.join(dir, CURRENT)) : Promise.resolve(null))
+        .then(snapshot => { state.writeSeq ??= snapshot?.writeSeq ?? 0; })
+        .catch(error => { onError?.(id, error); })
+        .finally(() => {
+          state.loading = null;
+          check(id, state);
+        });
+      timer ??= setInterval(() => {
+        for (const [id, state] of projects) check(id, state);
+      }, pollMs);
+      timer.unref?.();
+      return state.loading;
+    },
+    dispose() { stopped = true; clearInterval(timer); },
+  };
+}
+
+function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_000, maxDelayMs = 600_000, pollMs = Math.min(debounceMs, maxDelayMs) }) {
   const projects = new Map();
   let disposed = false;
   let flushing = false;
+  const watcher = watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty(id, state, since) {
+    if (state.since != null && state.since <= since) return;
+    state.since = since;
+    schedule(id, state);
+  }, pollMs: Math.max(1, Math.min(pollMs, maxDelayMs)) });
+  function stateOf(id) {
+    if (!projects.has(id)) projects.set(id, { since: null, timer: null, job: null, checkedAt: null, writeSeq: null, loading: null });
+    return projects.get(id);
+  }
   function schedule(id, state) {
     clearTimeout(state.timer);
     if (disposed || flushing || state.job || state.since == null) return;
@@ -244,21 +355,25 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
       const db = getDb(id);
       if (isUnavailable(db)) throw memoryError('memory.backup_unavailable', 'The project database is unavailable');
       return exportBackupJsonl(db, backupDirOf(id));
+    }).then(({ writeSeq }) => {
+      state.writeSeq = writeSeq;
     }).catch(error => {
       state.since ??= Date.now();
       onError?.(id, error);
     }).finally(() => {
       state.job = null;
-      if (state.since == null) projects.delete(id);
+      if (state.since == null && state.checkedAt == null) projects.delete(id);
       else schedule(id, state);
     });
     return state.job;
   }
   return {
+    watch(id) {
+      if (!disposed) return watcher.start(id, stateOf(id));
+    },
     markDirty(id) {
       if (disposed) return;
-      if (!projects.has(id)) projects.set(id, { since: Date.now(), timer: null, job: null });
-      const state = projects.get(id);
+      const state = stateOf(id);
       state.since ??= Date.now();
       schedule(id, state);
     },
@@ -276,6 +391,7 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
     },
     dispose() {
       disposed = true;
+      watcher.dispose();
       for (const state of projects.values()) clearTimeout(state.timer);
       projects.clear();
     },

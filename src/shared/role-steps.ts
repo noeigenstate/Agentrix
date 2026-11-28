@@ -6,9 +6,15 @@ import type { AgentActionBrief, SeatsInfo } from './types';
 import { routingRoleName } from './routing-command.ts';
 
 const ROLE_TOOLS = ['start_role', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'] as const;
-export type RoleTool = typeof ROLE_TOOLS[number];
-// What a role call's arguments name: the seat and title (start_role) or the run ids (the others). A field the call did not give is absent.
-export type RoleCall = { call: RoleTool; seat?: string; title?: string; id?: string; ids?: string[] };
+// The project record tools served beside them: the lead's (LEAD_MEMORY) and a role's own (ROLE_MEMORY and finish_role). A step says what it
+// looks up or records; it tells no role run.
+const RECORD_TOOLS = ['plan_task', 'update_task', 'record_commit', 'sync_ci', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
+  'file_history', 'check_result', 'my_task', 'update_my_task', 'finish_role'] as const;
+const TOOLS: readonly string[] = [...ROLE_TOOLS, ...RECORD_TOOLS];
+export type RoleTool = typeof ROLE_TOOLS[number] | typeof RECORD_TOOLS[number];
+// What a call's arguments name: the seat and title (start_role, plan_task), the run ids (the other role tools), or what a record step looks up
+// (query, command, path, a commit's sha). A field the call did not give is absent.
+export type RoleCall = { call: RoleTool; seat?: string; title?: string; id?: string; ids?: string[]; query?: string; command?: string; path?: string; sha?: string };
 // A seat id's role name as the team has it (产品, 前端…), and whether its owner wrote it (a custom role's name is never translated).
 export type SeatNames = ReadonlyMap<string, { name: string; custom: boolean }>;
 type Translate = (text: string, values?: Record<string, string | number>) => string;
@@ -18,26 +24,28 @@ type Row = { id: string; seat?: string; title?: string; state?: string; reason?:
 
 // The servers the lead's role tools come from (agentrix for the lead, agentrix_role in a worker's spelling), and each CLI's name for a server's
 // tool: Claude and Codex mcp__server__tool, a Codex script server.tool, agy mcp_server_tool. Codex app-server gives the server apart.
-// Main reads terminal transcripts with the same names (electron/agent-actions.cjs ROLE_NAMES); change both together.
+// Main reads terminal transcripts with the same names and arguments (electron/agent-actions.cjs ROLE_NAMES, roleCall); change both together.
 const SERVERS: readonly string[] = ['agentrix', 'agentrix_role'];
-const NAMES = new Map<string, RoleTool>(SERVERS.flatMap(server => ROLE_TOOLS.flatMap(tool =>
-  [`mcp__${server}__${tool}`, `${server}.${tool}`, `mcp_${server}_${tool}`].map(name => [name, tool] as const))));
+const NAMES = new Map<string, RoleTool>(SERVERS.flatMap(server => TOOLS.flatMap(tool =>
+  [`mcp__${server}__${tool}`, `${server}.${tool}`, `mcp_${server}_${tool}`].map(name => [name, tool as RoleTool] as const))));
 
 export function roleToolOf(name: string, server?: string | null): RoleTool | null {
-  if (server) return SERVERS.includes(server) && (ROLE_TOOLS as readonly string[]).includes(name) ? name as RoleTool : null;
+  if (server) return SERVERS.includes(server) && TOOLS.includes(name) ? name as RoleTool : null;
   return NAMES.get(name) ?? null;
 }
+const isRecord = (call: RoleTool) => (RECORD_TOOLS as readonly string[]).includes(call);
 
 const word = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
 const record = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null);
 
-// A role call with the arguments it was given, or null for any other tool.
+// A role or record call with the arguments it was given, or null for any other tool.
 export function roleCallOf(name: string, server: string | null | undefined, input: Record<string, unknown>): RoleCall | null {
   const call = roleToolOf(name, server);
   if (!call) return null;
-  const seat = word(input.seat), title = word(input.title), id = word(input.id);
+  const fields = { seat: word(input.seat), title: word(input.title), id: word(input.id), query: word(input.query), command: word(input.command),
+    path: word(input.path), sha: word(input.sha) ?? word(input.commit_sha) };
   const ids = Array.isArray(input.ids) ? input.ids.map(word).filter((value): value is string => !!value) : undefined;
-  return { call, ...(seat && { seat }), ...(title && { title }), ...(id && { id }), ...(ids?.length && { ids }) };
+  return { call, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)), ...(ids?.length && { ids }) };
 }
 
 // A step's role call: native sessions and terminal transcripts both name its arguments (role); a step without them names only the tool.
@@ -45,6 +53,17 @@ export function roleOf(tool: AgentActionBrief): RoleCall | null {
   if (tool.role) return tool.role;
   const call = tool.kind === 'mcp' ? roleToolOf(tool.tool) : null;
   return call ? { call } : null;
+}
+// A terminal's live step (electron/app/public-state.cjs briefAction) carries its role call but no result; the conversation's own record of that
+// call, still running, is preferred, and the live step is the fallback while the conversation has not recorded it.
+export function recordedStep(live: AgentActionBrief, steps: readonly AgentActionBrief[]) {
+  for (let index = steps.length - 1; index >= 0; index--) if (!steps[index].done && steps[index].tool === live.tool) return steps[index];
+  return live;
+}
+// The part of a group a step counts in: a role's progress, a project record step, or neither.
+export function rolePart(tool: AgentActionBrief): 'role' | 'record' | null {
+  const role = roleOf(tool);
+  return role ? isRecord(role.call) ? 'record' : 'role' : null;
 }
 
 // One run a result names. wait_roles gives the roles that changed in full (with startSeconds) and the rest in one line.
@@ -54,8 +73,9 @@ function rowOf(value: unknown): Row | null {
   return { id, seat: word(row.seat), title: word(row.title), state: word(row.state), reason: word(row.reason),
     waiting: row.waiting != null || row.menu != null, changed: 'startSeconds' in row };
 }
-// The runs a role call returned: none when it returned no JSON (a refusal, or a step whose result was not kept).
+// The runs a role call returned: none when it returned no JSON (a refusal, or a step whose result was not kept), and none for a record step.
 function resultRows(call: RoleTool, output: string | undefined): Row[] {
+  if (isRecord(call)) return [];
   let value: unknown;
   try { value = JSON.parse(output ?? ''); } catch { return []; }
   const rows = call === 'wait_roles' ? value : call === 'roles_status' ? record(value)?.roles : [value];
@@ -77,9 +97,12 @@ export function roleRuns(tools: readonly AgentActionBrief[]): RoleRuns {
   return runs;
 }
 
-// The team's role names by seat id, from the routing the project shows.
+// The team's role names by seat id, from the routing the project shows. A role without a name is left out, so it reads 角色.
 export function seatNames(info: Pick<SeatsInfo, 'roles' | 'currentRoles'> | null): SeatNames {
-  return new Map([...info?.roles ?? [], ...info?.currentRoles ?? []].map(role => [role.id, { name: role.name, custom: role.source === 'custom' }]));
+  return new Map([...info?.roles ?? [], ...info?.currentRoles ?? []].flatMap(role => {
+    const name = word(role.name);
+    return name ? [[role.id, { name, custom: role.source === 'custom' }] as const] : [];
+  }));
 }
 // A seat's name; developer/frontend runs as frontend when the team has it (electron/features/agents/call-seat.cjs launchSeat).
 function nameOf(names: SeatNames, seat: string | undefined, t: Translate) {
@@ -88,26 +111,63 @@ function nameOf(names: SeatNames, seat: string | undefined, t: Translate) {
   return !role ? t('角色') : role.custom ? role.name : routingRoleName(role.name, t);
 }
 
-// What one run's row says once a wait returned.
+// What one run's row says once a wait returned. A run waiting on an answer names its task too: one seat can run two.
 function rowLine(row: Row, role: string, title: string | undefined, t: Translate) {
-  if (row.state === 'running') return row.waiting ? t('{role} 在等回答', { role }) : title ? t('{role} 还在进行：{title}', { role, title }) : t('{role} 还在进行', { role });
-  if (row.reason === 'killed') return title ? t('{role} 已停止：{title}', { role, title }) : t('{role} 已停止', { role });
-  if (row.reason === 'exit') return title ? t('{role} 已完成：{title}', { role, title }) : t('{role} 已完成', { role });
-  if (row.reason) return title ? t('{role} 没能完成：{title}', { role, title }) : t('{role} 没能完成', { role });
-  return title ? t('{role} 已结束：{title}', { role, title }) : t('{role} 已结束', { role });
+  const said = { role, ...(title && { title }) };
+  if (row.state === 'running') return row.waiting ? title ? t('{role} 在等回答：{title}', said) : t('{role} 在等回答', said)
+    : title ? t('{role} 还在进行：{title}', said) : t('{role} 还在进行', said);
+  switch (row.reason) {
+    case undefined: return title ? t('{role} 已结束：{title}', said) : t('{role} 已结束', said);
+    case 'exit': return title ? t('{role} 已完成：{title}', said) : t('{role} 已完成', said);
+    case 'killed': return title ? t('{role} 已停止：{title}', said) : t('{role} 已停止', said);
+    // Agentrix lost the run (role-tools.cjs: an unknown run), and a run whose start was never confirmed never began.
+    case 'lost': return title ? t('{role} 已失去联系：{title}', said) : t('{role} 已失去联系', said);
+    case 'unconfirmed': return title ? t('{role} 没能开始：{title}', said) : t('{role} 没能开始', said);
+    default: return title ? t('{role} 没能完成：{title}', said) : t('{role} 没能完成', said);
+  }
 }
 
+// What a project record step reads as: what it looks up or records, with the one argument that says which (a commit by its short SHA).
+function recordLine(role: RoleCall, names: SeatNames, t: Translate) {
+  const { title, query, command, path } = role, sha = role.sha?.slice(0, 7);
+  switch (role.call) {
+    case 'plan_task': return role.seat && title ? t('为 {role} 安排任务：{title}', { role: nameOf(names, role.seat, t), title }) : title ? t('安排任务：{title}', { title }) : t('安排任务');
+    case 'update_task': return t('更新任务状态');
+    case 'record_commit': return sha ? t('记录提交：{sha}', { sha }) : t('记录提交');
+    case 'sync_ci': return sha ? t('同步 CI 结果：{sha}', { sha }) : t('同步 CI 结果');
+    case 'report_bug': return title ? t('记录一个缺陷：{title}', { title }) : t('记录一个缺陷');
+    case 'update_bug': return t('更新缺陷记录');
+    case 'memory_search': return query ? t('搜索项目记录：{query}', { query }) : t('搜索项目记录');
+    case 'memory_get': return t('读取一条项目记录');
+    case 'task_board': return t('查看任务安排');
+    case 'file_history': return path ? t('查看文件记录：{path}', { path }) : t('查看改动记录');
+    case 'check_result': return command ? t('查看检查结果：{command}', { command }) : t('查看检查结果');
+    case 'my_task': return t('查看自己的任务');
+    case 'update_my_task': return t('记下任务进展');
+    default: return t('交回最终结果');
+  }
+}
+// A record tool answers { available: false } when the project record cannot be reached (an SSH project, no database): the step ran, nothing was read or kept.
+const unavailable = (output: string | undefined) => { try { return record(JSON.parse(output ?? ''))?.available === false; } catch { return false; } };
+
 // The lines a role step reads as: one, or for a wait that returned, one for each role that changed (each role when none did).
-export function roleLines(tool: AgentActionBrief & { failed?: boolean }, names: SeatNames, runs: RoleRuns, t: Translate): string[] | null {
+// A step its source could not confirm (unconfirmed) is never told as started or stopped.
+export function roleLines(tool: AgentActionBrief & { failed?: boolean; unconfirmed?: boolean }, names: SeatNames, runs: RoleRuns, t: Translate): string[] | null {
   const role = roleOf(tool);
   if (!role) return null;
+  if (isRecord(role.call)) {
+    const line = recordLine(role, names, t);
+    return [tool.done && !tool.failed && unavailable(tool.output) ? t('{step}，但项目记录不可用', { step: line }) : line];
+  }
   const rows = tool.done ? resultRows(role.call, tool.output) : [];
   const runId = role.id ?? (role.call === 'start_role' ? rows[0]?.id : undefined), run = runId ? runs.get(runId) : undefined;
   const seat = role.seat ?? rows[0]?.seat ?? run?.seat, title = role.title ?? rows[0]?.title ?? run?.title, who = nameOf(names, seat, t);
   const said = { role: who, ...(title && { title }) };
   switch (role.call) {
     case 'start_role':
-      if (!tool.done) return [title ? t('{role} 正在接受任务：{title}', said) : t('{role} 正在接受任务', said)];
+      // A start main has not confirmed yet (state starting) is still being taken on.
+      if (!tool.done || rows[0]?.state === 'starting') return [title ? t('{role} 正在接受任务：{title}', said) : t('{role} 正在接受任务', said)];
+      if (tool.unconfirmed) return [title ? t('{role} 是否开始未能确认：{title}', said) : t('{role} 是否开始未能确认', said)];
       return [tool.failed ? title ? t('{role} 没能开始：{title}', said) : t('{role} 没能开始', said) : title ? t('{role} 已开始：{title}', said) : t('{role} 已开始', said)];
     case 'wait_roles': {
       const shown = rows.filter(row => row.changed).length ? rows.filter(row => row.changed) : rows;
@@ -115,11 +175,14 @@ export function roleLines(tool: AgentActionBrief & { failed?: boolean }, names: 
       const waited = [...new Set((role.ids ?? []).map(id => nameOf(names, runs.get(id)?.seat, t)))];
       return [waited.length && !waited.includes(t('角色')) ? t('等待 {roles} 完成', { roles: waited.join(t('、')) }) : t('等待角色完成')];
     }
-    case 'stop_role':
-      return [tool.done && !tool.failed && rows[0]?.state !== 'running' ? title ? t('{role} 已停止：{title}', said) : t('{role} 已停止', said)
-        : title ? t('让 {role} 停止：{title}', said) : t('让 {role} 停止', said)];
+    case 'stop_role': {
+      const ended = tool.done && !tool.failed && !tool.unconfirmed && rows[0]?.state !== 'running';
+      // A role that had already ended when the stop came says how it ended (stop_role returns it as it is).
+      if (ended && rows[0]?.reason && rows[0].reason !== 'killed') return [rowLine(rows[0], who, title, t)];
+      return [ended ? title ? t('{role} 已停止：{title}', said) : t('{role} 已停止', said) : title ? t('让 {role} 停止：{title}', said) : t('让 {role} 停止', said)];
+    }
     case 'role_result': return [title ? t('查看 {role} 的结果：{title}', said) : t('查看 {role} 的结果', said)];
     case 'roles_status': return [t('查看各角色进度')];
-    case 'answer_role': return [t('回答 {role} 的提问', said)];
+    default: return [title ? t('回答 {role} 的提问：{title}', said) : t('回答 {role} 的提问', said)];
   }
 }

@@ -163,7 +163,7 @@ function registerAgentLaunch(host, handle) {
   });
 }
 
-function observeOwnerTerminalWrites(listen, sessions, now = Date.now) {
+function observeOwnerTerminalWrites(listen, sessions, now = Date.now, rememberTerminalInput) {
   return (channel, callback) => listen(channel, channel !== 'terminal:write' ? callback : (id, data, answer) => {
     const s = sessions.get(id), previous = s?.submissions?.sent, mixed = s?.memoryMixedInput;
     const result = callback(id, data, answer);
@@ -172,7 +172,11 @@ function observeOwnerTerminalWrites(listen, sessions, now = Date.now) {
     if (!s?.cliActive || s.nativeStructured || answer === true || !sent?.length || previous === sent || mixed) return result;
     const at = now();
     s.memoryOwnerSubmissions = (s.memoryOwnerSubmissions ?? []).filter(item => item.at >= at - 30000);
-    for (const text of sent) if (text && text.length < 4000) s.memoryOwnerSubmissions.push({ text, at });
+    for (const text of sent) if (text && text.length < 4000) {
+      const submission = { text, at };
+      s.memoryOwnerSubmissions.push(submission);
+      rememberTerminalInput?.(s, submission);
+    }
     s.memoryOwnerSubmissions = s.memoryOwnerSubmissions.slice(-64);
     return result;
   });
@@ -181,7 +185,7 @@ function observeOwnerTerminalWrites(listen, sessions, now = Date.now) {
 function registerAppTerminal(host, { handle, listen }) {
   const { registerTerminalIpc, findProject, sessions, nativeSpecs, startTerminal, claudeConfigDir, writeFileAtomic,
     store, fs, handoffFile, confirmTerminalClose, restorePlans, disposeTerminal, startupErrors, broadcast, scheduleState, applyActivity, pollAfterSubmission, send } = host;
-  const terminal = registerTerminalIpc({ handle, listen: observeOwnerTerminalWrites(listen, sessions), findProject,
+  const terminal = registerTerminalIpc({ handle, listen: observeOwnerTerminalWrites(listen, sessions, host.now, host.rememberTerminalInput), findProject,
     getSession: id => sessions.get(id), hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal,
     fastSettings: { claudeConfigDir, writeFileAtomic, onQuit: fn => host.app?.once('will-quit', fn),
       report: error => { console.error('Fast settings:', error.message); host.report?.(error); } },

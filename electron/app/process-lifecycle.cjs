@@ -1,4 +1,5 @@
 const RUNTIME_FOLDER = /^runtime-[a-zA-Z0-9]+$/;
+const QUIT_TIMEOUT = 5000, MEMORY_FLUSH_MS = 1500;
 
 function removeRuntimeFolder({ fs, path, retryFileOperation }, root, folder) {
   if (path.relative(root, path.dirname(folder)) || !RUNTIME_FOLDER.test(path.basename(folder))) return;
@@ -64,7 +65,7 @@ function quitSteps(host) {
   run(disposeClaudeAccounts);
   clearTimeout(usageRolloverTimer);
   clearTimeout(stateTimer);
-  for (const id of sessions.keys()) run(() => disposeTerminal(id));
+  for (const id of sessions.keys()) run(() => disposeTerminal(id, { preserveNative: !!nativeSessions }));
   run(() => host.flushRestore?.());
   run(() => workerTerminals.closeAll());
   run(() => sshAuth?.close());
@@ -77,22 +78,23 @@ function quitSteps(host) {
     path.join(fs.realpathSync(path.dirname(runtimeDir)), path.basename(runtimeDir))));
   run(() => dashboard.waitForQuit());
   run(() => labWindow?.waitForQuit());
-  if (host.flushMemory) run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain));
+  if (host.flushMemory) run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain, host.quitTimeout ?? QUIT_TIMEOUT));
   return drains;
 }
 
-async function flushMemoryOnQuit(flush, nativeDrain) {
-  const deadline = Date.now() + 1500;
+async function flushMemoryOnQuit(flush, nativeDrain, quitTimeout) {
+  const deadline = Date.now() + quitTimeout;
+  const closeBudget = Math.max(0, quitTimeout - MEMORY_FLUSH_MS - 50);
   let timer;
-  try { await Promise.race([nativeDrain, new Promise(resolve => { timer = setTimeout(resolve, 250); })]); }
+  try { await Promise.race([nativeDrain, new Promise(resolve => { timer = setTimeout(resolve, closeBudget); })]); }
   finally { clearTimeout(timer); }
-  await flush(Math.max(1, deadline - Date.now()));
+  await flush(Math.min(MEMORY_FLUSH_MS, Math.max(1, deadline - Date.now())));
 }
 
 function registerQuit(host) {
   let phase;
   host.app.on('before-quit', event => {
-    const { app, platform, quitting, window, showWindow, requestQuit, report, quitTimeout = 5000 } = host;
+    const { app, platform, quitting, window, showWindow, requestQuit, report, quitTimeout = QUIT_TIMEOUT } = host;
     // On macOS the Dock's Quit and logging out reach here directly.
     if (platform === 'darwin' && !quitting && window && !window.isDestroyed()) {
       event.preventDefault(); showWindow(); requestQuit().catch(report); return;

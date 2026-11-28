@@ -1,6 +1,7 @@
 const { execFile: runFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { promisify } = require('node:util');
+const { createMemoryWriter, latestCiChecks } = require('./write.cjs');
 
 const exec = promisify(runFile);
 const SHA = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
@@ -65,7 +66,7 @@ function commitsOf(output, branch) {
   return commits;
 }
 
-async function syncNewCommits(db, repoRoot, { execFile = exec, writer = require('./write.cjs').createMemoryWriter(db) } = {}) {
+async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMemoryWriter(db) } = {}) {
   const head = await revision(execFile, repoRoot, 'HEAD');
   if (!head) return { added: 0, head };
   const branch = (await git(execFile, repoRoot, ['symbolic-ref', '--short', '--quiet', 'HEAD'])
@@ -120,7 +121,9 @@ function linkedTasks(db, sha) {
 }
 
 function updateTaskFromCi(db, writer, sha, rows, completeList) {
-  const failed = rows.find(row => row.status === 'fail'), passed = completeList && rows.length && rows.every(row => row.status === 'pass');
+  const currentIds = new Set(latestCiChecks(db, sha).map(row => row.id));
+  const current = rows.filter(row => currentIds.has(row.id));
+  const failed = current.find(row => row.status === 'fail'), passed = completeList && current.length && current.every(row => row.status === 'pass');
   if (!failed && !passed) return;
   let deferred = false;
   for (const task of linkedTasks(db, sha)) {
@@ -129,17 +132,17 @@ function updateTaskFromCi(db, writer, sha, rows, completeList) {
     if (task.status === 'cancelled' || (!failed && task.status === 'accepted') || task.status === status && task.realized_state === realized) continue;
     try {
       const result = writer.transitionTask({ kind: 'ci' }, { task_id: task.id, status, realized_state: realized, evidence_kind: 'ci_github',
-        evidence_ref: (failed || rows[0]).id });
+        evidence_ref: (failed ?? current[0]).id });
       deferred ||= result?.available === false;
     } catch (error) {
-      if (error.code !== 'unverified_task') throw error;
+      if (error.code !== 'memory.unverified_task') throw error;
       deferred = true;
     }
   }
   return deferred;
 }
 
-async function syncGitHubCi(db, repoRoot, { sha, limit = 10, execFile = exec, writer = require('./write.cjs').createMemoryWriter(db) } = {}) {
+async function syncGitHubCi(db, repoRoot, { sha, limit = 10, execFile = exec, writer = createMemoryWriter(db) } = {}) {
   if (sha !== undefined && (typeof sha !== 'string' || !SHA.test(sha))) return { available: false, checksAdded: 0, reason: 'invalid_commit' };
   const commit = await revision(execFile, repoRoot, sha || 'HEAD').catch(() => null);
   if (!commit) return { available: false, checksAdded: 0, reason: 'commit_unavailable' };

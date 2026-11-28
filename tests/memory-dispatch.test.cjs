@@ -10,9 +10,11 @@ const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
+const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
 const { diffStatsBetween, snapshot } = require('../electron/boundaries.cjs');
-const { run, openDispatchMemory, readCodeFingerprint, startMemoryRun } = require('../integration/dispatch.cjs');
+const { run, openDispatchMemory, readCodeFingerprint, startMemoryRun, startDetached, waitDetached } = require('../integration/dispatch.cjs');
+const { DetachedRuns } = require('../integration/dispatch-outbox.cjs');
 const { readRoleBinding } = require('../integration/role-artifacts.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
@@ -49,9 +51,9 @@ function fixture(t, { withGit = true } = {}) {
   return { root, cwd, brief, out, git, initializeGit, env, connect };
 }
 
-function assignment(f, extras, allow, readOnly) {
+function assignment(f, extras, allow, readOnly, seat = 'developer') {
   return ['claude', '--role', 'exec', '--title', 'Implement', '--model', 'sonnet', '--effort', 'high', '--permission', readOnly ? 'dontAsk' : 'acceptEdits',
-    '--seat', 'developer', ...allow.flatMap(file => ['--allow', file]), '--cwd', f.cwd, '--brief', f.brief, '--out', f.out, ...extras];
+    ...(seat ? ['--seat', seat] : []), ...allow.flatMap(file => ['--allow', file]), '--cwd', f.cwd, '--brief', f.brief, '--out', f.out, ...extras];
 }
 
 async function roleMcp(server, calls) {
@@ -77,11 +79,11 @@ async function roleMcp(server, calls) {
   return replies;
 }
 
-async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], readOnly = false, ...overrides } = {}) {
+async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], readOnly = false, seat, delayedModel = false, ...overrides } = {}) {
   const events = [], timing = [];
   const session = randomUUID();
   let workerError, modelPrompt;
-  const exitCode = await run(assignment(f, extras, allow, readOnly), {
+  const exitCode = await run(assignment(f, extras, allow, readOnly, seat), {
     env: f.env, onEvent: event => events.push(event), onMemoryTiming: item => timing.push(item), ...overrides,
     resolveExecutable: (_agent, args) => ({ file: 'fixture-claude', args }),
     launch: (_file, args) => {
@@ -94,8 +96,8 @@ async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], 
       child.stdin.on('data', chunk => chunks.push(chunk));
       queueMicrotask(async () => {
         try {
-          child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: session, model: 'claude-sonnet-5-5' }) + '\n');
-          await work?.(server);
+          child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: session, ...(!delayedModel && { model: 'claude-sonnet-5-5' }) }) + '\n');
+          await work?.(server, () => child.stdout.write(JSON.stringify({ type: 'assistant', session_id: session, message: { model: 'claude-sonnet-5-5' } }) + '\n'));
         } catch (error) { workerError = error; }
         modelPrompt = Buffer.concat(chunks).toString('utf8');
         child.stdout.end(JSON.stringify({ type: 'result', session_id: session, result: 'Legacy answer' }) + '\n');
@@ -112,6 +114,233 @@ async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], 
 const checkCommand = 'node --test tests/a.test.js';
 const checkNote = 'AssertionError: expected 2 but got 3';
 const checkLookup = command => ({ name: 'check_result', args: { command } });
+
+test('release regression: a confirmed lost detached helper settles memory without replacing a normal handback', async t => {
+  const f = fixture(t), memory = f.connect(), store = new DetachedRuns(path.join(f.root, 'detached'));
+  const entries = [false, true].map(finished => {
+    const id = randomUUID(), { task_id } = memory.writer.createRun({ run_id: id, title: 'Detached', description: 'Check the run' });
+    memory.writer.confirmRun(id, { observed_model: 'fixture-model' });
+    if (finished) memory.writer.finalizeRun({ run_id: id, reason: 'exit', answer: 'Handed back' });
+    store.create({ id, cwd: f.cwd, createdAt: Date.now(), helperPid: 123 });
+    return { id, task_id };
+  });
+  const options = { ids: entries.map(row => row.id), cwd: f.cwd, timeout: 0 };
+  const wait = () => waitDetached(options, { store, env: f.env, alive: () => false, onEvent() {} });
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal(await wait(), 0);
+  const [lost, handedBack] = entries.map(({ id }) => memory.reader.getEntry({ entity_type: 'run', entity_id: id }).data);
+  assert.equal(lost.end_reason, 'lost');
+  assert.ok(lost.ended_at);
+  assert.equal(memory.reader.getMyTask({ runId: lost.id, taskId: lost.task_id }).status, 'failed');
+  assert.equal(handedBack.end_reason, 'exit');
+  assert.equal(handedBack.answer_text, 'Handed back');
+});
+
+test('release regression: an admission timeout settles a queued start only after the helper exit', async t => {
+  const f = fixture(t), memory = f.connect(), store = new DetachedRuns(path.join(f.root, 'detached'));
+  let id;
+  store.observe = async () => null;
+  memory.db.exec('BEGIN IMMEDIATE');
+  try {
+    const code = await startDetached(assignment(f, ['--detach'], ['src/protected.js'], false), { store, env: f.env, onEvent() {},
+      launch: (_file, args) => {
+        id = path.basename(args.at(-1), '.json');
+        const started = startMemoryRun({ id, env: f.env, brief: Buffer.from('Detached task'),
+          options: { cwd: f.cwd, title: 'Detached', role: 'exec', agent: 'claude', allow: [] } });
+        assert.ok(started.taskId);
+        started.memory.close();
+        const child = new EventEmitter();
+        child.unref = () => {};
+        child.kill = () => queueMicrotask(() => child.emit('exit', null, 'SIGTERM'));
+        queueMicrotask(() => child.emit('spawn'));
+        return child;
+      },
+    });
+    assert.equal(code, 1);
+    assert.equal(store.read(id).settled, true);
+  } finally { memory.db.exec('ROLLBACK'); }
+  const replay = f.connect(), saved = replay.reader.getEntry({ entity_type: 'run', entity_id: id }).data;
+  assert.equal(replay.db.spoolResult.failed, 0);
+  assert.equal(saved.end_reason, 'unconfirmed');
+  assert.equal(replay.reader.getMyTask({ runId: id, taskId: saved.task_id }).status, 'failed');
+});
+
+test('release regression: lost handback replays after earlier routing and respects a queued normal end', async t => {
+  const f = fixture(t), memory = f.connect(), store = new DetachedRuns(path.join(f.root, 'detached'));
+  const ids = [randomUUID(), randomUUID()];
+  const queue = memory.deferWrites();
+  for (const id of ids) {
+    memory.writer.createRun({ run_id: id, title: 'Detached', description: 'Check the run' });
+    queue.confirmRun(id, { observed_model: 'fixture-model' });
+    store.create({ id, cwd: f.cwd, createdAt: Date.now(), helperPid: 123 });
+  }
+  queue.finalizeRun({ run_id: ids[1], reason: 'exit', answer: 'Normal handback in the queue' });
+  assert.equal(await waitDetached({ ids, cwd: f.cwd, timeout: 0 }, { store, env: f.env, alive: () => false, onEvent() {} }), 0);
+  const replay = f.connect();
+  assert.deepEqual(replay.db.spoolResult, { applied: 4, failed: 0 });
+  const runs = ids.map(entity_id => replay.reader.getEntry({ entity_type: 'run', entity_id }).data);
+  assert.deepEqual(runs.map(row => row.end_reason), ['lost', 'exit']);
+  assert.ok(runs.every(row => row.observed_model === 'fixture-model'));
+});
+
+for (const readOnly of [true, false]) test(`release regression: shared edits stay unattributed for a ${readOnly ? 'read-only' : 'writable'} role`, async t => {
+  const f = fixture(t), memory = f.connect(), changed = 'src/peer.js';
+  const delivery = await dispatchFixture(f, [], () => fs.writeFileSync(path.join(f.cwd, changed), 'Peer work\n'),
+    { allow: readOnly ? [] : ['src/protected.js'], readOnly });
+  const id = dispatchRunId(delivery), ended = delivery.events.find(event => event.type === 'dispatch.ended');
+  assert.equal(ended.reason, 'exit');
+  assert.deepEqual(ended.scope, { state: 'changed', count: 1, files: [changed] });
+  const saved = memory.reader.getEntry({ entity_type: 'run', entity_id: id }).data;
+  assert.equal(memory.reader.getMyTask({ runId: id, taskId: saved.task_id }).status, 'handed_back');
+  assert.equal(memory.reader.fileHistory({ path: changed }).entries.length, 0);
+  assert.equal(fs.readFileSync(path.join(f.cwd, changed), 'utf8'), 'Peer work\n');
+});
+
+test('release regression: a direct dispatch inherits the planned seat for the role tools', async t => {
+  const f = fixture(t), memory = f.connect();
+  const { task_id } = memory.writer.planTask({ title: 'Plan', description: 'Existing seat', seat: 'developer' });
+  const delivery = await dispatchFixture(f, ['--task-id', task_id], async server => {
+    const [, , runId, folder] = server.args;
+    assert.equal((await readRoleBinding(folder, runId)).seat, 'developer');
+    const [reply] = await roleMcp(server, [{ name: 'update_my_task', args: { status: 'running', note: 'Started on the planned seat' } }]);
+    assert.deepEqual(JSON.parse(reply.result.content[0].text), { task_id, status: 'running' });
+  }, { seat: null });
+  const id = dispatchRunId(delivery);
+  assert.equal(memory.reader.getMyTask({ runId: id, taskId: task_id }).seat, 'developer');
+});
+
+test('dispatch refuses a task already running, an unmet dependency and missing task references', async t => {
+  const f = fixture(t), memory = f.connect(), missing = randomUUID();
+  const { task_id } = memory.writer.createRun({ title: 'In progress', description: 'Already assigned' });
+  const cases = [
+    ['--task-id', task_id, 'memory.task_already_running', /already has a running role/],
+    ['--depends-on', task_id, 'memory.unmet_dependency', /dependency has not been handed back/],
+    ['--parent-task-id', missing, 'memory.unknown_record', /task, parent task, or a dependency could not be found/],
+    ['--depends-on', missing, 'memory.unknown_record', /task, parent task, or a dependency could not be found/],
+  ];
+  for (const [flag, value, code, message] of cases) {
+    const delivery = await dispatchFixture(f, [flag, value], () => assert.fail('A refused role was launched'));
+    assert.equal(delivery.exitCode, 1);
+    assert.equal(delivery.modelPrompt, undefined);
+    const failure = delivery.events.find(event => event.type === 'dispatch.start-failed');
+    assert.equal(failure?.code, code);
+    assert.match(failure.message, message);
+  }
+  assert.equal(memory.db.prepare('SELECT count(*) AS count FROM runs').get().count, 1);
+  assert.equal(memory.db.prepare('SELECT count(*) AS count FROM tasks').get().count, 1);
+});
+
+test('release regression: delayed Claude routing records one dispatch start with the first reported model', async t => {
+  const f = fixture(t), memory = f.connect();
+  const delivery = await dispatchFixture(f, [], async (server, reportModel) => {
+    const [, , runId, folder] = server.args;
+    const binding = await readRoleBinding(folder, runId);
+    assert.equal(memory.reader.getMyTask(binding).run.model, 'unreported');
+    reportModel();
+    assert.equal(memory.reader.getMyTask(binding).run.model, 'claude-sonnet-5-5');
+  }, { delayedModel: true });
+  const id = dispatchRunId(delivery);
+  const starts = memory.db.prepare("SELECT actor_model FROM task_events WHERE run_id=? AND evidence_kind='dispatch_started'").all(id);
+  assert.deepEqual(starts.map(row => row.actor_model), ['claude-sonnet-5-5']);
+});
+
+test('release regression: late routing and owner waits do not leave unreplayable writes after handback', async t => {
+  const f = fixture(t), memory = f.connect(), session = randomUUID(), bootstrap = path.join(f.root, 'bootstrap.json');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: 'fixture', projectId: 'fixture', sessionKey: 'fixture', controlCapability: 'fixture' }));
+  let deliver, runId;
+  const push = (type, payload) => deliver({ type, payload, providerSessionId: session, turnId: 'turn' });
+  const dispatch = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => {
+    if (path.basename(name) !== 'dispatch-control.cjs') return load(name);
+    return { connectDispatchControl: async ({ onEvent }) => {
+      deliver = onEvent;
+      return { close() {}, async request(method) {
+        if (method === 'control.finish') return { status: 'completed' };
+        assert.equal(method, 'claude-sdk.run');
+        push('path.changed', { selected: 'terminal-worker' });
+        push('turn.started', {});
+        push('routing.updated', { observed: { model: 'claude-sonnet-5-5' } });
+        push('worker.awaiting-owner', { detail: 'Decision needed' });
+        return { status: 'completed' };
+      } };
+    } };
+  });
+  memory.db.exec('BEGIN IMMEDIATE');
+  try {
+    const code = await dispatch.run(assignment(f, [], ['src/protected.js'], false), {
+      env: { ...f.env, AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: () => assert.fail('broker needs no CLI'),
+      onEvent(event) {
+        if (event.type !== 'dispatch.ended') return;
+        runId = event.id;
+        push('worker.awaiting-owner', { detail: null });
+        push('routing.updated', { observed: { model: 'claude-haiku-5-5' } });
+      },
+    });
+    assert.equal(code, 0);
+  } finally { memory.db.exec('ROLLBACK'); }
+  const replay = f.connect();
+  assert.equal(replay.db.spoolResult.failed, 0);
+  const saved = replay.reader.getEntry({ entity_type: 'run', entity_id: runId }).data;
+  assert.equal(saved.end_reason, 'exit');
+  assert.equal(saved.observed_model, 'claude-sonnet-5-5');
+});
+
+test('release regression: a synchronous PRAGMA I/O failure closes the connection and keeps the dispatch spool', t => {
+  const f = fixture(t), memory = f.connect(), exec = memory.db.exec;
+  let failedDb;
+  t.mock.method(Object.getPrototypeOf(memory.db), 'exec', function (sql) {
+    if (sql !== 'PRAGMA synchronous=NORMAL') return exec.call(this, sql);
+    failedDb = this;
+    throw Object.assign(new Error('Fixture disk I/O error'), { errcode: 10 });
+  });
+  let opened;
+  try {
+    opened = openDispatchMemory(f.cwd, { env: f.env, dispatch: true });
+    assert.equal(failedDb.isOpen, false);
+    assert.equal(opened.available, false);
+    const result = opened.writer.createRun({ run_id: randomUUID(), title: 'Queued', description: 'Keep the assignment' });
+    assert.equal(result.spooled, true);
+    assert.ok(fs.existsSync(result.file));
+  } finally {
+    opened?.close();
+    if (failedDb?.isOpen) failedDb.close();
+  }
+});
+
+test('release regression: both brief sizes preserve owner rules and project paths end at whole items', t => {
+  const f = fixture(t), memory = f.connect();
+  seedProtection(memory);
+  const peerPaths = ['tests/' + 'long-name-'.repeat(8) + 'end.test.cjs', 'tests/complete-peer-name.test.cjs'];
+  const deps = Array.from({ length: 6 }, (_, i) => {
+    const { run_id, task_id } = memory.writer.createRun({ title: 'Dependency ' + i + ' a'.repeat(75), description: 'Already done' });
+    memory.writer.finalizeRun({ run_id, reason: 'exit' });
+    return task_id;
+  });
+  for (const label of ['First', 'Second']) memory.writer.confirmRule({ kind: 'owner', evidence: `ipc:memory:rule-confirm:${label}` },
+    { title: label, body: 'Policy text. '.repeat(43) + label + ' rule ends here.', scope: 'project' });
+  const peer = memory.writer.planTask({ title: 'Peer task', description: 'Elsewhere', allow: peerPaths });
+  memory.db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(Date.now() + 60_000, peer.task_id);
+  const brief = Buffer.from('Keep the full card');
+  for (const small of [false, true]) {
+    const started = startMemoryRun({ id: randomUUID(), brief, env: f.env,
+      options: { cwd: f.cwd, small, title: 'Test the entire card', role: 'exec', dependsOn: deps, allow: ['src/protected.js'] } });
+    try {
+      const card = started.memoryContext;
+      assert.ok(Buffer.byteLength(card) <= (small ? 1536 : 4096));
+      assert.match(card, /## Owner rules\n/);
+      assert.match(card, /Allowed files src\/protected\.js/);
+      assert.match(card, /rule ends here\./);
+      if (!small) {
+        assert.match(card, /First rule ends here\./);
+        assert.match(card, /Second rule ends here\./);
+        const board = card.split('## Project tasks\n')[1];
+        const peer = board.split('\n').find(line => line.endsWith(' | Peer task'));
+        const paths = peer.split(' | ')[3];
+        assert.ok(paths.includes(peerPaths[0]));
+        for (const token of paths.match(/tests\/[^,\s]+/g)) assert.ok(peerPaths.includes(token), token);
+      }
+    } finally { started.memory.close(); }
+  }
+});
+
 function dispatchRunId(delivery) {
   assert.equal(delivery.exitCode, 0, JSON.stringify(delivery.events));
   return delivery.events.find(event => event.type === 'dispatch.started').id;
@@ -294,7 +523,8 @@ test('dispatch attaches task, dependency, previous failure and protection eviden
   });
   assert.equal(delivery.exitCode, 0);
   assert.match(delivery.modelPrompt, /Depends on .*handed_back/);
-  assert.match(delivery.modelPrompt, /Do not rerun a check that already has a result for the same code state/);
+  assert.match(delivery.modelPrompt, /Skip a rerun only when check\.reusable is true\. If it is false, rerun the check and use the saved result for reference/);
+  assert.match(delivery.modelPrompt, /Consult failed results as usual/);
   assert.match(delivery.modelPrompt, /Failed check node --test old \| Former crash detail/);
   assert.match(delivery.modelPrompt, /Fixed issue Old crash \| node --test guard/);
   const saved = memory.reader.getEntry({ entity_type: 'run', entity_id: binding.runId }).data;
@@ -304,8 +534,7 @@ test('dispatch attaches task, dependency, previous failure and protection eviden
   assert.equal(saved.base_commit, f.git('rev-parse', 'HEAD'));
   assert.equal(saved.brief_text, fs.readFileSync(f.brief, 'utf8'));
   const entry = memory.reader.fileHistory({ path: 'src/protected.js' }).entries.find(row => row.run_id === binding.runId);
-  assert.equal(entry.attribution_confidence, 'unknown');
-  assert.deepEqual(entry.files.map(({ op, lines_added, lines_deleted }) => [op, lines_added, lines_deleted]), [['M', 2, 1]]);
+  assert.equal(entry, undefined);
   const found = memory.reader.findCheckResult({ command: 'node --test guard', code_fingerprint: expectedFingerprint });
   assert.equal(found.run_id, binding.runId);
   assert.equal(found.summary, 'Guard reproduces the crash');
@@ -455,13 +684,13 @@ test('database context stays bounded for regular and small roles and meets dispa
     const measuredOpen = (folder, options) => {
       const begin = performance.now(), connection = openDispatchMemory(folder, options);
       opens.push(performance.now() - begin);
-      const create = connection.writer.createRun, read = connection.reader.buildBriefContext;
+      const create = connection.writer.createRun, read = connection.reader.getMyTask;
       connection.writer.createRun = input => {
         const start = performance.now(), result = create(input);
         writes.push(performance.now() - start);
         return result;
       };
-      connection.reader.buildBriefContext = input => {
+      connection.reader.getMyTask = input => {
         const start = performance.now(), result = read(input);
         reads.push(performance.now() - start);
         return result;

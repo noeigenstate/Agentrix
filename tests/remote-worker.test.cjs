@@ -47,9 +47,11 @@ with tempfile.TemporaryDirectory(prefix='remote-role-e2e-') as home, patch.dict(
         assert info['roleServer']['args'][-2:] == ['mcp', 'codex'], info
         server = worker.role_server('claude')
         assert server['command'] == node and server['env']['PATH'] == login_path, server
+        assert not os.path.exists(os.path.join(os.path.dirname(server['args'][0]), 'electron/features/memory'))
         request = lambda id, method, params: json.dumps(dict(id=id, jsonrpc='2.0', method=method, params=params)) + '\n'
         frames = request(1, 'initialize', {'protocolVersion': '2025-06-18'}) + request(2, 'tools/list', {})
         frames += request(3, 'tools/call', {'name':'roles_status'})
+        frames += request(5, 'tools/call', {'name':'task_board'})
         result = subprocess.run([server['command']] + server['args'], input=frames.encode(), cwd=info['cwd'],
                                 env=dict(os.environ, **server['env']), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
         assert result.returncode == 0, result.stderr.decode()
@@ -57,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix='remote-role-e2e-') as home, patch.dict(
         assert replies[1]['serverInfo']['name'] == 'agentrix', replies
         assert 'start_role' in [tool['name'] for tool in replies[2]['tools']], replies
         assert json.loads(replies[3]['content'][0]['text'])['roles'] == [], replies
+        assert json.loads(replies[5]['content'][0]['text']) == {'available': False, 'reason': 'ssh_memory_on_desktop'}, replies
         channel.receive({'op': 'claude-lead', 'id': 4, 'claudeLead': {'seatsMap': {}, 'conductor': False}})
         assert messages[-1]['ok'], messages
         result = subprocess.run([server['command']] + server['args'], input=frames.encode(), cwd=info['cwd'],
@@ -611,7 +614,7 @@ test('SSH open carries the background switch and Claude seat, and changes use se
     const sent = [];
     let remote;
     const link = { attach: () => 1, detach() {}, send: message => {
-      sent.push(message);
+      sent.push(JSON.parse(JSON.stringify(message)));
       if (message.id !== undefined) remote.receive({ type: 'response', id: message.id, ok: true, value: true });
     } };
     const claudeLead = allow ? { model: 'opus', effort: 'high', fast: true, ultracode: true } : null;
@@ -624,6 +627,7 @@ test('SSH open carries the background switch and Claude seat, and changes use se
     assert.equal(sent[0].guide, null);
     assert.deepEqual(Object.keys(sent[0].dispatchCompanions), ['role-tools.cjs', 'role-artifacts.cjs']);
     assert.ok(Object.keys(sent[0].dispatchCompanions).every(name => !(name in sent[0].dispatchModules)));
+    assert.deepEqual(Object.keys(sent[0].dispatchModules).filter(name => name.startsWith('features/memory/')), []);
     remote.receive({ type: 'ready', info: { root: '/fixture', cwd: '/fixture' } });
     await remote.setBackgroundTasks(!allow);
     assert.equal(sent[1].op, 'claude-background');
@@ -637,7 +641,7 @@ test('SSH open carries the background switch and Claude seat, and changes use se
     assert.deepEqual(deliveries, [[event, remote]]);
     remote.ackDispatch(ack);
     assert.equal(sent[3].op, 'dispatch-ack');
-    assert.equal(sent[3].ack, ack);
+    assert.deepEqual(sent[3].ack, ack);
     assert.equal(sent[3].channel, remote.channel);
   }
 });
