@@ -9,6 +9,7 @@ const readline = require('node:readline');
 const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
+const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
 const { diffStatsBetween, snapshot } = require('../electron/boundaries.cjs');
 const { run, openDispatchMemory, readCodeFingerprint, startMemoryRun } = require('../integration/dispatch.cjs');
@@ -20,7 +21,7 @@ const { exportBackupJsonl, rebuildFromBackup } = require('../electron/features/m
 const exec = promisify(execFile);
 
 function fixture(t, { withGit = true } = {}) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-memory-dispatch-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-memory-dispatch-')));
   const cwd = path.join(root, 'repo'), brief = path.join(root, 'brief.md'), out = path.join(root, 'answer.md');
   const connected = [];
   t.after(async () => {
@@ -498,7 +499,11 @@ test('database context stays bounded for regular and small roles and meets dispa
       admissionP95: admission, fullStartP95: percentile95(starts), finalizeP95: finalize,
       openP95: percentile95(opens), createP95: percentile95(writes), contextP95: percentile95(reads), fingerprintP95: percentile95(fingerprints) }));
     assert.ok(max > 0 && max <= (small ? 1536 : 4096));
-    metrics.push({ admission, finalize });
+    metrics.push({ small, admission, finalize });
   }
-  assert.ok(metrics.every(row => row.admission <= 15 && row.finalize <= 25), JSON.stringify(metrics));
+  for (const { small, admission, finalize } of metrics) {
+    const kind = small ? 'Small role' : 'Regular role';
+    assertLatency(t, kind + ' admission P95', admission, 15);
+    assertLatency(t, kind + ' finalize P95', finalize, 25);
+  }
 });

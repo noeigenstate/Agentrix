@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
@@ -274,8 +275,7 @@ test('round writes stay within the measured budget and shutdown exports the last
     durations.push(performance.now() - before);
   }
   const p95 = durations.sort((a, b) => a - b)[Math.ceil(durations.length * 0.95) - 1];
-  t.diagnostic(`30 round writes over the main-process worker channel: P95 ${p95.toFixed(2)} ms`);
-  assert.ok(p95 <= 25, `P95 ${p95.toFixed(2)} ms exceeds 25 ms`);
+  assertLatency(t, '30 round writes over the main-process worker channel, P95', p95, 25);
   let listener, quit, backupBudget;
   const done = new Promise(resolve => { quit = resolve; });
   registerQuit({ app: { on: (_name, handler) => { listener = handler; }, quit }, platform: process.platform, quitting: true, report: assert.fail,

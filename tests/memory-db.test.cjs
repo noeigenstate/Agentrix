@@ -16,7 +16,7 @@ const writerModule = require.resolve('../electron/features/memory/write.cjs');
 const p95 = times => times.sort((a, b) => a - b)[Math.ceil(times.length * 0.95) - 1];
 
 function makeDir(t) {
-  const base = fs.realpathSync(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-memory-db-'));
+  const base = fs.realpathSync.native(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-memory-db-'));
   t.after(() => {
     assert.equal(path.dirname(path.resolve(dir)), base);
     const objects = path.join(dir, '.git', 'objects');

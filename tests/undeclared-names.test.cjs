@@ -9,7 +9,7 @@ const ts = require('typescript');
 // identifier of the main-process sources against its enclosing scopes; nothing here is run or imported.
 const root = path.resolve(__dirname, '..').replaceAll('\\', '/');
 // What Node and Electron's main process provide beyond the language itself. Anything else must be declared or required.
-const hostGlobals = new Set(['AbortController', 'AbortSignal', 'Buffer', 'ReadableStream', 'Response', 'URL', '__dirname',
+const hostGlobals = new Set(['AbortController', 'AbortSignal', 'Buffer', 'ReadableStream', 'Response', 'URL', '__dirname', '__filename',
   'clearImmediate', 'clearInterval', 'clearTimeout', 'console', 'fetch', 'module', 'performance', 'process', 'queueMicrotask',
   'setImmediate', 'setInterval', 'setTimeout', 'structuredClone']);
 // Only the language's own globals come from TypeScript: no Node or DOM typings, and no module is followed.

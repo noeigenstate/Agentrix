@@ -408,12 +408,8 @@
     "id": "electron/features/memory/db.cjs:dc03dc2bba84912dbc81e568"
   },
   {
-    "text": "execFileSync(process.execPath, ['-e', script, dbPath, temporary], {\n      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: 30_000, stdio: 'pipe',\n    })",
-    "id": "electron/features/memory/db.cjs:d341c297cf539a2cf62ea835"
-  },
-  {
-    "text": "db.prepare('INSERT INTO memory_writes(id) VALUES (?) ON CONFLICT(id) DO NOTHING').run(id)",
-    "id": "electron/features/memory/db.cjs:57ddd85e7ad17dcbd0533182"
+    "text": "execFileSync(process.execPath, ['-e', script, dbPath, temporary], {\n      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: waitForLock ? 30_000 : 1_000, stdio: 'pipe',\n    })",
+    "id": "electron/features/memory/db.cjs:905b5c1c734f031f87d84c96"
   },
   {
     "text": "update.run(id)",
