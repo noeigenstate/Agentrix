@@ -128,6 +128,7 @@ const PINNED_SEATS = Symbol('pinned dispatch seats');
 // How often a Codex worker's session file is read until its start is confirmed, and how long a worker's last output may
 // take to arrive after it exits before the helper decides from what it has.
 const POLL_INTERVAL = 250, EXIT_SETTLE = 500;
+const CODEX_ACCOUNT_REPORT_WAIT_MS = 2500;
 const LIMIT = 4 * 1024 * 1024;
 const roles = new Map([['执行', '执行'], ['调查', '调查'], ['审查', '审查'], ['exec', '执行'], ['investigate', '调查'], ['review', '审查']]);
 const USAGE = `Usage: node dispatch.cjs <${workerIds().join('|')}> --role <执行|调查|审查|exec|investigate|review>
@@ -1245,7 +1246,7 @@ function isCarriedSshHelper() {
 async function runWorker(argv, { env = process.env, source = 'dispatch', launch = spawn, resolveExecutable = executable,
   locate = locateCodex, locateClaude: findClaude = locateClaude, startTimeout = START_TIMEOUT, rateInterval = RATE_INTERVAL,
   pipeWakeTimeout = PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts, launchTreeStop, labMeter,
-  openMemory = openDispatchMemory, onMemoryTiming }, emit) {
+  openMemory = openDispatchMemory, onMemoryTiming, accountReportTimers = globalThis }, emit) {
   const id = detached?.id || randomUUID();
   const signal = (type, fields) => emit(dispatchEvent(type, id, fields));
   const notice = (code, detail) => signal('notice', { code, ...(detail !== undefined && { detail }) });
@@ -1465,17 +1466,35 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   // The worker's own app-server reads its account and quota. A planner in a terminal has no native Codex session, so
   // these reports are the pane's first-hand Codex reading. Each report reads the account afresh; it is named only with
   // main's key (codexAccountKey, from a local control registration). Reports follow the start and stop at the end.
-  let codexAccountKey = null, heldLimits;
+  let codexAccountKey = null, heldLimits, pendingLimits, pendingAccount, finishingCodex;
   function reportAccount(limits) {
     const codex = activeRuntime;
     if (!codex || endSent) return;
     if (!started) { heldLimits = limits; return; }
     const named = !!codexAccountKey;
-    void codex.readAccount().then(connection => {
-      if (activeRuntime !== codex || endSent) return;
+    const report = codex.readAccount().then(connection => {
+      if (pendingAccount !== report || activeRuntime !== codex || endSent) return;
       send({ type: 'dispatch-account', id, limits, connection: { kind: connection.kind, observedAt: connection.observedAt ?? null,
         ...(named && connection.scopeId ? { scopeId: connection.scopeId } : {}) } });
+    }).finally(() => {
+      if (pendingAccount === report) pendingAccount = null;
     });
+    pendingAccount = report;
+  }
+  async function waitForAccountReport() {
+    if (!pendingLimits && !pendingAccount) return;
+    const codex = activeRuntime;
+    const report = async () => {
+      await pendingLimits;
+      while (activeRuntime === codex && pendingAccount) await pendingAccount;
+    };
+    let timer;
+    try {
+      await Promise.race([report(), new Promise(resolve => { timer = accountReportTimers.setTimeout(resolve, CODEX_ACCOUNT_REPORT_WAIT_MS); })]);
+    } finally {
+      accountReportTimers.clearTimeout(timer);
+      pendingLimits = pendingAccount = null;
+    }
   }
   const changed = () => { confirm(); reroute(); };
   const workerOutput = () => {
@@ -1566,7 +1585,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         } else {
           interventions++;
           controlInputs.set(control.id, control.text);
-          if (activeRuntime) {
+          if (activeRuntime && activeRuntime !== finishingCodex) {
             controlReceipts.set(control.id, null);
             let receipt;
             try { receipt = await activeRuntime.send({ clientMessageId: control.id, text: control.text }); }
@@ -2043,7 +2062,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           }
           child = { pid: activeRuntime.pid, exitCode: null };
           // The read publishes limits.updated, which reports; an account without plan windows (an API key) reports without them.
-          void activeRuntime.readLimits().catch(() => reportAccount(null));
+          const read = activeRuntime.readLimits().catch(error => {
+            if (pendingLimits === read && error.message !== 'account_changed') reportAccount(null);
+          }).finally(() => {
+            if (pendingLimits === read) pendingLimits = null;
+          });
+          pendingLimits = read;
           pollTimer = setInterval(() => { void rollout.read(); }, POLL_INTERVAL);
           const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'), images: options.images });
           if (receipt.status !== 'delivered') throw new Error('native_input_' + receipt.status);
@@ -2129,8 +2153,15 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         if (typeof output.result === 'string') fs.writeFileSync(options.out, output.result);
         const remoteResult = await activeRuntime.finished;
         if (remoteResult?.code) result = remoteResult;
+        if (usesAppServer && started && stoppingRuntime !== activeRuntime) {
+          finishingCodex = activeRuntime;
+          // A short turn can end while the quota reply or its account read is still in flight.
+          await waitForAccountReport();
+          await inboxRead;
+        }
         if ((result.code === 0 || segmentStopped) && !killed && !noResume) queueUnreadControls();
         await activeRuntime.close(); activeRuntime = null; child.exitCode = result.code; clearInterval(pollTimer);
+        finishingCodex = null;
         if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1);
         if (messages.length && (result.code === 0 || segmentStopped) && !killed && !noResume && !spawnError && output.sessionId) {
           const { changed, outOfScope } = inspectScope();

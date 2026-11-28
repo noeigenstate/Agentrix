@@ -5,6 +5,11 @@ const fs = require('node:fs');
 const scale = Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
 const TEST_TIMEOUT = 15000 * scale, CLEANUP_TIMEOUT = 2500 * scale;
 
+function codexReadDelayEnv(env) {
+  const delays = process.env.SYNTHETIC_CODEX_READ_DELAYS;
+  return delays ? { SYNTHETIC_CODEX_READ_DELAYS: delays, ...env } : env;
+}
+
 function test(name, options, body) {
   if (typeof options === 'function') { body = options; options = {}; }
   return nodeTest(name, { timeout: TEST_TIMEOUT, ...options }, body);
@@ -60,4 +65,4 @@ function resources(t, label = t.name) {
     wait: (promise, name) => deadline(promise, `${label}: ${name}`),
   };
 }
-module.exports = { test, resources, deadline, removeTree, TEST_TIMEOUT, CLEANUP_TIMEOUT };
+module.exports = { test, resources, deadline, removeTree, codexReadDelayEnv, TEST_TIMEOUT, CLEANUP_TIMEOUT };

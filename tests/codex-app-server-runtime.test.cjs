@@ -1,4 +1,4 @@
-const { test, resources, removeTree } = require('./fixtures/codex-app-server-lifecycle.cjs');
+const { test, resources, removeTree, codexReadDelayEnv } = require('./fixtures/codex-app-server-lifecycle.cjs');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const os = require('node:os');
@@ -98,7 +98,7 @@ function fixture(t, mode = 'normal') {
     spawnProcess: (_file, args, options) => {
       calls.push({ args, options });
       const child = spawn(process.execPath, [path.join(__dirname, 'fixtures/codex-app-server.cjs')], {
-        ...options, env: { ...options.env, SYNTHETIC_CODEX_MODE: mode } }); return lifetime.child(child);
+        ...options, env: codexReadDelayEnv({ ...options.env, SYNTHETIC_CODEX_MODE: mode }) }); return lifetime.child(child);
     } });
   const spec = { projectId: 'project', terminalId: 'terminal', runtimeSessionId: 'runtime', cwd: os.tmpdir(),
     model: 'synthetic-model', effort: 'high', fast: true, env: { PATH: '', CODEX_HOME: path.join(os.tmpdir(), 'synthetic-codex-home') } };
@@ -129,6 +129,7 @@ for (const allowFreshResume of [false, true]) test(`F14 a missing empty thread s
 test('Codex reports weekly quota without a rejection, shows a failed request and clears it after success', async t => {
   const { events, runtime, reported } = fixture(t, 'weekly-limit');
   await runtime.start();
+  await runtime.readLimits();
   const turn = async (id, status) => {
     const done = once(reported, 'turn.completed');
     assert.equal((await runtime.send({ clientMessageId: id, text: id })).status, 'delivered');
@@ -156,10 +157,12 @@ test('native start, final snapshot replacement, completion dedup and limits are 
   assert.equal(f.runtime.snapshot().items[0].content.text, 'final answer');
   assert.deepEqual(f.events.find(x => x.type === 'routing.updated').payload.observed, { model: null, effort: null, fast: null });
   assert.deepEqual(f.calls[0].args, ['app-server', '--listen', 'stdio://']);
-  const limits = await f.runtime.readLimits();
+  const [limits, models, usage] = await Promise.all([f.runtime.readLimits(), f.runtime.models(), f.runtime.readUsage()]);
   assert.equal(limits.resetCredits.availableCount, 2);
   assert.equal(limits.limitsById.codex.primary.resetsAtMs, 100000);
   assert.deepEqual(f.factory.limits('runtime'), limits);
+  assert.deepEqual(models.map(model => model.value), ['synthetic-model']);
+  assert.equal(usage.tokenUsage.totalTokens, 50);
   assert.ok(f.runtime.snapshot().events.every(x => x.replay));
 });
 

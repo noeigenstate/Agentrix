@@ -457,7 +457,8 @@ test('a model app-server reports after the start reaches the called-models row a
   const terminal = { sessionKey: 'secret-for-test', terminalId: 'project', agent: 'claude', usage: { rates: { model: 'claude-opus-5-5' } } };
   const shown = calls => (({ model, modelUnconfirmed, effort, fast }) => ({ model, modelUnconfirmed, effort, fast }))(calls.snapshot()[0]);
   // The turn starts before its session file names the model (as the owner's beta.2 run did): the start goes out without one.
-  const late = await fixture(t, [{ turnStarted: true }, { delay: 300 }, ...rollout.map(record => ({ rollout: record }))]);
+  const afterStart = [{ turnStarted: true }, { waitForStart: true }];
+  const late = await fixture(t, [...afterStart, ...rollout.map(record => ({ rollout: record }))]);
   assert.match((await late.finished).stdout, /started [\w-]+ codex model unreported /);
   const [start, ...rest] = late.events, routes = rest.filter(event => event.type === 'dispatch-routing');
   assert.equal(start.model, 'unreported'); assert.equal(start.requestedModel, 'gpt-6.1-sol');
@@ -476,7 +477,7 @@ test('a model app-server reports after the start reaches the called-models row a
   // The runtime names the model at thread start, so the start carries it; a configured model other than the declared one is a
   // mismatch, and a reroute while the worker runs updates the row.
   const reroute = { notify: { method: 'model/rerouted', params: { fromModel: 'gpt-6.1-terra', toModel: 'gpt-6.1-mini', reason: 'highRiskCyberActivity' } } };
-  const named = await fixture(t, [{ turnStarted: true }, { delay: 300 }, reroute, { delay: 300 }], { thread: { model: 'gpt-6.1-terra' } });
+  const named = await fixture(t, [...afterStart, reroute], { thread: { model: 'gpt-6.1-terra' } });
   assert.match((await named.finished).stdout, /started [\w-]+ codex model gpt-6\.1-terra effort unreported fast unreported · routing MISMATCH \(declared gpt-6\.1-sol max fast on\)/);
   assert.deepEqual(named.events.map(event => [event.type, event.model]), [['dispatch-start', 'gpt-6.1-terra'], ['dispatch-routing', 'gpt-6.1-mini'], ['dispatch-end', 'gpt-6.1-mini']]);
   assert.deepEqual(named.events[0].declared, { model: 'gpt-6.1-sol', effort: 'max', fast: true });

@@ -56,6 +56,7 @@ It returns the abbreviated base commit. A same-project `cwd` uses its own HEAD b
 Other explicit refs resolve in the project repository.
 A failed checkout or launch rolls back the new worktree and branch.
 Codex roles keep their declared seats and start without a Windows or SSH sandbox readiness probe.
+A finishing Codex turn lets its pending quota and account reads report before the app-server closes. Both reads share a 2.5 s deadline.
 The first confirmed dispatch of either provider shows a one-time notice in the lead conversation and saves the acknowledgment in the application profile.
 Local MCP roles own marked temp folders for their briefs, answers and logs. The detached helper records process IDs and stamps confirmed settlement before publishing its final receipt.
 The MCP sweeps asynchronously on startup and when it observes an end, at most once a minute. It expires settled folders after seven days,

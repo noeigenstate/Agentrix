@@ -520,7 +520,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "7a125a7a72a01f683cf20c81817bd5c64c45d077a85a12943f614c8ad2a2f7a4",
+      "digest": "1087feb47fa42cf3cbb41dce4c11b96ee297dbc1297f4ce8d98c407c49aad920",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

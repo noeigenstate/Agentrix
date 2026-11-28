@@ -5,6 +5,8 @@ const readline = require('node:readline');
 const fs = require('node:fs');
 const path = require('node:path');
 const mode = process.env.SYNTHETIC_CODEX_MODE || 'normal';
+// Delays name individual RPC methods and apply only to the synthetic peer's replies.
+const readDelays = JSON.parse(process.env.SYNTHETIC_CODEX_READ_DELAYS || '{}');
 let threadId = 'synthetic-thread', turnId = 'turn-1', turns = 0, skillReads = 0, account = process.env.SYNTHETIC_CODEX_ACCOUNT;
 const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 const notify = (method, params) => send({ method, params: { threadId, ...params } });
@@ -85,16 +87,18 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       notify('turn/completed', { turn: { id: turnId, status: mode === 'spend-limit' ? 'failed' : 'completed', durationMs: mode === 'structured' ? 123 : null,
         ...(mode === 'spend-limit' ? { error: { codexErrorInfo: 'usageLimitExceeded', message: 'Never expose this raw provider error' } } : {}) } });
     };
-    if (process.env.SYNTHETIC_CODEX_NEXT_ACCOUNT) {
-      // The test acknowledges each usage report before the stand-in changes accounts or completes the turn.
+    if (mode === 'account-report') {
+      // The test acknowledges the report before the peer completes the turn or changes accounts.
       process.once('message', command => {
-        if (command !== 'switch-account') return;
+        if (command === 'complete-turn') return completeTurn();
+        if (command !== 'switch-account' || !process.env.SYNTHETIC_CODEX_NEXT_ACCOUNT) return;
         account = process.env.SYNTHETIC_CODEX_NEXT_ACCOUNT;
         notify('account/updated', {});
         notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: { usedPercent: 60, windowDurationMins: 300, resetsAt: 200 } } });
         process.once('message', command => { if (command === 'complete-turn') completeTurn(); });
       });
-    } else if (!['hold', 'approval', 'worker', 'unread-worker'].includes(mode)) setTimeout(completeTurn, 60);
+    } else if (mode === 'quick-usage' || mode === 'skill-catalog') completeTurn();
+    else if (!['hold', 'approval', 'worker', 'unread-worker'].includes(mode)) setTimeout(completeTurn, 60);
     return;
   } else if (request.method === 'turn/steer') {
     if (mode === 'disconnect') return process.exit(1);
@@ -130,8 +134,21 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         nextCursor: offset + count < total ? String(offset + count) : null, backwardsCursor: null };
     } else result = { data: [{ id: mode === 'race' ? turnId : 'history', status: 'completed', items: [] }], nextCursor: 'next-page', backwardsCursor: null };
   }
+  else if (request.method === 'model/list') result = { data: [{ model: 'synthetic-model' }] };
   else if (request.method === 'account/usage/read') result = { tokenUsage: { totalTokens: 50 } };
   // A synthetic account only when a test names one; otherwise account/read stays empty (an account nobody named).
   else if (request.method === 'account/read' && account) result = { account: JSON.parse(account) };
-  if (request.id !== undefined) send({ id: request.id, result });
+  if (request.id === undefined) return;
+  const delay = readDelays[request.method];
+  const reply = () => send({ id: request.id, result });
+  if (delay === 'hold') {
+    const release = command => {
+      if (command?.reply !== request.method) return;
+      process.off('message', release);
+      reply();
+    };
+    process.on('message', release);
+    process.send({ heldRead: request.method });
+  } else if (delay > 0) setTimeout(reply, delay);
+  else reply();
 });

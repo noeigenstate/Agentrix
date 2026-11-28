@@ -5,6 +5,10 @@ const path = require('node:path');
 if (process.env.AGENTRIX_STAND_IN_ECHO) require('./stand-in-echo.cjs')();
 const { setTimeout: delay } = require('node:timers/promises');
 
+async function waitForRelease(file) {
+  for (const end = Date.now() + 60000; file && !fs.existsSync(file) && Date.now() < end;) await delay(10);
+}
+
 async function main() {
   // A version probe is not a worker run: the version alone, no fixture read, no capture.
   if (process.argv[2] === '--version') return void process.stdout.write('codex-cli 0.166.0\n');
@@ -31,7 +35,7 @@ async function main() {
     stream.write(typeof entry.raw === 'string' ? entry.raw : JSON.stringify(entry.record) + '\n');
   }
   // Stays until the test has seen the helper's start line (bounded, so a broken helper cannot hang the test run).
-  for (const end = Date.now() + 60000; fixture.release && !fs.existsSync(fixture.release) && Date.now() < end;) await delay(10);
+  await waitForRelease(fixture.release);
   if (fixture.hold) await delay(fixture.hold);
   if (fixture.holdStderr) {
     const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 30000)'],
@@ -74,6 +78,7 @@ function appServer(fixture) {
         if (entry.mark) { fs.writeFileSync(entry.mark, String(Date.now())); continue; }
         // The turn starts before its session file says anything, as app-server's own turn/started can.
         if (entry.turnStarted) { begin(); continue; }
+        if (entry.waitForStart) { await waitForRelease(fixture.release); continue; }
         if (entry.notify) { notify(entry.notify.method, { turnId, ...entry.notify.params }); continue; }
         if (entry.write) { fs.mkdirSync(path.dirname(path.resolve(entry.write)), { recursive: true }); fs.writeFileSync(path.resolve(entry.write), entry.text || ''); continue; }
         // The worker's own request (a question, a form, an approval): it waits for the reply, which joins the captured requests.
@@ -92,7 +97,7 @@ function appServer(fixture) {
         if (entry.stderr) process.stderr.write(entry.raw || JSON.stringify(entry.record) + '\n');
         if (entry.record?.type === 'turn.failed') failed = entry.record.error;
       }
-      for (const end = Date.now() + 60000; fixture.release && !fs.existsSync(fixture.release) && Date.now() < end;) await delay(10);
+      await waitForRelease(fixture.release);
       if (fixture.hold) await delay(fixture.hold);
       if (!replied) return process.exit(fixture.exitCode || 0);
       const out = fixture.lines.findLast(entry => entry.write && entry.write.endsWith('.md'));

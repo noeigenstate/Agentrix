@@ -10,9 +10,12 @@ test('Codex lists only enabled bound skills, caches reads, invalidates changes a
   const lifetime = resources(t), root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-codex-commands-'));
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const log = path.join(root, 'wire.jsonl'), skill = path.join(root, 'offline/SKILL.md');
+  const completed = Promise.withResolvers();
   const runtime = createCodexRuntime({ resolveExecutable: async () => 'synthetic-only', spawnProcess: (_file, _args, options) => {
     return lifetime.child(spawn(process.execPath, [path.join(__dirname, 'fixtures/codex-app-server.cjs')], options));
-  } }).create({ cwd: root, env: { PATH: '', CODEX_HOME: root, SYNTHETIC_CODEX_MODE: 'skill-catalog', SYNTHETIC_CODEX_LOG: log, SYNTHETIC_SKILL_PATH: skill } }, () => {});
+  } }).create({ cwd: root, env: { PATH: '', CODEX_HOME: root, SYNTHETIC_CODEX_MODE: 'skill-catalog', SYNTHETIC_CODEX_LOG: log, SYNTHETIC_SKILL_PATH: skill } }, event => {
+    if (event.type === 'turn.completed') completed.resolve();
+  });
   lifetime.defer('close runtime', () => runtime.close());
   await runtime.start();
   assert.deepEqual((await runtime.commands()).filter(row => row.source === 'skill'), [{ name: '/offline', description: 'Offline skill', source: 'skill', view: 'reading' }]);
@@ -24,7 +27,7 @@ test('Codex lists only enabled bound skills, caches reads, invalidates changes a
   const input = requests().findLast(row => row.method === 'turn/start').params.input;
   assert.deepEqual(input.find(row => row.type === 'skill'), { type: 'skill', name: 'offline', path: skill });
   assert.equal(input[0].text, '/offline ARG');
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await lifetime.wait(completed.promise, 'turn completion after skills/changed');
   assert.equal((await runtime.commands()).find(row => row.source === 'skill').name, '/replacement');
   assert.equal(requests().filter(row => row.method === 'skills/list').length, 2);
   assert.ok(!JSON.stringify(await runtime.commands()).includes(root), 'renderer gets names, never an executable skill path');
