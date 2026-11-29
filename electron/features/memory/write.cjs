@@ -885,12 +885,93 @@ function inputPatch(previous, next, { alias = false, final = previous } = {}) {
   const before = previous.speaker_kind, after = next.speaker_kind;
   if (before === after ? !alias : before !== 'unknown' && after !== 'unknown') return;
   const source = before === 'unknown' && after !== 'unknown' ? next : previous;
+  const retainedQueue = roundMetadata(final).claudeQueue;
+  const observedQueue = next.id === final.id ? roundMetadata(next).claudeQueue : null;
+  const queue = retainedQueue ?? observedQueue;
+  const enqueueId = retainedQueue?.enqueueId ?? observedQueue?.enqueueId;
   return {
     ...pick(source, 'kind speaker_kind provenance occurred_at metadata_json task_id run_id'),
+    ...(queue && { metadata_json: JSON.stringify({ ...roundMetadata(source), claudeQueue: { ...queue, enqueueId } }) }),
     speaker_agent: previous.speaker_agent ?? next.speaker_agent ?? null,
     provider_session_id: previous.provider_session_id ?? next.provider_session_id ?? null,
     turn_id: final.turn_id ?? previous.turn_id ?? next.turn_id ?? null,
   };
+}
+
+const terminalInputPrefix = row => `terminal-in:${row.speaker_agent}:${row.provider_session_id}:`;
+const claudeQueueBackfill = "speaker_agent='claude' AND id GLOB 'terminal-in:claude:*' AND kind IN ('session_input','owner_ask','system_notice')"
+  + " AND provider_session_id IS NOT NULL AND task_id IS NULL AND run_id IS NULL AND body<>''";
+
+function claudeQueueObservation(row) {
+  if (!inputObservation(row) || !row.provider_session_id || row.task_id || row.run_id || row.supersedes_id || !row.body) return null;
+  const inputPrefix = terminalInputPrefix(row);
+  if (!row.id.startsWith('terminal-in:claude:') || !row.id.startsWith(inputPrefix)) return null;
+  const queue = roundMetadata(row).claudeQueue;
+  if (queue?.enqueueId) return null;
+  if (Number.isSafeInteger(queue?.at) && ['enqueue', 'attachment', 'user'].includes(queue.format)) {
+    return { ...queue, form: queue.format === 'enqueue' ? 'enqueue' : 'delivery', row };
+  }
+  if (row.kind !== 'session_input' || row.provenance !== 'transcript_backfill') return null;
+  const key = row.id.slice(inputPrefix.length);
+  const at = row.occurred_at, prefix = `queue-operation:${at}:`;
+  if (row.turn_id == null && key.startsWith(prefix) && key.slice(prefix.length) === createHash('sha256').update(row.body).digest('hex').slice(0, 16)) {
+    return { at, form: 'enqueue', legacy: true, row };
+  }
+  // The older round writer assigned the opening input's ID to the turn. Only a later input can be this queued delivery.
+  if (row.metadata_json === '{}' && row.turn_id && row.turn_id !== key && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(key)) {
+    return { at, form: 'delivery', legacy: true, row };
+  }
+  return null;
+}
+
+function sameClaudeQueueInput(enqueue, delivery) {
+  const ids = ['commandUuid', 'deliveryId'].filter(key => typeof enqueue[key] === 'string' && typeof delivery[key] === 'string');
+  if (ids.length) return ids.every(key => enqueue[key] === delivery[key]);
+  if (enqueue.row.kind !== 'session_input' || delivery.row.kind !== 'session_input') return false;
+  const gap = enqueue.at - delivery.at;
+  return (enqueue.legacy || delivery.legacy ? gap > 0 : true) && Math.abs(gap) <= 100;
+}
+
+function reconcileClaudeBackfills(db, observed) {
+  const select = `SELECT * FROM timeline WHERE ${claudeQueueBackfill}`;
+  const rows = observed ? rowStatement(db, select + ' AND provider_session_id=? AND body=?').all(observed.provider_session_id, observed.body)
+    : rowStatement(db, select).all();
+  const groups = new Map();
+  for (const row of rows) {
+    const input = claudeQueueObservation(row);
+    if (!input) continue;
+    const key = JSON.stringify([row.provider_session_id, row.body]);
+    if (!groups.has(key)) groups.set(key, { enqueue: [], delivery: [] });
+    groups.get(key)[input.form].push(input);
+  }
+  let repaired = 0;
+  for (const { enqueue, delivery } of groups.values()) {
+    for (const copy of enqueue) {
+      const candidates = delivery.filter(row => sameClaudeQueueInput(copy, row));
+      if (candidates.length !== 1 || enqueue.filter(row => sameClaudeQueueInput(row, candidates[0])).length !== 1) continue;
+      const kept = candidates[0].row;
+      const patch = inputPatch(kept, copy.row, { alias: true });
+      if (!patch) continue;
+      const metadata = roundMetadata(patch);
+      const queue = metadata.claudeQueue ?? { format: 'attachment', at: candidates[0].at };
+      patch.metadata_json = JSON.stringify({ ...metadata, claudeQueue: { ...queue, enqueueId: copy.row.id } });
+      repairTimelineRow(db, kept, patch, copy.row.id);
+      repaired++;
+    }
+  }
+  return repaired;
+}
+
+const claudeBackfillRepair = 'memory.claude_queue_backfill_repaired';
+function repairClaudeBackfills(db) {
+  const marked = rowStatement(db, 'SELECT 1 FROM meta WHERE key=?');
+  if (marked.get(claudeBackfillRepair)) return 0;
+  return runInTx(db, () => {
+    if (marked.get(claudeBackfillRepair)) return 0;
+    const repaired = reconcileClaudeBackfills(db);
+    insertRow(db, 'meta', { key: claudeBackfillRepair, value: '1', updated_at: Date.now() });
+    return repaired;
+  });
 }
 
 function replyPatch(stored, previous, next) {
@@ -921,7 +1002,11 @@ function replayTimeline(db, prior, entry, hasTime) {
   const { roundCapture, archivedReplies, ...meta } = roundMetadata(prior);
   const original = roundCapture ? { ...prior, ...roundCapture, metadata_json: JSON.stringify(meta) } : prior;
   const alias = prior.id !== entry.id;
-  const patch = inputPatch(original, entry, { alias: alias && !missingTerminalAgent.test(entry.id) }) ?? replyPatch(prior, original, entry);
+  const terminalReplay = !alias && providerAgent(entry.speaker_agent) && entry.provider_session_id && entry.id.startsWith(terminalInputPrefix(entry));
+  // A tail read can begin mid-turn, and the restored terminal has its own ID. The transcript ID still names the same input.
+  const observation = terminalReplay && prior.turn_id != null ? { ...entry, turn_id: prior.turn_id } : entry;
+  const patch = inputPatch(original, observation, { alias: terminalReplay || alias && !missingTerminalAgent.test(entry.id) })
+    ?? replyPatch(prior, original, entry);
   if (patch) {
     return Object.entries(patch).some(([key, value]) => prior[key] !== value) ? repairTimelineRow(db, prior, patch) : prior;
   }
@@ -962,12 +1047,16 @@ function appendTimeline(db, context, input) {
     if (!patch) fail('conflicting_record', 'The receipt does not match this transcript input');
     stored = stored ? repairTimelineRow(db, stored, patch, receipt.id) : repairTimelineRow(db, receipt, { ...patch, id });
   }
-  const inserted = !stored;
-  if (inserted) {
+  let inserted = !stored;
+  if (!stored) {
     insertRow(db, 'timeline', entry);
     stored = getRow(db, 'timeline', id);
     if (replyObservation(entry) && /^(?:terminal|native):.*:reply$/.test(id)) stored = reconcileLiveReply(db, stored);
     else if (missingTerminalAgent.test(id)) stored = fixTerminalAgent(db, stored, onlyAgent(timelineInTurn(db, stored).map(peer => peer.speaker_agent)));
+  }
+  if (claudeQueueObservation(stored) && reconcileClaudeBackfills(db, stored)) {
+    stored = getRow(db, 'timeline', timelineId(db, id));
+    inserted &&= stored.id === id;
   }
   if (receiptId && !receipt) insertRow(db, 'timeline_aliases', { id: receiptId, timeline_id: stored.id });
   return { seq: stored.seq, id: stored.id, inserted };
@@ -1066,4 +1155,4 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
   return writer;
 }
 
-module.exports = { createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds };
+module.exports = { createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds, repairClaudeBackfills };

@@ -818,7 +818,8 @@ function openMemoryDb(dbPath, {
       return Object.assign(db, { available: true, dbPath, dir: spoolDir, readOnly, spoolDir, backupDir, db });
     }
     if (!inspectRecovery && fs.existsSync(recoveryMarkerOf(dbPath))) return unavailableAt('memory_db_corrupt');
-    if (!fs.existsSync(dbPath)) {
+    const existing = fs.existsSync(dbPath);
+    if (!existing) {
       if (readOnly) return unavailableAt('memory_db_missing');
       initialize(sqlite, dbPath, path.dirname(dbPath), backupDir, waitForLock);
     }
@@ -834,6 +835,7 @@ function openMemoryDb(dbPath, {
     if (verify) quickCheck(db);
     const fileIdentity = fs.statSync(dbPath, { bigint: true });
     Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
+    if (!readOnly && existing) db.repairedInputs = require('./write.cjs').repairClaudeBackfills(db);
     if (!readOnly && drain && spoolDir && hasPending(spoolDir)) {
       const { applySpoolOperation } = require('./write.cjs');
       db.spoolResult = drainSpool(db, spoolDir, (op, payload) => applySpoolOperation(db, op, payload));

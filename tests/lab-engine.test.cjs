@@ -10,6 +10,7 @@ const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { execFile } = require('node:child_process');
 const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const execute = promisify(execFile);
 const { LabEngine } = require('../electron/features/lab/engine.cjs');
 const { LabStore } = require('../electron/features/lab/store.cjs');
@@ -1005,38 +1006,69 @@ test('the lab copy of the real dispatch helper starts Codex on the file credenti
   assert.deepEqual(['BASH_ENV', 'ZDOTDIR', 'CLAUDE_ENV_FILE', 'AGENTRIX_SHIMS'].filter(name => name in worker), []);
 });
 
+const testScale = Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
+const executorTest = { timeout: 30000 * testScale };
+const tail = text => text.length > 2000 ? '…' + text.slice(-2000) : text;
+
+// Starts an executor, writes its input on fd3 and resolves with its exit code and output once it closes. A run that
+// outlasts the limit is killed and rejected with what it left behind, so a hang on CI names its stage instead of
+// holding the job until it is cancelled. Exit without close means something still holds one of the pipes.
+function runExecutor(file, input, { limit = 15000 * testScale, ...options }) {
+  const child = spawn(process.execPath, [file], options);
+  let stdout = '', stderr = '', timer;
+  child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
+  child.stdio[3].end(JSON.stringify(input));
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject); child.once('close', code => resolve({ code, stdout, stderr }));
+  });
+  const expired = new Promise((resolve, reject) => { timer = setTimeout(() => {
+    const pipes = ['stdout', 'stderr', 'fd3'].map((name, index) => `${name}=${child.stdio[index + 1].destroyed ? 'closed' : 'open'}`);
+    const error = new Error(`executor did not close within ${limit}ms (exitCode=${child.exitCode}, signalCode=${child.signalCode}; `
+      + `pipes ${pipes.join(' ')})\nstdout:\n${tail(stdout)}\nstderr:\n${tail(stderr)}`);
+    child.kill('SIGKILL'); for (const stream of child.stdio) stream?.destroy();
+    reject(Object.assign(error, { child }));
+  }, limit); });
+  return Promise.race([closed, expired]).finally(() => clearTimeout(timer));
+}
+
+// The bound itself: an executor that never exits is killed at the limit and the failure carries its state and output.
+test('a hung executor is killed at the limit and the failure says where it stopped', executorTest, async t => {
+  const directory = await temporary(t), file = path.join(directory, 'hung-executor.cjs');
+  await fs.writeFile(file, "process.stdout.write('hung-out'); process.stderr.write('hung-err', () => setInterval(() => {}, 1000));");
+  const error = await runExecutor(file, { config: {} }, { limit: 1000 * testScale, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] })
+    .then(() => assert.fail('a hung executor resolved'), value => value);
+  assert.match(error.message, /did not close within \d+ms \(exitCode=null, signalCode=null; pipes stdout=open stderr=open fd3=(?:open|closed)\)/);
+  assert.match(error.message, /stdout:\nhung-out\nstderr:\nhung-err$/);
+  const { child } = error;
+  if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
+  assert.equal(child.signalCode, 'SIGKILL');
+});
+
 // Runs everywhere, without the macOS sandbox: the lab's trusted executor loads the private copy from memory, and with no
 // Agentrix session env `dispatch.cjs codex --help` is the helper's own usage, never an intercepted call.
-test("the lab's executor loads the private helper copy, intercept module included, and answers codex --help", async t => {
+test("the lab's executor loads the private helper copy, intercept module included, and answers codex --help", executorTest, async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lab-helper-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const modules = JSON.parse(await fs.readFile(await copyHelper(path.join(__dirname, '../integration/dispatch.cjs'), directory), 'utf8'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:AGENTRIX_|NODE_OPTIONS$)/i.test(name)));
-  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, '../electron/features/lab/executor.cjs')],
-    { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] });
-  let stdout = '', stderr = '';
-  child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
-  child.stdio[3].end(JSON.stringify({ config: { args: ['codex', '--help'] }, bootstrap: null, modules }));
-  const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+  const { code, stdout, stderr } = await runExecutor(path.join(__dirname, '../electron/features/lab/executor.cjs'),
+    { config: { args: ['codex', '--help'] }, bootstrap: null, modules }, { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] });
   assert.equal(code, 0, stderr); assert.match(stdout, /Usage: node dispatch/); assert.doesNotMatch(stderr, /intercept|not run/);
 });
 
 // Runs everywhere: every platform's executor loads the private bundle from memory, where no runtime file exists on disk.
-test('the lab executor runs the private bundle of the real dispatch helper from memory without an Agentrix session', async t => {
+test('the lab executor runs the private bundle of the real dispatch helper from memory without an Agentrix session', executorTest, async t => {
   const directory = await temporary(t), tools = path.join(directory, 'tools'), home = path.join(directory, 'home');
   await fs.mkdir(tools); await fs.mkdir(home);
   for (const name of ['executor.cjs', 'meter-sink.cjs']) {
     await fs.copyFile(path.join(__dirname, '../electron/features/lab', name), path.join(tools, name));
   }
   const modules = JSON.parse(await fs.readFile(await copyHelper(path.join(__dirname, '../integration/dispatch.cjs'), directory), 'utf8'));
-  const child = spawn(process.execPath, [path.join(tools, 'executor.cjs')], {
-    cwd: home, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
-    env: { ...cleanEnvironment(process.env), HOME: home, USERPROFILE: home, APPDATA: home,
-      CODEX_HOME: path.join(directory, 'fake-codex'), CLAUDE_CONFIG_DIR: path.join(directory, 'fake-claude') },
-  });
-  let stdout = '', stderr = '';
-  child.stdout.on('data', value => { stdout += value; }); child.stderr.on('data', value => { stderr += value; });
-  child.stdio[3].end(JSON.stringify({ config: { args: ['codex', '--help'] }, bootstrap: null, modules }));
-  const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+  const { code, stdout, stderr } = await runExecutor(path.join(tools, 'executor.cjs'),
+    { config: { args: ['codex', '--help'] }, bootstrap: null, modules }, {
+      cwd: home, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+      env: { ...cleanEnvironment(process.env), HOME: home, USERPROFILE: home, APPDATA: home,
+        CODEX_HOME: path.join(directory, 'fake-codex'), CLAUDE_CONFIG_DIR: path.join(directory, 'fake-claude') },
+    });
   assert.equal(code, 0, stderr); assert.match(stdout, /Usage: node dispatch/);
 });

@@ -144,7 +144,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
         dbs.set(dbPath, db);
         fresh = true;
         void backups.watch(dbPath);
-        if (db.spoolResult?.applied) backups.markDirty(dbPath);
+        if (db.spoolResult?.applied || db.repairedInputs) backups.markDirty(dbPath);
       } else if (db.reason === 'memory_db_corrupt' && !repairs.has(dbPath)) {
         const repair = rebuildFromBackup(dbPath, backupDir, { ...legacySources(scope, location), spoolDir });
         repairs.set(dbPath, repair);

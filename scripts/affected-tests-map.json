@@ -443,8 +443,8 @@
       "targets": [
         "electron/features/memory/write.cjs"
       ],
-      "reason": "The database loads its writer on demand for migrations and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "b1ff802aa87419e1a543994764736bb8245b4628c1c8a0603ecf262a95f0b386"
+      "reason": "The database loads its writer on demand for migrations, Claude input repair and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
+      "digest": "7669d158c879ec9c09ffcebaebf8058739e125e0b4b5a27929764f3bbe07d6b3"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [

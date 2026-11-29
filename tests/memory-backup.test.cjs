@@ -182,6 +182,29 @@ test('a current backup exports and restores an unattributed session input', asyn
   } finally { rebuilt.close(); }
 });
 
+test('rebuilding an earlier backup preserves one Claude queued input and both IDs before the next write', async t => {
+  const { filename, backupDir } = location(t), db = openMemoryDb(filename);
+  const body = 'Recovered queued input', at = 1_790_000_000_000;
+  const kept = 'terminal-in:claude:provider:12345678-1234-4321-8765-000000000001';
+  const enqueue = 'terminal-in:claude:provider:queue-operation:' + (at + 50) + ':' + createHash('sha256').update(body).digest('hex').slice(0, 16);
+  try {
+    const insert = db.prepare(`INSERT INTO timeline(id,kind,speaker_kind,speaker_agent,provider_session_id,turn_id,body,provenance,occurred_at,recorded_at)
+      VALUES(?,'session_input','unknown','claude','provider',?,?,'transcript_backfill',?,?)`);
+    insert.run(kept, 'opening-prompt', body, at, at);
+    insert.run(enqueue, null, body, at + 50, at + 50);
+    await exportBackupJsonl(db);
+  } finally { db.close(); }
+  fs.writeFileSync(filename, 'damaged database');
+  assert.equal((await rebuildFromBackup(filename, backupDir)).invalidBackups, 0);
+  const opened = openMemoryDb(filename, { readOnly: true });
+  try {
+    const read = createMemoryReader(opened);
+    assert.deepEqual(read.search({ query: body }).items.map(row => row.entity_id), [kept]);
+    assert.equal(read.getEntry({ entity_type: 'timeline', entity_id: enqueue }).data.id, kept);
+    assert.deepEqual(opened.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { opened.close(); }
+});
+
 test('scheduled snapshots rotate and a healthy database stays in place', async t => {
   const { filename, backupDir } = location(t);
   const db = openMemoryDb(filename);

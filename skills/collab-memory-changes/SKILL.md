@@ -21,6 +21,7 @@ Before a stable release with a memory change:
 - Install the beta, use it in a real project, then audit a **copy** of that project's database folder. Copy `memory.db`, `-wal` and `-shm` together. Never open the original for writing, never lock or delete it, and keep its content out of committed files and fixtures.
 - Count, do not sample: integrity and foreign keys, rows per table, timeline by kind and speaker, duplicates (same session, turn, kind, speaker and body), ids or fields holding `undefined`, receipts against the latest backup, WAL size.
 - After a schema change, open the copy with the new code and report the same numbers before and after, and the migration time.
+- Audit again after the installed app itself has upgraded and restarted: migrating a copy does not run the writers that start with the app. The beta.2 copy migrated clean, and the real upgrade then stored five inputs twice within three seconds (Claude Code logs a message sent mid-turn both as a `queued_command` attachment and as a `queue-operation`, about 50 ms apart, with different ids). Look for pairs with the same session and body recorded close together whatever their turn id, and compare `recorded_at` with the time of the upgrade.
 - Electron's `node:sqlite` reads it: run a script with the project's Electron and `ELECTRON_RUN_AS_NODE=1` when the system Node is too old.
 
 ## Registries a change usually breaks
@@ -31,6 +32,7 @@ Roles working in parallel may not edit these; one role updates them at the end, 
 
 ## Tests that only fail on CI
 - Windows runners give `TEMP` as an 8.3 short path. Build expected paths with `fs.realpathSync.native`, and watch folders by their real path. Reproduce with `CI=true`, `AGENTRIX_TEST_TIMEOUT_SCALE=2` and `TEMP`/`TMP` set to the short form of a long-named folder (keep that folder name short enough for tools limited to 260 characters).
+- A test that awaits a child process with no deadline holds the whole job until its time limit when the child stalls once (macOS, `tests/lab-engine.test.cjs`, 27 minutes, nothing in the log). Bound the wait, kill the child, and report its exit state, which pipes were still open and the output so far.
 - Timing: use `tests/helpers/latency-budget.cjs`. Budgets are strict off CI and only a stall ceiling on CI. Run timing tests one file at a time: three roles testing at once pushed a 15 ms budget to 19 ms.
 
 ## Splitting the work

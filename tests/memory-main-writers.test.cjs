@@ -233,7 +233,8 @@ test('Claude triage input source preserves unproven inputs and recognizes CLI no
   const at = 1700000000000, project = { id: 'project', kind: 'ssh', path: '/fixture' };
   const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {}, conversation: { endHistory() {} } };
   const bodies = ['Ordinary restored input', 'Sent by an SDK of unknown ownership', '[Request interrupted by user for tool use]',
-    '<task-notification>Finished</task-notification>', '继续'];
+    '<task-notification>Finished</task-notification>', '继续', '<task-notification>Owner submitted this literally</task-notification>'];
+  s.memoryOwnerSubmissions = [{ text: bodies.at(-1), at: at + 5 }];
   const records = bodies.map((body, index) => ({ type: 'user', uuid: `row-${index}`, sessionId: 'provider',
     timestamp: new Date(at + index).toISOString(), message: { content: body },
     ...(index === 1 && { promptSource: 'sdk', humanTurn: false }), ...(index === 4 && { turnOrigin: 'automatic' }) }));
@@ -242,7 +243,7 @@ test('Claude triage input source preserves unproven inputs and recognizes CLI no
   deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
   await s.activityMonitor.poll();
   assert.deepEqual(entries.map(row => [row.kind, row.speaker_kind, row.body]), bodies.map((body, index) => (
-    index < 2 ? ['session_input', 'unknown', body] : ['system_notice', 'system', body]
+    index < 2 ? ['session_input', 'unknown', body] : index === 5 ? ['owner_ask', 'owner', body] : ['system_notice', 'system', body]
   )));
 });
 
@@ -328,6 +329,135 @@ for (const speaker of ['owner', 'system']) test(`Claude restart reconciles a per
   } finally { db.close(); }
 });
 
+function persistedClaude({ root, project, memory }, records) {
+  const file = path.join(root, 'provider.jsonl');
+  const writes = [], dispatches = [];
+  class Tail {
+    constructor(filename) { this.filename = filename; }
+    async read(visit) { records().forEach(visit); }
+  }
+  function open(terminalId, since) {
+    const s = claudePromptSession(terminalId, since, records);
+    const { recordMemoryRound } = createProjectHandoff({ app: { getPath: () => root }, memory: {
+      record: (target, folder, data) => writes.push(memory.openProjectMemory(target, 'write', data, folder)),
+    } });
+    const { deps } = claudeMemoryFixture(project, s, { recordMemoryRound, TranscriptTail: Tail, claudeConfigDir: () => root, prepareReading() {} });
+    const write = deps.recordMemoryRound;
+    deps.recordMemoryRound = (...args) => dispatches.push(write(...args));
+    return { s, deps };
+  }
+  async function drain() {
+    await Promise.all(dispatches.splice(0));
+    assert.ok((await Promise.all(writes.splice(0))).every(result => result.available));
+  }
+  return { file, open, drain };
+}
+
+test('Claude remembers each queued input once from arrival through completion and restart in either transcript order', async t => {
+  const scope = profile(t), { project, dbPath } = scope;
+  const at = Date.now() - 60000, body = 'Continue the queued work';
+  let records = [];
+  const { file, open, drain } = persistedClaude(scope, () => records);
+  function check(expected) {
+    const db = openMemoryDb(dbPath, { readOnly: true });
+    try {
+      const reader = createMemoryReader(db);
+      const items = reader.search({ query: body, kinds: ['timeline'] }).items;
+      assert.deepEqual(items.map(row => row.entity_id).sort(), expected.map(row => row.id).sort());
+      for (const { id, speaker, aliases } of expected) {
+        const entry = entity_id => reader.getEntry({ entity_type: 'timeline', entity_id })?.data;
+        assert.equal(entry(id).speaker_kind, speaker);
+        for (const alias of aliases) assert.equal(entry(alias)?.id, id);
+      }
+    } finally { db.close(); }
+  }
+  const live = open('first-terminal', at - 1), expected = [], transcript = [];
+  for (const [index, speaker] of ['unknown', 'owner'].entries()) {
+    const sentAt = at + index * 27000, commandUuid = 'command-' + index, deliveryId = 'delivery-' + index;
+    const row = (offset, data) => ({ ...data, sessionId: 'provider', timestamp: new Date(sentAt + offset).toISOString() });
+    const attachment = row(index ? 70 : 10, { type: 'attachment', uuid: 'attachment-' + index,
+      attachment: { type: 'queued_command', prompt: body, source_uuid: commandUuid, delivery_id: deliveryId } });
+    const enqueue = row(index ? 10 : 65, { type: 'queue-operation', operation: 'enqueue', uuid: 'enqueue-' + index, content: body });
+    const remove = row(80, { type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', commandUuid, deliveryId, content: body });
+    const reply = row(90, { type: 'assistant', uuid: 'reply-' + index, message: { content: 'Done', stop_reason: 'end_turn' } });
+    records = [];
+    if (speaker === 'owner') live.s.memoryOwnerSubmissions = [{ text: body, at: sentAt }];
+    live.deps.claudeActivity(project, live.s, { ...claudePromptEvent(sentAt, body, 'hook-' + index), transcriptPath: file });
+    await drain();
+    const receipt = inputReceiptId('claude-terminal', 'provider', 'provider:hook-' + index);
+    check([...expected, { id: receipt, speaker, aliases: [] }]);
+    records = index ? [enqueue, attachment, remove, reply] : [attachment, enqueue, remove, reply];
+    await live.s.activityMonitor.poll();
+    await drain();
+    expected.push({ id: 'terminal-in:claude:provider:attachment-' + index, speaker,
+      aliases: [receipt, 'terminal-in:claude:provider:enqueue-' + index] });
+    check(expected);
+    transcript.push(...records);
+  }
+  records = transcript;
+  const restarted = open('first-terminal', at + 60000);
+  restarted.deps.followClaude(project, restarted.s, { sessionId: 'provider', transcriptPath: file });
+  await restarted.s.activityMonitor.poll();
+  await drain();
+  check(expected);
+  records = transcript.filter(record => record.type !== 'assistant');
+  const reopened = open('another-terminal', at + 60000);
+  reopened.deps.followClaude(project, reopened.s, { sessionId: 'provider', transcriptPath: file });
+  await reopened.s.activityMonitor.poll();
+  await drain();
+  check(expected);
+});
+
+for (const speaker of ['unknown', 'owner']) test(`a Claude ${speaker} queue receipt survives when restart reads only the delivery`, async t => {
+  const scope = profile(t), { project, dbPath } = scope;
+  const body = 'A queued input whose delivery arrives after restart', at = Date.now() - 60000;
+  const commandUuid = 'command-after-restart', deliveryId = 'delivery-after-restart';
+  const identity = speaker === 'owner' ? { commandUuid, deliveryId } : {};
+  const record = (offset, value) => ({ ...value, sessionId: 'provider', timestamp: new Date(at + offset).toISOString() });
+  let records = [record(5, { type: 'queue-operation', operation: 'enqueue', uuid: 'queued', content: body, ...identity })];
+  const { file, open, drain } = persistedClaude(scope, () => records), first = open('first', at - 1);
+  if (speaker === 'owner') first.s.memoryOwnerSubmissions = [{ text: body, at }];
+  first.deps.claudeActivity(project, first.s, { ...claudePromptEvent(at, body, 'hook'), transcriptPath: file });
+  await first.s.activityMonitor.poll();
+  await drain();
+  records = [record(speaker === 'owner' ? 27000 : 60, { type: 'attachment', uuid: 'delivered',
+    attachment: { type: 'queued_command', prompt: body, source_uuid: commandUuid, delivery_id: deliveryId } })];
+  const restored = open('restored', at + 60000);
+  restored.deps.followClaude(project, restored.s, { sessionId: 'provider', transcriptPath: file });
+  await restored.s.activityMonitor.poll();
+  await drain();
+  const db = openMemoryDb(dbPath, { readOnly: true });
+  try {
+    const reader = createMemoryReader(db), id = 'terminal-in:claude:provider:delivered';
+    assert.deepEqual(reader.search({ query: body }).items.map(row => row.entity_id), [id]);
+    const entry = entity_id => reader.getEntry({ entity_type: 'timeline', entity_id }).data;
+    assert.equal(entry('terminal-in:claude:provider:queued').id, id);
+    assert.equal(entry(inputReceiptId('claude-terminal', 'provider', 'provider:hook')).id, id);
+    assert.equal(entry(id).speaker_kind, speaker);
+  } finally { db.close(); }
+});
+
+test('a Claude prompt hook when a long-queued input is delivered leaves one input', async t => {
+  const scope = profile(t), { project, dbPath } = scope;
+  const body = 'Deliver this after the current work', at = Date.now() - 60000;
+  const record = (offset, value) => ({ ...value, sessionId: 'provider', timestamp: new Date(at + offset).toISOString() });
+  let records = [record(0, { type: 'queue-operation', operation: 'enqueue', uuid: 'queued', content: body })];
+  const { file, open, drain } = persistedClaude(scope, () => records), { deps, s } = open('terminal', at - 1);
+  deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: file });
+  await s.activityMonitor.poll();
+  await drain();
+  deps.claudeActivity(project, s, { ...claudePromptEvent(at + 27000, body, 'late-hook'), transcriptPath: file });
+  records = [record(27050, { type: 'attachment', uuid: 'delivered', attachment: { type: 'queued_command', prompt: body } })];
+  await s.activityMonitor.poll();
+  await drain();
+  const db = openMemoryDb(dbPath, { readOnly: true });
+  try {
+    const read = createMemoryReader(db), id = 'terminal-in:claude:provider:delivered';
+    assert.deepEqual(read.search({ query: body }).items.map(row => row.entity_id), [id]);
+    assert.equal(read.getEntry({ entity_type: 'timeline', entity_id: 'terminal-in:claude:provider:queued' }).data.id, id);
+  } finally { db.close(); }
+});
+
 test('native replay merges input receipts only when it has the matching request identity', async t => {
   const { root, project, cwd, memory, dbPath } = profile(t);
   const writes = [], dispatches = [];
@@ -349,9 +479,11 @@ test('native replay merges input receipts only when it has the matching request 
     { agent: 'codex', transport: 'codex-app-server', session: 'provider-codex', itemId: 'provider-item', keyed: true },
     { agent: 'codex', transport: 'codex-app-server', session: 'codex-without-client-id', itemId: 'provider-item', keyed: false },
     { agent: 'agy', transport: 'agy-acp', session: 'provider-agy', itemId: 'history:text:1', keyed: false },
+    { agent: 'codex', transport: 'codex-app-server', session: 'codex-completed', itemId: 'completed-item', keyed: true, complete: true },
+    { agent: 'agy', transport: 'agy-acp', session: 'agy-completed', itemId: 'history:text:1', keyed: false, complete: true },
   ];
-  for (const { agent, transport, session, itemId, keyed } of scenarios) {
-    const body = `Recover ${agent} after restarting before the provider item`;
+  for (const { agent, transport, session, itemId, keyed, complete } of scenarios) {
+    const body = `Recover the accepted input for ${session}`;
     const spec = { agent, owner: 'gui', projectId: project.id, terminalId: 'terminal', cwd, runtimeSessionId: 'initial' };
     const base = { providerSessionId: session, turnId: 'turn', receivedAtMs: Date.now(), transport };
     const initial = callbacks();
@@ -359,8 +491,15 @@ test('native replay merges input receipts only when it has the matching request 
     initial.observeNativeMemory(spec, { ...base, providerSessionId: agent === 'claude' ? null : base.providerSessionId,
       type: 'input.receipt', payload: { clientMessageId: 'client', status: keyed ? 'queued' : 'delivered' } });
     if (agent === 'claude') initial.observeNativeMemory(spec, { ...base, type: 'routing.updated', payload: { observed: { model: 'observed' } } });
-    await drain();
     const payload = { kind: 'user-message', status: 'completed', content: { text: body, ...(keyed && { clientMessageId: 'client' }) } };
+    if (complete) {
+      await drain();
+      initial.observeNativeMemory(spec, { ...base, type: 'turn.started', payload: { clientMessageId: 'client' } });
+      if (keyed) initial.observeNativeMemory(spec, { ...base, type: 'item.upsert', payload, itemId });
+      else initial.observeNativeMemory(spec, { ...base, type: 'input.receipt', payload: { clientMessageId: 'client', status: 'consumed' } });
+      initial.observeNativeMemory(spec, { ...base, type: 'turn.completed', payload: { status: 'completed' } });
+    }
+    await drain();
     callbacks().observeNativeMemory({ ...spec, runtimeSessionId: 'different' }, { ...base, providerSessionId: 'unrelated', type: 'item.upsert', payload, itemId, replay: true });
     await drain();
     for (const runtimeSessionId of ['restored', 'restored-again']) {
@@ -378,8 +517,12 @@ test('native replay merges input receipts only when it has the matching request 
       { id: 'native-in:codex:provider-codex:provider-item', kind: 'owner_ask', speaker_kind: 'owner' },
       { id: inputReceiptId('codex-native', 'codex-without-client-id', 'client'), kind: 'owner_ask', speaker_kind: 'owner' },
       { id: inputReceiptId('agy-native', 'provider-agy', 'client'), kind: 'owner_ask', speaker_kind: 'owner' },
+      { id: 'native-in:codex:codex-completed:completed-item', kind: 'owner_ask', speaker_kind: 'owner' },
+      { id: 'native:codex:codex-completed:turn:reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator' },
+      { id: 'native-in:agy:agy-completed:client', kind: 'owner_ask', speaker_kind: 'owner' },
+      { id: 'native:agy:agy-completed:turn:reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator' },
     ]);
-    assert.equal(db.prepare('SELECT count(*) AS n FROM timeline_aliases').get().n, 2);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM timeline_aliases').get().n, 4);
   } finally { db.close(); }
 });
 
@@ -443,13 +586,19 @@ test('Claude remembers two different replies with the same transcript timestamp'
   assert.deepEqual(entries.filter(row => row.kind === 'orchestrator_reply').map(row => row.body), ['First reply', 'Second reply']);
 });
 
-test('Claude queue receipts record each identical owner send before dequeue and only once', async () => {
-  const at = Date.now(), project = { id: 'project', kind: 'ssh', path: '/fixture' }, text = 'check the next file';
+for (const speaker of ['owner', 'unknown']) test(`Claude queue receipts record each identical ${speaker} input before dequeue and only once`, async t => {
+  const at = Date.now(), project = { id: 'project', kind: 'ssh', path: '/fixture' };
+  const text = speaker === 'owner' ? '<task-notification>Intentional literal input</task-notification>' : 'check the next file';
   const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {},
-    conversation: { endHistory() {} }, memoryOwnerSubmissions: [{ text, at }, { text, at: at + 2 }] };
+    conversation: { endHistory() {} }, memoryOwnerSubmissions: speaker === 'owner' ? [{ text, at }, { text, at: at + 2 }] : [] };
   let rows = [];
   s.terminal = { request: async () => ({ records: rows, historyDone: true }) };
-  const { deps, entries } = claudeMemoryFixture(project, s);
+  const db = openMemoryDb(':memory:'), write = createMemoryWriter(db), reader = createMemoryReader(db);
+  t.after(() => db.close());
+  const { deps } = claudeMemoryFixture(project, s, { recordMemoryRound: (_project, _cwd, { entries }) => {
+    for (const entry of entries) write.appendTimeline(entry);
+  } });
+  const inputs = db.prepare("SELECT id,speaker_kind,body,occurred_at FROM timeline WHERE kind IN ('owner_ask','session_input') ORDER BY seq");
   deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
   const row = (offset, value) => ({ ...value, timestamp: new Date(at + offset).toISOString(), sessionId: 'provider' });
   rows = [
@@ -457,8 +606,8 @@ test('Claude queue receipts record each identical owner send before dequeue and 
     row(3, { type: 'queue-operation', operation: 'enqueue', uuid: 'queue-second', content: text }),
   ];
   await s.activityMonitor.poll();
-  assert.deepEqual(entries.map(entry => [entry.speaker_kind, entry.body, entry.occurred_at]), [
-    ['owner', text, at + 1], ['owner', text, at + 3],
+  assert.deepEqual(inputs.all().map(entry => [entry.speaker_kind, entry.body, entry.occurred_at]), [
+    [speaker, text, at + 1], [speaker, text, at + 3],
   ]);
   rows = [
     row(4, { type: 'attachment', uuid: 'dequeued-first', attachment: { type: 'queued_command', prompt: text } }),
@@ -469,9 +618,16 @@ test('Claude queue receipts record each identical owner send before dequeue and 
     row(7, { type: 'assistant', uuid: 'reply-second', message: { content: 'Second reply', stop_reason: 'end_turn' } }),
   ];
   await s.activityMonitor.poll();
-  assert.deepEqual(entries.map(entry => [entry.speaker_kind, entry.body]), [
-    ['owner', text], ['owner', text], ['orchestrator', 'First reply'], ['orchestrator', 'Second reply'],
+  assert.deepEqual(inputs.all().map(entry => [entry.id, entry.speaker_kind, entry.body]), [
+    ['terminal-in:claude:provider:dequeued-first', speaker, text], ['terminal-in:claude:provider:dequeued-second', speaker, text],
   ]);
+  for (const order of ['first', 'second']) {
+    for (const format of ['queue', 'echo']) {
+      const entity_id = `terminal-in:claude:provider:${format}-${order}`;
+      assert.equal(reader.getEntry({ entity_type: 'timeline', entity_id }).data.id, `terminal-in:claude:provider:dequeued-${order}`);
+    }
+  }
+  assert.deepEqual(db.prepare("SELECT body FROM timeline WHERE kind='orchestrator_reply' ORDER BY seq").all().map(row => row.body), ['First reply', 'Second reply']);
 });
 
 test('terminal transcript processing continues while the memory writer throws or remains pending', async () => {

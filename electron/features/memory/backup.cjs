@@ -7,7 +7,7 @@ const {
   SCHEMA_VERSION, acquireInitLock, batchChangedPaths, bytes, checkpointMemoryWal, drainSpool, enforceSingleActiveRun, insertRow,
   isUnavailable, memoryError, normalizeTimelineKind, openMemoryDb, quickCheck, recoveryMarkerOf, replayRecoveryWrites, runInTx, syncDirectory,
 } = require('./db.cjs');
-const { applySpoolOperation, createMemoryWriter, repairTimelineRounds } = require('./write.cjs');
+const { applySpoolOperation, createMemoryWriter, repairTimelineRounds, repairClaudeBackfills } = require('./write.cjs');
 const { importLegacyProject } = require('./import-legacy.cjs');
 
 const FORMAT = 'agentrix.memory-backup';
@@ -197,6 +197,7 @@ function restoreRows(db, text) {
       });
     });
     if (backupVersion && backupVersion < 3) repairTimelineRounds(db);
+    repairClaudeBackfills(db);
     if (db.prepare('PRAGMA foreign_key_check').get()) throw invalidBackup();
     enforceSingleActiveRun(db);
     return count;

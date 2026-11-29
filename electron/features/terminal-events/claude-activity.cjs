@@ -54,10 +54,64 @@ function claimClaudeHook(state, body, id, at) {
 
 const terminalText = value => typeof value === 'string' ? value : Array.isArray(value)
   ? value.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : '';
-const openClaudeMemoryTurn = state => state.turn ||= { inputs: [], replies: new Map(), model: null };
+const openClaudeMemoryTurn = state => state.turn ||= { replies: new Map(), model: null };
 const claudeMemoryFields = session => ({ speaker_agent: 'claude', provider_session_id: session });
 const restoreContinuation = (s, session, body, at) => s.memoryRestoringPrompt?.sessionId === session
   && body.trim() === '继续' && at >= s.memoryRestoringPrompt.at - 500 && at <= s.memoryRestoringPrompt.at + 30000;
+
+const QUEUE_LOG_SKEW_MS = 100;
+const queueFormats = ['enqueue', 'user', 'attachment'];
+const deliveryKeys = ['commandUuid', 'deliveryId'];
+const pendingEnqueue = input => input.formats.size === 1 && input.formats.has('enqueue');
+const deliveryKey = id => typeof id === 'string' && id.length > 0 && id.length <= 200 ? id : undefined;
+
+function findClaudeQueueInput(queue, capture, body, canBeOwner) {
+  const { format, at } = capture;
+  const candidates = queue.filter(input => !input.formats.has(format) && input.entry.body === body
+    && (input.entry.speaker_kind !== 'owner' || canBeOwner)
+    && deliveryKeys.every(key => !capture[key] || !input[key] || capture[key] === input[key]));
+  const exact = candidates.filter(input => deliveryKeys.some(key => capture[key] && capture[key] === input[key]));
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+  // Claude may write a delivery just before its enqueue. Match an unpaired delivery or its user echo once.
+  const delivered = candidates.filter(input => !pendingEnqueue(input) && Math.abs(input.at - at) <= QUEUE_LOG_SKEW_MS);
+  if (delivered.length) return delivered.length === 1 ? delivered[0] : null;
+  // An enqueue already observed in this queue may wait for the active turn for much longer.
+  return format !== 'enqueue' ? candidates.find(input => pendingEnqueue(input) && input.at <= at + QUEUE_LOG_SKEW_MS) : null;
+}
+
+function linkClaudeQueueInput(queue, entry, capture, paired) {
+  const { format, at } = capture;
+  if (!paired) {
+    queue.push({ ...capture, entry, formats: new Set([format]) });
+    if (queue.length > 1000) queue.shift();
+    return entry;
+  }
+  const preferDelivery = queueFormats.indexOf(format) > queueFormats.indexOf(paired.format);
+  const [kept, copy] = preferDelivery ? [entry, paired.entry] : [paired.entry, entry];
+  const source = kept.speaker_kind === 'unknown' ? copy : kept;
+  const enqueueId = format === 'enqueue' ? entry.id : pendingEnqueue(paired) ? paired.entry.id : paired.entry.metadata.claudeQueue?.enqueueId;
+  const metadata = kept.metadata, observation = metadata.claudeQueue;
+  const final = { ...kept, ...inputFields(source.speaker_kind), provenance: source.provenance, provisional_id: copy.id,
+    ...(observation && enqueueId && { metadata: { ...metadata, claudeQueue: { ...observation, enqueueId } } }) };
+  paired.entry = final;
+  paired.at = at;
+  paired.format = preferDelivery ? format : paired.format;
+  paired.formats.add(format);
+  for (const key of deliveryKeys) paired[key] ||= capture[key];
+  return final;
+}
+
+function retireClaudeQueueInputs(state, value, at) {
+  const resume = value.attachment?.type === 'hook_success' && value.attachment.hookName === 'SessionStart:resume';
+  if (resume || value.type === 'queue-operation' && (value.operation === 'clear' || value.operation === 'popAll' && value.content == null)) {
+    state.queue = state.queue.filter(input => !pendingEnqueue(input) || input.at > at);
+    return;
+  }
+  if (value.type !== 'queue-operation' || !['cleared_on_cancel', 'dropped_by_hook'].includes(value.reason) && value.operation !== 'popOne') return;
+  const body = terminalText(value.content);
+  const index = state.queue.findIndex(input => pendingEnqueue(input) && input.at <= at && input.entry.body === body);
+  if (index >= 0) state.queue.splice(index, 1);
+}
 
 function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurredAt) {
   const enqueued = record.type === 'queue-operation', attachment = record.attachment?.type === 'queued_command';
@@ -65,34 +119,34 @@ function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurre
   if (Array.isArray(input) && input.some(block => ['tool_result', 'tool_use'].includes(block?.type))) return;
   const body = terminalText(input), origin = attachment ? { ...record, ...record.attachment } : record;
   if (!body.trim() || deps.isLocalAgentCommand?.('claude', body.trim())) return;
-  const queued = attachment || record.promptSource === 'queued';
-  const round = enqueued ? null : openClaudeMemoryTurn(state);
-  if (queued && round.inputs.some(item => item.queued && item.attachment !== attachment && item.body === body)) return;
-  if (round) {
-    round.inputs.push({ body, queued, attachment });
-    round.id ||= round.end?.id || id;
-  }
-  const pending = queued ? state.queue.findIndex(item => item.body === body && item.at <= at + 500) : -1;
-  const promptId = record.prompt_id || record.promptId || id;
-  const hook = claimClaudeHook(state, body, promptId, at);
-  state.recentInputs.set(promptId, { body, at });
-  if (state.recentInputs.size > 64) state.recentInputs.delete(state.recentInputs.keys().next().value);
-  if (pending >= 0) { state.queue.splice(pending, 1); return; }
-  if (enqueued) {
-    state.queue.push({ body, at });
-    if (state.queue.length > 1000) state.queue.shift();
-  }
+  const format = enqueued ? 'enqueue' : attachment ? 'attachment' : record.promptSource === 'queued' ? 'user' : null;
+  const capture = format && { format, at, commandUuid: deliveryKey(origin.source_uuid || origin.commandUuid), deliveryId: deliveryKey(origin.delivery_id || origin.deliveryId) };
   const resumed = restoreContinuation(s, state.sessionId, body, at);
   if (resumed) s.memoryRestoringPrompt = null;
-  const submitted = canMatchOwner(origin) && (hook?.receipt?.speaker_kind === 'owner' || s.cliActive && at >= (s.activitySince || 0)
+  const inferred = transcriptSource(deps, body, origin, resumed ? 'system' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
+  const canBeOwner = !resumed && canMatchOwner(origin);
+  const paired = capture && findClaudeQueueInput(state.queue, capture, body, canBeOwner);
+  const round = enqueued || paired?.entry.turn_id != null ? null : openClaudeMemoryTurn(state);
+  if (round) {
+    round.hasInput = true;
+    round.id ||= round.end?.id || id;
+  }
+  const promptId = record.prompt_id || record.promptId || capture?.commandUuid || id;
+  const hook = !paired && claimClaudeHook(state, body, promptId, at);
+  state.recentInputs.set(promptId, { body, at });
+  if (state.recentInputs.size > 64) state.recentInputs.delete(state.recentInputs.keys().next().value);
+  const submitted = !paired && canBeOwner && (hook?.receipt?.speaker_kind === 'owner' || s.cliActive && at >= (s.activitySince || 0)
     && takeOwnerSubmission(s, body, at));
-  const source = transcriptSource(deps, body, origin, resumed ? 'system' : submitted ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
-  const entry = { ...claudeMemoryFields(state.sessionId), id: `terminal-in:claude:${state.sessionId}:${id}`, body, turn_id: round?.id ?? null,
-    ...inputFields(source), occurred_at: occurredAt,
-    provenance: source === 'owner' ? (hook ? 'hook_user_prompt' : 'ipc_send') : 'transcript_backfill', metadata: { terminalId: s.terminalId } };
-  const final = mergeInputReceipt(entry, hook?.receipt);
+  const source = submitted || paired?.entry.speaker_kind === 'owner' ? 'owner' : inferred;
+  const provenance = source === 'owner' ? paired?.entry.provenance ?? (hook ? 'hook_user_prompt' : 'ipc_send') : 'transcript_backfill';
+  const metadata = { terminalId: s.terminalId, ...(capture && { claudeQueue: { ...capture, at: occurredAt } }) };
+  const entry = { ...claudeMemoryFields(state.sessionId), id: `terminal-in:claude:${state.sessionId}:${id}`, body,
+    turn_id: enqueued ? null : round?.id ?? paired?.entry.turn_id ?? null,
+    ...inputFields(source), occurred_at: occurredAt, provenance, metadata };
+  const observed = mergeInputReceipt(entry, canBeOwner || hook?.receipt?.speaker_kind !== 'owner' ? hook?.receipt : null);
+  const final = capture ? linkClaudeQueueInput(state.queue, observed, capture, paired) : observed;
   deps.recordMemoryRound(project, cwd, { entries: [final],
-    ...(final === entry && !hook?.receipt && { inputLookup: inputLookup('claude-terminal', state.sessionId, promptId, { time: true }) }) });
+    ...(!paired && final === entry && !hook?.receipt && { inputLookup: inputLookup('claude-terminal', state.sessionId, promptId, { time: true }) }) });
 }
 
 function createClaudeMemory(deps) {
@@ -123,7 +177,8 @@ function createClaudeMemory(deps) {
     const sent = !resumed && canMatchOwner(origin) && takeOwnerSubmission(s, event.prompt, at, preview);
     const body = sent && preview ? sent.text : event.prompt;
     // A queued transcript row already preserves this input when the provider later submits it to the model.
-    if (!sent && state.queue.some(input => preview ? input.body.startsWith(body) : input.body === body)) return;
+    if (!sent && state.queue.some(input => (pendingEnqueue(input) || Math.abs(input.at - at) <= 500)
+      && (preview ? input.entry.body.startsWith(body) : input.entry.body === body))) return;
     const source = transcriptSource(deps, body, origin, resumed ? 'system' : sent ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
     const receipt = preview && !sent ? null : { ...claudeMemoryFields(event.sessionId), ...inputFields(source),
       id: inputReceiptId('claude-terminal', event.sessionId, id), body, occurred_at: Number.isFinite(event.sentAt) ? event.sentAt : at,
@@ -156,13 +211,15 @@ function createClaudeMemory(deps) {
     const state = stateOf(s, sessionId), timed = `${value.type}:${occurredAt}`;
     const id = value.uuid || (value.type === 'queue-operation'
       ? `${timed}:${createHash('sha256').update(terminalText(value.content)).digest('hex').slice(0, 16)}` : timed);
-    if (state.seen.has(id)) return;
-    state.seen.add(id);
+    const seenId = value.type === 'queue-operation' && value.operation !== 'enqueue' ? `${id}:${value.operation}` : id;
+    if (state.seen.has(seenId)) return;
+    state.seen.add(seenId);
     if (state.seen.size > 1000) state.seen.delete(state.seen.values().next().value);
+    retireClaudeQueueInputs(state, value, at);
     if (value.type === 'user' || value.attachment?.type === 'queued_command' || value.type === 'queue-operation' && value.operation === 'enqueue') {
       recordClaudeInput(deps, project, s, cwd, state, value, id, at, occurredAt);
       const end = state.turn?.end;
-      if (end && state.turn.inputs.length) flush(project, s, cwd, sessionId, Math.max(at, end.at), end.status, end.id);
+      if (end && state.turn.hasInput) flush(project, s, cwd, sessionId, Math.max(at, end.at), end.status, end.id);
     }
     if (at < state.endedAt) return;
     if (value.type === 'assistant' && value.message?.model !== '<synthetic>') {
@@ -178,7 +235,7 @@ function createClaudeMemory(deps) {
     if (end.done) {
       const status = end.interrupted ? 'interrupted' : 'completed';
       // Claude can put the first user record after its reply. Match it before writing the turn.
-      if (state.turn && !state.turn.inputs.length && value.type === 'assistant' && state.hooks.size) state.turn.end = { id, at, status };
+      if (state.turn && !state.turn.hasInput && value.type === 'assistant' && state.hooks.size) state.turn.end = { id, at, status };
       else flush(project, s, cwd, sessionId, at, status, id);
     }
   }

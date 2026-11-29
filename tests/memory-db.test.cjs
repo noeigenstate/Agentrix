@@ -271,6 +271,78 @@ test('v4 migration reclassifies captured inputs while preserving timeline links 
   } finally { db.close(); }
 });
 
+const queuedBackfillId = (session, at, body) => 'terminal-in:claude:' + session + ':queue-operation:' + at + ':'
+  + createHash('sha256').update(body).digest('hex').slice(0, 16);
+
+function seedClaudeBackfill(db, session, at, body, suffix = 1, turn = 'opening-prompt') {
+  const key = '12345678-1234-4321-8765-' + String(suffix).padStart(12, '0'), id = 'terminal-in:claude:' + session + ':' + key;
+  db.prepare(`INSERT INTO timeline(id,kind,speaker_kind,speaker_agent,provider_session_id,turn_id,body,provenance,occurred_at,recorded_at)
+    VALUES(?,'session_input','unknown','claude',?, ?,?,'transcript_backfill',?,?)`).run(id, session, turn === 'self' ? key : turn, body, at, at);
+  return id;
+}
+
+test('opening an existing memory repairs only unambiguous Claude queue copies and redirects their aliases and links', t => {
+  const filename = path.join(makeDir(t), 'memory.db'), original = openMemoryDb(filename);
+  const at = 1_790_000_000_000, body = 'Synthetic restoration prompt';
+  let retained, duplicate, olderRepeat, laterRepeat, ordinary, distinct;
+  try {
+    const enqueue = (session, time, text) => {
+      const id = queuedBackfillId(session, time, text);
+      original.prepare(`INSERT INTO timeline(id,kind,speaker_kind,speaker_agent,provider_session_id,body,provenance,occurred_at,recorded_at,metadata_json)
+        VALUES(?,'session_input','unknown','claude',?,?,'transcript_backfill',?,?,'{"terminalId":"terminal"}')`).run(id, session, text, time, time);
+      return id;
+    };
+    retained = seedClaudeBackfill(original, 'provider', at, body);
+    duplicate = enqueue('provider', at + 55, body);
+    olderRepeat = seedClaudeBackfill(original, 'repeat', at, 'Continue again');
+    laterRepeat = enqueue('repeat', at + 27000, 'Continue again');
+    ordinary = seedClaudeBackfill(original, 'ordinary', at, 'Ordinary opening input', 1, 'self');
+    distinct = enqueue('ordinary', at + 55, 'Ordinary opening input');
+    seedClaudeBackfill(original, 'ambiguous', at, 'Two possible matches');
+    seedClaudeBackfill(original, 'ambiguous', at + 10, 'Two possible matches', 2);
+    enqueue('ambiguous', at + 55, 'Two possible matches');
+    seedClaudeBackfill(original, 'other-session', at, body);
+    original.prepare('INSERT INTO timeline_aliases VALUES(?,?)').run('old-receipt-alias', duplicate);
+    original.prepare(`INSERT INTO timeline(id,kind,speaker_kind,body,provenance,supersedes_id,occurred_at,recorded_at)
+      VALUES('follow-up','system_notice','system','Follow-up notice','system_recovery',?,?,?)`).run(duplicate, at + 56, at + 56);
+    const control = original.prepare(`INSERT INTO timeline(id,kind,speaker_kind,provider_session_id,body,provenance,occurred_at,recorded_at)
+      VALUES(?,'owner_intervention','owner','provider','Continue again','intervention_ipc',?,?)`);
+    control.run('first-control', at, at);
+    control.run('second-control', at + 27000, at + 27000);
+  } finally { original.close(); }
+
+  for (let reopen = 0; reopen < 2; reopen++) {
+    const db = openMemoryDb(filename);
+    try {
+      const read = createMemoryReader(db);
+      const entry = entity_id => read.getEntry({ entity_type: 'timeline', entity_id }).data;
+      assert.equal(entry(duplicate).id, retained);
+      assert.equal(entry('old-receipt-alias').id, retained);
+      assert.equal(entry('follow-up').supersedes_id, retained);
+      assert.equal(entry(retained).speaker_kind, 'unknown');
+      for (const id of [olderRepeat, laterRepeat, ordinary, distinct, 'first-control', 'second-control']) assert.equal(entry(id).id, id);
+      assert.equal(read.search({ query: 'Two possible matches', kinds: ['timeline'] }).items.length, 3);
+      const ids = read.search({ query: body, kinds: ['timeline'] }).items.map(row => row.entity_id);
+      assert.deepEqual(new Set(ids), new Set([retained, 'terminal-in:claude:other-session:12345678-1234-4321-8765-000000000001']));
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5);
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+      assert.throws(() => db.exec("DELETE FROM timeline WHERE id='follow-up'"), /append-only/);
+    } finally { db.close(); }
+  }
+});
+
+test('an enqueue by itself on startup finds its earlier round backfill and keeps both IDs usable', t => {
+  const { db, read, write } = memory(t);
+  const at = 1_790_000_000_000, body = 'Queued without its delivery in the history window', session = 'provider';
+  const retained = seedClaudeBackfill(db, session, at, body), id = queuedBackfillId(session, at + 52, body);
+  const enqueue = { id, kind: 'session_input', speaker_agent: 'claude', provider_session_id: session, body,
+    provenance: 'transcript_backfill', occurred_at: at + 52, metadata: { terminalId: 'terminal' } };
+  assert.equal(write.appendTimeline(enqueue).id, retained);
+  assert.equal(write.appendTimeline(enqueue).id, retained);
+  assert.equal(read.getEntry({ entity_type: 'timeline', entity_id: id }).data.id, retained);
+  assert.deepEqual(read.search({ query: body }).items.map(row => row.entity_id), [retained]);
+});
+
 test('CLI migration and later writes keep archived placeholders out of search', t => {
   const filename = path.join(makeDir(t), 'memory.db'), original = openMemoryDb(filename);
   try {
