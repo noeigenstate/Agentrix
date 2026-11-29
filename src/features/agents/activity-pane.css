@@ -116,6 +116,8 @@
 .activity-metric.activity-tokens > small { grid-area: 1 / 2 / auto / -1; line-height: 20px; }
 .activity-metric.is-warn > b { color: var(--warning); }
 .activity-metric.is-warn .activity-meter i { background: var(--warning); }
+/* The usage title is 12px above its first line, as the routing title is (its 8px gap + the 4px a 28px row leaves above its 20px line): the card's 4px gap + 8px. */
+.activity-pane .activity-api > .activity-card-title { margin-bottom: 8px; }
 /* Each agent's connection rows and meters share the same label column. */
 .api-agents { display: grid; gap: 8px; }
 .api-agent { display: grid; gap: 4px; min-width: 0; }

@@ -3863,5 +3863,7 @@
   "记录步骤": "Record steps",
   "阅读视图里，查任务、搜记录、登记缺陷这些步骤也改成直白的说法，终端模式和原生模式一样。": "In the reading view, steps that look up tasks, search the record or file a defect also read as plain sentences, the same in terminal and native mode.",
   "改动历史": "Change history",
-  "旧开发记录里的改动文件清单已补进项目记录，文件的改动历史可以翻页。": "The changed-file lists of the old development record are now in the project record, and a file’s change history can be paged."
+  "旧开发记录里的改动文件清单已补进项目记录，文件的改动历史可以翻页。": "The changed-file lists of the old development record are now in the project record, and a file’s change history can be paged.",
+  "你发的话在收到时就记进项目记录，无法确认是谁发的输入会标成“发送者未证实”。": "What you send is written to the project record when it arrives, and input whose sender cannot be confirmed is marked as unconfirmed.",
+  "阅读视图里，总指挥调用角色、查任务、搜记录这些步骤改成直白的说法，例如「后端 已开始：修复登录」「等待 前端 完成」。": "In the reading view, the steps where the orchestrator calls a role, looks up tasks or searches the record read as plain sentences, such as \"Backend started: fix sign-in\" and \"Waiting for Frontend to finish\"."
 }

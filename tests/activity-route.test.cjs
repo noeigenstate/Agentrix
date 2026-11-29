@@ -879,6 +879,11 @@ test('metrics are label | meter | figure blocks: one number format, a warning co
   // Compact bar rows leave room for the routing key below both accounts.
   assertRule(css, '.api-agent .activity-metrics', { gap: '2px' });
   assertRule(css, '.api-agent .activity-metric', { 'grid-template-rows': '20px' });
+  // The usage title sits 12px above its first agent line, as the routing title above its first role (its 8px gap, then a 28px row's 4px above the 20px line).
+  assertRule(css, '.activity-pane .activity-card', { gap: '4px' });
+  assertRule(css, '.activity-pane .activity-api > .activity-card-title', { 'margin-bottom': '8px' });
+  assertRule(css, '.activity-routing-key', { gap: '8px' });
+  assertRule(css, '.activity-routing-rows', { '--routing-row-height': '28px' });
   assert.doesNotMatch(full, /<h4[^>]*>用量<\/h4>|上下文长度/);
   assert.ok(full.indexOf('5 小时额度') < full.indexOf('>本轮<') && full.indexOf('>本轮<') < full.indexOf('>本次对话<'), 'the bars first, then this round, then this conversation');
 });
