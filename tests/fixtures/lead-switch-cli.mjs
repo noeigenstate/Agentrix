@@ -14,11 +14,12 @@ const firstLine = text => text.includes('\n') ? text.slice(0, text.indexOf('\n')
 const log = value => fs.appendFileSync(file(cli + '-trace.jsonl'), JSON.stringify({ at: Date.now(), ...value }) + '\n');
 const versions = { claude: '2.1.317 (Claude Code)', codex: 'codex-cli 0.166.0', agy: 'agy 1.5.18' };
 const require = createRequire(import.meta.url);
+if (process.env.AGENTRIX_STAND_IN_ECHO) require('./stand-in-echo.cjs')();
 assert.ok(output && versions[cli]);
 
 if (args.includes('--version')) console.log(versions[cli]);
 else if (cli === 'codex' && process.env.AGENTRIX_RUN_ID) codexRole();
-else if (cli === 'codex') require('../tests/fixtures/claude-sdk-cli.cjs');
+else if (cli === 'codex') require('./claude-sdk-cli.cjs');
 else if (cli === 'agy' && args.includes('acp')) acp();
 else if (cli === 'claude') await claude();
 
@@ -84,8 +85,8 @@ function codexRole() {
 }
 
 async function startIndependentRole(cwd) {
-  const { run } = require('../integration/dispatch.cjs');
-  const { createRoleTools } = require('../integration/role-tools.cjs');
+  const { run } = require('../../integration/dispatch.cjs');
+  const { createRoleTools } = require('../../integration/role-tools.cjs');
   const { tools } = createRoleTools({ cwd, engine: run });
   const role = await tools.start_role({ seat: 'developer', title: 'Independent Codex fixture', brief: 'Wait until the switch is checked.', readOnly: true });
   log({ role: role.id });

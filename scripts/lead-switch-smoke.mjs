@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url), root = path.resolve(fileURLToPat
 const { createSmokeStages, closeSmokeApplication } = require('../tests/fixtures/claude-sdk-smoke.cjs');
 const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
 const { assertLatency } = require('../tests/helpers/latency-budget.cjs');
-const cli = path.join(root, 'scripts/fake-lead-switch-cli.mjs');
+const cli = path.join(root, 'tests/fixtures/lead-switch-cli.mjs');
 const ownerMessages = ['Keep this owner message in the handoff', 'Keep the second owner message', 'Keep the third owner message'];
 const heldTurn = 'Hold this owner turn';
 const draftText = 'Unsent reading draft with its picture';
@@ -301,7 +301,7 @@ async function scenario(runtime, searchPath, output, name) {
   const evidence = path.join(output, name), projectId = randomUUID();
   for (const folder of [profile, project, evidence]) await fs.mkdir(folder, { recursive: true });
   initMemoryTestGit(project);
-  const env = { ...desktopEnvironment(home), PATH: searchPath, AGENTRIX_DATA_DIR: profile, AGENTRIX_TEST_RESTORE: '1', AGENTRIX_TEST_AGENTS: '1',
+  const env = { ...desktopEnvironment(home), CODEX_HOME: path.join(home, 'codex'), PATH: searchPath, AGENTRIX_DATA_DIR: profile, AGENTRIX_TEST_RESTORE: '1', AGENTRIX_TEST_AGENTS: '1',
     AGENTRIX_FAKE_NODE: process.execPath, AGENTRIX_FAKE_CLI: cli, AGENTRIX_FAKE_OUTPUT: evidence, TEMP: home, TMP: home,
     GIT_CONFIG_GLOBAL: path.join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: home };
   if (process.platform === 'win32') delete env.Path;

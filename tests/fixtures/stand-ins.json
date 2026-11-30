@@ -77,10 +77,17 @@
       "build": "csc",
       "launches": [{ "args": ["--version"], "product": "codex" }, { "args": ["-V"], "product": "codex" }],
       "note": "Compiled program: it answers --version and -V before anything else and has no echo."
+    },
+    "tests/fixtures/lead-switch-cli.mjs": {
+      "build": "node",
+      "launches": [{ "args": ["claude", "--version"], "product": "claude" }, { "args": ["codex", "--version"], "product": "codex" }],
+      "appServer": ["codex", "app-server", "--listen", "stdio://"],
+      "note": "The lead-switch smoke's Claude, Codex and Antigravity; without AGENTRIX_RUN_ID its Codex app-server is claude-sdk-cli.cjs."
     }
   },
   "notStandIns": {
     "tests/fixtures/claude-sdk.cjs": "an in-process fake of the Agent SDK's query(), not a program the product starts",
-    "tests/fixtures/claude-sdk-launcher.cjs": "C# source of a launcher that forwards every argument, --version and --settings included, to AGENTRIX_FAKE_CLI, which is claude-sdk-cli.cjs"
+    "tests/fixtures/claude-sdk-launcher.cjs": "C# source of a launcher that forwards every argument, --version and --settings included, to AGENTRIX_FAKE_CLI, which is claude-sdk-cli.cjs",
+    "tests/fixtures/lead-switch-launcher.cs": "C# source of a launcher that forwards every argument, --version included, to AGENTRIX_FAKE_CLI under its own file name, which is lead-switch-cli.mjs"
   }
 }
