@@ -186,7 +186,8 @@ function registerAppTerminal(host, { handle, listen }) {
   const { registerTerminalIpc, findProject, sessions, nativeSpecs, startTerminal, claudeConfigDir, writeFileAtomic,
     store, fs, handoffFile, confirmTerminalClose, restorePlans, disposeTerminal, startupErrors, broadcast, scheduleState, applyActivity, pollAfterSubmission, send } = host;
   const terminal = registerTerminalIpc({ handle, listen: observeOwnerTerminalWrites(listen, sessions, host.now, host.rememberTerminalInput), findProject,
-    getSession: id => sessions.get(id), hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal,
+    getSession: id => { const host = sessions.get(id); return host?.switchPreviousHost || host; },
+    hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal,
     fastSettings: { claudeConfigDir, writeFileAtomic, onQuit: fn => host.app?.once('will-quit', fn),
       report: error => { console.error('Fast settings:', error.message); host.report?.(error); } },
     addTerminal: id => store.addTerminal(id), removeTerminal: id => { store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {}); },

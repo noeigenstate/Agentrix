@@ -4,8 +4,8 @@ export type NativeTransport = 'claude-sdk' | 'codex-app-server' | 'agy-acp';
 export type SessionState = 'starting' | 'idle' | 'running' | 'waiting' | 'stopping' | 'stopped' | 'disconnected' | 'failed';
 export type SwitchPath = 'api' | 'native' | 'terminal';
 export type SwitchState = {
-  changeId: number; current: SwitchPath; target: SwitchPath;
-  phase: 'stable' | 'waiting-turn' | 'awaiting-choice' | 'waiting-background' | 'handing-off' | 'preparing' | 'switching' | 'rolling-back';
+  changeId: number; revision?: number; current: SwitchPath; target: SwitchPath;
+  phase: 'stable' | 'waiting-turn' | 'awaiting-choice' | 'waiting-background' | 'preparing' | 'switching' | 'rolling-back';
   background: { count: number | null; known: boolean }; requestId: string | null; reason: string | null;
   outcome?: 'switched' | 'failed' | 'restored' | 'stopped';
   // What stopped a failed change whose reason is only main's general sentence: the failure's code, or its message when it had none.
@@ -14,10 +14,9 @@ export type SwitchState = {
   toAgent?: AgentProvider;
   toModel?: string | null;
   previousSession?: { agent: AgentProvider; providerSessionId: string | null } | null;
-  handoffIncomplete?: boolean;
 };
 export type NativePendingInput = { clientMessageId: string; text: string; images?: string[] };
-export type NativeDraft = { version: number; text: string; images: string[]; undelivered: NativePendingInput[] };
+export type NativeDraft = { version: number; text: string; images: string[]; undelivered: NativePendingInput[]; queuedInput?: true };
 export type NativeHandoff = { changeId: number; draft: NativeDraft };
 export type NativeHandoffReceipt = { changeId: number; version: number; accepted: boolean };
 export type AgentItemKind = 'user-message' | 'agent-message' | 'reasoning-summary' | 'command' | 'file-change' | 'tool' | 'plan' | 'web' | 'other';
@@ -79,7 +78,7 @@ export type AgentEvent = { [K in AgentEventType]: {
 } }[AgentEventType];
 export type NativeSettings = { claudePath: 'api-then-terminal' | 'api-only' | 'terminal-only'; codexAutoReset: boolean };
 export type NativeAnswer = { decision: 'allow' | 'deny' } | { answers: Record<string, string | string[]> }
-  | { switch: { changeId: number; requestId: string; action: 'wait' | 'now' } } | { handoff: NativeHandoff };
+  | { switch: { changeId: number; requestId: string; action: 'wait' | 'now' | 'retry' } } | { handoff: NativeHandoff };
 export type NativeSnapshot = { runtimeSessionId: string; lastSequence: number; events: AgentEvent[]; state: SessionState; switchState?: SwitchState; handoff?: NativeHandoff };
 export type AgentPathState = { path: 'api' | 'native' | 'terminal' | null; reason: string | null; limits: LimitsPayload | null };
 export type NativeUsage = { month: string; todayUsdMicros: number | null; monthUsdMicros: number | null; estimated: true; agents: Record<AgentProvider, AgentPathState>; switches: { waiting: number } };

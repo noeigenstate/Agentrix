@@ -5,7 +5,7 @@ const { isDeepStrictEqual, promisify } = require('node:util');
 const { createHash } = require('node:crypto');
 const { batchChangedPaths, checkpointMemoryWal, getRow, insertRow, isUnavailable, projectPath, runInTx, timelineId, updateRow } = require('./db.cjs');
 const { registerLegacyReply, repairTimelineRounds, recordRunFact, runFactRow, runFactTypes } = require('./write.cjs');
-const { MARKDOWN_VIEW, listLegacyFiles, readLegacyFile, readMarkdownEntries, generatedMemoryView } = require('./legacy-files.cjs');
+const { MARKDOWN_VIEW, listLegacyFiles, readLegacyFile, readMarkdownEntries, generatedMemoryView, regularStamp } = require('./legacy-files.cjs');
 
 const exec = promisify(execute);
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -71,11 +71,25 @@ async function readTeamSources(dir, files) {
   return sources;
 }
 
-async function detachedRows(teamDir, summary) {
+const detachedFiles = entries => entries.filter(entry => entry.isFile() && entry.name.endsWith('.json'));
+
+async function listDetachedFiles(teamDir) {
+  if (!teamDir) return [];
+  const dir = path.join(teamDir, 'detached');
+  const entries = detachedFiles(await directoryOf(dir)).sort((left, right) => left.name.localeCompare(right.name));
+  const files = await Promise.all(entries.map(async ({ name }) => {
+    try {
+      const stamp = regularStamp(await fs.lstat(path.join(dir, name), { bigint: true }));
+      return stamp && { name, stamp };
+    } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+  }));
+  return files.filter(Boolean);
+}
+
+async function detachedRows(teamDir, summary, files) {
   if (!teamDir) return [];
   const dir = path.join(teamDir, 'detached'), rows = [];
-  for (const entry of await directoryOf(dir)) {
-    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+  for (const entry of files ?? detachedFiles(await directoryOf(dir))) {
     try {
       const row = JSON.parse(await fs.readFile(path.join(dir, entry.name), 'utf8'));
       if (!object(row) || row.id !== path.basename(entry.name, '.json') || !Array.isArray(row.argv)
@@ -109,6 +123,7 @@ function endedEvent(receipt) {
   const event = receipt?.ended;
   return event?.type === 'dispatch.ended' && event.id === receipt.id ? event : null;
 }
+const detachedEndTime = receipt => time(endedEvent(receipt)?.at, receipt?.endedAt);
 
 function startedEvent(receipt) {
   const event = receipt?.started;
@@ -121,8 +136,8 @@ function makeLegacyRun(journal, receipt, now, agentHint) {
   const started = startedEvent(receipt), ended = endedEvent(receipt);
   const at = time(receipt?.createdAt, receipt?.startedAt, started?.at);
   const began = time(receipt?.startedAt, started?.at);
-  const finished = time(ended?.at, receipt?.endedAt, journal?.time);
-  const reason = string(ended?.reason, journal?.reason, receipt?.endReason);
+  const finished = detachedEndTime(receipt) ?? time(journal?.time);
+  const reason = string(ended?.reason, receipt?.endReason, journal?.reason);
   const status = finished != null || journal ? END_STATUS[reason] ?? 'handed_back' : started || receipt?.confirmedAt ? 'running' : 'queued';
   const origin = receipt ? 'legacy_detached' : 'legacy_journal';
   const title = string(journal?.title, flag('--title')) ?? 'unknown';
@@ -160,13 +175,14 @@ function makeLegacyRun(journal, receipt, now, agentHint) {
 function legacyRunEvent(db, task, run, from = null) {
   insertRow(db, 'task_events', {
     id: 'legacy:event:' + run.id + (from ? ':finish' : ''), task_id: task.id, run_id: run.id, from_status: from,
-    to_status: task.status, realized_state: 'unverified', actor_kind: 'legacy',
+    to_status: task.status, realized_state: task.realized_state ?? 'unverified', actor_kind: 'legacy',
     evidence_kind: 'legacy_import', evidence_ref: run.id, occurred_at: run.ended_at ?? run.started_at,
   }, { duplicate: true });
 }
 
-function completeImportedRun(db, existing, task, run) {
-  if (existing.origin_source === 'live') return existing;
+function completeImportedRun(db, existing, task, run, receipt) {
+  const live = existing.origin_source === 'live';
+  if (live && (existing.ended_at != null || detachedEndTime(receipt) == null)) return existing;
   if (existing.agent === 'unknown' && run.agent !== 'unknown') {
     updateRow(db, 'runs', existing.id, { agent: run.agent });
     existing = { ...existing, agent: run.agent };
@@ -178,10 +194,11 @@ function completeImportedRun(db, existing, task, run) {
   if (run.observed_model !== 'unreported') values.observed_model = run.observed_model;
   updateRow(db, 'runs', existing.id, values);
   const previous = getRow(db, 'tasks', existing.task_id);
-  if (previous?.archived && ['planned', 'queued', 'running'].includes(previous.status)) {
+  const active = previous && ['planned', 'queued', 'running', 'waiting', 'blocked'].includes(previous.status);
+  if (active && (live || previous.archived)) {
     updateRow(db, 'tasks', previous.id, { status: task.status, updated_at: Math.max(previous.updated_at, task.updated_at) });
-    legacyRunEvent(db, { ...task, id: previous.id }, run, previous.status);
   }
+  if (previous && (live || active && previous.archived)) legacyRunEvent(db, { ...previous, status: active ? task.status : previous.status }, run, previous.status);
   return { ...existing, ...values };
 }
 
@@ -207,7 +224,7 @@ function importRuns(db, journal, receipts, summary, now) {
       summary.runs += insertRow(db, 'runs', run, { duplicate: true });
       legacyRunEvent(db, task, run);
       existing = run;
-    } else existing = completeImportedRun(db, existing, task, run);
+    } else existing = completeImportedRun(db, existing, task, run, receipt);
     byRun.set(id, existing);
     const session = existing.provider_session_id, when = time(end?.time, existing.ended_at);
     if (end && session && when != null) {
@@ -525,7 +542,7 @@ function mark(db, key, value, at) {
     .run(key, json(value), at);
 }
 
-async function importLegacyProject(db, { teamDir, teamFiles, archiveFile, repoRoot, archiveRoot = repoRoot, execFile = exec } = {}) {
+async function importLegacyProject(db, { teamDir, teamFiles, detachedFiles, archiveFile, repoRoot, archiveRoot = repoRoot, execFile = exec } = {}) {
   const start = performance.now(), now = Date.now();
   const summary = {
     tasks: 0, runs: 0, bugs: 0, timeline: 0, changes: 0, change_files: 0, checks: 0, git_commits: 0,
@@ -536,7 +553,7 @@ async function importLegacyProject(db, { teamDir, teamFiles, archiveFile, repoRo
   const previous = db.prepare("SELECT value FROM meta WHERE key='legacy.git_head'").get()?.value;
   const [sources, receipts, archive, git] = await Promise.all([
     (teamFiles ? Promise.resolve(teamFiles) : listLegacyFiles(teamDir)).then(files => readTeamSources(teamDir, files)),
-    detachedRows(teamDir, summary), optionalRead(archiveFile), gitHistory(execFile, repoRoot, previous ? JSON.parse(previous) : null),
+    detachedRows(teamDir, summary, detachedFiles), optionalRead(archiveFile), gitHistory(execFile, repoRoot, previous ? JSON.parse(previous) : null),
   ]);
   const rounds = readLines(archive, summary);
   runInTx(db, () => {
@@ -557,4 +574,4 @@ async function importLegacyProject(db, { teamDir, teamFiles, archiveFile, repoRo
   return { ...summary, files: sources.map(({ rows, text, ...file }) => file), took_ms: performance.now() - start };
 }
 
-module.exports = { importLegacyProject };
+module.exports = { importLegacyProject, listDetachedFiles };

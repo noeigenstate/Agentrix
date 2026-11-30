@@ -9,6 +9,7 @@ export default Object.freeze({
   install: {
     npm: '@openai/codex', page: 'https://learn.chatgpt.com/docs/codex/cli', diagnostics: 'drive-scan',
     versionPattern: /\b\d+\.\d+\.\d+(?:-[\w.]+)?/, minVersion: '0.166.0', label: 'Codex CLI',
+    update: { npm: ['npm-shim', 'npm-vendor', 'npm-hoisted', 'npm-prefix'] },
   },
   // Keep this catch-all after the specific model rules.
   models: {

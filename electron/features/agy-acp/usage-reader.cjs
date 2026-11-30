@@ -1,17 +1,17 @@
 const { spawn } = require('node:child_process');
 const { stopProcess } = require('../codex-app-server/index.cjs');
-const { cliEnvironment, locateAgy, versionOf, older } = require('./locator.cjs');
+const { cliEnvironment, locateAgy, versionOf, older, minVersion } = require('./locator.cjs');
 
 const MAX_OUTPUT = 256 * 1024;
+const MAX_DIAGNOSTIC = 4096;
 const minutesByWindow = new Map([['5h', 300], ['weekly', 10080]]);
 const isUsageGroup = id => typeof id === 'string' && /^(?:gemini|3p|group-[1-8])$/.test(id);
+const authRequired = /\b(?:authentication (?:is )?required|not (?:authenticated|logged in|signed in)|(?:log[ -]?in|sign[ -]?in) (?:is )?required)\b/i;
+const unavailable = reason => ({ limits: [], reason });
 
-function parseWindows(stdout) {
-  const reply = JSON.parse(stdout.replace(/^\uFEFF/, ''));
-  const command = reply?.command;
-  if (reply?.status !== 'SUCCESS' || reply.num_turns !== 0 || command?.name !== 'usage' || !Array.isArray(command.data?.groups)) return [];
+function parseWindows(groups) {
   const limits = [];
-  for (const [index, group] of command.data.groups.slice(0, 8).entries()) {
+  for (const [index, group] of groups.slice(0, 8).entries()) {
     if (!Array.isArray(group?.buckets)) continue;
     for (const bucket of group.buckets.slice(0, 8)) {
       const remaining = bucket?.remaining_fraction;
@@ -26,24 +26,46 @@ function parseWindows(stdout) {
   return limits.sort((a, b) => (a.minutes ?? -1) - (b.minutes ?? -1) || b.percent - a.percent);
 }
 
+function parseUsage({ stdout, stderr, code }) {
+  let reply;
+  try { reply = JSON.parse(stdout.replace(/^\uFEFF/, '')); } catch {}
+  if (code !== 0 || reply?.status === 'ERROR') {
+    // The CLI's free-form output can contain account data. Expose only known reasons and numeric codes.
+    const diagnostic = typeof reply?.error === 'string' ? `${reply.error}\n${stderr}` : stderr;
+    if (authRequired.test(diagnostic)) return unavailable('agy 尚未登录。请在系统终端运行 agy 并按提示登录。');
+    const status = /\bHTTP(?: status(?: code)?)?[:= ]+([45]\d{2})\b/i.exec(diagnostic)?.[1];
+    if (status) return unavailable(`额度服务返回错误（HTTP ${status}）。`);
+    return unavailable(code ? `agy 额度命令失败（退出码 ${code}）。` : 'agy 未能完成额度查询。');
+  }
+  if (reply === undefined) return unavailable('agy 返回的额度数据无法解析。');
+  const groups = reply?.command?.data?.groups;
+  const limits = reply?.status === 'SUCCESS' && reply.num_turns === 0 && reply.command?.name === 'usage' && Array.isArray(groups) ? parseWindows(groups) : [];
+  return limits.length ? { limits } : unavailable('agy 未返回有效的额度数据。');
+}
+
 async function runCli(file, args, { env, cwd, signal, timeoutMs, spawnProcess, stopChild }) {
-  if (signal?.aborted) return null;
-  const child = spawnProcess(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32' });
+  if (signal?.aborted) return {};
+  const child = spawnProcess(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
   let deadline, abort;
   try {
     return await new Promise(resolve => {
       const chunks = [];
-      let size = 0;
-      abort = () => resolve(null);
-      child.on('error', abort);
-      child.stdout.on('error', abort);
+      let size = 0, stderr = '';
+      abort = () => resolve({});
+      const fail = reason => resolve({ reason });
+      const streamError = () => fail('读取 agy 的输出失败。');
+      child.on('error', () => fail('无法启动 agy。'));
+      child.stdout.on('error', streamError);
       child.stdout.on('data', chunk => {
         size += chunk.length;
-        if (size > MAX_OUTPUT) { abort(); return; }
+        if (size > MAX_OUTPUT) { fail('agy 返回的信息过多，无法读取额度。'); return; }
         chunks.push(chunk);
       });
-      child.once('close', code => resolve(code === 0 ? Buffer.concat(chunks).toString('utf8') : null));
-      deadline = setTimeout(abort, timeoutMs);
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('error', streamError);
+      child.stderr?.on('data', chunk => { stderr = (stderr + chunk).slice(-MAX_DIAGNOSTIC); });
+      child.once('close', code => resolve({ code, stdout: Buffer.concat(chunks).toString('utf8'), stderr }));
+      deadline = setTimeout(() => fail('agy 响应超时。'), timeoutMs);
       deadline.unref?.();
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
@@ -59,21 +81,27 @@ async function runCli(file, args, { env, cwd, signal, timeoutMs, spawnProcess, s
   }
 }
 
-async function readUsageWindows({ env = process.env, cwd, signal, timeoutMs = 10000,
+async function readUsage({ env = process.env, cwd, signal, timeoutMs = 10000,
   locate = locateAgy, spawnProcess = spawn, stopChild = stopProcess } = {}) {
-  let limits = [];
   try {
+    if (signal?.aborted) return { limits: [] };
     const file = locate(env);
-    if (file && !signal?.aborted) {
-      const options = { env: cliEnvironment(env), cwd, signal, timeoutMs, spawnProcess, stopChild };
-      const version = versionOf(await runCli(file, ['--version'], options));
-      if (version && !older(version)) {
-        const reply = await runCli(file, ['-p', '/usage', '--output-format', 'json'], options);
-        if (reply && !signal?.aborted) limits = parseWindows(reply);
-      }
-    }
-  } catch { /* The CLI's errors and raw output may contain account information. */ }
-  return limits;
+    if (!file) return unavailable('找不到 agy，无法读取额度。');
+    const options = { env: cliEnvironment(env), cwd, signal, timeoutMs, spawnProcess, stopChild };
+    const probe = await runCli(file, ['--version'], options);
+    if (signal?.aborted) return { limits: [] };
+    if (probe.reason) return unavailable(probe.reason);
+    const version = probe.code === 0 && versionOf(probe.stdout);
+    if (!version) return unavailable('无法确认 agy 的版本。');
+    if (older(version)) return unavailable(`agy 当前版本为 ${version}，读取额度需要 ${minVersion} 或更新版本。`);
+    const reply = await runCli(file, ['-p', '/usage', '--output-format', 'json'], options);
+    if (signal?.aborted) return { limits: [] };
+    return reply.reason ? unavailable(reply.reason) : parseUsage(reply);
+  } catch { return unavailable('agy 未能完成额度查询。'); }
 }
 
-module.exports = { readUsageWindows, isUsageGroup };
+async function readUsageWindows(options) {
+  return (await readUsage(options)).limits;
+}
+
+module.exports = { readUsage, readUsageWindows, isUsageGroup };

@@ -23,15 +23,16 @@ function validEvent(event) {
   if (event.type === 'context.compacting') return exact(value, ['active']) && typeof value.active === 'boolean';
   if (event.type === 'context.compacted') return exact(value, ['trigger', 'preTokens', 'postTokens']) && ['auto', 'manual'].includes(value.trigger) && nullableCount(value.preTokens) && nullableCount(value.postTokens);
   if (event.type === 'item.dropped') return exact(value, ['reason', 'bytes']) && value.reason === 'too_large' && count(value.bytes);
-  if (event.type === 'switch.updated') return count(value.changeId) && ['api', 'native', 'terminal'].includes(value.current)
+  if (event.type === 'switch.updated') return count(value.changeId) && (value.revision === undefined || count(value.revision))
+    && ['api', 'native', 'terminal'].includes(value.current)
     && ['api', 'native', 'terminal'].includes(value.target)
-    && ['stable', 'waiting-turn', 'awaiting-choice', 'waiting-background', 'handing-off', 'preparing', 'switching', 'rolling-back'].includes(value.phase)
+    && ['stable', 'waiting-turn', 'awaiting-choice', 'waiting-background', 'preparing', 'switching', 'rolling-back'].includes(value.phase)
     && object(value.background) && typeof value.background.known === 'boolean' && nullableCount(value.background.count)
     && (value.requestId === null || id(value.requestId)) && (value.reason === null || text(value.reason))
     && (value.outcome === undefined || ['switched', 'failed', 'restored', 'stopped'].includes(value.outcome))
     && (value.cause === undefined || text(value.cause, 200))
     && optionalAgent(value.fromAgent) && optionalAgent(value.toAgent) && validPreviousSession(value.previousSession)
-    && (value.toModel == null || text(value.toModel, 200)) && (value.handoffIncomplete === undefined || typeof value.handoffIncomplete === 'boolean');
+    && (value.toModel == null || text(value.toModel, 200));
   if (event.type === 'usage.updated') return ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning', 'contextWindow', 'costUsdMicros'].every(key => nullableCount(value[key])) && (value.costEstimated === null || typeof value.costEstimated === 'boolean')
     && (value.contextTokens === undefined || nullableCount(value.contextTokens))
     && (value.round == null || ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'].every(key => nullableCount(value.round[key])));
@@ -50,14 +51,16 @@ function assert(value) { if (!value) throw new Error('无效的原生会话请�
 function validImages(images) { return images === undefined || Array.isArray(images) && images.length <= 8 && images.every(value => typeof value === 'string' && value.length <= 10 * 1024 * 1024 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)); }
 function validSwitchAnswer(answer) {
   return exact(answer, ['switch']) && exact(answer.switch, ['changeId', 'requestId', 'action']) && count(answer.switch.changeId)
-    && id(answer.switch.requestId) && ['wait', 'now'].includes(answer.switch.action);
+    && id(answer.switch.requestId) && ['wait', 'now', 'retry'].includes(answer.switch.action);
 }
 function validHandoff(answer) {
   if (!exact(answer, ['handoff']) || !exact(answer.handoff, ['changeId', 'draft']) || !count(answer.handoff.changeId)) return false;
   const draft = answer.handoff.draft;
-  return exact(draft, ['version', 'text', 'images', 'undelivered']) && count(draft.version) && (draft.text === '' || text(draft.text))
+  return exact(draft, ['version', 'text', 'images', 'undelivered', 'queuedInput']) && count(draft.version) && (draft.text === '' || text(draft.text))
+    && (draft.queuedInput === undefined || draft.queuedInput === true)
     && Array.isArray(draft.images) && validImages(draft.images) && Array.isArray(draft.undelivered) && draft.undelivered.length <= 100
     && draft.undelivered.every(input => exact(input, ['clientMessageId', 'text', 'images']) && id(input.clientMessageId) && text(input.text, 262144, !!input.images?.length) && validImages(input.images))
-    && JSON.stringify(answer).length <= 12 * 1024 * 1024;
+    // Four 5 MiB images each grow by one third in base64.
+    && JSON.stringify(answer).length <= 32 * 1024 * 1024;
 }
 module.exports = { exact, id, text, assert, validImages, validEvent, validSwitchAnswer, validHandoff };

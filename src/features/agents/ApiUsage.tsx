@@ -15,7 +15,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { AgentUsage, AgentsState, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { adapterOf, adapters, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
-import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
+import { newerVersion, support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { type LimitsPayload, type NativeAgent, type NativeUsage, nativeBridge } from '../native-session/native-bridge.ts';
 import { useUsageRevision } from '../native-session/native-store.ts';
 import { BillingLink } from '../native-session/native-billing-link.ts';
@@ -24,6 +24,7 @@ import { Metric, TokenMetric, resetTime } from './Metric';
 import { brandIconOf } from './AgentBrandIcon.ts';
 import { ResetQuota } from './ResetQuota';
 import { displayedSeat } from './routing-seats.ts';
+import { cliUpdatesSnapshot, openAgentsSettings, subscribeCliUpdates } from '../../shared/cli-updates.ts';
 import './activity-pane.css';
 
 // Read again a minute after the last read (the month turns over, a limit recovers), and a second after an event says the numbers moved.
@@ -169,8 +170,9 @@ function channelOf(agent: NativeAgent, state: NativeUsage['agents'][NativeAgent]
   return path === 'api' ? t('原生模式') : path === 'terminal' ? t('终端模式') : null;
 }
 
-function AgentSection({ agent, usage, terminal, projectId, models }: {
-  agent: NativeAgent; usage: NativeUsage | null; terminal: ProjectTerminal; projectId?: string; models?: readonly string[];
+// update: a newer published release of this CLI than the installed one; its mark only opens the agents settings.
+function AgentSection({ agent, usage, terminal, projectId, models, update = null }: {
+  agent: NativeAgent; usage: NativeUsage | null; terminal: ProjectTerminal; projectId?: string; models?: readonly string[]; update?: string | null;
 }) {
   const state = usage?.agents[agent], kind = state?.connection?.kind, notice = noticeWords(state?.limits?.notice);
   // The session in view belongs to one agent; only it has a round.
@@ -192,7 +194,8 @@ function AgentSection({ agent, usage, terminal, projectId, models }: {
   const groups = grouped && plan ? shownGroups(display!, state?.limits, models) : undefined;
   const Brand = brandIconOf(agent);
   return <section className="api-agent" aria-label={label}>
-    <h4 className="api-agent-title"><Brand size={14} />{label}</h4>
+    <h4 className="api-agent-title"><Brand size={14} />{label}
+      {update && <button type="button" className="api-agent-update" title={t('可更新到 {version}，点击前往设置', { version: update })} onClick={openAgentsSettings}>{t('可更新')}</button>}</h4>
     {(channel || unavailable || unknown) && <dl className="api-usage">
       {channel && <Row label={t('通道')}><span>{channel}</span></Row>}
       {unavailable ? <Row label={t('额度')}><span>{t(unavailable)}</span></Row> : unknown && <Row label={t('额度')}><span>{t('未知')}</span></Row>}
@@ -213,11 +216,15 @@ function AgentSection({ agent, usage, terminal, projectId, models }: {
 export function AgentSections({ usage, terminal, projectId, installations, models = {} }: {
   usage: NativeUsage | null; terminal: ProjectTerminal; projectId?: string; installations?: Installations | null; models?: ModelsInUse;
 }) {
+  const [updates, setUpdates] = useState(cliUpdatesSnapshot);
+  useEffect(() => { const off = subscribeCliUpdates(() => setUpdates(cliUpdatesSnapshot())); setUpdates(cliUpdatesSnapshot()); return off; }, []);
   return <div className="api-agents">{AGENTS.map(({ manifest }) => {
     const agent = manifest.id, current = terminal.cliActive && terminal.agent === agent, state = usage?.agents[agent];
     const hasUsage = installations?.[agent]?.installed !== false && (state?.connection?.active || state?.limits);
     if (manifest.usage?.hideWithoutUsage && !current && !hasUsage) return null;
-    return <AgentSection key={agent} agent={agent} usage={usage} terminal={terminal} projectId={projectId} models={models[agent]} />;
+    const latest = updates?.[agent]?.latest, installed = installations?.[agent];
+    const update = installed?.installed && latest && newerVersion(latest, installed.version) ? latest : null;
+    return <AgentSection key={agent} agent={agent} usage={usage} terminal={terminal} projectId={projectId} models={models[agent]} update={update} />;
   })}</div>;
 }
 

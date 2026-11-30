@@ -14,6 +14,8 @@ export default Object.freeze({
   install: {
     npm: '@anthropic-ai/claude-code', page: 'https://code.claude.com/docs/en/setup', diagnostics: 'split-install',
     versionPattern: /\b(\d+)\.(\d+)\.(\d+)\b/, minVersion: '2.1.317', label: 'Claude Code',
+    // npm's global package is updated by npm; the official installer's program updates itself.
+    update: { npm: ['npm', 'platform-package'], self: ['local-bin', 'claude-local'], selfArgs: ['update'] },
   },
   models: {
     match: /^(opus|sonnet|haiku|fable|claude-)/, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], ultracodeLead: true,

@@ -1,23 +1,40 @@
-const OWNER_LIMIT = 12, RECENT_LIMIT = 12;
+const ROUND_LIMIT = 12;
 const boardStatus = ['planned', 'queued', 'running', 'waiting', 'blocked', 'changes_requested', 'handed_back', 'verified', 'accepted'];
-const currentRow = "NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes_id=timeline.id)";
 const conversationScope = "provider_session_id=? AND speaker_agent=? AND json_valid(metadata_json) AND json_extract(metadata_json, '$.terminalId')=?";
-const ownerAsk = "kind='owner_ask' AND speaker_kind='owner' AND body<>'' AND " + currentRow;
+const conversationObservations = `SELECT id,id AS canonical_id,turn_id,kind,body,occurred_at,seq FROM timeline WHERE ${conversationScope}
+    AND (kind='owner_ask' AND speaker_kind='owner' OR kind='orchestrator_reply')
+  UNION ALL
+  SELECT json_extract(copy.value,'$.id'),timeline.id,json_extract(copy.value,'$.turn_id'),kind,body,occurred_at,seq FROM timeline
+    JOIN json_each(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.archivedReplies') AS copy ON copy.type='object'
+    WHERE kind='orchestrator_reply' AND provider_session_id=? AND speaker_agent=?
+      AND json_extract(copy.value,'$.metadata.terminalId')=? AND json_extract(copy.value,'$.provenance')='transcript_backfill'`;
 
 // The provider's thread ID alone does not prove which pane submitted an input.
 function readLeadHandoff(db, { terminalId, agent, providerSessionId, replyId } = {}) {
   if (!terminalId || !agent || !providerSessionId) return { available: false, reason: 'conversation_unbound' };
-  const scope = [providerSessionId, agent, terminalId];
-  const messages = db.prepare(`SELECT body, count(*) OVER () AS total FROM timeline
-    WHERE ${conversationScope} AND ${ownerAsk} ORDER BY occurred_at DESC, seq DESC LIMIT ?`).all(...scope, OWNER_LIMIT);
-  const replies = db.prepare(`SELECT body, count(*) OVER () AS total FROM timeline
-    WHERE ${conversationScope} AND kind='orchestrator_reply' AND body<>'' AND ${currentRow}
-    AND turn_id IN (SELECT turn_id FROM timeline WHERE ${conversationScope} AND ${ownerAsk})
-    ORDER BY occurred_at DESC, seq DESC LIMIT ?`).all(...scope, ...scope, RECENT_LIMIT);
-  const replySaved = !replyId || !!db.prepare(`SELECT 1 FROM timeline WHERE id=? AND kind='orchestrator_reply' AND ${conversationScope}`).get(replyId, ...scope);
-  const ownerMessageTotal = messages[0]?.total ?? 0, replyTotal = replies[0]?.total ?? 0;
-  return { available: true, replySaved, ownerMessageTotal, replyTotal, ownerMessages: messages.reverse().map(row => row.body),
-    replies: replies.reverse().map(row => row.body) };
+  const scope = [providerSessionId, agent, terminalId, providerSessionId, agent, terminalId];
+  const scoped = `SELECT DISTINCT turn_id,kind,body,occurred_at,seq FROM (${conversationObservations}) AS observation
+    WHERE body<>'' AND NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes_id=observation.canonical_id)`;
+  const rows = db.prepare(`WITH scoped AS MATERIALIZED (${scoped}), paired AS (
+    SELECT turn_id, max(CASE WHEN kind='owner_ask' THEN occurred_at END) AS at,
+      max(CASE WHEN kind='owner_ask' THEN seq END) AS last_seq, count(*) OVER () AS total
+    FROM scoped WHERE turn_id IS NOT NULL GROUP BY turn_id
+    HAVING max(kind='owner_ask') AND max(kind='orchestrator_reply')
+    ORDER BY at DESC,last_seq DESC LIMIT ?
+  )
+  SELECT scoped.turn_id,kind,body,paired.at,total FROM paired JOIN scoped USING(turn_id)
+    ORDER BY paired.at DESC,paired.last_seq DESC,occurred_at,seq`).all(...scope, ROUND_LIMIT);
+  const byTurn = new Map();
+  for (const row of rows) {
+    if (!byTurn.has(row.turn_id)) byTurn.set(row.turn_id, { turnId: row.turn_id, at: row.at, owners: [], replies: [] });
+    byTurn.get(row.turn_id)[row.kind === 'owner_ask' ? 'owners' : 'replies'].push(row.body);
+  }
+  const unpaired = db.prepare(`WITH scoped AS MATERIALIZED (${scoped}) SELECT count(*) AS total
+    FROM scoped AS owner WHERE owner.kind='owner_ask' AND NOT EXISTS (
+      SELECT 1 FROM scoped WHERE turn_id=owner.turn_id AND kind='orchestrator_reply'
+    )`).get(...scope).total;
+  const replySaved = !replyId || !!db.prepare(`SELECT 1 FROM (${conversationObservations}) WHERE id=? AND kind='orchestrator_reply'`).get(...scope, replyId);
+  return { available: true, replySaved, rounds: [...byTurn.values()], roundTotal: rows[0]?.total ?? 0, unpaired, recordFile: db.dbPath };
 }
 
 function handoffSection(title, items, total, cap, maxItemBytes) {

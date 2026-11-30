@@ -226,6 +226,57 @@ test('legacy import resumes a detached run when its finish evidence arrives late
   } finally { db.close(); }
 });
 
+test('a finished detached receipt closes an already recorded live run on its original task', async t => {
+  const { teamDir } = location(t);
+  using db = openMemoryDb(':memory:');
+  const writer = createMemoryWriter(db), id = 'already-running', taskId = 'original-task';
+  const started = 1_790_000_000_000, ended = started + 3000;
+  writer.planTask({ task_id: taskId, title: 'Live task', description: 'Created before restart' });
+  writer.createRun({ run_id: id, task_id: taskId, seat: 'original-seat', agent: 'codex', started_at: started });
+  writer.confirmRun(id, { confirmed_at: started, provider_session_id: 'original-session' });
+  writeRows(path.join(teamDir, 'journal.jsonl'), [{ type: 'end', id, time: ended - 1, reason: 'exit' }]);
+  await importLegacyProject(db, { teamDir });
+  assert.equal(db.prepare('SELECT ended_at FROM runs WHERE id=?').get(id).ended_at, null);
+  fs.writeFileSync(path.join(teamDir, 'detached', id + '.json'), JSON.stringify({ id, argv: [],
+    format: 'agentrix.detached-run', version: 2, ended: { type: 'dispatch.ended', id, at: ended, reason: 'exit', exitCode: 0 } }));
+  await importLegacyProject(db, { teamDir });
+  await importLegacyProject(db, { teamDir });
+  const run = db.prepare('SELECT * FROM runs').get();
+  assert.deepEqual([run.task_id, run.seat, run.provider_session_id, run.ended_at, run.end_reason, run.exit_code],
+    [taskId, 'original-seat', 'original-session', ended, 'exit', 0]);
+  assert.deepEqual(db.prepare('SELECT id,status,archived FROM tasks').all().map(row => [row.id, row.status, row.archived]), [[taskId, 'handed_back', 0]]);
+  const events = db.prepare("SELECT from_status,to_status,occurred_at FROM task_events WHERE evidence_kind='legacy_import'").all();
+  assert.deepEqual(events.map(row => [row.from_status, row.to_status, row.occurred_at]), [['running', 'handed_back', ended]]);
+});
+
+test('a queued handback fills in a detached completion once and leaves a newer run in charge of the task', async t => {
+  const { directory, teamDir } = location(t), filename = path.join(directory, 'memory.db');
+  const runId = 'run-with-detached-end', taskId = 'shared-task';
+  const handback = { run_id: runId, ended_at: 30, reason: 'exit', answer_text: 'Full handback arrived later',
+    findings: ['A finding from the live run'], checks: [{ id: 'late-check', command: 'node --test fixture', status: 'pass' }] };
+  {
+    using db = openMemoryDb(filename);
+    const write = createMemoryWriter(db, { spoolDir: null });
+    write.planTask({ task_id: taskId, title: 'Live task', description: 'Same task has two runs' });
+    write.createRun({ run_id: runId, task_id: taskId, started_at: 10 });
+    write.confirmRun(runId, { confirmed_at: 10 });
+    fs.writeFileSync(path.join(teamDir, 'detached', runId + '.json'), JSON.stringify({ id: runId, argv: [], endedAt: 31, endReason: 'exit' }));
+    await importLegacyProject(db, { teamDir });
+    assert.equal(db.prepare('SELECT ended_at FROM runs WHERE id=?').get(runId).ended_at, 31);
+    write.createRun({ run_id: 'newer-run', task_id: taskId, started_at: 40 });
+    write.confirmRun('newer-run', { confirmed_at: 40 });
+    assert.equal(createMemoryWriter(null, { spoolDir: directory }).finalizeRun(handback).spooled, true);
+  }
+  using db = openMemoryDb(filename);
+  assert.deepEqual(db.spoolResult, { applied: 1, failed: 0 });
+  assert.deepEqual({ ...db.prepare('SELECT ended_at,answer_text FROM runs WHERE id=?').get(runId) }, { ended_at: 30, answer_text: handback.answer_text });
+  assert.equal(db.prepare('SELECT status FROM tasks WHERE id=?').get(taskId).status, 'running');
+  createMemoryWriter(db, { spoolDir: null }).finalizeRun(handback);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM task_events WHERE run_id=? AND evidence_kind='worker_exit'").get(runId).n, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM checks WHERE id=?').get('late-check').n, 1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM timeline WHERE run_id=? AND kind='role_finding'").get(runId).n, 1);
+});
+
 test('legacy import leaves placeholder descriptions and empty run text out of both search indexes', async t => {
   const { teamDir } = location(t), db = openMemoryDb(':memory:');
   const reader = createMemoryReader(db), writer = createMemoryWriter(db);

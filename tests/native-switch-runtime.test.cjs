@@ -62,6 +62,28 @@ test('I3/I7: switch state updates and replay do not arm completion or expand a p
   assert.deepEqual(calls, ['state']); assert.equal(host.switchState, state);
 });
 
+test('the terminal started by the agent launcher publishes a failed switch into the workspace state', async t => {
+  const host = {}, sessions = new Map([['t', host]]);
+  const spec = { owner: 'gui', kind: 'local', projectId: 'p', terminalId: 't', sessionId: 'source' };
+  const shell = createShellEvents({ sessions, scheduleState() {} });
+  let source;
+  const router = createRouter({
+    settings: { get: () => ({ claudePath: 'terminal-only' }) },
+    claude: { facts: () => [] }, agy: { create: assert.fail }, resolveSpec: () => spec,
+    terminal(opened) { host.nativeRuntimeSessionId = opened.runtimeSessionId; source = { identity: host, spec: opened, path: 'terminal' }; },
+    terminalSessions: () => source ? [source] : [],
+    observeTerminal: () => ({ state: 'idle', background: { known: true, count: 0 } }),
+    chooseSwitchTarget: () => ({ agent: 'agy', path: 'native', model: 'gemini-4-neon' }),
+    checkSwitchTarget() { throw Object.assign(new Error('Authentication required'), { code: 'agy_auth_required' }); },
+    emit() {}, changed(id, event) { if (event?.type === 'switch.updated') shell.structuredEvent(id, event); },
+  });
+  t.after(() => router.close());
+  await router.start('t', { agent: 'claude' });
+  await router.reconcileLead('p', new Set(['t']));
+  assert.equal(router.snapshot('t').switchState.cause, 'agy_auth_required');
+  assert.deepEqual(host.switchState, router.switchState('t'));
+});
+
 test('I4: preparation failure retains the old path with a readable reason and never retries at idle', async t => {
   const f = fixture(t); f.fail(); f.switches.reconcile(); await settle(); f.handoff(); await settle();
   assert.equal(f.commits.length, 0); assert.equal(f.live()[0].path, 'terminal');

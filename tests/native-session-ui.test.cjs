@@ -2405,6 +2405,30 @@ function handoffHook(bridge, current) {
   return { render: () => harness.render('useHandoff', 't1', current.runtimeId ?? null, current.state, current.surface).result, taken, set(patch) { Object.assign(current, patch); }, done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
 }
 
+test('the draft keeps its text when individual, count and combined picture limits would cause main to refuse it', async () => {
+  const { validHandoff } = require('../electron/features/native-session/validate.cjs');
+  const image = (size, kind = 'png') => `data:image/${kind};base64,` + 'A'.repeat(size);
+  const mib = 1024 * 1024, large = image(9 * mib), oversized = image(10 * mib), small = image(4), invalid = 'data:image/png;base64,%%';
+  const answers = [], state = switchState({ phase: 'preparing' });
+  const hook = handoffHook({ answer: async (...args) => {
+    const answer = args[3];
+    answers.push(answer);
+    return { ok: true, value: { changeId: state.changeId, version: answer.handoff.draft.version, accepted: validHandoff(answer) } };
+  } }, { state: switchState({ phase: 'waiting-turn' }) });
+  try {
+    hook.render().offer({ text: 'current draft', images: [oversized, invalid, large, large, large, ...Array(7).fill(small)],
+      undelivered: [{ clientMessageId: 'unsent', text: 'keep these words', images: [large, small] },
+        { clientMessageId: 'only-image', text: '', images: [large] }] });
+    hook.set({ state }); hook.render(); await settle();
+    assert.equal(validHandoff(answers[0]), true);
+    const { draft } = answers[0].handoff;
+    assert.equal(draft.text, 'current draft');
+    assert.deepEqual(draft.images.map(value => value.length), [large.length, large.length, large.length, ...Array(5).fill(small.length)]);
+    assert.deepEqual(draft.undelivered, [{ clientMessageId: 'unsent', text: 'keep these words', images: [small] }]);
+    assert.equal(hook.render().locked, true);
+  } finally { hook.done(); }
+});
+
 test('R5 a preparing snapshot cannot give the outgoing draft back to its source; only the committed surface takes it once', () => {
   const state = switchState({ current: 'terminal', target: 'api', phase: 'preparing' });
   const draft = { version: 1, text: 'survive the fast switch', images: [], undelivered: [] };
@@ -2556,6 +2580,30 @@ test('over a terminal card the path note carries the switch line and the questio
     assert.ok(question, 'the question alone is enough to show the frame'); assert.deepEqual(parts(question).map(part => part[0]), ['question']);
     assert.equal(frame({ terminalActive: false, switchState: asking() }), null, 'a native card’s view draws the question itself');
     assert.equal(frame({ terminalActive: false, switchState: switchState({ phase: 'switching' }) }), null);
+  } finally { harness.dispose(); }
+});
+
+test('the original conversation button makes one request and hides after a successful open for this switch', async () => {
+  const store = load('features/native-session/native-store.ts'), opened = [], pending = Promise.withResolvers(), calls = [];
+  const bridge = { openPrevious(...args) { calls.push(args); return pending.promise; } };
+  const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(),
+    './native-bridge.ts': { nativeBridge: () => bridge }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
+    './native-store.ts': { useNativeEntries: () => new Map(), terminalSwitch: store.terminalSwitch, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true },
+  });
+  const state = switchState({ phase: 'stable', outcome: 'switched', fromAgent: 'codex', toAgent: 'agy', previousSession: { agent: 'codex', providerSessionId: 'original' } });
+  const button = (switchState = state) => elements(harness.render('NativePathNote', { terminalId: 't1', switchState,
+    onOpenPrevious: id => opened.push(id) }).result).find(node => node.type === 'button' && node.props.children === '打开原对话');
+  try {
+    const click = button().props.onClick;
+    click(); click();
+    assert.deepEqual(calls, [['t1', state.changeId]]);
+    assert.equal(button().props.disabled, true);
+    pending.resolve({ ok: true, value: 'history-pane' });
+    await settle();
+    assert.equal(button(), undefined);
+    assert.deepEqual(opened, ['history-pane']);
+    assert.ok(button({ ...state, changeId: state.changeId + 1 }));
   } finally { harness.dispose(); }
 });
 

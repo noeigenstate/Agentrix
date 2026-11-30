@@ -52,6 +52,7 @@ const { createEditorGuard } = require('./features/files/editor-guard.cjs');
 const { createGitRuntime } = require('./features/git/runtime.cjs');
 const { registerGitIpc } = require('./features/git/ipc.cjs');
 const { registerUpdatesIpc } = require('./features/updates/ipc.cjs');
+const { createCliUpdates, registerCliUpdatesIpc } = require('./features/updates/cli-updates.cjs');
 const { registerAgentsIpc } = require('./features/agents/ipc.cjs');
 const { createInterventions } = require('./features/agents/interventions.cjs');
 const { registerRoutingIpc } = require('./features/routing/ipc.cjs');
@@ -149,13 +150,13 @@ const desktopGlassBackend = desktopGlassKind();
 let desktopGlassWindow = false, desktopGlassActive = false;
 const sessions = new Map();
 const readingHistory = new ReadingHistory(() => { if (window && store && !quitting) broadcast(); });
-const memory = createMainMemory({ userData: app.getPath('userData'), report });
+const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
 // Dispatched runs' facts and role sessions come from the project record (journal.jsonl is no longer read).
 const runFacts = createRunFacts({ memory, projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
 useWorkerSessions(runFacts.workerSessions);
 const { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, writeHandoff, refreshHandoff, recordMemoryRound,
-  prepareHandoff, prepareFallbackHandoff, observeLeadHandoffEvent, observeLeadTerminalActivity, leadTerminalExited, removeLeadHandoffs, sweepLeadHandoffs } =
-  createProjectHandoff({ app, getStore: () => store, sessions, memory, report, getNativeSessions: () => nativeSessions,
+  prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, sweepLeadHandoffs } =
+  createProjectHandoff({ app, getStore: () => store, sessions, memory, report,
     flushTerminal(project, session) {
       const latest = session.activityRawSnapshot || session.activitySnapshot;
       if (['complete', 'interrupted'].includes(latest?.state)) applyActivity(project, session, { ...latest, transcriptRead: true });
@@ -243,8 +244,7 @@ const host = {
     try { store.recordClaudeFastMode(echo); } catch (error) { report(error); }
   },
   refreshClaudeAccounts, localClaudeMeters, checkClaude, codexExecutable, memoryFolder, memoryDir, scrubProjectSkills, remember, roundsOf,
-  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync, prepareHandoff, prepareFallbackHandoff, removeLeadHandoffs,
-  observeLeadHandoffEvent, observeLeadTerminalActivity, leadTerminalExited, runFacts,
+  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync, prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts,
   summarizeTask, promptText,
   isLocalAgentCommand, rememberClaudeSource, claudeConfigDir, findClaudeSession, TranscriptTail, claudeRecord,
   claudeConversation, monitorActivity, createTerminalEnvironment, withoutAppImage, writeBootstrap, startupNote, READING_NOTE,
@@ -332,6 +332,11 @@ const agyInstall = adapterOf('agy')?.install;
 const agents = new AgentsManager({ onChange: state => send('agents:changed', state), translate: t,
   claude: () => claudeLocator.peek(), refreshClaude: () => checkClaude('refresh'), codex: () => codexLocator.peek(), refreshCodex: () => checkCodex('scan'),
   agy: agyInstall?.peek, refreshAgy: agyInstall?.refresh });
+// Published CLI releases, checked in the background after startup; an update runs only on the owner's click, never while a local session or role of that CLI runs.
+const cliUpdates = createCliUpdates({ agents, translate: t, onChange: state => send('cli-updates:changed', state),
+  fetch: (url, options) => electronNet.fetch(url, options), programs: { claude: () => claudeLocator.peek()?.terminal?.path },
+  busy: agent => [...sessions.values()].some(s => s.agent === agent && s.cliActive && s.status !== 'exited' && store.findTerminal(s.terminalId)?.project.kind !== 'ssh'),
+  roles: agent => AgentCalls.runningRole(sessions, agent) });
 function broadcast() {
   dashboardWindow?.sync();
   labWindow?.sync();
@@ -339,6 +344,8 @@ function broadcast() {
   clearTimeout(stateTimer);
   stateTimer = null;
   updateIndicators();
+  // A terminal role can finish and publish workspace state without another Claude turn.
+  if (!quitting) nativeSessions?.observeTerminalBackground?.();
   send('workspace:changed', publicState());
 }
 function scheduleState() { if (!stateTimer) stateTimer = setTimeout(() => { stateTimer = null; broadcast(); }, 700); }
@@ -408,8 +415,8 @@ if (!app.requestSingleInstanceLock()) {
             appliedRouting: (session.remoteConnection || session.terminal)?.appliedRouting } : null;
       },
       getProjects: () => store.projects, getAgents: () => agents.getState(),
-      changed: leadMoves => {
-        const refreshed = refreshRoutingNotes(leadMoves);
+      changed: (leadMoves, savedProjectId) => {
+        const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         send('routing:changed');
         return refreshed;
       }, report,
@@ -449,7 +456,8 @@ if (!app.requestSingleInstanceLock()) {
       version: app.getVersion(), distribution: distributionOf({ isPackaged: app.isPackaged, platform: process.platform, installed }), onChange: updateListener(),
     });
     registerAppProtocols({ protocol, root, electronNet, previewResources, t });
-    const { listen } = createIpcAdapter({ ipcMain, getWindow: () => window, devUrl, t, report });
+    const { listen, handle } = createIpcAdapter({ ipcMain, getWindow: () => window, devUrl, t, report });
+    registerCliUpdatesIpc({ handle, cliUpdates });
     listen('app:role-permissions-notice-shown', terminalId => store.acknowledgeRolePermissionsNotice(terminalId));
     registerApplicationIpc({
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
@@ -498,6 +506,7 @@ if (!app.requestSingleInstanceLock()) {
     for (const project of store.projects) projectImageAuto.enqueue(project);
     updateIndicators();
     if (!process.env.AGENTRIX_DATA_DIR) updateManager.start();
+    cliUpdates.start();
     sweepLeadHandoffs();
     await firstLooksSettled();
     restoreTerminals({ store, restorePlans, startupErrors, startTerminal: restoreTerminal, broadcast, isQuitting: () => quitting });

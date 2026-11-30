@@ -3,15 +3,38 @@
 // that input is untouched. The view that takes over finds the draft in its snapshot and puts it in the box. A draft is never sent by this
 // file: the words go back to a box, undelivered messages come back as unsent for the owner to take, and a delivered message is not in it at all.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type NativePendingInput, type SwitchState } from './native-bridge.ts';
+import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type SwitchState } from './native-bridge.ts';
 import { resolveSwitch, takeHandoff, useNativeEntries } from './native-store.ts';
 
-export type DraftOffer = { text: string; images: string[]; undelivered: NativePendingInput[] };
+export type DraftOffer = Omit<NativeDraft, 'version'>;
 // A card nobody offers a draft for (the raw terminal has no message box) hands over this one, so its switch is never left waiting for a draft.
 const NO_DRAFT: DraftOffer = { text: '', images: [], undelivered: [] };
-// Main takes only these pictures; one it would refuse stays in its box, so it cannot stop the whole draft.
-const TRANSFERABLE = /^data:image\/(png|jpeg|webp);base64,/;
-const carriable = (draft: DraftOffer): DraftOffer => ({ ...draft, images: draft.images.filter(image => TRANSFERABLE.test(image)), undelivered: draft.undelivered.map(message => message.images ? { ...message, images: message.images.filter(image => TRANSFERABLE.test(image)) } : message) });
+// Main takes only pictures within its limits (validate.cjs `validImages`, `validHandoff`): these formats, 10 MiB each, eight per message and
+// 32 MiB for the whole answer. A picture it would refuse stays in its box, so it cannot stop the whole draft; the box's own pictures come first.
+const TRANSFERABLE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_IMAGES = 8, MAX_IMAGE = 10 * 1024 * 1024, MAX_ANSWER = 32 * 1024 * 1024;
+// Room for the answer around the draft (`handoff`, `changeId`, `version`); each picture also takes its two quotes and a comma.
+const FRAME = 256, PER_IMAGE = 3;
+const carriable = (draft: DraftOffer): DraftOffer => {
+  const bare = { ...draft, images: [], undelivered: draft.undelivered.map(message => message.images ? { ...message, images: [] } : message) };
+  let room = MAX_ANSWER - FRAME - JSON.stringify(bare).length;
+  const fit = (images: string[]) => {
+    const kept: string[] = [];
+    for (const image of images) {
+      if (kept.length === MAX_IMAGES || image.length > MAX_IMAGE || image.length + PER_IMAGE > room || !TRANSFERABLE.test(image)) continue;
+      kept.push(image); room -= image.length + PER_IMAGE;
+    }
+    return kept;
+  };
+  const images = fit(draft.images);
+  // A message left with neither words nor pictures is one main would refuse; it stays where it was.
+  const undelivered = draft.undelivered.flatMap(message => {
+    if (!message.images) return [message];
+    const kept = fit(message.images);
+    return message.text || kept.length ? [{ ...message, images: kept }] : [];
+  });
+  return { ...draft, images, undelivered };
+};
 
 // What a view reads and calls. `offer` states the draft as it is now (call it when it changes); `incoming` is a draft waiting for this view,
 // `take` hands it over once; `locked` is true while main has the draft and the switch is still going.

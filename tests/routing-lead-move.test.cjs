@@ -23,16 +23,15 @@ test('the routing note keeps its meaning on the same CLI and tells where a moved
   assert.match(routingChangeNote('Orchestrator (orchestrator): opus · high'), new RegExp(`${SAME.replace(/[.()]/g, '\\$&')}$`));
   const moved = routingChangeNote('table', { target: 'Codex · gpt-6.2-sol' });
   assert.match(moved, /The orchestrator seat now belongs to Codex · gpt-6\.2-sol\./);
-  assert.match(moved, /Once this session is idle, Agentrix will move this conversation to that CLI and first ask you to write a handoff note\./);
-  assert.match(moved, /Until then, do not change your model yourself\.$/);
+  assert.match(moved, /Agentrix will switch this conversation directly to that CLI after this turn ends\. You do not need to do anything\./);
   assert.doesNotMatch(moved, /try to switch this session/);
   const manual = routingChangeNote('table', { target: 'Codex · gpt-6.2-sol', switching: false });
   assert.match(manual, /This conversation stays on its current CLI and model/);
-  assert.doesNotMatch(manual, /Once this session is idle|try to switch/);
+  assert.doesNotMatch(manual, /switch this conversation|try to switch/);
   const remote = routingChangeNote('table', { target: 'Codex · gpt-6.2-sol', remote: true });
   assert.match(remote, /belongs to Codex · gpt-6\.2-sol\. This SSH conversation stays on its current CLI and model/);
   assert.match(remote, /takes effect in a new session/);
-  assert.doesNotMatch(remote, /Once this session is idle|try to switch/);
+  assert.doesNotMatch(remote, /switch this conversation|try to switch/);
 });
 
 test('a running Claude conductor hears where the orchestrator seat moved, locally and over SSH', t => {
@@ -42,7 +41,7 @@ test('a running Claude conductor hears where the orchestrator seat moved, locall
   assert.deepEqual(save('p', { model: 'gpt-6.2-sol', effort: 'high' }), { ok: true });
   assert.equal(store.seatsInfo('p').leadAgent, 'codex');
   const moved = store.routingChange('p', 'session', 'old table').note;
-  assert.match(moved, /now belongs to Codex · gpt-6\.2-sol\. Once this session is idle/);
+  assert.match(moved, /now belongs to Codex · gpt-6\.2-sol\. Agentrix will switch this conversation directly/);
   assert.doesNotMatch(moved, /try to switch this session/);
   assert.deepEqual(save('ssh', { model: 'gpt-6.2-sol', effort: 'high' }), { ok: true });
   assert.match(store.routingChange('ssh', 'remote-session', 'old table').note, /now belongs to Codex · gpt-6\.2-sol\. This SSH conversation/);

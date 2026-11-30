@@ -9,7 +9,7 @@ import { cliDialogShown, cliInputAvailable, cliInputDraft } from './cli-panel';
 import { canRemoveScreenImage, imageRemoval, inputImageLabels } from '../cli-screens/index.ts';
 import { normalizePrompt } from './pending-prompts';
 
-export type NativeImage = { id: number; src: string };
+export type NativeImage = { id: number; src: string; original?: string };
 type Paste = { before?: string[]; label?: string; ready?: Promise<void>; conflicted?: boolean };
 type Options = { owner: string; terminalId: string; sessionId: string | null; agent: AgentProvider; sending: RefObject<boolean>; interaction: RefObject<number>;
   onParsed: () => void; blocked: (frame?: Screen) => boolean; preserveDraft: (text: string) => boolean; onError: (message: string) => void };
@@ -121,8 +121,11 @@ export function useNativePictures({ owner, terminalId, sessionId, agent, sending
     };
     if (clearFirst) entry.ready = clearInput(canWrite).then(() => new Promise<void>(resolve => setTimeout(resolve, 60))).then(pressPaste);
     else pressPaste();
-    void thumbnail(file).catch(() => dataUrl(file)).then(src => {
-      if (retained()) setSnapshot(previous => previous.context === context ? { context, images: previous.images.map(image => image.id === id ? { ...image, src } : image) } : previous);
+    const transferable = /^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= 5 * 1024 * 1024;
+    const original = transferable ? dataUrl(file) : undefined;
+    void Promise.all([thumbnail(file).catch(() => original ?? dataUrl(file)), original?.catch(() => undefined)]).then(([src, original]) => {
+      if (retained()) setSnapshot(previous => previous.context === context
+        ? { context, images: previous.images.map(image => image.id === id ? { ...image, src, original } : image) } : previous);
     }).catch(() => { if (retained()) onError(t('无法读取这张图片。')); });
   };
   const remove = async (index: number) => {

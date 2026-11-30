@@ -39,6 +39,7 @@ export interface NativeBridge {
   start(terminalId: string, options: { agent: NativeAgent; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
   resume?: SessionApi['resume'];
   history?: SessionApi['history'];
+  openPrevious?: SessionApi['openPrevious'];
   remoteModels?: SessionApi['remoteModels'];
   send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[]): Promise<Result<unknown>>;
   interrupt(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;

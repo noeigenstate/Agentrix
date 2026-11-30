@@ -74,6 +74,55 @@ test('four processes initialize and write the same WAL database without losing r
   } finally { db.close(); }
 });
 
+test('a writable v5 open restores WAL after VACUUM INTO so a reader cannot block a new write', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db'), restored = path.join(dir, 'restored.db');
+  using original = openMemoryDb(filename);
+  createMemoryWriter(original, { spoolDir: null }).planTask({ title: 'Before backup', description: 'Snapshot evidence' });
+  original.prepare('VACUUM INTO ?').run(restored);
+  {
+    using readOnly = openMemoryDb(restored, { readOnly: true });
+    assert.equal(readOnly.prepare('PRAGMA journal_mode').get().journal_mode, 'delete');
+    assert.equal(readOnly.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+  }
+  using db = openMemoryDb(restored, { waitForLock: false });
+  assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
+  using reader = openMemoryDb(restored, { readOnly: true });
+  reader.exec('BEGIN');
+  assert.equal(reader.prepare('SELECT count(*) AS n FROM tasks').get().n, 1);
+  const added = createMemoryWriter(db).planTask({ title: 'After restore', description: 'Commit with a reader' });
+  assert.ok(added.task_id);
+  assert.equal(added.spooled, undefined);
+  assert.equal(reader.prepare('SELECT count(*) AS n FROM tasks').get().n, 1);
+  reader.exec('COMMIT');
+  assert.equal(reader.prepare('SELECT count(*) AS n FROM tasks').get().n, 2);
+});
+
+test('writable startup repairs exact duplicate backfilled replies while keeping old IDs and links', t => {
+  const filename = path.join(makeDir(t), 'memory.db');
+  {
+    using seed = openMemoryDb(filename);
+    const insert = seed.prepare(`INSERT INTO timeline (id,kind,speaker_kind,speaker_agent,provider_session_id,turn_id,body,provenance,occurred_at,recorded_at)
+      VALUES (?,'orchestrator_reply','orchestrator','claude','session',?,?, 'transcript_backfill',?,?)`);
+    insert.run('kept-reply', 'turn-one', 'Exact backfilled reply', 10, 11);
+    insert.run('copied-reply', 'turn-two', 'Exact backfilled reply', 10, 12);
+    insert.run('later-reply', 'turn-three', 'Exact backfilled reply', 20, 21);
+    insert.run('different-reply', 'turn-four', 'Different backfilled reply', 10, 12);
+    seed.prepare('INSERT INTO timeline_aliases (id,timeline_id) VALUES (?,?)').run('historic-reply', 'copied-reply');
+    createMemoryWriter(seed, { spoolDir: null }).appendTimeline({ id: 'followup', kind: 'system_notice',
+      body: 'Correction', provenance: 'system_recovery', supersedes_id: 'copied-reply' });
+  }
+  using db = openMemoryDb(filename, { quickCheck: true });
+  const read = createMemoryReader(db);
+  assert.deepEqual(db.prepare("SELECT id FROM timeline WHERE kind='orchestrator_reply' ORDER BY seq").all().map(row => row.id),
+    ['kept-reply', 'later-reply', 'different-reply']);
+  for (const id of ['copied-reply', 'historic-reply']) assert.equal(read.getEntry({ entity_type: 'timeline', entity_id: id }).data.id, 'kept-reply');
+  assert.equal(db.prepare("SELECT supersedes_id FROM timeline WHERE id='followup'").get().supersedes_id, 'kept-reply');
+  assert.deepEqual(read.search({ query: 'Exact backfilled reply' }).items.map(row => row.entity_id).sort(), ['kept-reply', 'later-reply']);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  using reopened = openMemoryDb(filename);
+  assert.equal(reopened.repairedReplies, 0);
+});
+
 test('unavailable runtimes queue writes, then opening replays dependencies and deduplicates receipts', async t => {
   const dir = makeDir(t), filename = path.join(dir, 'memory.db');
   const remote = openMemoryDb(filename, { env: { AGENTRIX_REMOTE_ROLE_TOOLS: '1' } });

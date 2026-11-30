@@ -61,3 +61,25 @@ export function support(manifest, key, version) {
   if (verified === 'older') return { ok: false, reason: UNVERIFIED_VERSION, params: { cli: manifest.label } };
   return { ok: true, via: capability.via, ...(verified === 'newer' ? { unverified: true } : {}) };
 }
+
+// A version as npm publishes it; anything else is no version.
+export const releaseVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(value) ? value : null;
+
+// A stable release past the installed version. An unknown side, or a published prerelease, is never an update.
+export const newerVersion = (latest, installed) => !!releaseVersion(latest) && !!installed && belowMinimum(installed, latest);
+
+// How Agentrix updates a CLI the way it was installed (the manifest's `install.update`): npm's global package, or the CLI's
+// own updater. Any other install gets only the command the manifest gives (the official installer, run by the owner) or none.
+export function updatePlan({ command, install }, installation, windows) {
+  if (!installation?.installed || installation.incomplete) return null;
+  const { npm, update = {}, commands } = install;
+  if (npm && update.npm?.includes(installation.via)) return { runs: 'npm', command: `npm install -g ${npm}@latest` };
+  if (update.self?.includes(installation.via)) return { runs: 'self', command: [command, ...update.selfArgs].join(' ') };
+  return { runs: null, command: commands?.[windows ? 'windows' : 'unix'] ?? null };
+}
+
+// Terminal model switching is tried on a release newer than the verified range, but not yet checked on it.
+export function switchUnverified(manifest, version) {
+  const result = support(manifest, 'liveModel', version);
+  return result.via === 'screen' && !!result.unverified;
+}

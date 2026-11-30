@@ -20,8 +20,8 @@
     "id": "electron/app/lead-switch-handoff.cjs:40a55d997b43a5bc2722e6d4"
   },
   {
-    "text": "host.terminal.write(`\\x1b[200~${pending.prompt}\\x1b[201~\\r`)",
-    "id": "electron/app/lead-switch-handoff.cjs:6369f01d9d1fa74b8f868636"
+    "text": "run()",
+    "id": "electron/app/lead-switch-handoff.cjs:5c24355bd061257885bd20db"
   },
   {
     "text": "execFile(path.join(process.env.SystemRoot || 'C:\\\\Windows', 'System32/ie4uinit.exe'), ['-show'], { windowsHide: true, timeout: 5000 }, () => {})",
@@ -236,8 +236,8 @@
     "id": "electron/features/agy-acp/turns.cjs:f7df095862f4c29e40c223df"
   },
   {
-    "text": "spawnProcess(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32' })",
-    "id": "electron/features/agy-acp/usage-reader.cjs:c51f2e51e999c18b7ea88d12"
+    "text": "spawnProcess(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' })",
+    "id": "electron/features/agy-acp/usage-reader.cjs:1efcd6686642a7c6a31de04f"
   },
   {
     "text": "run(path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],\n        { windowsHide: true, timeout: timeoutMs, env }, (error, stdout) => resolve(error ? null : Buffer.from(String(stdout).trim(), 'base64').toString('utf8').split('\\0')))",
@@ -546,6 +546,14 @@
   {
     "text": "deps.dashboard.run(project, call, value)",
     "id": "electron/features/terminal-events/shell-events.cjs:4312823368fee1bd4aba8d2c"
+  },
+  {
+    "text": "launch(file, args, { env, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] })",
+    "id": "electron/features/updates/cli-updates.cjs:582e604c1a0e590c97c978fa"
+  },
+  {
+    "text": "run(agent, entry, plan, manifest)",
+    "id": "electron/features/updates/cli-updates.cjs:54548c0b6b7cf67c1539b70c"
   },
   {
     "text": "execFile(path.join(process.env.SystemRoot || 'C:\\\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(pty.pid), '/t', '/f'],\n        { windowsHide: true, timeout: EXIT_WAIT_MS }, () => { end(); resolve(); })",

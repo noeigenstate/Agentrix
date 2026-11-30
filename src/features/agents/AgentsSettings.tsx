@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AgentProvider } from '../../shared/agent-events';
-import type { AgentsState, ClaudeAgentState, ClaudeFound, CodexAgentState, Reason } from '../../shared/types';
+import type { AgentsState, ClaudeAgentState, ClaudeFound, CliUpdate, CodexAgentState, Reason } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { isWindows } from '../../shared/platform';
 import { installerCommand, viaWords } from '../native-session/native-words';
@@ -9,10 +9,33 @@ import { CODEX_VIA_WORDS } from './codex-via-words.ts';
 import { brandIconOf } from './AgentBrandIcon.ts';
 import { codexWords } from '../../shared/reason-words/codex.ts';
 import { adapters } from '../../../electron/features/cli-adapters/registry.mjs';
-import { belowMinimum } from '../../../electron/features/cli-adapters/capabilities.mjs';
+import { belowMinimum, newerVersion, switchUnverified, updatePlan } from '../../../electron/features/cli-adapters/capabilities.mjs';
+import { checkCliUpdates, cliUpdatesSnapshot, subscribeCliUpdates, updateCli } from '../../shared/cli-updates.ts';
+import './agent-updates.css';
 
 const api = window.agentrix;
 const settingsAdapters = [...adapters()].reverse();
+type Manifest = (typeof settingsAdapters)[number]['manifest'];
+const CHECK_WORDS = { off: '隔离配置下不检查最新版本', pending: '尚未检查最新版本', checking: '正在检查最新版本…' };
+const clock = (ms: number | null) => (ms == null ? '' : [new Date(ms).getHours(), new Date(ms).getMinutes()].map(part => String(part).padStart(2, '0')).join(':'));
+// The published release beside the installed one, and what the owner can do: an update Agentrix runs (cli-updates.cjs), a
+// command to run by hand, or the tool it came from. Nothing before main answers or for a CLI that is not installed.
+function releaseRow(manifest: Manifest, installation: AgentsState[AgentProvider] | undefined, entry: CliUpdate | undefined) {
+  if (!entry || !installation?.installed) return null;
+  const { version } = installation, { minVersion } = manifest.install, latest = entry.latest ?? '';
+  const newer = newerVersion(latest, version), plan = updatePlan(manifest, installation, isWindows), runs = newer && !!plan?.runs;
+  // A CLI not published on npm (agy) has no release to show; its hint says why, beside its official command.
+  const state = entry.check === 'unsupported' ? null : entry.check === 'failed' ? t('上次检查失败 · {time}', { time: clock(entry.checkedAt) })
+    : entry.check !== 'done' ? t(CHECK_WORDS[entry.check])
+      : newer ? t('可更新到 {version}', { version: latest }) : version ? t('已是最新版本') : t('最新版本 {version}', { version: latest });
+  const minimum = belowMinimum(version, minVersion) ? t('低于最低要求 {version}', { version: minVersion }) : t('最低要求 {version}', { version: minVersion });
+  const byHand = plan && !plan.runs && plan.command && (entry.check === 'unsupported'
+    ? t('{label} 不在 npm 上发布，Agentrix 无法检查它的新版本；可用下面的官方命令更新。', { label: manifest.label })
+    : t('Agentrix 不替你运行安装脚本。要更新，请自己在终端里运行官方命令：'));
+  const hints = [runs && switchUnverified(manifest, latest) && t('Agentrix 还没在 {version} 上验证过终端里的自动切换模型；更新后仍会尝试切换，切换不成功时会提示。', { version: latest }),
+    newer && plan && !plan.runs && !plan.command && t('Agentrix 不认识这种安装方式，请用当初安装它的工具更新。'), byHand, entry.message].filter(text => !!text) as string[];
+  return { line: [state, minimum].filter(Boolean).join(' · '), hints, error: entry.error, runs, command: entry.command ?? (plan && !plan.runs ? plan.command : null) };
+}
 type InstallWords = { text: string; hint: string | null };
 // What an installed agent reads as: Claude Code says which install the terminal runs, a split (the native path runs another),
 // an install that cannot run (too old, a failed check, npm's package without its native program) and the step to take. The
@@ -68,9 +91,24 @@ export function AgentsSettings({ agents, onChange, visible = true }: { agents: A
     finally { setPending(false); }
   };
   const openNode = async () => { try { const result = await api.openNode(); if (!result.ok) setError(result.error); } catch (err) { setError(String(err)); } };
+  const [updates, setUpdates] = useState(cliUpdatesSnapshot);
+  useEffect(() => {
+    // A main without the update channel (an older build) has nothing to follow; the page stays as it was.
+    if (!api?.onCliUpdates) return;
+    const off = subscribeCliUpdates(() => setUpdates(cliUpdatesSnapshot())); setUpdates(cliUpdatesSnapshot()); return off;
+  }, []);
+  // 检查更新, 更新 and 复制命令 say a refusal where install failures are said.
+  const ask = async (action: () => Promise<{ ok: boolean; error?: string } | undefined>) => {
+    setError('');
+    try { const result = await action(); if (result && !result.ok) setError(result.error ?? ''); } catch (err) { setError(String(err)); }
+  };
+  const entries = updates ? Object.values(updates) : [], checking = entries.some(entry => entry.check === 'checking');
   return <>
     <p className="agents-intro">{t('安装与 Agentrix 搭配使用的命令行工具。')}</p>
-    {settingsAdapters.map(({ manifest: { id: agent, install: { label, npm, diagnostics, page, commands, minVersion } } }) => {
+    {entries.some(entry => entry.check !== 'off') && <div className="agents-updates"><span>{t('每次打开 Agentrix 时会在后台检查新版本，不会自动安装。')}</span>
+      <button type="button" className="button secondary small" disabled={checking} onClick={() => void ask(checkCliUpdates)}>{checking ? t('正在检查…') : t('检查更新')}</button></div>}
+    {settingsAdapters.map(({ manifest }) => {
+      const { id: agent, install: { label, npm, diagnostics, page, commands, minVersion } } = manifest;
       const Brand = brandIconOf(agent);
       const installation = installations?.[agent];
       const manual = !npm && commands?.[isWindows ? 'windows' : 'unix'];
@@ -92,21 +130,30 @@ export function AgentsSettings({ agents, onChange, visible = true }: { agents: A
       const version = installation?.version;
       const installedWords = outdated ? t('版本 {version} 过低', { version: version! })
         : manual ? [t('已安装'), version ? t('版本 {version}', { version }) : t('版本未知')].join(' · ') : t('已安装');
-      const command = split?.incomplete ? installerCommand(isWindows) : npm ? `npm install -g ${npm}` : showInstructions && manual;
+      const release = releaseRow(manifest, agents?.[agent], updates?.[agent]), entry = updates?.[agent];
+      const command = release?.command ?? (split?.incomplete ? installerCommand(isWindows) : npm ? `npm install -g ${npm}` : showInstructions && manual);
       return <div className="agent-setting" key={agent}>
       <div className="setting-row"><span className="agent-info"><b className="agent-setting-label"><Brand />{label}</b>
         <small role="status" className="agent-status" title={installation?.fileShown}>
           {!agents ? t('正在检测…') : npm && agents.installing === agent ? t('正在安装…') : words?.text ?? (installation?.installed
             ? installedWords : scanning ? t('正在搜索所有本地磁盘…') : t('未安装'))}
         </small>
+        {release && <small className="agent-version">{release.line}</small>}
         {settled && file && <small className="agent-path"><PathText text={file} /></small>}
         {settled && hint && <small className="agent-hint">{hint}</small>}
         {settled && places.map(place => <small className="agent-path" key={place}><PathText text={place} /></small>)}
-        {settled && step && <small className="agent-hint">{step}</small>}</span>
+        {settled && step && <small className="agent-hint">{step}</small>}
+        {release?.hints.map(text => <small className="agent-hint" key={text}>{text}</small>)}
+        {release?.error && <small className="agent-hint agent-update-error" role="alert">{release.error}</small>}</span>
         {npm && agents && !installation?.installed && <button type="button" className="button secondary small"
           disabled={pending || !!agents.installing || !agents.npm} onClick={() => void install(agent)}>{t('一键安装')}</button>}
+        {release?.runs && <button type="button" className="button secondary small" disabled={!!entry?.updating || !!agents?.installing || entries.some(item => item.updating)}
+          onClick={() => void ask(() => updateCli(agent))}>{entry?.updating ? t('正在更新…') : t('更新')}</button>}
         {showInstructions && <a className="button secondary small" href={page} target="_blank" rel="noreferrer">{t('官方安装说明')}</a>}</div>
-      {command && <code className="agent-command">{command}</code>}
+      {/* A command to run by hand has its copy button beside it, so the row keeps one button and its text its width. */}
+      {release?.command ? <div className="agent-command-row"><code className="agent-command">{command}</code>
+        <button type="button" className="button secondary small" onClick={() => void ask(() => api.copy(release.command!))}>{t('复制命令')}</button></div>
+        : command && <code className="agent-command">{command}</code>}
     </div>; })}
     {agents && !agents.npm && <div className="agents-node"><span>{t('需要先安装 Node.js')}</span><button type="button" className="button secondary small" onClick={() => void openNode()}>{t('下载 Node.js')}</button></div>}
     {(error || agents?.error) && <p className="form-error agents-error" role="alert">{error || agents?.error}</p>}

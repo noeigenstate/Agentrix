@@ -127,13 +127,7 @@ export function switchTargetWord(state: SwitchState) {
 function crossCliLine(state: SwitchState) {
   const target = switchTargetWord(state);
   if (state.reason === '输入框里有未发送的文字') return t('输入框里有未发送的文字，发送或清空后再切换到 {target}。', { target });
-  switch (state.phase) {
-    case 'waiting-turn': return t('当前会话空闲后将交接给 {target}。', { target });
-    case 'waiting-background': return t('后台任务结束后将交接给 {target}。', { target });
-    case 'handing-off': return state.requestId ? t('旧总指挥正在写交接说明') : t('正在准备交接给 {target}。', { target });
-    case 'preparing': case 'switching': return reasonWords(state.reason) ?? t('正在启动 {target}。', { target });
-    default: return null;
-  }
+  return state.phase === 'waiting-background' ? t('后台任务结束后将切换到 {target}。', { target }) : null;
 }
 
 // ── The run-mode switch ──
@@ -150,20 +144,46 @@ export function switchLine(state: SwitchState | null | undefined) {
   }
 }
 
+function crossCliFailure(state: SwitchState, agent: string, reason: string | null) {
+  switch (state.cause) {
+    case 'agy_auth_required':
+    case 'codex_auth_required':
+      return t('{agent} 没有登录。登录后再保存一次项目路由，或点「重试切换」。', { agent });
+    case 'cli_not_installed':
+    case 'agy_cli_required':
+      return t('本机未安装 {agent}。请安装后点「重试切换」。', { agent });
+    case 'handoff_file_unavailable':
+      return t('无法生成可读的交接文件。请检查 Agentrix 数据目录的写入权限和磁盘空间，再重试切换。');
+    case 'switch_target_timeout':
+      return t('检查 {agent} 时没有收到响应。请确认它能启动，再重试切换。', { agent });
+    case 'switch_start_failed':
+    case 'terminal_start_failed':
+    case 'terminal_agent_exited':
+    case 'switch_target_exited':
+    case 'agy_start_failed':
+      return t('{agent} 启动失败。请先在终端确认它能正常启动，再点「重试切换」。', { agent });
+    default: {
+      const recovery = state.requestId ? t('请确认 {agent} 已就绪，再点「重试切换」。', { agent }) : null;
+      return [reason, recovery].filter(Boolean).join(' ');
+    }
+  }
+}
+
 function crossCliNote(state: SwitchState & { fromAgent: NativeAgent; toAgent: NativeAgent }, reason: string | null) {
   const from = agentWord(state.fromAgent), target = switchTargetWord(state);
   if (state.phase === 'rolling-back') return reason;
   if (state.phase !== 'stable') return null;
   switch (state.outcome) {
     case 'failed': {
-      const detail = reasonWords(state.cause) || (reason === t('运行方式切换失败，已保留原会话。') ? state.cause : reason);
+      if (state.cause === 'switch_source_ended') return t('原会话已结束，未能切换到 {target}。请恢复原会话或启动新的总指挥。', { target });
+      const detail = crossCliFailure(state, agentWord(state.toAgent), reason === t('运行方式切换失败，已保留原会话。') ? null : reason);
       return [t('未能切换到 {target}，已保留 {from} 的原会话。', { target, from }), detail].filter(Boolean).join(' ');
     }
     case 'switched': {
       const message = state.previousSession?.providerSessionId
-        ? t('已从 {from} 切换到 {target}，原对话可从历史恢复。', { target, from })
-        : t('已从 {from} 切换到 {target}。', { target, from });
-      return [message, state.handoffIncomplete && t('交接资料不完整。'), reason].filter(Boolean).join(' ');
+        ? t('已切换到 {target}，之前的对话可从历史恢复。', { target })
+        : t('已切换到 {target}。', { target });
+      return [message, reason].filter(Boolean).join(' ');
     }
     case 'restored': return t('切换后的连接中断，已恢复 {from} 的原会话。', { from });
     case 'stopped': return reason;

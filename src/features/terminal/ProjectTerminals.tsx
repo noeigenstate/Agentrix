@@ -98,7 +98,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
         <WithHandoff terminal={terminal}>{handoff => <div className="terminal-split-body" data-reading={reading || native || !!terminal.agentStarting}>
           {reading && <ReadingView projectId={project.id} terminal={terminal} remote={project.kind === 'ssh'} visible={projectVisible && visibleIds.has(terminal.id)} autoFocus={projectVisible && focused && selected === terminal.id} active={selected === terminal.id} handoff={handoff} onShowTerminal={() => setReading(terminal.id, false)} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
           {/* A change of run mode on its way to a terminal card, and the note of a path that did not go as chosen; the native view draws its own line and question. */}
-          <NativePathNote terminalId={terminal.id} terminalActive={!!terminal.sessionId} switchState={terminal.switchState} sessionId={terminal.nativeRuntimeSessionId ?? null} />
+          <NativePathNote terminalId={terminal.id} terminalActive={!!terminal.sessionId} switchState={terminal.switchState}
+            sessionId={terminal.nativeRuntimeSessionId ?? null} onOpenPrevious={setActiveId} />
           {terminal.sessionId ? <TerminalPane id={terminal.id} sessionId={terminal.sessionId} agent={terminal.agent}
             agentActive={terminal.cliActive} agentStartedAt={terminal.agentStartedAt} installedVersion={terminal.agent ? agents?.[terminal.agent]?.version : null}
             queue={terminal.cliState?.queue ?? 0} fontSize={fontSize} focused={focused && selected === terminal.id && !reading && !terminal.agentStarting}

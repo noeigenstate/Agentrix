@@ -29,14 +29,15 @@ function compileFile(filename, language, hooks, overrides = {}) {
     if (Object.hasOwn(overrides, name)) return overrides[name];
     if (name === 'react' && hooks) return { ...React, ...hooks };
     if (name.endsWith('.css')) return {};
-    if (name === '../../shared/i18n') return { currentLanguage: () => language, t: (key, values = {}) => (language === 'en' ? en[key] ?? key : key).replace(/\{(\w+)\}/g, (_, key) => values[key] ?? '') };
+    if (name === '../../electron/locales/en.json') return { default: en };
+    if (name === '../../shared/i18n' || name === './i18n') return language === 'en' ? loadFeatureFile('../shared/i18n.ts', language)
+      : { currentLanguage: () => language, t: (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? '') };
     if (name === '../../shared/routing-command.ts') return compileFile(path.join(__dirname, '../src/shared/routing-command.ts'), language);
     if (name === './routing-seats.ts' || name === './routing-seats') return require('../src/features/agents/routing-seats.ts');
     if (name === './RoutingKeyCard') return loadAgentsFile('RoutingKeyCard.tsx', language);
     if (name === './SeatsHost') return loadAgentsFile('SeatsHost.tsx', language);
     if (name === '../../shared/routing-role-icons.ts') return compileFile(path.join(__dirname, '../src/shared/routing-role-icons.ts'), language);
     if (name === '../../shared/call-model-name') return compileFile(path.join(__dirname, '../src/shared/call-model-name.ts'), language);
-    if (name === './i18n') return { currentLanguage: () => language, t: (key, values = {}) => (language === 'en' ? en[key] ?? key : key).replace(/\{(\w+)\}/g, (_, key) => values[key] ?? '') };
     if (name === './model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/useNow') return require('../src/shared/useNow.ts');
@@ -1148,8 +1149,7 @@ test('the models a project runs on each agent: its main sessions by the agent th
 test('agy reports unreadable allowance without a zero or a window from any terminal', () => {
   const agy = { state: 'unavailable', limitsById: {} };
   const agentUsage = { limits: [{ minutes: 300, percent: 80 }] };
-  for (const [language, message] of [['zh', '暂时读不到 agy 的额度（未登录或版本过低时会这样）。'],
-    ['en', 'agy quota is unavailable right now (this happens when agy is signed out or outdated).']]) {
+  for (const [language, message] of [['zh', '暂时无法读取 agy 的额度。'], ['en', 'Unable to read agy quota right now.']]) {
     for (const agent of ['claude', 'agy']) {
       const html = usageMarkup(language, { agent, agentUsage }, { agy: 'unknown', limits: { agy } });
       const section = agentSection(html, 'Antigravity');
@@ -1157,6 +1157,21 @@ test('agy reports unreadable allowance without a zero or a window from any termi
       assert.doesNotMatch(section, /role="meter"|\d+%|api-quota-group/);
       if (agent === 'claude') assert.match(agentSection(html, 'Claude'), /aria-valuenow="80"/);
     }
+  }
+});
+
+test('agy explains the detected quota failure in Chinese and English', () => {
+  const reasons = [
+    ['agy 当前版本为 1.5.17，读取额度需要 1.5.18 或更新版本。', 'agy is at version 1.5.17. Reading quota requires 1.5.18 or newer.'],
+    ['agy 尚未登录。请在系统终端运行 agy 并按提示登录。', 'agy is signed out. Run agy in a system terminal and follow the sign-in prompts.'],
+    ['额度服务返回错误（HTTP 403）。', 'The quota service returned an error (HTTP 403).'],
+    ['agy 响应超时。', 'agy took too long to respond.'],
+  ];
+  for (const [zh, en] of reasons) for (const [language, message] of [['zh', zh], ['en', en]]) {
+    const limits = { agy: { state: 'unavailable', reason: zh, limitsById: {} } };
+    const section = agentSection(usageMarkup(language, {}, { agy: 'unknown', limits }), 'Antigravity');
+    assert.ok(section.includes(message), `${language}: ${section}`);
+    assert.doesNotMatch(section, /版本过低|outdated|role="meter"|\d+%/);
   }
 });
 

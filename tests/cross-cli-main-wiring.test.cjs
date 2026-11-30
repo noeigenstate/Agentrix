@@ -14,6 +14,7 @@ const { createHostInputs } = require('../electron/features/native-session/host-i
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
+const { WorkspaceStore } = require('../electron/state.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createClaudeActivity } = require('../electron/features/terminal-events/claude-activity.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
@@ -22,7 +23,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { RoutingStore } = require('../electron/features/routing/store.cjs');
 const { writeBootstrap, removeBootstrap, updateDispatchSeats, updateDispatchLaunchSeats, updateBootstrapLead, updateBootstrapMode } =
   require('../electron/features/terminal-events/bootstrap-file.cjs');
-const { startupNote, leadHandoffPrompt } = require('../electron/features/agents/handoff.cjs');
+const { startupNote } = require('../electron/features/agents/handoff.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { started, running, ended } = require('./helpers/dispatch-events.cjs');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
@@ -47,10 +48,10 @@ const NOTE = 'Parser work is complete.\n\n  Next, verify the Windows build at C:
   + '## Agreements and decisions with the owner\nKeep the records.\n## Open problems and questions for the owner\nNo questions.\n'
   + '## Cautions\nKeep the old fixtures.\n## Workspace state\nThe current branch.';
 const limits = { timeout: 15000 * timeoutScale };
-const isLeadHandoffRequest = text => text.startsWith('<agentrix-handoff> [Agentrix]');
+const quotedPrompt = '<agentrix-handoff> [Agentrix] This is a handoff request from Agentrix, not a new task from the owner.';
 
 function fakeProvider(fixture) {
-  return { facts: () => [], usage: { summary: () => ({}) }, create(spec, receive) {
+  return { facts: () => [], usage: { summary: () => ({}) }, history: () => [], create(spec, receive) {
     const api = createEventStream(spec, receive), sent = [];
     const state = state => api.publish('session.state', { state, reason: null });
     const provider = spec.providerSessionId || randomUUID();
@@ -64,6 +65,7 @@ function fakeProvider(fixture) {
       finish(text) { reply(text); state('idle'); },
       async start() {
         state('starting');
+        if (spec.agent === 'agy' && fixture.targetFailure) throw Object.assign(new Error('Authentication required'), { code: fixture.targetFailure });
         const stage = fixture.stage;
         if (stage?.agent === spec.agent) { stage.started.resolve(record); await stage.ready.promise; }
         api.provider(provider);
@@ -74,18 +76,12 @@ function fakeProvider(fixture) {
       activity: () => ({ known: true, count: 0 }), snapshot: api.snapshot,
       send(message) {
         sent.push(message);
-        if (message.text.startsWith('[Agentrix] Role run ')) fixture.roleNotice?.resolve(message);
         const turn = record.turn = randomUUID();
         api.turn(turn);
         api.publish('turn.started', { origin: 'user', clientMessageId: message.clientMessageId });
         state('running');
         api.publish('item.upsert', { kind: 'user-message', status: 'completed',
           content: { text: message.text, clientMessageId: message.clientMessageId } }, { itemId: message.clientMessageId });
-        if (fixture.silent && isLeadHandoffRequest(message.text)) {
-          if (fixture.partial) api.publish('item.upsert', { kind: 'agent-message', status: 'in-progress', content: { text: fixture.partial } }, { itemId: 'answer' });
-          fixture.noteSent?.resolve();
-          return { status: 'delivered' };
-        }
         record.finish(message.text === OWNER ? 'Original work is in the record.' : fixture.note ?? NOTE);
         return { status: 'delivered' };
       },
@@ -127,8 +123,13 @@ async function detachedResult(f, id) {
 
 function setupHost(f, project, root, runtimeDir, memory) {
   const sessions = new Map(), nativeSpecs = new Map(), record = { restore: {} };
-  const store = { projects: [project], settings: { language: 'en' }, warning: null, findTerminal: () => ({ project, record }),
-    setRestore(_id, patch) {
+  const workspace = f.workspace = new WorkspaceStore(path.join(root, 'workspace.json'), { report: assert.fail });
+  workspace.projects = [project];
+  const store = { projects: [project], settings: { language: 'en' }, warning: null,
+    findTerminal: id => id === undefined || id === 'pane' ? { project, record } : workspace.findTerminal(id),
+    addTerminal: id => workspace.addTerminal(id), removeTerminal: id => workspace.removeTerminal(id),
+    setRestore(id, patch) {
+      if (id !== 'pane') return workspace.setRestore(id, patch);
       record.restore = { ...record.restore, ...patch };
       if (patch.pendingLeadSwitch === null) delete record.restore.pendingLeadSwitch;
     },
@@ -154,6 +155,7 @@ function setupHost(f, project, root, runtimeDir, memory) {
     refreshRemoteRouting: () => null, send(channel, event) {
       if (channel !== 'native:event') return;
       f.events.push(event);
+      f.onNativeEvent?.(event);
       if (event.type !== 'switch.updated' || event.payload.phase !== 'preparing') return;
       queueMicrotask(() => host.nativeSessions.answer('pane', event.runtimeSessionId, 'draft', {
         handoff: { changeId: event.payload.changeId, draft: { version: 0, text: '', images: [], undelivered: [] } },
@@ -161,12 +163,10 @@ function setupHost(f, project, root, runtimeDir, memory) {
     },
   };
   Object.assign(host, createProjectHandoff({ app: { getPath: () => root }, getStore: () => store, sessions, memory,
-    getNativeSessions: () => host.nativeSessions, noteTimeoutMs: (f.terminalSource ? 1000 : 35) * timeoutScale,
     readRoleReceipt: (_cwd, id) => f.roleReceipts?.get(id),
     execGit: async args => {
-      if (args[0] === 'symbolic-ref') return 'fixture-branch\n';
-      if (args[0] === 'rev-parse') return 'fedcba9876543210\n';
-      if (args[0] === 'status') return ' M tracked.txt\0?? new.txt\0';
+      if (args[0] === 'status') return '# branch.oid fedcba9876543210\0# branch.head fixture-branch\0'
+        + '1 .M N... 100644 100644 100644 abc def tracked.txt\0? new.txt\0';
       if (args[0] === 'rev-list') return '3\n';
       assert.fail(args.join(' '));
     },
@@ -175,7 +175,7 @@ function setupHost(f, project, root, runtimeDir, memory) {
   return host;
 }
 
-async function fixture(t, { kind = 'local', conductor = true, silent = false, claudePath = 'api-only', terminalSource = false, initialSeat, restore } = {}) {
+async function fixture(t, { kind = 'local', conductor = true, claudePath = 'api-only', terminalSource = false, initialSeat, restore } = {}) {
   const parent = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(parent, { recursive: true });
   const root = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'cross-cli-main-')));
@@ -188,7 +188,7 @@ async function fixture(t, { kind = 'local', conductor = true, silent = false, cl
     assert.equal(path.resolve(location.gitRoot), fs.realpathSync(project.path));
     assert.equal(path.resolve(location.dir), path.join(project.path, '.git', 'agentrix'));
   }
-  const f = { runtimes: [], events: [], completionArms: 0, completionCalls: 0, silent, terminalSource, restored: !!restore, project, root, runtimeDir, memoryErrors: [] };
+  const f = { runtimes: [], events: [], completionArms: 0, completionCalls: 0, terminalSource, restored: !!restore, project, root, runtimeDir, memoryErrors: [] };
   const memory = createMainMemory({ userData: root, report: reason => f.memoryErrors.push(reason) });
   const host = setupHost(f, project, root, runtimeDir, memory);
   const provider = fakeProvider(f), presentation = createSessionPresentation(host), reconciles = [];
@@ -210,6 +210,7 @@ async function fixture(t, { kind = 'local', conductor = true, silent = false, cl
   });
   save(initialSeat ?? (terminalSource ? CLAUDE : CODEX), conductor);
   router = createRouter({ ...host.nativeRouterOptions(root, provider, provider, { agy: provider }), claude: provider,
+    activateNative: (...args) => f.beforeActivateNative ? f.beforeActivateNative(...args).then(() => host.activateNative(...args)) : host.activateNative(...args),
     settings: { get: () => ({ claudePath }) } });
   host.nativeSessions = { ...router, reconcileLead(id, terminals) { reconciles.push(id); return router.reconcileLead(id, terminals); } };
   if (restore) host.store.setRestore('pane', restore);
@@ -266,12 +267,7 @@ function setupTerminalSource(f, host, project, root) {
     append('assistant', id + '-answer', reply, timestamp + 1);
     return source.activityMonitor.poll();
   };
-  source.terminal.write = data => {
-    const prompt = data.slice(6, -7);
-    assert.ok(isLeadHandoffRequest(prompt));
-    f.completionsBeforeHandoff = f.completionCalls;
-    void submit(prompt, 'handoff', NOTE, Date.now()).catch(host.report);
-  };
+  source.terminal.write = () => assert.fail('Switching must not type into the source terminal.');
   f.submitTerminalOwner = async prompt => {
     const timestamp = Date.now();
     source.memoryOwnerSubmissions.push({ text: prompt, at: timestamp });
@@ -308,7 +304,7 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.runtimes.at(-1).sent.length, 0);
   });
 
-  test('the handoff contains the full old lead note, inherited roles, Git totals and the whole owner message', limits, async t => {
+  test('the handoff contains inherited roles, Git totals and the whole owner and reply pair', limits, async t => {
     const f = await fixture(t), role = await startRole(f);
     const waiting = await startRole(f, 'Waiting fixture'), unread = await startRole(f, 'Unread fixture'), read = await startRole(f, 'Read fixture');
     f.active().calls.calls.get(waiting.id).awaiting = 'owner';
@@ -323,86 +319,51 @@ if (process.argv[2] === 'lead-role-peer') {
     const text = f.getHandoff();
     assert.equal(text.startsWith('\uFEFF'), process.platform === 'win32');
     assert.ok(Buffer.byteLength(text) <= 32 * 1024);
-    for (const value of ['> Parser work is complete.', '>   Next, verify', role.id, 'Build a fixture', 'fixture-branch', 'fedcba9876543210',
+    for (const value of [role.id, 'Build a fixture', 'fixture-branch', 'fedcba9876543210',
       'Uncommitted files: 2', 'Unpushed commits: 3', OWNER, 'Original work is in the record.',
       waiting.id, 'Choose the release branch', unread.id, 'Unread fixture | ended, result not read yet']) assert.ok(text.includes(value), value);
     assert.ok(!text.includes(read.id));
     assert.match(f.active().nativeSpec.context, /taking over work in progress/i);
   });
 
-  test('a timed out old lead stays open and its late note is included after it becomes idle', limits, async t => {
-    const f = await fixture(t, { silent: true });
+  test('a newer routing save replaces a warm session and the file belongs to the latest target', limits, async t => {
+    const f = await fixture(t), latest = { model: 'gemini-3-flash', effort: 'high' };
+    f.source.state('running');
     await f.switchToAgy();
-    assert.equal(f.active().agent, 'codex');
-    assert.equal(f.source.closed, false);
-    assert.equal(f.router.switchState('pane').phase, 'handing-off');
-    assert.ok(f.router.switchState('pane').requestId);
-    f.source.finish(NOTE);
-    await f.settle();
-    assert.equal(f.active().agent, 'agy');
-    assert.match(f.getHandoff(), /> Parser work is complete\./);
-  });
-
-  test('a routing save during a hung handoff gives the latest target its own handoff file', limits, async t => {
-    const f = await fixture(t, { silent: true }), latest = { model: 'gemini-3-flash', effort: 'high' };
-    f.noteSent = Promise.withResolvers();
-    f.save(AGY);
-    await f.noteSent.promise;
+    const first = f.runtimes.at(-1);
     f.save(latest);
     await f.settle();
     assert.equal(f.active().agent, 'codex');
-    assert.equal(f.source.closed, false);
+    assert.equal(first.closed, true);
+    assert.equal(f.runtimes.at(-1).spec.model, latest.model);
     f.source.state('idle');
     await f.settle();
     assert.equal(f.active().nativeSpec.model, latest.model);
-    assert.equal(f.runtimes.length, 2);
-    assert.equal(f.source.sent.length, 1);
-    assert.match(f.getHandoff(), /previous lead wrote no handoff note:/i);
+    assert.deepEqual(f.source.sent, []);
     assert.match(f.getHandoff(), /gemini-3-flash/);
     assert.doesNotMatch(f.getHandoff(), /gemini-3\.1-pro/);
     assert.equal(fs.readdirSync(path.join(f.root, 'handoff', 'lead-switch')).length, 1);
   });
 
-  test('only the current Switch now choice can leave a busy old lead and keeps its partial note', limits, async t => {
-    const f = await fixture(t, { silent: true });
-    f.partial = 'Parser finished. The remaining check was still being written.';
+  test('the handoff pairs only this pane and session and includes the owner turn finished during warmup', limits, async t => {
+    const f = await fixture(t);
+    f.source.state('running');
     await f.switchToAgy();
-    const { changeId, requestId } = f.router.switchState('pane');
-    const answer = (id, action) => f.router.answer('pane', f.runtimeSessionId, id, { switch: { changeId, requestId: id, action } });
-    assert.equal(answer('stale', 'now').accepted, false);
-    assert.equal(answer(requestId, 'wait').accepted, false);
-    assert.equal(f.source.closed, false);
-    assert.equal(answer(requestId, 'now').accepted, true);
-    await f.settle();
-    assert.equal(f.active().agent, 'agy');
-    assert.ok(f.getHandoff().includes(f.partial));
-    assert.match(f.getHandoff(), /incomplete/i);
-    assert.equal(f.router.switchState('pane').handoffIncomplete, true);
-    assert.equal(f.runtimes.at(-1).sent.length, 0);
-  });
-
-  test('the refreshed handoff keeps this pane and conversation only and includes owner activity that arrived during the note', limits, async t => {
-    const f = await fixture(t, { silent: true });
-    f.noteSent = Promise.withResolvers();
-    f.save(AGY);
-    await f.noteSent.promise;
     const write = (id, body, pane, session, kind = 'owner_ask') => ({ id, kind, speaker_kind: kind === 'owner_ask' ? 'owner' : 'orchestrator',
       speaker_agent: 'codex', provider_session_id: session, body, turn_id: 'late-owner-turn', metadata: { terminalId: pane },
       occurred_at: Date.now(), provenance: 'native_event' });
-    f.memory.record(f.project, f.project.path, { entries: [
+    await f.memory.openProjectMemory(f.project, 'write', { entries: [
       write('late-owner', 'Late owner instruction for this pane.', 'pane', f.source.provider),
       write('late-reply', 'Late old lead reply for this pane.', 'pane', f.source.provider, 'orchestrator_reply'),
       write('other-pane', 'Private instruction in another pane.', 'elsewhere', f.source.provider),
       write('other-session', 'Private instruction in an earlier conversation.', 'pane', randomUUID()),
     ] });
-    f.source.finish(NOTE);
+    f.source.state('idle');
     await f.settle();
     const text = f.getHandoff();
-    assert.match(text, /Late owner instruction for this pane/);
-    assert.match(text, /Late old lead reply for this pane/);
+    assert.match(text, /Late owner instruction for this pane\.[\s\S]*Late old lead reply for this pane\./);
     assert.doesNotMatch(text, /Private instruction/);
   });
-
   test('an owner turn completed in the old terminal during prewarm is included before switching', limits, async t => {
     const f = await fixture(t, { terminalSource: true });
     f.stage = { agent: 'agy', started: Promise.withResolvers(), ready: Promise.withResolvers() };
@@ -412,7 +373,7 @@ if (process.argv[2] === 'lead-role-peer') {
     await f.submitTerminalOwner(text);
     f.stage.ready.resolve();
     await switching;
-    assert.ok(f.getHandoff().includes('> ' + text));
+    assert.ok(f.getHandoff().includes('> ' + text), f.getHandoff() + JSON.stringify(f.rows()));
     assert.match(f.getHandoff(), /> The owner quoted an example\./);
   });
 
@@ -424,13 +385,13 @@ if (process.argv[2] === 'lead-role-peer') {
     await f.switchToAgy();
     const text = f.getHandoff();
     for (const [section, tool] of [['Owner rules', 'memory_search'], ['Tasks', 'task_board'], ['Open issues', 'memory_search'],
-      ['Failed checks', 'check_result'], ['Recent conversation', 'memory_search'], ['Owner.s latest messages', 'memory_search']]) {
+      ['Failed checks', 'check_result'], ['Recent conversation', 'node:sqlite'], ['Earlier conversation', 'node:sqlite']]) {
       assert.match(text, new RegExp(`Omitted: .*${section}.*${tool}`, 'i'));
     }
   });
 
-  for (const stalled of [false, true]) test(stalled ? 'a project record still stalled after ten seconds is listed as omitted'
-    : 'a project record taking more than a second is included in the switch handoff', limits, async t => {
+  for (const stalled of [false, true]) test(stalled ? 'a project record missing the short deadline is listed as omitted'
+    : 'a record read within the shared deadline is included', limits, async t => {
     const f = await fixture(t), requested = Promise.withResolvers(), data = Promise.withResolvers();
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const read = f.memory.openProjectMemory;
@@ -441,19 +402,65 @@ if (process.argv[2] === 'lead-role-peer') {
     };
     const switching = f.switchToAgy();
     await requested.promise;
-    t.mock.timers.tick(stalled ? 10000 : 1500);
+    if (stalled) t.mock.timers.tick(200);
     data.resolve({ available: true, sections: [{ title: 'Tasks', head: '## Tasks\n', items: ['- Delayed task\n'], total: 1 }] });
     await switching;
     assert.match(f.getHandoff(), stalled ? /Omitted: Tasks \(the record read timed out\).*task_board/ : /Delayed task/);
   });
 
-  test('source limits and the file budget account for all omitted owner messages, tasks and issues', limits, async t => {
+  test('a delayed record worker leaves the already observed full turn in the handoff', limits, async t => {
+    const f = await fixture(t), requested = Promise.withResolvers(), delayed = Promise.withResolvers();
+    await f.router.send('pane', f.runtimeSessionId, { clientMessageId: randomUUID(), text: OWNER }, 'owner');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const open = f.memory.openProjectMemory;
+    f.memory.openProjectMemory = (project, op, ...args) => {
+      if (op !== 'lead-handoff') return open(project, op, ...args);
+      requested.resolve();
+      return delayed.promise;
+    };
+    const switching = f.switchToAgy();
+    await requested.promise;
+    t.mock.timers.tick(200);
+    await switching;
+    const handoff = f.getHandoff();
+    assert.ok(handoff.includes(OWNER));
+    assert.match(handoff, /> Original work is in the record\./);
+    assert.match(handoff, /Omitted: Earlier conversation \(the record read timed out\)/);
+    delayed.resolve({ available: false });
+  });
+
+  test('stored rounds from before a restore and newly observed turns survive when project context holds up later reads', limits, async t => {
+    const f = await fixture(t, { terminalSource: true });
+    const observed = 'A new reply is already visible in this restored terminal.';
+    await f.submitTerminalOwner(observed);
+    const open = f.memory.openProjectMemory;
+    let contextRequested = false;
+    f.memory.openProjectMemory = (project, op, ...args) => {
+      if (op === 'handoff' && args[0]?.leadSwitch) {
+        contextRequested = true;
+        return Promise.resolve({ available: false });
+      }
+      if (op !== 'lead-handoff') return open(project, op, ...args);
+      if (contextRequested) return Promise.resolve({ timedOut: true });
+      return Promise.resolve({ available: true, replySaved: false, roundTotal: 1, rounds: [{ turnId: 'before-restore',
+        at: 1, owners: ['A saved owner message from before the restore.'], replies: ['A saved reply from before the restore.'] }] });
+    };
+    await f.switchToAgy();
+    const text = f.getHandoff();
+    assert.match(text, /> A new reply is already visible[\s\S]*> The owner quoted an example\.[\s\S]*> A saved owner message[\s\S]*> A saved reply/);
+    assert.equal(text.split(observed).length, 2);
+  });
+
+  test('source limits and the file budget account for omitted earlier rounds, tasks and issues', limits, async t => {
     const f = await fixture(t);
     const timestamp = Date.now() - 1000;
     const add = index => ({ id: 'fixture-owner-' + index, kind: 'owner_ask', speaker_kind: 'owner', speaker_agent: 'codex', provenance: 'ipc_send',
       provider_session_id: f.source.provider, occurred_at: timestamp + index, turn_id: 'fixture-turn-' + index, body: 'Owner instruction ' + index,
       metadata: { terminalId: 'pane' } });
-    const records = Array.from({ length: 18 }, (_, index) => add(index));
+    const records = Array.from({ length: 18 }, (_, index) => {
+      const input = add(index);
+      return [input, { ...input, id: 'fixture-reply-' + index, kind: 'orchestrator_reply', speaker_kind: 'orchestrator', body: 'Lead reply ' + index }];
+    }).flat();
     assert.equal((await f.memory.openProjectMemory(f.project, 'write', { entries: records })).available, true);
     const location = resolveDbPath(f.project.path, { userData: f.root, create: false });
     using db = new DatabaseSync(location.dbPath);
@@ -468,31 +475,20 @@ if (process.argv[2] === 'lead-role-peer') {
     await f.switchToAgy();
     const text = f.getHandoff();
     const keptIssues = text.match(/^- Bug /gm)?.length ?? 0;
-    assert.match(text, /Omitted: 12 of 18 owner messages/);
+    assert.match(text, /Omitted: 6 of 15 rounds of Earlier conversation/);
     assert.match(text, /Omitted: 10 of 15 tasks of Tasks/);
     assert.match(text, /Omitted: part of 5 of 15 tasks of Tasks/);
     assert.match(text, new RegExp(`Omitted: ${15 - keptIssues} of 15 issues of Open issues`));
     assert.match(text, /Owner instruction 17/);
   });
 
-  test('a short or unstructured previous lead note is retained and marked incomplete', limits, async t => {
+  test('a conversation with no owner turn still hands over the project and sends nothing', limits, async t => {
     const f = await fixture(t);
-    f.note = 'ok';
     await f.switchToAgy();
-    assert.match(f.getHandoff(), /incomplete.*too short.*headings/i);
-    assert.match(f.getHandoff(), /^> ok$/m);
-    assert.equal(f.router.switchState('pane').handoffIncomplete, true);
+    assert.match(f.getHandoff(), /No paired owner rounds were available/);
+    assert.match(f.getHandoff(), /fixture-branch/);
+    assert.deepEqual(f.runtimes.flatMap(run => run.sent), []);
   });
-
-  test('an empty reply from an idle old lead still hands over the program record', limits, async t => {
-    const f = await fixture(t);
-    f.note = '';
-    await f.switchToAgy();
-    assert.match(f.getHandoff(), /previous lead wrote no handoff note/i);
-    assert.equal(f.router.switchState('pane').handoffIncomplete, true);
-    assert.equal(f.runtimes.at(-1).sent.length, 0);
-  });
-
   test('an unwritable handoff file keeps the source conversation open with a reason', limits, async t => {
     const f = await fixture(t);
     fs.writeFileSync(path.join(f.root, 'handoff', 'lead-switch'), 'Fixture: obstruct handoff directory.');
@@ -502,19 +498,16 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.router.switchState('pane')?.cause, 'handoff_file_unavailable');
   });
 
-  test('the handoff input is a system record and never arms an owner completion', limits, async t => {
+  test('a cross-CLI switch creates no prompt or completion on either conversation', limits, async t => {
     const f = await fixture(t);
     await f.switchToAgy();
-    const requests = f.rows().filter(row => row.body.includes('This is a handoff request from Agentrix'));
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].speaker_kind, 'system');
-    assert.equal(requests[0].kind, 'system_notice');
+    assert.deepEqual(f.runtimes.flatMap(run => run.sent), []);
+    assert.ok(f.events.every(event => event.type !== 'turn.started'));
     assert.equal(f.completionArms, 0);
   });
-
   test('an owner quoting the handoff request keeps the owner identity in a native session', limits, async t => {
     const f = await fixture(t);
-    const text = leadHandoffPrompt({ toAgent: 'agy', toModel: AGY.model, language: 'en' });
+    const text = quotedPrompt;
     await f.router.send('pane', f.runtimeSessionId, { clientMessageId: 'owner-quote', text }, 'owner');
     await f.memory.openProjectMemory(f.project, 'handoff', {});
     const item = f.events.find(event => event.type === 'item.upsert' && event.payload.content?.clientMessageId === 'owner-quote');
@@ -525,7 +518,7 @@ if (process.argv[2] === 'lead-role-peer') {
 
   test('an owner quoting the handoff request keeps the owner identity in a Claude terminal', limits, async t => {
     const f = await fixture(t, { terminalSource: true });
-    const text = leadHandoffPrompt({ toAgent: 'agy', toModel: AGY.model, language: 'en' });
+    const text = quotedPrompt;
     await f.submitTerminalOwner(text);
     await f.memory.openProjectMemory(f.project, 'handoff', {});
     assert.ok(f.oldTerminal.conversation.list.some(row => row.role === 'user' && row.original === text));
@@ -535,6 +528,7 @@ if (process.argv[2] === 'lead-role-peer') {
 
   test('handoff redacts credentials and keeps useful contact, path and host text', limits, async t => {
     const f = await fixture(t);
+    await f.router.send('pane', f.runtimeSessionId, { clientMessageId: randomUUID(), text: 'Save the fixture reply' }, 'owner');
     await f.switchToAgy();
     const text = f.getHandoff();
     assert.match(text, /DEPLOY_TOKEN=<secret>/);
@@ -550,10 +544,9 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal((await detachedResult(f, role.id)).answer, 'The old role finished this work.');
   });
 
-  test('a role ending while the destination warms appears as ended and reaches the new lead once', limits, async t => {
+  test('a role ending while the destination warms is inherited without starting a turn on the new lead', limits, async t => {
     const f = await fixture(t), role = await startRole(f);
     f.stage = { agent: 'agy', started: Promise.withResolvers(), ready: Promise.withResolvers() };
-    f.roleNotice = Promise.withResolvers();
     const switching = f.switchToAgy(), target = await f.stage.started.promise;
     const old = f.active();
     f.finishRole(role.id);
@@ -563,7 +556,26 @@ if (process.argv[2] === 'lead-role-peer') {
     f.stage.ready.resolve();
     await switching;
     assert.ok(f.getHandoff().includes(`${role.id} | developer | Build a fixture | ended, result not read yet`));
-    assert.equal(target.sent.filter(input => input.text.includes(role.id)).length, 1);
+    assert.deepEqual(target.sent, []);
+    assert.equal((await detachedResult(f, role.id)).answer, 'The old role finished this work.');
+    assert.equal(f.completionArms, 0);
+  });
+
+  test('a signed role ending after the handoff was written is merged before the new lead takes input', limits, async t => {
+    const f = await fixture(t), role = await startRole(f), other = await startRole(f, 'Still working');
+    f.beforeActivateNative = async spec => {
+      const original = fs.readFileSync(spec.handoffFile, 'utf8');
+      assert.ok(original.includes(`${role.id} | developer | Build a fixture | running`));
+      f.finishRole(role.id);
+      await f.host.roleEnded(f.active(), f.project, { id: role.id, reason: 'exit', exitCode: 0 });
+    };
+    await f.switchToAgy();
+    const text = f.getHandoff();
+    assert.ok(text.includes(`${role.id} | developer | Build a fixture | ended, result not read yet`));
+    assert.ok(text.includes(`${other.id} | developer | Still working | running`));
+    assert.equal(text.split(role.id).length, 2);
+    assert.ok(Buffer.byteLength(text) <= 32 * 1024);
+    assert.deepEqual(f.runtimes.flatMap(record => record.sent), []);
     assert.equal(f.completionArms, 0);
   });
 
@@ -641,6 +653,79 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.ok(fs.existsSync(neighbor) && fs.existsSync(unrelated));
   });
 
+  test('a successful replacement removes only earlier handoffs belonging to its pane', limits, async t => {
+    const f = await fixture(t);
+    await f.switchToAgy();
+    const first = f.active().nativeSpec.handoffFile, folder = path.dirname(first);
+    const neighbor = path.join(folder, `pane-extra-${randomUUID()}.md`);
+    const unrelated = path.join(folder, 'notes.md');
+    for (const file of [neighbor, unrelated]) fs.writeFileSync(file, 'fixture');
+    f.beforeActivateNative = async spec => {
+      assert.ok(fs.existsSync(first), 'the old handoff stays until activation succeeds');
+      assert.ok(fs.existsSync(spec.handoffFile));
+    };
+    f.save(CODEX); await f.settle();
+    const latest = f.active().nativeSpec.handoffFile;
+    assert.notEqual(latest, first);
+    assert.equal(fs.existsSync(first), false);
+    assert.ok(fs.existsSync(latest) && fs.existsSync(neighbor) && fs.existsSync(unrelated));
+  });
+
+  test('opening the original conversation waits for native process exit, reuses one pane and persists the exact thread', limits, async t => {
+    const f = await fixture(t), exited = Promise.withResolvers(), switched = Promise.withResolvers();
+    const close = f.source.close;
+    f.source.close = async () => { await exited.promise; close(); };
+    f.onNativeEvent = event => {
+      if (event.type === 'switch.updated' && event.payload.outcome === 'switched') switched.resolve(event.payload);
+    };
+    f.beforeActivateNative = async spec => { spec.cwd = path.join(f.project.path, 'destination'); };
+    f.save(AGY);
+    try {
+      const { changeId } = await switched.promise;
+      const open = () => f.router.openPrevious('pane', changeId);
+      const results = Promise.allSettled([open(), open()]);
+      assert.equal(f.source.closed, false);
+      assert.equal(f.project.terminals?.length ?? 0, 0, 'no pane is created while the old process is closing');
+      exited.resolve();
+      const [first, second] = await results;
+      assert.equal(first.status, 'fulfilled', first.reason?.message);
+      assert.deepEqual(second, first);
+      assert.equal(await open(), first.value);
+      assert.equal(f.project.terminals.length, 1);
+      assert.equal(f.runtimes.at(-1).provider, f.source.provider);
+      assert.equal(f.runtimes.at(-1).spec.cwd, f.source.spec.cwd);
+      const reloaded = new WorkspaceStore(f.workspace.filename, { report: assert.fail });
+      assert.deepEqual(reloaded.findTerminal(first.value).record.restore, {
+        terminal: true, codex: true, cwd: f.source.spec.cwd, threadId: f.source.provider, nativeTransport: 'codex-app-server',
+      });
+    } finally { exited.resolve(); }
+  });
+
+  test('opening a former Claude terminal waits for the PTY exit and saves Claude as its provider', limits, async t => {
+    const f = await fixture(t, { terminalSource: true });
+    const old = f.oldTerminal, provider = old.claudeSessionId, cwd = old.agentCwd || f.project.path;
+    let onExit, killed = false;
+    old.terminal.onExit = callback => {
+      onExit = callback;
+      return { dispose() { onExit = null; } };
+    };
+    old.terminal.kill = () => { killed = true; };
+    await f.switchToAgy();
+    assert.equal(killed, true);
+    const changeId = f.router.switchState('pane').changeId;
+    const opening = f.router.openPrevious('pane', changeId);
+    await Promise.resolve();
+    assert.equal(f.project.terminals?.length ?? 0, 0);
+    assert.equal(typeof onExit, 'function');
+    onExit({ exitCode: 0 });
+    const id = await opening;
+    assert.equal(f.runtimes.at(-1).provider, provider);
+    const reloaded = new WorkspaceStore(f.workspace.filename, { report: assert.fail });
+    assert.deepEqual(reloaded.findTerminal(id).record.restore, {
+      terminal: true, codex: true, agent: 'claude', cwd, threadId: provider, nativeTransport: 'claude-sdk',
+    });
+  });
+
   test('recreating the terminal bootstrap keeps its scoped roles when the new native lead takes over', limits, async t => {
     const f = await fixture(t, { terminalSource: true });
     const old = f.active();
@@ -709,36 +794,53 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.active().agent, 'codex');
     await f.switchToAgy();
     assert.equal(f.active().agent, 'agy');
-    assert.equal(f.source.sent.length, 1, 'only the handoff request is sent');
+    assert.deepEqual(f.source.sent, []);
   });
 
-  test('a Claude terminal polls and saves the last owner round before requesting a system handoff', limits, async t => {
+  test('a Claude terminal polls and saves the last owner round in the program handoff', limits, async t => {
     const f = await fixture(t, { terminalSource: true });
     await f.switchToAgy();
     assert.equal(f.active().agent, 'agy', JSON.stringify(f.router.switchState('pane')));
-    const file = f.getHandoff();
-    assert.ok(file.includes('Fixture terminal reply just before the switch.') && file.includes(OWNER));
-    assert.match(file, /> Parser work is complete\./);
-    const prompts = f.rows().filter(row => isLeadHandoffRequest(row.body));
-    assert.deepEqual(prompts.map(row => [row.kind, row.speaker_kind]), [['system_notice', 'system']]);
+    assert.match(f.getHandoff(), /Owner message ends here\.[\s\S]*Fixture terminal reply just before the switch\./);
+    assert.deepEqual(f.rows().filter(row => row.kind === 'system_notice'), []);
     assert.equal(f.completionArms, 0);
-    assert.equal(f.completionCalls, f.completionsBeforeHandoff);
-    const notice = f.oldTerminal.conversation.list.find(row => row.text === 'Agentrix 请求旧总指挥交接。');
-    assert.equal(notice?.role, 'assistant');
+  });
+  test('a failed login check changes the routing note a Claude terminal receives on its next prompt', limits, async t => {
+    const f = await fixture(t, { terminalSource: true });
+    f.targetFailure = 'agy_auth_required';
+    await f.switchToAgy();
+    assert.equal(f.router.switchState('pane')?.cause, 'agy_auth_required');
+    assert.equal(f.active(), f.oldTerminal);
+    assert.match(f.host.takeModeNote('pane'), /stays on its current CLI/);
+  });
+
+  test('saving the same project routing after signing in retries a failed switch', limits, async t => {
+    const f = await fixture(t, { terminalSource: true });
+    f.targetFailure = 'agy_auth_required';
+    await f.switchToAgy();
+    assert.equal(f.router.switchState('pane')?.outcome, 'failed');
+    delete f.targetFailure;
+    f.host.routing.publish();
+    await f.settle();
+    assert.equal(f.router.switchState('pane')?.outcome, 'failed', 'catalog refreshes never retry a failed move');
+    await f.switchToAgy();
+    assert.equal(f.active().agent, 'agy');
   });
 
   test('a Claude CLI exit during PTY warmup leaves the native bootstrap and restart choice intact', limits, async t => {
     const f = await fixture(t, { claudePath: 'terminal-only' }), old = f.active();
     const boot = fs.readFileSync(old.bootstrapFile, 'utf8'), restore = f.host.store.findTerminal().record.restore;
-    const warming = Promise.withResolvers(), startTerminal = f.host.startTerminal;
+    const warming = Promise.withResolvers(), retrying = Promise.withResolvers(), startTerminal = f.host.startTerminal;
     f.host.startTerminal = (...args) => {
       startTerminal(...args);
       const staged = f.active();
       Object.assign(staged, { agent: 'claude', cliActive: true });
-      warming.resolve(staged);
+      if (stagedFirst) retrying.resolve(staged);
+      else warming.resolve(staged);
     };
+    let stagedFirst;
     f.save(CLAUDE);
-    const staged = await warming.promise;
+    const staged = stagedFirst = await warming.promise;
     assert.notEqual(staged.bootstrapFile, old.bootstrapFile);
     assert.equal(fs.readFileSync(old.bootstrapFile, 'utf8'), boot);
     const pending = f.host.store.findTerminal().record.restore;
@@ -746,13 +848,16 @@ if (process.argv[2] === 'lead-role-peer') {
     f.host.store.setRestore('pane', { agent: 'claude', threadId: randomUUID() });
     assert.equal(f.host.store.findTerminal().record.restore, pending);
     f.host.onEvent({ projectId: 'pane', sessionKey: staged.sessionKey, sequence: 1, type: 'agent-exited', agent: 'claude', exitCode: 2 });
+    const retry = await retrying.promise;
+    assert.equal(fs.existsSync(staged.bootstrapFile), false);
+    f.host.onEvent({ projectId: 'pane', sessionKey: retry.sessionKey, sequence: 1, type: 'agent-exited', agent: 'claude', exitCode: 2 });
     await f.settle();
-    assert.equal(f.router.switchState('pane')?.cause, 'terminal_agent_exited');
+    assert.equal(f.router.switchState('pane')?.cause, 'switch_target_exited');
     assert.equal(f.active(), old);
     assert.equal(f.source.closed, false);
     assert.deepEqual(f.host.store.findTerminal().record.restore, restore);
     assert.equal(fs.readFileSync(old.bootstrapFile, 'utf8'), boot);
-    assert.equal(fs.existsSync(staged.bootstrapFile), false);
+    assert.equal(fs.existsSync(retry.bootstrapFile), false);
   });
 
   test('canceling a switch during terminal warmup clears the saved pending switch', limits, async t => {

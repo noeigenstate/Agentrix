@@ -1,5 +1,4 @@
 const { remoteGuide } = require('../features/routing/store.cjs');
-const { matchesTerminalHandoff } = require('../features/terminal-events/memory-input.cjs');
 const { leadRunFile } = require('../features/agents/lead-runs.cjs');
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
@@ -343,16 +342,12 @@ function registerTerminalSession(deps, s, project) {
       }
     }
   });
-  const put = s.conversation.put.bind(s.conversation);
-  s.conversation.put = (entry, inOrder) => entry.role === 'user'
-    && matchesTerminalHandoff(s, s.cliProviderId || s.claudeSessionId, entry.original ?? entry.text, entry.at)
-    ? put({ id: entry.id, at: entry.at, role: 'assistant', text: deps.t('Agentrix 请求旧总指挥交接。') }, inOrder) : put(entry, inOrder);
   deps.sessions.set(id, s);
 }
 
 function bindTerminalEvents(deps, s, project, env) {
   const { terminal, terminalId: id, sessionId, sessionKey, bootstrapFile, skillNoteFile } = s;
-  deps.bindDispatchInbox(s, project);
+  if (!s.switchPreviousHost) deps.bindDispatchInbox(s, project);
   deps.store.setRestore(id, { terminal: true, ...(deps.restorePlans.has(id) ? {} : { codex: false }) });
   deps.startupErrors.delete(id);
   const flush = () => {
@@ -403,8 +398,7 @@ function bindTerminalEvents(deps, s, project, env) {
   });
   terminal.onExit(({ exitCode }) => {
     if (deps.sessions.get(id) !== s) return;
-    deps.leadTerminalExited?.(s);
-    if (s.switchPreviousHost) { s.status = 'exited'; deps.broadcast(); return; }
+    if (s.switchPreviousHost) { s.status = 'exited'; s.observeNativeSwitch?.(); deps.broadcast(); return; }
     if (deps.nativeSessions?.failed?.(id, s.nativeRuntimeSessionId)) { s.ready = false; deps.broadcast(); return; }
     flush();
     deps.endSkillSession(s);
@@ -429,17 +423,17 @@ function bindTerminalEvents(deps, s, project, env) {
 function acceptSwitchShellEvent(deps, admit, s, event) {
   if (s.switchCliExited || !admit(s, event)) return false;
   if (event.type !== 'agent-exited' || !s.cliActive || event.agent !== s.agent || s.agentCommand) return true;
-  deps.leadTerminalExited?.(s);
   if (!s.switchPreviousHost && !deps.nativeSessions?.failed?.(s.terminalId, s.nativeRuntimeSessionId)) return true;
   s.switchCliExited = true;
   s.ready = false;
+  if (s.switchPreviousHost) s.observeNativeSwitch?.();
   deps.broadcast();
   return false;
 }
 
 function isolateStagedRestore(store, sessions) {
-  const setRestore = (id, patch) => {
-    if (!sessions.get(id)?.switchPreviousHost || Object.hasOwn(patch, 'pendingLeadSwitch')) store.setRestore(id, patch);
+  const setRestore = (id, patch, { nativeSource = false } = {}) => {
+    if (nativeSource || !sessions.get(id)?.switchPreviousHost || Object.hasOwn(patch, 'pendingLeadSwitch')) store.setRestore(id, patch);
   };
   return new Proxy(store, { get: (source, key, receiver) => key === 'setRestore' ? setRestore : Reflect.get(source, key, receiver) });
 }

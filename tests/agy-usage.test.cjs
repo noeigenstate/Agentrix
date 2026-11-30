@@ -17,7 +17,7 @@ const reply = { status: 'SUCCESS', num_turns: 0, account_id: 'private-account-id
     { buckets: [bucket('3p-5h', '5h', 0, '1970-01-01T00:00:00Z'), bucket('3p-weekly', 'weekly', 0.5), bucket('bad', 'weekly', 1.01)] },
   ] } } };
 
-function peer(result, { version = '1.5.18', hold = false } = {}) {
+function peer(result, { version = '1.5.18', hold = false, diagnostic = '', exitCode = 0 } = {}) {
   const stopped = [], launches = [];
   let launched;
   const usageStarted = new Promise(resolve => { launched = resolve; });
@@ -26,17 +26,19 @@ function peer(result, { version = '1.5.18', hold = false } = {}) {
     spawnProcess(file, args, spawnOptions) {
       const child = new EventEmitter();
       child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
       const probe = args[0] === '--version';
       launches.push({ file, args, ...spawnOptions });
       if (!probe) launched();
       if (!probe && hold) return child;
       queueMicrotask(() => {
-        child.stdout.end(probe ? `agy ${version}` : JSON.stringify(result));
-        child.emit('close', 0);
+        child.stdout.end(probe ? `agy ${version}` : typeof result === 'string' ? result : JSON.stringify(result));
+        child.stderr.end(probe ? '' : diagnostic);
+        child.emit('close', probe ? 0 : exitCode);
       });
       return child;
     },
-    async stopChild(child) { stopped.push(child); child.stdout.destroy(); },
+    async stopChild(child) { stopped.push(child); child.stdout.destroy(); child.stderr.destroy(); },
   };
   return { stopped, launches, usageStarted, options };
 }
@@ -75,6 +77,39 @@ test('missing, old, unauthenticated and aborted reads have no numeric allowance'
   controller.abort();
   assert.equal(agyAccountLimits(await reading).state, 'unavailable');
   assert.equal(hanging.stopped.length, 2);
+});
+
+test('agy 1.5.20 reads the same quota as 1.5.18 and reports why a later read fails', async () => {
+  const previous = agyAccountLimits(await readAgyAccount(peer(reply).options));
+  const current = agyAccountLimits(await readAgyAccount(peer(reply, { version: '1.5.20', diagnostic: 'authentication required' }).options));
+  assert.deepEqual(current, previous);
+  assert.equal(current.state, 'ready');
+  const cases = [
+    [reply, { version: '1.5.17' }, 'agy 当前版本为 1.5.17，读取额度需要 1.5.18 或更新版本。'],
+    ['', { diagnostic: 'authentication required (fixture-private)', exitCode: 1 }, 'agy 尚未登录。请在系统终端运行 agy 并按提示登录。'],
+    [{ status: 'ERROR', error: 'not logged in (fixture-private)' }, {}, 'agy 尚未登录。请在系统终端运行 agy 并按提示登录。'],
+    ['', { diagnostic: 'HTTP 403 (fixture-private)', exitCode: 1 }, '额度服务返回错误（HTTP 403）。'],
+    ['', { diagnostic: 'fixture-private', exitCode: 1 }, 'agy 额度命令失败（退出码 1）。'],
+    ['not JSON (fixture-private)', {}, 'agy 返回的额度数据无法解析。'],
+    [{ ...reply, num_turns: 1 }, {}, 'agy 未返回有效的额度数据。'],
+  ];
+  for (const [output, options, reason] of cases) {
+    const account = await readAgyAccount(peer(output, { version: '1.5.20', ...options }).options);
+    const payload = agyAccountLimits(account);
+    assert.deepEqual([payload.state, payload.reason, payload.limitsById], ['unavailable', reason, {}]);
+    assert.doesNotMatch(JSON.stringify([account, payload]), /fixture-private/);
+  }
+});
+
+test('agy reports a timed-out quota check and stops its child', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { options, usageStarted, stopped } = peer(reply, { version: '1.5.20', hold: true });
+  const reading = readAgyAccount({ ...options, timeoutMs: 25 });
+  await usageStarted;
+  t.mock.timers.tick(25);
+  const payload = agyAccountLimits(await reading);
+  assert.deepEqual([payload.state, payload.reason, payload.limitsById], ['unavailable', 'agy 响应超时。', {}]);
+  assert.equal(stopped.length, 2);
 });
 
 test('focused usage reads cache agy separately and refresh it without retaining a failed reading', async () => {

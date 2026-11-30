@@ -30,7 +30,7 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading
 
 - `createProjectHandoff` (`electron/app/project-handoff.cjs`) — project memory scope, launch-note files and the legacy round archive, with an injected database writer and reader
-- `createLeadNotes` (`electron/app/lead-switch-handoff.cjs`) — request and correlate the previous lead's system handoff turn. Also exports `repositoryState` for read-only Git facts.
+- `repositoryState` (`electron/app/lead-switch-handoff.cjs`) — read-only Git facts (branch, changed files, unpushed commits) for the lead-switch handoff
 - `createRunFacts` (`electron/app/run-facts.cjs`) — combine recent authenticated facts with the bounded project record lookup and read known role sessions.
 
 - `createUsageHost` (`electron/features/agents/usage-host.cjs`) — usage meters, account watchers, CLI checks and model probes
@@ -52,7 +52,7 @@ Assembles terminal sessions, IPC, window state and presentation from application
 ## Invariants
 - Terminal exit removes abandoned runtime files for its own session — test: `tests/main-terminal-cleanup.test.cjs` › "normal terminal exit also removes abandoned settings"
 - Startup restore waits for both CLI discovery attempts within its existing bound — test: `tests/main-startup-first-looks.test.cjs` › "a restored terminal waits for the Codex first look"
-- A terminal handoff first saves the preceding owner round. Its prompt is a system message only when tied to the host's own submission in the old session. It cannot arm owner completion. The file includes only proved owner messages and roles bound to this pane — test: `tests/cross-cli-main-wiring.test.cjs` › "a Claude terminal polls and saves the last owner round before requesting a system handoff" — test: `tests/cross-cli-main-wiring.test.cjs` › "an owner quoting the handoff request keeps the owner identity in a Claude terminal"
+- A lead-switch handoff never types into the old terminal and first takes the owner round finished there, even during warmup. The file includes only proved owner messages of this pane and session and roles bound to this pane — test: `tests/cross-cli-main-wiring.test.cjs` › "an owner turn completed in the old terminal during prewarm is included before switching"; test: `tests/cross-cli-main-wiring.test.cjs` › "the handoff pairs only this pane and session and includes the owner turn finished during warmup"; test: `tests/cross-cli-main-wiring.test.cjs` › "an owner quoting the handoff request keeps the owner identity in a Claude terminal"
 - Recent run facts are scoped to the project and supplement durable facts for the matching run, session or message. Replayed provenance changes only the displayed sender — test: `tests/subagent-feed.test.cjs` › "resume replays identifier provenance from the project record and late input facts never change completion or review"
 
 ## Not ours

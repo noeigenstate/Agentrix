@@ -21,6 +21,10 @@ function registerIpc({ handle, router, settings, claude, remoteModels }) {
     assert(id(terminalId) && adapterOf(agent)?.nativePolicy.historyList);
     return router.history(terminalId, { agent, list: true });
   });
+  handle('native:open-previous', (terminalId, changeId) => {
+    assert(id(terminalId) && Number.isSafeInteger(changeId) && changeId > 0);
+    return router.openPrevious(terminalId, changeId);
+  });
   if (remoteModels) handle('native:remote-models', (terminalId, agent) => {
     assert(id(terminalId) && adapterOf(agent)?.nativePolicy.remoteProcessOptions);
     return remoteModels(terminalId, agent);

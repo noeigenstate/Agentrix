@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { isUtf8 } = require('node:buffer');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
@@ -832,13 +833,31 @@ function migrationBackup(sqlite, dbPath, backupDir, version, waitForLock) {
   }
 }
 
-function connectDb(sqlite, dbPath, readOnly, waitForLock) {
-  const timeout = waitForLock ? BUSY_TIMEOUT : 0;
-  const db = new sqlite.DatabaseSync(dbPath, { readOnly, timeout });
-  try { db.exec('PRAGMA busy_timeout = ' + timeout); }
-  catch (error) { db.close(); throw error; }
+function setLockWait(db, waitForLock) {
+  db.exec('PRAGMA busy_timeout = ' + (waitForLock ? BUSY_TIMEOUT : 0));
   db.waitForLock = waitForLock;
+}
+
+function waitForMemoryWrite(db, action) {
+  if (db.waitForLock !== false) return action();
+  // Give these synchronous operations SQLite's bounded wait without changing the shared connection's retry policy.
+  db.exec('PRAGMA busy_timeout = ' + BUSY_TIMEOUT);
+  try { return action(); }
+  finally { db.exec('PRAGMA busy_timeout = 0'); }
+}
+
+function connectDb(sqlite, dbPath, readOnly, waitForLock) {
+  const db = new sqlite.DatabaseSync(dbPath, { readOnly, timeout: waitForLock ? BUSY_TIMEOUT : 0 });
+  try { setLockWait(db, waitForLock); }
+  catch (error) { db.close(); throw error; }
   return db;
+}
+
+function configureWritableDb(db) {
+  if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal' && db.prepare('PRAGMA journal_mode = WAL').get().journal_mode !== 'wal') {
+    throw memoryError('EBUSY', 'Memory database could not switch to WAL');
+  }
+  db.exec('PRAGMA synchronous = FULL');
 }
 
 function migrate(db, version) {
@@ -853,7 +872,7 @@ function initialize(sqlite, dbPath, dir, backupDir, waitForLock) {
     try {
       const version = schemaVersion(db);
       if (version >= SCHEMA_VERSION) return;
-      db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL');
+      configureWritableDb(db);
       runInTx(db, () => {
         if (version > 0) migrationBackup(sqlite, dbPath, backupDir ?? path.join(dir, 'backups'), version, waitForLock);
         migrate(db, version);
@@ -912,12 +931,17 @@ function openMemoryDb(dbPath, {
       db = connectDb(sqlite, dbPath, false, waitForLock);
     }
     db.exec('PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 1000');
-    if (!readOnly) db.exec('PRAGMA synchronous = FULL');
-    if (verify) quickCheck(db);
+    if (!readOnly) configureWritableDb(db);
     const fileIdentity = fs.statSync(dbPath, { bigint: true });
+    if (verify === true) quickCheck(db);
+    else if (typeof verify === 'function') verify(db, fileIdentity);
     Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
-    if (!readOnly) runInTx(db, () => db.exec(RUN_FACTS));
-    if (!readOnly && existing) db.repairedInputs = require('./write.cjs').repairClaudeBackfills(db);
+    if (!readOnly && !hasRunFacts(db)) runInTx(db, () => db.exec(RUN_FACTS));
+    if (!readOnly && existing) {
+      const writer = require('./write.cjs');
+      db.repairedInputs = writer.repairClaudeBackfills(db);
+      db.repairedReplies = writer.repairTranscriptReplies(db);
+    }
     if (!readOnly && drain && spoolDir && hasPending(spoolDir)) {
       const { applySpoolOperation } = require('./write.cjs');
       db.spoolResult = drainSpool(db, spoolDir, (op, payload) => applySpoolOperation(db, op, payload));
@@ -980,6 +1004,10 @@ function hasPending(dir) {
   try { return filesIn(path.join(dir, 'pending-writes')).length > 0; } catch { return false; }
 }
 
+const quarantinedWrites = dir => path.join(dir, 'quarantined-writes');
+const recoveryOrphans = dir => path.join(dir, 'recovery-writes', 'orphaned');
+const allowMissingTimelineRun = Symbol('allowMissingTimelineRun');
+
 function rememberWrite(db, id) {
   const inserted = rowStatement(db, 'INSERT INTO memory_writes(id) VALUES (?) ON CONFLICT(id) DO NOTHING RETURNING seq').get(id);
   return inserted?.seq ?? rowStatement(db, 'SELECT seq FROM memory_writes WHERE id=?').get(id).seq;
@@ -998,31 +1026,71 @@ function archiveWrite(dir, file, seq) {
   }
 }
 
-function replayFiles(db, dir, folder, apply, archive) {
+function readSpoolItem(file) {
+  const contents = fs.readFileSync(file);
+  if (!isUtf8(contents)) throw memoryError('memory.invalid_spool', 'Invalid encoding in memory spool entry');
+  let item;
+  try { item = JSON.parse(contents.toString('utf8')); } catch { throw memoryError('memory.invalid_spool', 'Malformed memory spool entry'); }
+  if (item?.version !== 1 || typeof item.id !== 'string' || !item.id || typeof item.op !== 'string') {
+    throw memoryError('memory.invalid_spool', 'Invalid memory spool entry');
+  }
+  return item;
+}
+
+function quarantineSpoolFile(dir, file) {
+  const folder = quarantinedWrites(dir);
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  fs.renameSync(file, path.join(folder, path.basename(file, '.json') + '-' + randomUUID() + '.json'));
+  syncDirectory(folder);
+  syncDirectory(path.dirname(file));
+}
+
+function replayFiles(db, dir, folders, apply, { archive = false, quarantine = false, settleMissing = false } = {}) {
   let files;
   const result = { applied: 0, failed: 0 };
-  try { files = filesIn(folder); } catch { return { applied: 0, failed: 1 }; }
+  try {
+    files = folders.flatMap(folder => filesIn(folder).map(name => ({ folder, name })));
+    files.sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
+  } catch { return { applied: 0, failed: 1, unreadable: true }; }
   do {
     const failed = [];
-    for (const name of files) {
+    for (const [index, { folder, name }] of files.entries()) {
       const file = path.join(folder, name);
+      const canSettleMissing = settleMissing && failed.length === 0;
       try {
-        const item = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (item.version !== 1 || typeof item.id !== 'string' || typeof item.op !== 'string') throw new Error('Invalid memory spool entry');
+        const item = readSpoolItem(file);
         const { seq, applied } = runInTx(db, () => {
           const known = db.prepare('SELECT seq FROM memory_writes WHERE id=?').get(item.id);
           if (known) return { seq: known.seq, applied: false };
-          apply(item.op, item.payload);
+          const payload = canSettleMissing && item.op === 'appendTimeline' ? { ...item.payload, [allowMissingTimelineRun]: true } : item.payload;
+          apply(item.op, payload);
           return { seq: rememberWrite(db, item.id), applied: true };
         });
         if (archive) archiveWrite(dir, file, seq);
         if (applied) result.applied++;
       } catch (error) {
-        if (error.code !== 'ENOENT') failed.push(name);
+        if (isBusy(error) || error.code === 'EBUSY') {
+          result.failed = failed.length + files.length - index;
+          return result;
+        }
+        if (quarantine && (['memory.invalid_spool', 'memory.invalid_input', 'memory.invalid_path'].includes(error.code)
+          || canSettleMissing && error.code === 'task_missing')) {
+          try {
+            quarantineSpoolFile(dir, file);
+            result.quarantined = (result.quarantined ?? 0) + 1;
+            continue;
+          } catch (moveError) { if (moveError.code === 'ENOENT' && !fs.existsSync(file)) continue; }
+        }
+        if (error.code !== 'ENOENT') failed.push({ folder, name, error });
       }
     }
     result.failed = failed.length;
-    if (failed.length >= files.length) break;
+    if (failed.length >= files.length) {
+      if (failed.some(({ error }) => isCorruption(error))) result.corrupt = true;
+      if (failed.some(({ error }) => error.code === 'memory.db_replaced')) result.replaced = true;
+      if (failed.some(({ error }) => !isStorageError(error))) result.unreadable = true;
+      break;
+    }
     files = failed;
   } while (files.length > 0);
   return result;
@@ -1030,13 +1098,14 @@ function replayFiles(db, dir, folder, apply, archive) {
 
 function drainSpool(db, dir, apply, { archive = true } = {}) {
   if (isUnavailable(db)) return { applied: 0, failed: 0 };
-  const result = replayFiles(db, dir, path.join(dir, 'pending-writes'), apply, archive);
+  // A rebuild can still import dependencies before the live database acknowledges pending files.
+  const result = replayFiles(db, dir, [path.join(dir, 'pending-writes')], apply, { archive, quarantine: true, settleMissing: archive });
   if (result.applied >= 100) checkpointMemoryWal(db);
   return result;
 }
 
 function replayRecoveryWrites(db, dir, apply) {
-  return replayFiles(db, dir, path.join(dir, 'recovery-writes'), apply, false);
+  return replayFiles(db, dir, [path.join(dir, 'recovery-writes'), recoveryOrphans(dir)], apply, { settleMissing: true });
 }
 
 function checkpointMemoryWal(db) {
@@ -1107,8 +1176,9 @@ function projectPath(file) {
 }
 
 module.exports = {
+  allowMissingTimelineRun,
   SCHEMA_VERSION, FULL_COMMIT_ID, isSqliteAvailable, resolveDbPath, resolveCommitId, openMemoryDb, runInTx, spoolWrite, drainSpool, enforceSingleActiveRun,
   acquireInitLock, archiveWrite, batchChangedPaths, bytes, checkpointMemoryWal, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError, isUnavailable, memoryError,
-  checkSelfMemoryWrite, hasRunFacts, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
-  replayRecoveryWrites, rowStatement, syncDirectory, timelineId, updateRow,
+  checkSelfMemoryWrite, hasPending, hasRunFacts, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
+  quarantinedWrites, recoveryOrphans, replayRecoveryWrites, rowStatement, setLockWait, syncDirectory, timelineId, updateRow, waitForMemoryWrite,
 };

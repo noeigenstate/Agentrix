@@ -71,8 +71,21 @@ function createSessionPresentation(host) {
     s.skillSessionId = null;
   }
 
+  function queueRoutingNote(session, project, target, switching) {
+    const { routing, nativeSessions } = host;
+    const change = routing.routingChange(project.id, session.skillSessionId || session.sessionId, session.toldSeats, session.agent, switching);
+    if (!change) return;
+    session.toldSeats = change.table;
+    // The next prompt can arrive after a login check or a newer routing save has stopped the move.
+    session.routingNote = () => {
+      const state = nativeSessions?.switchState?.(session.terminalId);
+      const pending = state?.phase !== 'stable' && state?.fromAgent === session.agent && state?.toAgent === target;
+      return pending ? change.note : change.staying ?? change.note;
+    };
+  }
+
   // Wrappers reread idle shells' notes. Running agents keep the note actually delivered at their launch.
-  function refreshRoutingNotes(leadMoves = new Set()) {
+  function refreshRoutingNotes(leadMoves = new Set(), savedProjectId) {
     const { sessions, store, nativeSessions, routing, report, refreshRemoteRouting, tellRemoteRouting, send, t,
         updateDispatchSeats, updateBootstrapMode, tellMode, adapterOf, updateBootstrapLead, startupNote, READING_NOTE, handoffFile, path, writeFileAtomic } = host;
     const remoteWrites = [], reconcile = new Map();
@@ -87,11 +100,13 @@ function createSessionPresentation(host) {
       // otherwise the seat lookup falls back to the CLI's own default.
       const owns = agent => info?.conductor === true && info.leadAgent === agent;
       const launched = routing.sessionSnapshot?.(project.id, s.skillSessionId || s.nativeSpec?.sessionId || s.sessionId);
-      const moving = project.kind !== 'ssh' && leadMoves.has(project.id) && s.cliActive && !s.agentCommand
-        && s.agent && info?.leadAgent !== s.agent && launched?.configuredLead === s.agent;
+      const moving = !!nativeSessions?.reconcileLead && project.kind !== 'ssh' && leadMoves.has(project.id) && s.cliActive && !s.agentCommand
+        && info?.conductor === true && s.agent && info.leadAgent !== s.agent && launched?.configuredLead === s.agent;
       const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
       const changing = state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
-      if (project.kind !== 'ssh' && (changing || moving)) {
+      const retry = savedProjectId === project.id && state?.outcome === 'failed' && state.fromAgent === s.agent
+        && info?.conductor === true && state.toAgent === info.leadAgent;
+      if (project.kind !== 'ssh' && (changing || moving || retry)) {
         if (!reconcile.has(project.id)) reconcile.set(project.id, new Set());
         if (moving) reconcile.get(project.id).add(s.terminalId);
       }
@@ -99,8 +114,7 @@ function createSessionPresentation(host) {
       const terminalLead = remote => owns('claude') ? routing.terminalLead(project.id, { remote }) : null;
       // A running terminal conductor reads its seats once; a change rides its next prompt, as a mode switch does.
       if (!s.nativeStructured && s.agent === 'claude' && s.cliActive && project.kind !== 'ssh') {
-        const change = routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats, s.agent, !!(moving || changing));
-        if (change) { s.toldSeats = change.table; s.routingNote = change.note; }
+        queueRoutingNote(s, project, info?.leadAgent, !!(moving || changing));
       }
       if (lead) nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast === true }).catch(report);
       if (project.kind === 'ssh') {
@@ -120,7 +134,7 @@ function createSessionPresentation(host) {
       if (s.bootstrapFile) {
         try {
           updateDispatchSeats(s.bootstrapFile, routing.dispatchSeats(project.id) ?? {});
-        if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive && !(info?.conductor && (moving || changing))) tellMode(s, project);
+          if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive && !(info?.conductor && (moving || changing))) tellMode(s, project);
         } catch (error) { report(error); }
         if (s.skillNoteFile || lead && adapterOf(s.agent)?.terminal?.hookSession) {
           try { updateBootstrapLead(s.bootstrapFile, s.nativeStructured ? lead : terminalLead(false)); } catch (error) { report(error); }

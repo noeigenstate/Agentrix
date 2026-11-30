@@ -61,6 +61,21 @@ test('a 1.6.8-shaped database stays at v5 and remains writable by a v5 client af
   finally { reopened.close(); }
 });
 
+test('an open of an upgraded v5 project needs no write lock to check run facts', t => {
+  const { filename } = location(t);
+  openMemoryDb(filename).close();
+  using owner = openMemoryDb(filename);
+  owner.exec('BEGIN IMMEDIATE');
+  const opened = openMemoryDb(filename, { waitForLock: false });
+  try {
+    assert.equal(opened.available, true, opened.error?.message);
+    assert.deepEqual(listRunFacts(opened, { runId: 'empty' }), []);
+  } finally {
+    opened.close();
+    owner.exec('ROLLBACK');
+  }
+});
+
 test('facts retain the full input, deduplicate by identity and read by run or session in time order', t => {
   const db = openMemoryDb(':memory:');
   t.after(() => db.close());

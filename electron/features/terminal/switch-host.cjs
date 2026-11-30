@@ -37,10 +37,8 @@ function createSwitchHost(deps) {
     // whereas unreadable history, a resumed thread or a failed reader must still remain unknown.
     const empty = s.agent === 'claude' && s.claudeSessionSource === 'startup' && s.claudeTranscript?.missing === true
       && !s.claudeResumeId && !session.spec?.hasHistory && !s.activityInputAt;
-    const { leadHandoffActivity: handoff, cliState: cli } = s;
-    // An idle observation before we wrote the system request cannot settle that request.
-    const idle = cli?.sessionId === s.sessionId && cli.state === 'idle' && (!handoff || handoff.settled || cli.updatedAt > handoff.at
-      || cli.updatedAt === handoff.at && cli.revision !== handoff.revision);
+    const cli = s.cliState;
+    const idle = cli?.sessionId === s.sessionId && cli.state === 'idle';
     const state = s.status === 'exited' || !s.cliActive ? 'stopped' : idle ? 'idle' : 'working';
     return { state,
       pending: !!s.needsInput || !!s.nativeInputRequests?.size || s.promptQueue?.list().some(item => item.state === 'queued'),
@@ -123,7 +121,7 @@ function createSwitchHost(deps) {
       const found = store.findTerminal(id);
       if ((owned || !staged && !sessions.has(id)) && found) {
         sessions.set(id, old); nativeSpecs.set(id, old.nativeSpec);
-        if (restore && found.record?.restore !== restore) {
+        if (restore && found.record?.restore !== restore && found.record?.restore?.agent !== old.agent) {
           const sourceRestore = { threadId: null, nativeTransport: null, interrupted: false, ...restore };
           // Routing may replace or cancel the pending switch while this terminal warms up.
           delete sourceRestore.pendingLeadSwitch;
@@ -141,19 +139,20 @@ function createSwitchHost(deps) {
       Object.assign(spec, { sessionId: staged.sessionId, bootstrapFile: staged.bootstrapFile, env: staged.usageEnv || spec.env });
       setHandoffNote(staged, spec);
       await waitForTerminal(staged, spec, currentChange, deadline);
-      return { session: { identity: staged, path: 'terminal', spec }, cancel,
+      const ready = () => sessions.get(id) === staged && staged.status !== 'exited' && !staged.error
+        && !staged.switchCliExited && readyForSwitch(staged, spec) === spec.providerSessionId;
+      return { session: { identity: staged, path: 'terminal', spec }, cancel, ready,
         send: input => sendQuotaInput(staged, input, currentChange),
-        commit() {
-          if (!currentChange() || sessions.get(id) !== staged || staged.status === 'exited' || staged.error || readyForSwitch(staged, spec) !== spec.providerSessionId) {
-            throw new Error('terminal_agent_exited');
-          }
+        commit(options = transition) {
+          if (!currentChange() || !ready()) throw new Error('terminal_agent_exited');
           retainAgentState(staged, old);
           if (nativeSpecs.get(id) === old.nativeSpec) nativeSpecs.delete(id);
           delete staged.switchPreviousHost;
           delete staged.switchLaunch;
           store.setRestore(id, { terminal: true, codex: true, agent: spec.agent, threadId: spec.providerSessionId, nativeTransport: null,
             ...(transition.crossProvider && { interrupted: false, cwd: staged.agentCwd || spec.cwd }) });
-          if (transition.discardBackground) staged.completionWork?.discardBackground?.();
+          if (options.discardBackground) staged.completionWork?.discardBackground?.();
+          deps.bindDispatchInbox?.(staged, store.findTerminal(id)?.project);
           committed = true; broadcast();
         } };
     } catch (error) { cancel(); throw error; }

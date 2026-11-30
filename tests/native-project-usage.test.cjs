@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { PassThrough, Writable } = require('node:stream');
 const { test } = require('node:test');
-const { readAgyAccount, remoteAgyLimits } = require('../electron/features/agy-acp/usage.cjs');
+const { readAgyAccount, agyAccountLimits, remoteAgyLimits } = require('../electron/features/agy-acp/usage.cjs');
 const { readClaudeAccountCache } = require('../electron/features/agents/agent-usage.cjs');
 const { readClaudeAccount } = require('../electron/features/agents/claude-account-usage.cjs');
 const { CodexAccountUsage, readCodexAccount } = require('../electron/features/agents/codex-account-usage.cjs');
@@ -65,7 +65,7 @@ function codexPeer(requests, nextRead) {
   });
 }
 
-function agyPeer(launches, read) {
+function agyPeer(launches, read, version = '1.5.18') {
   return options => readAgyAccount({ ...options, locate: () => 'fake-agy',
     spawnProcess(file, args) {
       assert.equal(file, 'fake-agy');
@@ -73,10 +73,10 @@ function agyPeer(launches, read) {
       const child = new EventEmitter();
       child.stdout = new PassThrough();
       const reply = output => { child.stdout.end(Buffer.from(output)); child.emit('close', 0); };
-      if (args[0] === '--version') queueMicrotask(() => reply('agy 1.5.18'));
+      if (args[0] === '--version') queueMicrotask(() => reply(`agy ${version}`));
       else {
         read.started.resolve();
-        void read.reply.promise.then(() => reply(JSON.stringify({
+        void read.reply.promise.then(result => reply(JSON.stringify(result ?? {
           status: 'SUCCESS', num_turns: 0, email: 'fixture-email', command: { name: 'usage', data: { groups: [{ buckets: [
             { id: 'gemini-5h', window: '5h', remaining_fraction: 0.75, reset_time: new Date(reset).toISOString() },
           ] }] } },
@@ -195,6 +195,21 @@ test('Claude does not give a custom project the direct reading from an official 
   assert.deepEqual(seen, [65, 65], 'custom route sees only the disk cache, before and after its route check');
   assert.equal(percent(await accounts.read(official, options)), 18);
   assert.equal(requests, 1);
+});
+
+test('a failed agy quota read reaches native:usage with a safe reason', async t => {
+  const directory = await fixture(t), probe = gate();
+  const readAgy = agyPeer([], probe, '1.5.20');
+  const native = nativeUsage(directory, { usageInputs: async () => ({
+    limits: { agy: agyAccountLimits(await readAgy({ cwd: directory, env: { HOME: directory } })) },
+  }) });
+  t.after(() => native.close());
+  const reading = native.read('p');
+  await probe.started.promise;
+  probe.reply.resolve({ status: 'ERROR', error: 'quota request failed (HTTP 403)', email: 'fixture-email' });
+  const agy = (await reading).agents.agy;
+  assert.deepEqual([agy.limits.state, agy.limits.reason, agy.limits.limitsById], ['unavailable', '额度服务返回错误（HTTP 403）。', {}]);
+  assert.doesNotMatch(JSON.stringify(agy), /fixture-email|quota request failed/);
 });
 
 test('SSH agy keeps the original reading on a failed refresh, masks its passed window and isolates replacement channels', async t => {

@@ -1,6 +1,7 @@
 const { execFile: runFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { promisify } = require('node:util');
+const { waitForMemoryWrite } = require('./db.cjs');
 const { createMemoryWriter, latestCiChecks } = require('./write.cjs');
 
 const exec = promisify(runFile);
@@ -79,6 +80,10 @@ async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMe
     '--format=commit:%H%x00%P%x00%ct%x00%s', '--raw', '--numstat', '--no-abbrev', '--no-relative', '--no-ext-diff', '--no-textconv',
     '--find-renames', '--find-copies', '-z', head, ...(previous ? ['^' + previous] : []), '--']);
   const changes = commitsOf(output, branch);
+  return waitForMemoryWrite(db, () => storeCommits(db, writer, changes, key, head));
+}
+
+function storeCommits(db, writer, changes, key, head) {
   const existing = db.prepare('SELECT id FROM changes WHERE commit_sha = ?');
   let added = 0;
   for (const change of changes) {
@@ -164,10 +169,12 @@ async function syncGitHubCi(db, repoRoot, { sha, limit = 10, execFile = exec, wr
       started_at: dateOf(run.startedAt), finished_at: status === 'running' ? null : at,
       summary: [run.conclusion, ...jobs].filter(Boolean).join('\n') });
   }
-  const checksAdded = rows.length ? writer.recordChecks(rows) : 0;
-  if (typeof checksAdded !== 'number') return { available: false, checksAdded: 0, reason: checksAdded?.reason || 'memory_write_failed' };
-  const deferred = rows.length && updateTaskFromCi(db, writer, commit, rows, runs.length === rows.length);
-  return { available: true, checksAdded, ...(deferred && { reason: 'ci_task_update_deferred' }) };
+  return waitForMemoryWrite(db, () => {
+    const checksAdded = rows.length ? writer.recordChecks(rows) : 0;
+    if (typeof checksAdded !== 'number') return { available: false, checksAdded: 0, reason: checksAdded?.reason || 'memory_write_failed' };
+    const deferred = rows.length && updateTaskFromCi(db, writer, commit, rows, runs.length === rows.length);
+    return { available: true, checksAdded, ...(deferred && { reason: 'ci_task_update_deferred' }) };
+  });
 }
 
 module.exports = { syncNewCommits, syncGitHubCi };

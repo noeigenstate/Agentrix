@@ -1,6 +1,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const {
-  FULL_COMMIT_ID, archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError, normalizeTimelineKind, prefixBytes,
+  FULL_COMMIT_ID, allowMissingTimelineRun, archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
+  normalizeTimelineKind, prefixBytes,
   projectPath, rememberWrite, resolveCommitId, rowStatement, runInTx, spoolWrite, timelineId, updateRow,
 } = require('./db.cjs');
 
@@ -9,7 +10,7 @@ const END_COLUMNS = 'answer_source exit_code end_reason active_ms input_tokens c
 const CHECK_COLUMNS = 'task_id run_id change_id commit_sha exit_code ci_run_id ci_job_name ci_url actor_seat actor_model started_at finished_at';
 const CHANGE_COLUMNS = 'task_id run_id commit_sha parent_sha branch commit_subject out_of_scope_count supersedes_id committed_at';
 const BUG_COLUMNS = 'found_by_seat found_by_model found_in_run_id found_in_check_id fixed_by_task_id fixed_by_change_id fixed_by_commit verified_by_check_id';
-const TIMELINE_COLUMNS = 'speaker_seat speaker_agent speaker_model provider_session_id turn_id task_id run_id title supersedes_id';
+const TIMELINE_COLUMNS = 'speaker_seat speaker_agent speaker_model provider_session_id turn_id title supersedes_id';
 const STARTED = new Set(['running', 'waiting', 'blocked']);
 const UNREADY_FOR_VERIFICATION = new Set(['queued', 'running', 'cancelled']);
 const VERIFIED_REALIZATIONS = new Set(['verified_local', 'verified_ci', 'accepted']);
@@ -173,11 +174,14 @@ function createRun(db, context, input) {
   return { run_id: id, task_id: taskId };
 }
 
-function runTaskEvent(db, context, run, kind, status, note, actor) {
+function runTaskEvent(db, context, run, kind, status, note, actor, importedFinish) {
   const task = hadRecord(db, 'tasks', run.task_id);
-  const writable = task.status === 'queued' || STARTED.has(task.status);
+  const writable = importedFinish
+    ? ['planned', 'queued'].includes(importedFinish.from_status) || STARTED.has(importedFinish.from_status)
+    : task.status === 'queued' || STARTED.has(task.status);
+  const taskMovedOn = importedFinish && rowStatement(db, 'SELECT 1 FROM task_events WHERE task_id=? AND seq>? LIMIT 1').get(task.id, importedFinish.seq);
   taskEvent(db, task, {
-    id: context.id, at: context.at, kind, status: writable && status ? status : task.status, ref: run.id, note, run, actor,
+    id: context.id, at: context.at, kind, status: writable && !taskMovedOn && status ? status : task.status, ref: run.id, note, run, actor,
   });
 }
 
@@ -361,10 +365,27 @@ function transitionTask(db, context, actor, input) {
   taskEvent(db, task, { id: row.id ?? context.id, at: stamp(row.occurred_at, context.at), kind, ref, status: row.status, realized, run, actor, note: row.note });
 }
 
-function linkedRun(db, row) {
+function acceptTask(db, context, input) {
+  let { taskId, outcome, evidenceId, note } = input ?? {};
+  if (typeof taskId !== 'string' || !['passed', 'sent-back'].includes(outcome)) fail('invalid_input', 'Invalid task acceptance');
+  if (!getRow(db, 'tasks', taskId)) throw memoryError('task_missing', '任务不存在。');
+  if (evidenceId) {
+    if (!provesOwnerTaskAction(db, evidenceId, taskId, outcome)) throw memoryError('owner_evidence_required', '验收依据须为已确认的主人发言或评分。');
+  } else {
+    evidenceId = 'grade:' + context.id;
+    appendTimeline(db, context, { id: evidenceId, task_id: taskId, kind: 'owner_acceptance', speaker_kind: 'owner', provenance: 'grade_ipc',
+      body: note ?? (outcome === 'passed' ? '通过' : '打回'), metadata: { outcome } });
+  }
+  const status = outcome === 'passed' ? 'accepted' : 'changes_requested';
+  transitionTask(db, context, { kind: 'owner' }, { task_id: taskId, status, realized_state: outcome === 'passed' ? 'accepted' : 'regressed',
+    evidence_kind: 'owner_grade', evidence_ref: evidenceId, note });
+  return { available: true, taskId, status };
+}
+
+function linkedRun(db, row, allowMissing = false) {
   if (row.run_id == null) return null;
-  const run = hadRecord(db, 'runs', row.run_id);
-  if (row.task_id != null && row.task_id !== run.task_id) fail('conflicting_record', 'Run and task do not match');
+  const run = allowMissing ? getRow(db, 'runs', row.run_id) : hadRecord(db, 'runs', row.run_id);
+  if (run && row.task_id != null && row.task_id !== run.task_id) fail('conflicting_record', 'Run and task do not match');
   return run;
 }
 
@@ -500,10 +521,19 @@ function recordTaskRegression(db, at, run) {
   });
 }
 
+function detachedFinishWithoutHandback(db, run) {
+  if (run.ended_at == null || run.origin_source !== 'live') return null;
+  return rowStatement(db, `SELECT imported.seq,imported.from_status FROM task_events imported
+    WHERE imported.run_id=? AND imported.actor_kind='legacy' AND imported.evidence_kind='legacy_import' AND imported.from_status IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM task_events written WHERE written.run_id=imported.run_id AND written.actor_kind='system'
+        AND written.evidence_kind IN ('finish_role','worker_exit','scope_violation','permission_refusal','worker_error','stop_signal'))`).get(run.id);
+}
+
 function finalizeRun(db, context, input) {
   const row = shape(input), recorded = hadRecord(db, 'runs', row.run_id ?? row.id), task = hadRecord(db, 'tasks', recorded.task_id);
   if (row.task_id != null && row.task_id !== task.id) fail('conflicting_record', 'Run and task do not match');
-  if (recorded.ended_at != null) {
+  const importedFinish = detachedFinishWithoutHandback(db, recorded);
+  if (recorded.ended_at != null && !importedFinish) {
     const answer = row.answer_text ?? row.answer, reason = row.end_reason ?? row.reason;
     if (answer != null && answer !== recorded.answer_text || reason != null && reason !== recorded.end_reason) {
       fail('run_already_finalized', 'A finalized run needs a new record to correct its evidence');
@@ -551,7 +581,7 @@ function finalizeRun(db, context, input) {
   const evidence = {
     scope: 'scope_violation', permission: 'permission_refusal', killed: 'stop_signal', exit: answerSource === 'finish-role' ? 'finish_role' : 'worker_exit',
   }[reason] ?? 'worker_error';
-  runTaskEvent(db, at, run, evidence, status, row.note, { kind: 'system', seat: run.seat, model: run.observed_model });
+  runTaskEvent(db, at, run, evidence, status, row.note, { kind: 'system', seat: run.seat, model: run.observed_model }, importedFinish);
   recordTaskRegression(db, ended, run);
   return { change_id: result?.change_id ?? null, checks_written: checksWritten };
 }
@@ -779,21 +809,23 @@ function repairTimelineRow(db, row, patch, copyId) {
   } finally { db.exec("DELETE FROM meta WHERE key='memory.reconcile_timeline'"); }
 }
 
-function mergeTimelineCopy(db, kept, copy) {
+function mergeTimelineCopy(db, kept, copy, fields = {}) {
   const meta = roundMetadata(kept), archived = roundMetadata(copy), isLegacy = kept.kind === 'legacy_round';
   const body = isLegacy ? copy.body : kept.body || copy.body;
   const files = JSON.stringify([...new Set([...JSON.parse(kept.files_json), ...JSON.parse(copy.files_json)])]);
   const capture = { ...meta.roundCapture };
+  for (const key of Object.keys(fields)) if (!Object.hasOwn(capture, key)) capture[key] = kept[key];
   if (body !== kept.body && !Object.hasOwn(capture, 'body')) capture.body = kept.body;
   if (files !== kept.files_json) capture.files_json ??= kept.files_json;
   const evidence = {
     id: copy.id, at: copy.occurred_at, agent: copy.speaker_agent, model: copy.speaker_model, provenance: copy.provenance,
+    ...(copy.provenance === 'transcript_backfill' && { turn_id: copy.turn_id }),
     metadata: archived, files: JSON.parse(copy.files_json),
   };
   if (isLegacy || !body.includes(copy.body)) evidence.body = copy.body;
   if (isLegacy) meta.possiblyTruncatedAt4000 = archived.possiblyTruncatedAt4000;
   const metadata = { ...meta, roundCapture: capture, archivedReplies: [...(meta.archivedReplies ?? []), evidence] };
-  return repairTimelineRow(db, kept, { body, files_json: files, metadata_json: JSON.stringify(metadata) }, copy.id);
+  return repairTimelineRow(db, kept, { ...fields, body, files_json: files, metadata_json: JSON.stringify(metadata) }, copy.id);
 }
 
 function registerLegacyReply(db, id, key) {
@@ -962,14 +994,57 @@ function reconcileClaudeBackfills(db, observed) {
   return repaired;
 }
 
-const claudeBackfillRepair = 'memory.claude_queue_backfill_repaired';
-function repairClaudeBackfills(db) {
+function repairTimelineOnce(db, key, repair) {
   const marked = rowStatement(db, 'SELECT 1 FROM meta WHERE key=?');
-  if (marked.get(claudeBackfillRepair)) return 0;
+  if (marked.get(key)) return 0;
   return runInTx(db, () => {
-    if (marked.get(claudeBackfillRepair)) return 0;
-    const repaired = reconcileClaudeBackfills(db);
-    insertRow(db, 'meta', { key: claudeBackfillRepair, value: '1', updated_at: Date.now() });
+    if (marked.get(key)) return 0;
+    const repaired = repair(db);
+    insertRow(db, 'meta', { key, value: '1', updated_at: Date.now() });
+    return repaired;
+  });
+}
+
+function repairClaudeBackfills(db) {
+  return repairTimelineOnce(db, 'memory.claude_queue_backfill_repaired', reconcileClaudeBackfills);
+}
+
+const transcriptReplyRows = "kind='orchestrator_reply' AND provenance='transcript_backfill' AND speaker_kind IN ('orchestrator','unknown')"
+  + " AND provider_session_id<>'' AND body<>'' AND occurred_at IS NOT NULL";
+const backfilledReply = row => replyObservation(row) && row.provenance === 'transcript_backfill' && ['orchestrator', 'unknown'].includes(row.speaker_kind)
+  && row.provider_session_id && row.body && Number.isSafeInteger(row.occurred_at);
+
+function sameBackfilledReply(kept, copy) {
+  // A transcript tail can start after the opening prompt, so its derived turn ID can change on restore.
+  return backfilledReply(kept) && backfilledReply(copy) && kept.provider_session_id === copy.provider_session_id
+    && kept.occurred_at === copy.occurred_at && kept.body === copy.body && sameTimelineScope(kept, { ...copy, turn_id: null });
+}
+
+function backfilledReplyPeers(db, row) {
+  return rowStatement(db, `SELECT * FROM timeline WHERE ${transcriptReplyRows} AND provider_session_id=? AND occurred_at=? AND body=? ORDER BY seq`)
+    .all(row.provider_session_id, row.occurred_at, row.body);
+}
+
+function mergeBackfilledReply(db, kept, copy) {
+  const fields = Object.fromEntries(['speaker_agent', 'speaker_model', 'task_id', 'run_id']
+    .filter(key => kept[key] == null && copy[key] != null).map(key => [key, copy[key]]));
+  return mergeTimelineCopy(db, kept, copy, fields);
+}
+
+function repairTranscriptReplies(db) {
+  return repairTimelineOnce(db, 'memory.transcript_reply_duplicates_repaired', () => {
+    const groups = db.prepare(`SELECT provider_session_id,occurred_at,body FROM timeline WHERE ${transcriptReplyRows}
+      GROUP BY provider_session_id,occurred_at,body HAVING count(*)>1`).all();
+    let repaired = 0;
+    for (const group of groups) {
+      const canonical = [];
+      for (const copy of backfilledReplyPeers(db, group)) {
+        const candidates = canonical.filter(kept => sameBackfilledReply(kept, copy));
+        if (candidates.length !== 1) { canonical.push(copy); continue; }
+        canonical[canonical.indexOf(candidates[0])] = mergeBackfilledReply(db, candidates[0], copy);
+        repaired++;
+      }
+    }
     return repaired;
   });
 }
@@ -1002,6 +1077,7 @@ function replayTimeline(db, prior, entry, hasTime) {
   const { roundCapture, archivedReplies, ...meta } = roundMetadata(prior);
   const original = roundCapture ? { ...prior, ...roundCapture, metadata_json: JSON.stringify(meta) } : prior;
   const alias = prior.id !== entry.id;
+  if (alias && hasTime && sameBackfilledReply(prior, entry)) return prior;
   const terminalReplay = !alias && providerAgent(entry.speaker_agent) && entry.provider_session_id && entry.id.startsWith(terminalInputPrefix(entry));
   // A tail read can begin mid-turn, and the restored terminal has its own ID. The transcript ID still names the same input.
   const observation = terminalReplay && prior.turn_id != null ? { ...entry, turn_id: prior.turn_id } : entry;
@@ -1026,22 +1102,23 @@ function provisionalInput(db, entry, id, canonicalId) {
 
 function appendTimeline(db, context, input) {
   const row = shape(input), id = row.id ?? context.id;
-  const run = linkedRun(db, row);
+  const run = linkedRun(db, row, context[allowMissingTimelineRun]);
   const speaker = row.speaker_kind ?? 'unknown', kind = normalizeTimelineKind(row.kind, speaker, row.provenance);
   if (kind === 'session_input' && speaker !== 'unknown') fail('invalid_input', 'A session input requires an unconfirmed speaker');
   const entry = {
     ...pick(row, TIMELINE_COLUMNS), id, kind, speaker_kind: speaker,
-    task_id: row.task_id ?? run?.task_id ?? null, body: typeof row.body === 'string' ? row.body : text(row.body, 'Timeline body'),
+    task_id: row.task_id ?? run?.task_id ?? null, run_id: run?.id ?? null,
+    body: typeof row.body === 'string' ? row.body : text(row.body, 'Timeline body'),
     files_json: JSON.stringify(array(row.files_json ?? row.files).map(repoPath)),
     metadata_json: JSON.stringify(decoded(row.metadata_json) ?? row.metadata ?? {}),
     provenance: row.provenance, occurred_at: stamp(row.occurred_at ?? row.at, context.at), recorded_at: stamp(row.recorded_at, context.at),
   };
   if (entry.supersedes_id) entry.supersedes_id = timelineId(db, entry.supersedes_id);
-  const canonicalId = timelineId(db, id);
+  const canonicalId = timelineId(db, id), at = row.occurred_at ?? row.at;
   const receiptId = row.provisional_id == null ? null : text(row.provisional_id, 'Receipt ID');
   const receipt = receiptId ? provisionalInput(db, entry, receiptId, canonicalId) : null;
   let stored = getRow(db, 'timeline', canonicalId);
-  if (stored) stored = replayTimeline(db, stored, entry, row.occurred_at != null || row.at != null);
+  if (stored) stored = replayTimeline(db, stored, entry, at != null);
   if (receipt && receipt.id !== stored?.id) {
     const final = stored ?? entry, patch = inputPatch(receipt, final, { alias: true, final });
     if (!patch) fail('conflicting_record', 'The receipt does not match this transcript input');
@@ -1053,6 +1130,10 @@ function appendTimeline(db, context, input) {
     stored = getRow(db, 'timeline', id);
     if (replyObservation(entry) && /^(?:terminal|native):.*:reply$/.test(id)) stored = reconcileLiveReply(db, stored);
     else if (missingTerminalAgent.test(id)) stored = fixTerminalAgent(db, stored, onlyAgent(timelineInTurn(db, stored).map(peer => peer.speaker_agent)));
+    if (Number.isSafeInteger(at) && at === stored.occurred_at && backfilledReply(stored)) {
+      const matches = backfilledReplyPeers(db, stored).filter(peer => peer.seq < stored.seq && sameBackfilledReply(peer, stored));
+      if (matches.length === 1) { stored = mergeBackfilledReply(db, matches[0], stored); inserted = false; }
+    }
   }
   if (claudeQueueObservation(stored) && reconcileClaudeBackfills(db, stored)) {
     stored = getRow(db, 'timeline', timelineId(db, id));
@@ -1143,8 +1224,12 @@ function recordRunFact(db, fact) {
 
 const operations = {
   planTask: plan, createRun, confirmRun, updateRunWait, updateMyTask, transitionTask, finalizeRun, recordChange, linkCommit, recordChecks,
-  reportBug, updateBug, appendTimeline, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
-  run_fact: (db, _payload, fact) => recordRunFact(db, fact),
+  reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
+  run_fact: (db, _payload, fact) => {
+    const result = recordRunFact(db, fact);
+    if (result.dropped) fail('invalid_spool', 'Invalid run fact');
+    return result;
+  },
 };
 
 function applySpoolOperation(db, op, payload) {
@@ -1201,5 +1286,5 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
 
 module.exports = {
   createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds, repairClaudeBackfills,
-  recordRunFact, runFactRow, runFactTypes,
+  repairTranscriptReplies, recordRunFact, runFactRow, runFactTypes,
 };

@@ -333,6 +333,11 @@ export type CodexVia = 'path' | 'npm-shim' | 'npm-vendor' | 'npm-hoisted' | 'npm
 export type CodexAgentState = { installed: boolean; version?: string | null; via?: CodexVia; fileShown?: string; reason?: Reason; scan?: 'running' | 'done' | 'partial' };
 export type AgyAgentState = { installed: boolean; version?: string | null; fileShown?: string; reason?: 'not_found' | 'unreadable' | 'too_old' | null };
 export type AgentsState = { codex: CodexAgentState; claude: ClaudeAgentState; agy: AgyAgentState; npm: boolean; installing: AgentProvider | null; message: string; error: string };
+// A CLI's published release and the owner's update (electron/features/updates/cli-updates.cjs). `check` is 'off' in isolated
+// profiles and 'unsupported' for a CLI with no published version to read; `error` and `command` are a failed or refused update.
+export type CliUpdate = { check: 'off' | 'unsupported' | 'pending' | 'checking' | 'done' | 'failed'; latest: string | null; checkedAt: number | null;
+  updating: boolean; error: string | null; command: string | null; message: string | null };
+export type CliUpdatesState = Record<AgentProvider, CliUpdate>;
 export type FilePreview = { path: string; name: string; size: number; modifiedAt: number; revision: string } & (
   { kind: 'text'; content: string; page: TextPage } | { kind: 'unsupported'; reason: string }
   | { kind: 'image' | 'video'; mimeType: string; url: string; previewId: string }
@@ -390,6 +395,7 @@ type Bridge = {
   nativeSession: {
     start(terminalId: string, options: { agent: AgentProvider; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
     resume(terminalId: string, options: { agent: AgentProvider; sessionId?: string }): Promise<Result<{ runtimeSessionId: string }>>;
+    openPrevious(terminalId: string, changeId: number): Promise<Result<string>>;
     history(terminalId: string, agent: AgentProvider): Promise<Result<NativeHistorySession[]>>;
     remoteModels(terminalId: string, agent: AgentProvider): Promise<Result<Pick<SeatModel, 'model' | 'label' | 'efforts' | 'defaultEffort' | 'fast' | 'isDefault'>[]>>;
     send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[]): Promise<Result<unknown>>;
@@ -416,6 +422,10 @@ type Bridge = {
   installAgent(agent: AgentProvider): Promise<Result<AgentsState>>;
   openNode(): Promise<Result<void>>;
   onAgents(callback: (state: AgentsState) => void): () => void;
+  getCliUpdates(): Promise<Result<CliUpdatesState>>;
+  checkCliUpdates(): Promise<Result<CliUpdatesState>>;
+  updateCli(agent: AgentProvider): Promise<Result<CliUpdatesState>>;
+  onCliUpdates(callback: (state: CliUpdatesState) => void): () => void;
   getUpdateState(): Promise<Result<AppUpdateState>>;
   checkForUpdates(): Promise<Result<AppUpdateState>>;
   setUpdateChannel(channel: 'stable' | 'beta', agreementVersion?: string): Promise<Result<AppUpdateState>>;

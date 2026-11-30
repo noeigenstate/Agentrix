@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   nativeSession: {
     start: (terminalId, options) => ipcRenderer.invoke('native:start', terminalId, options),
     resume: (terminalId, options) => ipcRenderer.invoke('native:resume', terminalId, options),
+    openPrevious: (terminalId, changeId) => ipcRenderer.invoke('native:open-previous', terminalId, changeId),
     history: (terminalId, agent) => ipcRenderer.invoke('native:history', terminalId, agent),
     remoteModels: (terminalId, agent) => ipcRenderer.invoke('native:remote-models', terminalId, agent),
     send: (terminalId, runtimeSessionId, clientMessageId, text, images) => ipcRenderer.invoke('native:send', terminalId, runtimeSessionId, clientMessageId, text, images),
@@ -44,6 +45,10 @@ contextBridge.exposeInMainWorld('agentrix', {
   installAgent: agent => ipcRenderer.invoke('agents:install', agent),
   openNode: () => ipcRenderer.invoke('agents:open-node'),
   onAgents: callback => listen('agents:changed', callback),
+  getCliUpdates: () => ipcRenderer.invoke('cli-updates:state'),
+  checkCliUpdates: () => ipcRenderer.invoke('cli-updates:check'),
+  updateCli: agent => ipcRenderer.invoke('cli-updates:update', agent),
+  onCliUpdates: callback => listen('cli-updates:changed', callback),
   getUpdateState: () => ipcRenderer.invoke('updates:state'),
   checkForUpdates: () => ipcRenderer.invoke('updates:check'),
   setUpdateChannel: (channel, agreementVersion) => ipcRenderer.invoke('updates:set-channel', channel, agreementVersion),

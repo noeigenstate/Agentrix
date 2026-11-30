@@ -25,6 +25,9 @@
 .has-terminals .native-path-note { top: 40px; }
 .native-path-summary { display: flex; align-items: center; gap: 8px; padding-left: 12px; }
 .native-path-summary > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.native-path-note.is-switch-complete { border-color: transparent; box-shadow: none; }
+.native-path-note.is-switch-complete .native-path-summary { color: var(--text-2); }
+.native-path-note.is-switch-complete .text-button { flex: none; }
 .native-path-note .icon-button { flex: none; width: 32px; height: 32px; border-radius: 50%; }
 .native-unsent { min-width: 0; padding: 8px 12px; border-top: 1px solid var(--divider); }
 .native-unsent summary { cursor: pointer; min-height: 32px; }
@@ -35,7 +38,8 @@
    tasks is a request card, flattened to a section of the note. */
 .native-switch { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .native-tail .native-switch { font-size: calc(12px * var(--reading-text)); }
-.native-path-note .native-switch { flex: 1; padding: 8px 12px 8px 0; color: var(--text-1); }
+.native-path-note .native-switch { flex: 1; padding: 8px 12px 8px 0; white-space: normal; overflow-wrap: anywhere; color: var(--text-1); }
+.native-path-note .button { flex: none; }
 .native-path-note .native-switch-question { margin: 0; border: 0; border-top: 1px solid var(--divider); border-radius: 0 0 12px 12px; box-shadow: none; }
 .native-switch-text { margin: 0 0 12px; color: var(--text-1); overflow-wrap: anywhere; }
 

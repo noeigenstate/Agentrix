@@ -502,8 +502,8 @@
       "targets": [
         "electron/features/memory/write.cjs"
       ],
-      "reason": "The database loads its writer on demand for migrations, Claude input repair and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "8d9b397a3abe3159a5f0b3c262aad90ae57aa4fe86c2a39527e207d87f5aad4a"
+      "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
+      "digest": "3fef488e182578d1824dbb9f2d63f6204848a57773da6fb3168cbf2035fdda0d"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -617,7 +617,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "aca9eb9e435da8e009f778658b30fcc65e71a04e1f41e95302b643b1c25334af",
+      "digest": "10dd438d9dd5fbc8c54be21d90a5b1b20302b96bd4dd1ee716e19f5d841a2dd2",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

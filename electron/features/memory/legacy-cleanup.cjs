@@ -48,9 +48,7 @@ function saveCleanup(db, files) {
 
 async function refreshBackups(db) {
   // Legacy imports have no recovery-write receipts. Both retained text copies must cover the files about to be removed.
-  const options = { pruneRecovery: false };
-  await exportBackupJsonl(db, db.backupDir, options);
-  await exportBackupJsonl(db, db.backupDir, options);
+  await exportBackupJsonl(db, db.backupDir, { pruneRecovery: false, refreshPrevious: true });
 }
 
 async function cleanupLegacyFiles(db, teamDir, files, refreshBackup = () => refreshBackups(db)) {

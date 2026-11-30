@@ -1,12 +1,15 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
-const { openMemoryDb, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
+const { timeoutScale } = require('../scripts/wait.mjs');
+const { archiveWrite, openMemoryDb, SCHEMA_VERSION, spoolWrite } = require('../electron/features/memory/db.cjs');
 const { createMemoryReader, listRunFacts } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter, recordRunFact } = require('../electron/features/memory/write.cjs');
 const { createBackupScheduler, exportBackupJsonl, rebuildFromBackup } = require('../electron/features/memory/backup.cjs');
@@ -42,6 +45,7 @@ for (const generation of ['current', 'previous']) test(`the ${generation} v5 tex
   try {
     assert.equal(recordRunFact(db, fact).added, 1);
     await exportBackupJsonl(db);
+    timeline(createMemoryWriter(db), 'later-generation', 'Recorded after the first snapshot');
     ({ file } = await exportBackupJsonl(db));
   } finally { db.close(); }
   for (const name of ['memory-backup.jsonl', 'memory-backup.1.jsonl']) {
@@ -91,6 +95,100 @@ test('a receipt is pruned only after both retained backups include its write', a
   try {
     assert.deepEqual(restored.prepare("SELECT id FROM timeline WHERE kind='owner_ask' ORDER BY seq").all().map(row => row.id), ['first', 'second', 'third']);
   } finally { restored.close(); }
+});
+
+test('a stalled snapshot releases its SQLite reader and backup lock on deadline', async t => {
+  const { filename, backupDir } = location(t);
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db, { spoolDir: null });
+  timeline(writer, 'large', 'Evidence '.repeat(40_000));
+  const started = Promise.withResolvers(), blocked = Promise.withResolvers();
+  const open = fs.promises.open;
+  const intercept = t.mock.method(fs.promises, 'open', async (...args) => {
+    const fd = await open(...args);
+    if (args[1] !== 'wx') return fd;
+    return { close: () => fd.close(), sync: () => fd.sync(), writeFile(chunk) {
+      started.resolve();
+      return blocked.promise.then(() => fd.writeFile(chunk));
+    } };
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const saving = exportBackupJsonl(db);
+  try {
+    await started.promise;
+    timeline(writer, 'later', 'A write during the stalled read');
+    using checkpoint = new DatabaseSync(filename, { timeout: 0 });
+    assert.equal(checkpoint.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy, 1);
+    t.mock.timers.tick(15_000);
+    const signal = AbortSignal.timeout(2000 * timeoutScale);
+    await assert.rejects(Promise.race([saving, once(signal, 'abort').then(() => assert.fail('Snapshot exceeded its deadline'))]),
+      { code: 'memory.backup_timeout' });
+    assert.equal(checkpoint.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy, 0);
+    assert.equal(fs.existsSync(path.join(backupDir, 'db-init.lock')), false);
+  } finally {
+    blocked.resolve();
+    await saving.catch(() => {});
+    intercept.mock.restore();
+  }
+  const { file } = await exportBackupJsonl(db);
+  assert.match(fs.readFileSync(file, 'utf8'), /A write during the stalled read/);
+});
+
+test('an unchanged export leaves both retained backups in place', async t => {
+  const { filename, backupDir } = location(t);
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db);
+  timeline(writer, 'first', 'Older state');
+  const { file } = await exportBackupJsonl(db);
+  await exportBackupJsonl(db);
+  const previous = path.join(backupDir, 'memory-backup.1.jsonl');
+  assert.equal(fs.existsSync(previous), false);
+  timeline(writer, 'second', 'Newer state');
+  const result = await exportBackupJsonl(db);
+  const retained = [file, previous].map(snapshot => {
+    fs.utimesSync(snapshot, 20, 20);
+    return [fs.readFileSync(snapshot, 'utf8'), fs.statSync(snapshot).mtimeMs];
+  });
+  assert.notEqual(retained[0][0], retained[1][0]);
+  assert.deepEqual(await exportBackupJsonl(db), result);
+  assert.deepEqual([file, previous].map(snapshot => [fs.readFileSync(snapshot, 'utf8'), fs.statSync(snapshot).mtimeMs]), retained);
+});
+
+test('reused recovery sequences move unresolved writes aside without losing them on rebuild', async t => {
+  const { filename, backupDir } = location(t), dir = path.dirname(filename);
+  const recovery = path.join(dir, 'recovery-writes'), orphaned = path.join(recovery, 'orphaned');
+  const run = { run_id: 'unconfirmed-run', task_id: 'later-task' };
+  const id = 'unconfirmed-write';
+  const pending = spoolWrite(dir, 'createRun', { at: 1, id, args: [run] }, id);
+  const evidence = fs.readFileSync(pending);
+  archiveWrite(dir, pending, 1);
+  const [stale] = fs.readdirSync(recovery);
+  const future = spoolWrite(dir, 'planTask', { at: 2, id: 'future', args: [{ title: 'Future write', description: 'No reused sequence' }] }, 'future');
+  archiveWrite(dir, future, 300);
+  {
+    using db = openMemoryDb(filename);
+    const writer = createMemoryWriter(db);
+    timeline(writer, 'one', 'Write with reused sequence');
+    await exportBackupJsonl(db);
+    assert.equal(fs.existsSync(path.join(recovery, stale)), true);
+    timeline(writer, 'two', 'A second state');
+    await exportBackupJsonl(db);
+    assert.equal(fs.existsSync(path.join(recovery, stale)), false);
+    assert.deepEqual(fs.readFileSync(path.join(orphaned, stale)), evidence);
+    assert.ok(fs.readdirSync(recovery).some(name => name.endsWith('-future.json')));
+    writer.planTask({ task_id: run.task_id, title: 'Late dependency', description: 'Restores the unresolved run' });
+  }
+  fs.writeFileSync(filename, 'damaged fixture');
+  const rebuilt = await rebuildFromBackup(filename, backupDir);
+  assert.equal(rebuilt.pendingFailed, 0);
+  using restored = openMemoryDb(filename);
+  assert.equal(restored.prepare('SELECT task_id FROM runs WHERE id=?').get(run.run_id).task_id, run.task_id);
+  assert.ok(restored.prepare('SELECT 1 FROM memory_writes WHERE id=?').get(id));
+  await exportBackupJsonl(restored);
+  assert.equal(fs.existsSync(path.join(orphaned, stale)), true);
+  timeline(createMemoryWriter(restored), 'three', 'One more distinct snapshot');
+  await exportBackupJsonl(restored);
+  assert.equal(fs.existsSync(path.join(orphaned, stale)), false);
 });
 
 test('corrupt databases rebuild from the previous backup plus committed and pending writes', async t => {
@@ -289,7 +387,7 @@ test('the scheduler picks up receipts written by another process before and afte
     await scheduler.flushAll();
     assert.equal(fs.readFileSync(path.join(backupDir, 'memory-backup.1.jsonl'), 'utf8'), before);
     writeElsewhere('Second external task');
-    t.mock.timers.tick(100);
+    // An exit can occur before the next watcher tick.
     await scheduler.flushAll();
     assert.match(fs.readFileSync(file, 'utf8'), /Second external task/);
     assert.equal(fs.readFileSync(path.join(backupDir, 'memory-backup.1.jsonl'), 'utf8'), first);

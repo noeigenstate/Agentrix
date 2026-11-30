@@ -55,11 +55,12 @@ export { groupSummary } from './ResultCard';
 
 // The draft's way across a run-mode switch, bound to this terminal by the grid (this view never reaches the bridge): `offer` states the draft as it
 // is now, `incoming` is a draft the previous session left for this one and `take` hands it over once, `locked` is main holding the draft while
-// the switch goes. Nothing in it is sent from here: undelivered messages come back as unsent for the owner to take, and pictures are only shown.
+// the switch goes. Undelivered messages come back for the owner to take. Carried attachments go with the next send only.
 type HandoffMessage = { clientMessageId: string; text: string; images?: string[] };
+type HandoffDraft = { text: string; images: string[]; undelivered: HandoffMessage[] };
 export type ReadingHandoff = {
-  locked: boolean; offer(draft: { text: string; images: string[]; undelivered: HandoffMessage[] }): void;
-  incoming: object | null; take(): { text: string; images: string[]; undelivered: HandoffMessage[] } | null;
+  locked: boolean; offer(draft: HandoffDraft & { queuedInput?: true }): void;
+  incoming: object | null; take(): HandoffDraft | null;
 };
 
 // Switching to the CLI unmounts the composer; sent messages still belong to that terminal.
@@ -232,7 +233,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     blocked: frame => choiceVisible.current || !!frame && readingState(kind, frame.rows, parseAgentScreen(kind, frame.rows, frame.agentVersion), latestTerminal.current,
       nextCliState(latestSignal.current, latestTerminal.current), frame).waiting, preserveDraft: ownInput, onError });
   const images = native.images;
-  // Reserve remote slots at paste time, so Send can await uploads in order without a stale render's path list.
+  // Reserve file-backed slots before saving, so Send can await them in order.
   const serverPictures = useRef<ServerPicture[]>([]), [, setPictureTick] = useState(0);
   const clearPictures = () => { native.clear(); serverPictures.current = []; setPictureTick(tick => tick + 1); };
   useLayoutEffect(() => { pictureGeneration.current++; serverPictures.current = []; setPictureTick(tick => tick + 1); }, [conversation]);
@@ -900,9 +901,27 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     const next = value.slice(0, at) + text + value.slice(end);
     caret.current = at + text.length; voiceInput.current.edit(next); node?.focus();
   }, { available: () => !voiceInput.current.inputBlocked, sessionId: terminal.sessionId ?? undefined }), [terminal.id, terminal.sessionId]);
+  const attachFilePicture = (file: Blob, src = '') => {
+    const generation = pictureGeneration.current, picture: ServerPicture = { generation, src };
+    serverPictures.current.push(picture);
+    setPictureTick(tick => tick + 1);
+    const retained = () => ownsPicture(generation) && (picture.sent || serverPictures.current.includes(picture));
+    picture.ready = file.arrayBuffer().then(bytes => window.agentrix.saveImage(terminal.id, bytes, file.type)).then(saved => {
+      if (!retained()) return;
+      if (!saved.ok) throw new Error(saved.error);
+      picture.path = saved.value;
+      if (picture.src) rememberPicture(saved.value, picture.src);
+    }).catch(error => { if (retained()) { picture.error = String(error instanceof Error ? error.message : error); if (!sending.current) onError(picture.error); } });
+    if (src) return;
+    void thumbnail(file).catch(() => dataUrl(file)).then(small => {
+      if (!retained()) return;
+      picture.src = small;
+      if (picture.path) rememberPicture(picture.path, small);
+      setPictureTick(tick => tick + 1);
+    }).catch(() => { if (retained()) onError(t('无法读取这张图片。')); });
+  };
   // SSH receives a saved file; the native-picture hook stages local attachments in the CLI.
   const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const generation = pictureGeneration.current;
     const data = event.clipboardData;
     if (data.getData('text/plain')) return;
     const item = [...data.items].find(item => item.kind === 'file' && item.type.startsWith('image/'));
@@ -920,25 +939,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (images.length + serverPictures.current.length >= 4) { onError(t('最多附加 4 张图片，请先移除一张。')); return; }
     // Over SSH the CLI cannot reach this computer's clipboard: the picture goes over as a file on that computer, whose
     // path joins the message when it is sent (serverPictures).
-    if (remote) {
-      const picture: ServerPicture = { generation, src: '' };
-      serverPictures.current.push(picture); setPictureTick(tick => tick + 1);
-      const retained = () => ownsPicture(generation) && (picture.sent || serverPictures.current.includes(picture));
-      picture.ready = file.arrayBuffer().then(bytes => window.agentrix.saveImage(terminal.id, bytes, file.type)).then(saved => {
-        if (!retained()) return;
-        if (!saved.ok) throw new Error(saved.error);
-        picture.path = saved.value;
-        if (picture.src) rememberPicture(saved.value, picture.src);
-      }).catch(error => { if (retained()) { picture.error = String(error instanceof Error ? error.message : error); if (!sending.current) onError(picture.error); } });
-      void thumbnail(file).catch(() => dataUrl(file)).then(small => {
-        if (!retained()) return;
-        picture.src = small;
-        if (picture.path) rememberPicture(picture.path, small);
-        setPictureTick(tick => tick + 1);
-      }).catch(() => { if (retained()) onError(t('无法读取这张图片。')); });
-      return;
-    }
-    native.paste(file);
+    if (remote) attachFilePicture(file);
+    else native.paste(file);
   };
   const shownImages = [...images.map(image => image.src), ...serverPictures.current.map(picture => picture.src)];
   const imageNumbers = native.numbers;
@@ -953,15 +955,35 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // unconfirmed may be in the CLI already, so it is not offered) and those that came unsent from an earlier switch; and what arrives with this
   // session, kept apart from the box until the owner takes it.
   const [kept, setKept] = useState<HandoffMessage[]>([]), [leftImages, setLeftImages] = useState<string[]>([]);
+  const move = terminal.switchState;
+  const fromAnotherCli = !!move?.fromAgent && !!move.toAgent && move.fromAgent !== move.toAgent;
+  const recoverPictures = (sources: string[]) => {
+    const left: string[] = [];
+    for (const src of sources) {
+      if (serverPictures.current.some(picture => picture.src === src)) continue;
+      const header = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(src);
+      if (!header || images.length + serverPictures.current.length >= 4) { left.push(src); continue; }
+      try {
+        const bytes = Uint8Array.from(atob(src.slice(header[0].length)), char => char.charCodeAt(0));
+        attachFilePicture(new Blob([bytes], { type: header[1] }), src);
+      } catch { left.push(src); }
+    }
+    if (left.length) setLeftImages(list => [...list, ...left]);
+  };
   const unwritten = [...kept, ...outbox.filter(message => !message.uncertain).map(message => ({ clientMessageId: `waiting-${message.id}`, text: message.text }))];
-  const offering = JSON.stringify([draft, shownImages, unwritten]);
-  useEffect(() => { handoff?.offer({ text: draft, images: shownImages.filter(Boolean), undelivered: unwritten }); }, [offering, handoff?.offer]);
+  const handoffImages = [...images.map(image => image.original || image.src), ...serverPictures.current.map(picture => picture.src)].filter(Boolean);
+  const awaitingOutbox = outbox.some(message => !message.uncertain);
+  const offering = JSON.stringify([draft, handoffImages, unwritten, awaitingOutbox]);
+  useEffect(() => {
+    handoff?.offer({ text: draft, images: handoffImages, undelivered: unwritten, ...(awaitingOutbox && { queuedInput: true }) });
+  }, [offering, handoff?.offer]);
   useEffect(() => {
     const arrived = !inputBlocked && handoff?.incoming ? handoff.take() : null;
     if (!arrived) return;
     const words = arrived.text.trim() ? { clientMessageId: `draft-${Date.now()}`, text: arrived.text } : null;
     if (words && !draft.trim()) edit(arrived.text);
-    setLeftImages(list => [...list, ...arrived.images, ...arrived.undelivered.flatMap(message => message.images ?? [])]);
+    if (fromAnotherCli) recoverPictures(arrived.images);
+    else setLeftImages(list => [...list, ...arrived.images, ...arrived.undelivered.flatMap(message => message.images ?? [])]);
     // A draft that comes back to the view it left (a switch that failed) is already here: it is shown once, in the box.
     const typed = draft.trim() !== '' && draft.trim() !== arrived.text.trim();
     setKept(list => [...list, ...(words && typed ? [words] : []), ...arrived.undelivered.filter(message => !list.some(held => held.clientMessageId === message.clientMessageId) && !outbox.some(waiting => `waiting-${waiting.id}` === message.clientMessageId))]);
@@ -1063,7 +1085,10 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     {leftImages.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('有 {count} 张图片没有带过来，请重新粘贴', { count: leftImages.length })}<UserImages images={leftImages} onRemove={index => setLeftImages(list => list.filter((_, at) => at !== index))} /></div>}
     {kept.length > 0 && <div className="reading-outbox" role="status"><span>{t('未发送的消息')}</span><ul>{kept.map(message => <li key={message.clientMessageId}><span className="reading-notice-text" title={message.text}>{message.text}</span>
       <div className="reading-notice-actions"><button type="button" className="button small" disabled={!!draft.trim() || inputBlocked}
-        onClick={() => { setKept(list => list.filter(item => item !== message)); edit(message.text); }}>{t('取回')}</button></div></li>)}</ul></div>}
+        onClick={() => {
+          setKept(list => list.filter(item => item !== message)); edit(message.text);
+          if (fromAnotherCli && message.images) recoverPictures(message.images);
+        }}>{t('取回')}</button></div></li>)}</ul></div>}
     {quote && <QuoteChip quote={quote} onRemove={() => { holdQuote(null); input.current?.focus(); }} />}
     {leftoverShown && <div className="reading-leftover" role="status"><span>{leftoverDelivered ? t('终端输入框里留着已发送的文字') : t('终端输入框里还有一段文字，新消息排在它后面')}</span><ul><li><span className="reading-notice-text" title={leftoverShown.text}>{leftoverShown.text}</span>
       <div className="reading-notice-actions">

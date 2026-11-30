@@ -22,7 +22,8 @@ const RESYNC_DELAY = 250;
 const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed', 'turn.completed', 'switch.updated']);
 
 let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, stopListening: (() => void) | null = null, stopUsageListening: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
-const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>(), resyncing = new Set<string>(), takenHandoffs = new Map<string, number>(), projectRevisions = new Map<string, number>();
+const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>(), takenHandoffs = new Map<string, number>();
+const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
 
 function publish(terminalId: string, entry: NativeEntry) {
   entries = new Map(entries).set(terminalId, entry);
@@ -41,9 +42,11 @@ export const usageChanged = bump;
 
 function resync(terminalId: string) {
   if (resyncing.has(terminalId)) return;
-  resyncing.add(terminalId);
-  setTimeout(() => { resyncing.delete(terminalId); void load(terminalId); }, RESYNC_DELAY);
+  resyncing.set(terminalId, setTimeout(() => { resyncing.delete(terminalId); void load(terminalId); }, RESYNC_DELAY));
 }
+
+const leadBindingChanged = (event: AgentEvent) => !event.replay && event.type === 'switch.updated' && !!event.payload.fromAgent
+  && (event.payload.outcome === 'switched' || event.payload.outcome === 'restored');
 
 async function load(terminalId: string) {
   const bridge = nativeBridge();
@@ -57,7 +60,10 @@ async function load(terminalId: string) {
   const { model, resync: again } = applyEvents(base, asked);
   const same = !!known && known.model.identity?.runtimeSessionId === model.identity?.runtimeSessionId;
   publish(terminalId, { model, dismissed: known?.dismissed ?? null, noteDismissed: same && (known?.noteDismissed ?? false), handoff: newHandoff(terminalId, result?.ok ? result.value?.handoff : undefined) ?? known?.handoff ?? null });
-  if (again) resync(terminalId);
+  if (again) {
+    if (asked.some(leadBindingChanged)) void load(terminalId);
+    else resync(terminalId);
+  }
 }
 
 // A snapshot's handoff, unless this terminal already took that change's.
@@ -66,7 +72,10 @@ const newHandoff = (terminalId: string, handoff: NativeHandoff | undefined) => (
 function onEvent(event: AgentEvent) {
   const terminalId = event.terminalId, known = entries.get(terminalId);
   if (!event.replay && USAGE_EVENTS.has(event.type)) bump();
-  if (!known || loading.has(terminalId)) {
+  const rebound = leadBindingChanged(event);
+  if (!known || loading.has(terminalId) || rebound) {
+    // A committed lead already has a complete new binding and the owner's draft in its snapshot.
+    if (rebound) { clearTimeout(resyncing.get(terminalId)); resyncing.delete(terminalId); }
     waiting.set(terminalId, [...waiting.get(terminalId) ?? [], event]);
     void load(terminalId);
     return;
@@ -137,14 +146,15 @@ export const terminalSwitch = (entry: NativeEntry | undefined) => (entry && !ent
 
 // ── The run-mode switch ──
 // Phases in the order a change goes through them: when two copies of one change differ, the later phase is the newer copy.
-const PHASES: SwitchState['phase'][] = ['waiting-turn', 'awaiting-choice', 'waiting-background', 'handing-off', 'preparing', 'switching', 'rolling-back', 'stable'];
+const PHASES: SwitchState['phase'][] = ['waiting-turn', 'awaiting-choice', 'waiting-background', 'preparing', 'switching', 'rolling-back', 'stable'];
 
 // The one state a terminal's card shows. ProjectTerminal.switchState and the event stream's (switch.updated, snapshot.switchState) are the same
-// state from main, seen at different moments: the newer change wins and, inside one change, the later phase. A finished session has none.
+// state from main, seen at different moments. A newer revision may return to an earlier phase if the owner starts a turn.
 export function resolveSwitch(terminal: SwitchState | null | undefined, entry: NativeEntry | undefined): SwitchState | null {
   const events = entry && !isOver(entry.model) ? entry.model.switchState : null;
   if (!terminal || !events) return terminal ?? events;
   if (terminal.changeId !== events.changeId) return terminal.changeId > events.changeId ? terminal : events;
+  if (terminal.revision !== undefined || events.revision !== undefined) return (terminal.revision ?? 0) > (events.revision ?? 0) ? terminal : events;
   return PHASES.indexOf(terminal.phase) > PHASES.indexOf(events.phase) ? terminal : events;
 }
 
@@ -169,5 +179,6 @@ export function takeHandoff(terminalId: string): NativeDraft | null {
 // Tests: forget everything and stop listening.
 export function disposeNativeStore() {
   stopListening?.(); stopListening = null; stopUsageListening?.(); stopUsageListening = null;
+  for (const timer of resyncing.values()) clearTimeout(timer);
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); takenHandoffs.clear(); projectRevisions.clear(); listeners.clear();
 }

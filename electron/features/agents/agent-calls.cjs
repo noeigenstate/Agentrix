@@ -62,6 +62,7 @@ function resetChildSettings(call) {
 }
 const agentRoles = new Map(Object.entries({ Explore: '搜索', Plan: '规划', 'general-purpose': '通用', claude: '通用', none: '通用', fork: '分身' }));
 const dispatchLabel = agent => adapterOf(agent)?.manifest.label ?? adapterOf('claude').manifest.label;
+const openRun = (call, now) => call.dispatch && !call.done && !call.reviewed && (call.startedAt ?? now) + LOST_WORK_TIMEOUT > now;
 function helperAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   try { process.kill(pid, 0); return true; }
@@ -70,6 +71,11 @@ function helperAlive(pid) {
 
 class AgentCalls {
   static alive(pid) { return helperAlive(pid); }
+  // Whether a role this machine runs with `agent`'s CLI is still open under any terminal of `scope`: its program files are in use.
+  static runningRole(scope, agent) {
+    return [...(terminalCalls.get(scope)?.values() ?? [])].some(calls => calls.local
+      && [...calls.calls.values()].some(call => call.sourceAgent === agent && openRun(call, calls.now())));
+  }
   static forTerminal(scope, id, create) {
     let calls = terminalCalls.get(scope);
     if (!calls && create) { calls = new Map(); terminalCalls.set(scope, calls); }
@@ -110,7 +116,7 @@ class AgentCalls {
   }
   // Only unexpired runs in this process hold completion; lapsed rows remain available for display and late receipts.
   openDispatch(now = this.now()) {
-    const open = [...this.calls.values()].filter(call => call.dispatch && !call.done && !call.reviewed && (call.startedAt ?? now) + LOST_WORK_TIMEOUT > now);
+    const open = [...this.calls.values()].filter(call => openRun(call, now));
     return { count: open.length, deadline: open.length ? Math.min(...open.map(call => call.startedAt ?? now)) + LOST_WORK_TIMEOUT : null };
   }
   watchDispatch() {

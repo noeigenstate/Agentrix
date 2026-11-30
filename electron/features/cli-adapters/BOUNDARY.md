@@ -27,7 +27,7 @@ Git approval checks recognize explicit subcommands. The final snapshot can detec
 - `adapters` (`electron/features/cli-adapters/registry.cjs`) — install, runtime and model catalog facets. `settingsInstall` binds locator snapshots and refreshes, including `agy` and `refreshAgy` for Antigravity.
 - `terminalAdapters` (`electron/features/cli-adapters/terminal.cjs`) — launch argv, resume lines, note delivery and role server config. Antigravity supplies ACP `mcpServers`, `_meta` and `send` text.
 - `adapters` (`electron/features/cli-adapters/registry.mjs`) — shared manifests and model matching. `agentIds()` returns provider IDs in registry order. `localModel(model)` returns the CLI's model ID.
-- `support` (`electron/features/cli-adapters/capabilities.mjs`) — reports `via` or a reason key. Older versions are refused; newer ones are tried and flagged `unverified`. `canLead` checks local session capability.
+- `support` (`electron/features/cli-adapters/capabilities.mjs`) — reports `via` or a reason key. Older versions are refused; newer ones are tried and flagged `unverified`. `canLead` checks local session capability. `updatePlan` and `newerVersion` decide how an installed CLI is updated from its manifest's `install.update`.
 - `events` (`electron/features/cli-adapters/registry.cjs`) - optional settings builder and hook signal decoder.
 - `transcript` (`electron/features/cli-adapters/registry.cjs`) - resolves, validates and interprets local session records.
 - `usage` (`electron/features/cli-adapters/usage.cjs`) — reads account limits, selects usage record handling and supplies dashboard identity and quota scope. `focusedLimits` projects a focused account read into the native usage payload.

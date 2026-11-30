@@ -1,13 +1,13 @@
 const { adapterOf } = require('../cli-adapters/registry.mjs');
-const { readUsageWindows, isUsageGroup } = require('./usage-reader.cjs');
+const { readUsage, isUsageGroup } = require('./usage-reader.cjs');
 
 const { usage: { provider: source } } = adapterOf('agy').manifest;
 const QUOTA_INTERVAL = 5 * 60 * 1000;
 
 async function readAgyAccount({ now = Date.now, ...options } = {}) {
-  const limits = await readUsageWindows(options);
+  const reading = await readUsage(options);
   const at = now();
-  return { limits, at, source, connection: { kind: limits.length ? 'subscription' : 'unknown', source, observedAt: at } };
+  return { ...reading, at, source, connection: { kind: reading.limits.length ? 'subscription' : 'unknown', source, observedAt: at } };
 }
 
 function agyAccountLimits(account) {
@@ -22,6 +22,7 @@ function agyAccountLimits(account) {
   }
   const ready = account.limits.length > 0;
   const limits = { scopeId: 'agy-account', accountScopeId: null, billingRoute: ready ? 'subscription' : 'unknown', observedAtMs: account.at,
+    ...(account.reason && { reason: account.reason }),
     state: ready ? 'ready' : 'unavailable', limitsById, resetCredits: null, ordinaryUsageAllowed: null, source: account.source };
   return Object.defineProperty(limits, 'accountConnection', { value: account.connection });
 }

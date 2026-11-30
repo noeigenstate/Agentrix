@@ -120,7 +120,7 @@ class RoutingStore {
     this.pruneRenderedGuides();
   }
 
-  publish() {
+  publish(savedProjectId) {
     this.launches.clear();
     const moves = new Set(), leads = new Map();
     for (const project of this.getProjects()) {
@@ -131,7 +131,7 @@ class RoutingStore {
       if (previous !== seats.leadAgent) moves.add(project.id);
     }
     this.localLeads = leads;
-    this.launchRefresh = this.changed(moves);
+    this.launchRefresh = this.changed(moves, savedProjectId);
   }
 
   pruneRenderedGuides(now = this.now()) {
@@ -326,12 +326,12 @@ class RoutingStore {
     return this.routingChanged();
   }
 
-  routingChanged() {
-    this.publish();
+  routingChanged(savedProjectId) {
+    this.publish(savedProjectId);
     return { ok: true };
   }
 
-  writeProjectRouting(context, project, config, base) {
+  writeProjectRouting(context, project, config, base, savedByOwner = false) {
     const { entry, catalog, defaults, stored } = context, id = project.id;
     const local = { ...stored.local }; delete local[id];
     const result = writeRouting(project.path, config, base, [entry, catalog, defaults], (digest, cleaned) => {
@@ -340,7 +340,7 @@ class RoutingStore {
     });
     if (!result.ok) return result;
     this.routingWatchers.get(project.path)?.accept(routingWatch(project.path).signature);
-    return this.routingChanged();
+    return this.routingChanged(savedByOwner ? id : undefined);
   }
 
   acceptProjectRouting(context, id, { digest, config }) {
@@ -395,7 +395,7 @@ class RoutingStore {
     }
     if (scope === 'template') return this.saveRoutingOptions(context, { template: config });
     if (project.kind === 'ssh') return this.saveRoutingOptions(context, { local: { ...stored.local, [project.id]: config } });
-    return this.writeProjectRouting(context, project, config, base);
+    return this.writeProjectRouting(context, project, config, base, true);
   }
 
   resolveRouting(projectId, action, digest) {
@@ -528,7 +528,8 @@ class RoutingStore {
       if (known === table) return null;
     }
     const move = this.leadMove(projectId, agent);
-    return { table, note: routingChangeNote(table, move && { ...move, switching }) };
+    return { table, note: routingChangeNote(table, move && { ...move, switching }),
+      ...(switching && move && !move.remote && { staying: routingChangeNote(table, { ...move, switching: false }) }) };
   }
 
   modeNote(project, sessionId, agent) {

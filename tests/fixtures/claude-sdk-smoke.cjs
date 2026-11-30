@@ -56,7 +56,12 @@ function createSmokeStages({ timeoutMs = 20000, totalMs = 150000, log = line => 
     output(directory) { output = directory; }, runtime(directory) { runtime = directory; },
     observe(name, value) { observations[name] = value; },
     attach(app) {
-      child = app.process(); child.once('close', () => { closed = true; write(`Electron closed code=${child.exitCode} signal=${child.signalCode}`); });
+      const attached = child = app.process();
+      closed = false;
+      attached.once('close', () => {
+        if (child === attached) closed = true;
+        write(`Electron closed code=${attached.exitCode} signal=${attached.signalCode}`);
+      });
       for (const name of ['stdout', 'stderr']) child[name]?.on('data', data => {
         const text = clean(data.toString()).slice(-2048); tail.push({ [name]: text }); if (tail.length > 8) tail.shift();
         write(`Electron ${name}: ${text.trim()}`);

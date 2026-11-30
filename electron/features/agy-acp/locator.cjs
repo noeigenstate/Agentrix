@@ -59,4 +59,4 @@ async function supportedExecutable(env, inspect = inspectAgy) {
   return file;
 }
 
-module.exports = { cliEnvironment, inspectAgy, locateAgy, supportedExecutable, versionOf, older };
+module.exports = { cliEnvironment, inspectAgy, locateAgy, supportedExecutable, versionOf, older, minVersion };

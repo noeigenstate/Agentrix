@@ -8,6 +8,15 @@ const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': 
 const QUIT_LIMIT = 1500;
 const CONTROL_WRITE_LIMIT = 1500;
 const LEGACY_IMPORT_VERSION = 3;
+const REPLAY_INTERVAL = 1000;
+const REBUILD_DELAYS = [60_000, 300_000, 1_800_000];
+const waitingWrites = new Set(['accept', 'git', 'ci']);
+const writeWarning = '有些项目记录未能保存。请检查项目目录的写入权限和磁盘空间。';
+const corruptWarning = '项目记录库已损坏。Agentrix 会尝试从备份恢复，请保留现有的记录和备份文件。';
+const recoveredNotice = '项目记录库已恢复，可以继续使用。';
+const recoveryFailed = dir => `项目记录库未能恢复。请保留备份目录（${dir}）和待写文件。Agentrix 会稍后重试。`;
+const replayWarning = (pending, quarantine) => `有些待写的项目记录未能补上。请保留待写目录（${pending}）和隔离目录（${quarantine}）中的文件。`;
+const controlWarning = '项目记录写入失败。插话或停止请求仍会尝试投递。';
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
 const unavailable = op => Object.hasOwn(readRunOps, op) ? { available: false, [readRunOps[op][1]]: [] } : { available: false, reason: 'memory_unavailable' };
 
@@ -20,24 +29,6 @@ function sendMemoryRequest(thread, message) {
     });
     thread.postMessage({ ...message, data: { ...message.data, facts } });
   }
-}
-
-function acceptTask(db, writer, { taskId, outcome, evidenceId, note }, provesOwnerTaskAction) {
-  if (!db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(taskId)) throw Object.assign(new Error('任务不存在。'), { code: 'task_missing' });
-  if (evidenceId) {
-    if (!provesOwnerTaskAction(db, evidenceId, taskId, outcome)) {
-      throw Object.assign(new Error('验收依据须为已确认的主人发言或评分。'), { code: 'owner_evidence_required' });
-    }
-  } else {
-    evidenceId = 'grade:' + randomUUID();
-    const proof = writer.appendTimeline({ id: evidenceId, task_id: taskId, kind: 'owner_acceptance', speaker_kind: 'owner', provenance: 'grade_ipc',
-      body: note ?? (outcome === 'passed' ? '通过' : '打回'), metadata: { outcome } });
-    if (proof?.available === false) return proof;
-  }
-  const status = outcome === 'passed' ? 'accepted' : 'changes_requested';
-  const result = writer.transitionTask({ kind: 'owner' }, { task_id: taskId, status, realized_state: outcome === 'passed' ? 'accepted' : 'regressed',
-    evidence_kind: 'owner_grade', evidence_ref: evidenceId, note });
-  return result?.available === false ? result : { available: true, taskId, status };
 }
 
 function registerMemoryIpc({ handle, findProject, openProjectMemory, broadcast }) {
@@ -84,13 +75,23 @@ function spoolControlFact(userData, scope, fact) {
   } catch { return false; }
 }
 
+function requestAfterClose(userData, scope, op, data) {
+  if (op !== 'write') return unavailable(op);
+  try {
+    const storage = require('./db.cjs'), location = resolveMemoryLocation(storage, userData, scope);
+    if (!location) return unavailable(op);
+    const { runFactRow } = require('./write.cjs');
+    return writeMemoryBatch(storage, null, runFactRow, { available: false, reason: 'memory_closing' }, spoolDirectory(scope, location), data);
+  } catch { return { available: false, reason: 'memory_spool_failed', spooled: false }; }
+}
+
 async function commitControlFact(request, report) {
   let timer;
   const deadline = new Promise(resolve => { timer = setTimeout(resolve, CONTROL_WRITE_LIMIT); });
   try {
     if ((await Promise.race([request(), deadline]))?.available) return true;
   } catch {} finally { clearTimeout(timer); }
-  try { report?.('项目记录写入失败。插话或停止请求仍会尝试投递。'); } catch {}
+  try { report?.(controlWarning); } catch {}
   return false;
 }
 
@@ -106,7 +107,8 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
   function threadOf() {
     if (worker) return worker;
     const thread = worker = startWorker();
-    thread.on('message', ({ id, result, error }) => {
+    thread.on('message', ({ id, result, error, warning }) => {
+      if (warning) { report?.(warning); return; }
       const task = pending.get(id);
       if (!task) return;
       pending.delete(id);
@@ -127,8 +129,10 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
     });
   }
   function openProjectMemory(project, op, data, cwd, folder) {
-    if (closing || !project) return Promise.resolve(unavailable(op));
-    const result = request(op, data, memoryScope(project, cwd, folder));
+    if (!project) return Promise.resolve(unavailable(op));
+    const scope = memoryScope(project, cwd, folder);
+    if (closing) return Promise.resolve(requestAfterClose(userData, scope, op, data));
+    const result = request(op, data, scope);
     return Object.hasOwn(readRunOps, op) ? result.catch(() => unavailable(op)) : result;
   }
   async function close(capMs) {
@@ -144,12 +148,11 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
     }
   }
   const flush = (capMs = QUIT_LIMIT) => closing ||= close(capMs);
-  const record = (project, cwd, data, folder) => {
-    void openProjectMemory(project, 'write', data, cwd, folder).then(result => { if (result.reason) report?.(result.reason); }).catch(() => report?.('memory_write_failed'));
-  };
-  const sync = (project, cwd) => {
-    if (project?.kind === 'local') void openProjectMemory(project, 'git', null, cwd).catch(() => report?.('memory_git_sync_failed'));
-  };
+  const warnIfOpen = () => { if (!closing) report?.(writeWarning); };
+  const record = (project, cwd, data, folder) => void openProjectMemory(project, 'write', data, cwd, folder).then(result => {
+    if (result.reason && !result.available && !result.spooled) warnIfOpen();
+  }, warnIfOpen);
+  const sync = (project, cwd) => { if (project?.kind === 'local') void openProjectMemory(project, 'git', null, cwd).catch(() => {}); };
   const recordGrade = (grade, project, session) => record(project, session.agentCwd || session.nativeSpec?.cwd || project.path, { entries: [{
     id: 'grade:' + createHash('sha256').update(JSON.stringify([session.nativeRuntimeSessionId || session.sessionId, grade.terminalId, grade.submission, grade.outcome, grade.note]))
       .digest('hex'),
@@ -172,42 +175,110 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
   return { openProjectMemory, flush, record, sync, recordGrade, recordControl, recordControlFact };
 }
 
-function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources }) {
-  const locations = new Map(), repairs = new Map();
-  return function open(scope) {
+function createMemoryRecovery({ rebuildFromBackup, legacySources, backups, report, warnReplay }) {
+  const repairs = new Map();
+  const waiting = state => state?.running || state?.retryAt > Date.now();
+  function start(scope, location, spoolDir, backupDir) {
+    const { dbPath } = location, previous = repairs.get(dbPath);
+    if (waiting(previous)) return;
+    if (!previous) report(corruptWarning);
+    const state = previous ?? { failures: 0, retryAt: 0 };
+    state.running = true;
+    repairs.set(dbPath, state);
+    void rebuildFromBackup(dbPath, backupDir, { ...legacySources(scope, location), spoolDir }).then(result => {
+      repairs.delete(dbPath);
+      backups.markDirty(dbPath);
+      report(recoveredNotice);
+      if (result.quarantined) warnReplay(spoolDir);
+    }, () => {
+      state.running = false;
+      state.retryAt = Date.now() + REBUILD_DELAYS[Math.min(state.failures, REBUILD_DELAYS.length - 1)];
+      state.failures++;
+      report(recoveryFailed(backupDir));
+    });
+  }
+  return {
+    start,
+    waiting: dbPath => waiting(repairs.get(dbPath)),
+    clearFailure(dbPath) { if (!repairs.get(dbPath)?.running) repairs.delete(dbPath); },
+  };
+}
+
+function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report }) {
+  const locations = new Map(), verified = new Map(), active = new Map(), unreadable = new Set();
+  const warnReplay = spoolDir => report(replayWarning(path.join(spoolDir, 'pending-writes'), storage.quarantinedWrites(spoolDir)));
+  const recovery = createMemoryRecovery({ rebuildFromBackup, legacySources, backups, report, warnReplay });
+  function locate(scope) {
     const key = scope.remote ? scope.folder : scope.cwd;
     let location = locations.get(key);
     if (!location) {
       location = resolveMemoryLocation(storage, userData, scope);
-      if (!location) return null;
-      if (scope.remote || location.dir === location.teamDir) locations.set(key, location);
+      if (location && (scope.remote || location.dir === location.teamDir)) locations.set(key, location);
     }
+    return location;
+  }
+  function checkOncePerBusyOpen(dbPath, db, identity) {
+    const checked = verified.get(dbPath);
+    if (checked && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => checked[key] === identity[key])) return;
+    storage.quickCheck(db);
+    verified.set(dbPath, identity);
+  }
+
+  function open(scope, location = locate(scope), waitForLock = false) {
+    if (!location) return null;
     const { dbPath } = location, spoolDir = spoolDirectory(scope, location);
     const backupDir = path.join(spoolDir, 'backups');
     let db = dbs.get(dbPath), fresh = false;
     if (db?.available === false) { db.close(); dbs.delete(dbPath); db = undefined; }
     if (!db) {
-      db = storage.openMemoryDb(dbPath, { quickCheck: true, backupDir, spoolDir });
+      db = storage.openMemoryDb(dbPath, { backupDir, spoolDir, drain: false, waitForLock,
+        quickCheck: (connection, identity) => checkOncePerBusyOpen(dbPath, connection, identity) });
       if (db.available) {
+        if (waitForLock) storage.setLockWait(db, false);
         dbs.set(dbPath, db);
         fresh = true;
+        recovery.clearFailure(dbPath);
         void backups.watch(dbPath);
-        if (db.spoolResult?.applied || db.repairedInputs) backups.markDirty(dbPath);
-      } else if (db.reason === 'memory_db_corrupt' && !repairs.has(dbPath)) {
-        const repair = rebuildFromBackup(dbPath, backupDir, { ...legacySources(scope, location), spoolDir });
-        repairs.set(dbPath, repair);
-        void repair.catch(() => {}).finally(() => repairs.delete(dbPath));
+        if (db.repairedInputs || db.repairedReplies) backups.markDirty(dbPath);
+      } else if (db.reason === 'memory_db_corrupt') {
+        recovery.start(scope, location, spoolDir, backupDir);
       }
     }
+    const busy = storage.isBusy(db.error) || db.error?.code === 'EBUSY';
+    if (!busy) verified.delete(dbPath);
+    if (db.reason !== 'memory_db_self_guard') {
+      active.set(dbPath, { scope, location, spoolDir, busy, recovering: db.reason === 'memory_db_corrupt' });
+    }
     return { db, location, spoolDir, fresh };
-  };
+  }
+
+  function replay({ db, spoolDir }) {
+    const result = storage.drainSpool(db, spoolDir, applySpoolOperation.bind(null, db));
+    if (result.applied) backups.markDirty(db.dbPath);
+    if (result.corrupt || result.replaced) Object.assign(db, { available: false, reason: result.corrupt ? 'memory_db_corrupt' : 'memory_db_replaced' });
+    if (!result.unreadable) unreadable.delete(db.dbPath);
+    if (result.quarantined || result.unreadable && !unreadable.has(db.dbPath)) warnReplay(spoolDir);
+    if (result.unreadable) unreadable.add(db.dbPath);
+    return result;
+  }
+
+  function sweep(onOpen) {
+    for (const { scope, location, spoolDir, busy, recovering } of active.values()) {
+      if (recovery.waiting(location.dbPath)) continue;
+      const queued = storage.hasPending(spoolDir);
+      if (!queued && !busy && !recovering && dbs.get(location.dbPath)?.available !== false) continue;
+      try {
+        const opened = open(scope, location);
+        if (queued && opened.db.available) replay(opened);
+        if (opened.fresh && opened.db.available) onOpen?.(opened.db, scope, location);
+      } catch { /* The files remain available for another attempt. */ }
+    }
+  }
+  return { open, replay, sweep };
 }
 
 function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data) {
-  const at = Date.now(), actions = (data.entries ?? []).map(entry => {
-    const linked = !entry.run_id || db.available && db.prepare('SELECT 1 FROM runs WHERE id = ?').get(entry.run_id);
-    return { op: 'appendTimeline', args: [linked ? entry : { ...entry, run_id: null }] };
-  });
+  const at = Date.now(), actions = (data.entries ?? []).map(entry => ({ op: 'appendTimeline', args: [entry] }));
   let dropped = 0;
   for (const fact of Array.isArray(data.facts) ? data.facts : []) {
     if (runFactRow(fact)) actions.push({ op: 'run_fact', args: [fact] });
@@ -222,28 +293,37 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
   };
   if (!db.available) {
     spool();
-    return { available: false, reason: db.reason, ...counts };
+    return { available: false, reason: db.reason, spooled: true, ...counts };
   }
   try {
     storage.runInTx(db, () => {
+      for (const { op, payload } of batch) {
+        if (op === 'appendTimeline') payload.args[0] = timelineLink(storage, db, spoolDir, payload.args[0]);
+      }
       for (const { op, payload } of batch) applySpoolOperation(db, op, payload);
       // Keep the same recovery receipts as the single-entry writer. One SQLite commit accepts the whole turn.
       spool();
       for (const action of batch) action.seq = storage.rememberWrite(db, action.payload.id);
     });
   } catch (error) {
-    if (!storage.isStorageError(error)) throw error;
-    const reason = storage.isCorruption(error) ? 'memory_db_corrupt' : 'memory_write_spooled';
-    Object.assign(db, { available: false, reason });
+    if (!storage.isStorageError(error) && error.code !== 'memory.run_link_pending') throw error;
+    const reason = storage.isCorruption(error) ? 'memory_db_corrupt' : error.code === 'memory.db_replaced' ? 'memory_db_replaced' : 'memory_write_spooled';
+    if (reason !== 'memory_write_spooled') Object.assign(db, { available: false, reason });
     spool();
-    return { available: false, reason, ...counts };
+    return { available: false, reason, spooled: true, ...counts };
   }
   for (const { file, seq } of batch) storage.archiveWrite(spoolDir, file, seq);
   return { available: true, ...counts };
 }
 
-function createLegacyImports(userData, { importLegacyProject, listLegacyFiles, cleanupLegacyFiles }, backups) {
-  const pending = new Map(), cleanups = new Set();
+function timelineLink(storage, db, spoolDir, entry) {
+  if (!entry.run_id || db.prepare('SELECT 1 FROM runs WHERE id = ?').get(entry.run_id)) return entry;
+  if (storage.hasPending(spoolDir)) throw storage.memoryError('memory.run_link_pending', 'A queued write may create the referenced run');
+  return { ...entry, run_id: null };
+}
+
+function createLegacyImports(userData, { importLegacyProject, listLegacyFiles, listDetachedFiles, cleanupLegacyFiles }, backups) {
+  const jobs = new Map();
   const sources = (scope, location) => ({
     archiveFile: path.join(userData, 'memory', createHash('sha1').update(scope.remote || process.platform !== 'win32' ? scope.folder : scope.folder.toLowerCase())
       .digest('hex').slice(0, 20) + '.jsonl'),
@@ -254,17 +334,19 @@ function createLegacyImports(userData, { importLegacyProject, listLegacyFiles, c
     const legacy = sources(scope, location);
     const key = 'desktop.legacy:' + path.basename(legacy.archiveFile);
     const jobKey = JSON.stringify([db.dbPath, key]);
-    if (!pending.has(jobKey)) {
-      const job = (async () => {
+    if (!jobs.has(jobKey)) {
+      const imported = (async () => {
         const archive = stat(legacy.archiveFile, { bigint: true }).catch(error => {
           if (error.code === 'ENOENT') return null;
           throw error;
         });
-        const [info, teamFiles] = await Promise.all([archive, listLegacyFiles(legacy.teamDir)]);
+        const [info, teamFiles, detachedFiles] = await Promise.all([archive, listLegacyFiles(legacy.teamDir), listDetachedFiles(legacy.teamDir)]);
         const fileStamp = info && [info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String);
-        const stamp = JSON.stringify([LEGACY_IMPORT_VERSION, legacy.archiveRoot, fileStamp, teamFiles]);
-        if ((!teamFiles.length || !opening) && db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value === stamp) return;
-        const result = await importLegacyProject(db, { ...legacy, teamFiles });
+        const archiveStamp = [LEGACY_IMPORT_VERSION, legacy.archiveRoot, fileStamp];
+        const stamp = JSON.stringify([...archiveStamp, teamFiles, detachedFiles]);
+        const previous = db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value;
+        if ((!teamFiles.length && matchesLegacySources(previous, archiveStamp, detachedFiles)) || (!opening && previous === stamp)) return;
+        const result = await importLegacyProject(db, { ...legacy, teamFiles, detachedFiles });
         if (result?.available === false) return;
         if (!result.files.some(file => ['read_failed', 'changed'].includes(file.reason))) {
           db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
@@ -272,52 +354,74 @@ function createLegacyImports(userData, { importLegacyProject, listLegacyFiles, c
         }
         backups.markDirty(db.dbPath);
         return result.files;
-      })().catch(() => {}).finally(() => pending.delete(jobKey));
-      pending.set(jobKey, job);
+      })().catch(() => {});
       // The legacy rows are visible after import. Copying the text backups can take longer than a reader's deadline.
-      const cleanup = job.then(files => files?.length && cleanupLegacyFiles(db, legacy.teamDir, files))
-        .catch(() => {}).finally(() => cleanups.delete(cleanup));
-      cleanups.add(cleanup);
+      const cleanup = imported.then(files => files?.length && cleanupLegacyFiles(db, legacy.teamDir, files))
+        .catch(() => {}).finally(() => jobs.delete(jobKey));
+      jobs.set(jobKey, { imported, cleanup });
     }
-    return pending.get(jobKey);
+    return jobs.get(jobKey).imported;
   }
-  return { sources, refresh, flush: () => Promise.all([...pending.values(), ...cleanups]) };
+  return { sources, refresh, flush: () => Promise.all([...jobs.values()].map(job => job.cleanup)) };
 }
 
-function createMemoryOperations(userData, modules) {
-  const { storage, applySpoolOperation, runFactRow, createMemoryWriter, createMemoryReader, createBackupScheduler,
-    rebuildFromBackup, provesOwnerTaskAction } = modules;
-  const dbs = new Map(), gitJobs = new Map();
-  const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
-  const imports = createLegacyImports(userData, modules, backups);
-  const open = createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources: imports.sources });
+function matchesLegacySources(previous, stamp, detachedFiles) {
+  if (!previous) return false;
+  try {
+    const remembered = JSON.parse(previous);
+    return Array.isArray(remembered) && JSON.stringify(remembered.slice(0, stamp.length)) === JSON.stringify(stamp)
+      && JSON.stringify(remembered[stamp.length + 1] ?? []) === JSON.stringify(detachedFiles);
+  } catch { return false; }
+}
 
-  function gitSync(db, scope, writer) {
-    if (!gitJobs.has(scope.cwd)) {
+function createGitSync(backups) {
+  const jobs = new Map();
+  return function gitSync(db, scope, writer) {
+    if (!jobs.has(scope.cwd)) {
       const job = syncNewCommits(db, scope.cwd, { writer }).then(result => {
         if (result.added) backups.markDirty(db.dbPath);
         return result;
-      }).finally(() => gitJobs.delete(scope.cwd));
-      gitJobs.set(scope.cwd, job);
+      }).finally(() => jobs.delete(scope.cwd));
+      jobs.set(scope.cwd, job);
     }
-    return gitJobs.get(scope.cwd);
-  }
+    return jobs.get(scope.cwd);
+  };
+}
+
+function createMemoryOperations(userData, modules, report) {
+  const { storage, applySpoolOperation, runFactRow, createMemoryWriter, createMemoryReader, createBackupScheduler,
+    rebuildFromBackup } = modules;
+  const dbs = new Map();
+  const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
+  const gitSync = createGitSync(backups);
+  const imports = createLegacyImports(userData, modules, backups);
+  const { open, replay, sweep } = createMemoryScopeResolver({
+    userData, storage, dbs, backups, rebuildFromBackup, legacySources: imports.sources, applySpoolOperation, report,
+  });
+  const retry = setInterval(() => sweep((db, scope, location) => imports.refresh(db, scope, location, true)), REPLAY_INTERVAL);
+  retry.unref();
 
   return async function operate(op, data, scope) {
     if (op === 'flush') {
+      clearInterval(retry);
       try {
         await imports.flush();
-        for (const [key, db] of dbs) if (db.available) backups.markDirty(key);
+        sweep();
         await backups.flushAll(data);
       }
       finally { backups.dispose(); }
       return true;
     }
-    const opened = open(scope);
+    const waits = waitingWrites.has(op);
+    const opened = open(scope, undefined, waits);
     if (!opened) return unavailable(op);
     const { db, location, spoolDir, fresh } = opened;
     const readRun = Object.hasOwn(readRunOps, op) && readRunOps[op];
     const opening = fresh || op === 'handoff' || op === 'git';
+    if (db.available && (opening || readRun || waits || op === 'write') && op !== 'control-fact' && storage.hasPending(spoolDir)) {
+      if (waits) storage.waitForMemoryWrite(db, () => replay(opened));
+      else replay(opened);
+    }
     const legacy = db.available && (opening || readRun) ? imports.refresh(db, scope, location, opening) : null;
     if (op === 'write') {
       const result = writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data);
@@ -327,9 +431,8 @@ function createMemoryOperations(userData, modules) {
     if (!db.available) return unavailable(op);
     if (op === 'control-fact') {
       // null asks the worker to consume the already durable queue entry. A fact asks for a direct SQLite fallback.
-      const result = data === null ? storage.drainSpool(db, spoolDir, (op, payload) => applySpoolOperation(db, op, payload))
-        : createMemoryWriter(db, { spoolDir: null }).run_fact(data);
-      if (result.applied || result.added) backups.markDirty(db.dbPath);
+      const result = data === null ? replay(opened) : createMemoryWriter(db, { spoolDir: null }).run_fact(data);
+      if (result.added) backups.markDirty(db.dbPath);
       return { available: result.available !== false && !result.dropped && !result.failed };
     }
     if (op === 'lead-handoff') return require('./owner-inputs.cjs').readLeadHandoff(db, data);
@@ -356,8 +459,8 @@ function createMemoryOperations(userData, modules) {
       return result;
     }
     if (op === 'accept') {
-      const result = acceptTask(db, writer, data, provesOwnerTaskAction);
-      backups.markDirty(db.dbPath);
+      const result = storage.waitForMemoryWrite(db, () => writer.acceptTask(data));
+      if (result.available) backups.markDirty(db.dbPath);
       return result;
     }
     return unavailable();
@@ -367,7 +470,7 @@ function createMemoryOperations(userData, modules) {
 if (!isMainThread && workerData?.memoryHost) {
   const operate = createMemoryOperations(workerData.userData, { storage: require('./db.cjs'),
     ...require('./write.cjs'), ...require('./query.cjs'), ...require('./backup.cjs'), ...require('./import-legacy.cjs'),
-    ...require('./legacy-files.cjs'), ...require('./legacy-cleanup.cjs') });
+    ...require('./legacy-files.cjs'), ...require('./legacy-cleanup.cjs') }, warning => parentPort.postMessage({ warning }));
   parentPort.on('message', async ({ id, op, data, scope }) => {
     try { parentPort.postMessage({ id, result: await operate(op, data, scope) }); }
     catch (error) {

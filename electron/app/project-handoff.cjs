@@ -4,16 +4,17 @@ const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { writeFileAtomic } = require('../atomic-write.cjs');
 const { ensureHandoff, handoffText, writeHandoff, boundedContext, CONTEXT_LIMIT,
-  leadHandoffPrompt, formatLiveSwitchSummary, buildHandoffText, leadNoteProblem, SWITCH_LIMIT } = require('../features/agents/handoff.cjs');
+  buildHandoffText, SWITCH_LIMIT } = require('../features/agents/handoff.cjs');
 const { leadRunSnapshot } = require('../features/agents/lead-runs.cjs');
 const { remember, roundsOf, forAgents } = require('../features/agents/project-memory.cjs');
 const { scrubSkills } = require('../features/agents/skill-privacy.cjs');
 const { ConversationLog, claudeConversation, codexConversation } = require('../conversation.cjs');
 const { createMemoryInputRecovery } = require('./memory-input-recovery.cjs');
-const { createLeadNotes, repositoryState } = require('./lead-switch-handoff.cjs');
+const { repositoryState } = require('./lead-switch-handoff.cjs');
 
 const HANDOFF_READ_MS = 1000;
-const LEAD_READ_MS = 10000;
+const LEAD_READ_MS = 200;
+const RECENT_TURN_LIMIT = 8;
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const leadFileName = new RegExp(`^([a-z0-9_-]{1,100})-${UUID}\\.md(?:\\.${UUID}\\.tmp)?$`, 'i');
 
@@ -26,25 +27,68 @@ async function boundedRead(read, limit = HANDOFF_READ_MS) {
   finally { clearTimeout(timer); }
 }
 
+const readIssue = value => value?.timedOut ? 'the record read timed out' : 'the record was unavailable';
+
 function leadContext(context, stored) {
-  const issue = value => value?.timedOut ? 'the record read timed out' : 'the record was unavailable';
   const sections = context?.available ? [...context.sections] :
-    ['Owner rules', 'Tasks', 'Open issues', 'Failed checks'].map(title => ({ title, unavailable: issue(context) }));
-  if (stored?.available) sections.push({ title: 'Recent conversation', head: '## Recent conversation\n', total: stored.replyTotal, cap: 6 * 1024,
-    maxItemBytes: 1200, items: stored.replies.map(reply => '### Orchestrator\n' + reply.split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n') });
-  else for (const title of ["Owner's latest messages", 'Recent conversation']) sections.push({ title, unavailable: issue(stored) });
+    ['Owner rules', 'Tasks', 'Open issues', 'Failed checks'].map(title => ({ title, unavailable: readIssue(context) }));
   if (stored?.recoveryIssue) sections.push({ title: 'Pending owner submissions', unavailable: stored.recoveryIssue, where: 'with memory_search' });
-  return { header: context?.header, sections };
+  return { sections };
 }
 
-function leadRunsAtCommit(rows, calls) {
+function leadRunsAtCommit(rows, calls, roleEnds) {
   return rows.map(run => {
     const call = calls?.get(run.run_id);
-    return call?.done ? { ...run, status: 'ended', question: undefined } : run;
+    return run.status !== 'ended' && (call?.done || roleEnds?.has(run.run_id))
+      ? { ...run, status: 'ended', question: undefined } : run;
   });
 }
 
-function createProjectHandoff({ app, getStore, sessions, memory, report, getNativeSessions = () => null, flushTerminal, readRoleReceipt, execGit, noteTimeoutMs,
+function observeLeadTurns(cache, host, entries) {
+  if (!host) return;
+  let turns = cache.get(host);
+  for (const entry of entries) {
+    if (!entry.turn_id || !entry.provider_session_id || !entry.body || entry.metadata?.terminalId !== host.terminalId) continue;
+    const owner = entry.kind === 'owner_ask' && entry.speaker_kind === 'owner';
+    if (!owner && entry.kind !== 'orchestrator_reply') continue;
+    if (!turns) { turns = new Map(); cache.set(host, turns); }
+    const key = JSON.stringify([entry.speaker_agent, entry.provider_session_id, entry.turn_id]);
+    const turn = turns.get(key) ?? { turnId: entry.turn_id, agent: entry.speaker_agent, sessionId: entry.provider_session_id,
+      owners: new Map(), replies: new Map(), at: 0 };
+    const messages = owner ? turn.owners : turn.replies, at = entry.occurred_at || Date.now();
+    if (entry.provisional_id !== entry.id) messages.delete(entry.provisional_id);
+    messages.set(entry.id, { body: entry.body, at });
+    turn.at = Math.max(turn.at, at);
+    turns.set(key, turn);
+    if (turns.size > RECENT_TURN_LIMIT) {
+      const [oldest] = [...turns].sort((a, b) => a[1].at - b[1].at);
+      turns.delete(oldest[0]);
+    }
+  }
+}
+
+function cachedLeadRounds(cache, host, { agent, providerSessionId }) {
+  const ordered = messages => [...messages.values()].sort((a, b) => a.at - b.at);
+  return [...(cache.get(host)?.values() ?? [])]
+    .filter(turn => turn.agent === agent && turn.sessionId === providerSessionId && turn.owners.size && turn.replies.size)
+    .map(({ turnId, owners, replies }) => {
+      const owner = ordered(owners);
+      return { turnId, at: owner.at(-1).at, owners: owner.map(item => item.body), replies: ordered(replies).map(item => item.body) };
+    });
+}
+
+function leadRounds(stored, observed) {
+  const pairs = new Map((stored?.rounds ?? []).map(round => [round.turnId, round]));
+  let total = stored?.roundTotal ?? 0;
+  for (const round of observed) {
+    const saved = pairs.get(round.turnId);
+    if (!saved) total++;
+    if (!saved || saved.owners.length < round.owners.length || saved.replies.length < round.replies.length) pairs.set(round.turnId, round);
+  }
+  return { rounds: [...pairs.values()].sort((a, b) => b.at - a.at), roundTotal: total };
+}
+
+function createProjectHandoff({ app, getStore, sessions, memory, report, flushTerminal, readRoleReceipt, execGit,
   leadReadMs = LEAD_READ_MS }) {
   const handoffFile = terminalId => path.join(app.getPath('userData'), 'handoff', `${terminalId}.md`);
   const leadFolder = () => path.join(app.getPath('userData'), 'handoff', 'lead-switch');
@@ -53,8 +97,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, getNati
   const sessionCwd = (project, s) => s.nativeSpec?.cwd || s.agentCwd || getStore().findTerminal(s.terminalId)?.record.restore?.cwd || project.path;
   const memoryFolder = (project, s) => folderName(project, sessionCwd(project, s));
   const pending = new Map();
-  const leadNotes = createLeadNotes({ getNativeSessions, noteTimeoutMs });
-  const lastReply = new WeakMap(), inputWrites = new WeakMap();
+  const lastReply = new WeakMap(), inputWrites = new WeakMap(), recentTurns = new WeakMap();
   let recoverInput;
 
   function cleanLeadFiles(remove) {
@@ -63,7 +106,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, getNati
       if (!fs.lstatSync(path.dirname(folder)).isDirectory() || !fs.lstatSync(folder).isDirectory()) return;
       for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
         const pane = entry.isFile() && leadFileName.exec(entry.name)?.[1];
-        if (!pane || !remove(pane)) continue;
+        if (!pane || !remove(pane, entry.name)) continue;
         try { fs.rmSync(path.join(folder, entry.name), { force: true }); }
         catch (error) { report?.(error); }
       }
@@ -72,6 +115,12 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, getNati
   const removeLeadHandoffs = id => cleanLeadFiles(pane => pane === id);
   const sweepLeadHandoffs = (live = new Set(getStore().projects.flatMap(project => [project.id, ...(project.terminals || []).map(record => record.id)]))) =>
     cleanLeadFiles(pane => !live.has(pane));
+  function reserveLeadHandoff(terminalId) {
+    const file = path.join(leadFolder(), `${terminalId}-${randomUUID()}.md`);
+    const name = path.basename(file);
+    return { file, discard: () => fs.rmSync(file, { force: true }),
+      keep: () => cleanLeadFiles((pane, entry) => pane === terminalId && entry !== name && entry.endsWith('.md')) };
+  }
 
   const readMemory = (project, cwd, op, data, ms) => boundedRead(() => memory?.openProjectMemory(project, op, data, cwd, folderName(project, cwd)), ms);
   const readContext = (project, cwd, data) => readMemory(project, cwd, 'handoff', data);
@@ -103,11 +152,15 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, getNati
   function recordMemoryRound(project, cwd, { entries, change, legacy, completed, inputLookup }) {
     const folder = folderName(project, cwd);
     const active = sessions?.get(entries[0]?.metadata?.terminalId), host = active?.switchPreviousHost || active;
-    leadNotes.observeRound(entries);
+    if (project.kind !== 'ssh') observeLeadTurns(recentTurns, host, entries);
     if (inputLookup && memory) {
       recoverInput ||= createMemoryInputRecovery(app.getPath('userData'));
       const write = recoverInput(cwd, project.kind === 'ssh' ? folder : undefined, entries[0], inputLookup)
-        .then(entry => { if (entry) memory.record(project, cwd, { entries: [entry], change }, folder); });
+        .then(entry => {
+          if (!entry) return;
+          if (project.kind !== 'ssh') observeLeadTurns(recentTurns, host, [entry]);
+          memory.record(project, cwd, { entries: [entry], change }, folder);
+        });
       if (!host) return write;
       if (!inputWrites.has(host)) inputWrites.set(host, new Set());
       const writes = inputWrites.get(host);
@@ -129,78 +182,69 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, getNati
     return host && project && project.kind !== 'ssh' ? { host, project } : null;
   }
   function ownerActivityRevision(session, host) {
-    return [session.spec.providerSessionId, session.record?.turnRevision, host.activityInputAt, lastReply.get(host), inputWrites.get(host)?.size].join('\n');
+    return [session.spec.providerSessionId, session.record?.turnRevision, host.activityInputAt, lastReply.get(host)].join('\n');
   }
-  async function readOwnerActivity(session, source, current, { flush = false } = {}) {
+  async function readOwnerActivity(session, source, current, read) {
     const { project, host } = source;
-    if (!host.nativeStructured) await boundedRead(async () => {
+    const { terminalId, cwd, agent, providerSessionId } = session.spec;
+    // Read saved rounds before optional project context can occupy the worker. The poll below can add newer pairs.
+    const stored = read(() => memory?.openProjectMemory(project, 'lead-handoff',
+      { terminalId, agent, providerSessionId, replyId: lastReply.get(host) }, cwd, folderName(project, cwd)));
+    if (!host.nativeStructured) await read(async () => {
       await host.activityMonitor?.poll();
-      if (flush && current()) flushTerminal?.(project, host);
-    }, 3000);
-    // Native round completion posts its write in a microtask.
-    await Promise.resolve();
+      if (current()) flushTerminal?.(project, host);
+    });
     if (!current()) return null;
-    const recovered = await boundedRead(() => Promise.allSettled([...(inputWrites.get(host) ?? [])]), leadReadMs);
-    const { terminalId, cwd, agent, providerSessionId } = session.spec, revision = ownerActivityRevision(session, host);
-    const stored = await readMemory(project, cwd, 'lead-handoff', { terminalId, agent, providerSessionId, replyId: lastReply.get(host) }, leadReadMs);
+    const revision = ownerActivityRevision(session, host);
+    const writes = inputWrites.get(host);
+    const recovered = writes?.size ? await read(() => Promise.allSettled([...writes])) : [];
     const recoveryIssue = recovered?.timedOut ? 'input recovery timed out'
       : recovered?.some(item => item.status === 'rejected') ? 'a pending input could not be recovered' : null;
-    return { ...stored, revision, recoveryIssue };
+    return { ...await stored, revision, recoveryIssue };
   }
-  async function writeLeadHandoff(session, target, source, { current, note, owner }) {
-    const { terminalId, cwd, agent: fromAgent, providerSessionId: fromSessionId } = session.spec;
+  async function prepareHandoff(session, target, { current, handoffFile, roleEnds }) {
+    const source = switchSource(session);
+    if (!source || !current()) return null;
+    const { terminalId, cwd, agent: fromAgent } = session.spec;
     const { project, host } = source;
-    const [repo, context, stored] = await Promise.all([
-      repositoryState(cwd, execGit),
-      readMemory(project, cwd, 'handoff', { folderLabel: cwd, maxBytes: CONTEXT_LIMIT, structured: true, leadSwitch: true }, leadReadMs),
-      owner,
+    const deadline = performance.now() + leadReadMs;
+    const read = fn => performance.now() >= deadline ? { timedOut: true } : boundedRead(fn, Math.ceil(deadline - performance.now()));
+    const [stored, repo, context, runs] = await Promise.all([
+      readOwnerActivity(session, source, current, read),
+      repositoryState(cwd, execGit, read),
+      read(() => memory?.openProjectMemory(project, 'handoff',
+        { folderLabel: cwd, structured: true, leadSwitch: true }, cwd, folderName(project, cwd))),
+      read(() => leadRunSnapshot(host.bootstrapFile, { terminalId, sessionKey: host.sessionKey, calls: host.calls?.calls, readReceipt: readRoleReceipt })),
     ]);
     if (!current()) return null;
-    let ownerSnapshot = stored;
-    const details = { fromAgent, fromModel: host.agentSettings?.model || session.spec.model, fromSessionId, toAgent: target.agent, toModel: target.model,
-      ...note, repo };
-    const file = path.join(leadFolder(), `${terminalId}-${randomUUID()}.md`);
-    const refresh = async (stillCurrent = current) => {
-      const [activeRuns, latestOwner] = await Promise.all([
-        !host.bootstrapFile || fs.existsSync(host.bootstrapFile)
-          ? leadRunSnapshot(host.bootstrapFile, { terminalId, sessionKey: host.sessionKey, calls: host.calls?.calls, readReceipt: readRoleReceipt })
-          : details.activeRuns ?? [],
-        ownerSnapshot?.revision === ownerActivityRevision(session, host) ? ownerSnapshot : readOwnerActivity(session, source, stillCurrent),
-      ]);
-      return requireFresh => {
-        if (!stillCurrent() || requireFresh && latestOwner?.revision !== ownerActivityRevision(session, host)) return false;
-        const previous = details.activeRuns, unchangedOwner = ownerSnapshot === latestOwner;
-        ownerSnapshot = latestOwner;
-        details.activeRuns = leadRunsAtCommit(activeRuns, host.calls?.calls);
-        if (unchangedOwner && previous && JSON.stringify(previous) === JSON.stringify(details.activeRuns) && fs.existsSync(file)) return true;
-        details.at = Date.now();
-        const base = leadContext(context, latestOwner);
-        const ownerDetails = { ownerMessages: latestOwner?.ownerMessages ?? [], ownerMessageTotal: latestOwner?.ownerMessageTotal,
-          lastReplySaved: latestOwner?.replySaved !== false && latestOwner?.available === true };
-        const text = buildHandoffText(base, { ...details, ...ownerDetails }, { limit: SWITCH_LIMIT - Buffer.byteLength(forAgents('')) });
-        return writeFileAtomic(file, forAgents(text), stillCurrent);
-      };
+    const isCurrent = () => current() && ownerActivityRevision(session, host) === stored?.revision;
+    const calls = () => host.calls?.calls;
+    const contextSections = leadContext(context, stored);
+    const save = (details, beforeReplace) => {
+      const text = buildHandoffText(contextSections, details, { limit: SWITCH_LIMIT - Buffer.byteLength(forAgents('')) });
+      return writeFileAtomic(handoffFile, forAgents(text), beforeReplace);
     };
-    if (!(await refresh())()) return null;
-    return { handoffFile: file, switchSummary: formatLiveSwitchSummary(details), fromModel: details.fromModel,
-      handoffIncomplete: !note.note || !!note.noteIncompleteReason, refresh };
-  }
-  async function prepareHandoff(session, target, options = {}) {
-    const { current = () => true, incompleteReason } = options, source = switchSource(session);
-    if (!source || !current()) return null;
-    if (incompleteReason) return writeLeadHandoff(session, target, source, { current,
-      note: { noteMissingReason: incompleteReason }, owner: readOwnerActivity(session, source, current, { flush: true }) });
-    await readOwnerActivity(session, source, current, { flush: true });
-    const language = getStore().settings?.language;
-    const prompt = leadHandoffPrompt({ toAgent: target.agent, toModel: target.model, language });
-    const requested = await leadNotes.request(session, source.host, prompt, { ...options, current });
-    if (!requested.collect || !current()) return null;
-    return { async collect({ allowPartial, current }) {
-      const owner = await readOwnerActivity(session, source, current, { flush: !allowPartial });
-      const note = requested.collect(allowPartial);
-      if (note.note && !note.noteIncompleteReason) note.noteIncompleteReason = leadNoteProblem(note.note, language);
-      return writeLeadHandoff(session, target, source, { current, note, owner });
-    } };
+    let written;
+    const write = () => {
+      if (!isCurrent()) return false;
+      const { rounds, roundTotal } = leadRounds(stored, cachedLeadRounds(recentTurns, host, session.spec));
+      const readFailure = stored?.available ? null : readIssue(stored);
+      const details = { ...stored, terminalId, fromAgent, fromModel: host.agentSettings?.model || session.spec.model,
+        fromSessionId: session.spec.providerSessionId, toAgent: target.agent, toModel: target.model,
+        activeRuns: Array.isArray(runs) ? leadRunsAtCommit(runs, calls(), roleEnds?.()) : null,
+        repo, rounds, roundTotal, conversationIssue: rounds.length ? null : readFailure, earlierIssue: readFailure };
+      if (!save(details, isCurrent)) return false;
+      written = details;
+      return true;
+    };
+    const mergeRoleEnds = () => {
+      if (!written?.activeRuns) return;
+      const activeRuns = leadRunsAtCommit(written.activeRuns, calls(), roleEnds?.());
+      if (activeRuns.every((run, index) => run === written.activeRuns[index])) return;
+      try { save({ ...written, activeRuns }); }
+      catch (error) { report?.(error); }
+    };
+    return { handoffFile, isCurrent, write, mergeRoleEnds };
   }
   // Skills the agents write into a project are committed and pushed: whatever personal data got into them (this
   // computer's home folder and user name, the SSH hosts, addresses, keys, contacts) is replaced as soon as a round ends.
@@ -229,8 +273,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, getNati
     if (current()) await refreshHandoff(project, s.terminalId, cwd, s.terminal, current);
   }
   return { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, writeHandoff: writeProjectHandoff, refreshHandoff, recordMemoryRound,
-    prepareHandoff, prepareFallbackHandoff: prepareHandoff, removeLeadHandoffs, sweepLeadHandoffs,
-    observeLeadHandoffEvent: leadNotes.observeEvent, observeLeadTerminalActivity: leadNotes.observeTerminal, leadTerminalExited: leadNotes.terminalExited };
+    prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, sweepLeadHandoffs };
 }
 
 module.exports = { createProjectHandoff };

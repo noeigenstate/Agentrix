@@ -20,6 +20,7 @@ function createRoleDelivery(deps) {
     const change = switching();
     if (change) { hold(change); return; }
     if (!s.nativeStructured || !s.nativeRuntimeSessionId) return;
+    if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return;
     if ((inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return;
     if (deps.sessions.get(id) !== s || switching()) { hold(switching()); return; }
     const text = `[Agentrix] Role run ${event.id} has ended (${event.reason}${event.exitCode == null ? '' : `, exit ${event.exitCode}`}). Read it with role_result and report to the owner.`;
@@ -27,6 +28,7 @@ function createRoleDelivery(deps) {
   }
   return {
     roleEnded: (...args) => roleEnded(...args).catch(deps.report),
+    pendingRoleEnds: id => pending.get(id),
     async flushRoleEnds(id) {
       const events = pending.get(id);
       pending.delete(id);
@@ -64,13 +66,13 @@ function tellRemoteRouting(deps, s, project, remote, modeChanged) {
 // The note a terminal's next prompt carries, handed over once.
 function takeModeNote(deps, terminalId) {
   const s = deps.sessions.get(terminalId);
-  const note = [s?.modeNote, s?.routingNote].filter(Boolean).join(' ') || null;
+  const note = [s?.modeNote, s?.routingNote?.()].filter(Boolean).join(' ') || null;
   if (s) { s.modeNote = null; s.routingNote = null; }
   return note;
 }
 
 function nativeSubagent(deps, spec, signal, { runtimeSessionId, providerSessionId, folder }) {
-  const s = deps.sessions.get(spec.terminalId), project = deps.store.findTerminal(spec.terminalId)?.project;
+  const current = deps.sessions.get(spec.terminalId), s = current?.switchPreviousHost || current, project = deps.store.findTerminal(spec.terminalId)?.project;
   if (deps.quitting || !project || deps.nativeSpecs.get(spec.terminalId) !== spec || !s?.nativeStructured || !s.cliActive
     || s.agent !== 'claude' || s.nativeRuntimeSessionId !== runtimeSessionId || s.claudeSessionId !== providerSessionId
     || signal.terminalId !== spec.terminalId) return;
@@ -250,12 +252,29 @@ function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
   return { directory, claude: deps.claudeRuntime, codex, ...providers, resolveSpec: deps.nativeSpec,
     ...(deps.refreshHandoff && { refreshHandoff: spec => refreshNativeHandoff(deps, spec) }),
-    ...(deps.prepareHandoff && { prepareHandoff: deps.prepareHandoff, prepareFallbackHandoff: deps.prepareFallbackHandoff,
+    ...(deps.prepareHandoff && { prepareHandoff: (session, target, options) => deps.prepareHandoff(session, target, {
+      ...options, roleEnds: () => deps.pendingRoleEnds?.(session.spec.terminalId),
+    }), reserveLeadHandoff: deps.reserveLeadHandoff,
       chooseSwitchTarget: deps.leadSwitchTarget, checkSwitchTarget: deps.checkLeadSwitch, switchOptions: deps.switchOptions }),
-    rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory, settleLeadSwitch: deps.flushRoleEnds,
+    rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory,
+    settleLeadSwitch: id => deps.flushRoleEnds?.(id),
     savePendingLeadSwitch: (id, pendingLeadSwitch) => {
       if (!deps.quitting && (pendingLeadSwitch || deps.store.findTerminal?.(id)?.record.restore?.pendingLeadSwitch)) {
         deps.store.setRestore(id, { pendingLeadSwitch });
+      }
+    },
+    async reopenHistory(start, { projectId, cwd }, { agent, providerSessionId }) {
+      const id = deps.store.addTerminal(projectId);
+      try {
+        deps.store.setRestore(id, { terminal: true, codex: true, agent, cwd, threadId: providerSessionId });
+        await start(id, { agent, resume: true });
+        deps.broadcast();
+        return id;
+      } catch (error) {
+        deps.disposeTerminal(id);
+        deps.store.removeTerminal(id);
+        deps.broadcast();
+        throw error;
       }
     },
     prepareConversation: (spec, transition = {}) => {
@@ -353,9 +372,17 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     retireTerminal: deps.retireTerminal, activateNative: deps.activateNative,
     emit: event => deps.send('native:event', event), changed: (id, event) => {
       if (!event) { deps.scheduleState(); return; }
-      deps.observeLeadHandoffEvent?.(id, event);
-      if (event.payload.content?.leadHandoff) return;
-      deps.structuredEvent(id, event.payload.leadHandoff ? { ...event, turnId: null } : event);
+      const staged = deps.sessions.get(id), source = staged?.switchPreviousHost;
+      if (!source || source.nativeRuntimeSessionId !== event.runtimeSessionId) {
+        deps.structuredEvent(id, event);
+        // The renderer needs the replacement binding now. Ordinary workspace updates are batched.
+        if (event.type === 'switch.updated' && event.payload.fromAgent && ['switched', 'restored'].includes(event.payload.outcome)) deps.broadcast();
+        return;
+      }
+      // Terminal startup owns the shell slot. A native source keeps receiving its own turn events until commit.
+      deps.sessions.set(id, source);
+      try { deps.structuredEvent(id, event); }
+      finally { if (deps.sessions.get(id) === source) deps.sessions.set(id, staged); }
     },
     saveSession: (id, saved) => deps.store.setRestore(id, { terminal: true, codex: true, agent: saved.agent, threadId: saved.providerSessionId,
       nativeTransport: deps.adapterOf(saved.agent).nativePolicy.transport, ...(saved.cwd && { cwd: saved.cwd }),
@@ -365,7 +392,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const saved = deps.store.findTerminal(id)?.record.restore;
       if (threadId && saved?.threadId === threadId && (saved.agent || deps.legacyRestoreAgent) === agent) deps.store.setRestore(id, { threadId: null, interrupted: false });
     },
-    saveInterrupted: (id, interrupted) => { if (!deps.quitting) deps.store.setRestore(id, { interrupted }); },
+    saveInterrupted: (id, interrupted) => { if (!deps.quitting) deps.store.setRestore(id, { interrupted }, { nativeSource: true }); },
     terminal: async (spec, reason) => {
       const current = deps.sessions.get(spec.terminalId);
       if (current?.nativeStructured) deps.disposeTerminal(spec.terminalId, { preserveNative: true, preserveCalls: true });

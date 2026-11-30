@@ -31,8 +31,8 @@ function leadMoveWords({ target, remote, switching = true } = {}) {
   if (remote) return `The orchestrator seat now belongs to ${target}. This SSH conversation stays on its current CLI and model; `
     + 'the new orchestrator takes effect in a new session. Do not change your model yourself.';
   if (!switching) return `The orchestrator seat belongs to ${target}. This conversation stays on its current CLI and model.`;
-  return `The orchestrator seat now belongs to ${target}. Once this session is idle, Agentrix will move this conversation to that CLI `
-    + 'and first ask you to write a handoff note. Until then, do not change your model yourself.';
+  return `The orchestrator seat now belongs to ${target}. Agentrix will switch this conversation directly to that CLI after this turn ends. `
+    + 'You do not need to do anything.';
 }
 
 // The seat table a conductor conversation runs with now, replacing the one it read when it started.

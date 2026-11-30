@@ -1,26 +1,114 @@
 require('./fixtures/team-isolation.cjs');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { once } = require('node:events');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
-const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
+const { Worker } = require('node:worker_threads');
+const { timeoutScale, waitFor } = require('../scripts/wait.mjs');
+const { translate } = require('../electron/i18n.cjs');
+const { createMainMemory, registerMemoryIpc } = require('../electron/features/memory/ipc.cjs');
+const { drainSpool, openMemoryDb, resolveDbPath, spoolWrite } = require('../electron/features/memory/db.cjs');
+const { applySpoolOperation, createMemoryWriter } = require('../electron/features/memory/write.cjs');
 
-async function withMemory(body) {
+const memoryModule = require.resolve('../electron/features/memory/ipc.cjs');
+
+const reply = id => ({ id, kind: 'orchestrator_reply', speaker_kind: 'orchestrator', speaker_agent: 'claude',
+  provider_session_id: 'fixture-session', provenance: 'transcript_backfill', body: 'A saved reply' });
+const backlog = dir => fs.readdirSync(path.join(dir, 'pending-writes')).filter(name => name.endsWith('.json'));
+
+async function withDatabaseLock(dbPath, sql, body) {
+  const script = `const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec(process.argv[2]);
+    process.send('locked');
+    process.once('message', () => { db.exec('ROLLBACK'); db.close(); process.disconnect(); });`;
+  const child = spawn(process.execPath, ['-e', script, dbPath, sql], { windowsHide: true, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exited = once(child, 'exit');
+  const locked = once(child, 'message', { signal: AbortSignal.timeout(2500 * timeoutScale) });
+  const release = async () => {
+    if (child.connected) child.send('release');
+    assert.deepEqual(await exited, [0, null]);
+  };
+  try {
+    const [message] = await locked;
+    assert.equal(message, 'locked');
+    await body(release);
+  } finally { await release(); }
+}
+
+async function whileLocked(promise) {
+  const signal = AbortSignal.timeout(2000 * timeoutScale);
+  return Promise.race([promise, once(signal, 'abort').then(() => assert.fail('The write waited for the other process to release SQLite'))]);
+}
+
+async function withMemory(body, workerFixture) {
   const base = fs.realpathSync.native(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-memory-ipc-'));
-  const warnings = [];
-  const memory = createMainMemory({ userData: path.join(dir, 'app'), report: warning => warnings.push(warning) });
+  const warnings = [], workers = new Map();
+  const userData = path.join(dir, 'app');
+  const open = () => createMainMemory({ userData, report: warning => warnings.push(warning), startWorker: () => {
+    const thread = workerFixture?.start(userData) ?? new Worker(memoryModule, { workerData: { memoryHost: true, userData } });
+    workers.set(thread, new Promise(resolve => thread.once('exit', () => { workers.delete(thread); resolve(); })));
+    return thread;
+  } });
+  const memory = open();
   try {
     initMemoryTestGit(dir);
-    await body(memory, { kind: 'local', path: dir }, warnings);
+    await body(memory, { kind: 'local', path: dir }, warnings, open);
   }
   finally {
     await memory.flush();
+    for (const [thread, exited] of workers) { thread.ref(); await exited; }
     assert.equal(path.dirname(path.resolve(dir)), base);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function withWorkerClock(setup) {
+  const events = [];
+  let worker, ticking;
+  return {
+    events,
+    start(userData) {
+      worker = new Worker(`
+        const { parentPort, workerData } = require('node:worker_threads');
+        const publish = fixture => parentPort.postMessage({ fixture });
+        let now = Date.now(), sweep;
+        Date.now = () => now;
+        const interval = global.setInterval;
+        global.setInterval = (fn, ms, ...args) => {
+          if (ms !== 1000) return interval(fn, ms, ...args);
+          sweep = fn;
+          return { unref() {} };
+        };
+        parentPort.on('message', ({ fixtureTick }) => {
+          if (fixtureTick === undefined) return;
+          now += fixtureTick;
+          sweep();
+          publish('tick');
+        });
+        (${setup.toString()})(require, publish, workerData.module);
+        require(workerData.module);
+      `, { eval: true, workerData: { memoryHost: true, userData, module: memoryModule } });
+      worker.on('message', ({ fixture }) => {
+        if (fixture === 'tick') ticking.resolve();
+        else if (fixture) events.push(fixture);
+      });
+      return worker;
+    },
+    async advance(ms) {
+      ticking = Promise.withResolvers();
+      worker.ref();
+      try {
+        worker.postMessage({ fixtureTick: ms });
+        await ticking.promise;
+      } finally { worker.unref(); }
+    },
+  };
 }
 
 test('the memory worker writes facts with timeline entries and reads the promised shapes', async () => {
@@ -99,5 +187,471 @@ test('reopening the same project notices new and reappearing team records withou
       assert.deepEqual((await reopened.openProjectMemory(project, 'worker-sessions', { agent: 'claude' })).sessions, ['role-one-session', 'role-two-session']);
     } finally { await reopened.flush(); }
     assert.equal(fs.existsSync(journal), false);
+  });
+});
+
+test('desktop startup imports a finished detached receipt even if its archive and legacy logs are unchanged', async () => {
+  await withMemory(async (memory, project) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    fs.mkdirSync(path.join(dir, 'detached'));
+    const receiptFile = path.join(dir, 'detached', 'detached-run.json');
+    const receipt = { id: 'detached-run', argv: [], createdAt: 10, startedAt: 10, started: { type: 'dispatch.started', id: 'detached-run', at: 10 } };
+    fs.writeFileSync(receiptFile, JSON.stringify(receipt));
+    await memory.openProjectMemory(project, 'handoff', {});
+    await memory.flush(4000);
+    {
+      using db = openMemoryDb(dbPath, { readOnly: true });
+      assert.equal(db.prepare('SELECT status FROM tasks').get().status, 'running');
+    }
+    fs.writeFileSync(receiptFile + '.tmp', JSON.stringify({ ...receipt, endedAt: 30, endReason: 'exit' }));
+    fs.renameSync(receiptFile + '.tmp', receiptFile);
+    const reopened = createMainMemory({ userData: path.join(project.path, 'app') });
+    try { await reopened.openProjectMemory(project, 'handoff', {}); }
+    finally { await reopened.flush(4000); }
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.equal(db.prepare('SELECT status FROM tasks').get().status, 'handed_back');
+    assert.equal(db.prepare('SELECT ended_at FROM runs').get().ended_at, 30);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM task_events WHERE to_status='handed_back'").get().n, 1);
+  });
+});
+
+test('replayed transcript replies with different turn IDs are saved once at the same occurrence time', async () => {
+  await withMemory(async (memory, project) => {
+    const { dbPath } = resolveDbPath(project.path, { create: true });
+    const first = { ...reply('terminal:claude:fixture-session:before:reply'), turn_id: 'before', occurred_at: 10, metadata: { terminalId: 'old-terminal' } };
+    await memory.openProjectMemory(project, 'write', { entries: [first] });
+    await memory.flush();
+    const reopened = createMainMemory({ userData: path.join(project.path, 'app') });
+    const second = { ...first, id: 'terminal:claude:fixture-session:reopened:reply', turn_id: 'reopened', metadata: { terminalId: 'new-terminal' } };
+    const owner = { ...second, id: 'owner-ask', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', occurred_at: 5, body: 'Use my earlier reply' };
+    try {
+      await reopened.openProjectMemory(project, 'write', { entries: [owner, second, { ...second, id: 'later', turn_id: 'next', occurred_at: 20 }] });
+      await reopened.openProjectMemory(project, 'write', { entries: [second] });
+      const handoff = await reopened.openProjectMemory(project, 'lead-handoff', {
+        terminalId: 'new-terminal', agent: 'claude', providerSessionId: 'fixture-session', replyId: second.id,
+      });
+      assert.equal(handoff.replySaved, true);
+      assert.deepEqual(handoff.rounds.map(round => round.replies), [[first.body]]);
+    } finally { await reopened.flush(); }
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.deepEqual(db.prepare("SELECT id,turn_id FROM timeline WHERE kind='orchestrator_reply' ORDER BY seq").all().map(row => Object.values(row)),
+      [[first.id, first.turn_id], ['later', 'next']]);
+    assert.equal(db.prepare('SELECT timeline_id FROM timeline_aliases WHERE id=?').get(second.id).timeline_id, first.id);
+  });
+});
+
+test('a busy project silently queues the terminal reply and retries after the lock clears without another request', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    await memory.openProjectMemory(project, 'handoff', {});
+    await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
+      memory.record(project, project.path, { entries: [reply('recorded-while-busy')] });
+      const result = await whileLocked(memory.openProjectMemory(project, 'write', { entries: [reply('queued-with-receipt')] }));
+      assert.equal(result.spooled, true);
+      assert.deepEqual(warnings, []);
+      assert.equal(backlog(dir).length, 2);
+      await release();
+      await waitFor(() => backlog(dir).length === 0, 'the durable queue drains without another IPC request', 4000);
+    });
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.deepEqual(db.prepare('SELECT id FROM timeline ORDER BY seq').all().map(row => row.id), ['recorded-while-busy', 'queued-with-receipt']);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memory_writes').get().n, 2);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('a short SQLite lock stops queued replay until the next pass can resume in FIFO order', async t => {
+  await withMemory(async (_memory, project) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    using db = openMemoryDb(dbPath, { drain: false, waitForLock: false });
+    using locker = openMemoryDb(dbPath, { drain: false });
+    const deferred = createMemoryWriter(null, { spoolDir: dir });
+    const ids = ['before-lock', 'blocked-by-lock', 'after-lock'];
+    for (const id of ids) assert.equal(deferred.appendTimeline(reply(id)).spooled, true);
+    const exec = db.exec.bind(db);
+    let transactions = 0;
+    t.mock.method(db, 'exec', sql => {
+      if (sql !== 'BEGIN IMMEDIATE' || ++transactions !== 2) return exec(sql);
+      locker.exec('BEGIN IMMEDIATE');
+      try { return exec(sql); }
+      finally { locker.exec('ROLLBACK'); }
+    });
+    const apply = applySpoolOperation.bind(null, db);
+    const saved = () => db.prepare('SELECT id FROM timeline ORDER BY seq').all().map(row => row.id);
+
+    assert.deepEqual(drainSpool(db, dir, apply), { applied: 1, failed: 2 });
+    assert.deepEqual(saved(), ids.slice(0, 1));
+    assert.equal(backlog(dir).length, 2);
+    assert.deepEqual(drainSpool(db, dir, apply), { applied: 2, failed: 0 });
+    assert.deepEqual(saved(), ids);
+    assert.equal(backlog(dir).length, 0);
+  });
+});
+
+test('owner acceptance that starts under a subprocess lock waits for it and commits the note and status together', async () => {
+  const clock = withWorkerClock((load, publish, filename) => {
+    const storage = load(filename.replace(/ipc\.cjs$/, 'db.cjs')), waitForWrite = storage.waitForMemoryWrite;
+    storage.waitForMemoryWrite = (db, action) => {
+      // The shared connection does not wait for locks, so this probe tells at once whether another process holds the write lock.
+      try { db.exec('BEGIN IMMEDIATE'); db.exec('ROLLBACK'); } catch { publish('blocked'); }
+      return waitForWrite(db, action);
+    };
+  });
+  await withMemory(async (memory, project, warnings) => {
+    const { dbPath } = resolveDbPath(project.path, { create: true });
+    using db = openMemoryDb(dbPath);
+    const writer = createMemoryWriter(db, { spoolDir: null });
+    const { task_id: taskId, run_id: runId } = writer.createRun({ title: 'Review this task', description: 'Acceptance fixture', started_at: 10 });
+    writer.finalizeRun({ run_id: runId, reason: 'exit', ended_at: 20 });
+    await memory.openProjectMemory(project, 'handoff', {});
+    const handlers = new Map();
+    registerMemoryIpc({ handle: (key, handler) => handlers.set(key, handler), findProject: () => project, openProjectMemory: memory.openProjectMemory });
+    const note = 'Owner verified the changes';
+    await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
+      const accepted = handlers.get('memory:task-accept')('test-project', { taskId, outcome: 'passed', note });
+      const started = waitFor(() => clock.events.includes('blocked'), 'the acceptance starts while the other process holds the write lock', 4000);
+      const [result] = await Promise.all([accepted, started.finally(release)]);
+      assert.deepEqual(result, { available: true, taskId, status: 'accepted' });
+    });
+    assert.deepEqual(Object.values(db.prepare('SELECT status,realized_state FROM tasks WHERE id=?').get(taskId)), ['accepted', 'accepted']);
+    const proof = db.prepare(`SELECT t.body, e.from_status, e.to_status FROM timeline t JOIN task_events e ON e.evidence_ref=t.id
+      WHERE t.task_id=? AND t.kind='owner_acceptance' AND e.evidence_kind='owner_grade'`).all(taskId);
+    assert.deepEqual(proof.map(row => Object.values(row)), [[note, 'handed_back', 'accepted']]);
+    assert.deepEqual(warnings, []);
+  }, clock);
+});
+
+test('an acceptance refused during a running task does not leave an unused grade note', async () => {
+  await withMemory(async (memory, project) => {
+    const { dbPath } = resolveDbPath(project.path, { create: true });
+    using db = openMemoryDb(dbPath);
+    const writer = createMemoryWriter(db, { spoolDir: null });
+    const { task_id: taskId, run_id: runId } = writer.createRun({ title: 'Still working', description: 'No handback yet' });
+    writer.confirmRun(runId, {});
+    await assert.rejects(memory.openProjectMemory(project, 'accept', { taskId, outcome: 'passed', note: 'Too early' }), { code: 'memory.owner_acceptance_required' });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM timeline WHERE kind='owner_acceptance'").get().n, 0);
+    assert.equal(db.prepare('SELECT status FROM tasks WHERE id=?').get(taskId).status, 'running');
+  });
+});
+
+test('writes replay a queued run first and a control queued under lock retains its original run', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    await memory.openProjectMemory(project, 'handoff', {});
+    const deferred = createMemoryWriter(null, { spoolDir: dir });
+    const control = (id, run_id) => ({ id, kind: 'owner_stop', speaker_kind: 'owner', provenance: 'intervention_ipc', body: id, run_id });
+    assert.equal(deferred.createRun({ run_id: 'queued-before-write', title: 'Queued', description: 'Ready to replay' }).spooled, true);
+    assert.equal((await memory.openProjectMemory(project, 'write', { entries: [control('linked-now', 'queued-before-write')] })).available, true);
+    await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
+      assert.equal(deferred.createRun({ run_id: 'queued-under-lock', title: 'Locked', description: 'Must replay on release' }).spooled, true);
+      const queued = await whileLocked(memory.openProjectMemory(project, 'write', { entries: [control('linked-later', 'queued-under-lock')] }));
+      assert.equal(queued.spooled, true);
+      const entry = backlog(dir).map(name => JSON.parse(fs.readFileSync(path.join(dir, 'pending-writes', name), 'utf8')))
+        .find(item => item.op === 'appendTimeline');
+      assert.equal(entry.payload.args[0].run_id, 'queued-under-lock');
+      await release();
+    });
+    await memory.openProjectMemory(project, 'write', { entries: [control('untracked', 'run-without-a-record')] });
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.deepEqual(db.prepare("SELECT id,run_id FROM timeline WHERE kind='owner_stop' ORDER BY seq").all().map(row => Object.values(row)),
+      [['linked-now', 'queued-before-write'], ['linked-later', 'queued-under-lock'], ['untracked', null]]);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('queued timeline writes keep their content when a run is missing and replay clears the queue', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const deferred = createMemoryWriter(null, { spoolDir: dir });
+    const runId = 'queued-run';
+    assert.equal(deferred.createRun({ run_id: runId, title: 'Queued run', description: 'Available before the linked reply' }).spooled, true);
+    assert.equal(deferred.appendTimeline({ ...reply('linked'), run_id: runId }).spooled, true);
+    assert.equal(deferred.appendTimeline({ ...reply('missing-link'), run_id: 'missing-run' }).spooled, true);
+    const acceptance = deferred.acceptTask({ taskId: 'missing-task', outcome: 'passed', note: 'Preserve this request' });
+    assert.equal(acceptance.spooled, true);
+    const original = fs.readFileSync(acceptance.file);
+    assert.equal(deferred.appendTimeline(reply('after-missing')).spooled, true);
+
+    await memory.openProjectMemory(project, 'handoff', {});
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    const rows = db.prepare('SELECT id, run_id, body FROM timeline ORDER BY seq').all().map(row => Object.values(row));
+    assert.deepEqual(rows, [['linked', runId, reply('linked').body], ['missing-link', null, reply('missing-link').body],
+      ['after-missing', null, reply('after-missing').body]]);
+    assert.equal(backlog(dir).length, 0);
+    const quarantine = path.join(dir, 'quarantined-writes');
+    const [isolated, ...others] = fs.readdirSync(quarantine);
+    assert.deepEqual(others, []);
+    assert.deepEqual(fs.readFileSync(path.join(quarantine, isolated)), original);
+    assert.equal(warnings.length, 1);
+  });
+});
+
+test('a v5 upgrade blocked at startup keeps the queued reply across worker restart and saves it once', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const old = openMemoryDb(dbPath);
+    old.exec('DROP TABLE run_facts');
+    old.close();
+    const profile = path.join(project.path, 'app');
+    const restarted = createMainMemory({ userData: profile, report: warning => warnings.push(warning) });
+    try {
+      await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
+        memory.record(project, project.path, { entries: [reply('queued-at-open')] });
+        await whileLocked(memory.openProjectMemory(project, 'worker-sessions', { agent: 'claude' }));
+        assert.equal(backlog(dir).length, 1);
+        assert.deepEqual(warnings, []);
+        await whileLocked(memory.flush());
+        assert.equal(backlog(dir).length, 1);
+        await whileLocked(restarted.openProjectMemory(project, 'handoff', {}));
+        await release();
+        await waitFor(() => backlog(dir).length === 0, 'the restarted worker replays the reply', 4000);
+      });
+      using db = openMemoryDb(dbPath, { readOnly: true });
+      assert.equal(db.prepare("SELECT count(*) AS n FROM timeline WHERE id='queued-at-open'").get().n, 1);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM memory_writes').get().n, 1);
+      assert.deepEqual(warnings, []);
+    } finally { await restarted.flush(); }
+  });
+});
+
+test('a reply already in the database gets one replay receipt and moves when the archive folder becomes available', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const payload = { at: 123, id: 'fixture-replay-receipt', args: [reply('already-present')] };
+    const seed = openMemoryDb(dbPath);
+    assert.equal(applySpoolOperation(seed, 'appendTimeline', payload).inserted, true);
+    seed.close();
+    const file = spoolWrite(dir, 'appendTimeline', payload, payload.id);
+    const recovery = path.join(dir, 'recovery-writes');
+    fs.writeFileSync(recovery, 'Temporarily unavailable');
+    await memory.openProjectMemory(project, 'handoff', {});
+    assert.equal(fs.existsSync(file), true);
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memory_writes WHERE id=?').get(payload.id).n, 1);
+    fs.unlinkSync(recovery);
+    await waitFor(() => !fs.existsSync(file), 'a committed queue file moves out of the pending directory', 4000);
+    assert.equal(fs.readdirSync(recovery).length, 1);
+    assert.deepEqual(db.prepare('SELECT recorded_at FROM timeline WHERE id=?').all(payload.args[0].id).map(row => row.recorded_at), [payload.at]);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('opening a locked project retries the v5 upgrade even before a reply needs to be saved', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dbPath } = resolveDbPath(project.path, { create: true });
+    const old = openMemoryDb(dbPath);
+    old.exec('DROP TABLE run_facts');
+    old.close();
+    using reader = openMemoryDb(dbPath, { readOnly: true });
+    const hasFacts = () => reader.prepare("SELECT 1 FROM sqlite_schema WHERE name='run_facts'").get();
+    await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
+      memory.record(project, project.path, { entries: [] });
+      await whileLocked(memory.openProjectMemory(project, 'handoff', {}));
+      assert.equal(hasFacts(), undefined);
+      assert.deepEqual(warnings, []);
+      await release();
+      await waitFor(hasFacts, 'a blocked schema upgrade completes without another request', 4000);
+    });
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('busy reopen attempts reuse the quick check of the same database', async () => {
+  const clock = withWorkerClock((load, publish) => {
+    const { DatabaseSync } = load('node:sqlite'), prepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (/^PRAGMA (?:quick_check|integrity_check)/i.test(sql)) publish('checked');
+      return prepare.call(this, sql);
+    };
+  });
+  await withMemory(async (memory, project) => {
+    const { dbPath } = resolveDbPath(project.path, { create: true });
+    const seed = openMemoryDb(dbPath);
+    seed.exec('DROP TABLE run_facts');
+    seed.close();
+    await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
+      assert.equal((await memory.openProjectMemory(project, 'write', { entries: [] })).available, false);
+      assert.deepEqual(clock.events, ['checked']);
+      await clock.advance(1000);
+      await clock.advance(1000);
+      assert.deepEqual(clock.events, ['checked']);
+      await release();
+    });
+    await clock.advance(1000);
+    assert.equal((await memory.openProjectMemory(project, 'worker-sessions', { agent: 'claude' })).available, true);
+    assert.deepEqual(clock.events, ['checked']);
+  }, clock);
+});
+
+test('a rollback journal reader delays the switch to WAL and its queued reply is saved when the snapshot ends', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const seed = openMemoryDb(dbPath);
+    seed.exec('PRAGMA journal_mode = DELETE');
+    seed.close();
+    await withDatabaseLock(dbPath, 'BEGIN; SELECT count(*) FROM timeline', async release => {
+      await whileLocked(memory.openProjectMemory(project, 'handoff', {}));
+      const result = await whileLocked(memory.openProjectMemory(project, 'write', { entries: [reply('snapshot-reply')] }));
+      assert.equal(result.spooled, true);
+      assert.equal(backlog(dir).length, 1);
+      await release();
+      await waitFor(() => backlog(dir).length === 0, 'the reply commits after the snapshot ends', 4000);
+    });
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM timeline').get().n, 1);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memory_writes').get().n, 1);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('reopening a project whose legacy files were removed keeps both backups and the import stamp', async () => {
+  await withMemory(async (memory, project) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    fs.writeFileSync(path.join(dir, 'memory.legacy.md'), 'A legacy project note\n');
+    const profile = path.join(project.path, 'app'), archiveDir = path.join(profile, 'memory');
+    const folder = process.platform === 'win32' ? project.path.toLowerCase() : project.path;
+    const hash = createHash('sha1').update(folder).digest('hex').slice(0, 20);
+    fs.mkdirSync(archiveDir, { recursive: true });
+    fs.writeFileSync(path.join(archiveDir, hash + '.jsonl'), JSON.stringify({ key: 'history', at: 10, reply: 'A prior reply' }) + '\n');
+    await memory.openProjectMemory(project, 'handoff', {});
+    await memory.flush(4000);
+    assert.equal(fs.existsSync(path.join(dir, 'memory.legacy.md')), false);
+    const mtimes = ['memory-backup.jsonl', 'memory-backup.1.jsonl'].map(name => {
+      const file = path.join(dir, 'backups', name);
+      fs.utimesSync(file, 20, 20);
+      return [file, fs.statSync(file).mtimeMs];
+    });
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    const watermark = db.prepare("SELECT value, updated_at FROM meta WHERE key='legacy.watermark'");
+    const saved = watermark.get();
+    const reopened = createMainMemory({ userData: profile });
+    try { await reopened.openProjectMemory(project, 'handoff', {}); }
+    finally { await reopened.flush(4000); }
+    assert.deepEqual(watermark.get(), saved);
+    for (const [file, mtime] of mtimes) assert.equal(fs.statSync(file).mtimeMs, mtime);
+  });
+});
+
+test('a reply that can be neither committed nor queued gives a plain localized warning', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    using db = openMemoryDb(dbPath);
+    db.exec("CREATE TRIGGER reject_timeline BEFORE INSERT ON timeline BEGIN SELECT raise(ABORT,'fixture failure'); END");
+    fs.writeFileSync(path.join(dir, 'pending-writes'), 'Queue unavailable');
+    memory.record(project, project.path, { entries: [reply('failed-write')] });
+    await memory.openProjectMemory(project, 'worker-sessions', { agent: 'claude' });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /项目记录.*未能保存/);
+    assert.match(translate('en', warnings[0]), /project records?.*could not be saved/i);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM timeline').get().n, 0);
+  });
+});
+
+test('records received during shutdown are queued synchronously and replay without a warning', async () => {
+  await withMemory(async (memory, project, warnings, open) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    await memory.openProjectMemory(project, 'handoff', {});
+    await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async () => {
+      const closing = memory.flush();
+      memory.record(project, project.path, { entries: [reply('late-reply')] });
+      try {
+        assert.equal(backlog(dir).length, 1);
+        const saved = JSON.parse(fs.readFileSync(path.join(dir, 'pending-writes', backlog(dir)[0]), 'utf8'));
+        assert.equal(saved.payload.args[0].id, 'late-reply');
+      } finally { await closing; }
+      assert.deepEqual(warnings, []);
+    });
+    const reopened = open();
+    try { await reopened.openProjectMemory(project, 'handoff', {}); }
+    finally { await reopened.flush(); }
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM timeline WHERE id='late-reply'").get().n, 1);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('invalid pending files are isolated and the replay warning names both directories in English', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const pendingDir = path.join(dir, 'pending-writes'), quarantine = path.join(dir, 'quarantined-writes');
+    const payload = { at: 1, id: 'bad-operation', args: [] };
+    const invalid = spoolWrite(dir, 'made-up-operation', payload, payload.id);
+    const unreadable = path.join(pendingDir, 'broken.json'), text = '{"version":1,';
+    fs.writeFileSync(unreadable, text);
+    const encoding = spoolWrite(dir, 'appendTimeline', { ...payload, id: 'bad-encoding', args: [reply('bad-encoding')] }, 'bad-encoding');
+    const original = fs.readFileSync(encoding), body = original.indexOf('A saved reply');
+    assert.ok(body > 0);
+    original[body] = 0xff;
+    fs.writeFileSync(encoding, original);
+    const waiting = createMemoryWriter(null, { spoolDir: dir }).finalizeRun({ run_id: 'missing-run', reason: 'exit' });
+    await memory.openProjectMemory(project, 'write', { entries: [reply('valid-after-invalid')] });
+    assert.ok([invalid, unreadable, encoding].every(file => !fs.existsSync(file)));
+    assert.equal(fs.existsSync(waiting.file), true);
+    const preserved = fs.readdirSync(quarantine).map(name => fs.readFileSync(path.join(quarantine, name)));
+    assert.equal(preserved.length, 3);
+    assert.ok(preserved.some(item => item.equals(original)));
+    assert.ok(preserved.some(item => item.toString('utf8') === text));
+    assert.ok(preserved.some(item => item.includes('made-up-operation')));
+    await memory.openProjectMemory(project, 'handoff', {});
+    assert.equal(warnings.length, 1);
+    const localized = translate('en', warnings[0]);
+    assert.match(localized, /queued project records/i);
+    for (const folder of [pendingDir, quarantine]) assert.ok(localized.includes(folder));
+    const writer = createMemoryWriter(null, { spoolDir: dir });
+    writer.createRun({ run_id: 'missing-run', title: 'Late run', description: 'Unblocks the earlier finalization' });
+    await memory.openProjectMemory(project, 'handoff', {});
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM timeline WHERE id='valid-after-invalid'").get().n, 1);
+    assert.equal(backlog(dir).length, 0);
+  });
+});
+
+test('a failed database rebuild backs off before retrying and reports its outcome', async () => {
+  const clock = withWorkerClock((load, publish, filename) => {
+    const backup = load(filename.replace(/ipc\.cjs$/, 'backup.cjs')), rebuild = backup.rebuildFromBackup;
+    backup.rebuildFromBackup = (...args) => {
+      publish('rebuild');
+      return rebuild(...args).finally(() => publish('settled'));
+    };
+  });
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const backups = path.join(dir, 'backups');
+    fs.writeFileSync(backups, 'Backups directory unavailable');
+    fs.writeFileSync(dbPath, 'Not SQLite');
+    assert.equal((await memory.openProjectMemory(project, 'write', { entries: [reply('after-retry')] })).spooled, true);
+    await waitFor(() => clock.events.includes('settled'), 'the first rebuild attempt fails', 2000);
+    await clock.advance(1000);
+    await clock.advance(1000);
+    assert.equal(clock.events.filter(event => event === 'rebuild').length, 1);
+    const failed = translate('en', warnings[1]);
+    assert.match(failed, /could not.*recover/i);
+    assert.ok(failed.includes(backups));
+    fs.unlinkSync(backups);
+    await clock.advance(58_000);
+    await waitFor(() => clock.events.filter(event => event === 'settled').length === 2, 'the second rebuild finishes after backoff', 4000);
+    await clock.advance(1000);
+    assert.equal(backlog(dir).length, 0);
+    assert.match(translate('en', warnings[2]), /database has been recovered/i);
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM timeline WHERE id='after-retry'").get().n, 1);
+  }, clock);
+});
+
+test('a damaged database gives localized detection and recovery notices and preserves the reply', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    fs.writeFileSync(dbPath, Buffer.alloc(4096, 1));
+    const result = await memory.openProjectMemory(project, 'write', { entries: [reply('reply-after-damage')] });
+    assert.equal(result.spooled, true);
+    await waitFor(() => backlog(dir).length === 0, 'the rebuilt database accepts the pending reply', 5000);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0], /项目记录库已损坏/);
+    assert.match(translate('en', warnings[0]), /database is damaged/i);
+    assert.match(translate('en', warnings[1]), /database has been recovered/i);
+    assert.ok(fs.readdirSync(path.join(dir, 'backups')).some(name => name.startsWith('corrupt-')));
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM timeline WHERE id='reply-after-damage'").get().n, 1);
   });
 });

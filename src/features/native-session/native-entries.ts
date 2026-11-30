@@ -81,10 +81,6 @@ export function nativeEntries(model: NativeModel, images: Readonly<Record<string
     const item = model.items[id], at = item.at ?? 0, line = noticeText(item);
     if (item.content.discarded === true) continue;
     if (item.kind === 'user-message') {
-      if (item.content.leadHandoff === true) {
-        entries.push({ id: item.id, at, role: 'assistant', text: t('Agentrix 请求旧总指挥交接。') });
-        continue;
-      }
       const text = messageText(item), pictures = picturesOf(item) ?? images[idOf(item)], omitted = item.content.imagesOmitted === true && !pictures;
       if (!held(model, item) && (text || pictures || omitted)) entries.push({ id: item.id, at, role: 'user', text, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}) });
     } else if (item.kind === 'agent-message' || item.kind === 'plan') {
@@ -115,7 +111,7 @@ export type NativePending = { prompts: PendingPrompt[]; queued: ReadonlySet<stri
 // What the owner sent that the conversation does not show: sent here and not echoed yet (sending), held in the runtime's queue (queued), or
 // refused (lost, never delivered, so the owner may send it again). A receipt of unknown delivery stays "sending": it is neither lost nor resent.
 export function nativePending(model: NativeModel, sent: readonly SentMessage[], discarded: ReadonlySet<string> = new Set()): NativePending {
-  const users = model.order.map(id => model.items[id]).filter(item => item.kind === 'user-message' && item.content.leadHandoff !== true);
+  const users = model.order.map(id => model.items[id]).filter(item => item.kind === 'user-message');
   const prompts = new Map<string, PendingPrompt>(), queued = new Set<string>(), lost = new Set<string>();
   const add = (id: string, prompt: Omit<PendingPrompt, 'id' | 'role'>) => { if (!discarded.has(id)) prompts.set(id, { id, role: 'user', ...prompt }); };
   for (const item of users) {
