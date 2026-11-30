@@ -212,17 +212,20 @@ function createTerminalRoleNotices(deps) {
 
   function roleNoticeSender(thread, entry) {
     if (entry.role !== 'user' || !thread) return entry;
-    try {
-      if (!loadedRecords) {
-        for (const file of fs.readdirSync(folder(), { throwIfNoEntry: false }) ?? []) {
+    if (!loadedRecords) {
+      try {
+        for (const file of fs.readdirSync(folder())) {
           if (file.endsWith('.json')) {
             try { journal(file.slice(0, -5)); } catch (error) { deps.report(error); }
           }
         }
-        loadedRecords = true;
+      } catch (error) {
+        // A fresh profile has no notice records until the first one is saved.
+        if (error.code !== 'ENOENT') { deps.report(error); return entry; }
       }
-      return records.get(thread)?.has(entry.id) ? { ...entry, sender: { kind: 'system' } } : entry;
-    } catch (error) { deps.report(error); return entry; }
+      loadedRecords = true;
+    }
+    return records.get(thread)?.has(entry.id) ? { ...entry, sender: { kind: 'system' } } : entry;
   }
 
   function stopTerminalRoleWatch(s) {

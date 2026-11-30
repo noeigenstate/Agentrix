@@ -31,6 +31,13 @@ function fixture(t) {
 const finished = { settled: true, ended: { reason: 'exit', exitCode: 0 } };
 const prompt = data => data.slice('\x1b[200~'.length, -'\x1b[201~\r'.length);
 
+test('reading old owner messages in a fresh profile needs no terminal role notice directory', t => {
+  const f = fixture(t), delivery = f.create();
+  const entry = { role: 'user', id: 'u:owner', text: 'A resumed message' };
+  assert.equal(delivery.roleNoticeSender('thread', entry), entry);
+  assert.equal(fs.existsSync(path.join(f.directory, 'terminal-role-notices')), false);
+});
+
 test('terminal role notices accumulate while busy and wait for both terminal and reading drafts', async t => {
   const f = fixture(t), delivery = f.create();
   const poll = () => delivery.pollTerminalRoles(f.s, f.project);

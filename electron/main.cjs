@@ -247,7 +247,7 @@ const { confirmTerminalClose, requestQuit, liveTerminalCount } = createCloseGuar
 // its scope, so its late values (the store, the event server, the native runtime) are current. Their functions join
 // it, which is how they reach each other.
 const host = {
-  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, randomUUID, send, broadcast, scheduleState, findProject, rooms,
+  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
   launchCommand, prepareReading, usageHistory, noteSettings, describeActions, notifyCompletion,
   noteClaudeFastMode: echo => {
     try { store.recordClaudeFastMode(echo); } catch (error) { report(error); }
