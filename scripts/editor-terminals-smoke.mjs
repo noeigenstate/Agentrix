@@ -257,13 +257,17 @@ try {
   assert.equal((await state()).terminals[0].sessionId, secondSession);
   assert.equal((await state()).terminals[0].shellReady, true);
   console.log('PASS: independent terminals, the owner shell stays a shell, exact Codex recovery and closing one without restarting its neighbor');
+  await page.getByRole('button', { name: '返回总览', exact: true }).click();
   const remoteId = (await page.evaluate(() => window.agentrix.addSSHProject({ host: 'fixture', path: '/srv/fixture', name: 'SSH 分屏验证' }))).value;
   const remoteState = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(item => item.id === remoteId);
   await waitFor(async () => (await remoteState()).shellReady, 'SSH terminal ready');
-  await page.getByRole('button', { name: 'SSH 分屏验证 的更多操作', exact: true }).click(); await page.getByRole('menuitem', { name: '新建终端并分屏', exact: true }).click();
+  const remotePanel = page.locator(`[data-project-id="${remoteId}"]`);
+  const remoteMenu = remotePanel.getByRole('button', { name: 'SSH 分屏验证 的更多操作', exact: true });
+  await remoteMenu.click(); await remotePanel.getByRole('menuitem', { name: '新建终端并分屏', exact: true }).click();
   await waitFor(async () => (await remoteState()).terminals.length === 2 && (await remoteState()).terminals.every(item => item.shellReady), 'two independent SSH terminals');
   const remoteSecond = (await remoteState()).terminals[1].sessionId;
-  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await remotePanel.and(page.locator('.project-panel.is-focused')).waitFor();
+  await page.locator('[data-focus-motion]').waitFor({ state: 'detached' });
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'remote.txt', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: /^复制绝对路径/ }).click(); clipboardOwner = '/srv/fixture/remote.txt';
@@ -278,7 +282,7 @@ try {
   await page.locator('section.terminal-split[aria-label="SSH 分屏验证 终端 2"] .xterm-helper-textarea').focus();
   await waitFor(async () => remoteFirst.evaluate(node => !node.classList.contains('is-active-terminal')), 'the first SSH split starts inactive');
   await page.mouse.move(8, 8);
-  await page.getByRole('button', { name: 'SSH 分屏验证 的更多操作', exact: true }).focus();
+  await remoteMenu.focus();
   await waitFor(async () => remoteFirst.locator('.terminal-split-tools').evaluate(node => getComputedStyle(node).pointerEvents === 'none'), 'split tools hide without hover or focus');
   await page.keyboard.press('Tab');
   // Let the split's delayed terminal autofocus run before checking that the button keeps the keyboard.
@@ -289,7 +293,7 @@ try {
   await waitFor(async () => remoteFirst.locator('.terminal-split-tools').evaluate(node => getComputedStyle(node).pointerEvents === 'auto' && getComputedStyle(node).opacity === '1'), 'keyboard focus reveals split tools');
   await page.keyboard.press('Shift+Tab');
   assert.equal(await remoteRestart.evaluate(node => document.activeElement === node), true, 'Shift+Tab returns to the split restart button');
-  await page.getByRole('button', { name: 'SSH 分屏验证 的更多操作', exact: true }).focus();
+  await remoteMenu.focus();
   await waitFor(async () => remoteFirst.locator('.terminal-split-tools').evaluate(node => getComputedStyle(node).pointerEvents === 'none'), 'split tools hide again before pointer close');
   await page.locator('section.terminal-split[aria-label="SSH 分屏验证 终端 1"]').hover();
   await page.getByRole('button', { name: '关闭 SSH 分屏验证 终端 1', exact: true }).click();

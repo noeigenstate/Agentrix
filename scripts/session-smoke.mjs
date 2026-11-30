@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
 import { terminalsSettled, waitFor } from './wait.mjs';
-import { showLiveTerminal } from './mode-switch.mjs';
+import { closeLiveTerminal, showLiveTerminal } from './mode-switch.mjs';
 import { assertClaudeTerminalArgs } from './claude-terminal-args.mjs';
 
 const require = createRequire(import.meta.url);
@@ -199,6 +199,7 @@ try {
   await waitFor(async () => (await receivedKeys()).some(key => key.key === 'Enter' && key.modifiers === '0'), 'ordinary Enter remains a submission key');
   console.log('PASS: native Windows CLI receives a real Shift+Enter, ordinary Enter stays distinct, and input stays in the small card');
 
+  await closeLiveTerminal(page, projects[0].id);
   await page.keyboard.press('Control+Shift+F');
   const search = page.getByRole('textbox', { name: '搜索项目', exact: true });
   await setClipboard('输入框粘贴 中文🙂');
@@ -248,7 +249,9 @@ try {
   await application.evaluate(() => { globalThis.testInputs = []; });
   const pasted = '终端粘贴 中文🙂';
   await setClipboard(pasted);
-  await remotePanel.locator('textarea').focus(); await page.keyboard.press('Control+v');
+  const remoteSplit = remotePanel.locator(`[data-terminal-id="${remote.terminals[0].id}"]`);
+  await remoteSplit.locator('.xterm-screen').waitFor({ state: 'visible' });
+  await remoteSplit.locator('.xterm-helper-textarea').focus(); await page.keyboard.press('Control+v');
   await waitFor(async () => application.evaluate((_, text) => globalThis.testInputs.some(item => item.data.includes(text)), pasted), 'terminal Ctrl+V reaches transport');
   await page.keyboard.press('Control+Shift+v'); await page.keyboard.press('Shift+Insert');
   await waitFor(async () => application.evaluate((_, text) => globalThis.testInputs.filter(item => item.data.includes(text)).length === 3, pasted), 'all paste shortcuts send once');
