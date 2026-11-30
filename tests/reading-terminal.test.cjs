@@ -91,3 +91,14 @@ test('the popup sits in the conversation area, so it never covers the message bo
   assertRule(popupCss, '.reading-terminal-popup', { height: 'min(760px, 100%)' }, 'as tall as the conversation area allows, so a tall dialog shows whole');
   assertRule(readCss(path.join(dir, 'reading.css')), '.reading-composer textarea::placeholder', { 'white-space': 'nowrap', overflow: 'hidden' });
 });
+
+test('the open terminal popup raises its reading view above the path notice and split tools', () => {
+  const stack = (file, selector) => {
+    const value = readCss('src/features/' + file).rule(selector)?.['z-index'];
+    assert.match(value ?? '', /^\d+$/, selector);
+    return Number(value);
+  };
+  const popup = stack('reading/reading-terminal-popup.css', '.reading-view:has(.reading-terminal-overlay)');
+  assert.ok(popup > stack('native-session/native-session.css', '.native-path-note'));
+  assert.ok(popup > stack('workspace/workspace.css', '.terminal-split-tools'));
+});

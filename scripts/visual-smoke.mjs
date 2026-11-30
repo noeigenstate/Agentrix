@@ -9,19 +9,22 @@ import { _electron as electron } from 'playwright-core';
 import { waitFor } from './wait.mjs';
 import { startOwnerTerminal } from './mode-switch.mjs';
 import { terminalBootstrap, sendClaudeHook } from '../tests/helpers/desktop-task-fixture.mjs';
+import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
+const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
 const output = await testRun('visual');
 const profile = path.join(output, 'profile'), home = path.join(output, 'codex-home');
 const names = ['界面开发', '文档整理', '本地工具', '服务接口', '数据处理', '工具项目'];
 const projects = names.map((name, index) => ({ id: randomUUID(), name, path: path.join(output, name), unread: index === 1 ? 1 : 0, lastCompletedAt: index === 1 ? Date.now() - 60000 : null, restore: { terminal: false, codex: false } }));
 const doneFile = path.join(projects[0].path, 'task.done');
 for (const directory of [profile, home, ...projects.map(project => project.path)]) await fs.mkdir(directory, { recursive: true });
+for (const project of projects) initMemoryTestGit(project.path);
 await fs.writeFile(path.join(projects[0].path, 'README.md'), '# 清晰的工作区\n\n保留文字、代码和状态的层次。\n');
 // These checks read the terminal's rows as HTML, so the compatible (DOM) renderer draws them; gpu-terminal-smoke covers the GPU one.
 await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', uiZoom: 100, terminalRenderer: 'dom', notifications: false, sound: false, closeToTray: false, restoreSessions: false, fontSize: 14 } }));
-const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: home, CLAUDE_CONFIG_DIR: path.join(output, 'claude-home') }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
+const env = { ...await offlineDesktopEnvironment(output), AGENTRIX_DATA_DIR: profile, CODEX_HOME: home };
 const packaged = process.argv.includes('--packaged');
 let app, page;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;

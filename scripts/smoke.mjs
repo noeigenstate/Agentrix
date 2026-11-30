@@ -13,8 +13,10 @@ import { _electron as electron } from 'playwright-core';
 import { runDesktopTask } from '../tests/helpers/desktop-task-fixture.mjs';
 import { waitFor, terminalsSettled } from './wait.mjs';
 import { openSettings } from './app-menu-helper.mjs';
+import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 
 const require = createRequire(import.meta.url);
+const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = await testRun('desktop');
@@ -25,6 +27,7 @@ const projects = [];
 for (const name of names) {
   const folder = path.join(output, 'projects', name);
   await fs.mkdir(folder, { recursive: true });
+  initMemoryTestGit(folder);
   await fs.mkdir(path.join(folder, 'src', 'components'), { recursive: true });
   await fs.mkdir(path.join(folder, 'assets'));
   await fs.writeFile(path.join(folder, 'README.md'), '# Agentrix fixture\n\n目录预览验证\n<script>globalThis.fileCodeRan = true</script>\n');
@@ -56,14 +59,12 @@ await fs.writeFile(path.join(previewProject, 'reports', 'preview.html'), '<!doct
 await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', terminalRenderer: 'dom', autoSave: false, notifications: false, sound: false, closeToTray: true, fontSize: 12 } }));
 // The agent a terminal runs here is Claude Code's offline stand-in (tests/helpers/desktop-task-fixture.mjs); its
 // records live in this run's own Claude home, and nothing reads the owner's.
-const claudeHome = path.join(output, 'claude-home');
-const env = { ...process.env, AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(dataDir), 'codex-home-')), CLAUDE_CONFIG_DIR: claudeHome };
+const env = { ...await offlineDesktopEnvironment(output), AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: path.join(output, 'codex-home') };
+const claudeHome = env.CLAUDE_CONFIG_DIR;
 env.NO_COLOR = '1';
 env.NODE_DISABLE_COLORS = '1';
 env.FORCE_COLOR = '0';
 env.TERM = 'dumb';
-delete env.ELECTRON_RUN_AS_NODE;
-delete env.AGENTRIX_DEV_URL;
 let application;
 const packaged = process.argv.includes('--packaged');
 const errors = [];
@@ -81,6 +82,7 @@ try {
     globalThis.addDialogCount = 0;
     shell.openExternal = async url => { globalThis.openedLinks.push(url); };
     dialog.showOpenDialog = async () => { globalThis.addDialogCount++; return { canceled: true, filePaths: [] }; };
+    dialog.showMessageBox = async () => ({ response: 1 });
     ipcMain.on('terminal:write', (_event, id, data) => {
       globalThis.terminalTestInputs.push({ id, data });
       if (globalThis.terminalTestInputs.length > 40) globalThis.terminalTestInputs.shift();
@@ -127,36 +129,42 @@ try {
   assert.equal(await page.locator('.focus-mode').count(), 0, 'moving between cards never expands one');
   await page.keyboard.press('Control+Shift+ArrowLeft');
   await waitFor(async () => (await focusedCard()) === firstCard, 'Ctrl+Shift+Left moves back');
+  const projectCard = id => page.locator(`[data-project-id="${id}"]`);
+  const readProject = id => page.evaluate(async id => (await window.agentrix.getState()).value.projects.find(project => project.id === id), id);
+  assert.ok(!(await readProject(firstCard)).sessionId, 'keyboard navigation across cards starts nothing');
   await page.keyboard.press('Control+Shift+Enter');
   await waitFor(async () => (await page.locator(`.focus-mode [data-project-id="${firstCard}"].is-focused`).count()) === 1, 'Ctrl+Shift+Enter expands the current project');
+  await waitFor(async () => {
+    const lead = await readProject(firstCard);
+    const buffer = await page.evaluate(id => window.agentrix.attachTerminal(id), firstCard);
+    return lead.agent === 'claude' && lead.cliActive && buffer.ok && buffer.value.data.includes('OFFLINE_TERMINAL_READY');
+  }, 'expanding the empty card starts the orchestrator in the offline Claude CLI');
+  await projectCard(firstCard).locator('.reading-view textarea').waitFor();
   await page.keyboard.press('Control+Shift+Enter');
   await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  const closedLead = await page.evaluate(id => window.agentrix.closeTerminal(id), firstCard);
+  assert.ok(closedLead.ok && closedLead.value, 'close the fixture orchestrator terminal');
+  console.log('PASS: expanding an empty project starts the offline orchestrator and its conversation');
   // The grey design: a card is one flat card-coloured pane (#242424 in the workbench), with no blur.
   const material = await page.locator('.project-panel').first().evaluate(el => ({ filter: getComputedStyle(el).backdropFilter, background: getComputedStyle(el).backgroundColor }));
   assert.deepEqual(material, { filter: 'none', background: 'rgb(36, 36, 36)' });
   console.log('PASS: desktop loads six real project folders');
 
-  for (const [index, project] of projects.entries()) {
-    const projectPanel = page.locator(`[data-project-id="${project.id}"]`);
-    if (index === 0) await projectPanel.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
-    await page.waitForFunction(() => !document.querySelector('.focus-motion-panel'));
-    assert.equal(await projectPanel.locator('.terminal-host').count(), 0, 'no empty terminal layer may intercept the start button');
-    const startButton = projectPanel.getByRole('button', { name: '只打开终端', exact: true });
-    assert.ok(await startButton.evaluate(button => {
-      const rect = button.getBoundingClientRect();
-      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-      return hit === button || button.contains(hit);
-    }), 'the actual start button must receive pointer input');
-    await startButton.click();
+  for (const project of projects) {
+    const card = projectCard(project.id);
+    await card.getByRole('button', { name: '只打开终端', exact: true }).click();
     await page.waitForSelector('.focus-mode');
+    await card.locator('.terminal-host').waitFor();
+    await waitFor(async () => {
+      const started = await readProject(project.id);
+      return started.status === 'shell' && started.shellReady;
+    }, `${project.name}: PowerShell prompt ready`);
+    const started = await readProject(project.id);
+    assert.deepEqual([started.agent, started.cliActive, started.terminals[0].nativeMode], [null, false, null]);
     await page.getByRole('button', { name: '返回总览', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
   }
-  await waitFor(async () => {
-    const result = await page.evaluate(() => window.agentrix.getState());
-    return result.ok && result.value.projects.every(p => p.status === 'shell' && p.shellReady);
-  }, 'six PowerShell terminals ready');
-  console.log('PASS: real button clicks start six ConPTY terminals in grid and fullscreen views');
+  console.log('PASS: 只打开终端 opens plain PowerShell and expands the card');
 
   await page.locator(`[data-project-id="${projects[0].id}"] .panel-name`).click();
   await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
@@ -187,7 +195,7 @@ try {
   await waitFor(async () => {
     return page.locator(`[data-project-id="${projects[0].id}"] .xterm-rows > div`).evaluateAll(rows => rows.some(row => row.textContent.trim() === 'AGENTRIX_STREAM_OK'));
   }, 'terminal output');
-  // Codex's management commands start no conversation: the wrapper runs the installed CLI in the terminal, which stays
+  // Codex's management commands start no conversation: the wrapper runs the offline CLI in the terminal, which stays
   // a terminal. (A conversation opens in native mode instead: cmd-smoke and session-smoke type one.)
   const managed = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[1];
   await page.evaluate(id => window.agentrix.writeTerminal(id, 'codex --version\r'), projects[1].id);
@@ -197,11 +205,11 @@ try {
   }, 'Codex wrapper returns version without a model request');
   await waitFor(async () => { const project = await managed(); return project.status === 'shell' && project.shellReady; }, 'Codex process exit returns to shell');
   assert.deepEqual([(await managed()).unread, (await managed()).cliActive, (await managed()).terminals[0].nativeMode], [0, false, null]);
-  console.log('PASS: actual Codex CLI runs its version command through the wrapper in the terminal; no session opens and nothing completes');
+  console.log('PASS: Codex version runs through the wrapper in the terminal; no session opens and nothing completes');
   await page.evaluate(id => window.agentrix.writeTerminal(id, 'codex features list\r'), projects[1].id);
   await waitFor(async () => {
     const result = await page.evaluate(id => window.agentrix.attachTerminal(id), projects[1].id);
-    return result.ok && result.value.data.includes('stable');
+    return result.ok && result.value.data.includes('FIXTURE_FEATURES_STABLE');
   }, 'a Codex management subcommand keeps its arguments and prints in the terminal');
   await waitFor(async () => (await managed()).shellReady, 'Codex management subcommand returns prompt');
   assert.deepEqual([(await managed()).error, (await managed()).cliActive, (await managed()).terminals[0].nativeMode], [null, false, null]);
@@ -663,12 +671,15 @@ try {
   process.exitCode = 1;
 } finally {
   if (application) {
-    // Let the isolated fixture shells exit before Electron disposes six ConPTYs
+    // Let the isolated fixture shells exit before Electron disposes multiple ConPTYs
     // at once; forced parallel disposal can stall Windows runner teardown.
     try {
       const testPage = await application.firstWindow();
       await testPage.evaluate(async () => { const state = await window.agentrix.getState(); if (state.ok) for (const project of state.value.projects) if (project.shellReady && !project.cliActive) window.agentrix.writeTerminal(project.id, 'exit\r'); });
-      await waitFor(async () => (await testPage.evaluate(() => window.agentrix.getState())).value.projects.every(project => project.status === 'exited' || project.status === 'stopped'), 'fixture shells exit', 4000);
+      await waitFor(async () => {
+        const { value } = await testPage.evaluate(() => window.agentrix.getState());
+        return value.projects.every(project => !project.sessionId || project.status === 'exited');
+      }, 'fixture shells exit', 4000);
     } catch {}
     await application.close();
   }

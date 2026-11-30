@@ -14,6 +14,9 @@ if (process.env.AGENTRIX_STAND_IN_ECHO) require('./stand-in-echo.cjs')();
 if (args.includes('--version')) {
   console.log(mode === 'claude' ? '2.1.317 (Claude Code)' : 'codex-cli 0.166.0'); process.exit(0);
 }
+if (mode === 'codex' && args.length === 2 && args[0] === 'features' && args[1] === 'list') {
+  console.log('FIXTURE_FEATURES_STABLE'); process.exit(0);
+}
 const output = process.env.AGENTRIX_FAKE_OUTPUT;
 const SANDBOX_TYPES = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');

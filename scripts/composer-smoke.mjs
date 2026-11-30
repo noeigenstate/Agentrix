@@ -21,8 +21,8 @@ const errors = [], samples = [];
 // These checks read the terminal's rows as HTML, so the compatible (DOM) renderer draws them; gpu-terminal-smoke covers the GPU one.
 await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', terminalRenderer: 'dom', restoreSessions: false, closeToTray: false, notifications: false, fontSize: 14 } }));
 const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: home, CLAUDE_CONFIG_DIR: path.join(output, 'claude-home') }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
-const packaged = process.argv.includes('--packaged'), doneFile = path.join(output, 'fixture.done');
-let app, page, controlId;
+const packaged = process.argv.includes('--packaged');
+let app, page, failure;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
 const write = (id, data) => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id, data });
 async function composerSample(terminal, label) {
@@ -59,7 +59,7 @@ try {
   await waitFor(async () => (await state()).projects[0].terminals.length === 2 && (await state()).projects[0].terminals.every(terminal => terminal.shellReady), 'independent split ready');
   const readingId = projects[0].id, owner = (await state()).projects[0].terminals[1];
   assert.equal(owner.ownerShell, true);
-  controlId = owner.id;
+  const controlId = owner.id;
   const raw = page.locator(`[data-terminal-id="${controlId}"]`), conversation = page.locator(`[data-terminal-id="${readingId}"]`);
   const fixture = '\x1b[48;2;30;30;30mDARK_SURFACE\x1b[0m\r\n\x1b[48;2;69;31;29mDIFF_RED\x1b[0m\r\n\x1b[48;2;29;60;35mDIFF_GREEN\x1b[0m\r\n\x1b[41mANSI_RED\x1b[0m\r\n\x1b[7mINVERSE\x1b[0m\r\n';
   const paint = `[Console]::Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(fixture).toString('base64')}')))`;
@@ -162,8 +162,7 @@ try {
   samples.push({ label: 'reading-terminal-popup', sameTerminal: true, closesOnTerminalSwitch: true, closesOnLeavingReading: true });
   // An authenticated agent fixture covers the same surface in output/history,
   // alongside backgrounds that must remain colored in an active agent's terminal.
-  const quote = value => "'" + value.replaceAll("'", "''") + "'";
-  await write(controlId, `Clear-Host; Send-AgentrixEvent 'agent-started' -Agent 'claude'; ${paint}; for ($pgComposer=0; $pgComposer -lt 1200 -and -not (Test-Path -LiteralPath ${quote(doneFile)}); $pgComposer++) { Start-Sleep -Milliseconds 100 }; Send-AgentrixEvent 'agent-exited' -Agent 'claude'\r`);
+  await write(controlId, `Clear-Host; Send-AgentrixEvent 'agent-started' -Agent 'claude'; ${paint}\r`);
   await waitFor(async () => (await state()).projects[0].terminals[1].cliActive, 'control becomes an authenticated agent fixture');
   await waitFor(async () => (await cellBackgrounds(raw)).DARK_SURFACE === 'rgba(0, 0, 0, 0)', 'same dark history surface becomes transparent');
   const agentColors = await cellBackgrounds(raw);
@@ -172,6 +171,7 @@ try {
   await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ packaged, samples, original, agentColors, sessions, errors }, null, 2));
   console.log(`PASS: a terminal agent's transparent dark surface, bright hints, Chinese multiline paste, selection, focus/resize, the reading popup on the same terminal and independent split colors. Evidence: ${output}`);
 } catch (error) {
+  failure = error;
   console.error(error);
   if (page) {
     await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
@@ -182,16 +182,6 @@ try {
 finally {
   if (app) {
     try {
-      await fs.writeFile(doneFile, 'done');
-      if (page && !page.isClosed()) {
-        // The split's fixture loop ends on that file and reports its prompt. Keys sent while it still runs are lost:
-        // Ctrl+C breaks the loop, and the exit behind it reaches a prompt that is not yet reading keys. The stand-in's
-        // prompt reports no shell and is already waiting for input.
-        await waitFor(async () => (await state()).projects[0].terminals.every(terminal => terminal.id === projects[0].id || terminal.shellReady || terminal.status === 'exited'), 'the split returns to its shell');
-        for (const terminal of (await state()).projects[0].terminals) await write(terminal.id, '\x03exit\r');
-        await waitFor(async () => (await state()).projects[0].terminals.every(terminal => terminal.status === 'exited'), 'test shells exit');
-      }
-    } finally {
       try {
         await app.evaluate(async ({ clipboard }) => {
           if (globalThis.composerWriteText) clipboard.writeText = globalThis.composerWriteText;
@@ -199,7 +189,13 @@ finally {
             if (globalThis.composerClipboardBackup?.length) await clipboard.write(globalThis.composerClipboardBackup); else await clipboard.clear();
           }
         });
-      } finally { await app.close(); }
+      } finally {
+        // The fixture prompt never reports shell readiness. Electron's quit path disposes both test PTYs.
+        await app.close();
+      }
+    } catch (error) {
+      if (!failure) throw error;
+      console.error('Composer fixture cleanup:', error);
     }
   }
 }

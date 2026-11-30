@@ -6,11 +6,13 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
-import { waitFor } from './wait.mjs';
+import { terminalsSettled, waitFor } from './wait.mjs';
 import { startOwnerTerminal } from './mode-switch.mjs';
+import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 
 const require = createRequire(import.meta.url);
 const { createSSHFixture } = require('../tests/helpers/ssh-fixture.cjs');
+const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
 const { terminalTheme } = require('../src/features/terminal/terminal-theme.ts');
 const ansiColors = ['red', 'green', 'blue'].map(key => `rgb(${terminalTheme()[key].slice(1).match(/../g).map(value => parseInt(value, 16)).join(', ')})`);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,7 +20,10 @@ const output = await testRun('themes-markdown'), profile = path.join(output, 'pr
 const ssh = await createSSHFixture({ nativeWorker: false });
 const projects = ['产品工作台', '等待查看', '工具项目'].map((name, index) => ({ id: randomUUID(), name, path: path.join(output, `project-${index}`), kind: 'local', unread: index === 1 ? 1 : 0, lastCompletedAt: index ? Date.now() : null, restore: { terminal: false, codex: false } }));
 await fs.mkdir(profile, { recursive: true });
-for (const project of projects) await fs.mkdir(path.join(project.path, 'docs'), { recursive: true });
+for (const project of projects) {
+  await fs.mkdir(path.join(project.path, 'docs'), { recursive: true });
+  initMemoryTestGit(project.path);
+}
 const content = '# Agentrix\n\n清楚地看见每一个项目，随时接着工作。\n\n## 功能\n\n- **多终端分屏**：保留各自的输入与会话。\n- [x] 编辑文件\n- [ ] 查看结果\n\n> 按 Ctrl+S 保存，未保存的内容也可以预览。\n\n| 功能 | 状态 |\n| --- | --- |\n| 文件编辑 | 可用 |\n| Markdown | 可用 |\n\n```ts\nconst message = "Hello, Agentrix";\nconsole.log(message);\n```\n\n![项目图标](../assets/icon.png)\n\n[打开说明](../note.txt) · [网页链接](https://example.com/docs) · [回到功能](#功能)\n';
 for (const directory of [projects[0].path, ssh.project]) {
   await fs.mkdir(path.join(directory, 'assets'), { recursive: true }); await fs.mkdir(path.join(directory, 'docs'), { recursive: true });
@@ -28,7 +33,10 @@ for (const directory of [projects[0].path, ssh.project]) {
 }
 // These checks read the terminal's rows as HTML, so the compatible (DOM) renderer draws them; gpu-terminal-smoke covers the GPU one.
 await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', terminalRenderer: 'dom', autoSave: false, notifications: false, restoreSessions: false, closeToTray: false } }));
-const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(profile), 'codex-home-')), AGENTRIX_TEST_SSH_CONFIG: ssh.configFile, CLAUDE_CONFIG_DIR: path.join(output, 'claude-home') }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
+const env = { ...await offlineDesktopEnvironment(output), AGENTRIX_DATA_DIR: profile,
+  CODEX_HOME: await fs.mkdtemp(path.join(output, 'codex-home-')), AGENTRIX_TEST_SSH_CONFIG: ssh.configFile };
+// Windows OpenSSH exits before connecting if ProgramData is absent, even with the fixture's explicit config.
+if (process.platform === 'win32' && process.env.ProgramData) env.ProgramData = process.env.ProgramData;
 const packaged = process.argv.includes('--packaged');
 let app, page;
 const wallpaperChecks = [];
@@ -47,18 +55,26 @@ try {
   const terminalId = await startOwnerTerminal(page, projects[0].id);
   const split = first.locator(`[data-terminal-id="${terminalId}"]`);
   const terminalState = async () => (await state()).projects[0].terminals.find(terminal => terminal.id === terminalId);
+  const write = data => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id: terminalId, data });
   await waitFor(async () => (await terminalState())?.shellReady, 'shell ready');
   assert.equal((await terminalState()).ownerShell, true);
   // Keep a visible agent terminal on the overview while its PowerShell fixture prints ANSI output.
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), terminalId);
+  const paint = "Write-Host (([string][char]27) + '[31mRED ' + ([string][char]27) + '[32mGREEN ' + ([string][char]27) + '[34mBLUE' + ([string][char]27) + '[0m')";
+  await write(`Clear-Host; ${paint}; function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r`);
   await waitFor(async () => (await terminalState()).cliActive, 'appearance fixture agent active');
   const sessionId = (await terminalState()).sessionId;
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Host (([string][char]27) + '[31mRED ' + ([string][char]27) + '[32mGREEN ' + ([string][char]27) + '[34mBLUE' + ([string][char]27) + '[0m')\r"), terminalId);
-  await waitFor(async () => split.locator('.xterm-rows > div').evaluateAll(rows => rows.some(row => row.textContent.trim() === 'RED GREEN BLUE')), 'ANSI colors');
-  const colors = () => split.locator('.xterm-rows > div').evaluateAll(rows => [...rows.find(row => row.textContent.trim() === 'RED GREEN BLUE').querySelectorAll('span')].map(span => getComputedStyle(span).color));
+  await split.waitFor({ state: 'visible' });
+  await terminalsSettled(page);
+  const colors = () => split.locator('.xterm-rows span').evaluateAll(cells => ['RED', 'GREEN', 'BLUE'].map(label => {
+    const cell = cells.find(cell => cell.textContent.trim() === label);
+    return cell ? getComputedStyle(cell).color : null;
+  }));
+  await waitFor(async () => (await colors()).every(Boolean), 'three ANSI labels rendered');
   assert.deepEqual(await colors(), ansiColors);
   await split.locator('.terminal-host').evaluate(node => { globalThis.originalThemeTerminal = node; });
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'PENDING_APPEARANCE_DRAFT'"), terminalId);
+  await write("Write-Output 'PENDING_APPEARANCE_DRAFT'");
+  const draftVisible = async () => (await page.evaluate(id => window.agentrix.attachTerminal(id), terminalId)).value.data.includes('PENDING_APPEARANCE_DRAFT');
+  await waitFor(draftVisible, 'the PowerShell draft was echoed');
   await page.context().setOffline(true);
   // The grey design has no wallpaper: the window is the one #181818 canvas, offline or not.
   const wallpaper = await page.evaluate(() => ({
@@ -75,7 +91,7 @@ try {
   await page.screenshot({ path: path.join(output, 'catalina-overview.png') });
   await fs.writeFile(path.join(output, 'wallpapers.json'), JSON.stringify(wallpaperChecks, null, 2));
   await page.context().setOffline(false);
-  assert.ok((await page.evaluate(id => window.agentrix.attachTerminal(id), terminalId)).value.data.includes('PENDING_APPEARANCE_DRAFT'));
+  assert.ok(await draftVisible());
   await first.getByRole('button', { name: `进入 ${projects[0].name}`, exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();

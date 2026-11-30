@@ -15,10 +15,12 @@ import { waitFor, timeoutScale } from './wait.mjs';
 import { withGuiLock } from './gui-lock.mjs';
 import { chooseFromAppMenu } from './app-menu-helper.mjs';
 import { roleKind, roleLocks } from '../electron/features/routing/role-rules.mjs';
+import shims from '../electron/shared/agentrix-shims.cjs';
 
 const require = createRequire(import.meta.url), root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { isolatedEnvironment } = require('./native-approval-probe.cjs');
 const { createSmokeStages, closeSmokeApplication, offlineStorage } = require('../tests/fixtures/claude-sdk-smoke.cjs');
+const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
 const packaged = process.argv.includes('--packaged');
 const coldStart = process.argv.includes('--cold-start');
 
@@ -112,6 +114,14 @@ export async function prepareProviders(directory) {
     await fs.chmod(path.join(bin, name), 0o755);
   }
   return { bin, cli };
+}
+
+export async function offlineDesktopEnvironment(output) {
+  const { bin, cli } = await prepareProviders(output);
+  const env = desktopEnvironment(path.join(output, 'cli-home'), shims.withoutShims(process.env));
+  const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+  env[pathKey] = [bin, path.dirname(process.execPath), env[pathKey]].filter(Boolean).join(path.delimiter);
+  return { ...env, AGENTRIX_FAKE_NODE: process.execPath, AGENTRIX_FAKE_CLI: cli, AGENTRIX_FAKE_OUTPUT: output };
 }
 async function executable() {
   const supplied = process.argv.indexOf('--executable');
@@ -647,6 +657,7 @@ async function checkRoutingCardControls(dialog, count) {
 async function panelCodexApp(output, stages, checks) {
   const profile = path.join(output, 'panel-codex-profile'), home = path.join(output, 'panel-codex-home'), project = { id: randomUUID(), name: 'Codex 面板', path: path.join(output, 'panel-codex-project'), kind: 'local', restore: { terminal: false, codex: false } };
   for (const dir of [profile, home, project.path]) await fs.mkdir(dir, { recursive: true });
+  initMemoryTestGit(project.path);
   await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [project], settings: { language: 'zh', terminalRenderer: 'dom', restoreSessions: false, closeToTray: false, notifications: false, fontSize: 14 } }));
   const env = { ...isolatedEnvironment(home), ...displayEnvironment(), AGENTRIX_DATA_DIR: profile }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
   let app;
@@ -678,6 +689,7 @@ async function recheckApp(output, stages) {
   const profile = path.join(output, 'recheck-profile'), home = path.join(output, 'recheck-home'), measures = {};
   const projects = ['甲', '乙'].map(name => ({ id: randomUUID(), name: `项目${name}`, path: path.join(output, `recheck-project-${name}`), kind: 'local', restore: { terminal: false, codex: false } }));
   for (const dir of [profile, home, ...projects.map(item => item.path)]) await fs.mkdir(dir, { recursive: true });
+  for (const project of projects) initMemoryTestGit(project.path);
   await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', terminalRenderer: 'dom', restoreSessions: false, closeToTray: false, notifications: false, fontSize: 14 } }));
   const env = { ...isolatedEnvironment(home), ...displayEnvironment(), AGENTRIX_DATA_DIR: profile }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
   let app;
@@ -767,20 +779,13 @@ async function recheckApp(output, stages) {
       event(0, 'item.upsert', { kind: 'user-message', status: 'completed', content: { text: '跑一下测试', clientMessageId: 'c-unknown' } }, { itemId: 'u-unknown' }),
       event(0, 'item.upsert', { kind: 'command', status: 'unknown', content: { command: 'npm test', cwd: projects[0].path } }, { itemId: 'k-unknown' }),
       event(0, 'item.delta', { channel: 'text', text: '测试已经跑完了。' }, { itemId: 'm-unknown' }), event(0, 'turn.completed', { status: 'completed', error: null }), event(0, 'session.state', { state: 'idle', reason: null })]);
-    await page.waitForTimeout(800);
-    measures.unknownStep = await page.evaluate(id => {
-      const view = document.querySelector(`[data-terminal-id="${id}"] .reading-view`), text = view.innerText;
-      return { hasUnconfirmedWords: text.includes('结果未能确认'), hasPassWord: /通过/.test(text), questionIcons: view.querySelectorAll('[data-icon="Question"]').length, checkCircles: view.querySelectorAll('[data-icon="CheckCircle"]').length,
-        resultItems: [...view.querySelectorAll('.result-list li')].map(li => ({ cls: li.className, text: li.innerText.replace(/\s+/g, ' ') })) };
-    }, idA);
+    const reply = '测试已经跑完了。';
+    await views[0].locator('.reading-assistant').getByText(reply, { exact: true }).waitFor();
+    const text = await views[0].innerText();
+    measures.unknownStep = { reply, toolBars: await views[0].locator('.reading-tools-head').count() };
+    assert.equal(measures.unknownStep.toolBars, 0, 'an unconfirmed command has no tool disclosure in the main conversation');
+    assert.doesNotMatch(text, /npm test|结果未能确认|通过/, 'the hidden step adds no command or inferred result to the reply');
     await shot('unknown-step');
-    await views[0].locator('.reading-tools-head').first().click(); await page.waitForTimeout(500);
-    measures.unknownStepOpen = await page.evaluate(id => {
-      const view = document.querySelector(`[data-terminal-id="${id}"] .reading-view`), head = view.querySelector('.reading-tools-head'), icon = head.querySelector('svg');
-      const rows = [...view.querySelectorAll('.reading-tools-body, .reading-tool')].map(e => e.innerText.replace(/\s+/g, ' ')).slice(0, 4);
-      return { headText: head.innerText.replace(/\s+/g, ' '), headIcon: { cls: icon.getAttribute('class'), colour: getComputedStyle(icon).color, shape: icon.innerHTML.slice(0, 80) }, rows, wholeHasUnconfirmed: view.innerText.includes('结果未能确认'), wholeHasPassWord: /通过/.test(view.innerText), verifyLists: view.querySelectorAll('.result-list').length };
-    }, idA);
-    await shot('unknown-step-open');
 
     // ---- 1. Esc scope ----
     const run = index => emit([event(index, 'turn.started', { origin: 'user', clientMessageId: `run${index}` }), event(index, 'session.state', { state: 'running', reason: null })]);
@@ -865,6 +870,7 @@ async function recheckApp(output, stages) {
 async function run(output, stages) {
   const profile = path.join(output, 'profile'), home = path.join(output, 'ui-home'), project = { id: randomUUID(), name: '原生会话', path: path.join(output, 'project'), kind: 'local', restore: { terminal: false, codex: false } };
   for (const dir of [profile, home, project.path]) await fs.mkdir(dir, { recursive: true });
+  initMemoryTestGit(project.path);
   await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [project], settings: { language: 'zh', terminalRenderer: 'dom', restoreSessions: false, closeToTray: false, notifications: false, fontSize: 14 } }));
   const env = { ...isolatedEnvironment(home), ...displayEnvironment(), AGENTRIX_DATA_DIR: profile }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
   const errors = [], checks = [];
@@ -897,12 +903,13 @@ async function run(output, stages) {
     await view.waitFor({ timeout: 15000 });
     await waitFor(async () => (await view.locator('.reading-user p').allInnerTexts()).includes('fix the test'), 'your message is drawn');
     await waitFor(async () => (await view.locator('.reading-assistant').allInnerTexts()).some(text => text.includes('it passes now')), 'the agent’s words are drawn');
-    await view.locator('.reading-tools-head').first().click();
-    assert.equal(await view.locator('.reading-tool-output').count(), 0, 'native steps keep action and path and hide the output box'); await view.getByText('npm test').first().waitFor();
+    assert.equal(await view.locator('.reading-tools-head, .reading-tool-output').count(), 0, 'the main conversation has no tool disclosure or output box');
+    await view.locator('.reading-status.is-working').getByText(/正在运行 npm test/).waitFor();
+    assert.doesNotMatch(await view.innerText(), /FAIL a\.test\.js/, 'the status line shows the running command without its raw output');
     const request = view.locator('.native-request');
     await request.getByRole('button', { name: '允许本次', exact: true }).waitFor(); await request.getByRole('button', { name: '拒绝', exact: true }).waitFor();
     assert.equal(await box.isEnabled(), true, 'the message box stays usable while the agent works');
-    checks.push('events drawn: message, words, running command, request card, usable composer');
+    checks.push('events drawn: message, reply, running status, request card and usable composer; tool disclosure and output hidden');
 
     // Typing and sending in a small card never expands the project; a refused send keeps the words and says why.
     await box.click(); await box.fill('hello'); await page.keyboard.press('Enter');

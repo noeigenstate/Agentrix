@@ -338,11 +338,11 @@ async function scenario(runtime, searchPath, output, name) {
       await stages.run(name + ': ask the running fake role', async () => {
         const text = 'Is the independent role still working?';
         const sent = await page.evaluate(({ projectId, paneId, roleId, text }) =>
-          window.agentrix.room.send(projectId, paneId, { text, images: [], targets: [{ runId: roleId }] }), { projectId, paneId, roleId, text });
+          window.agentrix.room.send(projectId, paneId, { text, images: [], targets: [{ runId: roleId }] }), { projectId, paneId: id, roleId, text });
         assert.ok(sent.ok, JSON.stringify(sent));
         assert.ok(['queued', 'delivered'].includes(sent.value.deliveries[0]?.status), JSON.stringify(sent.value.deliveries));
         await waitFor(async () => {
-          const history = await page.evaluate(({ projectId, paneId }) => window.agentrix.room.entries(projectId, paneId), { projectId, paneId });
+          const history = await page.evaluate(({ projectId, paneId }) => window.agentrix.room.entries(projectId, paneId), { projectId, paneId: id });
           return history.value?.some(entry => entry.replyTo?.entryId === sent.value.messageId
             && entry.replyTo.excerpt === text && entry.blocks.some(block => block.text === 'Fixture role answered while working.'));
         }, 'the role reply quotes the owner message in the same pane');

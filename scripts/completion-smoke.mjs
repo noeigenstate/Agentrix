@@ -11,17 +11,22 @@ import { _electron as electron } from 'playwright-core';
 import { waitFor } from './wait.mjs';
 import { terminalBootstrap, sendClaudeHook } from '../tests/helpers/desktop-task-fixture.mjs';
 import { showLiveTerminal, closeLiveTerminal } from './mode-switch.mjs';
+import { desktopEnvironment } from './native-session-smoke.mjs';
+import shims from '../electron/shared/agentrix-shims.cjs';
 const require = createRequire(import.meta.url), exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { parseAgentScreen } = require('../src/features/agents/agent-screen.ts');
 const { hasCliInput } = require('../src/features/reading/cli-panel.ts');
 const { completionFixtureSource } = require('./completion-smoke-fixture.cjs');
+const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
+const { seats } = require('../tests/fixtures/team-seats.json');
 const output = await testRun('completion'), dataDir = path.join(output, 'profile');
 const home = path.join(output, 'codex-home'), claudeHome = path.join(output, 'claude-home'), bin = path.join(output, 'bin');
 const project = { id: randomUUID(), name: 'Parent task status', path: path.join(output, 'project'), kind: 'local', restore: { terminal: false, codex: false } };
 const session = randomUUID(), child = randomUUID();
 const transcript = path.join(claudeHome, 'projects', 'completion', `${session}.jsonl`);
 for (const directory of [dataDir, project.path, bin, home, path.dirname(transcript)]) await fs.mkdir(directory, { recursive: true });
+initMemoryTestGit(project.path);
 const fixture = path.join(output, 'completion-claude.cs');
 await fs.writeFile(fixture, completionFixtureSource(await fs.readFile(path.join(root, 'tests/fixtures/restore-codex.cs'), 'utf8')));
 await exec(path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'), ['/nologo', '/target:exe', '/reference:System.Web.Extensions.dll', `/out:${path.join(bin, 'claude.exe')}`, fixture], { windowsHide: true });
@@ -35,7 +40,7 @@ async function limits(fetchedAtMs, fiveHour, weekly, fiveHourReset = Date.now() 
 await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({
   version: 2, projects: [project], settings: { language: 'zh', uiZoom: 100, terminalRenderer: 'dom', notifications: true, restoreSessions: false, closeToTray: false },
 }));
-const env = { ...process.env, AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: home, CLAUDE_CONFIG_DIR: claudeHome }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
+const env = { ...desktopEnvironment(home, shims.withoutShims(process.env)), AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: home, CLAUDE_CONFIG_DIR: claudeHome };
 const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path'); env[pathKey] = bin + path.delimiter + env[pathKey];
 const packaged = process.argv.includes('--packaged');
 let application, page, bootstrap;
@@ -290,7 +295,7 @@ try {
   await waitFor(async () => (await text('.api-agent .activity-tokens[title] > small')).join() === '输入 400k · 缓存命中 90% · 输出 5k', 'a later count updates the tokens');
   const key = pane.locator('.activity-routing-key');
   await key.waitFor();
-  assert.equal(await key.locator('.activity-routing-row').count(), 10, 'the routing key lists all team seats');
+  assert.equal(await key.locator('.activity-routing-row').count(), seats.length, 'the routing key lists all default team seats');
   await checkRoutingKey(page, key);
   await checkPaneWindowSizes(pane);
   await page.getByRole('button', { name: '隐藏活动栏', exact: true }).click(); await waitFor(async () => !await pane.count(), 'activity pane can be hidden');

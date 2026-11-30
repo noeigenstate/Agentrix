@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
@@ -34,6 +34,8 @@ const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path'); env[
 const packaged = process.argv.includes('--packaged');
 let application, page, clipboardOwner = null;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0];
+const split = id => page.locator(`[data-terminal-id="${id}"]`);
+const write = (id, data) => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id, data });
 async function launch() {
   application = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
   page = await application.firstWindow();
@@ -200,37 +202,61 @@ try {
   await waitFor(async () => (await state()).terminals.every(item => item.shellReady), 'shells still ready after editing');
   console.log('PASS: path copy, text/HTML edits, Ctrl+S, unsaved navigation/quit and save-conflict protection');
 
-  for (const id of ids) await page.evaluate(id => window.agentrix.writeTerminal(id, 'codex\r'), id);
-  assert.equal(await page.getByRole('button', { name: '启动 Codex', exact: true }).count(), 0, 'no launch button: agents start from the prompt');
-  // Codex has no terminal run: each typed codex gives its split to a native session of its own (the app-server stand-in).
-  await waitFor(async () => (await state()).terminals.every(item => item.cliActive && item.nativeMode === 'codex-app-server'), 'each typed codex opens in native mode');
-  await waitFor(async () => { const saved = await readSaved(); return !!saved.restore.threadId && !!saved.terminals[0].restore.threadId; }, 'distinct native conversations');
-  const saved = await readSaved(), threads = [saved.restore.threadId, saved.terminals[0].restore.threadId];
-  assert.notEqual(threads[0], threads[1]);
-  // The stand-in keeps the turn of 继续 open and ends any other at once, so the two splits differ.
-  for (const [index, text] of ['继续', 'right-done'].entries()) {
-    const read = () => page.evaluate(id => window.agentrix.nativeSession.snapshot(id), ids[index]);
-    await waitFor(async () => (await read()).value?.state === 'idle', 'native Codex is ready');
-    const snapshot = await read();
-    const sent = await page.evaluate(p => window.agentrix.nativeSession.send(p.id, p.runtime, p.message, p.text), { id: ids[index], runtime: snapshot.value.runtimeSessionId, message: randomUUID(), text });
-    assert.equal(sent.ok, true, JSON.stringify(sent));
-  }
-  await waitFor(async () => { const value = await state(); return value.terminals[0].codexActivity === 'working' && value.terminals[1].codexActivity === 'complete'; }, 'independent Codex status');
+  const [leadId, ownerId] = ids;
+  const owner = (await state()).terminals[1];
+  assert.equal(owner.ownerShell, true);
+  await write(ownerId, 'codex\r');
+  await waitFor(async () => {
+    const buffer = await page.evaluate(id => window.agentrix.attachTerminal(id), ownerId);
+    return buffer.ok && stripVTControlCharacters(buffer.value.data).replace(/\s/g, '').includes('不会在这里打开对话') && (await state()).terminals[1].shellReady;
+  }, 'the owner shell explains the Codex refusal and returns to its prompt');
+  assert.equal((await state()).terminals[1].nativeMode, null);
+  assert.equal((await state()).terminals[1].sessionId, owner.sessionId);
+
+  await write(leadId, 'codex\r');
+  await waitFor(async () => (await state()).terminals[0].nativeMode === 'codex-app-server', 'the conversation pane opens native Codex');
+  const read = () => page.evaluate(id => window.agentrix.nativeSession.snapshot(id), leadId);
+  await waitFor(async () => (await read()).value?.state === 'idle', 'native Codex is ready');
+  const runtime = (await read()).value.runtimeSessionId;
+  const sent = await page.evaluate(p => window.agentrix.nativeSession.send(p.id, p.runtime, p.message, '继续'), { id: leadId, runtime, message: randomUUID() });
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  await waitFor(async () => (await state()).terminals[0].codexActivity === 'working', 'Codex turn stays open');
+  const shellProof = path.join(project.path, 'owner-shell.json');
+  await write(ownerId, "[IO.File]::WriteAllText('owner-shell.json', [string]$PID)\r");
+  await waitFor(async () => {
+    const pid = await fs.readFile(shellProof, 'utf8').then(Number, error => { if (error.code === 'ENOENT') return null; throw error; });
+    return pid === proofs[1].Process;
+  }, 'the same owner shell runs its own command during a turn');
   assert.equal((await state()).codexActivity, 'working');
+  const saved = await readSaved();
+  assert.equal(saved.terminals[0].ownerShell, true);
+  assert.equal(saved.terminals[0].restore.codex, false);
+  assert.ok(saved.restore.threadId, 'Codex saved its thread');
+  const resumeProof = path.join(codexHome, 'sessions', `${saved.restore.threadId}-receipt.json`);
   await restoreClipboard(); await application.close(); application = null;
+  await fs.unlink(resumeProof);
   await launch();
-  await waitFor(async () => (await state()).terminals.length === 2 && (await state()).terminals.every(item => item.cliActive), 'both terminals restored');
-  for (const thread of threads) {
-    await waitFor(async () => { const receipt = JSON.parse(await fs.readFile(path.join(codexHome, 'sessions', `${thread}-receipt.json`), 'utf8')); return receipt.protocol === 'app-server' && receipt.threadId === thread; }, 'exact conversation resumed');
-  }
+  await waitFor(async () => {
+    const { terminals } = await state();
+    return terminals[0]?.id === leadId && terminals[0].nativeMode === 'codex-app-server' && terminals[1]?.id === ownerId && terminals[1].shellReady;
+  }, 'the native conversation and the owner shell are restored');
+  await waitFor(async () => {
+    const receipt = await fs.readFile(resumeProof, 'utf8').then(JSON.parse, error => { if (error.code === 'ENOENT') return null; throw error; });
+    return receipt?.protocol === 'app-server' && receipt.threadId === saved.restore.threadId;
+  }, 'the exact Codex conversation resumed');
+  assert.equal((await state()).terminals[1].ownerShell, true);
+  assert.equal((await state()).terminals[1].cliActive, false);
   const secondSession = (await state()).terminals[1].sessionId;
-  // A split's close button shows in its corner while the pointer is over it.
-  await page.locator(`section.terminal-split[aria-label="${project.name} 终端 1"]`).hover();
+  await page.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await split(ownerId).locator('.xterm-helper-textarea').waitFor({ state: 'attached' });
+  assert.equal(await split(ownerId).locator('.reading-view').count(), 0);
+  await split(leadId).hover();
   await page.getByRole('button', { name: `关闭 ${project.name} 终端 1`, exact: true }).click();
   await waitFor(async () => (await state()).terminals.length === 1, 'close one split');
   assert.equal((await state()).terminals[0].sessionId, secondSession);
-  assert.equal((await state()).terminals[0].cliActive, true);
-  console.log('PASS: independent terminals, automatic splits, exact Codex recovery and closing one without restarting its neighbor');
+  assert.equal((await state()).terminals[0].shellReady, true);
+  console.log('PASS: independent terminals, the owner shell stays a shell, exact Codex recovery and closing one without restarting its neighbor');
   const remoteId = (await page.evaluate(() => window.agentrix.addSSHProject({ host: 'fixture', path: '/srv/fixture', name: 'SSH 分屏验证' }))).value;
   const remoteState = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(item => item.id === remoteId);
   await waitFor(async () => (await remoteState()).shellReady, 'SSH terminal ready');

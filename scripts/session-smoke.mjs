@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
-import { waitFor } from './wait.mjs';
+import { terminalsSettled, waitFor } from './wait.mjs';
 import { showLiveTerminal } from './mode-switch.mjs';
 import { assertClaudeTerminalArgs } from './claude-terminal-args.mjs';
 
@@ -154,6 +154,7 @@ try {
   const panel = await showLiveTerminal(page, projects[0].id);
   assert.equal(await page.locator('.focus-mode').count(), 0, 'opening the terminal popup keeps the small card');
   await waitFor(async () => panel.locator('.xterm-rows').innerText().then(text => text.includes('RESTORE_FIXTURE_READY')), 'rendered terminal text');
+  await terminalsSettled(page);
 
   // Keep the user's clipboard formats in this process only; never log them.
   await backupClipboard();
@@ -172,7 +173,9 @@ try {
   });
   await page.mouse.move(selectionRect.x + 1, selectionRect.y); await page.mouse.down();
   await page.mouse.move(selectionRect.end + 1, selectionRect.y, { steps: 8 }); await page.mouse.up();
-  assert.equal(await panel.locator('.terminal-host').getAttribute('data-has-selection'), 'true');
+  // The popup moves xterm, while TerminalPane keeps its selection marker on the original host.
+  const selectionHost = card.locator('.terminal-split-body > .terminal-host');
+  await waitFor(async () => (await selectionHost.getAttribute('data-has-selection')) === 'true', 'mouse selects terminal text');
   assert.equal(await page.locator('.focus-mode').count(), 0, 'mouse selection in a red card does not open fullscreen');
   await page.keyboard.press('Control+c');
   await waitFor(async () => (await clipboardText()) === 'COPY_SAMPLE_END', 'mouse-selected terminal text copied exactly');
@@ -185,7 +188,7 @@ try {
   await application.evaluate(async ({ clipboard }) => { globalThis.testClipboardLast = await clipboard.readText(); });
   assert.ok((await clipboardText()).includes('COPY_SAMPLE_END 中文可复制'));
 
-  await panel.locator('.panel-terminal-area').click({ position: { x: 42, y: 80 } });
+  await host.click({ position: { x: 42, y: 80 } });
   await page.keyboard.press('Shift+Enter');
   const keyReceipt = path.join(projects[0].path, 'key-receipt.jsonl');
   const receivedKeys = async () => { try { return (await fs.readFile(keyReceipt, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return []; } };
