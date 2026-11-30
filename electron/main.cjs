@@ -15,7 +15,7 @@ const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
 const { createProjectHandoff } = require('./app/project-handoff.cjs');
 const { createMainMemory, registerMemoryIpc } = require('./features/memory/ipc.cjs');
-const { createCloseGuards, createTerminalLifecycle, restoreTerminals } = require('./app/terminal-lifecycle.cjs');
+const { createCloseGuards, createTerminalLifecycle, restoreTerminals, isolateStagedRestore } = require('./app/terminal-lifecycle.cjs');
 const { registerClipboardIpc } = require('./shared/clipboard-ipc.cjs');
 const { registerTerminalIpc } = require('./features/terminal/ipc.cjs');
 const { ApprovalGuard, approvalStamp } = require('./features/terminal/approval-guard.cjs');
@@ -116,7 +116,8 @@ const { ConversationLog, claudeConversation, codexConversation } = require('./co
 const { ReadingHistory } = require('./reading-history.cjs');
 const { pollAfterSubmission } = require('./conversation-timing.cjs');
 const { listAgentCommands, isLocalAgentCommand } = require('./agent-commands.cjs');
-const { claudeConfigDir, findClaudeSession } = require('./claude-sessions.cjs');
+const { claudeConfigDir, findClaudeSession, useWorkerSessions } = require('./claude-sessions.cjs');
+const { createRunFacts } = require('./app/run-facts.cjs');
 const { AgentsManager, claudeState, codexState, onPath } = require('./agents.cjs');
 const { macShell, linuxShell, shellEnvironment, zshEnvironment, bashArguments, withoutAppImage, terminalLocale } = require('./zsh-terminal.cjs');
 
@@ -142,14 +143,27 @@ registerAppSchemes(protocol);
 const t = createTranslator(() => store);
 setConversationTranslator(t);
 let window, tray, store, eventServer, hookServer, sshAuth, updateManager, quitting = false, updatesIpc, projectImageAuto, windowZoom, dashboardWindow = null, labWindow = null;
+let sessionStore;
 let macTitlebar = null;
 const desktopGlassBackend = desktopGlassKind();
 let desktopGlassWindow = false, desktopGlassActive = false;
 const sessions = new Map();
 const readingHistory = new ReadingHistory(() => { if (window && store && !quitting) broadcast(); });
 const memory = createMainMemory({ userData: app.getPath('userData'), report });
-const { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, writeHandoff, refreshHandoff, recordMemoryRound } =
-  createProjectHandoff({ app, getStore: () => store, sessions, memory, report });
+// Dispatched runs' facts and role sessions come from the project record (journal.jsonl is no longer read).
+const runFacts = createRunFacts({ memory, projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
+useWorkerSessions(runFacts.workerSessions);
+const { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, writeHandoff, refreshHandoff, recordMemoryRound,
+  prepareHandoff, prepareFallbackHandoff, observeLeadHandoffEvent, observeLeadTerminalActivity, leadTerminalExited, removeLeadHandoffs, sweepLeadHandoffs } =
+  createProjectHandoff({ app, getStore: () => store, sessions, memory, report, getNativeSessions: () => nativeSessions,
+    flushTerminal(project, session) {
+      const latest = session.activityRawSnapshot || session.activitySnapshot;
+      if (['complete', 'interrupted'].includes(latest?.state)) applyActivity(project, session, { ...latest, transcriptRead: true });
+    },
+    async readRoleReceipt(cwd, id) {
+      const team = await host.loadTeamLocator().locateTeam(cwd);
+      return require(path.join(integrationDir, 'dispatch.cjs')).detachedRuns(cwd, false, team).read(id);
+    } });
 const { setBranch, captureBranch: probeBranch, getBranch, forgetBranch, remoteBranch } = createGitRuntime({ getProjects: () => store.projects, execFile, broadcast });
 function captureBranch(project) { probeBranch(project); memory.sync(project); }
 const projectGit = new ProjectGit(id => remoteFor(id));
@@ -229,12 +243,14 @@ const host = {
     try { store.recordClaudeFastMode(echo); } catch (error) { report(error); }
   },
   refreshClaudeAccounts, localClaudeMeters, checkClaude, codexExecutable, memoryFolder, memoryDir, scrubProjectSkills, remember, roundsOf,
-  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
-  summarizeTask, promptText, isLocalAgentCommand, rememberClaudeSource, claudeConfigDir, findClaudeSession, TranscriptTail, claudeRecord,
+  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync, prepareHandoff, prepareFallbackHandoff, removeLeadHandoffs,
+  observeLeadHandoffEvent, observeLeadTerminalActivity, leadTerminalExited, runFacts,
+  summarizeTask, promptText,
+  isLocalAgentCommand, rememberClaudeSource, claudeConfigDir, findClaudeSession, TranscriptTail, claudeRecord,
   claudeConversation, monitorActivity, createTerminalEnvironment, withoutAppImage, writeBootstrap, startupNote, READING_NOTE,
   handoffFile, integrationDir,
   dispatchRefused: reportDispatchRefusal, sameDirectory,
-  get store() { return store; }, get quitting() { return quitting; }, get eventServer() { return eventServer; },
+  get store() { return sessionStore; }, get quitting() { return quitting; }, get eventServer() { return eventServer; },
   get controlAddress() { return controlAddress; }, set controlAddress(value) { controlAddress = value; },
   get claudeRuntime() { return claudeRuntime; }, set claudeRuntime(value) { claudeRuntime = value; }, get terminalInput() { return terminalInput; },
   get shellPathReady() { return shellPathReady; }, get readEvery() { return readEvery; }, get launchPlans() { return launchPlans; },
@@ -251,9 +267,10 @@ const host = {
   get powershellPath() { return powershellPath; },
   get sshAuth() { return sshAuth; }, get zshStartup() { return zshStartup; },
   acceptShellEvent, agentCommand, bindRemoteClaudeAccount, CodexActivityReader, codexConversation, codexRecord, createNativeUsage,
+  get agents() { return agents; },
   reportHookChannel, sshHandoff, startHookLaunch, startSkillSession, startUsage,
   claudeBackgroundEnvironment, createNativeSessions, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
-  inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, support, updateBootstrapLead,
+  inspectClaude, listAgentCommands, listModels, netRequest, resolveClaudeExecutable, seatModelRuntimes, support, updateBootstrapLead,
   registerClaudeWorker(options) {
     registerClaudeWorker(options);
     let factory;
@@ -334,7 +351,7 @@ function publicState() {
   } };
 }
 
-const interventions = createInterventions({ resolve: resolveIntervention,
+const interventions = createInterventions({ resolve: resolveIntervention, facts: runFacts,
   noteInput: (target, messageId, message) => sessions.get(target.terminalId)?.calls?.ownerInput(target.callId, messageId, message),
   onControl: (target, receipt, stopping) => {
     const project = store.findTerminal(target.terminalId)?.project;
@@ -370,6 +387,7 @@ if (!app.requestSingleInstanceLock()) {
       checkClaude('focus').catch(() => {}); checkCodex('focus').catch(() => {}); checkManualInstalls('focus').catch(report);
     });
     store = new WorkspaceStore(path.join(app.getPath('userData'), 'workspace.json'), { systemTheme: systemTheme(), report });
+    sessionStore = isolateStagedRestore(store, sessions);
     if (store.settings.restoreSessions && (!process.env.AGENTRIX_DATA_DIR || process.env.AGENTRIX_TEST_RESTORE === '1')) {
       for (const project of store.projects) for (const record of [project, ...(project.terminals || [])]) {
         if (record.restore?.codex === true) void prepareReading(record.id, { ...record.restore, agent: record.restore.agent || 'codex' });
@@ -481,6 +499,7 @@ if (!app.requestSingleInstanceLock()) {
     updateIndicators();
     if (!process.env.AGENTRIX_DATA_DIR) updateManager.start();
     await firstLooksSettled();
+    sweepLeadHandoffs();
     restoreTerminals({ store, restorePlans, startupErrors, startTerminal: restoreTerminal, broadcast, isQuitting: () => quitting });
   }).catch(error => {
     dialog.showErrorBox(t('Agentrix 无法启动'), t(String(error?.stack || error)));

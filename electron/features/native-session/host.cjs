@@ -2,12 +2,40 @@ const { remoteGuide } = require('../routing/store.cjs');
 const { canLead, support } = require('../cli-adapters/capabilities.mjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
+const { isLeadRun } = require('../agents/lead-runs.cjs');
 
-// A role the conductor started has ended: a native conductor hears it as its next message, so it can report without polling.
-function roleEnded(deps, s, project, event) {
-  if (!s?.nativeStructured || !s.nativeRuntimeSessionId || !deps.routing?.seatsInfo(project.id)?.conductor) return;
-  const text = `[Agentrix] Role run ${event.id} has ended (${event.reason}${event.exitCode == null ? '' : `, exit ${event.exitCode}`}). Read it with role_result and report to the owner.`;
-  deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId: deps.randomUUID(), text }, 'system').catch(deps.report);
+function createRoleDelivery(deps) {
+  const pending = new Map();
+  async function roleEnded(s, project, event, inherited = false) {
+    if (!s || !deps.routing?.seatsInfo(project.id)?.conductor) return;
+    const id = s.terminalId, switching = () => {
+      const change = deps.nativeSessions?.switchState?.(id);
+      return change?.phase !== 'stable' ? change : null;
+    };
+    const hold = change => {
+      if (!change?.fromAgent) return;
+      if (!pending.has(id)) pending.set(id, new Map());
+      pending.get(id).set(event.id, { project, event });
+    };
+    const change = switching();
+    if (change) { hold(change); return; }
+    if (!s.nativeStructured || !s.nativeRuntimeSessionId) return;
+    if ((inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return;
+    if (deps.sessions.get(id) !== s || switching()) { hold(switching()); return; }
+    const text = `[Agentrix] Role run ${event.id} has ended (${event.reason}${event.exitCode == null ? '' : `, exit ${event.exitCode}`}). Read it with role_result and report to the owner.`;
+    await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId: deps.randomUUID(), text }, 'system');
+  }
+  return {
+    roleEnded: (...args) => roleEnded(...args).catch(deps.report),
+    async flushRoleEnds(id) {
+      const events = pending.get(id);
+      pending.delete(id);
+      for (const { project, event } of events?.values() ?? []) {
+        await roleEnded(deps.sessions.get(id), project, event, true).catch(deps.report);
+      }
+    },
+    discardRoleEnds: id => pending.delete(id),
+  };
 }
 
 // The owner switched a running session's mode. A native session hears it as its next message; Claude Code in a terminal
@@ -25,7 +53,7 @@ function tellRemoteRouting(deps, s, project, remote, modeChanged) {
   if (!s.cliActive) return;
   if (s.nativeStructured) { if (modeChanged) tellMode(deps, s, project); return; }
   if (!deps.adapterOf(s.agent)?.notes.message(null).hook) return;
-  const change = deps.routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats);
+  const change = deps.routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats, s.agent);
   const mode = modeChanged ? deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent) : null;
   if (!mode && !change) return;
   if (change) s.toldSeats = change.table;
@@ -70,20 +98,22 @@ async function initializeNativeSessions(deps) {
   const codex = { create(spec, emit) {
     const runtime = codexFactory.create(spec, emit), start = runtime.start, resume = runtime.resume, close = runtime.close;
     let accountBinding, accountWatch;
+    const bindAccount = () => {
+      const host = deps.sessions.get(spec.terminalId);
+      if (spec.switchStaged && host?.nativeRuntimeSessionId !== spec.runtimeSessionId) return;
+      if (host) host.nativeReadConnection = () => runtime.readAccount();
+      if (spec.kind !== 'ssh' && !accountWatch) {
+        const options = { cwd: spec.cwd, env: spec.env, projectId: spec.projectId };
+        accountBinding = deps.codexAccounts.attachRuntime?.(options, runtime);
+        accountWatch = deps.codexAccounts.watch(options, () => deps.scheduleState());
+      }
+    };
     const attach = async (open, value) => {
       const result = await open(value);
-      const options = { cwd: spec.cwd, env: spec.env, projectId: spec.projectId };
-      if (spec.kind === 'ssh') {
-        const host = deps.sessions.get(spec.terminalId);
-        if (host) host.nativeReadConnection = () => runtime.readAccount();
-        return result;
-      }
-      accountBinding = deps.codexAccounts.attachRuntime?.(options, runtime);
-      accountWatch = deps.codexAccounts.watch(options, () => deps.scheduleState());
-      const host = deps.sessions.get(spec.terminalId);
-      if (host) host.nativeReadConnection = () => runtime.readAccount();
+      bindAccount();
       return result;
     };
+    runtime.bindHost = bindAccount;
     runtime.start = value => attach(start, value); runtime.resume = value => attach(resume, value);
     runtime.close = async () => { accountWatch?.dispose(); accountBinding?.dispose(); await close(); };
     return !deps.routing ? runtime : deps.routing.trackModelRuntime(runtime,
@@ -220,20 +250,30 @@ function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
   return { directory, claude: deps.claudeRuntime, codex, ...providers, resolveSpec: deps.nativeSpec,
     ...(deps.refreshHandoff && { refreshHandoff: spec => refreshNativeHandoff(deps, spec) }),
-    rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory,
-    prepareConversation: spec => {
+    ...(deps.prepareHandoff && { prepareHandoff: deps.prepareHandoff, prepareFallbackHandoff: deps.prepareFallbackHandoff,
+      chooseSwitchTarget: deps.leadSwitchTarget, checkSwitchTarget: deps.checkLeadSwitch, switchOptions: deps.switchOptions }),
+    rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory, settleLeadSwitch: deps.flushRoleEnds,
+    prepareConversation: (spec, transition = {}) => {
       const project = deps.findProject(spec.terminalId), previous = spec.skillSessionId || spec.sessionId, skillSessionId = deps.randomUUID();
       const { nativePolicy } = deps.adapterOf(spec.agent);
-      const lead = deps.routing.leadOptions(project.id, spec.agent);
+      const seats = deps.routing.seatsInfo?.(project.id);
+      const lead = seats?.conductor && seats.leadAgent === spec.agent && deps.routing.leadOptions(project.id, spec.agent,
+        { remote: project.kind === 'ssh' && !!nativePolicy.rememberModelOptions });
       const launch = deps.routing.launch(project, project.kind === 'ssh', skillSessionId, { agent: spec.agent, started: true });
-      Object.assign(spec, { skillSessionId, model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast === true : null,
+      const cleanBootstrap = transition.newConversation ? deps.prepareConversationBootstrap?.(spec, launch, lead || null) : null;
+      if (transition.crossProvider) deps.prepareSwitchEnvironment(spec);
+      Object.assign(spec, { skillSessionId, model: (transition.crossProvider ? spec.model : null) ?? lead?.model ?? null,
+        effort: lead?.effort ?? null, fast: lead ? lead.fast === true : null,
         seatsMap: launch?.agentSeats,
         memorySeat: launch?.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id : null,
         env: { ...spec.env, AGENTRIX_SEATS: project.kind === 'ssh' ? JSON.stringify(launch?.agentSeats ?? null) : deps.writeSeatMap(launch?.agentSeats) } });
       nativePolicy.observeSubagents?.(spec, nativeSubagent.bind(null, deps));
-      if (project.kind !== 'ssh') spec.context = deps.startupNote(deps.READING_NOTE, deps.handoffFile(spec.terminalId), deps.path.join(project.path, 'skills'),
-        launch);
+      if (project.kind !== 'ssh') spec.context = deps.startupNote(deps.READING_NOTE,
+        spec.handoffFile || (!spec.takeover && deps.handoffFile(spec.terminalId)), deps.path.join(project.path, 'skills'), launch, null, spec.takeover);
       return committed => {
+        if (!committed && cleanBootstrap) {
+          try { cleanBootstrap(); } catch (error) { deps.report(error); }
+        }
         if (committed && spec.bootstrapFile) {
           try { deps.updateDispatchLaunchSeats(spec.bootstrapFile, launch?.agentSeats); } catch (error) { deps.report(error); }
           try { deps.updateDispatchSeats(spec.bootstrapFile, deps.routing.dispatchSeats?.(spec.projectId) ?? launch?.agentSeats ?? {}); } catch (error) { deps.report(error); }
@@ -308,9 +348,15 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     },
     terminalSessions: deps.localSwitchSessions, observeTerminal: deps.observeSwitchTerminal, prepareTerminal: deps.prepareSwitchTerminal,
     retireTerminal: deps.retireTerminal, activateNative: deps.activateNative,
-    emit: event => deps.send('native:event', event), changed: (id, event) => { if (event) deps.structuredEvent(id, event); else deps.scheduleState(); },
+    emit: event => deps.send('native:event', event), changed: (id, event) => {
+      if (!event) { deps.scheduleState(); return; }
+      deps.observeLeadHandoffEvent?.(id, event);
+      if (event.payload.content?.leadHandoff) return;
+      deps.structuredEvent(id, event.payload.leadHandoff ? { ...event, turnId: null } : event);
+    },
     saveSession: (id, saved) => deps.store.setRestore(id, { terminal: true, codex: true, agent: saved.agent, threadId: saved.providerSessionId,
-      nativeTransport: deps.adapterOf(saved.agent).nativePolicy.transport, ...(saved.cwd && { cwd: saved.cwd }) }),
+      nativeTransport: deps.adapterOf(saved.agent).nativePolicy.transport, ...(saved.cwd && { cwd: saved.cwd }),
+      ...(saved.interrupted !== undefined && { interrupted: saved.interrupted }) }),
     saveModelOptions: (id, modelOptions) => deps.store.setRestore(id, { nativeModelOptions: modelOptions }),
     invalidateSession: (id, threadId, agent) => {
       const saved = deps.store.findTerminal(id)?.record.restore;
@@ -338,7 +384,7 @@ function createNativeHost(deps) {
     wireNativeSessions: wireNativeSessions.bind(null, deps),
     nativeRouterOptions: nativeRouterOptions.bind(null, deps),
     registerUnavailableNative: registerUnavailableNative.bind(null, deps),
-    roleEnded: roleEnded.bind(null, deps),
+    ...createRoleDelivery(deps),
     tellMode: tellMode.bind(null, deps),
     tellRemoteRouting: tellRemoteRouting.bind(null, deps),
     takeModeNote: takeModeNote.bind(null, deps),

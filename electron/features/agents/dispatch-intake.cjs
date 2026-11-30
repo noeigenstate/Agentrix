@@ -17,10 +17,12 @@ function createDispatchIntake(deps) {
   // Main binds this before launch, rebinds it on a terminal restart, and disposes it only when that terminal is removed.
   // A signed wake can also establish it. The periodic sweep does not depend on a surviving helper or wake.
   function bindDispatchInbox(s, project) {
+    s = s.switchPreviousHost || s;
     let entry = inboxes.get(s.terminalId);
     if (!entry) {
       entry = { session: s, project, key: s.sessionKey };
-      entry.inbox = new DispatchInbox({ directory: project.kind !== 'ssh' && s.bootstrapFile ? dispatchDirectory(s.bootstrapFile) : null,
+      const bootstrap = s.bootstrapFile && (deps.runtimeDir ? path.join(deps.runtimeDir, `${s.terminalId}.json`) : s.bootstrapFile);
+      entry.inbox = new DispatchInbox({ directory: project.kind !== 'ssh' && bootstrap ? dispatchDirectory(bootstrap) : null,
         projectId: s.terminalId, sessionKey: s.sessionKey,
         apply: (event, key) => applyDispatchEvent(entry.session, entry.project, { ...event, sessionKey: key }, key),
         refused: value => deps.dispatchRefused?.(value) });
@@ -108,7 +110,7 @@ function createDispatchIntake(deps) {
     const id = s.terminalId;
     const calls = s.calls || AgentCalls.forTerminal(sessions, id, () => {
       const helperPids = new WeakMap(), current = () => sessions.get(id);
-      return new AgentCalls({ terminalId: id, changed: () => scheduleState(), finished: s.recordRun, local: project.kind !== 'ssh',
+      return new AgentCalls({ terminalId: id, changed: () => scheduleState(), finished: s.recordRun, local: project.kind !== 'ssh', facts: deps.runFacts,
         roles: () => (current()?.remoteConnection || current()?.terminal)?.appliedRouting?.roles ?? deps.routing?.sessionRoles?.(project.id) ?? null,
         dispatchAlive: async call => {
           if (project.kind === 'ssh') return null;

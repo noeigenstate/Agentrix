@@ -6,6 +6,13 @@ const inputReceiptPrefix = (channel, session) => `input-receipt:${channel}:${has
 const inputReceiptId = (channel, session, key) => inputReceiptPrefix(channel, session) + hash(key);
 const inputFields = source => ({ kind: kinds[source], speaker_kind: source });
 
+function matchesTerminalHandoff(session, providerSessionId, body, at, preview = false) {
+  const handoff = session.leadHandoffActivity;
+  if (!handoff?.provider || handoff.provider !== providerSessionId || !body || !Number.isFinite(at)
+    || at < handoff.at - 500 || at > handoff.at + 30_000 || (session.activityInputAt || 0) > (handoff.ownerAt || 0)) return false;
+  return preview ? handoff.prompt.startsWith(body) : handoff.prompt === body;
+}
+
 function transcriptSource(deps, body, record, known, startup) {
   const origin = record?.origin?.kind;
   if ([origin, record?.turnOrigin, record?.promptSource].some(value => value === 'system' || value === 'automatic')) return 'system';
@@ -41,4 +48,4 @@ function inputLookup(channel, session, key, { time = false, only = false } = {})
     ...(channel === 'claude-native' && { boundFrom: { session, prefix: 'input-receipt:claude-native-unbound:' } }) };
 }
 
-module.exports = { canMatchOwner, inputFields, inputLookup, inputReceiptId, mergeInputReceipt, takeOwnerSubmission, transcriptSource };
+module.exports = { canMatchOwner, inputFields, inputLookup, inputReceiptId, matchesTerminalHandoff, mergeInputReceipt, takeOwnerSubmission, transcriptSource };

@@ -54,6 +54,7 @@
     "tests/mac-menu-commands.test.cjs",
     "tests/main-material-cleanup.test.cjs",
     "tests/material-teardown.test.cjs",
+    "tests/memory-fixture-isolation.test.cjs",
     "tests/module-boundaries.test.cjs",
     "tests/motion-bounds.test.cjs",
     "tests/native-approval-probe.test.cjs",
@@ -113,6 +114,7 @@
       "electron/features/ssh/BOUNDARY.md",
       "electron/features/agents/BOUNDARY.md",
       "electron/features/team/BOUNDARY.md",
+      "electron/features/memory/BOUNDARY.md",
       "electron/features/terminal-events/BOUNDARY.md",
       "electron/features/cli-adapters/BOUNDARY.md",
       "electron/features/dashboard/BOUNDARY.md",
@@ -134,6 +136,35 @@
     "tests/codex-scope-wrappers.test.cjs": [
       "electron/features/codex-app-server/BOUNDARY.md"
     ],
+    "tests/cross-cli-answer-role.test.cjs": [
+      "electron/features/native-session/BOUNDARY.md",
+      "electron/features/agents/lead-runs/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
+    "tests/cross-cli-lead-switch.test.cjs": [
+      "electron/features/native-session/BOUNDARY.md",
+      "electron/features/terminal/BOUNDARY.md",
+      "src/features/native-session/BOUNDARY.md"
+    ],
+    "tests/cross-cli-main-wiring.test.cjs": [
+      "electron/app/BOUNDARY.md",
+      "electron/features/native-session/BOUNDARY.md",
+      "electron/features/agents/lead-runs/BOUNDARY.md",
+      "electron/features/memory/BOUNDARY.md",
+      "electron/features/routing/BOUNDARY.md"
+    ],
+    "tests/lead-switch-handoff.test.cjs": [
+      "electron/app/BOUNDARY.md",
+      "electron/features/memory/BOUNDARY.md"
+    ],
+    "tests/lead-sync-cross-cli.test.cjs": [
+      "src/features/terminal/BOUNDARY.md",
+      "src/features/agents/routing/BOUNDARY.md"
+    ],
+    "tests/main-model-lead-move.test.cjs": [
+      "src/features/agents/agent-tab/BOUNDARY.md",
+      "src/features/agents/routing/BOUNDARY.md"
+    ],
     "tests/memory-backup.test.cjs": [
       "electron/features/memory/BOUNDARY.md"
     ],
@@ -154,6 +185,12 @@
     "tests/memory-import-legacy.test.cjs": [
       "electron/features/memory/BOUNDARY.md"
     ],
+    "tests/memory-ipc.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
+    ],
+    "tests/memory-legacy-cleanup.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
+    ],
     "tests/memory-main-writers.test.cjs": [
       "electron/features/memory/BOUNDARY.md",
       "electron/app/BOUNDARY.md"
@@ -165,6 +202,28 @@
     "tests/memory-role-tools.test.cjs": [
       "electron/features/memory/BOUNDARY.md",
       "integration/BOUNDARY.md"
+    ],
+    "tests/memory-run-facts.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
+    ],
+    "tests/memory-self-guard.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
+    ],
+    "tests/role-tools-handoff.test.cjs": [
+      "electron/features/agents/lead-runs/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
+    "tests/routing-lead-move.test.cjs": [
+      "electron/features/routing/BOUNDARY.md",
+      "src/features/agents/routing/BOUNDARY.md"
+    ],
+    "tests/routing-live-guard.test.cjs": [
+      "electron/app/BOUNDARY.md",
+      "electron/features/routing/BOUNDARY.md",
+      "electron/features/native-session/BOUNDARY.md"
+    ],
+    "tests/seats-dialog-cross-cli.test.cjs": [
+      "src/features/agents/routing/BOUNDARY.md"
     ],
     "tests/remote_worker_test.py": [
       "electron/features/ssh/BOUNDARY.md",
@@ -436,15 +495,15 @@
         "electron/features/memory/write.cjs",
         "electron/features/memory/query.cjs"
       ],
-      "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks and handback.",
-      "digest": "06a1c79f3260506e0909432fde9106a4bf617676fb68f8e971c0a03ed5ac3306"
+      "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
+      "digest": "2ec80e70f0ac3fbac54b9d30ef8e6dbd85417eb3f09794d234a1230dc362307b"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input repair and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "7669d158c879ec9c09ffcebaebf8058739e125e0b4b5a27929764f3bbe07d6b3"
+      "digest": "8d9b397a3abe3159a5f0b3c262aad90ae57aa4fe86c2a39527e207d87f5aad4a"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -520,7 +579,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "1087feb47fa42cf3cbb41dce4c11b96ee297dbc1297f4ce8d98c407c49aad920",
+      "digest": "6d6655119f5f1a5b8f1182b9704d0a3df4cab140adf94784ba2944a4c34165ad",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -546,9 +605,11 @@
         "integration/shims/intercept.cjs",
         "electron/features/cli-adapters/workers.cjs",
         "electron/features/cli-adapters/worker-git.cjs",
-        "electron/features/agents/dispatch-memory.cjs"
+        "electron/features/agents/dispatch-memory.cjs",
+        "electron/features/agents/lead-runs.cjs",
+        "electron/command-phrase.cjs"
       ],
-      "reason": "Loads the carried Electron, outbox and intercept modules beside the source or packaged helper. The desktop alone loads the dispatch memory module, which imports the database, reader and writer. The static result companion is used only by an on-disk helper."
+      "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/updates.cjs": {
       "digest": "06cf6481c911ae83aa814e3a80a2e3a572c59e6dfac0de86d47c24926438251d",
@@ -556,7 +617,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "96150381ad1d36540e3285036d1f903bb71c10180c08bcd1155b542ecefef835",
+      "digest": "43d528e97c7e01259099a4117ddc7a2e27402a05053a500fdeb1445e4b0e2476",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
@@ -596,13 +657,15 @@
       "reason": "A worker terminal applies the installed intercept module the parent terminal's bootstrap names (withShims at depth 1)."
     },
     "integration/role-tools.cjs": {
-      "digest": "0bb6cba03867331f64771665a71524529fd48f29e2412fc60415e1fdccd772d2",
+      "digest": "3f480279faeaa3ee6ae829a03b9618478000bc8055cd20cd60125d3fb1d1bcfc",
       "targets": [
         "electron/features/agents/call-seat.cjs",
         "electron/features/agents/dispatch-events.cjs",
-        "electron/features/cli-adapters/workers.cjs"
+        "electron/features/cli-adapters/workers.cjs",
+        "electron/features/team/inbox.cjs",
+        "electron/features/agents/lead-runs.cjs"
       ],
-      "reason": "The role tools load the carried seat readers, worker facets and dispatch event validators beside the source or packaged engine."
+      "reason": "The role tools load seat readers, worker policy, dispatch event validators and the inbox run ID from the helper runtime. Only a bound local lead can load the signed role manifest."
     }
   },
   "unresolvedImports": {

@@ -52,7 +52,7 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   'features/agy-acp/index.cjs', 'features/agy-acp/session.cjs', 'features/agy-acp/events.cjs', 'features/agy-acp/requests.cjs',
   'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs'];
 const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
-const LOCAL_MEMORY_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs'];
+const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs', 'features/agents/lead-runs.cjs'];
 
 function runtimeFiles() {
   const shared = {
@@ -60,9 +60,9 @@ function runtimeFiles() {
     'dispatch-outbox.cjs': fs.readFileSync(outboxFile, 'utf8'),
     ...shimRuntimeFiles(),
   };
-  // Local packaging enumerates the files. SSH sends the JSON projection, which keeps SQLite on the desktop.
+  // Local packaging enumerates the files. The SSH projection leaves desktop memory and pane role ownership out.
   const files = { ...shared };
-  for (const file of LOCAL_MEMORY_FILES) {
+  for (const file of LOCAL_RUNTIME_FILES) {
     Object.defineProperty(files, file, { enumerable: true, get: () => fs.readFileSync(path.join(runtime, file), 'utf8') });
   }
   return Object.defineProperty(files, 'toJSON', { value: () => shared });
@@ -350,9 +350,28 @@ function standingRules(options) {
   return rules({ ...options, files, inline: inlineStandards(options, files) });
 }
 
+function readSshHandoff(filename) {
+  if (!filename) return '';
+  try {
+    const original = fs.lstatSync(filename);
+    if (!original.isFile()) return '';
+    const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
+    const file = fs.openSync(filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    try {
+      const stat = fs.fstatSync(file);
+      if (!stat.isFile() || stat.dev !== original.dev || stat.ino !== original.ino) return '';
+      const buffer = Buffer.alloc(4 * 1024);
+      const bytes = fs.readSync(file, buffer, 0, buffer.length, 0);
+      const paragraphs = buffer.toString('utf8', 0, bytes).split(/\r?\n[ \t]*\r?\n/);
+      if (bytes < stat.size) paragraphs.pop();
+      return paragraphs.join('\n\n').trim();
+    } finally { fs.closeSync(file); }
+  } catch { return ''; }
+}
+
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
-function briefOf(options, brief, team, { id, repo, before, memoryContext } = {}) {
+function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env } = {}) {
   const parts = [];
   const smallReadOnly = options.small && isReadOnly(options);
   if (options.ledger) {
@@ -361,8 +380,10 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext } = {})
     if (ledger) parts.push(`# Shared context for this task\n\n${ledger}`);
   }
   if (memoryContext) parts.push(memoryContext);
-  else if (team && !smallReadOnly) {
-    parts.push(...team.context(id, before, { small: options.small, readOnly: isReadOnly(options), allow: options.allow, brief: brief.toString('utf8') }));
+  else {
+    const handoff = !options.small && isSshDispatch(env) && readSshHandoff(env.AGENTRIX_SSH_HANDOFF_FILE);
+    if (handoff) parts.push(`# Project background (from desktop handoff)\n\n${handoff}`);
+    if (team && !smallReadOnly) parts.push(...team.context(id, before));
   }
   if (smallReadOnly) parts.push('# Files you may change\n\nNone.');
   else if (options.allow.length) {
@@ -557,12 +578,14 @@ function scopeReport(checking, changed, outOfScope, attributable, team) {
   return { state, count: files.length, files: files.slice(0, 10) };
 }
 
-async function stopWorker(argv, emit) {
+async function stopWorker(argv, emit, { env, labMeter }) {
   try {
     const options = argumentsOf(argv), team = projectTeam(options.cwd);
     if (!team) throw new Error('Team commands require a git repository');
+    const notice = (code, detail) => emit(dispatchEvent('notice', options.id, { code, detail }));
+    const record = labMeter || isSshDispatch(env) ? undefined : fact => loadDispatchMemory().recordDetachedControl(options.cwd, env, notice, fact);
     await team.queueControl(options.id, { id: randomUUID(), type: 'stop', at: Date.now(),
-      ...(options.reason ? { reason: options.reason } : {}), ...(options.noResume ? { noResume: true } : {}) });
+      ...(options.reason ? { reason: options.reason } : {}), ...(options.noResume ? { noResume: true } : {}) }, undefined, record);
     emit(dispatchEvent('notice', options.id, { code: 'stop_queued' }));
     return 0;
   } catch (error) {
@@ -615,7 +638,9 @@ function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS) {
         if (![value?.pipeName, value?.projectId, value?.sessionKey].every(word)) return undelivered('bootstrap_invalid');
         // First event is the admitted declaration; later bootstrap replacements cannot change its signing identity.
         bootstrap = value; send.bootstrap = value;
-        outbox = new DispatchOutbox({ directory: dispatchDirectory(filename), id: event.id, projectId: value.projectId, sessionKey: value.sessionKey,
+        const pane = value.paneOutbox === true && /^[a-z\d_-]{1,100}$/i.test(value.projectId);
+        const outboxBootstrap = pane ? path.join(path.dirname(filename), value.projectId + '.json') : filename;
+        outbox = new DispatchOutbox({ directory: dispatchDirectory(outboxBootstrap), id: event.id, projectId: value.projectId, sessionKey: value.sessionKey,
           wake: frame => {
             // These wakes can coalesce; their records on disk remain complete and ordered.
             if (['dispatch-rate', 'dispatch-routing', 'dispatch-account'].includes(frame.type)) {
@@ -868,11 +893,10 @@ function workerInput(event, controls, resumeIds, resumeInputId) {
   return { entryId: `u:${event.itemId}`, inputId, origin: direct ? 'owner' : 'planner', ownerMessageIds };
 }
 
-function detachedRuns(cwd, create = false) {
-  const team = projectTeam(cwd, create);
+function detachedRuns(cwd, create = false, team = projectTeam(cwd, create)) {
+  if (team) return new DetachedRuns(path.join(team.directory, 'detached'));
   // Standalone, non-Git helpers still need receipts that a later invocation can locate.
   const key = createHmac('sha256', 'agentrix-detached-directory').update(fs.realpathSync(cwd)).digest('hex');
-  if (team) return new DetachedRuns(path.join(team.directory, 'detached'));
   const temporary = fs.realpathSync(tmpdir()), owner = typeof process.getuid === 'function' ? process.getuid() : fs.statSync(temporary).uid;
   const parents = [process.platform === 'win32' ? 'agentrix-dispatch' : `agentrix-dispatch-${owner}`, key, 'detached'];
   let folder = temporary;
@@ -1226,7 +1250,7 @@ async function run(argv, deps = {}) {
     else stdout?.write(USAGE);
     return 0;
   }
-  if (argv[0] === 'stop') return stopWorker(argv, emit);
+  if (argv[0] === 'stop') return stopWorker(argv, emit, { env, labMeter: deps.labMeter });
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
       if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal });
@@ -1253,7 +1277,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const send = labMeter ?? eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout);
   // Keep reporting authority in the helper; preserve the owner's environment outside marked SDK parents.
   let workerEnv = workerEnvironment(env);
-  for (const name of Object.keys(workerEnv)) if (name.toUpperCase() === 'AGENTRIX_SEATS') delete workerEnv[name];
+  for (const name of Object.keys(workerEnv)) if (['AGENTRIX_SEATS', 'AGENTRIX_SSH_HANDOFF_FILE'].includes(name.toUpperCase())) delete workerEnv[name];
   let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, pollTimer, rateTimer, lastRate, sentRoute, endSent = false;
   let started = false, unconfirmed = false, killed = false, exited = false, spawnError = null, before = null, drain;
   let workerStartedAt;
@@ -1263,6 +1287,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed;
   let artifacts, localArtifacts, roleFolder, roleServer, roleConfig;
   let memory, taskId, memoryRun, memorySeat, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
+  let recordRunFact = () => {};
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
   const recordTreeStopFailure = error => { treeStopError ||= error; spawnError ||= error; };
   const stopFailureFor = reason => reason === 'killed' && treeStopError ? diagnosticLine(treeStopError.message) || 'Unknown error' : null;
@@ -1295,41 +1320,39 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const controlInputs = new Map(), retriedControls = new Set(), unreadControls = new Set();
   const deferredControlIds = [];
   let resumeControlIds = [], resumeInputId;
-  let receiptTail = Promise.resolve();
   const inputFacts = new Map();
-  let inputTail = Promise.resolve();
   function recordInput(entryId, inputId, origin, ownerMessageIds = []) {
     if (!output.sessionId || typeof entryId !== 'string' || entryId.length > 200 || inputFacts.size >= 2000) return;
     const key = `${output.sessionId}:${entryId}`;
     if (inputFacts.has(key)) return;
     const fact = { type: 'dispatch-input', id, sessionId: output.sessionId, entryId, inputId: inputId || null, origin, ownerMessageIds: ownerMessageIds.slice(0, 32), at: Date.now() };
     inputFacts.set(key, fact);
-    inputTail = inputTail.catch(() => {}).then(() => team?.locked(() => team.append(fact)));
     if (started) send(fact);
+    recordRunFact(fact);
   }
   const cliInput = uuid => recordInput(`u:${uuid}`, uuid, 'planner', resumeControlIds);
   function recordReceipt(messageId, status, reason) {
     if (!['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(status)) status = 'unknown';
     const previous = controlReceipts.get(messageId);
-    if (previous === status || previous === 'consumed' || previous === 'delivered' && status === 'queued') return receiptTail;
+    if (previous === status || previous === 'consumed' || previous === 'delivered' && status === 'queued') return;
     controlReceipts.set(messageId, status);
     if (['queued', 'delivered'].includes(status)) unreadControls.add(messageId);
     if (['consumed', 'rejected'].includes(status)) unreadControls.delete(messageId);
-    const event = dispatchEvent('intervention', id, { messageId, status, ...(reason && { reason }) });
-    emit(event);
-    receiptTail = receiptTail.catch(() => {}).then(() => team?.locked(() => team.appendReceipt(event)))
-      .then(() => { send({ type: 'dispatch-receipt', id, messageId, status }); });
-    return receiptTail;
+    const detail = diagnosticLine(reason);
+    const receipt = { id, messageId, status, at: Date.now(), ...(detail && { reason: detail }) };
+    emit(dispatchEvent('intervention', id, receipt));
+    send({ type: 'dispatch-receipt', ...receipt });
+    recordRunFact({ type: 'control-receipt', ...receipt });
   }
-  async function rejectDeferredControls() {
+  function rejectDeferredControls() {
     for (const messageId of controlInputs.keys()) {
-      if (['queued', 'delivered'].includes(controlReceipts.get(messageId))) await recordReceipt(messageId, 'rejected', 'worker_ended_without_resume');
+      if (['queued', 'delivered'].includes(controlReceipts.get(messageId))) recordReceipt(messageId, 'rejected', 'worker_ended_without_resume');
     }
   }
   function queueUnreadControls() {
     for (const [messageId, text] of controlInputs) {
       if (!unreadControls.has(messageId) || deferredControlIds.includes(messageId)) continue;
-      if (retriedControls.has(messageId)) { void recordReceipt(messageId, 'rejected', 'worker_ended_before_read'); continue; }
+      if (retriedControls.has(messageId)) { recordReceipt(messageId, 'rejected', 'worker_ended_before_read'); continue; }
       messages.push(text); deferredControlIds.push(messageId);
     }
   }
@@ -1349,8 +1372,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!registered || teamFinished) return null;
     teamFinished = true;
     try {
-      await team.finish(options, { id, session: resumeSession || output.sessionId, model: unconfirmed ? 'unreported' : output.routing().model,
-        kind: taskKind(options), ...usage(), ...report });
+      await team.finish(options, report);
       return null;
     } catch (error) {
       return { code: 'team_bookkeeping_failed', detail: oneLine(error.message || error) };
@@ -1397,7 +1419,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (resumeSession && output.sessionId !== resumeSession) { spawnError = new Error('Resumed worker reported a different session'); stop('SIGTERM', false); return; }
     if (!output.confirmed) { if (!final && usesAppServer) void rollout.read(); return; }
     segmentConfirmed = true; clearTimeout(startTimer);
-    if (!activeRuntime) for (const messageId of resumeControlIds) void recordReceipt(messageId, 'delivered').catch(() => {});
+    if (!activeRuntime) for (const messageId of resumeControlIds) recordReceipt(messageId, 'delivered');
     const actual = output.routing(), requested = declared();
     const unverified = Object.keys(requested).filter(key => output[key] === null);
     const decision = routeVerdict(), mismatch = decision === 'mismatch';
@@ -1580,7 +1602,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             let status = 'delivered';
             await treeStop;
             if (nativeStopUnconfirmed) status = 'unknown';
-            await recordReceipt(control.id, status);
+            recordReceipt(control.id, status);
           }
         } else {
           interventions++;
@@ -1594,11 +1616,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
               messages.push(control.text); deferredControlIds.push(control.id); receipt.status = 'queued';
               notice('intervened', control.text);
             }
-            await recordReceipt(control.id, receipt?.status);
+            recordReceipt(control.id, receipt?.status, receipt?.reason);
           } else {
             messages.push(control.text); deferredControlIds.push(control.id);
             notice('intervened', control.text);
-            await recordReceipt(control.id, 'queued');
+            recordReceipt(control.id, 'queued');
           }
         }
       }
@@ -1688,7 +1710,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!labMeter && !isSshDispatch(env)) {
       const at = performance.now();
       const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit.head, env, id, openMemory, notice });
-      ({ memory, writeMemory, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
+      ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
     }
     const repo = scoped || options.readOnly ? repoFiles(options.cwd) : undefined;
@@ -1754,14 +1776,14 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     const inspectScope = () => {
       const after = checking ? snapshot(options.cwd, before) : null;
-      const own = after ? new Set([options.out, `${options.out}.log`, ...(options.readOnly ? [] : [options.ledger, team?.memory])].filter(Boolean)
+      const own = after ? new Set([options.out, `${options.out}.log`, ...(options.readOnly ? [] : [options.ledger])].filter(Boolean)
         .map(file => path.relative(after.root, file).split(path.sep).join('/'))) : null;
       const outbox = after && send.directory && path.relative(after.root, send.directory).split(path.sep).join('/');
       const changed = (after && changedBetween(before, after)?.filter(file => !own.has(file) && !(outbox && file.startsWith(outbox + '/')))) ?? null;
       return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !matches(options.allow, file)) };
     };
     if (labMeter) options.lab = true;
-    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext });
+    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env });
     log = fs.createWriteStream(options.out + '.log');
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
     detached?.admitted(Boolean(taskId));
@@ -1891,9 +1913,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         // Provider settings can arrive after the start was confirmed.
         output.nativeRouting(event.payload); reroute();
       }
-      else if (event.type === 'input.receipt' && controlReceipts.has(event.payload.clientMessageId)) void recordReceipt(event.payload.clientMessageId, event.payload.status).catch(() => {});
-      else if (event.type === 'input.receipt' && event.payload.clientMessageId === resumeInputId) {
-        for (const id of resumeControlIds) void recordReceipt(id, event.payload.status).catch(() => {});
+      else if (event.type === 'input.receipt') {
+        const { clientMessageId, status, reason } = event.payload;
+        if (controlReceipts.has(clientMessageId)) recordReceipt(clientMessageId, status, reason);
+        else if (clientMessageId === resumeInputId) for (const id of resumeControlIds) recordReceipt(id, status, reason);
       }
       else if (event.type === 'usage.updated' && !event.replay) output.nativeUsage(event.payload, !!(options.resume || resumeSession));
       else if (event.type === 'limits.updated' && !event.replay && usesAppServer) reportAccount(event.payload);
@@ -1945,8 +1968,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       try { if (team) await team.locked(restore); else restore(); }
       catch (error) { notice('scope_restore_failed', oneLine(error.message)); }
       const outOfScope = attributable ? observedOutOfScope : null;
-      await rejectDeferredControls();
-      await receiptTail;
+      rejectDeferredControls();
       const route = output.routing();
       let reason = 'exit';
       if (unconfirmed) reason = 'unconfirmed';
@@ -1977,9 +1999,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const findings = resultSource === 'finish-role' ? roleResult.findings : undefined;
       const checks = roleResult ? artifacts.roleChecks(roleResult) : null;
       const header = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${options.title} · ${options.agent} ${route.model} · session ${resumeSession || output.sessionId || 'unreported'}`;
-      const bookkeeping = await recordTeam({ answer, findings, header, reason });
-      await inputTail.catch(() => {});
-      if (!team) { try { recordFindings(options, findings ?? answer, header, id); } catch {} }
+      const bookkeeping = await recordTeam({ answer, findings, header });
+      if (!team) { try { recordFindings(options, findings ?? answer, header); } catch {} }
       const scope = scopeReport(checking, changed, outOfScope, attributable, team);
       const exitCode = Number.isInteger(result.code) ? (result.code === 0 && unconfirmed ? 1 : result.code) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
       finishMemory({ result: roleResult, answer, reason, needsDecision }, codeState, attributable ? change : null, exitCode);
@@ -2020,7 +2041,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const memoryContext = taskId && memory?.reader
           ? loadDispatchMemory().dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState) : '';
         brief = briefOf(options, Buffer.from(messages.splice(0).map(text => `业主插话：${text}`).join('\n\n') + '\n\n继续执行当前任务。'), team,
-          { id, repo, before: checking ? before : undefined, memoryContext });
+          { id, repo, before: checking ? before : undefined, memoryContext, env });
       }
       if (controlClient || usesAppServer || sshRuntime) {
         if (killed) throw new Error('Dispatch interrupted before launch');
@@ -2228,7 +2249,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       // A confirmed successful CLI continuation has processed its stdin brief;
       // launch confirmation alone is only delivery, never consumption.
       if (result.code === 0 && segmentConfirmed && (output.completed || typeof output.result === 'string' && output.result.trim())) {
-        for (const id of resumeControlIds) await recordReceipt(id, 'consumed');
+        for (const id of resumeControlIds) recordReceipt(id, 'consumed');
       }
       await readInbox(!messages.length);
       if (!messages.length || killed || noResume || unconfirmed || spawnError) break;
@@ -2260,7 +2281,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (options) {
       const reason = unconfirmed ? 'unconfirmed' : stoppedOnRequest() ? 'killed' : 'error';
       const stopFailure = stopFailureFor(reason);
-      const bookkeeping = await recordTeam({ answer: '', header: '', reason });
+      const bookkeeping = await recordTeam({ answer: '', header: '' });
       finishMemory({ answer: '', reason }, null, null, 1);
       if (!endSent) send({ type: 'dispatch-end', id, ...output.routing(), exitCode: 1, reason, ...usage(),
         ...(stopFailure && { treeStopFailure: stopFailure }),
@@ -2276,8 +2297,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     clearTimeout(startTimer);
     clearInterval(pollTimer); clearInterval(rateTimer); clearInterval(inboxTimer);
     await inboxRead; await treeStop;
-    await rejectDeferredControls().catch(() => notice('deferred_control_unavailable'));
-    await receiptTail; clearTimeout(forceTimer);
+    try { rejectDeferredControls(); } catch { notice('deferred_control_unavailable'); }
+    clearTimeout(forceTimer);
     await rollout?.pending;
     try { await activeRuntime?.close(); }
     finally {

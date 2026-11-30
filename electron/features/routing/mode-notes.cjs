@@ -25,10 +25,20 @@ function launchNote({ conductor, remote, guidePath }) {
   return conductor ? plain(conductorMode(remote) + (guidePath ? ' Before any task, read and follow ' + guidePath + '.' : '')) : NATIVE_MODE;
 }
 
+// What a session hears about its own seat: a switch within its CLI, or the CLI and model the seat moved to.
+function leadMoveWords({ target, remote } = {}) {
+  if (!target) return 'Agentrix will try to switch this session to the orchestrator seat. Check the CLI for the active model, effort, and fast mode.';
+  if (remote) return `The orchestrator seat now belongs to ${target}. This SSH conversation stays on its current CLI and model; `
+    + 'the new orchestrator takes effect in a new session. Do not change your model yourself.';
+  return `The orchestrator seat now belongs to ${target}. Once this session is idle, Agentrix will move this conversation to that CLI `
+    + 'and first ask you to write a handoff note. Until then, do not change your model yourself.';
+}
+
 // The seat table a conductor conversation runs with now, replacing the one it read when it started.
-function routingChangeNote(table) {
+// move names the seat's new CLI and model ({ target, remote }) when it left this session's CLI.
+function routingChangeNote(table, move = null) {
   return plain(`Agentrix: the owner changed model routing. These seats replace the ones you were told before, including the table in the routing guide: ${table}. `
-    + 'Agentrix will try to switch this session to the orchestrator seat. Check the CLI for the active model, effort, and fast mode.');
+    + leadMoveWords(move ?? undefined));
 }
 
 module.exports = { plain, launchNote, modeNote, routingChangeNote };

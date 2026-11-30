@@ -2,9 +2,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { WIRE_FIELDS, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat } =
   require('../electron/features/agents/dispatch-events.cjs');
+const { openMemoryDb } = require('../electron/features/memory/db.cjs');
+const { importLegacyProject } = require('../electron/features/memory/import-legacy.cjs');
+const { createMemoryReader } = require('../electron/features/memory/query.cjs');
 const cases = require('./fixtures/wire/cases.json');
 const remoteCases = require('./fixtures/wire/remote-cases.json');
 
@@ -58,6 +62,27 @@ test('wire fixtures preserve fields and reject unsupported versions with their c
       assert.deepEqual(parsed.value, { value: JSON.parse(fixture.input), version: fixture.version, legacy: fixture.version === 0 }, fixture.name);
     }
   }
+});
+
+test('historical journal and memory wire rows still import into the project record', async t => {
+  const base = fs.realpathSync.native(os.tmpdir()), teamDir = fs.mkdtempSync(path.join(base, 'agentrix-wire-'));
+  const db = openMemoryDb(':memory:'), reader = createMemoryReader(db);
+  t.after(() => {
+    db.close();
+    assert.equal(path.dirname(teamDir), base);
+    fs.rmSync(teamDir, { recursive: true, force: true });
+  });
+  for (const channel of ['journal.jsonl', 'memory.jsonl']) {
+    const rows = cases.filter(fixture => fixture.channel === channel && !fixture.error).map(fixture => fixture.input);
+    fs.writeFileSync(path.join(teamDir, channel), rows.join('\n') + '\n');
+  }
+  const summary = await importLegacyProject(db, { teamDir });
+  assert.equal(summary.malformed + summary.unprojected, 0);
+  assert.equal(summary.runs, 1);
+  assert.equal(summary.run_facts, 1);
+  const receipt = cases.find(fixture => fixture.name === 'historical version one journal receipt');
+  assert.deepEqual(reader.listRunFacts({ runId: 'run' }), [JSON.parse(receipt.input)]);
+  assert.equal(reader.search({ query: 'recorded observation' }).items.length, 1);
 });
 
 test('Node, the isolated Python reference and the SSH worker agree on the wire fixtures', t => {

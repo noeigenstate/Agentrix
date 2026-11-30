@@ -6,6 +6,7 @@ const { monitorActivity } = require('../../codex-activity.cjs');
 const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
 const { adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
+const { support } = require('../cli-adapters/capabilities.mjs');
 const { adapterOfModel, agentOfModel, allowsUltracode } = require('./seat-rules.mjs');
 const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam } = require('./team-roles.cjs');
 const { readRouting, writeRouting, routingState, reviewFile, routingWatch } = require('./project-routing.cjs');
@@ -179,8 +180,10 @@ class RoutingStore {
 
   // A terminal lead takes its seat only in conductor mode. In native mode it is the plain CLI, which /model and /effort change.
   terminalLead(projectId, { remote = false } = {}) {
-    if (!this.seatsInfo(projectId)?.conductor) return null;
-    const seat = this.leadOptions(projectId, 'claude', { remote });
+    const info = this.seatsInfo(projectId);
+    const manifest = adapterOf(info?.leadAgent)?.manifest;
+    if (!info?.conductor || !manifest || !support(manifest, remote ? 'ssh.terminal' : 'terminal').ok) return null;
+    const seat = this.leadOptions(projectId, info.leadAgent, { remote });
     if (!seat) return null;
     return { ...seat, seatsMap: this.dispatchSeats(projectId) };
   }
@@ -279,7 +282,8 @@ class RoutingStore {
     const leadConfig = modelSeats.leadConfiguration(effective, lead, installed, catalog);
     const runningLead = snapshot?.seatsMap?.[lead];
     const agent = runningLead && agentOfModel(runningLead.model), remote = project?.kind === 'ssh';
-    const restartLead = agent && leadForHost({ effective, installed, catalog, lead, leads: leadConfig.leads }, agent, remote);
+    // A seat that moved to another CLI leaves this conversation on the model it runs, not on its CLI's default.
+    const restartLead = agent && agent === leadConfig.leadAgent && leadForHost({ effective, installed, catalog, lead, leads: leadConfig.leads }, agent, remote);
     const applied = snapshot && binding.appliedRouting;
     const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: restartLead || runningLead } : null;
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
@@ -490,8 +494,18 @@ class RoutingStore {
     }).join('; ') || null;
   }
 
+  // Where the orchestrator seat went when it left the CLI a session runs: { target, remote }, or null on the same CLI.
+  // The callers that pass no agent tell Claude terminals only.
+  leadMove(projectId, agent) {
+    const info = this.seatsInfo(projectId), project = this.getProjects().find(item => item.id === projectId);
+    const owner = info?.leadAgent;
+    if (!owner || owner === agent) return null;
+    const seat = info.leads[owner], label = adapterOf(owner)?.manifest.label ?? owner;
+    return { target: seat ? `${label} · ${seat.model}` : label, remote: project?.kind === 'ssh' };
+  }
+
   // What a running conductor conversation is told after a routing change: the note and the table it now knows, or null.
-  routingChange(projectId, sessionId, told) {
+  routingChange(projectId, sessionId, told, agent = 'claude') {
     const table = this.seatTable(projectId);
     if (!table) return null;
     const started = this.sessionSnapshot(projectId, sessionId);
@@ -503,7 +517,7 @@ class RoutingStore {
       const known = told !== undefined ? told : started?.guide ? this.seatTable(projectId, started.seatsMap) : null;
       if (known === table) return null;
     }
-    return { table, note: routingChangeNote(table) };
+    return { table, note: routingChangeNote(table, this.leadMove(projectId, agent)) };
   }
 
   modeNote(project, sessionId, agent) {

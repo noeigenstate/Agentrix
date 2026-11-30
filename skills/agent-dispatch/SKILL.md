@@ -41,11 +41,8 @@ Detached starts return after the start receipt (up to about 60 seconds); if the 
   to stop and name the file it would need rather than step outside. Outside a git tree the end line says
   `scope unchecked`. The lead rejects or reverts an out-of-scope result; it never accepts one silently.
 - `--ledger <file>`: the task's shared context (owner's words, decisions, pitfalls). Its text goes before the brief, and
-  the worker is told to end its answer with `## Findings for the ledger`; those bullets are appended to the ledger under
-  `### <time> · <title> · <agent> <model> · session <id>`. One ledger per task, in the project (not under `.dispatch/`
-  if it should be kept); the next worker on the task gets everything earlier ones learned, so briefs stay short and
-  never repeat the owner's decisions by memory. In a git repository the findings also go to the project memory
-  (below), so a worker on another module reads them without a ledger.
+  findings from the role's handback are appended under `### <time> · <title> · <agent> <model> · session <id>`.
+  Keep a ledger per task when it needs a shared file. Local dispatch also puts role findings in project memory.
 - `--resume <session id>` (from the start line's `session`): continues that worker's conversation —
   a Codex thread resumed on app-server (keeps the session's own folder; a build run is writable and a `--read-only` run stays read-only) or `claude -p --resume`. Pass the whole session id: a shortened one starts a new session.
   Use it for a follow-up on the same work (a review finding, a failing test) instead of re-explaining in a new worker.
@@ -57,26 +54,21 @@ ledgers out of reach of a worker that must not know them.
 
 Roundtables, minutes and round consolidations were removed: `--meeting`, `minutes` and `consolidate` fail before launch
 with one `[dispatch]` line, and the legacy `--skip-meeting` flag is accepted and ignored. Runs with overlapping `--allow`
-are no longer refused. What remains is the shared team folder (the Team module, `electron/features/team/team.cjs`).
+can run together.
 
-**The team folder** is `<common>/agentrix/`, `<common>` being `git rev-parse --git-common-dir` from the worker's `--cwd`:
-every worktree of one repository sees the same folder, and nothing in it is committed. Outside a git repository there is
-no team folder and nothing here applies.
-- `memory.md` — the project memory: every worker's `## Findings for the ledger` (also with `--ledger`, which gets them
-  too).
-- `journal.jsonl` — one JSON object per line, appended by the helper: `end` (a run's end: id, agent, title, session,
-  role, model, reason, token totals) and the control and input records of interventions.
-- `board/<run id>.json` — one per running worker (id, title, role, agent, model, cwd, allow, the helper's pid, start
-  time), written by an atomic rename at the start and removed on every way out. An entry whose pid is not alive is
-  stale: it is ignored and removed when seen.
+Local dispatch puts admissions, confirmed routing, handbacks and findings in the project record, `memory.db`.
+The `run_facts` table stores input origins, control receipts, interventions, stops and withdrawals. In Git, the
+record and team runtime directories sit under `agentrix/` in the Git common directory and are shared by worktrees.
+The runtime uses `board/` for active workers, `detached/` for detached receipts, `inbox/` for controls and
+`scope-quarantine/` for files set aside by scope enforcement.
 
-**What every worker reads first** (when the team folder exists): the ledger first when `--ledger` is given, then these
-three parts, then the boundary and allowed-files parts:
-1. `# Project memory` — the path of `memory.md`, then its newest text within 24 KB (cut at the start, marked `…`).
-2. `# Working now` — every other live board entry: `- <title> (<agent> <model>, <role>): <globs or "no file changes">`.
-3. `# Repository` — `git status --short` (at most 40 lines, then `… and N more`) and `git log --oneline -5`.
+The brief starts with the explicit ledger when supplied. A project task card is limited to 4 KiB for regular roles
+and 1.5 KiB for small roles. Its remaining space carries up to two recent role findings after removing entries
+already shown with related records. Without a task card, a regular SSH brief can use up to 4 KiB of desktop handoff
+text, and Git briefs can carry the live board and bounded repository status.
 
-The handing-back section is always there: findings go to `memory.md`, and to `--ledger` as well when one is given.
+Use `finish_role.findings` for facts, decisions and pitfalls the next worker needs. An explicit ledger can also
+carry these findings. For historical import and cleanup, see `skills/collab-memory-changes/SKILL.md`.
 
 ## Signals to the lead
 
@@ -182,3 +174,13 @@ and its failed-start/end pair remain separate from the 15-second visibility noti
 - `--role 调查` with `--allow` writes only inside those globs.
 - Claude Code's own Agent tool calls stay as they are: their transcript records are already structured.
 - The app no longer parses Bash command lines, briefs or logs to find workers.
+- Roles are hosted by the running Agentrix app: quitting or restarting it ends every running role without a report.
+  Ask the owner not to restart while roles run, and say when it is safe again. Two fix roles were lost that way six
+  minutes into their work.
+- Before a new round of roles on verified but uncommitted work, save the changed and untracked files outside the
+  repository (a tar of `git diff --name-only` plus `git ls-files --others --exclude-standard`). An interrupted role
+  leaves half-written files, and without a snapshot there is nothing to compare them with.
+- A role's tests must never reach the project's own record. Two fixtures made a temp folder inside the project without
+  `git init`; the code walked up to the real repository, upgraded the owner's live database and wrote test rows into
+  it. Source code now refuses that path (`memory_db_self_guard`), and `tests/memory-fixture-isolation.test.cjs` scans
+  for such fixtures. State the rule in every brief that touches the record anyway.

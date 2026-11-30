@@ -5,9 +5,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { openMemoryDb, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
-const { createMemoryReader } = require('../electron/features/memory/query.cjs');
-const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
+const { createMemoryReader, listRunFacts } = require('../electron/features/memory/query.cjs');
+const { createMemoryWriter, recordRunFact } = require('../electron/features/memory/write.cjs');
 const { createBackupScheduler, exportBackupJsonl, rebuildFromBackup } = require('../electron/features/memory/backup.cjs');
 
 function location(t) {
@@ -16,6 +17,7 @@ function location(t) {
     assert.equal(path.dirname(path.resolve(directory)), base);
     fs.rmSync(directory, { recursive: true, force: true });
   });
+  initMemoryTestGit(directory);
   return { filename: path.join(directory, 'memory.db'), backupDir: path.join(directory, 'backups') };
 }
 
@@ -32,6 +34,37 @@ function rewriteBackupVersion(file, version, edit = () => {}) {
   fs.writeFileSync(file, body + JSON.stringify({ rows, sha256: createHash('sha256').update(body).digest('hex') }) + '\n');
   return rows;
 }
+
+for (const generation of ['current', 'previous']) test(`the ${generation} v5 text backup restores run facts without a matching run`, async t => {
+  const { filename, backupDir } = location(t), db = openMemoryDb(filename);
+  const fact = { type: 'intervention', id: 'queued-run', messageId: 'message', at: 12, text: 'A recoverable control' };
+  let file;
+  try {
+    assert.equal(recordRunFact(db, fact).added, 1);
+    await exportBackupJsonl(db);
+    ({ file } = await exportBackupJsonl(db));
+  } finally { db.close(); }
+  for (const name of ['memory-backup.jsonl', 'memory-backup.1.jsonl']) {
+    const [header, ...records] = fs.readFileSync(path.join(backupDir, name), 'utf8').trimEnd().split('\n').map(JSON.parse);
+    assert.equal(header.version, 5);
+    assert.deepEqual(header.runFacts.map(row => JSON.parse(row.fact_json)), [fact]);
+    assert.ok(records.every(row => row.table !== 'run_facts'));
+    assert.equal(records.at(-1).rows, records.length - 1);
+  }
+  if (generation === 'previous') {
+    const changed = fs.readFileSync(file, 'utf8').replace('A recoverable control', 'A changed control');
+    fs.writeFileSync(file, changed);
+  }
+  fs.writeFileSync(filename, 'corrupted database');
+  const rebuilt = await rebuildFromBackup(filename, backupDir);
+  assert.equal(path.basename(rebuilt.usedBackup), generation === 'current' ? 'memory-backup.jsonl' : 'memory-backup.1.jsonl');
+  assert.equal(rebuilt.invalidBackups, Number(generation === 'previous'));
+  const recovered = openMemoryDb(filename);
+  try {
+    assert.deepEqual(listRunFacts(recovered, { runId: 'queued-run' }), [fact]);
+    assert.equal(recovered.prepare('SELECT count(*) AS n FROM runs').get().n, 0);
+  } finally { recovered.close(); }
+});
 
 test('a receipt is pruned only after both retained backups include its write', async t => {
   const { filename, backupDir } = location(t), db = openMemoryDb(filename), writer = createMemoryWriter(db);

@@ -108,7 +108,9 @@ function validDispatch(event) {
     && event.entryId.startsWith('u:') && (event.inputId == null || line(event.inputId, 160)) && ['owner', 'planner'].includes(event.origin)
     && (event.ownerMessageIds == null || Array.isArray(event.ownerMessageIds) && event.ownerMessageIds.length <= 32 && event.ownerMessageIds.every(uuid));
   if (event.type === 'dispatch-receipt') return typeof event.messageId === 'string' && /^[\w-]{1,160}$/.test(event.messageId)
-    && ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(event.status);
+    && ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(event.status)
+    && (event.at === undefined || Number.isSafeInteger(event.at) && event.at >= 0)
+    && (event.reason === undefined || line(event.reason, 160));
   if (event.type === 'dispatch-account') return !!dispatchAccount(event);
   if (!routing(event)) return false;
   if (event.type === 'dispatch-routing') return true;

@@ -132,7 +132,8 @@ function createHostInputs(deps) {
     const providerSessionId = launch?.latest ? null : launch?.providerSessionId || savedThread;
     // A Codex session runs with the permissions Settings say when it is made; /permissions changes only that session afterwards.
     const modelOptions = nativePolicy.rememberModelOptions;
-    const lead = routing?.leadOptions?.(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
+    const seats = routing?.seatsInfo?.(project.id);
+    const lead = seats?.conductor && seats.leadAgent === agent && routing.leadOptions(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
     const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast === true : null,
       ...nativePolicy.permissions?.(store.settings) };
     const launchModelOptions = modelOptions ? { model: runOptions.model, effort: runOptions.effort } : null;
@@ -147,7 +148,7 @@ function createHostInputs(deps) {
     }
     // The outbox is beside this file and outlives a host process restart.
     const bootstrapFile = path.join(deps.runtimeDir, `${id}.json`);
-    const conductor = !!routing?.seatsInfo?.(project.id)?.conductor;
+    const conductor = seats?.conductor === true;
     const launchInfo = routing?.launch?.(project, false, sessionId, { agent, started: true });
     const dispatchSnapshot = deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: project.path,
       sessionKey, controlAddress: deps.controlAddress, controlCapability, claudeBackgroundTasks: store.settings?.claudeBackgroundTasks,
@@ -173,7 +174,54 @@ function createHostInputs(deps) {
     return { command: process.execPath, args: [path.join(deps.integrationDir, 'dispatch.cjs'), 'mcp', agent], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
   }
 
-  return { readNativeConnections, liveHost, readNativeSubscriptionLimits, readNativeUsageInputs, connectionSpec, nativeEnvironment, nativeSpec };
+  function leadSwitchTarget({ spec }, select) {
+    if (spec.kind === 'ssh') return null;
+    const seats = deps.routing?.seatsInfo(spec.projectId), agent = seats?.leadAgent;
+    const policy = adapterOf(agent)?.nativePolicy;
+    if (!seats?.conductor || !policy || agent === spec.agent) return null;
+    return { agent, path: select(agent).path ?? policy.path, model: seats.leads?.[agent]?.model ?? null };
+  }
+
+  function checkLeadSwitch(_session, { agent, path: targetPath }) {
+    if (deps.agents?.getState?.()?.[agent]?.installed === false) throw new Error('cli_not_installed');
+    const credentials = agent === defaultNativeAgent && targetPath === 'api' && deps.claudeRuntime?.credentials;
+    if (!credentials) return;
+    let key;
+    try { key = credentials.read(); } catch { throw new Error('api_unavailable'); }
+    if (!key) throw new Error('api_unavailable');
+    return deps.listModels?.(key, { request: deps.netRequest(deps.electronNet), timeoutMs: 5000 }).then(result => {
+      // Some valid keys disallow the model catalog. Only a proved refusal of the key or balance blocks the switch here.
+      if (result?.status === 'invalid' || result?.credits) throw new Error('api_unavailable');
+    }, () => {});
+  }
+
+  function prepareSwitchEnvironment(spec) {
+    const env = nativeEnvironment(spec.bootstrapFile || '');
+    Object.assign(spec, { env, shellEnv: nativeEnvironment(spec.bootstrapFile || '', null, { planner: false }),
+      roleServer: roleServer(env, spec.agent), ...adapterOf(spec.agent).nativePolicy.permissions?.(deps.store.settings) });
+  }
+
+  function prepareConversationBootstrap(spec, launch, lead) {
+    if (!spec.bootstrapFile || spec.kind === 'ssh') return;
+    const bootstrapFile = path.join(path.dirname(spec.bootstrapFile), `${spec.terminalId}-${spec.runtimeSessionId}.json`);
+    const { eventServer, controlAddress, store } = deps;
+    try {
+      deps.writeBootstrap({ file: bootstrapFile, eventServer, projectId: spec.terminalId, projectPath: deps.findProject(spec.terminalId).path,
+        sessionKey: spec.sessionKey, controlAddress, controlCapability: spec.controlCapability, leadScope: spec.leadScope, paneOutbox: true,
+        claudeBackgroundTasks: store.settings?.claudeBackgroundTasks, conductor: launch?.conductor === true,
+        dispatchSeats: launch?.agentSeats ?? null, lead: adapterOf(spec.agent).nativePolicy.bootstrapLead ? lead : undefined });
+    } catch (error) {
+      deps.removeBootstrap?.(bootstrapFile);
+      throw error;
+    }
+    const env = { ...spec.env, AGENTRIX_BOOTSTRAP: bootstrapFile };
+    const shellEnv = { ...spec.shellEnv, AGENTRIX_BOOTSTRAP: bootstrapFile };
+    Object.assign(spec, { bootstrapFile, env, shellEnv, roleServer: roleServer(env, spec.agent) });
+    return () => deps.removeBootstrap(bootstrapFile);
+  }
+
+  return { readNativeConnections, liveHost, readNativeSubscriptionLimits, readNativeUsageInputs, connectionSpec, nativeEnvironment, nativeSpec,
+    leadSwitchTarget, checkLeadSwitch, prepareSwitchEnvironment, prepareConversationBootstrap };
 }
 
 module.exports = { createHostInputs };

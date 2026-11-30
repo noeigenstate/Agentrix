@@ -94,8 +94,10 @@ function createDispatchControl({ resolveRun, accountKey = processAccountKey, now
         // A worker may tighten its admitted mode (for example --permission plan), never loosen main's binding.
         const run = { ...verified, readOnly: !!verified.readOnly || value.readOnly === true };
         if (value.answerOnly === true) {
+          // The target must be a hidden terminal worker of this pane; the caller's own mode is not checked, so a lead
+          // switched to another CLI still answers the roles its predecessor started.
           const target = clients.get(run.runId);
-          if (!run.local || run.leadMode !== 'terminal' || !workerOf(run.agent)?.terminalAnswers || target?.run.projectId !== run.projectId
+          if (!run.local || !workerOf(run.agent)?.terminalAnswers || target?.run.projectId !== run.projectId
               || target.run.leadMode !== 'terminal' || target.run.agent !== run.agent || !target.control) {
             return refuse(run.runId, 'dispatch.control_unbound', run.leadMode);
           }

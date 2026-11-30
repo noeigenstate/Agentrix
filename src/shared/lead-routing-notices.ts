@@ -1,4 +1,15 @@
-import type { ConversationEntry, ProjectTerminal } from './types';
+import type { AgentProvider } from './agent-events';
+import type { ConversationEntry, ProjectTerminal, SeatsInfo } from './types';
+
+type LeadRouting = Pick<SeatsInfo, 'conductor' | 'leadAgent' | 'leads'>;
+
+// A running lead takes the orchestrator seat only when the seat is its own CLI's; otherwise the seat moved to another CLI.
+export function routedLead(seats: LeadRouting | null | undefined, agent: AgentProvider) {
+  if (!seats?.conductor) return { seat: null, moved: null };
+  const owner = seats.leadAgent ?? agent;
+  if (owner === agent) return { seat: seats.leads?.[agent] ?? null, moved: null };
+  return { seat: null, moved: { agent: owner, seat: seats.leads?.[owner] ?? null } };
+}
 
 export type LeadRoutingCommand = '/model' | '/effort' | '/fast on' | '/fast off';
 type Submission = { command: LeadRoutingCommand; at: number; until: number };

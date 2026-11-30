@@ -9,6 +9,7 @@ const test = require('node:test');
 const { promisify } = require('node:util');
 require('./fixtures/team-isolation.cjs');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { openMemoryDb, resolveDbPath, runInTx, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
 const { codeFingerprint, createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
@@ -18,7 +19,7 @@ const dbModule = require.resolve('../electron/features/memory/db.cjs');
 const writerModule = require.resolve('../electron/features/memory/write.cjs');
 const p95 = times => times.sort((a, b) => a - b)[Math.ceil(times.length * 0.95) - 1];
 
-function makeDir(t) {
+function makeDir(t, { git = true } = {}) {
   const base = fs.realpathSync.native(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-memory-db-'));
   t.after(() => {
     assert.equal(path.dirname(path.resolve(dir)), base);
@@ -31,6 +32,7 @@ function makeDir(t) {
     }
     fs.rmSync(dir, { recursive: true, force: true });
   });
+  if (git) initMemoryTestGit(dir);
   return dir;
 }
 
@@ -108,7 +110,7 @@ test('unavailable runtimes queue writes, then opening replays dependencies and d
   } finally { second.close(); }
 });
 
-test('failed writes roll back and replay, while a newer schema refuses the connection', t => {
+test('failed writes roll back and replay', t => {
   const dir = makeDir(t), filename = path.join(dir, 'memory.db');
   const db = openMemoryDb(filename);
   try {
@@ -134,9 +136,28 @@ test('failed writes roll back and replay, while a newer schema refuses the conne
   assert.equal(unpersisted.spooled, false);
   assert.equal(unpersisted.pending.op, 'planTask');
   assert.equal(applied.prepare('SELECT count(*) AS n FROM tasks').get().n, 1);
-  applied.exec('PRAGMA user_version=' + (SCHEMA_VERSION + 1));
   applied.close();
-  assert.throws(() => openMemoryDb(filename), { code: 'memory.unsupported_schema_version' });
+});
+
+test('a future schema blocks reads and durably queues writes without touching the database', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db'), schema = SCHEMA_VERSION + 1;
+  const current = openMemoryDb(filename);
+  current.exec('PRAGMA user_version=' + schema);
+  current.close();
+  const before = fs.readFileSync(filename);
+  const readOnly = openMemoryDb(filename, { readOnly: true });
+  const readWrite = openMemoryDb(filename);
+  for (const handle of [readOnly, readWrite]) {
+    assert.equal(handle.available, false);
+    assert.equal(handle.error.code, 'memory.unsupported_schema_version');
+    assert.equal(createMemoryReader(handle).taskBoard().available, false);
+  }
+  const result = createMemoryWriter(readWrite).planTask({ title: 'Future schema write', description: 'Keep this for replay' });
+  assert.equal(result.spooled, true);
+  const { op, payload } = JSON.parse(fs.readFileSync(result.file, 'utf8'));
+  assert.equal(op, 'planTask');
+  assert.equal(payload.args[0].title, 'Future schema write');
+  assert.deepEqual(fs.readFileSync(filename), before);
 });
 
 test('an existing v1 database keeps its checks when the fingerprint evidence field is added', t => {
@@ -324,7 +345,7 @@ test('opening an existing memory repairs only unambiguous Claude queue copies an
       assert.equal(read.search({ query: 'Two possible matches', kinds: ['timeline'] }).items.length, 3);
       const ids = read.search({ query: body, kinds: ['timeline'] }).items.map(row => row.entity_id);
       assert.deepEqual(new Set(ids), new Set([retained, 'terminal-in:claude:other-session:12345678-1234-4321-8765-000000000001']));
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5);
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       assert.throws(() => db.exec("DELETE FROM timeline WHERE id='follow-up'"), /append-only/);
     } finally { db.close(); }
@@ -458,7 +479,6 @@ test('rules refuse non-owner writes and keep every owner-confirmed version', t =
 test('code state detects tracked and relevant untracked changes and reuses an exact check result', t => {
   const directory = makeDir(t);
   const git = (...args) => execFileSync('git', ['-C', directory, ...args], { stdio: 'pipe', windowsHide: true });
-  git('init', '-q');
   fs.writeFileSync(path.join(directory, 'code.txt'), 'same code');
   fs.writeFileSync(path.join(directory, '.gitignore'), 'ignored.txt\n');
   git('add', '.');
@@ -489,13 +509,13 @@ test('code state detects tracked and relevant untracked changes and reuses an ex
 });
 
 test('initializing Git retains the standalone database and excludes its private files', t => {
-  const dir = makeDir(t);
+  const dir = makeDir(t, { git: false });
   const location = resolveDbPath(dir, { create: true });
   assert.equal(location.isGit, false);
+  initMemoryTestGit(dir);
   const db = openMemoryDb(location.dbPath);
   const record = createMemoryWriter(db).appendTimeline({ kind: 'system_notice', body: 'Kept across Git init', provenance: 'system_recovery' });
   db.close();
-  execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'pipe' });
   const gitLocation = resolveDbPath(dir, { create: true });
   assert.equal(gitLocation.isGit, true);
   assert.equal(gitLocation.dbPath, location.dbPath);
@@ -506,13 +526,14 @@ test('initializing Git retains the standalone database and excludes its private 
 });
 
 test('initializing Git keeps queued writes when the standalone database has not been created', t => {
-  const dir = makeDir(t);
+  const dir = makeDir(t, { git: false });
   const location = resolveDbPath(dir, { create: true });
+  assert.equal(location.isGit, false);
   const writer = createMemoryWriter(null, { spoolDir: location.dir });
   const result = writer.appendTimeline({ id: 'queued-before-git', kind: 'system_notice', provenance: 'system_recovery', body: 'Pending' });
   assert.equal(result.spooled, true);
   assert.equal(fs.existsSync(location.dbPath), false);
-  execFileSync('git', ['init', '-q', '--template='], { cwd: dir, stdio: 'pipe' });
+  initMemoryTestGit(dir);
   const gitLocation = resolveDbPath(dir, { create: true });
   assert.equal(gitLocation.dbPath, location.dbPath);
   const db = openMemoryDb(gitLocation.dbPath);

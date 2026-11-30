@@ -121,13 +121,14 @@ async function sessionSummary(filename, id) {
   } finally { await file.close(); }
 }
 
+// The project record is the authority for role sessions across restarts: main supplies `cwd → Promise<session ids>`.
+// Until it answers, or when it cannot, the sessions this process saw roles start are still known (rememberClaudeSource).
+let workerSessions = async () => [];
+function useWorkerSessions(lookup) { workerSessions = lookup; }
+
 async function listClaudeSessions(cwd, currentId = null, home = claudeConfigDir()) {
-  // Team records are the authority for workers across restarts and worktrees.
-  // Read the journal only; live() also prunes the board and is not a read API.
-  const team = require('../../features/team/team.cjs').projectTeam(cwd);
-  // Journals written before `end` carried `agent` name the worker only on the skip/meeting entry of the same id.
-  const entries = team?.entries() || [], agentOf = new Map(entries.filter(entry => entry.id && entry.agent).map(entry => [entry.id, entry.agent]));
-  for (const entry of entries) if ((entry.agent ?? agentOf.get(entry.id)) === 'claude' && entry.session) rememberClaudeSource(entry.session, 'dispatch');
+  const roles = await Promise.resolve().then(() => workerSessions(cwd)).catch(() => []);
+  for (const id of Array.isArray(roles) ? roles : []) rememberClaudeSource(id, 'dispatch');
   const folders = await matchingFolders(cwd, home);
   const candidates = [];
   for (const candidate of folders) {
@@ -158,5 +159,5 @@ async function listClaudeSessions(cwd, currentId = null, home = claudeConfigDir(
   return result;
 }
 
-const sessions = { claudeConfigDir, encodeClaudeCwd, findClaudeSession, listClaudeSessions, promptTitle, READ_BUDGET };
+const sessions = { claudeConfigDir, encodeClaudeCwd, findClaudeSession, listClaudeSessions, useWorkerSessions, promptTitle, READ_BUDGET };
 module.exports = { root, sessions };

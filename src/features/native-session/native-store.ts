@@ -137,7 +137,7 @@ export const terminalSwitch = (entry: NativeEntry | undefined) => (entry && !ent
 
 // ── The run-mode switch ──
 // Phases in the order a change goes through them: when two copies of one change differ, the later phase is the newer copy.
-const PHASES: SwitchState['phase'][] = ['waiting-turn', 'awaiting-choice', 'waiting-background', 'preparing', 'switching', 'rolling-back', 'stable'];
+const PHASES: SwitchState['phase'][] = ['waiting-turn', 'awaiting-choice', 'waiting-background', 'handing-off', 'preparing', 'switching', 'rolling-back', 'stable'];
 
 // The one state a terminal's card shows. ProjectTerminal.switchState and the event stream's (switch.updated, snapshot.switchState) are the same
 // state from main, seen at different moments: the newer change wins and, inside one change, the later phase. A finished session has none.

@@ -6,11 +6,13 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
-const { run, argumentsOf } = require('../integration/dispatch.cjs');
+const { run, argumentsOf, openDispatchMemory } = require('../integration/dispatch.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
 const { createInterventions } = require('../electron/features/agents/interventions.cjs');
 const { createEventServer } = require('../electron/events.cjs');
+const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+const { createRunFacts } = require('../electron/app/run-facts.cjs');
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(predicate) {
@@ -91,7 +93,11 @@ async function fixture(t, { agent = 'codex', descendant = false, badSession = fa
   git(['init', '-q']); git(['add', '-A']); git(['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'base']);
   const repo = outsideScope ? path.join(root, 'exclusive') : main;
   if (outsideScope) git(['worktree', 'add', '-qb', 'fixture-role', repo]);
-  const team = projectTeam(repo, true), events = [], server = await createEventServer(event => events.push(event));
+  // As in main: the helper's events reach the terminal's calls, which keep its receipts as run facts (no project record here).
+  const facts = createRunFacts({ projectOf: () => null,
+    memory: { record() {}, recordControlFact: () => true, openProjectMemory: async () => ({ available: false }) } });
+  const calls = new AgentCalls({ terminalId: 'terminal', local: false, facts }); t.after(() => calls.dispose());
+  const team = projectTeam(repo, true), events = [], server = await createEventServer(event => { events.push(event); calls.dispatch(event); });
   const worker = path.join(root, 'worker.cjs'), brief = path.join(root, 'brief.md'), out = path.join(repo, '.dispatch/answer.md');
   fs.mkdirSync(path.dirname(out)); fs.writeFileSync(worker, fakeWorker); fs.writeFileSync(brief, 'Original synthetic scope.');
   const session = randomUUID(), config = path.join(root, 'fixture.json'), bootstrap = path.join(root, 'bootstrap.json');
@@ -133,9 +139,9 @@ async function fixture(t, { agent = 'codex', descendant = false, badSession = fa
   await until(() => stdout.includes('[dispatch] started '));
   const id = /\[dispatch\] started ([\w-]+)/.exec(stdout)[1], notifications = [];
   const target = { terminalId:'terminal',callId:'dispatch:'+id,route:'dispatch',runId:id,cwd:repo,projectPath:repo,title:'Synthetic worker',parentSessionId:'planner',confirmed:true,done:false,local:true };
-  const api = createInterventions({resolve:()=>target,sendParentPrompt:(_,text)=>{notifications.push(text);}});
+  const api = createInterventions({resolve:()=>target,facts,sendParentPrompt:(_,text)=>{notifications.push(text);}});
   const captures = () => fs.existsSync(path.join(root, 'captures')) ? fs.readFileSync(path.join(root, 'captures'), 'utf8').trim().split('\n').map(JSON.parse) : [];
-  return { root, repo, team, id, api, target, notifications, result, events, children, completedAtExit, release, captures, stdout: () => stdout, out, session };
+  return { root, repo, team, id, api, facts, target, notifications, result, events, children, completedAtExit, release, captures, stdout: () => stdout, out, session };
 }
 
 test('default send leaves the child running and joins ordered messages in same-session resumes', async t => {
@@ -171,8 +177,8 @@ test('default send leaves the child running and joins ordered messages in same-s
         assert.ok(rates[index].activeMs >= rates[index - 1].activeMs);
       }
     }
-    assert.equal(f.team.entries().filter(entry => entry.type === 'end').length, 1);
-    assert.equal(f.team.entries().filter(entry => entry.type === 'intervention').length, 3);
+    assert.equal(fs.existsSync(f.team.journal), false, 'no journal.jsonl is written or needed');
+    assert.equal((await f.facts.read('terminal', f.repo, { runId: f.id, types: ['intervention'] })).length, 3);
     const receipts = await f.api.receipts('terminal', f.target.callId);
     assert.equal(receipts.length, 3);
     assert.ok(receipts.every(value => value.status === 'consumed'), 'only a successful confirmed reply consumes the queued stdin brief');
@@ -242,7 +248,7 @@ test('explicit stop terminates the old process tree before resuming queued work'
   assert.equal(fs.readFileSync(path.join(f.root, 'heartbeat'), 'utf8'), beat, 'old descendant cannot keep working after resume');
   f.release(2); assert.equal(await f.result, 0);
   assert.match(f.stdout(), /owner intervened 1 · owner stopped 1/);
-  assert.equal(f.team.entries().filter(entry => entry.type === 'stop').length, 1);
+  assert.equal((await f.facts.read('terminal', f.repo, { runId: f.id, types: ['stop'] })).length, 1);
 });
 
 test('an untimed resumed reply never borrows the preceding segment duration for a live rate', async t => {
@@ -265,7 +271,12 @@ test('stop CLI accepts reason and no-resume, never launches a worker itself, and
   assert.equal(code, 0); assert.match(stdout, /stop queued/);
   assert.notEqual(await f.result, 0); assert.equal(f.captures().length, 1);
   assert.match(f.stdout(), /no resume/); assert.match(f.stdout(), /reason killed/);
-  const stop = f.team.entries().find(entry => entry.type === 'stop'); assert.equal(stop.noResume, true); assert.equal(stop.reason, 'Explicit owner cancellation');
+  const memory = openDispatchMemory(f.repo, { readOnly: true });
+  try {
+    assert.equal(memory.available, true);
+    const [stop] = memory.reader.listRunFacts({ runId: f.id, types: ['stop'] });
+    assert.equal(stop.noResume, true); assert.equal(stop.reason, 'Explicit owner cancellation');
+  } finally { memory.close(); }
   assert.equal(await run(['stop', f.id, '--cwd', f.repo], {stdout:{write(){}},launch:()=>assert.fail('ended stop launched')}), 1);
   for (const suffix of [['--unknown'], ['--reason'], ['--reason',' '], ['--no-resume','--no-resume']]) assert.throws(() => argumentsOf(['stop', f.id, ...suffix]));
   assert.throws(() => argumentsOf(['stop', '../outside']));
@@ -281,6 +292,13 @@ test('scope violations stop queued continuation and a resumed session mismatch f
   mismatch.release(1);
   assert.notEqual(await mismatch.result, 0); assert.match(mismatch.stdout(), /reason error/);
   assert.match(mismatch.stdout(), /thread_resume/); assert.equal(mismatch.captures().length, 1, 'a mismatched resume fails before input');
-  assert.equal(mismatch.team.entries().filter(entry => entry.type === 'end').length, 1);
-  assert.equal(mismatch.team.entries().find(entry => entry.type === 'end').session, mismatch.session);
+  await until(() => mismatch.events.some(event => event.type === 'dispatch-end'));
+  const ends = mismatch.events.filter(event => event.type === 'dispatch-end' && event.id === mismatch.id);
+  assert.deepEqual(ends.map(event => event.reason), ['error']);
+  const memory = openDispatchMemory(mismatch.repo, { readOnly: true });
+  try {
+    const saved = memory.reader.getEntry({ entity_type: 'run', entity_id: mismatch.id }).data;
+    assert.equal(saved.provider_session_id, mismatch.session);
+    assert.equal(saved.end_reason, 'error');
+  } finally { memory.close(); }
 });

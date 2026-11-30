@@ -5,11 +5,16 @@ export type SessionState = 'starting' | 'idle' | 'running' | 'waiting' | 'stoppi
 export type SwitchPath = 'api' | 'native' | 'terminal';
 export type SwitchState = {
   changeId: number; current: SwitchPath; target: SwitchPath;
-  phase: 'stable' | 'waiting-turn' | 'awaiting-choice' | 'waiting-background' | 'preparing' | 'switching' | 'rolling-back';
+  phase: 'stable' | 'waiting-turn' | 'awaiting-choice' | 'waiting-background' | 'handing-off' | 'preparing' | 'switching' | 'rolling-back';
   background: { count: number | null; known: boolean }; requestId: string | null; reason: string | null;
   outcome?: 'switched' | 'failed' | 'restored' | 'stopped';
   // What stopped a failed change whose reason is only main's general sentence: the failure's code, or its message when it had none.
   cause?: string;
+  fromAgent?: AgentProvider;
+  toAgent?: AgentProvider;
+  toModel?: string | null;
+  previousSession?: { agent: AgentProvider; providerSessionId: string | null } | null;
+  handoffIncomplete?: boolean;
 };
 export type NativePendingInput = { clientMessageId: string; text: string; images?: string[] };
 export type NativeDraft = { version: number; text: string; images: string[]; undelivered: NativePendingInput[] };

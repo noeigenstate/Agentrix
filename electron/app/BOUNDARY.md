@@ -9,6 +9,8 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `electron/app/public-state.cjs`
 - `electron/app/session-presentation.cjs`
 - `electron/app/project-handoff.cjs`
+- `electron/app/lead-switch-handoff.cjs`
+- `electron/app/run-facts.cjs`
 - `electron/app/memory-input-recovery.cjs`
 - `electron/app/project-previews.cjs`
 - `electron/app/window-host.cjs`
@@ -16,11 +18,9 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `electron/features/agents/usage-host.cjs`
 
 ## Interface
-- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, and `restoreTerminals` after CLI discovery
-- `createCloseGuards` (`electron/app/terminal-lifecycle.cjs`) — terminal close and application quit confirmation
+- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, and `restoreTerminals` after CLI discovery. Also exports `createCloseGuards` for terminal close and application quit confirmation.
 
-- `registerQuit` (`electron/app/process-lifecycle.cjs`) — drain workers and release application resources before quit
-- `startEventServer` (`electron/app/process-lifecycle.cjs`) — route worker ingress first along with `startHookServer`, and resolve the current lead with `workerParent`
+- `registerQuit` (`electron/app/process-lifecycle.cjs`) — drain workers and release application resources before quit. `startEventServer` and `startHookServer` route worker ingress first. `workerParent` resolves the current lead.
 
 - `registerApplicationIpc` (`electron/app/application-ipc.cjs`) — application IPC registration and renderer sender checks
 - `createPublicState` (`electron/app/public-state.cjs`) — project and terminal lookups, ordering and the public workspace snapshot
@@ -30,26 +30,30 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading
 
 - `createProjectHandoff` (`electron/app/project-handoff.cjs`) — project memory scope, launch-note files and the legacy round archive, with an injected database writer and reader
+- `createLeadNotes` (`electron/app/lead-switch-handoff.cjs`) — request and correlate the previous lead's system handoff turn. Also exports `repositoryState` for read-only Git facts.
+- `createRunFacts` (`electron/app/run-facts.cjs`) — combine recent authenticated facts with the bounded project record lookup and read known role sessions.
 
 - `createUsageHost` (`electron/features/agents/usage-host.cjs`) — usage meters, account watchers, CLI checks and model probes
 
 ## May import
 - `electron/features/routing/store.cjs` (remote guide payload)
 - `electron/features/cli-adapters/capabilities.mjs` (owner session eligibility)
-- `electron/features/cli-adapters/registry.mjs` (provider of a selected quota model)
+- `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/registry.cjs` (the quota model's provider and the terminal's hook capability)
 - `electron/project-svg.cjs` (project image theming)
 - `electron/conversation-timing.cjs` (publication delay)
 - `electron/app/mac-menu.cjs` (native menu template)
 - `electron/i18n.cjs` (main-process translation)
-- `electron/features/agents/handoff.cjs` (startup notes and bounded handoff files)
+- `electron/features/agents/handoff.cjs` and `electron/atomic-write.cjs` (startup notes and bounded, atomically published handoff files)
 - `electron/features/agents/project-memory.cjs` (legacy round archive)
-- `electron/features/agents/skill-privacy.cjs` (project skill scrubbing)
+- `electron/features/agents/skill-privacy.cjs` and `electron/features/agents/lead-runs.cjs` (project skill scrubbing and the current pane's role list and cleanup path)
 - `electron/features/memory/db.cjs` and `electron/features/terminal-events/memory-input.cjs` (read and reconcile input receipts after restart)
 - `electron/conversation.cjs` (remote transcript records for the legacy archive)
 
 ## Invariants
 - Terminal exit removes abandoned runtime files for its own session — test: `tests/main-terminal-cleanup.test.cjs` › "normal terminal exit also removes abandoned settings"
 - Startup restore waits for both CLI discovery attempts within its existing bound — test: `tests/main-startup-first-looks.test.cjs` › "a restored terminal waits for the Codex first look"
+- A terminal handoff first saves the preceding owner round. Its prompt is a system message only when tied to the host's own submission in the old session. It cannot arm owner completion. The file includes only proved owner messages and roles bound to this pane — test: `tests/cross-cli-main-wiring.test.cjs` › "a Claude terminal polls and saves the last owner round before requesting a system handoff" — test: `tests/cross-cli-main-wiring.test.cjs` › "an owner quoting the handoff request keeps the owner identity in a Claude terminal"
+- Recent run facts are scoped to the project and supplement durable facts for the matching run, session or message. Replayed provenance changes only the displayed sender — test: `tests/subagent-feed.test.cjs` › "resume replays identifier provenance from the project record and late input facts never change completion or review"
 
 ## Not ours
 - Shell event admission and CLI state updates — Terminal events

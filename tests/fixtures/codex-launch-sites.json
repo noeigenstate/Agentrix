@@ -16,6 +16,14 @@
     "id": "electron/app/application-ipc.cjs:0819b847a4247f84ff757072"
   },
   {
+    "text": "exec('git', args, { cwd, timeout: 3000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,\n    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })",
+    "id": "electron/app/lead-switch-handoff.cjs:40a55d997b43a5bc2722e6d4"
+  },
+  {
+    "text": "host.terminal.write(`\\x1b[200~${pending.prompt}\\x1b[201~\\r`)",
+    "id": "electron/app/lead-switch-handoff.cjs:6369f01d9d1fa74b8f868636"
+  },
+  {
     "text": "execFile(path.join(process.env.SystemRoot || 'C:\\\\Windows', 'System32/ie4uinit.exe'), ['-show'], { windowsHide: true, timeout: 5000 }, () => {})",
     "id": "electron/app/platform-startup.cjs:49ddd8fb24835a8236eeaec1"
   },
@@ -448,8 +456,12 @@
     "id": "electron/features/memory/import-legacy.cjs:0a797eebe2c118bfbaf459b7"
   },
   {
-    "text": "db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')\n          .run(key, stamp, Date.now())",
+    "text": "db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')\n            .run(key, stamp, Date.now())",
     "id": "electron/features/memory/ipc.cjs:7cd7d7936ba5a04367ec32ad"
+  },
+  {
+    "text": "db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')\n    .run(cleanupKey, value, Date.now())",
+    "id": "electron/features/memory/legacy-cleanup.cjs:b9993c30df5be968c1e965a8"
   },
   {
     "text": "execFileSync('git', args, {\n    cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024,\n    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },\n  })",
@@ -494,6 +506,14 @@
   {
     "text": "switches.input(id, runtimeSessionId)",
     "id": "electron/features/native-session/router.cjs:5117c4e0d6425a550c8cc649"
+  },
+  {
+    "text": "switches.input(id, runtimeSessionId, true)",
+    "id": "electron/features/native-session/router.cjs:302529a2ea332f59f1de8474"
+  },
+  {
+    "text": "run()",
+    "id": "electron/features/native-session/switches.cjs:5c24355bd061257885bd20db"
   },
   {
     "text": "spawn(file, ['app-server', '--listen', 'stdio://'], { cwd, env: workerEnvironment(env), detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })",

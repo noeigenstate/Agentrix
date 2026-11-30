@@ -62,7 +62,7 @@ function queuedRunWrites(dir, queue, id) {
     try {
       const { version, op, payload } = JSON.parse(fs.readFileSync(path.join(folder, file.name), 'utf8'));
       const [input] = payload?.args ?? [];
-      const run = typeof input === 'string' ? input : input?.run_id ?? input?.runId;
+      const run = typeof input === 'string' ? input : input?.run_id ?? input?.runId ?? (op === 'run_fact' ? input?.id : null);
       if (version === 1 && run === id) ops.add(op);
     } catch { /* A concurrent replay may already have moved this file. */ }
   }
@@ -106,6 +106,20 @@ function dispatchMemoryWriter(memory, notice) {
   };
 }
 
+function recordDetachedControl(cwd, env, notice, fact) {
+  let memory;
+  try {
+    memory = openDispatchMemory(cwd, { env, dispatch: true, existing: true });
+    let result = memory.writer?.run_fact(fact);
+    if (result?.reason === 'memory_spool_failed' && memory.db?.available) {
+      result = memoryModules().createMemoryWriter(memory.db, { spoolDir: null }).run_fact(fact);
+    }
+    if (result?.spooled) notice('memory_write_spooled', 'run_fact');
+    else if (result?.dropped !== 0) notice('memory_write_unavailable', 'run_fact');
+  } catch { notice('memory_write_unavailable', 'run_fact'); }
+  finally { memory?.close?.(); }
+}
+
 const briefMemoryBudget = small => small ? 1536 : 4096;
 
 function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_fingerprint) {
@@ -118,9 +132,12 @@ function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_
     const footer = 'Use my_task, task_board, memory_search, file_history or check_result for details.';
     const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450),
       !small && briefTaskBoard(memory.db, taskId)].filter(Boolean);
-    const remaining = briefMemoryBudget(small) - Buffer.byteLength([...sections, '', footer].join('\n\n'));
-    sections.push(briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining));
-    return [...sections.filter(Boolean), footer].join('\n\n');
+    const remaining = () => briefMemoryBudget(small) - Buffer.byteLength([...sections, '', footer].join('\n\n'));
+    const related = briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining());
+    if (related.markdown) sections.push(related.markdown);
+    const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
+    if (typeof findings === 'string' && findings) sections.push(findings.trimEnd());
+    return [...sections, footer].join('\n\n');
   } catch {
     notice('memory_write_unavailable', 'brief');
     return '';
@@ -181,8 +198,10 @@ function briefRelatedRecords(reader, { taskId, files, brief, small, code_fingerp
     ...failures.map(memoryModules().formatBriefFailure),
     ...bugs.map(bug => '- Fixed issue ' + utf8Prefix(bug.title, 110) + ' | ' + utf8Prefix(bug.protections.map(item => item.command).join(', '), 140)),
   ])];
-  if (!small && lines.length < 5) lines.push(...briefFileHistory(reader, files, brief, taskId, 5 - lines.length));
-  return briefSection('Related checks and fixes', lines, Math.min(small ? 530 : 1010, limit));
+  const history = !small && lines.length < 5 ? briefFileHistory(reader, files, brief, taskId, 5 - lines.length) : [];
+  const markdown = briefSection('Related checks and fixes', [...lines, ...history.map(item => item.line)], Math.min(small ? 530 : 1010, limit));
+  const shown = new Set(markdown.split('\n'));
+  return { markdown, exclude: history.filter(item => item.id && shown.has(item.line)).map(item => item.id) };
 }
 
 function briefTaskBoard(db, taskId) {
@@ -200,11 +219,14 @@ function briefTaskBoard(db, taskId) {
 function briefFileHistory(reader, files, brief, taskId, limit) {
   const path = files.find(file => !/[*?]/.test(file));
   const history = path ? reader.fileHistory?.({ path, limit: Math.min(3, limit), include_checks: false, include_bugs: false })?.entries ?? [] : [];
-  if (history.length) return history.map(row => '- ' + path + ' | ' + utf8Prefix(row.commit_subject ?? row.change_kind, 120));
+  if (history.length) return history.map(row => ({ line: '- ' + path + ' | ' + utf8Prefix(row.commit_subject ?? row.change_kind, 120) }));
   if (limit < 4) return [];
   const query = brief.match(/[\p{L}\d_.-]{3,}/gu)?.slice(0, 2).join(' ');
   const matches = query ? reader.search?.({ query, kinds: ['change', 'bug', 'timeline'], limit: 2 })?.items ?? [] : [];
-  return matches.filter(item => item.task_id !== taskId).map(item => '- ' + utf8Prefix(item.title, 120) + ' | ' + utf8Prefix(item.snippet, 120));
+  return matches.filter(item => item.task_id !== taskId).map(item => ({
+    line: '- ' + utf8Prefix(item.title, 120) + ' | ' + utf8Prefix(item.snippet, 120),
+    id: item.entity_type === 'timeline' ? item.entity_id : null,
+  }));
 }
 
 function memoryRunInput(id, options, brief, head, startedAt) {
@@ -226,7 +248,8 @@ function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint
     const codeState = memoryRun ? fingerprint(options.cwd, env, memory?.gitRoot) : null;
     const memoryContext = run?.available === false ? '' : dispatchMemoryContext(memory, id, taskId, options, brief, notice, codeState);
     const memorySeat = options.seat ?? run?.seat ?? (taskId ? memory?.reader?.getEntry({ entity_type: 'task', entity_id: taskId })?.data?.seat : null);
-    return { memory, writeMemory, taskId, memoryRun, memoryContext, codeState, memorySeat };
+    const recordRunFact = fact => writeMemory('run_fact', fact);
+    return { memory, writeMemory, recordRunFact, taskId, memoryRun, memoryContext, codeState, memorySeat };
   } catch (error) {
     memory?.close?.();
     throw error;
@@ -289,5 +312,5 @@ function settleDetachedMemory(entry, reason, env, notice) {
   } finally { memory?.close?.(); }
 }
 
-module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, dispatchMemoryContext,
+module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, dispatchMemoryContext, recordDetachedControl,
   memoryChange, memoryFinalInput, settleDetachedMemory, roleMemoryUnavailable };

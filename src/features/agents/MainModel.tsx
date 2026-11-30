@@ -11,7 +11,7 @@ import { actionText } from './action-text';
 import { CALL_STATES, ModelHead, TaskList, taskRow } from './AgentCalls';
 import { resetTime } from './Metric';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
-import { leadRoutingFailure, leadRoutingPending, leadRoutingScope, pendingRoutingWords, routingNotice, subscribeLeadRouting } from '../../shared/lead-routing-notices.ts';
+import { leadRoutingFailure, leadRoutingPending, leadRoutingScope, pendingRoutingWords, routedLead, routingNotice, subscribeLeadRouting } from '../../shared/lead-routing-notices.ts';
 // A terminal's last worked prompt supplies its finished row when the Agent tab reopens.
 const workedPrompts = new Map<string, { session: string | null; summary: string; text: string }>();
 export function useMainTurn(terminal: ProjectTerminal | undefined) {
@@ -76,12 +76,16 @@ function LeadModelNotice({ terminal, seats, actual }: { terminal: ProjectTermina
   const failureSnapshot = () => leadRoutingFailure(scope), pendingSnapshot = () => leadRoutingPending(scope);
   const failure = useSyncExternalStore(subscribeLeadRouting, failureSnapshot, failureSnapshot);
   const waiting = useSyncExternalStore(subscribeLeadRouting, pendingSnapshot, pendingSnapshot);
-  const chosen = seats?.conductor ? seats.leads?.[agent]?.model : null;
+  const { seat, moved } = routedLead(seats, agent), chosen = seat?.model;
   const pendingModel = chosen && actual && !sameModel(chosen, actual) ? modelLabel(seats?.catalog ?? [], chosen) : null;
   const currentFailure = failure && failure.targetModel === chosen ? failure.notice : null;
-  const deferred = waiting && !currentFailure && seats?.conductor !== false;
+  const deferred = !moved && waiting && !currentFailure && seats?.conductor !== false;
   let words;
-  if (currentFailure) words = !currentFailure.unavailable && pendingModel
+  if (moved) {
+    // The seat went to another CLI: this conversation keeps its model. SSH projects cannot move a conversation across CLIs yet.
+    const target = [screenLabel(moved.agent), moved.seat && modelLabel(seats?.catalog ?? [], moved.seat.model)].filter(Boolean).join(' · ');
+    words = seats?.routing?.remote ? t('总指挥已改为 {target}，新开会话时生效', { target }) : t('总指挥已改为 {target}，空闲后切换', { target });
+  } else if (currentFailure) words = !currentFailure.unavailable && pendingModel
     ? t('未能切换到 {model}，可在终端里用 /model 手动切换。', { model: pendingModel }) : routingNotice(currentFailure, t);
   else if (deferred) words = pendingRoutingWords(waiting, t);
   else if (pendingModel && terminal.nativeMode !== 'agy-acp') words = t('正在切换到 {model}', { model: pendingModel });

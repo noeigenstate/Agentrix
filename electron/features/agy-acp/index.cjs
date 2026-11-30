@@ -238,7 +238,11 @@ class AgySession {
   answer(id, answer) { if (!this.requests) throw errorWithCode('request_expired'); return this.requests.answer(id, answer); }
   cancel(id) { if (!this.requests) throw errorWithCode('request_expired'); return this.requests.cancel(id); }
   workerIntent(id) { return this.requests?.workerIntent(id); }
-  snapshot() { return { ...this.events.snapshot(), requests: this.requests?.snapshot() ?? [] }; }
+  activity() { return { known: true, count: 0 }; }
+  snapshot() {
+    const state = this.state === 'idle' && (this.configuring || this.routingChanges.length) ? 'running' : this.state;
+    return { ...this.events.snapshot(), state, requests: this.requests?.snapshot() ?? [] };
+  }
   readActualModel() { return this.profile ? readActualModel(this.profile, this.sessionId) : Promise.resolve(null); }
   bindHost() { this.connection?.bindHost?.(); }
   get pid() { return this.connection?.pid; }

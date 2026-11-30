@@ -64,6 +64,18 @@ test('URL credentials keep the scheme and host', () => {
     { 'url-credentials': 2, ip: 1 });
 });
 
+test('handoff redaction recognizes inline Chinese and English credentials and common token prefixes', () => {
+  const text = 'root密码Abc123!\n密码 Abc123\n口令Qwerty88\nmy password is hunter2\nglpat-fixtureKeyText_123456\nAIzaAbCdEfGhIjKlMnOpQrStUvWxYz123456789';
+  const result = scrubText(text, { secretsOnly: true });
+  assert.equal(result.text, 'root密码<secret>\n密码 <secret>\n口令<secret>\nmy password is <secret>\n<secret>\n<secret>');
+});
+
+test('handoff credential redaction preserves file paths, host addresses, email and ordinary technical wording', () => {
+  const text = '密码文件在这里，修改密码后重试。口令策略已更新。The password is required.\nC:\\code\\密码Config2026.txt\n'
+    + '密码 192.0.2.10\n密码 example.test\n口令 build@example.test\n/tmp/口令1234.txt\npassword is https://example.test/docs\nAIza glpat-example';
+  assert.equal(scrubText(text, { secretsOnly: true }).text, text);
+});
+
 test('email addresses in English and Chinese skill text are hidden', () => {
   check('Contact lisa.dev+ci@example.com，备用邮箱：OPS@Example.ORG。', 'Contact <email>，备用邮箱：<email>。', { email: 2 });
 });

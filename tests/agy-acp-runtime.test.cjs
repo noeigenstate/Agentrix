@@ -108,6 +108,36 @@ test('starts and resumes with isolated ACP configuration', { timeout: 10000 }, a
   assert.equal(rows[3].params.value, 'gpt-oss-120b-medium');
 });
 
+test('configuration and a queued routing change keep the ACP runtime busy without background tasks', { timeout: 10000 }, async t => {
+  const { runtime, events } = await fake(t, flash);
+  await runtime.start();
+  const rpc = runtime.connection.rpc, request = rpc.request.bind(rpc);
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const firstReply = Promise.withResolvers(), secondReply = Promise.withResolvers();
+  rpc.request = async (method, params, ...rest) => {
+    if (method === 'session/set_config_option' && params.configId === 'thought_level') {
+      const [ready, reply] = params.value === 'high' ? [first, firstReply] : [second, secondReply];
+      ready.resolve();
+      await reply.promise;
+    }
+    return request(method, params, ...rest);
+  };
+  t.after(() => { firstReply.resolve(); secondReply.resolve(); });
+  const configuring = runtime.setModelOptions({ effort: 'high' });
+  await first.promise;
+  assert.equal(runtime.snapshot().state, 'running');
+  assert.deepEqual(runtime.activity(), { known: true, count: 0 });
+  const queued = runtime.applyRouting({ effort: 'low' });
+  firstReply.resolve();
+  await second.promise;
+  assert.equal(runtime.snapshot().state, 'running');
+  const idle = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
+  secondReply.resolve();
+  await Promise.all([configuring, queued, idle]);
+  assert.equal(runtime.snapshot().state, 'idle');
+  assert.equal(events.all.some(event => event.type === 'turn.started'), false);
+});
+
 test('answers exact string IDs using structured tool intents', { timeout: 10000 }, async t => {
   const intents = [];
   const { runtime, events, wire } = await fake(t, { ...flash, ...roleTools.config(roleServer), allow: ['result.txt'], decidePermission: intent => {

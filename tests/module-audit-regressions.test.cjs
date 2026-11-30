@@ -118,9 +118,8 @@ test('a mode-switch note survives a response that closes before its write finish
   assert.deepEqual(submit().result, {});
 });
 
-test('lab keeps readable experiments and counts unsupported journal rows in phase evidence', async t => {
+test('lab preserves readable experiments when another experiment cannot be read', async t => {
   const { LabStore } = require('../electron/features/lab/store.cjs');
-  const { journalEvidence } = require('../electron/features/lab/runner.cjs');
   const errors = [], store = new LabStore(folder(t), { report: error => errors.push(error.code) });
   const valid = { id: randomUUID(), tasks: [], runs: [], createdAt: 2 };
   const protectedId = randomUUID();
@@ -133,9 +132,6 @@ test('lab keeps readable experiments and counts unsupported journal rows in phas
   });
   assert.deepEqual((await store.list()).map(entry => entry.id), [valid.id]);
   assert.deepEqual(errors, ['EACCES']);
-  const known = '{"v":1,"type":"end","time":1}\n';
-  const evidence = journalEvidence(known + '{"v":2,"type":"end","time":2}\n', []);
-  assert.deepEqual(evidence, { ...journalEvidence(known, []), skippedJournalRows: 1 });
 });
 
 test('a dangling workspace link stays usable only when its unresolved target is inside the workspace', async t => {

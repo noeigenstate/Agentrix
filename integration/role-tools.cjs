@@ -6,16 +6,18 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { execFile } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { validateSmallScope, answerDetachedRole,
   renderDispatchLine, renderDispatchStart, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
 const { createRoleArtifacts, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
-  RETENTION, ORPHAN_RETENTION, validInput } = require('./role-artifacts.cjs');
+  readRoleBinding, RETENTION, ORPHAN_RETENTION, validInput } = require('./role-artifacts.cjs');
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { launchSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { workerOf, agentOfModel } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { runId } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const REVIEWING = /^(reviewer|qa|security|a11y)(\/|$)/;
 const PROTOCOL = '2025-06-18';
 const RECENT_END_MS = 10 * 60 * 1000;
@@ -434,6 +436,17 @@ async function createWorktree(cwd, suffix, folder, from, lastRoleCwd) {
   return { cwd: work, branch, base: shortCommit.trim(), baseSource, rollback };
 }
 
+const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
+
+async function readRoleAnswer(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return null;
+  const handle = await fs.promises.open(file, 'r').catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (!handle) return null;
+  try { return sameFile(stat, await handle.stat()) ? await handle.readFile('utf8') : null; }
+  finally { await handle.close(); }
+}
+
 function elapsedSeconds(run) {
   const end = run.endedAt ?? run.observedEndAt;
   const measured = run.startedAt !== undefined && (!run.end || run.endedAt !== undefined);
@@ -455,6 +468,9 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   now = Date.now, tempRoot = os.tmpdir(), cleanup = false, openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, gitExec = exec,
   ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' }) {
   const runs = new Map();
+  const registry = !ssh && env.AGENTRIX_BOOTSTRAP && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
+    ? require(path.join(runtime, 'features/agents/lead-runs.cjs')).leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now, readRoleBinding)
+    : null;
   let lastRoleCwd;
   let nextSweep = 0, sweeping = false;
   function sweep() {
@@ -506,8 +522,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   async function refreshGroup(folder, open, seconds, untilAny, signal) {
     const args = ['wait', ...open.map(run => run.id), '--cwd', folder, '--timeout', String(seconds)];
     const { events, timing } = await call(args, { untilAny, signal });
+    const changed = [];
     for (const run of open) {
       if (run.end) continue;
+      const previous = registry && JSON.stringify(run);
       const status = timing.get(run.id);
       run.startedAt ??= timestamp(status?.startedAt);
       run.confirmedAt ??= timestamp(status?.confirmedAt);
@@ -535,7 +553,9 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const activity = relevant.find(event => event.type === 'dispatch.running');
         if (activity) run.activity = renderDispatchLine(activity);
       }
+      if (registry && previous !== JSON.stringify(run)) changed.push(run);
     }
+    if (changed.length) await registry.save(changed);
     return open.some(run => run.end || run.ownerWait);
   }
 
@@ -590,8 +610,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           onTiming: status => {
             if (waitingId || !(status.waiting || status.ownerWait)) return;
             waitingId = status.id;
-            runs.set(waitingId, { id: waitingId, seat, title, out, artifacts, ...binding, calledAt, observedStartAt: Date.now(),
-              activity: status.waiting ? renderDispatchLine(status.waiting) : status.ownerWait, ownerWait: status.ownerWait });
+            const run = { id: waitingId, seat, title, out, artifacts, ...binding, calledAt, observedStartAt: Date.now(),
+              activity: status.waiting ? renderDispatchLine(status.waiting) : status.ownerWait, ownerWait: status.ownerWait };
+            runs.set(waitingId, run);
+            void registry?.save([run]);
           },
         });
         const started = events.find(event => event.type === 'dispatch.started');
@@ -606,16 +628,21 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         if (status?.routing) run.routing = status.routing;
         Object.assign(run, { startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: status?.ownerWait ?? null, ownerWait: status?.ownerWait });
         runs.set(runId, run);
+        await registry?.save([run]);
         lastRoleCwd = work;
         return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }),
           ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
       } catch (error) {
-        if (waitingId) runs.delete(waitingId);
+        if (waitingId) {
+          runs.delete(waitingId);
+          await registry?.save([], waitingId);
+        }
         await checkout?.rollback().catch(() => {});
         throw error;
       }
     },
     async roles_status() {
+      if (registry) await registry.load();
       await refresh([...runs.values()]);
       const cutoff = Date.now() - RECENT_END_MS;
       const running = [...runs.values()].filter(run => !run.end);
@@ -627,6 +654,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     async wait_roles({ ids, seconds = 240 } = {}, signal) {
       if (!Number.isInteger(seconds) || seconds < 0 || seconds > 540) throw new Error('seconds must be an integer between 0 and 540.');
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) throw new Error('ids must be an array of run ids.');
+      if (registry) await registry.load();
       const selected = ids === undefined ? [...runs.values()].filter(run => !run.end) : [...new Set(ids)].map(own);
       const waitState = run => [run.end, run.ownerWait, run.ownerWaitSequence, seenOwnerWaits.get(run.id)];
       const before = selected.map(waitState);
@@ -635,6 +663,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     },
     async answer_role({ id, wait, choice }) {
       if (ssh) throw new Error('SSH roles have no interactive menu to answer.');
+      if (registry) await registry.load();
       const run = own(id);
       if (typeof wait !== 'string' || !/^[a-f\d-]{36}$/.test(wait)) throw new Error('A current menu wait id is required.');
       if (!(Number.isInteger(choice) && choice > 0) && !(typeof choice === 'string' && choice.length > 0 && choice.length <= 512)) {
@@ -649,23 +678,20 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return { id, wait, status: result.status };
     },
     async role_result({ id }) {
+      if (registry) await registry.load();
       const run = own(id);
       await refresh([run], 1);
       const status = describe(run);
-      const result = run.end && !run.lost ? await readRoleResultFile(run.artifacts.folder, id) : null;
-      if (result) {
+      const settled = run.end && !run.lost && (!registry || await registry.validate(run));
+      const result = settled ? await readRoleResultFile(run.artifacts.folder, id) : null;
+      const answer = settled && !result ? await readRoleAnswer(run.out) : null;
+      if (result || answer !== null) {
         run.answerRead = true;
         await stampRoleArtifacts(run.artifacts, 'read');
-        return { ...status, ...roleResultFields(result) };
+        await registry?.save([run]);
+        return { ...status, ...(result ? roleResultFields(result) : { answer }) };
       }
-      const answer = run.end && !run.lost ? await fs.promises.readFile(run.out, 'utf8').catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      }) : null;
-      if (answer !== null) {
-        run.answerRead = true;
-        await stampRoleArtifacts(run.artifacts, 'read');
-      } else if (run.end) {
+      if (run.end) {
         const elapsed = now() - (run.endedAt ?? run.observedEndAt);
         const missing = !fs.existsSync(run.artifacts.folder);
         const days = run.cleanupDays !== undefined ? run.cleanupDays : elapsed >= ORPHAN_RETENTION ? 30 : elapsed >= RETENTION ? 7 : null;
@@ -677,6 +703,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return { ...status, answer };
     },
     async stop_role({ id }) {
+      if (registry) await registry.load();
       const run = own(id);
       if (run.end) return describe(run);
       const { events } = await call(['stop', id, '--cwd', run.cwd]);
@@ -693,10 +720,9 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
 }
 
 function taskArguments(taskId, parentTaskId, dependsOn) {
-  const isId = id => typeof id === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id);
-  if ([taskId, parentTaskId].some(id => id !== undefined && !isId(id))) throw new Error('Expected a task UUID');
+  if ([taskId, parentTaskId].some(id => id !== undefined && !runId(id))) throw new Error('Expected a task UUID');
   if (taskId && parentTaskId) throw new Error('parent_task_id is only used when creating a task');
-  if (dependsOn !== undefined && (!Array.isArray(dependsOn) || dependsOn.length > 100 || !dependsOn.every(isId))) throw new Error('Expected dependency task UUIDs');
+  if (dependsOn !== undefined && (!Array.isArray(dependsOn) || dependsOn.length > 100 || !dependsOn.every(runId))) throw new Error('Expected dependency task UUIDs');
   return [...(taskId ? ['--task-id', taskId] : []), ...(parentTaskId ? ['--parent-task-id', parentTaskId] : []),
     ...(dependsOn?.length ? ['--depends-on', [...new Set(dependsOn)].join(',')] : [])];
 }

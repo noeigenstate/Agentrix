@@ -26,11 +26,14 @@ themselves are `claude.*` codes.
 
 The CLI worker rules deny explicit Git commit, push and reset --hard on each shell. The same operation list drives the SDK Git check.
 
+The transcript facet uses role sessions supplied by main from the project record to exclude dispatched Claude sessions
+from restoration and conversation history. It also remembers role sessions observed directly. See `tests/claude-sdk-provenance.test.cjs`.
+
 ## Owns
 - `electron/features/claude-runtime/**`
 
 ## Interface
-- `events` (`electron/features/claude-runtime/adapter.cjs`) - Claude hook settings and hook signals. The adapter also exports the transcript facet.
+- `events` (`electron/features/claude-runtime/adapter.cjs`) — Claude hook settings and hook signals. The adapter's transcript facet exposes `useWorkerSessions` for main's project record lookup and `listClaudeSessions` for restore candidates.
 - `createInstall` (`electron/features/claude-runtime/adapter.cjs`) — maps the locator's results to the install facet and supplies the settings snapshot projection.
 - `workerPolicy` (`electron/features/claude-runtime/decide.cjs`) — the Claude worker facet launch flags and permission mode, shared with hidden terminals.
 - `workerToolArgs` (`electron/features/claude-runtime/decide.cjs`) — both CLI access levels allow Bash and Windows PowerShell. Read-only roles in dontAsk expose only reading and shell tools.

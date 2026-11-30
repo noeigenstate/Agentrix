@@ -12,6 +12,7 @@ const { createInterventions } = require('../electron/features/agents/interventio
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { acceptDispatch } = require('../electron/features/agents/dispatch-events.cjs');
 const { createEventServer } = require('../electron/events.cjs');
+const { createRunFacts } = require('../electron/app/run-facts.cjs');
 const { registerClaudeWorker } = require('../electron/features/native-session/worker.cjs');
 const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
@@ -81,7 +82,8 @@ for (const consumed of [true, false]) test(`an unread delivered correction resum
   if (!consumed) f.sdk.end();
   assert.equal(await f.result, 0);
   assert.equal(f.sdk.calls.length, 2, 'one recovery at most for this message');
-  const final = f.team.entries().findLast(entry => entry.type === 'control-receipt' && entry.messageId === receipt.id);
+  await f.endEvent;
+  const final = f.events.findLast(entry => entry.type === 'dispatch-receipt' && entry.messageId === receipt.id);
   assert.equal(final.status, consumed ? 'consumed' : 'rejected');
   if (!consumed) assert.equal(final.reason, 'worker_ended_before_read');
   const snapshot = await f.api.receipts('terminal', f.target.callId);
@@ -98,7 +100,8 @@ async function fixture(t, { late = false, lateStop = false, reopenFailure = fals
   const git = args => execFileSync('git', args, { cwd: main, windowsHide: true, stdio: 'ignore' });
   git(['init', '-q']); git(['add', '-A']); git(['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'Synthetic fixture']);
   git(['worktree', 'add', '-qb', 'synthetic-worker', repo]);
-  const team = projectTeam(repo, true), sdk = sdkFixture(), events = [], calls = new AgentCalls({ local: false });
+  const facts = createRunFacts({ projectOf: () => null });
+  const team = projectTeam(repo, true), sdk = sdkFixture(), events = [], calls = new AgentCalls({ local: false, terminalId: 'terminal', facts });
   const owner = { terminalId: 'terminal', sessionKey: 'synthetic-owner' };
   const endEvent = Promise.withResolvers();
   const eventServer = await createEventServer(event => {
@@ -158,7 +161,7 @@ async function fixture(t, { late = false, lateStop = false, reopenFailure = fals
   const id = team.live()[0].id;
   target = { terminalId: 'terminal', callId: `dispatch:${id}`, parentSessionId: 'planner', confirmed: true, route: 'dispatch', runId: id,
     title: 'Synthetic Claude worker', cwd: repo, projectPath: repo, local: true };
-  api = createInterventions({ resolve: () => target, pushControl: control.pushControl });
+  api = createInterventions({ resolve: () => target, pushControl: control.pushControl, facts });
   return { root, repo, sdk, api, id, target, team, calls, events, out, result, started: started.promise, endEvent: endEvent.promise, stdout: () => stdout, finished: () => finished };
 }
 
@@ -271,7 +274,8 @@ for (const ending of ['scope', 'failure', 'stop', 'reopen']) test(`N6: a deferre
   if (ending === 'failure') f.sdk.fail();
   else { f.sdk.finish('First result', 1); f.sdk.end(); }
   assert.equal(await f.result, ['scope', 'stop'].includes(ending) ? 0 : 1);
-  const receipts = f.team.entries().filter(entry => entry.type === 'control-receipt' && entry.id === f.id);
+  await f.endEvent;
+  const receipts = f.events.filter(entry => entry.type === 'dispatch-receipt' && entry.id === f.id);
   const queued = receipts.find(entry => entry.status === 'queued'); assert.ok(queued);
   assert.equal(receipts.findLast(entry => entry.messageId === queued.messageId).status, 'rejected');
   assert.equal(receipts.at(-1).reason, 'worker_ended_without_resume');

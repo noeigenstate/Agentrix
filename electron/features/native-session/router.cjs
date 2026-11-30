@@ -2,25 +2,45 @@ const { randomUUID } = require('node:crypto');
 const { validEvent } = require('./validate.cjs');
 const { createEventStream } = require('./events.cjs');
 const { nextPath } = require('./usage.cjs');
-const { createSwitches } = require('./switches.cjs');
+const { createSwitches, withinDeadline } = require('./switches.cjs');
 const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
 const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
 const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, spec.kind);
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
+const switchStartReasons = {
+  cli_not_installed: '本机未安装目标命令行工具。',
+  api_unavailable: 'Claude API 路径当前不可用，请检查 API 密钥和额度。',
+  codex_auth_required: '请先登录 Codex。',
+  terminal_ready_timeout: 'Claude Code 未能及时就绪，请确认已登录。',
+  switch_target_unavailable: '当前安装不支持目标运行方式。',
+  native_ready_timeout: '目标命令行工具握手超时。',
+  rpc_timeout: '目标命令行工具握手超时。',
+  timeout: '目标命令行工具握手超时。',
+  resume_not_idle: '目标会话连接后未进入空闲状态。',
+};
+function switchStartupError(error, spec) {
+  const code = String(error.code || (/^[a-z][\w.-]+$/.test(error.message) ? error.message : 'switch_start_failed'));
+  const policy = adapterOf(spec.agent)?.nativePolicy;
+  const reason = switchStartReasons[code] || (error.beforeInput ? error.message : null)
+    || policy?.startupMessage?.({ code, message: error.message }, spec);
+  return Object.assign(new Error(reason || code), { code, beforeInput: !!reason });
+}
 function createRouter({
   settings, resolveSpec, terminal, emit, changed = () => {}, now = Date.now,
   saveSession = () => {}, saveModelOptions = () => {}, invalidateSession = () => {}, saveInterrupted = () => {}, readHistory = async () => null,
   readCommands = async () => [],
   terminalSessions = () => [], observeTerminal = () => ({ state: 'unknown' }), prepareTerminal, activateNative = () => {},
   prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
+  chooseSwitchTarget, checkSwitchTarget, prepareHandoff, prepareFallbackHandoff, settleLeadSwitch,
   retireTerminal = () => {}, switchOptions = {}, ...providers
 }) {
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
   const { native: api } = nativeAdapterOf(defaultNativeAgent);
   const sessions = new Map(), terminalStreams = new Map(), busy = new Set(), occupied = new Set();
+  const leadCandidates = new WeakSet(), restoredPanes = new Set();
   const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) => [id, { path: null, reason: null, limits: null }]));
   const projectLimits = new Map(), historyReads = new Map();
   let closed = false;
@@ -96,6 +116,19 @@ function createRouter({
   function rememberRuntimeInput(spec, message, source) {
     try { rememberNativeInput?.(spec, message, source); } catch {}
   }
+  function leadHandoffItem(record, event) {
+    const { payload, type } = event;
+    const input = record.handoffInput;
+    if (!input || event.replay) return event;
+    if (type === 'turn.started' && payload.clientMessageId === input.id) record.handoffTurn = event.turnId;
+    if (type === 'turn.completed' && record.handoffTurn && event.turnId === record.handoffTurn) {
+      return { ...event, payload: { ...payload, leadHandoff: true } };
+    }
+    if (type !== 'item.upsert' || payload.kind !== 'user-message' || !payload.content) return event;
+    const { clientMessageId, text } = payload.content;
+    if (clientMessageId ? clientMessageId !== input.id : !record.handoffTurn || event.turnId !== record.handoffTurn || text !== input.text) return event;
+    return { ...event, payload: { ...payload, content: { ...payload.content, leadHandoff: true } } };
+  }
   function forward(record, event, memoryOnly = false) {
     const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
     const active = sessions.get(id) === record;
@@ -103,13 +136,18 @@ function createRouter({
     if (memoryOnly) { rememberRuntimeEvent(spec, event); return; }
     if (!validEvent(event) || event.projectId !== spec.projectId || event.terminalId !== id || event.runtimeSessionId !== spec.runtimeSessionId ||
       record.epoch && event.connectionEpoch !== record.epoch || event.sequence <= (record.sequence || 0)) return;
+    event = leadHandoffItem(record, event);
+    if (event.type === 'turn.started' && record.automaticInputs?.delete(event.payload.clientMessageId)) {
+      event = { ...event, payload: { ...event.payload, origin: 'automatic' } };
+    }
     record.epoch = event.connectionEpoch; record.sequence = event.sequence;
+    if (event.providerSessionId) record.providerSessionId = event.providerSessionId;
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
     if (!active) return;
     const deferHistory = remoteNative(spec) && !nativePolicy.rememberModelOptions;
     // SSH has no local rollout check. A thread/start reply alone does not establish history.
     if (deferHistory && event.type === 'turn.started' && !event.replay) rememberSession(record, event.providerSessionId);
-    if (nativePolicy.canContinueInterrupted && !event.replay && turnBoundary(event)) {
+    if (nativePolicy.canContinueInterrupted && !event.replay && turnBoundary(event) && (!record.handoffTurn || event.turnId !== record.handoffTurn)) {
       saveInterrupted(id, !record.ownerStopped && (event.type === 'turn.started' || ['interrupted', 'unknown'].includes(event.payload.status)));
     }
     if (turnBoundary(event)) record.turnRevision = (record.turnRevision || 0) + 1;
@@ -133,7 +171,10 @@ function createRouter({
       if (spec.kind !== 'ssh') agents[agent].limits = limits[agent];
     }
     if (event.type === 'limits.updated' || event.type === 'usage.updated') reconcile();
-    if (event.type === 'input.receipt') record.inputs.set(event.payload.clientMessageId, event.payload.status);
+    if (event.type === 'input.receipt') {
+      record.inputs.set(event.payload.clientMessageId, event.payload.status);
+      if (event.payload.status === 'rejected') record.automaticInputs?.delete(event.payload.clientMessageId);
+    }
     // A proved empty rejected turn continues on the terminal. It must not announce an
     // interrupted round before the same owner input has reached its destination.
     if (event.type === 'turn.completed' && nativePolicy.fallbackEnabled && spec.quotaFallback?.() && record.runtime.fallbackInput?.()?.safe) {
@@ -241,8 +282,13 @@ function createRouter({
     } finally { busy.delete(id); }
   }
   function localSessions() {
-    return [...sessions.values()].filter(record => record.fallbackReason || switches.recovering(record.spec.terminalId) || !ended.has(record.runtime.snapshot().state))
-      .map(record => ({ identity: record, record, spec: record.spec, path: record.nativePolicy.path }))
+    return [...sessions.values()].filter(record => {
+      const state = switches.state(record.spec.terminalId);
+      return record.fallbackReason || state?.fromAgent && state.phase !== 'stable' || switches.recovering(record.spec.terminalId)
+        || !ended.has(record.runtime.snapshot().state);
+    })
+      .map(record => ({ identity: record, record, path: record.nativePolicy.path,
+        spec: { ...record.spec, providerSessionId: record.providerSessionId ?? record.spec.providerSessionId } }))
       .concat(terminalSessions().filter(session => !sessions.has(session.spec.terminalId)));
   }
   function carryHistory(source, target, inputs) {
@@ -264,13 +310,192 @@ function createRouter({
       if (!draft.undelivered.some(kept => kept.clientMessageId === input.clientMessageId)) draft.undelivered.push(input);
     }
   }
+  // A cross-CLI start uses the pane's control binding with a fresh provider configuration and identity.
+  function freshSwitchSpec(source, target, { handoffFile, switchSummary, handoffIncomplete, fromModel }) {
+    const { owner, kind, projectId, terminalId, cwd, sessionId, sessionKey, controlCapability, bootstrapFile, skillSessionId, leadScope } = source;
+    return { owner, kind, projectId, terminalId, cwd, sessionId, sessionKey, controlCapability, bootstrapFile, skillSessionId, leadScope,
+      agent: target.agent, model: target.model ?? null, runtimeSessionId: randomUUID(), providerSessionId: null, handoffFile, switchSummary, handoffIncomplete,
+      takeover: { fromAgent: source.agent, fromModel: fromModel || source.model } };
+  }
+  function addSwitchContext(spec) {
+    const file = spec.handoffFile?.replace(/\\/g, '/');
+    const note = file && !spec.context?.includes(file) ? `Before your first reply, read the lead handoff in ${file}.` : null;
+    spec.context = [spec.context, note, spec.switchSummary].filter(Boolean).join('\n\n');
+  }
+  function resumedSwitchSpec(session, original, previousStream) {
+    const { record } = original;
+    const providerSessionId = original.spec.providerSessionId ?? record?.providerSessionId
+      ?? record?.runtime.snapshot().events.findLast(event => event.providerSessionId)?.providerSessionId ?? null;
+    const hasHistory = original.spec.hasHistory || [...(record?.inputs.values() || [])].some(status => ['delivered', 'consumed', 'unknown'].includes(status))
+      || previousStream?.snapshot().events.some(event => event.type === 'item.upsert' && event.payload.content?.unsent !== true);
+    if (!providerSessionId && hasHistory) throw new Error('missing_resume_identity');
+    return { ...original.spec, sessionId: session.spec.sessionId, providerSessionId, runtimeSessionId: randomUUID(), allowFreshResume: !hasHistory };
+  }
+  async function prepareSwitch(session, selected, handoff, currentChange, restoring, transition) {
+    const target = typeof selected === 'string' ? { agent: session.spec.agent, path: selected } : selected;
+    const original = restoring || session, old = session.record;
+    if (!restoring) session.restoreFactory = old?.rollbackFactory || old?.runtime.checkpoint?.();
+    const previousStream = transition.crossProvider ? null : old?.stream || terminalStreams.get(session.spec.terminalId);
+    const spec = transition.crossProvider && !restoring ? freshSwitchSpec(session.spec, target, transition)
+      : resumedSwitchSpec(session, original, previousStream);
+    const stage = target.path === 'terminal' ? stageTerminal : stageNative;
+    try {
+      return await stage({ session, target, spec, handoff, currentChange, restoring, transition, previousStream });
+    } catch (error) {
+      throw transition.crossProvider ? switchStartupError(error, spec) : error;
+    }
+  }
+  async function quotaTerminalNotice(old, spec, handoff, prepared) {
+    const { native, nativePolicy } = nativeAdapterOf(spec.agent), id = spec.terminalId;
+    const notices = nativePolicy.quotaSwitchNotices?.(native, spec, id, () => settings.get());
+    if (!notices) return old?.fallbackReason || null;
+    const refused = old?.runtime.fallbackInput?.();
+    if (!refused || old.fallbackTaken) return notices[0];
+    old.fallbackTaken = true;
+    const draft = handoff.draft;
+    let status = 'rejected';
+    if (refused.safe && !draft.text && !draft.images.length && !draft.undelivered.length && !refused.input.images?.length) {
+      try { status = (await prepared.send?.(refused.input))?.status || 'rejected'; }
+      catch { status = 'unknown'; }
+      if (status !== 'rejected') switches.input(id, spec.runtimeSessionId);
+    }
+    if (status === 'delivered') return notices[0];
+    keepFallbackInput(draft, refused);
+    return notices[1];
+  }
+  function keepCrossSwitchInput(old, handoff, transition) {
+    if (!transition.crossProvider || transition.recovering) return;
+    const refused = old?.runtime.fallbackInput?.();
+    if (refused && !old.fallbackTaken) keepFallbackInput(handoff.draft, refused);
+  }
+  async function retireSource(old) {
+    if (!old) return null;
+    try { await closeRecord(old); return null; }
+    catch { return '旧会话未能完全退出，已保留新会话。'; }
+  }
+  async function stageTerminal({ session, target, spec, handoff, currentChange, transition, previousStream }) {
+    if (!prepareTerminal) throw new Error('terminal_preparation_unavailable');
+    const id = spec.terminalId, old = session.record;
+    const prepared = await prepareTerminal(spec, handoff, currentChange, { ...transition, terminalReadyTimeoutMs: switchOptions.terminalReadyTimeoutMs });
+    return { session: prepared.session, cancel: prepared.cancel, async commit() {
+      if (transition.discardBackground) await old?.runtime.stopBackground?.();
+      await transition.beforeCommit();
+      transition.beginCommit();
+      await prepared.commit();
+      sessions.delete(id);
+      const stream = eventStream(spec);
+      stream.provider(spec.providerSessionId); terminalStreams.set(id, stream);
+      if (previousStream) carryHistory(previousStream, stream);
+      keepCrossSwitchInput(old, handoff, transition);
+      const reason = transition.crossProvider ? null : await quotaTerminalNotice(old, spec, handoff, prepared);
+      stream.publish('session.state', { state: 'idle', reason: null });
+      stream.publish('path.changed', { previous: wirePath(session.path), selected: target.path, reason });
+      pathChanged(spec.agent, target.path, reason); changed();
+      return { reason: (await retireSource(old)) || reason };
+    } };
+  }
+  async function startStagedNative(record, transition) {
+    const { runtime, spec, nativePolicy } = record, { signal, crossProvider } = transition;
+    const initialized = await runtime[spec.providerSessionId ? 'resume' : 'start'](spec);
+    signal?.throwIfAborted();
+    if (initialized?.providerSessionId) spec.providerSessionId = initialized.providerSessionId;
+    if (nativePolicy.prepareResume) {
+      const prepared = await nativePolicy.prepareResume(runtime, { allowFresh: spec.allowFreshResume === true });
+      if (prepared && Object.hasOwn(prepared, 'providerSessionId')) spec.providerSessionId = prepared.providerSessionId;
+    }
+    if (crossProvider) await nativePolicy.checkSwitchReady?.(runtime);
+    if (runtime.snapshot().state !== 'idle') throw new Error('resume_not_idle');
+  }
+  async function stageNative({ session, target, spec, handoff, currentChange, restoring, transition, previousStream }) {
+    const { crossProvider, signal } = transition, id = spec.terminalId;
+    const finishPreparation = restoring ? null : prepareConversation(spec, transition);
+    if (crossProvider && !restoring) addSwitchContext(spec);
+    let record, closing;
+    const cancel = () => closing ||= Promise.resolve().then(() => record && closeRecord(record)).finally(() => finishPreparation?.(false));
+    const start = async () => {
+      if (!crossProvider && refreshHandoff) await refreshHandoff(spec);
+      signal?.throwIfAborted();
+      if (crossProvider) spec.switchStaged = true;
+      record = makeRecord(spec, true, restoring?.restoreFactory);
+      await startStagedNative(record, transition);
+    };
+    try {
+      const timeout = switchOptions.nativeReadyTimeoutMs ?? 35000 * Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
+      // Cross-CLI launch has its own overall deadline. Existing same-provider resume keeps its provider's deadline.
+      if (crossProvider) await withinDeadline(start, timeout, 'native_ready_timeout', signal);
+      else await start();
+    } catch (error) { await cancel().catch(() => {}); throw error; }
+    record.handoff = handoff;
+    return { session: { identity: record, record, spec, path: target.path }, cancel, async commit() {
+      const old = session.record;
+      if (transition.discardBackground) await old?.runtime.stopBackground?.();
+      await transition.beforeCommit();
+      if (record.runtime.snapshot().state !== 'idle') throw switchStartupError(new Error('resume_not_idle'), spec);
+      transition.beginCommit();
+      await activateNative(spec, handoff, transition);
+      saveSession(id, { agent: spec.agent, providerSessionId: spec.providerSessionId, cwd: spec.cwd, ...(crossProvider && { interrupted: false }) });
+      record.persisted = !!spec.providerSessionId;
+      sessions.set(id, record); terminalStreams.delete(id);
+      finishPreparation?.(true);
+      if (spec.providerSessionId) { record.lock = `${spec.agent}:${spec.providerSessionId}`; occupied.add(record.lock); }
+      record.staged = false;
+      keepCrossSwitchInput(old, handoff, transition);
+      if (previousStream) carryHistory(previousStream, record.stream, record.inputs);
+      for (const [event, memoryOnly] of record.buffered) forward(record, event, memoryOnly);
+      record.buffered = [];
+      record.runtime.bindHost?.();
+      delete spec.switchStaged;
+      record.stream.publish('path.changed', { previous: wirePath(session.path), selected: wirePath(target.path), reason: null });
+      pathChanged(spec.agent, target.path, null); changed();
+      return { reason: await retireSource(old) };
+    } };
+  }
+  function chooseTarget(session) {
+    const { agent } = session.spec, adapter = nativeAdapterOf(agent);
+    if (!adapter || session.path === 'terminal' && adapter.terminal.redirect) return null;
+    const target = chooseSwitchTarget?.(session, nextAgent => {
+      const next = nativeAdapterOf(nextAgent);
+      return next?.native ? selection({ ...session.spec, agent: nextAgent, apiTrial: null }) : { path: next?.nativePolicy.path };
+    });
+    const restored = switches.state(session.spec.terminalId)?.outcome === 'restored';
+    if (target && (!target.agent || target.agent === agent || restored || leadCandidates.has(session.identity))) return target;
+    if (session.record?.fallbackReason) return { path: 'terminal', reason: session.record.fallbackReason };
+    return adapter.native && adapter.nativePolicy.select ? selection(session.spec) : null;
+  }
+  function switchActivity(session, target) {
+    const { record } = session;
+    if (!record) return observeTerminal(session);
+    const background = record.runtime.activity?.() || { known: true, count: 0 };
+    if (record.fallbackReason && session.spec.agent === target.agent) return { state: 'idle', background: { known: true, count: 0 } };
+    const snapshot = record.runtime.snapshot();
+    return { state: snapshot.state, background, providerSessionId: record.providerSessionId,
+      pending: !!snapshot.requests?.length || !!record.ownerSends || [...record.inputs].some(([id, status]) => status === 'queued' && id !== record.handoffInput?.id) };
+  }
+  async function inspectTarget(session, target, signal) {
+    const adapter = nativeAdapterOf(target.agent);
+    const available = target.path === 'terminal' ? prepareTerminal && adapter?.terminal && !adapter.terminal.redirect
+      : adapter?.native?.create && adapter.nativePolicy.path === target.path;
+    if (!available) throw switchStartupError(new Error('switch_target_unavailable'), target);
+    try { await checkSwitchTarget?.(session, target, signal); }
+    catch (error) { throw switchStartupError(error, target); }
+    if (target.path === 'api' && selection({ ...session.spec, agent: target.agent, apiTrial: null }).path !== 'api') {
+      throw switchStartupError(new Error('api_unavailable'), target);
+    }
+    if (adapter.nativePolicy.historyList && adapter.native.history) {
+      const controller = new AbortController(), probeSignal = AbortSignal.any([controller.signal, signal]);
+      const { cwd, terminalId, projectId } = session.spec;
+      try {
+        await withinDeadline(() => adapter.native.history({ agent: target.agent, kind: 'local', cwd, terminalId, projectId, rpcTimeoutMs: 4000 },
+          { signal: probeSignal }), 5000, 'agy_preflight_timeout', probeSignal);
+      } catch (error) {
+        if (['agy_auth_required', 'agy_cli_required', 'agy_cli_outdated'].includes(error.code)) throw switchStartupError(error, target);
+      } finally { controller.abort(); }
+    }
+  }
   const switches = createSwitches({
     ...switchOptions,
-    list: localSessions,
-    choose: session => session.record?.fallbackReason ? { path: 'terminal', reason: session.record.fallbackReason } : selection(session.spec),
-    observe: session => session.record?.fallbackReason ? { state: 'idle', background: { known: true, count: 0 } } : session.record ? { state: session.record.runtime.snapshot().state,
-      pending: [...session.record.inputs.values()].some(status => status === 'queued'),
-      background: session.record.runtime.activity?.() || { known: true, count: 0 } } : observeTerminal(session),
+    list: localSessions, choose: chooseTarget, observe: switchActivity, checkTarget: inspectTarget,
+    prepareHandoff: prepareHandoff ?? switchOptions.prepareHandoff, prepareFallbackHandoff,
     publish: (session, state) => {
       let stream = session.record?.stream || terminalStreams.get(session.spec.terminalId);
       if (!stream || stream.runtimeSessionId !== session.spec.runtimeSessionId) { stream = eventStream(session.spec); terminalStreams.set(session.spec.terminalId, stream); }
@@ -279,6 +504,7 @@ function createRouter({
         const event = session.record.quotaCompletion; session.record.quotaCompletion = null;
         stream.publish(event.type, event.payload);
       }
+      if (state.phase === 'stable') return settleLeadSwitch?.(session.spec.terminalId);
     },
     async retire(session, reason) {
       const message = reason === '原会话恢复失败，草稿已保留，请重新启动会话。' ? reason : 'API 路径已不可用，会话已停止；未发送的内容已保留。';
@@ -289,97 +515,36 @@ function createRouter({
       } else retireTerminal(session, message);
       return { reason: message };
     },
-    async prepare(session, target, handoff, currentChange, restoring, transition) {
-      const id = session.spec.terminalId, old = session.record, previousStream = old?.stream || terminalStreams.get(id);
-      if (!restoring) session.restoreFactory = old?.rollbackFactory || old?.runtime.checkpoint?.();
-      session.spec.providerSessionId ||= old?.runtime.snapshot().events.findLast(event => event.providerSessionId)?.providerSessionId;
-      const hasHistory = session.spec.hasHistory || [...(old?.inputs.values() || [])].some(status => ['delivered', 'consumed', 'unknown'].includes(status))
-        || previousStream?.snapshot().events.some(event => event.type === 'item.upsert' && event.payload.content?.unsent !== true);
-      if (!session.spec.providerSessionId && hasHistory) throw new Error('missing_resume_identity');
-      const spec = { ...session.spec, runtimeSessionId: randomUUID(), allowFreshResume: !hasHistory };
-      if (target === 'terminal') {
-        if (!prepareTerminal) throw new Error('terminal_preparation_unavailable');
-        const prepared = await prepareTerminal(spec, handoff, currentChange, transition);
-        return { session: prepared.session, cancel: prepared.cancel, async commit() {
-          if (transition.discardBackground) await old?.runtime.stopBackground?.();
-          if (!currentChange()) throw new Error('session_changed');
-          await prepared.commit();
-          sessions.delete(id); if (old) releaseLock(old);
-          const stream = eventStream(spec);
-          stream.provider(spec.providerSessionId); terminalStreams.set(id, stream);
-          carryHistory(previousStream, stream);
-          let reason = old?.fallbackReason || null;
-          const { native, nativePolicy } = nativeAdapterOf(spec.agent);
-          const notices = nativePolicy.quotaSwitchNotices?.(native, spec, id, () => settings.get());
-          if (notices) {
-            reason = notices[0];
-            const refused = old?.runtime.fallbackInput?.();
-            if (refused && !old.fallbackTaken) {
-              old.fallbackTaken = true;
-              const draft = handoff.draft;
-              let status = 'rejected';
-              if (refused.safe && !draft.text && !draft.images.length && !draft.undelivered.length && !refused.input.images?.length) {
-                try { status = (await prepared.send?.(refused.input))?.status || 'rejected'; }
-                catch { status = 'unknown'; }
-                if (status !== 'rejected') switches.input(id, spec.runtimeSessionId);
-              }
-              if (status !== 'delivered') {
-                keepFallbackInput(draft, refused);
-                reason = notices[1];
-              }
-            }
-          }
-          stream.publish('session.state', { state: 'idle', reason: null });
-          stream.publish('path.changed', { previous: wirePath(session.path), selected: 'terminal', reason });
-          pathChanged(spec.agent, 'terminal', reason); changed();
-          // The destination is ready. A failed retirement must not destroy it and resurrect a closed source.
-          try { await old?.runtime.close(); }
-          catch { return { reason: '旧会话未能完全退出，已保留新会话。' }; }
-          return { reason };
-        } };
-      }
-      const finishPreparation = restoring ? null : prepareConversation(spec);
-      let record;
-      const cancel = async () => {
-        try { await record?.runtime.close(); }
-        finally { finishPreparation?.(false); }
-      };
-      try {
-        if (refreshHandoff) await refreshHandoff(spec);
-        record = makeRecord(spec, true, restoring?.restoreFactory);
-        const initialized = await record.runtime[spec.providerSessionId ? 'resume' : 'start'](spec);
-        if (initialized?.providerSessionId) spec.providerSessionId = initialized.providerSessionId;
-        if (record.nativePolicy.prepareResume) {
-          const prepared = await record.nativePolicy.prepareResume(record.runtime, { allowFresh: !hasHistory });
-          if (prepared && Object.hasOwn(prepared, 'providerSessionId')) spec.providerSessionId = prepared.providerSessionId;
-        }
-        if (record.runtime.snapshot().state !== 'idle') throw new Error('resume_not_idle');
-      } catch (error) { await cancel().catch(() => {}); throw error; }
-      record.handoff = handoff;
-      return { session: { identity: record, record, spec, path: target }, cancel, async commit() {
-        await activateNative(spec, handoff, transition);
-        saveSession(id, { agent: spec.agent, providerSessionId: spec.providerSessionId }); record.persisted = !!spec.providerSessionId;
-        sessions.set(id, record); terminalStreams.delete(id);
-        finishPreparation?.(true);
-        if (spec.providerSessionId) { record.lock = `${spec.agent}:${spec.providerSessionId}`; occupied.add(record.lock); }
-        record.staged = false;
-        carryHistory(previousStream, record.stream, record.inputs);
-        for (const [event, memoryOnly] of record.buffered) forward(record, event, memoryOnly);
-        record.buffered = [];
-        record.stream.publish('path.changed', { previous: 'terminal', selected: wirePath(target), reason: null });
-        pathChanged(spec.agent, target, null); changed();
-      } };
-    },
+    prepare: prepareSwitch,
   });
   let reconcileQueued = null, retryRequested = false;
+  const reroutedProjects = new Set();
   // One pass per burst of requests. The promise is the settle point: it resolves once the pass has run and every change it
   // started has settled, so a caller awaits it instead of counting event-loop turns.
   function reconcile(retryFailed = false) {
     retryRequested ||= retryFailed;
     return reconcileQueued ||= Promise.resolve().then(() => {
-      reconcileQueued = null; const retry = retryRequested; retryRequested = false;
-      switches.reconcile(retry); return switches.settled();
+      reconcileQueued = null;
+      const retry = retryRequested, projects = new Set(reroutedProjects);
+      retryRequested = false; reroutedProjects.clear();
+      switches.reconcile((session, target) => session.spec.agent === target.agent ? retry : projects.has(session.spec.projectId));
+      return switches.settled();
     });
+  }
+  function reconcileLead(projectId) {
+    for (const session of localSessions()) {
+      if (session.spec.projectId === projectId && session.spec.kind !== 'ssh') leadCandidates.add(session.identity);
+    }
+    reroutedProjects.add(projectId);
+    return reconcile();
+  }
+  function markRestoredLead(id) {
+    const record = sessions.get(id);
+    const identity = record?.spec.kind !== 'ssh' && (record || terminalSessions().find(session => session.spec.terminalId === id)?.identity);
+    if (!identity) return;
+    restoredPanes.delete(id);
+    leadCandidates.add(identity);
+    return reconcile();
   }
   const unsubscribeAvailability = api.onAvailabilityChange?.(() => reconcile());
   return { start,
@@ -435,15 +600,18 @@ function createRouter({
     },
     async newConversation(id, runtimeSessionId) {
       const previous = current(id, runtimeSessionId);
-      if (busy.has(id) || !previous.startupFailed && (previous.runtime.snapshot().state !== 'idle' || previous.runtime.activity?.().count > 0)) {
+      const phase = switches.state(id)?.phase;
+      if (busy.has(id) || phase && phase !== 'stable'
+        || !previous.startupFailed && (previous.runtime.snapshot().state !== 'idle' || previous.runtime.activity?.().count > 0)) {
         throw new Error('请等待当前任务结束后再开始新对话。');
       }
       busy.add(id);
       let next, finishPreparation;
       try {
-        const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: null, threadId: null };
+        const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: null, threadId: null, leadScope: randomUUID(),
+          handoffFile: undefined, switchSummary: undefined, handoffIncomplete: undefined, takeover: undefined };
         const { newConversationIdentity, path } = previous.nativePolicy;
-        finishPreparation = prepareConversation(spec);
+        finishPreparation = prepareConversation(spec, { newConversation: true });
         if (refreshHandoff) await refreshHandoff(spec);
         next = makeRecord(spec, true);
         const started = await next.runtime.start();
@@ -486,13 +654,20 @@ function createRouter({
       // A read-only popup query is not the owner's message: it keeps their stop and input flags, leaves no item in the conversation and, mid-switch, says so
       // instead of leaving an unsent bubble behind.
       const observation = nativePolicy.observationCommands.includes(message.text.trim()) && record.spec.owner !== 'dispatch';
-      if (!observation) record.ownerInput = true;
+      const switchState = switches.state(id), phase = switchState?.phase;
+      const handoff = source === 'switch-handoff' && phase === 'handing-off';
+      if (source === 'switch-handoff' && !handoff) return { status: 'rejected', reason: 'switch_in_progress' };
+      const automatic = handoff || source === 'system';
+      if (!observation && !automatic) record.ownerInput = true;
       if (record.inputs.has(message.clientMessageId)) return { status: record.inputs.get(message.clientMessageId) };
-      if (switches.state(id)?.phase && switches.state(id).phase !== 'stable') {
+      const ownerDuringNote = source === 'owner' && !observation && phase === 'handing-off' && !!switchState.requestId;
+      if (phase && phase !== 'stable' && !handoff && !ownerDuringNote) {
         if (observation) throw new Error('会话正在切换，请稍后重试。');
+        if (automatic) return { status: 'rejected', reason: 'switch_in_progress' };
         return unsent(record, message, 'switch_in_progress');
       }
-      if (nativePolicy.select) {
+      if (handoff && record.runtime.snapshot().state !== 'idle') return { status: 'rejected', reason: 'lead_not_idle' };
+      if (nativePolicy.select && !handoff) {
         const selected = selection(record.spec, true);
         if (selected.path !== nativePolicy.path) {
           reconcile();
@@ -500,18 +675,25 @@ function createRouter({
           return unsent(record, message, selected.reason || 'api_unavailable');
         }
       }
-      if (!observation) { switches.input(id, runtimeSessionId); record.ownerStopped = false; }
+      if (handoff) record.handoffInput = { id: message.clientMessageId, text: message.text };
+      if (automatic) (record.automaticInputs ||= new Set()).add(message.clientMessageId);
+      else if (!observation) { switches.input(id, runtimeSessionId); record.ownerStopped = false; }
+      if (ownerDuringNote) record.ownerSends = (record.ownerSends || 0) + 1;
       try {
-        if (!observation) rememberRuntimeInput(record.spec, message, source);
+        if (!observation) rememberRuntimeInput(record.spec, message, handoff ? 'system' : source);
         const receipt = await record.runtime.send(message);
-        return receipt.status === 'rejected' && !record.inputs.has(message.clientMessageId) ? unsent(record, message, receipt.reason || 'input_rejected') : receipt;
+        return !automatic && receipt.status === 'rejected' && !record.inputs.has(message.clientMessageId)
+          ? unsent(record, message, receipt.reason || 'input_rejected') : receipt;
       }
       catch (error) {
+        if (handoff) throw error;
         if (nativePolicy.fallback?.(error, settings.get()) !== 'terminal') {
           flushFailures(record); throw error;
         }
         record.fallbackReason = error.message;
         reconcile(); return unsent(record, message, 'path_changed');
+      } finally {
+        if (ownerDuringNote) { record.ownerSends--; switches.observe(id); }
       }
     },
     interrupt(id, runtimeSessionId) {
@@ -573,10 +755,17 @@ function createRouter({
     keySave(key) { const result = api.credentials.save(key); for (const record of sessions.values()) record.rollbackFactory = null; reconcile(true); return result; },
     // The same settle point without asking for a pass: whatever was already requested has run and every change has settled.
     settled: () => Promise.resolve(reconcileQueued).then(() => switches.settled()),
-    reconcile, observe: id => switches.observe(id), input: (id, runtimeSessionId) => switches.input(id, runtimeSessionId),
+    reconcile, reconcileLead,
+    reconcileRestored(id) { restoredPanes.add(id); return markRestoredLead(id); },
+    observe(id) {
+      if (restoredPanes.has(id)) markRestoredLead(id);
+      switches.observe(id);
+    },
+    input: (id, runtimeSessionId) => switches.input(id, runtimeSessionId, true),
     failed: (id, runtimeSessionId) => switches.failed(id, runtimeSessionId),
     switchState: id => switches.state(id),
     async forget(id) {
+      restoredPanes.delete(id);
       const reads = [];
       for (const [key, pending] of historyReads) if (pending.terminalId === id) {
         pending.abort.abort(); historyReads.delete(key); reads.push(pending.task);

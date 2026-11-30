@@ -2300,7 +2300,7 @@ class Worker:
             binding = {"pipeName": os.path.join(self.temp, "events.sock"), "sessionKey": self.token, "projectId": self.project_id}
             self.write_routing_file("dispatch.json", json.dumps(binding))
             env = {"PATH": login_path, "AGENTRIX_BOOTSTRAP": bootstrap, "AGENTRIX_SEATS": self.launch_seats,
-                   "AGENTRIX_DISPATCH_DEPTH": "0", "AGENTRIX_REMOTE_ROLE_TOOLS": "1"}
+                   "AGENTRIX_DISPATCH_DEPTH": "0", "AGENTRIX_REMOTE_ROLE_TOOLS": "1", "AGENTRIX_SSH_HANDOFF_FILE": self.handoff_path()}
             self.dispatch_server = {"command": node, "args": [filename, "mcp"], "env": env}
             command = " ".join(shlex.quote(word) for word in (node, filename))
             self.dispatch_note = "Dispatch helper: %s — start command-line workers through it (see the agent-dispatch rules)." % command
@@ -2428,7 +2428,8 @@ class Worker:
         env["AGENTRIX_SEATS"] = encoded if native else "null"
         if self.dispatch_server:
             server_env = self.dispatch_server["env"]
-            env.update((key, server_env[key]) for key in ("AGENTRIX_BOOTSTRAP", "AGENTRIX_REMOTE_ROLE_TOOLS") if key in server_env)
+            for key in ("AGENTRIX_BOOTSTRAP", "AGENTRIX_REMOTE_ROLE_TOOLS", "AGENTRIX_SSH_HANDOFF_FILE"):
+                if key in server_env: env[key] = server_env[key]
             if not native and wire:
                 role = wire["claude"]["roleTools"]
                 server = dict(self.role_server("claude"))

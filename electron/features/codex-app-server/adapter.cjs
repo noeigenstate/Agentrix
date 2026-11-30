@@ -28,6 +28,9 @@ const native = { load: async () => (await import('./index.cjs')).createCodexRunt
 const nativePolicy = {
   path: 'native',
   transport: 'codex-app-server',
+  async checkSwitchReady(runtime) {
+    if ((await runtime.readAccount?.(true))?.kind === 'none') throw new Error('codex_auth_required');
+  },
   observationCommands: ['/status', '/usage'],
   canContinueInterrupted: true,
   trackShellInput: true,

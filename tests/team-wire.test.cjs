@@ -6,6 +6,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { teamAt } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
+const { validDispatch } = require('../electron/features/agents/dispatch-events.cjs');
 
 function project(t) {
   const common = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'team-wire-')));
@@ -17,21 +18,24 @@ const jsonLine = value => JSON.stringify(value) + '\n';
 const worker = team => ({ title: 'Task', role: 'build', agent: 'codex', model: 'test', cwd: team.cwd, allow: ['src/**'] });
 const versionError = (channel, version) => ({ code: 'wire.unsupported_version', message: `${channel}: unsupported version ${version}` });
 
-test('journal appends version one and reads unmodified historical rows', t => {
+test('the historical journal reader still accepts version zero and one and skips unsupported rows', t => {
   const team = project(t), legacy = { type: 'incident', time: 1, cause: 'historical' };
-  const initial = jsonLine(legacy) + '{torn}\n';
-  fs.writeFileSync(team.journal, initial);
-  team.append({ type: 'consolidate', v: 9, meeting: 'current' });
-  assert.ok(fs.readFileSync(team.journal, 'utf8').startsWith(initial));
-  const [first, current] = team.entries();
-  assert.deepEqual(first, legacy);
-  assert.deepEqual(current, { v: 1, type: 'consolidate', meeting: 'current', time: current.time });
-  assert.ok(Number.isSafeInteger(current.time));
-  const future = jsonLine({ type: 'consolidate', v: 9, time: 2 });
-  fs.appendFileSync(team.journal, future);
-  assert.deepEqual(team.journalHistory(), { entries: [first, current], skipped: 2 });
-  assert.deepEqual(team.entries(), [first, current]);
-  assert.ok(fs.readFileSync(team.journal, 'utf8').endsWith(future));
+  const current = { v: 1, type: 'consolidate', meeting: 'current', time: 2 };
+  const original = jsonLine(legacy) + '{torn}\n' + jsonLine(current) + jsonLine({ ...current, v: 9 });
+  fs.writeFileSync(team.journal, original);
+  assert.deepEqual(team.journalHistory(), { entries: [legacy, current], skipped: 2 });
+  assert.deepEqual(team.entries(), [legacy, current]);
+  assert.equal(fs.readFileSync(team.journal, 'utf8'), original);
+});
+
+test('signed receipt fields accept a bounded reason and continue to read old receipts', () => {
+  const old = { type: 'dispatch-receipt', id: randomUUID(), messageId: randomUUID(), status: 'rejected' };
+  const receipt = { ...old, at: 1234, reason: 'worker_ended_without_resume' };
+  assert.equal(validDispatch(old), true);
+  assert.equal(validDispatch(receipt), true);
+  assert.equal(validDispatch({ ...receipt, at: -1 }), false);
+  assert.equal(validDispatch({ ...receipt, reason: 'before\nafter' }), false);
+  assert.equal(validDispatch({ ...receipt, reason: 'x'.repeat(161) }), false);
 });
 
 test('board reads historical peers and validates the version before using or deleting an entry', async t => {
@@ -71,14 +75,9 @@ test('inbox writes the versioned 1.6.4 shape and reads both legacy and explicit 
   assert.deepEqual(await inbox.take(), [intervention, explicit, historical, stop]);
   assert.deepEqual(await inbox.take(), []);
   await inbox.recordReceipt(intervention.id, 'delivered');
-  await inbox.recordReceipt(intervention.id, 'delivered');
-  const receipts = fs.readFileSync(team.memoryJsonl, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line))
-    .filter(row => row.source === 'control-receipt');
-  assert.equal(receipts.length, 1);
-  assert.equal(receipts[0].runId, id);
-  assert.deepEqual(receipts[0].text, { messageId: intervention.id, status: 'delivered' });
-  assert.deepEqual(team.entries().map(row => [row.v, row.type]), [[1, 'intervention'], [1, 'stop'], [1, 'control-receipt']]);
-  assert.match(fs.readFileSync(team.memory, 'utf8'), /owner intervention receipt/);
+  await inbox.recordReceipt(intervention.id, 'rejected');
+  assert.equal(inbox.receipt(intervention.id), 'delivered');
+  assert.deepEqual(fs.readdirSync(team.directory).sort(), ['board', 'inbox']);
 });
 
 test('an unknown inbox version reports the channel without consuming earlier messages in the same batch', async t => {
@@ -94,15 +93,40 @@ test('an unknown inbox version reports the channel without consuming earlier mes
   assert.deepEqual(await inbox.take(), [first, future]);
 });
 
-test('failed planner admission logs a versioned withdrawal and leaves the inbox available', async t => {
+test('failed planner admission records a withdrawal and leaves the inbox available', async t => {
   const team = project(t), id = randomUUID(), inbox = new RunInbox(team, id);
   team.register(worker(team), id);
   await inbox.open();
   const stop = { id: randomUUID(), at: 4, type: 'stop', noResume: true };
-  await assert.rejects(team.queueControl(id, stop, () => { throw new Error('planner refused'); }), /planner refused/);
-  const [request, withdrawal] = team.entries();
-  assert.equal(request.v, 1);
-  assert.deepEqual(withdrawal, { type: 'withdrawn', v: 1, id, messageId: stop.id, at: stop.at, time: withdrawal.time });
+  const facts = [];
+  await assert.rejects(team.queueControl(id, stop, () => { throw new Error('planner refused'); }, fact => facts.push(fact)), /planner refused/);
+  assert.deepEqual(facts, [
+    { type: 'stop', id, messageId: stop.id, at: stop.at, noResume: true },
+    { type: 'withdrawn', id, messageId: stop.id, at: stop.at },
+  ]);
   assert.deepEqual(await inbox.take(), []);
   assert.equal(team.live().find(row => row.id === id).closing, false);
+});
+
+test('delivery waits for recording, then a rejected write still admits the control', { timeout: 5000 }, async t => {
+  const team = project(t), id = randomUUID(), inbox = new RunInbox(team, id);
+  team.register(worker(team), id);
+  await inbox.open();
+  const control = { id: randomUUID(), at: 3, text: 'Continue with the smaller change' };
+  const facts = [], notify = t.mock.fn();
+  await team.recordControl(id, 'Direct', control, notify, fact => { facts.push(fact); throw new Error('database unavailable'); });
+  const writing = Promise.withResolvers(), started = Promise.withResolvers();
+  const sending = team.queueControl(id, control, notify, fact => { facts.push(fact); started.resolve(); return writing.promise; });
+  await started.promise;
+  try {
+    assert.equal(notify.mock.callCount(), 1);
+    assert.equal(fs.statSync(inbox.file).size, 0);
+  } finally {
+    writing.reject(new Error('database unavailable'));
+    await sending;
+  }
+  assert.equal(notify.mock.callCount(), 2);
+  assert.deepEqual(facts, Array(2).fill({ type: 'intervention', id, messageId: control.id, at: control.at, text: control.text }));
+  assert.deepEqual(await inbox.take(), [control]);
+  assert.deepEqual(fs.readdirSync(team.directory).sort(), ['board', 'inbox']);
 });

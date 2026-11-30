@@ -1251,7 +1251,7 @@ test('small role briefs trim context by permission and preserve the default byte
   await fs.mkdir(path.join(cwd, 'src'));
   await fs.writeFile(path.join(cwd, boundary), '# Boundary: Source\n\nPrivate module context.\n\n## Owns\n- `src/**`\n');
   const repo = { root: cwd, files: [boundary, 'src/a.js'] };
-  const team = { context: (_id, _before, { small }) => [...(small ? [] : ['# Project memory\n\nMemory.']), '# Working now\n\nPeers.', '# Repository\n\n(clean)'] };
+  const team = { context: () => ['# Working now\n\nPeers.', '# Repository\n\n(clean)'] };
   const render = (options, currentTeam = team) => briefOf({ cwd, ...options }, Buffer.from('Inspect src/a.js.'), currentTeam, { repo });
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the rest of the default brief without the shared rules.
@@ -1260,7 +1260,7 @@ test('small role briefs trim context by permission and preserve the default byte
     .replace(checkReuseRule, '')
     .replace(/^- Skip a named skill.*\n/m, '').replace(/^- Never ask the user\.[\s\S]*?(?=^- Report )/m, '');
   assert.deepEqual([read, write].map(options => createHash('sha256').update(withoutSharedRules(options)).digest('hex')),
-    ['1ef644f7351015340074b31ed83469cd9b547bf76c29cb092305b06887319c01', 'a8017df3f69166a20ef0a42ce81c36b86fd864199b369bddc56ec0de1f2a89d4']);
+    ['55aa1c885d0fde96810e9daf725c6dab144adaa7eba55b65c0b0a5b230226e4f', '8546a2961f014ffbf6b5a85ae682829468a582e9dbfca19810cc3943ae92dd36']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();

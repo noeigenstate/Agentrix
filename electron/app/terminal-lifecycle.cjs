@@ -1,4 +1,6 @@
 const { remoteGuide } = require('../features/routing/store.cjs');
+const { matchesTerminalHandoff } = require('../features/terminal-events/memory-input.cjs');
+const { leadRunFile } = require('../features/agents/lead-runs.cjs');
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // always: ask even with nothing running (removing a project by its shortcut).
@@ -139,6 +141,11 @@ function localShell(deps, shellCache, fresh = false) {
 
 function restoreTerminal(deps, id) {
   const found = deps.store.findTerminal(id), saved = found?.record.restore;
+  const reconcileLead = () => {
+    if (found && found.project.kind !== 'ssh' && (saved?.codex || saved?.nativeTransport)) {
+      void deps.nativeSessions?.reconcileRestored?.(id)?.catch(deps.report);
+    }
+  };
   const agent = saved?.agent || deps.legacyRestoreAgent, nativePolicy = deps.adapterOf(agent)?.nativePolicy;
   const legacyNative = nativePolicy?.restoreWithoutNative && (saved?.codex || saved?.nativeTransport);
   if (legacyNative || saved?.nativeTransport && deps.nativeSessions) {
@@ -154,10 +161,12 @@ function restoreTerminal(deps, id) {
         try { await deps.nativeSessions.continueInterrupted(id, opened.runtimeSessionId, () => deps.store.setRestore(id, { interrupted: false })); }
         catch (error) { deps.report(error); }
       }
+      reconcileLead();
       return opened;
     });
   }
   deps.startTerminal(id);
+  reconcileLead();
 }
 
 function terminalStartPath(deps, project, id) {
@@ -173,7 +182,7 @@ function terminalStartPath(deps, project, id) {
   return project.path;
 }
 
-function startTerminal(deps, shellCache, id, agentStarting = false, transfer = null) {
+function startTerminal(deps, shellCache, id, agentStarting = false, transfer = null, switchSpec = null) {
   const process = deps.process || globalThis.process;
   const project = deps.findProject(id);
   const old = deps.sessions.get(id);
@@ -184,10 +193,11 @@ function startTerminal(deps, shellCache, id, agentStarting = false, transfer = n
   const sessionId = deps.randomUUID();
   const sessionKey = transfer?.sessionKey || deps.randomUUID();
   const controlCapability = transfer?.controlCapability || deps.randomUUID();
-  const startPath = terminalStartPath(deps, project, id);
+  const startPath = switchSpec?.cwd || terminalStartPath(deps, project, id);
   // Local terminals use the shell chosen in settings; SSH projects always run Bash on the server.
   const shell = project.kind === 'ssh' ? { kind: 'bash', file: null } : localShell(deps, shellCache, true), shellKind = shell.kind;
-  const bootstrapFile = project.kind !== 'ssh' ? deps.path.join(deps.runtimeDir, `${id}.json`) : null;
+  const bootstrapFile = project.kind !== 'ssh' ? deps.path.join(deps.runtimeDir, transfer ? `${id}-${sessionId}.json` : `${id}.json`) : null;
+  const leadScope = switchSpec?.leadScope ?? transfer?.leadScope ?? transfer?.nativeSpec?.leadScope;
   const skillNoteFile = project.kind === 'ssh' ? null : deps.path.join(deps.runtimeDir, `${sessionId}-skills.txt`);
   const env = deps.createTerminalEnvironment(deps.withoutAppImage(process.env), bootstrapFile || '', { allowBackgroundTasks: deps.store.settings?.claudeBackgroundTasks });
   // How this terminal's Claude Code reports to main (hook-channel.cjs): HTTP hooks, or command hooks behind a proxy.
@@ -196,9 +206,9 @@ function startTerminal(deps, shellCache, id, agentStarting = false, transfer = n
     shell: { posix: ['zsh', 'bash'].includes(shellKind), powershellPath: deps.powershellPath, script: claudeHookPath, node: process.execPath,
       helper: deps.path.join(deps.integrationDir, 'agent-event.cjs') } });
   const { terminal, remoteLaunch, env: terminalEnv } = prepareAndSpawnTerminal(deps, { project, shell, id, sessionId, sessionKey,
-    controlCapability, startPath, hooks, env, process, bootstrapFile, skillNoteFile, claudeHookPath, transfer });
+    controlCapability, startPath, hooks, env, process, bootstrapFile, skillNoteFile, claudeHookPath, transfer, switchSpec, leadScope });
   const s = createTerminalSession(deps, { id, project, terminal, env: terminalEnv, transfer, sessionId, sessionKey, controlCapability,
-    bootstrapFile, hooks, skillNoteFile, agentStarting, shellKind });
+    bootstrapFile, hooks, skillNoteFile, agentStarting, shellKind, switchSpec, leadScope });
   if (remoteLaunch) terminal.appliedRouting = { effective: remoteLaunch.seatsMap, roles: remoteLaunch.roles, conductor: remoteLaunch.conductor === true };
   registerTerminalSession(deps, s, project);
   bindTerminalEvents(deps, s, project, terminalEnv);
@@ -215,10 +225,12 @@ function prepareAndSpawnTerminal(deps, options) {
   }
 }
 
-function writeTerminalStartupFiles(deps, { project, id, sessionId, sessionKey, controlCapability, startPath, hooks, env, process, bootstrapFile, skillNoteFile, claudeHookPath }) {
+function writeTerminalStartupFiles(deps, options) {
+  const { project, id, sessionId, sessionKey, controlCapability, startPath, hooks, env, process, bootstrapFile,
+    skillNoteFile, claudeHookPath, transfer, switchSpec, leadScope } = options;
   applyFastHookSettings(hooks, env);
   if (bootstrapFile) deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: startPath,
-    sessionKey, controlAddress: deps.controlAddress, controlCapability,
+    sessionKey, controlAddress: deps.controlAddress, controlCapability, ...(transfer && { paneOutbox: true, leadScope }),
     claudeBackgroundTasks: deps.store.settings?.claudeBackgroundTasks, powershellPath: deps.powershellPath, notifyPath: deps.path.join(deps.integrationDir, 'notify.ps1'), claudeHookPath,
     nodePath: process.execPath, accountScopeHelper: deps.path.join(deps.integrationDir, 'codex-account-scope.cjs'), hooks,
     lead: deps.routing.terminalLead?.(project.id) ?? null, dispatchSeats: deps.routing.dispatchSeats?.(project.id), conductor: !!deps.routing.seatsInfo?.(project.id)?.conductor });
@@ -227,20 +239,22 @@ function writeTerminalStartupFiles(deps, { project, id, sessionId, sessionKey, c
   // The agent wrappers tell Claude Code and Codex what the reading view shows (an SSH project's worker is told on start),
   // and where the work done in this folder before is written down for them (handoff.cjs), so either one carries it on.
   if (project.kind !== 'ssh') {
-    const note = deps.startupNote(deps.READING_NOTE, deps.handoffFile(id), deps.path.join(project.path, 'skills'),
-      deps.routing.launch(project, false, sessionId, { agent: 'claude' }));
+    const handoff = switchSpec?.handoffFile || (!switchSpec?.takeover && deps.handoffFile(id));
+    const note = deps.startupNote(deps.READING_NOTE, handoff, deps.path.join(project.path, 'skills'),
+      deps.routing.launch(project, false, sessionId, { agent: 'claude' }), null, switchSpec?.takeover);
     env.AGENTRIX_READING_NOTE = note;
     deps.writeFileAtomic(skillNoteFile, note);
     env.AGENTRIX_READING_NOTE_FILE = skillNoteFile;
-    void deps.writeHandoff(deps.handoffFile(id), startPath, { memoryDir: deps.memoryDir() }).catch(() => {});
+    if (!switchSpec?.takeover) void deps.writeHandoff(deps.handoffFile(id), startPath, { memoryDir: deps.memoryDir() }).catch(() => {});
   }
 }
 
 function createTerminalSession(deps, { id, project, terminal, env, transfer, sessionId, sessionKey, controlCapability,
-  bootstrapFile, hooks, skillNoteFile, agentStarting, shellKind }) {
+  bootstrapFile, hooks, skillNoteFile, agentStarting, shellKind, switchSpec, leadScope }) {
   const s = {
     switchPreviousHost: transfer, terminal, terminalId: id, projectId: project.id, sessionId, skillSessionId: null, sessionKey,
     controlCapability, bootstrapFile, hooks, skillNoteFile, skillNote: env.AGENTRIX_READING_NOTE, status: 'starting', agentStarting, ready: false, shellKind,
+    switchLaunch: switchSpec, leadScope,
     recordRun: (call, event) => deps.dashboard.run(project, call, event),
     recordQuota: (provider, limits) => deps.dashboard.quota(provider, limits, deps.quotaScope(provider, project, s)),
     // Command Prompt reports its prompts through markers in its output instead of the event pipe.
@@ -329,6 +343,10 @@ function registerTerminalSession(deps, s, project) {
       }
     }
   });
+  const put = s.conversation.put.bind(s.conversation);
+  s.conversation.put = (entry, inOrder) => entry.role === 'user'
+    && matchesTerminalHandoff(s, s.cliProviderId || s.claudeSessionId, entry.original ?? entry.text, entry.at)
+    ? put({ id: entry.id, at: entry.at, role: 'assistant', text: deps.t('Agentrix 请求旧总指挥交接。') }, inOrder) : put(entry, inOrder);
   deps.sessions.set(id, s);
 }
 
@@ -385,6 +403,8 @@ function bindTerminalEvents(deps, s, project, env) {
   });
   terminal.onExit(({ exitCode }) => {
     if (deps.sessions.get(id) !== s) return;
+    deps.leadTerminalExited?.(s);
+    if (s.switchPreviousHost) { s.status = 'exited'; deps.broadcast(); return; }
     if (deps.nativeSessions?.failed?.(id, s.nativeRuntimeSessionId)) { s.ready = false; deps.broadcast(); return; }
     flush();
     deps.endSkillSession(s);
@@ -406,7 +426,25 @@ function bindTerminalEvents(deps, s, project, env) {
   deps.broadcast();
 }
 
-function cleanupTerminalFiles(deps, s) {
+function acceptSwitchShellEvent(deps, admit, s, event) {
+  if (s.switchCliExited || !admit(s, event)) return false;
+  if (event.type !== 'agent-exited' || !s.cliActive || event.agent !== s.agent || s.agentCommand) return true;
+  deps.leadTerminalExited?.(s);
+  if (!s.switchPreviousHost && !deps.nativeSessions?.failed?.(s.terminalId, s.nativeRuntimeSessionId)) return true;
+  s.switchCliExited = true;
+  s.ready = false;
+  deps.broadcast();
+  return false;
+}
+
+function isolateStagedRestore(store, sessions) {
+  const setRestore = (id, patch) => {
+    if (!sessions.get(id)?.switchPreviousHost) store.setRestore(id, patch);
+  };
+  return new Proxy(store, { get: (source, key, receiver) => key === 'setRestore' ? setRestore : Reflect.get(source, key, receiver) });
+}
+
+function cleanupTerminalFiles(deps, s, closePane = false) {
   const { fs, path, report } = deps;
   const retry = deps.retryFileOperation || (operation => operation());
   const remove = operation => {
@@ -434,9 +472,11 @@ function cleanupTerminalFiles(deps, s) {
     }
   }
   if (s.skillNoteFile) remove(() => fs.rmSync(s.skillNoteFile, { force: true }));
+  const manifest = s.bootstrapFile && closePane && leadRunFile(s.bootstrapFile, s.terminalId);
+  if (manifest) remove(() => fs.rmSync(manifest, { force: true }));
 }
 
-function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = false, preserveCalls = false } = {}) {
+function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = false, preserveCalls = false, discardStaged = false } = {}) {
   deps.readingHistory.close(id);
   const s = deps.sessions.get(id);
   deps.sessions.delete(id);
@@ -444,6 +484,8 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (preserveCalls && !preserveSwitch) (s?.calls || s?.switchPreviousHost?.calls || deps.AgentCalls.forTerminal(deps.sessions, id))?.endSession();
   if (!preserveNative && !preserveSwitch) void deps.nativeSessions?.forget(id).catch(deps.report);
   if (!preserveSwitch && !preserveCalls) {
+    deps.discardRoleEnds?.(id);
+    if (!preserveNative && !deps.quitting) deps.removeLeadHandoffs?.(id);
     deps.disposeDispatchInbox(id);
     (s?.calls || s?.switchPreviousHost?.calls || deps.AgentCalls.forTerminal(deps.sessions, id))?.dispose();
   }
@@ -457,7 +499,11 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   s.activityMonitor?.stop(); s.gate.dispose();
   if (!preserveSwitch) { s.promptQueue.reset(); s.completionWork?.reset(); }
   try { if (!s.nativeStructured) s.terminal.kill(); } catch { }
-  if (!preserveSwitch) cleanupTerminalFiles(deps, s);
+  if (!preserveSwitch || discardStaged) {
+    const closePane = !preserveSwitch && !preserveCalls;
+    if (closePane && s.switchPreviousHost) cleanupTerminalFiles(deps, s.switchPreviousHost);
+    cleanupTerminalFiles(deps, s, closePane);
+  }
 }
 
 function spawnTerminal(deps, { project, shell, id, sessionId, sessionKey, startPath, hooks, env, process }) {
@@ -508,7 +554,9 @@ function setTerminalExecutables(deps, project, env) {
 
 function createTerminalLifecycle(deps) {
   const shellCache = { current: null };
+  const admit = deps.acceptShellEvent;
   return {
+    ...(admit && { acceptShellEvent: acceptSwitchShellEvent.bind(null, deps, admit) }),
     firstLooksSettled: firstLooksSettled.bind(null, deps),
     launchAfterPrompt: launchInitialAgent.bind(null, deps),
     resumeAfterPrompt: resumeAfterPrompt.bind(null, deps),
@@ -525,4 +573,4 @@ function createTerminalLifecycle(deps) {
   };
 }
 
-module.exports = { createCloseGuards, createTerminalLifecycle, restoreTerminals, launchAfterPrompt, applyFastHookSettings };
+module.exports = { createCloseGuards, createTerminalLifecycle, restoreTerminals, launchAfterPrompt, applyFastHookSettings, isolateStagedRestore };

@@ -1,6 +1,4 @@
 const path = require('node:path');
-const fs = require('node:fs/promises');
-const { locateTeam } = require('../team/team-locate.cjs');
 const { TranscriptTail } = require('../../agent-actions.cjs');
 const { ConversationLog, claudeConversation, codexConversation } = require('../../conversation.cjs');
 const { containedFile, sessionHeader, findRolloutSession, sameDirectory } = require('../../session-files.cjs');
@@ -8,6 +6,8 @@ const { findClaudeSession } = require('../../claude-sessions.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 
 const ENTRY_LIMIT = 400, FINAL_LIMIT = 20, FINAL_TTL = 30 * 60000, PUSH_INTERVAL = 250;
+const INPUT_FACTS = ['dispatch-input', 'intervention', 'withdrawn'];
+const NO_FACTS = { read: async () => [] };
 const time = value => Number.isFinite(value) && value >= 0 ? value : null;
 const stateOf = call => call.done ? call.dispatch && !call.failure ? 'done' : 'reviewing' : call.preparing ? 'preparing' : 'running';
 // The model a call is shown with. A dispatched worker that has not reported one ('unreported') shows the model the lead
@@ -23,8 +23,10 @@ const ownsRecord = (call, record) => call.agent === 'Codex'
 // Logs stay separate from the parent conversation. Task records share its existing tail; dispatches
 // get their own read-only tail, bound to a registered call and the terminal's explicitly supplied CLI root.
 class SubagentFeeds {
-  constructor({ changed = () => {}, retired = () => {}, read = async () => {}, plannerOf = () => null, local = true, codexHome = null, claudeHome = null, now = Date.now } = {}) {
-    Object.assign(this, { changed, retired, read, plannerOf, local, codexHome, claudeHome, now });
+  // `facts` reads dispatched runs' input facts from main's run-fact binding (the project record behind a cache).
+  constructor({ changed = () => {}, retired = () => {}, read = async () => {}, plannerOf = () => null, local = true, codexHome = null, claudeHome = null,
+    facts = NO_FACTS, terminalId = null, now = Date.now } = {}) {
+    Object.assign(this, { changed, retired, read, plannerOf, local, codexHome, claudeHome, facts, terminalId, now });
     this.entries = new Map(); this.notifications = new Set();
   }
   track(call) {
@@ -123,31 +125,21 @@ class SubagentFeeds {
   async readInputs(call) {
     // A helper records identifiers and channel origins, never message text. Resume reads the same facts.
     const entry = this.owned(call);
-    if (!entry || !call.cwd) return;
-    if (entry.team === undefined) entry.team = await locateTeam(call.cwd) || null;
-    const team = entry.team;
-    if (!team) return;
-    let file;
-    try {
-      file = await fs.open(team.journal, 'r');
-      const wanted = new Set(entry.log.list.filter(item => item.role === 'user').flatMap(item => [item.id.slice(2), entry.inputAliases.get(item.id)?.slice(2)].filter(Boolean)));
-      const stat = await file.stat(), stamp = `${stat.size}:${stat.mtimeMs}:${JSON.stringify([...wanted])}`;
-      if (stamp === entry.inputStamp) return;
-      const size = stat.size, start = Math.max(0, size - 1024 * 1024), bytes = Buffer.alloc(size - start);
-      await file.read(bytes, 0, bytes.length, start);
-      const lines = bytes.toString('utf8').split('\n'); if (start) lines.shift();
-      const facts = lines.flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
-      const runs = new Set([call.key, ...facts.filter(fact => fact.type === 'dispatch-input' && fact.sessionId === call.sessionId).map(fact => fact.id)]);
-      const withdrawn = new Set(facts.filter(fact => fact.type === 'withdrawn').map(fact => `${fact.id}:${fact.messageId}`));
-      for (const fact of facts) {
-        if (fact.type === 'intervention' && (runs.has(fact.id) || wanted.has(fact.messageId)) && typeof fact.messageId === 'string'
-          && !withdrawn.has(`${fact.id}:${fact.messageId}`)) this.ownerInput(call, fact.messageId, fact.id, fact);
-      }
-      for (const fact of facts) {
-        if (fact.type === 'dispatch-input' && fact.sessionId === call.sessionId) this.noteInput(call, fact);
-      }
-      entry.inputStamp = stamp;
-    } catch {} finally { await file?.close(); }
+    if (!entry || !call.cwd || !call.sessionId) return;
+    // A transcript can prove the message ID even when an old control has no surviving session link.
+    const messageIds = [...new Set(entry.log.list.filter(item => item.role === 'user')
+      .flatMap(item => [item.id, entry.inputAliases.get(item.id)]).filter(id => id?.startsWith('u:')).map(id => id.slice(2)))];
+    let facts;
+    try { facts = await this.facts.read(this.terminalId, call.cwd, { runId: call.key, sessionId: call.sessionId, messageIds, types: INPUT_FACTS }); }
+    catch { return; }
+    if (this.owned(call) !== entry || !Array.isArray(facts)) return;
+    const withdrawn = new Set(facts.filter(fact => fact?.type === 'withdrawn').map(fact => `${fact.id}:${fact.messageId}`));
+    for (const fact of facts) {
+      if (fact?.type === 'intervention' && !withdrawn.has(`${fact.id}:${fact.messageId}`)) this.ownerInput(call, fact.messageId, fact.id, fact);
+    }
+    for (const fact of facts) {
+      if (fact?.type === 'dispatch-input' && fact.sessionId === call.sessionId) this.noteInput(call, fact);
+    }
   }
   update(call, readable = call.viewable || false) {
     const entry = this.owned(call);

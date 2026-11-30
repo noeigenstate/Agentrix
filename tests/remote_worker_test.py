@@ -401,7 +401,11 @@ class RemoteFilesTest(unittest.TestCase):
         helper = Path(server["args"][0])
         self.assertEqual(server["args"][1:], ["mcp", "claude"])
         self.assertEqual(server["env"], {"PATH": "/remote/bin", "AGENTRIX_BOOTSTRAP": os.path.join(self.worker.temp, "dispatch.json"),
-                                          "AGENTRIX_SEATS": "null", "AGENTRIX_DISPATCH_DEPTH": "0", "AGENTRIX_REMOTE_ROLE_TOOLS": "1"})
+                                          "AGENTRIX_SEATS": "null", "AGENTRIX_DISPATCH_DEPTH": "0", "AGENTRIX_REMOTE_ROLE_TOOLS": "1",
+                                          "AGENTRIX_SSH_HANDOFF_FILE": self.worker.handoff_path()})
+        with mock.patch.object(remote.os, "getuid", return_value=os.stat(self.worker.temp).st_uid, create=True):
+            handoff = self.worker.write_handoff("# Earlier work\n")
+        self.assertEqual(self.worker.role_server("codex")["env"]["AGENTRIX_SSH_HANDOFF_FILE"], handoff)
         self.assertEqual(helper.read_text(encoding="utf-8"), self.worker.dispatch_source)
         meter = helper.parent / "electron/features/agents/token-rate.cjs"
         self.assertEqual(meter.read_text(encoding="utf-8"), self.worker.dispatch_modules["features/agents/token-rate.cjs"])

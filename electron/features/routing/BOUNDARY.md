@@ -3,6 +3,10 @@
 Defines model seats, roles and project routing files. Tracks available models, probes provider catalogs and
 validates and renders the shipped guide in `resources/routing/model-routing.md`. Stores project trust, freezes launch choices and prepares mode and seat notices.
 
+When a local conductor seat moves to another CLI, main asks the native-session router to wait for idle, obtain the previous
+lead's handoff, and warm up the target before closing the old session. A failed startup keeps the old session. A successful
+switch returns drafts to the owner and sends no owner message. An SSH save updates the choice for the next new session.
+
 ## Owns
 - `electron/features/routing/**`
 
@@ -35,7 +39,7 @@ validates and renders the shipped guide in `resources/routing/model-routing.md`.
 - Model probes read the catalog without starting a turn and clean up on failure or deadline — test: `tests/model-catalog.test.cjs` › "one-shot Codex probe pages without creating a thread and closes its injected process"
 - Guide rendering preserves the expected model table for template, project and SSH delivery — test: `tests/routing-guide.test.cjs` › "routing renderer retains the pinned HEAD cells for template, project and SSH"
 
-- Confirmed settings reach running sessions while their launch copies stay available — test: `tests/routing-store.test.cjs` › "worker and lead seats go live in the running conversation"
+- Confirmed settings reach a running lead on the same CLI while their launch copies stay available. Cross-CLI notices reflect whether the current local session will switch after idle or the SSH selection will take effect on a new session — test: `tests/routing-store.test.cjs` › "worker and lead seats go live in the running conversation" — test: `tests/cross-cli-main-wiring.test.cjs` › "an SSH routing save publishes the new-seat notice for a future session"
 - New projects trust their seed on first scan and a deleted trusted file is never recreated — test: `tests/routing-store.test.cjs` › "a project without a routing file gets the template on first scan, trusted at once"; test: `tests/routing-store.test.cjs` › "a deleted routing file is not seeded again"
 - Existing trust survives upgrade and external changes await the owner's decision — test: `tests/routing-store.test.cjs` › "an unchanged beta routing file keeps its trust across migration and restart"
 - Only conductor launches carry a guide. SSH carries a single rendered file with no local paths — test: `tests/routing-launch.test.cjs` › "native launch has only its mode sentence and a conductor reads one rendered guide with its adopted weights"

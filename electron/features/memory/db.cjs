@@ -4,6 +4,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 const SCHEMA_VERSION = 5;
+const SELF_MEMORY_GUARD = 'memory_db_self_guard';
 const FULL_COMMIT_ID = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
 const WAL_TRUNCATE_BYTES = 8 * 1024 ** 2;
 const BUSY_TIMEOUT = 5000;
@@ -574,6 +575,25 @@ CREATE INDEX idx_checks_state_failed ON checks(code_fingerprint, recorded_at DES
   migrateSearchProjections(db);
 }];
 
+const RUN_FACTS = `
+CREATE TABLE IF NOT EXISTS run_facts (
+  id TEXT PRIMARY KEY NOT NULL,
+  run_id TEXT NOT NULL,
+  provider_session_id TEXT,
+  type TEXT NOT NULL CHECK(type IN ('dispatch-input','control-receipt','intervention','stop','withdrawn')),
+  message_id TEXT,
+  occurred_at INTEGER,
+  fact_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_facts_run ON run_facts(run_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_run_facts_session ON run_facts(provider_session_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_run_facts_message ON run_facts(message_id, occurred_at);
+CREATE TRIGGER IF NOT EXISTS protect_run_facts_UPDATE BEFORE UPDATE ON run_facts
+  BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS protect_run_facts_DELETE BEFORE DELETE ON run_facts
+  BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;
+`;
+
 function loadSqlite(env = process.env) {
   if (env.AGENTRIX_REMOTE_ROLE_TOOLS === '1') return null;
   try { return require('node:sqlite'); } catch { return null; }
@@ -585,6 +605,60 @@ function isSqliteAvailable(env) {
 
 function memoryError(code, message) {
   return Object.assign(new Error(message), { code });
+}
+
+function sourceMemoryDirectory() {
+  const checkout = path.resolve(__dirname, '../../..');
+  if (/^app\.asar(?:\.unpacked)?$/i.test(path.basename(checkout))) return null;
+  // Packaged helpers live under resources/integration. Only the module's own checkout can supply its .git.
+  const dotGit = path.join(checkout, '.git');
+  const marker = fs.statSync(dotGit, { throwIfNoEntry: false });
+  if (!marker) return null;
+  let gitDir = dotGit;
+  if (marker.isFile()) {
+    const reference = /^gitdir: ([^\r\n]+)/.exec(fs.readFileSync(dotGit, 'utf8'));
+    if (!reference) return null;
+    gitDir = path.resolve(path.dirname(dotGit), reference[1]);
+  } else if (!marker.isDirectory()) return null;
+  try {
+    const common = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').replace(/[\r\n]+$/, '');
+    gitDir = path.resolve(gitDir, common);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  return path.join(fs.realpathSync.native(gitDir), 'agentrix');
+}
+
+function isSelfMemoryPath(filename, directory) {
+  const relative = path.relative(directory, filename);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function physicalPath(filename, linksLeft = 40) {
+  try { return fs.realpathSync.native(filename); }
+  catch (error) {
+    // A new database may be missing while an ancestor, or the file itself, is a symlink.
+    if (error.code !== 'ENOENT' || !linksLeft) throw error;
+    const parent = path.dirname(filename);
+    if (parent === filename) return filename;
+    if (fs.lstatSync(filename, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      const target = fs.readlinkSync(filename);
+      return physicalPath(path.isAbsolute(target) ? target : path.join(physicalPath(parent), target), linksLeft - 1);
+    }
+    return path.join(physicalPath(parent), path.basename(filename));
+  }
+}
+
+let selfMemoryDirectory;
+function guardSelfMemoryPath(filename) {
+  if (filename === ':memory:' || process.env.AGENTRIX_ALLOW_SELF_MEMORY === '1') return false;
+  if (selfMemoryDirectory === undefined) selfMemoryDirectory = sourceMemoryDirectory();
+  return Boolean(selfMemoryDirectory && (isSelfMemoryPath(filename, selfMemoryDirectory)
+    || isSelfMemoryPath(physicalPath(filename), selfMemoryDirectory)));
+}
+
+function checkSelfMemoryWrite(dir) {
+  if (guardSelfMemoryPath(dir)) throw memoryError(SELF_MEMORY_GUARD, 'Source checkout memory requires AGENTRIX_ALLOW_SELF_MEMORY=1');
 }
 
 function keepStandalonePrivate(common) {
@@ -605,11 +679,12 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = 
     if (!userData) return null;
     const key = createHash('sha1').update(remote).digest('hex').slice(0, 20);
     const dir = path.join(userData, 'memory-db');
-    if (create) {
+    const dbPath = path.join(dir, key + '.db');
+    if (create && !guardSelfMemoryPath(dbPath)) {
       if (canWrite && !canWrite(dir)) return null;
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
-    return { dbPath: path.join(dir, key + '.db'), dir, isGit: false };
+    return { dbPath, dir, isGit: false };
   }
   let common, root;
   try {
@@ -620,15 +695,19 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = 
     if (!/not a git repository/.test(error.stderr || '')) return null;
   }
   const teamDir = common && path.join(common, 'agentrix');
+  const teamDb = teamDir && path.join(teamDir, 'memory.db');
+  // Resolve a source checkout to the guarded path without probing files in its record directory.
+  if (teamDb && guardSelfMemoryPath(teamDb)) return { dbPath: teamDb, dir: teamDir, isGit: true, teamDir, gitRoot: root };
   const primary = path.resolve(path.basename(common ?? '') === '.git' ? path.dirname(common) : root ?? cwd, '.agentrix');
   const wasStandalone = common && (fs.existsSync(path.join(primary, 'memory.db')) || hasPending(primary));
-  const dir = wasStandalone && !fs.existsSync(path.join(teamDir, 'memory.db')) ? primary : teamDir ?? primary;
-  if (create) {
+  const dir = wasStandalone && !fs.existsSync(teamDb) ? primary : teamDir ?? primary;
+  const dbPath = path.join(dir, 'memory.db');
+  if (create && !guardSelfMemoryPath(dbPath)) {
     if (canWrite && (!canWrite(dir) || wasStandalone && !canWrite(common))) return null;
     if (wasStandalone) keepStandalonePrivate(common);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  return { dbPath: path.join(dir, 'memory.db'), dir, isGit: Boolean(common), teamDir, gitRoot: root };
+  return { dbPath, dir, isGit: Boolean(common), teamDir, gitRoot: root };
 }
 
 function resolveCommitId(db, value) {
@@ -673,6 +752,7 @@ function clearDeadLock(lock) {
 }
 
 function acquireInitLock(dir, { waitForLock = true } = {}) {
+  checkSelfMemoryWrite(dir);
   const lock = path.join(dir, 'db-init.lock');
   const owner = process.pid + '-' + randomUUID();
   const temporary = lock + '.' + owner;
@@ -807,14 +887,15 @@ function openMemoryDb(dbPath, {
   readOnly = false, env = process.env, quickCheck: verify = false, spoolDir = defaultSpoolDir(dbPath),
   backupDir = spoolDir && path.join(spoolDir, 'backups'), drain = true, inspectRecovery = false, waitForLock = true,
 } = {}) {
-  const sqlite = loadSqlite(env);
   const unavailableAt = (reason, error) => ({ ...unavailable(dbPath, reason, error), spoolDir, backupDir });
-  if (!sqlite) return unavailableAt(env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' ? 'ssh_memory_on_desktop' : 'node_sqlite_unavailable');
   let db;
   try {
+    if (guardSelfMemoryPath(dbPath)) return unavailableAt(SELF_MEMORY_GUARD);
+    const sqlite = loadSqlite(env);
+    if (!sqlite) return unavailableAt(env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' ? 'ssh_memory_on_desktop' : 'node_sqlite_unavailable');
     if (dbPath === ':memory:') {
       db = new sqlite.DatabaseSync(dbPath);
-      runInTx(db, () => migrate(db, 0));
+      runInTx(db, () => { migrate(db, 0); db.exec(RUN_FACTS); });
       return Object.assign(db, { available: true, dbPath, dir: spoolDir, readOnly, spoolDir, backupDir, db });
     }
     if (!inspectRecovery && fs.existsSync(recoveryMarkerOf(dbPath))) return unavailableAt('memory_db_corrupt');
@@ -835,6 +916,7 @@ function openMemoryDb(dbPath, {
     if (verify) quickCheck(db);
     const fileIdentity = fs.statSync(dbPath, { bigint: true });
     Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
+    if (!readOnly) runInTx(db, () => db.exec(RUN_FACTS));
     if (!readOnly && existing) db.repairedInputs = require('./write.cjs').repairClaudeBackfills(db);
     if (!readOnly && drain && spoolDir && hasPending(spoolDir)) {
       const { applySpoolOperation } = require('./write.cjs');
@@ -843,6 +925,7 @@ function openMemoryDb(dbPath, {
     return db;
   } catch (error) {
     db?.close();
+    if (error.code === 'memory.unsupported_schema_version') return unavailableAt('memory_unsupported_schema_version', error);
     if (!isStorageError(error)) throw error;
     return unavailableAt(isCorruption(error) ? 'memory_db_corrupt' : 'memory_db_unavailable', error);
   }
@@ -850,6 +933,10 @@ function openMemoryDb(dbPath, {
 
 function isUnavailable(db) {
   return !db || db.available === false;
+}
+
+function hasRunFacts(db) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='run_facts'").get());
 }
 
 function syncDirectory(dir) {
@@ -860,6 +947,7 @@ function syncDirectory(dir) {
 
 let lastSpoolTime = 0, spoolSequence = 0;
 function spoolWrite(dir, op, payload, id = randomUUID()) {
+  checkSelfMemoryWrite(dir);
   const folder = path.join(dir, 'pending-writes');
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   // Keep dependent writes in order even when one process queues several in the same millisecond.
@@ -1020,7 +1108,7 @@ function projectPath(file) {
 
 module.exports = {
   SCHEMA_VERSION, FULL_COMMIT_ID, isSqliteAvailable, resolveDbPath, resolveCommitId, openMemoryDb, runInTx, spoolWrite, drainSpool, enforceSingleActiveRun,
-  acquireInitLock, archiveWrite, batchChangedPaths, bytes, checkpointMemoryWal, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
-  normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
+  acquireInitLock, archiveWrite, batchChangedPaths, bytes, checkpointMemoryWal, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError, isUnavailable, memoryError,
+  checkSelfMemoryWrite, hasRunFacts, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
   replayRecoveryWrites, rowStatement, syncDirectory, timelineId, updateRow,
 };

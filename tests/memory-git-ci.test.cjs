@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { syncNewCommits, syncGitHubCi } = require('../electron/features/memory/git-ci-sync.cjs');
@@ -12,6 +13,7 @@ const { createMemoryReader } = require('../electron/features/memory/query.cjs');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'memory-git-'));
+  initMemoryTestGit(root);
   const db = openMemoryDb(path.join(root, 'db', 'memory.db'), { spoolDir: path.join(root, 'db') });
   t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { root, db, writer: createMemoryWriter(db) };
@@ -29,7 +31,6 @@ function isolatedGit(root) {
 
 function initGit(root) {
   const git = isolatedGit(root);
-  git('init', '--quiet', '--template=');
   return (description, parent) => {
     git('add', '--all', '--', 'work');
     const tree = git('write-tree');

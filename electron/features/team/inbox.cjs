@@ -83,7 +83,7 @@ function updateWorker(team, id, patch) {
 
 // Both producers and the final empty check hold the process-owned lock, including while notify is pending.
 // The callback validates the binding; wake-up signals happen after this transaction commits.
-async function queueControl(team, id, input, notify = () => {}) {
+async function queueControl(team, id, input, notify, record) {
   const control = controlOf(input);
   return team.locked(async () => {
     const worker = team.live().find(entry => entry.id === id);
@@ -92,35 +92,29 @@ async function queueControl(team, id, input, notify = () => {}) {
     const bytes = Buffer.byteLength(inboxLine(control)), rollbackBytes = Buffer.byteLength(inboxLine(withdrawalOf(control))) + 1;
     if (size + bytes + rollbackBytes > MAX_INBOX) throw new Error('工作者收件箱已满，请稍后再试。');
     if (control.noResume) updateWorker(team, id, { closing: true });
-    try { return await recordControl(team, id, worker.title, control, notify, file); }
+    try { return await recordControl(id, control, notify, record, file); }
     catch (error) { if (control.noResume) updateWorker(team, id, { closing: false }); throw error; }
   });
 }
 
-async function recordControl(team, id, title, control, notify = () => {}, inbox) {
-  const files = [inbox, team.memory, team.memoryJsonl, team.journal].filter(Boolean);
-  const root = fs.realpathSync(team.directory);
-  for (const file of files) {
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (stat && (!stat.isFile() || stat.nlink !== 1 || !inside(root, fs.realpathSync(file)))) throw new Error('工作者收件箱不可用。');
-  }
+async function recordControl(id, control, notify, record, inbox) {
   const { id: messageId, at, type: kind = 'intervention', ...details } = control;
-  const heading = `${new Date(at).toISOString()} · owner ${kind}`;
+  const save = async fact => {
+    try { await record?.(fact); } catch { /* The sender reports a failed audit write and can proceed. */ }
+  };
+  await save({ ...details, type: kind, id, messageId, at });
   let inboxAttempted = false;
   try {
-    team.appendMemory({ at, title: heading + ' · ' + String(title).replace(/[\r\n]/g, ' '), runId: id, source: kind, text: { ...details, messageId } });
-    team.append({ ...details, type: kind, id, messageId, at });
-    await notify();
+    await notify?.();
     if (inbox) { inboxAttempted = true; fs.appendFileSync(inbox, inboxLine(control)); }
     return control;
   } catch (error) {
     // A helper may already hold an offset. Record the compensating withdrawal in the same channels.
     const withdrawn = withdrawalOf(control);
+    await save({ ...withdrawn, id, messageId });
     if (inboxAttempted) {
       try { fs.appendFileSync(inbox, '\n' + inboxLine(withdrawn)); } catch {}
     }
-    try { team.appendMemory({ at, title: heading + ' withdrawn', runId: id, source: 'withdrawn', text: { messageId, kind } }); } catch {}
-    try { fs.appendFileSync(team.journal, '\n'); team.append({ ...withdrawn, id, messageId }); } catch {}
     throw error;
   }
 }
@@ -132,7 +126,6 @@ class RunInbox {
     if (!runId(messageId) || !['queued', 'delivered', 'rejected', 'unknown'].includes(status)) throw new Error('invalid_receipt');
     await this.team.locked(() => {
       if (this.receipts.has(messageId)) return;
-      this.team.appendReceipt({ id: this.id, messageId, status, at: Date.now() });
       this.receipts.set(messageId, status);
     });
   }

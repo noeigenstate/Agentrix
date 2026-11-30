@@ -117,15 +117,56 @@ export const reasonWords = (reason: string | null | undefined) => (!reason ? nul
 
 export const routeWord = (route: string | null | undefined) => (route === 'api' ? 'API' : route === 'terminal' ? t('终端') : route === 'native' ? t('原生模式') : route === 'subscription' ? t('订阅') : t('未知'));
 
+export const isCrossCliSwitch = (state: SwitchState | null | undefined): state is SwitchState & { fromAgent: NativeAgent; toAgent: NativeAgent } =>
+  !!state?.fromAgent && !!state.toAgent && state.fromAgent !== state.toAgent;
+const agentWord = (agent: NativeAgent) => adapterOf(agent)?.manifest.label ?? agent;
+export function switchTargetWord(state: SwitchState) {
+  return isCrossCliSwitch(state) ? [agentWord(state.toAgent), state.toModel].filter(Boolean).join(' · ') : routeWord(state.target);
+}
+
+function crossCliLine(state: SwitchState) {
+  const target = switchTargetWord(state);
+  if (state.reason === '输入框里有未发送的文字') return t('输入框里有未发送的文字，发送或清空后再切换到 {target}。', { target });
+  switch (state.phase) {
+    case 'waiting-turn': return t('当前会话空闲后将交接给 {target}。', { target });
+    case 'waiting-background': return t('后台任务结束后将交接给 {target}。', { target });
+    case 'handing-off': return state.requestId ? t('旧总指挥正在写交接说明') : t('正在准备交接给 {target}。', { target });
+    case 'preparing': case 'switching': return reasonWords(state.reason) ?? t('正在启动 {target}。', { target });
+    default: return null;
+  }
+}
+
 // ── The run-mode switch ──
 // The header's line while a change is on its way to this session; null when the header has nothing to add (nothing under way, the owner's
 // question, which has its card, and a failure, which the path note tells). A reason main gives (an unsent draft in the CLI's own input) is the line.
 export function switchLine(state: SwitchState | null | undefined) {
+  if (isCrossCliSwitch(state)) return crossCliLine(state);
   const path = routeWord(state?.target);
   switch (state?.phase) {
     case 'waiting-turn': return reasonWords(state.reason) ?? t('本轮结束后切到 {path}', { path });
     case 'waiting-background': return t('等后台任务结束后再切到 {path}', { path });
     case 'preparing': case 'switching': return t('正在切到 {path}', { path });
+    default: return null;
+  }
+}
+
+function crossCliNote(state: SwitchState & { fromAgent: NativeAgent; toAgent: NativeAgent }, reason: string | null) {
+  const from = agentWord(state.fromAgent), target = switchTargetWord(state);
+  if (state.phase === 'rolling-back') return reason;
+  if (state.phase !== 'stable') return null;
+  switch (state.outcome) {
+    case 'failed': {
+      const detail = reasonWords(state.cause) || (reason === t('运行方式切换失败，已保留原会话。') ? state.cause : reason);
+      return [t('未能切换到 {target}，已保留 {from} 的原会话。', { target, from }), detail].filter(Boolean).join(' ');
+    }
+    case 'switched': {
+      const message = state.previousSession?.providerSessionId
+        ? t('已从 {from} 切换到 {target}，原对话可从历史恢复。', { target, from })
+        : t('已从 {from} 切换到 {target}。', { target, from });
+      return [message, state.handoffIncomplete && t('交接资料不完整。'), reason].filter(Boolean).join(' ');
+    }
+    case 'restored': return t('切换后的连接中断，已恢复 {from} 的原会话。', { from });
+    case 'stopped': return reason;
     default: return null;
   }
 }
@@ -137,6 +178,7 @@ export function switchLine(state: SwitchState | null | undefined) {
 export function switchNote(state: SwitchState | null | undefined) {
   if (!state) return null;
   const outcome = state.phase === 'rolling-back' ? state.outcome ?? 'failed' : state.phase === 'stable' ? state.outcome : undefined, reason = reasonWords(state.reason);
+  if (isCrossCliSwitch(state)) return crossCliNote(state, reason);
   if (outcome === 'failed') return [t('没有切换成功，仍使用 {path}', { path: routeWord(state.current) }), reason, reasonWords(state.cause) ?? state.cause].filter(Boolean).join(' · ');
   return outcome === 'switched' || outcome === 'restored' || outcome === 'stopped' ? reason : null;
 }

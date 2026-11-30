@@ -7,10 +7,11 @@ const PLACEHOLDER = /(<(?:private-key|secret|user|email|phone|id-number|ip|home|
 const EXTENSIONS = new Set(['', '.md', '.txt', '.json', '.yaml', '.yml', '.toml', '.sh', '.ps1', '.py', '.js', '.cjs', '.mjs', '.ts']);
 const MAX_BYTES = 1024 * 1024;
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const SECRET_KEY = '(?:[A-Za-z_][\\w.-]*[_-])?(?:password|passwd|pwd|secret|token|api_key|apikey|access_key|client_secret|密码|口令|密钥)';
+const SECRET_KEY = '(?:[A-Za-z_][\\w.-]*[_-])?(?:password|passwd|pwd|passphrase|secret|token|api_key|apikey|access_key|client_secret|密码|口令|令牌|密钥)';
 const SECRET_VALUE = '(?:"(?:\\\\[^\\r\\n]|[^"\\\\\\r\\n])*"|\'(?:\\\\[^\\r\\n]|[^\'\\\\\\r\\n])*\'|`[^`\\r\\n]*`|[^\\s,;#{}\\[\\]()"\'`<>]+)';
 const SECRET_ASSIGNMENT = new RegExp(`(?<![\\p{L}\\p{N}_-])(["']?${SECRET_KEY}["']?)([ \\t]*(?:=|[:：]|是)[ \\t]*)(${SECRET_VALUE})`, 'giu');
 const SECRET_ARGUMENT = new RegExp(`(--${SECRET_KEY})([ \\t]+)(${SECRET_VALUE})`, 'gi');
+const SPOKEN_SECRET = new RegExp(`(?:(\\b(?:password|passwd|passphrase))([ \\t]+is[ \\t]+)|(密码|口令)([ \\t]*))(${SECRET_VALUE})`, 'gi');
 
 function literals(values) {
   return [...new Set((values || []).filter(value => typeof value === 'string' && value.trim().length >= 3)
@@ -48,10 +49,20 @@ function scrubText(text, context = {}) {
     };
     replace(SECRET_ASSIGNMENT, 'secret', hideValue);
     replace(SECRET_ARGUMENT, 'secret', hideValue);
-    replace(/\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@<>]+:[^\s/@<>]*@/g, 'url-credentials', match => match.slice(0, match.indexOf('://') + 3) + '<user>:<secret>@');
+    replace(SPOKEN_SECRET, 'secret', (match, english, verb, chinese, space, original, at, source) => {
+      const prefix = source.slice(0, at).match(/[^\s"'(<]*$/)?.[0] || '';
+      const quoted = /^["'`]/.test(original), value = quoted ? original.slice(1, -1) : original;
+      if (/[\\/]/.test(prefix) || /[\\/@]/.test(value) || /^[\w-]+(?:\.[\w-]+)+[.!?]?$/.test(value)) return match;
+      if (!quoted && (!/^[\x21-\x7e]+$/.test(value) || /^[:=]|^[a-z]+[.!?]*$/i.test(value) || !/[\w]/.test(value))) return match;
+      return hideValue(match, english || chinese, verb ?? space, original);
+    });
+    replace(/\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/:@<>]+):[^\s/@<>]*@/g, 'url-credentials',
+      (_match, scheme, user) => scheme + (context.secretsOnly ? user : '<user>') + ':<secret>@');
     replace(/\b(Bearer[ \t]+)[A-Za-z0-9._~+\/-]+=*/gi, 'secret', (match, prefix) => prefix + '<secret>');
-    replace(/\b(?:sk-(?:(?:ant|proj)-)?[A-Za-z0-9_-]{8,}|gh[pos]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16})(?![\w-])/g, 'secret', '<secret>');
+    replace(/\b(?:sk-(?:(?:ant|proj)-)?[\w-]{8,}|gh[pos]_\w{8,}|github_pat_\w{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16})(?![\w-])/g, 'secret', '<secret>');
+    replace(/\b(?:glpat-[\w-]{20,}|AIza[\w-]{35})(?![\w-])/g, 'secret', '<secret>');
     replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![\w-])/g, 'secret', '<secret>');
+    if (context.secretsOnly) return;
     replace(/(?<![\w.!#$%&'*+/=?^`{|}~-])[A-Za-z0-9.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}(?![\w-])/g, 'email', '<email>');
     replace(/(?<![\w])\d{17}[\dX](?![\w])/gi, 'id-number', match => {
       const year = Number(match.slice(6, 10)), month = Number(match.slice(10, 12)), day = Number(match.slice(12, 14));

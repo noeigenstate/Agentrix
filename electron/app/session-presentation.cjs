@@ -58,7 +58,8 @@ function createSessionPresentation(host) {
       const note = startupNote(READING_NOTE, '{AGENTRIX_HANDOFF}', path.posix.join(project.path, 'skills'), launch, '{AGENTRIX_DISPATCH}');
       void s.terminal.request('launch-note', { sequence, note, guide: remoteGuide(launch.guide) }).catch(report);
     } else {
-      const note = startupNote(READING_NOTE, handoffFile(s.terminalId), path.join(project.path, 'skills'), launch);
+      const takingOver = s.switchPreviousHost && s.switchLaunch;
+      const note = startupNote(READING_NOTE, takingOver?.handoffFile || handoffFile(s.terminalId), path.join(project.path, 'skills'), launch, null, takingOver?.takeover);
       writeFileAtomic(s.skillNoteFile, note);
       s.skillNote = note;
     }
@@ -74,24 +75,33 @@ function createSessionPresentation(host) {
   function refreshRoutingNotes() {
     const { sessions, store, nativeSessions, routing, report, refreshRemoteRouting, tellRemoteRouting, send, t,
         updateDispatchSeats, updateBootstrapMode, tellMode, adapterOf, updateBootstrapLead, startupNote, READING_NOTE, handoffFile, path, writeFileAtomic } = host;
-    const remoteWrites = [];
-    for (const s of sessions.values()) {
+    const remoteWrites = [], reconcile = new Set();
+    for (const current of sessions.values()) {
+      const s = current.switchPreviousHost || current;
       if (s.status === 'exited') continue;
       const project = store.projects.find(project => project.id === s.projectId);
       if (!project) continue;
       const remoteSeat = project.kind === 'ssh' && adapterOf(s.agent)?.nativePolicy?.rememberModelOptions;
-      const lead = s.nativeStructured && nativeSessions && routing.leadOptions(project.id, s.agent, { remote: !!remoteSeat });
+      const info = routing.seatsInfo(project.id);
+      // Routing sets a lead's model only in conductor mode and only when the orchestrator seat is that CLI's model;
+      // otherwise the seat lookup falls back to the CLI's own default.
+      const owns = agent => info?.conductor === true && info.leadAgent === agent;
+      const moving = project.kind !== 'ssh' && info?.conductor === true && info.leadAgent && s.agent && info.leadAgent !== s.agent;
+      const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
+      const changing = state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
+      if (project.kind !== 'ssh' && (changing || moving && s.cliActive && !s.agentCommand)) reconcile.add(project.id);
+      const lead = s.nativeStructured && nativeSessions && owns(s.agent) && routing.leadOptions(project.id, s.agent, { remote: !!remoteSeat });
+      const terminalLead = remote => owns('claude') ? routing.terminalLead(project.id, { remote }) : null;
       // A running terminal conductor reads its seats once; a change rides its next prompt, as a mode switch does.
       if (!s.nativeStructured && s.agent === 'claude' && s.cliActive && project.kind !== 'ssh') {
-        const change = routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats);
+        const change = routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats, s.agent);
         if (change) { s.toldSeats = change.table; s.routingNote = change.note; }
       }
       if (lead) nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast === true }).catch(report);
       if (project.kind === 'ssh') {
         const remote = s.remoteConnection || s.terminal;
         if (remote?.request && !remote.closed) {
-          const lead = s.nativeStructured ? null : routing.terminalLead(project.id, { remote: true });
-          const info = routing.seatsInfo(project.id);
+          const lead = s.nativeStructured ? null : terminalLead(true);
           const refresh = { ...(lead ?? { seatsMap: routing.dispatchSeats(project.id) ?? {} }), conductor: info?.conductor === true };
           const update = refreshRemoteRouting(remote, refresh, info, {
             bound: () => sessions.get(s.terminalId) === s && (s.remoteConnection || s.terminal) === remote,
@@ -105,10 +115,10 @@ function createSessionPresentation(host) {
       if (s.bootstrapFile) {
         try {
           updateDispatchSeats(s.bootstrapFile, routing.dispatchSeats(project.id) ?? {});
-          if (updateBootstrapMode(s.bootstrapFile, routing.seatsInfo(project.id)?.conductor) && s.cliActive) tellMode(s, project);
+          if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive && !moving) tellMode(s, project);
         } catch (error) { report(error); }
         if (s.skillNoteFile || lead && adapterOf(s.agent)?.terminal?.hookSession) {
-          try { updateBootstrapLead(s.bootstrapFile, s.nativeStructured ? lead : routing.terminalLead(project.id)); } catch (error) { report(error); }
+          try { updateBootstrapLead(s.bootstrapFile, s.nativeStructured ? lead : terminalLead(false)); } catch (error) { report(error); }
         }
       }
       if (!s.skillNoteFile || s.cliActive) continue;
@@ -119,6 +129,7 @@ function createSessionPresentation(host) {
         s.skillNote = note;
       }
     }
+    for (const projectId of reconcile) nativeSessions?.reconcileLead?.(projectId).catch(report);
     return remoteWrites.length ? Promise.allSettled(remoteWrites) : null;
   }
 

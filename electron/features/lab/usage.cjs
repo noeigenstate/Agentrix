@@ -96,29 +96,21 @@ class LabUsage {
   }
 }
 
-function phaseEvidence(entries, calls) {
-  const callById = new Map(calls.map(call => [call.id, call]));
-  const reworkIds = new Set(entries.filter(entry => entry.type === 'skip' &&
-    /review|rework|审查|返工|修复/i.test(entry.reason || '')).map(entry => entry.id));
+// Phase times of the lead's workers, from their metered calls. Only ended calls count; the meter carries no rework
+// evidence, so that phase stays unreported and the run's rework count stays unknown.
+function phaseEvidence(workers) {
   const buckets = new Map();
-  for (const entry of entries.filter(entry => entry.type === 'end')) {
-    const call = callById.get(entry.id), kind = entry.kind || call?.kind;
-    const name = entry.role === '圆桌' || kind === 'roundtable' ? 'roundtable'
-      : kind === 'review' || entry.role === '审查' ? 'review'
-      : reworkIds.has(entry.id) ? 'rework'
-      : kind === 'investigate' || /plan|规划|架构|分析/i.test(entry.title || '') ? 'plan' : 'build';
-    const ms = finite(entry.activeMs) ? entry.activeMs : call && finite(call.startedAt) && finite(entry.time)
-      ? entry.time - call.startedAt : null;
+  for (const call of workers.filter(call => call.endedAt != null)) {
+    const name = call.role === '圆桌' || call.kind === 'roundtable' ? 'roundtable'
+      : call.kind === 'review' || call.role === '审查' ? 'review'
+      : call.kind === 'investigate' || call.role === '调查' || /plan|规划|架构|分析/i.test(call.title || '') ? 'plan' : 'build';
+    const ms = finite(call.activeMs) ? call.activeMs
+      : finite(call.startedAt) && finite(call.endedAt) ? call.endedAt - call.startedAt : null;
     if (!finite(ms)) continue;
     const phase = buckets.get(name) || { name, ms: 0, count: 0 };
     phase.ms += ms; phase.count++; buckets.set(name, phase);
   }
-  const findings = entries.filter(entry => entry.type === 'finding');
-  return {
-    phases: ['plan', 'roundtable', 'build', 'review', 'rework'].flatMap(name => buckets.has(name) ? [buckets.get(name)] : []),
-    rework: findings.length || entries.some(entry => entry.type === 'consolidate')
-      ? findings.filter(entry => entry.fixed === true).length : null,
-  };
+  return ['plan', 'roundtable', 'build', 'review'].flatMap(name => buckets.has(name) ? [buckets.get(name)] : []);
 }
 
 module.exports = { LabUsage, phaseEvidence };

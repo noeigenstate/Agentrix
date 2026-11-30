@@ -1,4 +1,3 @@
 {
-  "electron/features/native-session/host.cjs": 1,
-  "electron/features/native-session/switches.cjs": 1
+  "electron/features/native-session/host.cjs": 1
 }

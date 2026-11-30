@@ -7,9 +7,10 @@ const path = require('node:path');
 const test = require('node:test');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { importLegacyProject } = require('../electron/features/memory/import-legacy.cjs');
-const { createMemoryReader } = require('../electron/features/memory/query.cjs');
+const { createMemoryReader, listRunFacts, listWorkerSessions } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 
 function location(t) {
   const base = fs.realpathSync.native(os.tmpdir()), directory = fs.mkdtempSync(path.join(base, 'agentrix-memory-legacy-'));
@@ -24,6 +25,7 @@ function location(t) {
     }
     fs.rmSync(directory, { recursive: true, force: true });
   });
+  initMemoryTestGit(directory);
   const teamDir = path.join(directory, 'team');
   fs.mkdirSync(path.join(teamDir, 'detached'), { recursive: true });
   return { directory, teamDir };
@@ -32,6 +34,57 @@ function location(t) {
 function writeRows(file, rows) {
   fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
 }
+
+test('legacy journal imports active and rotated facts without adding them to timeline search', async t => {
+  const { teamDir } = location(t), db = openMemoryDb(':memory:');
+  const input = { v: 1, type: 'dispatch-input', id: 'role', entryId: 'first', sessionId: 'session', inputId: null, origin: 'planner', ownerMessageIds: [], at: 1 };
+  const control = { type: 'stop', id: 'role', messageId: 'msg', at: 2, extra: { raw: 'PrivateStopFixture' } };
+  const receipt = { type: 'control-receipt', id: 'role', messageId: 'msg', status: 'consumed', at: 3 };
+  const withdrawn = { type: 'withdrawn', id: 'role', messageId: 'msg', at: 4 };
+  try {
+    writeRows(path.join(teamDir, 'journal.jsonl.001.archive'), [input, control]);
+    writeRows(path.join(teamDir, 'journal.jsonl.002.archive.pending'), [receipt]);
+    writeRows(path.join(teamDir, 'journal.jsonl'), [receipt, withdrawn]);
+    assert.equal((await importLegacyProject(db, { teamDir })).run_facts, 4);
+    assert.equal((await importLegacyProject(db, { teamDir })).run_facts, 0);
+    assert.deepEqual(listRunFacts(db, { runId: 'role' }), [input, control, receipt, withdrawn]);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM timeline').get().n, 0);
+    assert.deepEqual(createMemoryReader(db).search({ query: 'PrivateStopFixture' }).items, []);
+  } finally { db.close(); }
+});
+
+test('old end rows recover only a proven provider from matching skip or meeting rows', async t => {
+  const { teamDir } = location(t), db = openMemoryDb(':memory:'), file = path.join(teamDir, 'journal.jsonl');
+  try {
+    writeRows(file, ['earlier', 'same', 'ambiguous'].map(id => ({ type: 'end', id, session: id + '-session', time: 100 })));
+    await importLegacyProject(db, { teamDir });
+    fs.appendFileSync(file, [
+      { type: 'skip', id: 'earlier', agent: 'claude' }, { type: 'meeting', id: 'same', agent: 'claude' },
+      { type: 'skip', id: 'ambiguous', agent: 'claude' }, { type: 'meeting', id: 'ambiguous', agent: 'codex' },
+      { type: 'end', id: 'new', session: 'new-session', time: 200 }, { type: 'skip', id: 'new', agent: 'claude' },
+    ].map(row => JSON.stringify(row) + '\n').join(''));
+    await importLegacyProject(db, { teamDir });
+    assert.deepEqual(listWorkerSessions(db, { agent: 'claude' }).sort(), ['earlier-session', 'new-session', 'same-session']);
+    assert.deepEqual(listWorkerSessions(db, { agent: 'codex' }), []);
+    assert.equal(db.prepare("SELECT agent FROM runs WHERE id='ambiguous'").get().agent, 'unknown');
+  } finally { db.close(); }
+});
+
+test('both legacy Markdown files are imported when JSONL has never been created', async t => {
+  const { teamDir } = location(t), db = openMemoryDb(':memory:');
+  const text = '\uFEFFProject preface\r\n\r\n## Round 1 · Storage\r\n\r\n    Indented body\r\n\r\n### 2026-01-02 12:34 · First finding\r\n\r\n- Keep this.\r\n';
+  try {
+    fs.writeFileSync(path.join(teamDir, 'memory.legacy.md'), text);
+    fs.writeFileSync(path.join(teamDir, 'memory.md'), text + '\r\n### 2026-01-03\r\n\r\n- A newer finding.\r\n');
+    assert.equal((await importLegacyProject(db, { teamDir })).timeline, 4);
+    assert.equal((await importLegacyProject(db, { teamDir })).timeline, 0);
+    const get = db.prepare('SELECT title,occurred_at FROM timeline WHERE body=?');
+    assert.equal(get.get('Project preface').occurred_at, null);
+    assert.equal(get.get('    Indented body').title, '## Round 1 · Storage');
+    assert.equal(get.get('- Keep this.').occurred_at, Date.UTC(2026, 0, 2, 12, 34));
+    assert.equal(get.get('- A newer finding.').title, '### 2026-01-03');
+  } finally { db.close(); }
+});
 
 test('both arrival orders keep one live reply for each round with repeated text and preserve distinct rounds', async t => {
   const { directory } = location(t), archiveFile = path.join(directory, 'archive.jsonl');

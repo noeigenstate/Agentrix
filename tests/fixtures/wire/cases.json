@@ -7,11 +7,26 @@
     "version": 1
   },
   {
-    "name": "legacy journal",
-    "channel": "journal",
+    "name": "historical journal end without a version",
+    "channel": "journal.jsonl",
     "kind": "envelope",
     "input": "{\"type\":\"end\",\"id\":\"run\",\"time\":12}",
     "version": 0
+  },
+  {
+    "name": "historical version one journal receipt",
+    "channel": "journal.jsonl",
+    "kind": "envelope",
+    "input": "{\"v\":1,\"type\":\"control-receipt\",\"id\":\"run\",\"messageId\":\"message\",\"status\":\"rejected\",\"reason\":\"worker_ended_before_read\",\"at\":13}",
+    "version": 1
+  },
+  {
+    "name": "historical version one memory entry",
+    "channel": "memory.jsonl",
+    "kind": "envelope",
+    "legacy": false,
+    "input": "{\"v\":1,\"type\":\"memory.entry\",\"title\":\"Historical finding\",\"text\":\"Keep this recorded observation\",\"at\":14}",
+    "version": 1
   },
   {
     "name": "intervention without a type",
@@ -30,7 +45,7 @@
   },
   {
     "name": "explicit zero is not a legacy record",
-    "channel": "journal",
+    "channel": "journal.jsonl",
     "kind": "envelope",
     "input": "{\"v\":0,\"type\":\"end\"}",
     "error": "wire.unsupported_version",

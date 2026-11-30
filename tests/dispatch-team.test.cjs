@@ -11,7 +11,7 @@ const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { run, argumentsOf, commandOf, briefOf } = require('../integration/dispatch.cjs');
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
-const { projectTeam, memoryExcerpt } = require('../electron/features/team/team.cjs');
+const { projectTeam } = require('../electron/features/team/team.cjs');
 const { createEventServer } = require('../electron/events.cjs');
 
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
@@ -20,8 +20,8 @@ const scale = Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
 const staleTime = new Date('2000-01-01T00:00:00Z');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 const json = async file => JSON.parse(await fs.readFile(file, 'utf8'));
-const memoryRows = async team => (await fs.readFile(team.memoryJsonl, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 const exists = file => sync.existsSync(file);
+const legacyFiles = names => names.filter(name => /^(?:journal|memory)\.jsonl(?:\.|$)|^memory(?:\.legacy)?\.md$/.test(name));
 const output = async running => { const result = await running.finished; await delay(30); return result; };
 async function until(predicate) {
   const end = Date.now() + 5000 * scale;
@@ -92,16 +92,45 @@ function options(cwd, extra = []) {
     '--cwd', cwd, '--brief', 'brief.md', '--out', 'answer.md', ...extra]);
 }
 
-test('team journals end metadata for every worker role', async t => {
+test('local dispatch leaves the team board and inbox without creating legacy records', async t => {
+  const f = await lab(t);
+  const running = await start(f, { answer: 'Done.\n\n## Findings for the ledger\n\n- Record this finding.\n' });
+  const result = await output(running);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const team = projectTeam(f.repo), files = await fs.readdir(team.directory);
+  assert.ok(files.includes('board') && files.includes('inbox'));
+  assert.deepEqual(await fs.readdir(team.board), []);
+  assert.deepEqual(legacyFiles(files), []);
+});
+
+test('board registration retries sharing errors and cleans up a failed temporary file', async t => {
   const f = await lab(t), team = projectTeam(f.repo, true);
-  for (const role of ['执行', '审查', '调查']) {
-    await team.finish({ role, title: 't'.repeat(400), allow: [], agent: 'codex' }, { id: randomUUID(), session: randomUUID(),
-      model: 'gpt-6.1-sol', kind: role === '审查' ? 'review' : 'core', reason: 'exit', outputTokens: 25, totalOutputTokens: 40, activeMs: 2000, answer: '', header: '' });
+  const rename = sync.renameSync;
+  let attempts, failure, persistent;
+  t.mock.method(sync, 'renameSync', (from, to) => {
+    if (path.dirname(from) === team.board && from.endsWith('.tmp') && to.endsWith('.json')) {
+      attempts++;
+      if (persistent || attempts === 1) throw Object.assign(new Error('Injected rename failure'), { code: failure });
+    }
+    return rename(from, to);
+  });
+  for (failure of ['EPERM', 'EBUSY', 'EACCES']) {
+    attempts = 0;
+    const id = randomUUID();
+    team.register(options(f.repo), id);
+    assert.equal(attempts, 2);
+    assert.equal(team.live()[0].id, id);
+    assert.deepEqual(await fs.readdir(team.board), [id + '.json']);
+    team.release(id);
   }
-  const ends = team.entries().filter(entry => entry.type === 'end');
-  assert.deepEqual(ends.map(entry => entry.role), ['执行', '审查', '调查']);
-  assert.ok(ends.every(entry => entry.title.length === 240 && entry.model === 'gpt-6.1-sol' && entry.reason === 'exit' && entry.outputTokens === 25 && entry.totalOutputTokens === 40 && entry.activeMs === 2000));
-  assert.ok(ends.every(entry => !Object.hasOwn(entry, 'meeting')));
+  for (failure of ['EPERM', 'EIO']) {
+    attempts = 0;
+    persistent = true;
+    assert.throws(() => team.register(options(f.repo), randomUUID()), { code: failure });
+    if (failure === 'EPERM') assert.ok(attempts > 1 && attempts <= 6);
+    else assert.equal(attempts, 1);
+    assert.deepEqual(await fs.readdir(team.board), []);
+  }
 });
 
 function load(file, replacements) {
@@ -134,7 +163,7 @@ test('legacy skip-meeting is ignored and other flags remain validated', async t 
   const result = await output(worker);
   assert.equal(result.code, 0, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /legacy review|roundtable/);
-  assert.deepEqual(projectTeam(f.repo).entries().map(entry => entry.type), ['end']);
+  assert.equal(f.events.find(event => event.type === 'dispatch-end')?.reason, 'exit');
 });
 
 test('worktrees share team state and outside git the helper behaves as before', async t => {
@@ -142,12 +171,12 @@ test('worktrees share team state and outside git the helper behaves as before', 
   git(f.repo, 'worktree', 'add', '--detach', second, 'HEAD');
   const team = projectTeam(f.repo, true), peer = projectTeam(second, true);
   assert.equal(team.directory, peer.directory);
-  await fs.writeFile(team.memory, 'Shared decision.\n');
-  assert.equal(await fs.readFile(peer.memory, 'utf8'), 'Shared decision.\n');
-  const [restrictedMemory] = peer.context(null, null, { readOnly: true });
-  assert.match(restrictedMemory, /cannot be read from this role.*lead can supply an entry/);
-  assert.ok(!restrictedMemory.includes(peer.memory));
-  assert.ok(team.context(null, null, { readOnly: true })[0].includes(team.memory));
+  const id = randomUUID();
+  team.register(options(f.repo), id);
+  assert.equal(peer.live()[0].id, id);
+  assert.match(peer.context(null, null)[0], /Owner of A/);
+  peer.release(id);
+  assert.deepEqual(team.live(), []);
   assert.ok(team.directory.endsWith(path.join('.git', 'agentrix')));
   assert.equal(projectTeam(f.runtime, true), null);
   const plain = await start(f, { cwd: f.runtime, edits: [['a.js', 'outside git']] });
@@ -173,9 +202,13 @@ test('a scoped build starts while a worker with overlapping scope is still runni
   assert.notEqual(entries.find(entry => entry.title === 'First').pid, (await json(first.capture)).pid);
   assert.match((await json(second.capture)).brief, /## Project tasks\n- [\da-f-]+ \| unassigned \| running \| src\/a\.js \| First/);
   for (const worker of [first, second]) await worker.release();
-  for (const worker of [first, second]) assert.equal((await output(worker)).code, 0);
+  for (const worker of [first, second]) {
+    const result = await output(worker);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+  }
   assert.deepEqual(team.live(), []);
-  assert.deepEqual(team.entries().map(entry => entry.type), ['end', 'end']);
+  assert.equal(f.events.filter(event => event.type === 'dispatch-end').length, 2);
+  assert.deepEqual(legacyFiles(await fs.readdir(team.directory)), []);
 });
 
 test('dead board entries and stale locks are removed while a live lock is respected', async t => {
@@ -234,73 +267,42 @@ test('a dead lock owner is reclaimed and a queued inbox write keeps finalization
   assert.deepEqual(await taking, [message]);
 });
 
-test('memory keeps readable rows, counts corruption, and appends after a torn final row', async t => {
+test('team context and finalization leave existing legacy files untouched', async t => {
   const f = await lab(t), team = projectTeam(f.repo, true);
-  const before = { v: 1, type: 'memory.entry', at: 1, title: 'Previously', text: 'Readable finding' };
-  const future = { ...before, v: 9, title: 'Future format' };
-  await fs.writeFile(team.memoryJsonl, JSON.stringify(before) + '\n' + JSON.stringify(future) + '\n{"v":1,"text":"torn');
-  assert.match(team.context('current', null)[0], /Skipped 2 unreadable memory rows/);
-  await team.finish({ title: 'A run', agent: 'claude' }, { id: 'run', findings: ['New finding'], header: 'Today' });
-  const [first, second, torn, appended] = (await fs.readFile(team.memoryJsonl, 'utf8')).split('\n');
-  assert.deepEqual(JSON.parse(first), before);
-  assert.deepEqual(JSON.parse(second), future);
-  assert.equal(torn, '{"v":1,"text":"torn');
-  assert.equal(JSON.parse(appended).text, '- New finding');
-  assert.match(await fs.readFile(team.memory, 'utf8'), /Generated project memory[\s\S]*Readable finding[\s\S]*New finding/);
-  await fs.appendFile(team.journal, '{"v":9,"time":100}\n');
-  assert.equal(team.journalHistory().skipped, 1);
-  assert.deepEqual(team.entries().map(entry => entry.id), ['run']);
-});
-
-test('large team logs retain complete archived rows and bounded active files', async t => {
-  const f = await lab(t), team = projectTeam(f.repo, true);
-  const memory = { v: 1, type: 'memory.entry', at: 1, title: 'Archive', text: 'm'.repeat(256 * 1024) };
-  const journal = { v: 1, type: 'incident', time: 1, text: 'j'.repeat(256 * 1024) };
-  await fs.writeFile(team.memoryJsonl, (JSON.stringify(memory) + '\n').repeat(17));
-  await fs.writeFile(team.journal, (JSON.stringify(journal) + '\n').repeat(65));
-  await team.locked(() => {
-    team.appendMemory({ title: 'New memory', text: 'new' });
-    team.append({ type: 'end', id: 'latest' });
-  });
-  for (const [file, record, bound] of [[team.memoryJsonl, memory, 4], [team.journal, journal, 16]]) {
-    const name = path.basename(file);
-    const archive = (await fs.readdir(team.directory)).find(entry => entry.startsWith(name + '.') && entry.endsWith('.archive'));
-    assert.ok(archive);
-    assert.deepEqual(JSON.parse((await fs.readFile(path.join(team.directory, archive), 'utf8')).split('\n')[0]), record);
-    assert.ok((await fs.stat(file)).size < bound * 1024 * 1024);
-  }
-  assert.equal(team.entries().at(-1).id, 'latest');
+  const names = ['journal.jsonl', 'journal.jsonl.123.archive', 'memory.jsonl', 'memory.jsonl.123.archive.pending', 'memory.legacy.md', 'memory.md'];
+  for (const name of names) await fs.writeFile(path.join(team.directory, name), 'Historic material in ' + name);
+  assert.deepEqual(team.context(null, null).map(section => section.split('\n', 1)[0]), ['# Working now', '# Repository']);
+  await team.finish({}, { findings: ['A new finding'], header: 'Today' });
+  await team.finish({ ledger: path.join(team.directory, 'memory.md') }, { findings: ['A new finding'], header: 'Today' });
+  assert.deepEqual(legacyFiles(await fs.readdir(team.directory)).sort(), names);
+  for (const name of names) assert.equal(await fs.readFile(path.join(team.directory, name), 'utf8'), 'Historic material in ' + name);
 });
 
 test('board entries leave on failed spawn and interruption', async t => {
   const f = await lab(t), team = projectTeam(f.repo, true);
   const failed = await start(f, { missing: true });
   assert.match((await output(failed)).stdout, /failed to start .*ENOENT/);
-  assert.deepEqual(team.live(), []); assert.equal(team.entries().at(-1).type, 'end');
+  assert.deepEqual(team.live(), []);
   const active = await start(f, { release: true });
   await until(() => /\[dispatch\] started /.test(active.stdout()));
   assert.equal(team.live().length, 1);
   active.child.send('SIGTERM');
   assert.match((await output(active)).stdout, /reason killed/);
-  assert.deepEqual(team.live(), []); assert.equal(team.entries().at(-1).type, 'end');
+  assert.deepEqual(team.live(), []);
+  assert.deepEqual(legacyFiles(await fs.readdir(team.directory)), []);
 });
 
-test('briefs inject the ledger first, then selected memory, live peers and bounded repository context', async t => {
+test('briefs inject the ledger first, then live peers and bounded repository context', async t => {
   const f = await lab(t), team = projectTeam(f.repo, true), id = randomUUID();
   const ledger = path.join(f.runtime, 'ledger.md'); await fs.writeFile(ledger, 'The owner chose cents.\n');
-  team.appendMemory({ title: 'Round 1 · old', text: 'obsolete' });
-  team.appendMemory({ title: 'Round 2 · Storage', text: '- Update src/a.js.' });
-  team.appendMemory({ title: '2026-01-01 12:00 · Dispatch timing · worker', text: '- Latest finding.' });
   team.register(options(f.repo, ['--allow', 'src/b.js']), id);
   for (let n = 0; n < 45; n++) await fs.writeFile(path.join(f.repo, `dirty-${String(n).padStart(2, '0')}.txt`), 'dirty');
   const text = briefOf({ cwd: f.repo, allow: ['src/a.js'], ledger }, Buffer.from('Actual dispatch task.'), team).toString();
-  assert.ok(text.indexOf('# Shared context') < text.indexOf('# Project memory'));
-  assert.ok(text.indexOf('# Project memory') < text.indexOf('# Working now'));
+  assert.ok(text.indexOf('# Shared context') < text.indexOf('# Working now'));
   assert.ok(text.indexOf('# Working now') < text.indexOf('# Repository'));
   assert.ok(text.indexOf('# Repository') < text.indexOf('# Files you may change'));
-  assert.match(text, /Dispatch timing[\s\S]*Latest finding\.[\s\S]*### Round 2 · Storage[\s\S]*src\/a\.js/);
-  assert.doesNotMatch(text, /Old preface|Round 1|obsolete/);
-  assert.ok(text.includes(team.memory)); assert.match(text, /Owner of A \(codex gpt-6.1-sol, 执行\): src\/b.js/);
+  assert.doesNotMatch(text, /# Project memory|memory\.md/);
+  assert.match(text, /Owner of A \(codex gpt-6.1-sol, 执行\): src\/b.js/);
   assert.match(text, /… and 5 more/); assert.match(text, /[a-f0-9]+ base/);
   assert.match(text, /finish_role\.findings/); assert.match(text, /# Task\n\nActual dispatch task\.$/);
   const noLedger = briefOf({ cwd: f.repo, allow: [] }, Buffer.from('Read.'), team).toString();
@@ -308,46 +310,49 @@ test('briefs inject the ledger first, then selected memory, live peers and bound
   team.release(id);
 });
 
-test('memory includes the newest two entries and matches older bodies within its byte budget', () => {
-  const entry = (day, title, body) => ({ title: `2026-01-${day} 12:00 · ${title} · worker`, text: body });
-  const older = entry('01', 'Storage', 'src/a.js and the complete old finding.');
-  const cjk = entry('02', 'Routing', '审核读取权限。');
-  const body = entry('03', 'Transport', 'Uses sharedBinder. Blue packets.\n\n' + '汉字'.repeat(1200));
-  const unrelated = entry('04', 'Database', 'Other notes.');
-  const first = entry('05', 'Quota', 'Other findings.');
-  const second = entry('06', 'Progress', 'Other facts.');
-  const all = [older, cjk, body, unrelated, first, second];
-  const excerpt = memoryExcerpt(all, { brief: 'Review sharedBinder and src/a.js for 权限规则' });
-  assert.ok(excerpt.startsWith([second, first].map(row => `### ${row.title}\n\n${row.text}`).join('\n\n')));
-  assert.match(excerpt, /Blue packets\.\n\n\[Entry truncated\]/);
-  assert.match(excerpt, /审核读取权限/);
-  assert.match(excerpt, /complete old finding/);
-  assert.doesNotMatch(excerpt, /Database|汉字/);
-  assert.ok(Buffer.byteLength(excerpt) <= 6 * 1024);
-  const largeFirst = entry('07', 'Very recent', 'a'.repeat(9000));
-  const largeSecond = entry('08', 'Latest', 'b'.repeat(9000));
-  const large = memoryExcerpt([...all, largeFirst, largeSecond]);
-  assert.match(large, /Latest[\s\S]*Entry truncated[\s\S]*Very recent[\s\S]*Entry truncated/);
+test('only regular SSH briefs without database context read a complete handoff paragraph', async t => {
+  const f = await lab(t), team = projectTeam(f.repo, true), handoff = path.join(f.runtime, 'handoff.md');
+  const first = '上次确认了输入格式。';
+  await fs.writeFile(handoff, first + '\r\n \r\n' + '未完成的段落'.repeat(700) + '\r\n\r\nDo not include this.');
+  const opts = { cwd: f.repo, agent: 'codex', allow: [] }, task = Buffer.from('Continue.');
+  const ssh = { AGENTRIX_REMOTE_ROLE_TOOLS: '1', AGENTRIX_SSH_HANDOFF_FILE: handoff };
+  const render = (changes, context) => briefOf({ ...opts, ...changes }, task, team, context).toString();
+  const title = '# Project background (from desktop handoff)';
+  assert.ok(render({}, { env: ssh }).includes(`${title}\n\n${first}\n\n# Working now`));
+  assert.ok(!render({}, { env: ssh }).includes('未完成的段落'));
+  assert.ok(!render({ small: true }, { env: ssh }).includes(title));
+  assert.ok(!render({}, { env: { AGENTRIX_SSH_HANDOFF_FILE: handoff } }).includes(title));
+  assert.ok(!render({}, { env: ssh, memoryContext: 'From the database.' }).includes(title));
+  assert.ok(!render({}, { env: { ...ssh, AGENTRIX_SSH_HANDOFF_FILE: f.runtime } }).includes(title));
+  await fs.writeFile(handoff, '长段落'.repeat(700));
+  assert.ok(!render({}, { env: ssh }).includes(title));
 });
 
-test('findings always reach memory and also reach an explicit ledger', async t => {
-  const f = await lab(t), team = projectTeam(f.repo, true), answer = 'Done.\n\n## Findings for the ledger\n\n- Shares a decision.\n';
-  const plain = await start(f, { answer });
-  await output(plain);
-  assert.match(await fs.readFile(team.memory, 'utf8'), /Shares a decision/);
+test('an SSH brief ignores a symbolic link to a handoff', async t => {
+  const f = await lab(t), handoff = path.join(f.runtime, 'handoff.md'), link = path.join(f.runtime, 'linked.md');
+  await fs.writeFile(handoff, 'Only a regular handoff belongs in the task.');
+  try { await fs.symlink(handoff, link, 'file'); }
+  catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    const lstat = sync.lstatSync;
+    t.mock.method(sync, 'lstatSync', (file, ...args) => file === link
+      ? { isFile: () => false, isSymbolicLink: () => true } : lstat(file, ...args));
+  }
+  const open = t.mock.method(sync, 'openSync');
+  const env = { AGENTRIX_REMOTE_ROLE_TOOLS: '1', AGENTRIX_SSH_HANDOFF_FILE: link };
+  const text = briefOf({ cwd: f.repo, agent: 'codex', allow: [] }, Buffer.from('Continue.'), null, { env }).toString();
+  assert.doesNotMatch(text, /Only a regular handoff|# Project background/);
+  assert.equal(open.mock.calls.some(call => call.arguments[0] === link), false);
+});
+
+test('dispatch appends findings once to an explicit ledger', async t => {
+  const f = await lab(t), answer = 'Done.\n\n## Findings for the ledger\n\n- Shares a decision.\n';
   const ledger = path.join(f.repo, 'ledger.md');
   await fs.writeFile(ledger, '# Ledger\n');
-  await output(await start(f, { answer: answer.replace('a decision', 'another decision'), ledger }));
-  assert.match(await fs.readFile(ledger, 'utf8'), /Shares another decision/);
-  assert.match(await fs.readFile(team.memory, 'utf8'), /Shares another decision/);
-  // The public write-back function is the same one used under the team's journal lock.
-  const { recordFindings } = require('../integration/dispatch.cjs');
-  assert.equal(recordFindings({ memory: team.memory, ledger }, answer, 'Both destinations'), true);
-  assert.match(await fs.readFile(ledger, 'utf8'), /Both destinations[\s\S]*Shares a decision/);
-  assert.match(await fs.readFile(team.memory, 'utf8'), /Both destinations[\s\S]*Shares a decision/);
-  const before = await fs.readFile(team.memory, 'utf8');
-  recordFindings({ memory: team.memory, ledger: team.memory }, answer, 'Once only');
-  assert.equal((await fs.readFile(team.memory, 'utf8')).slice(before.length).split('Once only').length, 2);
+  const result = await output(await start(f, { answer, ledger }));
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.equal((await fs.readFile(ledger, 'utf8')).split('Shares a decision.').length, 2);
+  assert.deepEqual(legacyFiles(await fs.readdir(projectTeam(f.repo).directory)), []);
 });
 
 test('signals during board registration, brief, snapshot and log-open prevent launch', async t => {
@@ -393,23 +398,22 @@ test('bookkeeping failures preserve worker results and never retry findings', as
   await fs.writeFile(ledger, '# Ledger\n');
   const prepared = await start(f, { ledger, answer: 'Done.\n\n## Findings for the ledger\n\n- Once per result.\n' });
   await output(prepared);
-  const team = projectTeam(f.repo), proto = Object.getPrototypeOf(team), append = proto.append, finish = proto.finish;
+  const team = projectTeam(f.repo), proto = Object.getPrototypeOf(team), append = sync.appendFileSync;
   await fs.writeFile(ledger, '# Ledger\n');
-  const before = await memoryRows(team);
   let calls = 0;
-  const failure = t.mock.method(proto, 'append', function (entry) {
-    if (entry.type === 'end') throw new Error('journal append failed');
-    return append.call(this, entry);
+  const failure = t.mock.method(sync, 'appendFileSync', function (file, ...args) {
+    if (file === ledger) {
+      calls++;
+      throw new Error('ledger append failed');
+    }
+    return append.call(this, file, ...args);
   });
-  const attempted = t.mock.method(proto, 'finish', function (...args) { calls++; return finish.apply(this, args); });
   try {
     const result = await invoke(prepared);
-    assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason exit.*WARNING: team bookkeeping failed: journal append failed/);
+    assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason exit.*WARNING: team bookkeeping failed: ledger append failed/);
     assert.equal(calls, 1);
-    const added = (await memoryRows(team)).slice(before.length);
-    assert.deepEqual(added.map(row => row.text), ['- Once per result.']);
-    assert.equal((await fs.readFile(ledger, 'utf8')).split('Once per result.').length, 2);
-  } finally { attempted.mock.restore(); failure.mock.restore(); }
+    assert.match(await fs.readFile(prepared.out, 'utf8'), /Once per result/);
+  } finally { failure.mock.restore(); }
   const busy = t.mock.method(proto, 'finish', async () => { throw new Error('Team lock is busy'); });
   try {
     const result = await invoke(prepared);

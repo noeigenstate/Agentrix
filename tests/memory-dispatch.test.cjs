@@ -10,6 +10,7 @@ const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
 const { diffStatsBetween, snapshot } = require('../electron/boundaries.cjs');
@@ -17,8 +18,10 @@ const { run, openDispatchMemory, readCodeFingerprint, startMemoryRun, startDetac
 const { DetachedRuns } = require('../integration/dispatch-outbox.cjs');
 const { readRoleBinding } = require('../integration/role-artifacts.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
+const { RunInbox } = require('../electron/features/team/inbox.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 const { exportBackupJsonl, rebuildFromBackup } = require('../electron/features/memory/backup.cjs');
+const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
 
 const exec = promisify(execFile);
 
@@ -36,7 +39,7 @@ function fixture(t, { withGit = true } = {}) {
   fs.writeFileSync(path.join(cwd, 'src/protected.js'), 'one\ntwo\n');
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const initializeGit = () => {
-    git('init', '-q', '--template=');
+    initMemoryTestGit(cwd);
     git('add', '--', 'src');
     git('-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', 'commit', '-qm', 'base');
   };
@@ -79,12 +82,12 @@ async function roleMcp(server, calls) {
   return replies;
 }
 
-async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], readOnly = false, seat, delayedModel = false, ...overrides } = {}) {
+async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], readOnly = false, seat, delayedModel = false, onEvent, ...overrides } = {}) {
   const events = [], timing = [];
   const session = randomUUID();
   let workerError, modelPrompt;
   const exitCode = await run(assignment(f, extras, allow, readOnly, seat), {
-    env: f.env, onEvent: event => events.push(event), onMemoryTiming: item => timing.push(item), ...overrides,
+    env: f.env, onEvent: event => { events.push(event); onEvent?.(event); }, onMemoryTiming: item => timing.push(item), ...overrides,
     resolveExecutable: (_agent, args) => ({ file: 'fixture-claude', args }),
     launch: (_file, args) => {
       const child = Object.assign(new EventEmitter(), {
@@ -95,13 +98,15 @@ async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], 
       const chunks = [];
       child.stdin.on('data', chunk => chunks.push(chunk));
       queueMicrotask(async () => {
+        let code = 0;
         try {
-          child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: session, ...(!delayedModel && { model: 'claude-sonnet-5-5' }) }) + '\n');
-          await work?.(server, () => child.stdout.write(JSON.stringify({ type: 'assistant', session_id: session, message: { model: 'claude-sonnet-5-5' } }) + '\n'));
+          const record = value => child.stdout.write(JSON.stringify(value) + '\n');
+          record({ type: 'system', subtype: 'init', session_id: session, ...(!delayedModel && { model: 'claude-sonnet-5-5' }) });
+          code = await work?.(server, () => record({ type: 'assistant', session_id: session, message: { model: 'claude-sonnet-5-5' } }), record) ?? 0;
         } catch (error) { workerError = error; }
         modelPrompt = Buffer.concat(chunks).toString('utf8');
         child.stdout.end(JSON.stringify({ type: 'result', session_id: session, result: 'Legacy answer' }) + '\n');
-        child.stderr.end(); child.exitCode = workerError ? 1 : 0;
+        child.stderr.end(); child.exitCode = workerError ? 1 : code;
         child.emit('exit', child.exitCode, null); child.emit('close', child.exitCode, null);
       });
       return child;
@@ -341,6 +346,27 @@ test('release regression: both brief sizes preserve owner rules and project path
   }
 });
 
+test('dispatch cards include the two newest role findings once within their UTF-8 budgets', t => {
+  const f = fixture(t), { writer } = f.connect();
+  const findings = ['Oldest observation', 'Previous handback detail', 'Matching finding for this task'];
+  for (const [index, body] of findings.entries()) {
+    writer.appendTimeline({ id: 'finding-' + index, kind: 'role_finding', speaker_kind: 'role', provenance: 'finish_role', body, occurred_at: 100 + index });
+  }
+  for (const [small, budget] of [[false, 4096], [true, 1536]]) {
+    const started = startMemoryRun({ id: randomUUID(), brief: Buffer.from('Matching finding'), env: f.env,
+      options: { cwd: f.cwd, small, title: 'Synthetic card', role: 'exec', allow: [] } });
+    try {
+      const card = started.memoryContext;
+      assert.ok(Buffer.byteLength(card) <= budget);
+      assert.match(card, /## Recent role findings\n/);
+      assert.equal(card.includes('## Related checks and fixes'), !small);
+      assert.equal(card.split(findings[1]).length, 2);
+      assert.equal(card.split(findings[2]).length, 2);
+      assert.equal(card.includes(findings[0]), false);
+    } finally { started.memory.close(); }
+  }
+});
+
 function dispatchRunId(delivery) {
   assert.equal(delivery.exitCode, 0, JSON.stringify(delivery.events));
   return delivery.events.find(event => event.type === 'dispatch.started').id;
@@ -496,7 +522,7 @@ function seedProtection(memory) {
   return { taskId, bugId };
 }
 
-test('dispatch attaches task, dependency, previous failure and protection evidence, and records handback beside the legacy journal', async t => {
+test('dispatch attaches task, dependency, previous failure and protection evidence, and records handback in SQLite', async t => {
   const f = fixture(t), memory = f.connect();
   const { taskId: upstream, bugId } = seedProtection(memory);
   const { task_id: taskId } = memory.writer.planTask({ title: 'Current task', description: 'Implement', depends_on: [upstream] });
@@ -547,7 +573,102 @@ test('dispatch attaches task, dependency, previous failure and protection eviden
   assert.equal(memory.reader.getMyTask(binding).status, 'changes_requested');
   assert.equal(memory.reader.getMyTask(binding).realized_state, 'regressed');
   assert.equal(fs.readFileSync(f.out, 'utf8'), 'Rolled into the report.');
-  assert.equal(projectTeam(f.cwd).entries().find(row => row.id === binding.runId && row.type === 'end').reason, 'exit');
+  assert.equal(saved.end_reason, 'exit');
+  assert.deepEqual(JSON.parse(saved.findings_json), ['Watch the protected calls']);
+  assert.equal(fs.existsSync(projectTeam(f.cwd).journal), false);
+});
+
+test('dispatch records input and control receipt facts and replays them after a database lock', async t => {
+  for (const busy of [false, true]) await t.test(busy ? 'busy' : 'writable', { timeout: 15000 }, async t => {
+    const f = fixture(t), memory = f.connect(), queued = Promise.withResolvers();
+    const inputId = randomUUID(), control = { id: randomUUID(), at: Date.now(), text: 'Continue with this correction' };
+    let runId, delivery;
+    try {
+      delivery = await dispatchFixture(f, [], async (server, _reportModel, record) => {
+        if (runId) return;
+        runId = server.args[2];
+        if (busy) memory.db.exec('BEGIN IMMEDIATE');
+        record({ type: 'user', uuid: inputId, message: { content: 'Task brief' } });
+        await projectTeam(f.cwd).queueControl(runId, control);
+        await queued.promise;
+      }, { onEvent: event => {
+        if (event.type === 'dispatch.intervention' && event.messageId === control.id && event.status === 'queued') queued.resolve();
+      } });
+      if (busy) {
+        assert.ok(delivery.events.some(event => event.code === 'memory_write_spooled' && event.detail === 'run_fact'));
+        const folder = path.join(memory.dir, 'pending-writes');
+        const writes = fs.readdirSync(folder).map(name => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')));
+        assert.ok(writes.some(write => write.op === 'run_fact' && write.payload.args[0].entryId === `u:${inputId}`));
+      }
+    } finally { if (memory.db.isTransaction) memory.db.exec('ROLLBACK'); }
+    assert.equal(delivery.exitCode, 0);
+    const reopened = f.connect();
+    const facts = reopened.db.prepare('SELECT fact_json FROM run_facts WHERE run_id=? ORDER BY occurred_at, rowid').all(runId)
+      .map(row => JSON.parse(row.fact_json));
+    const input = facts.find(fact => fact.type === 'dispatch-input');
+    assert.deepEqual(input, { type: 'dispatch-input', id: runId, sessionId: delivery.session, entryId: `u:${inputId}`,
+      inputId, origin: 'planner', ownerMessageIds: [], at: input.at });
+    const receipts = facts.filter(fact => fact.type === 'control-receipt');
+    assert.deepEqual(receipts.map(fact => fact.status), ['queued', 'delivered', 'consumed']);
+    assert.deepEqual(receipts.map(({ messageId, status, at }) => ({ messageId, status, at })), delivery.events
+      .filter(event => event.type === 'dispatch.intervention').map(({ messageId, status, at }) => ({ messageId, status, at })));
+    assert.equal(reopened.writer.run_fact(input).added, 0);
+  });
+});
+
+test('lab dispatch emits input and rejection facts without opening project memory', { timeout: 15000 }, async t => {
+  const f = fixture(t), queued = Promise.withResolvers(), frames = [];
+  const control = { id: randomUUID(), at: Date.now(), text: 'Retry this input' };
+  const inputId = randomUUID();
+  let runId;
+  const delivery = await dispatchFixture(f, [], async (server, _reportModel, record) => {
+    if (runId) return 1;
+    runId = server.args[2];
+    record({ type: 'user', uuid: inputId, message: { content: 'Task brief' } });
+    await projectTeam(f.cwd).queueControl(runId, control);
+    await queued.promise;
+  }, {
+    labMeter: event => {
+      frames.push(event);
+      if (event.type === 'dispatch-receipt' && event.status === 'queued') queued.resolve();
+    },
+    openMemory: () => assert.fail('Lab dispatch opened project memory'),
+  });
+  assert.equal(delivery.exitCode, 1);
+  assert.ok(frames.some(event => event.type === 'dispatch-input' && event.entryId === `u:${inputId}` && event.origin === 'planner'));
+  const rejected = frames.find(event => event.type === 'dispatch-receipt' && event.status === 'rejected');
+  assert.deepEqual(rejected, { type: 'dispatch-receipt', id: runId, messageId: control.id, status: 'rejected',
+    reason: 'worker_ended_without_resume', at: rejected.at });
+  assert.ok(Number.isSafeInteger(rejected.at));
+  assert.equal(fs.existsSync(path.join(projectTeam(f.cwd).directory, 'memory.db')), false);
+});
+
+test('the local stop command queues a control and records the same fact', async t => {
+  const f = fixture(t), memory = f.connect(), team = projectTeam(f.cwd, true), id = randomUUID();
+  team.register({ cwd: f.cwd, title: 'Fixture', role: '执行', agent: 'claude', model: 'sonnet', allow: [] }, id);
+  t.after(() => team.release(id));
+  const inbox = new RunInbox(team, id);
+  await inbox.open();
+  assert.equal(await run(['stop', id, '--cwd', f.cwd, '--reason', 'Owner cancelled', '--no-resume'], { env: f.env, stdout: { write() {} } }), 0);
+  const [control] = await inbox.take();
+  const { fact_json } = memory.db.prepare('SELECT fact_json FROM run_facts WHERE run_id=?').get(id);
+  assert.deepEqual(JSON.parse(fact_json), { type: 'stop', id, messageId: control.id, at: control.at, reason: 'Owner cancelled', noResume: true });
+  assert.equal(fs.existsSync(team.journal), false);
+});
+
+test('a local stop writes to SQLite if its memory queue cannot accept a file', async t => {
+  const f = fixture(t), memory = f.connect(), team = projectTeam(f.cwd, true), id = randomUUID();
+  team.register({ cwd: f.cwd, title: 'Fixture', role: 'build', agent: 'claude', model: 'sonnet', allow: [] }, id);
+  t.after(() => team.release(id));
+  const inbox = new RunInbox(team, id);
+  await inbox.open();
+  fs.writeFileSync(path.join(team.directory, 'pending-writes'), 'Queue unavailable');
+  const events = [];
+  const code = await run(['stop', id, '--cwd', f.cwd, '--reason', 'Planner requested'], { env: f.env, onEvent: event => events.push(event) });
+  assert.equal(code, 0);
+  const [control] = await inbox.take();
+  assert.deepEqual(memory.reader.listRunFacts({ runId: id }), [{ type: 'stop', id, messageId: control.id, at: control.at, reason: 'Planner requested' }]);
+  assert.equal(events.some(event => event.code === 'memory_write_unavailable'), false);
 });
 
 test('an unreadable database replays the handback, regression and task status together', async t => {
@@ -616,13 +737,18 @@ test('a busy database buffers handback without waiting for the write lock', asyn
 test('after Git initialization the desktop and a dispatched role continue using the standalone database', async t => {
   const f = fixture(t, { withGit: false });
   const project = { id: 'fixture', kind: 'local', path: f.cwd };
+  const standalone = resolveDbPath(f.cwd, { create: true });
+  assert.equal(standalone.isGit, false);
+  f.initializeGit();
+  const db = openMemoryDb(standalone.dbPath);
+  assert.equal(db.available, true, db.reason);
+  db.close();
   const mainMemory = createMainMemory({ userData: path.join(f.root, 'profile') });
   try {
     const write = await mainMemory.openProjectMemory(project, 'write', { entries: [
       { id: 'earlier-request', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body: 'Keep the earlier request.' },
     ] });
     assert.equal(write.available, true);
-    f.initializeGit();
     let binding;
     const output = await dispatchFixture(f, [], async server => {
       const [, , runId, folder] = server.args;
@@ -641,6 +767,9 @@ test('after Git initialization the desktop and a dispatched role continue using 
 test('SSH role MCP reports unavailable memory and still saves the old result', async t => {
   const f = fixture(t);
   f.env.AGENTRIX_REMOTE_ROLE_TOOLS = '1';
+  const handoff = path.join(f.root, 'handoff.md');
+  fs.writeFileSync(handoff, 'A prior decision from the desktop.\n');
+  f.env.AGENTRIX_SSH_HANDOFF_FILE = handoff;
   const delivery = await dispatchFixture(f, [], async server => {
     const [missing, finish] = await roleMcp(server, [
       { name: 'my_task', args: {} },
@@ -650,6 +779,7 @@ test('SSH role MCP reports unavailable memory and still saves the old result', a
     assert.deepEqual(JSON.parse(finish.result.content[0].text), { saved: true, calls: 1 });
   }, { openMemory: () => assert.fail('An SSH dispatch opened SQLite') });
   assert.equal(delivery.exitCode, 0);
+  assert.match(delivery.modelPrompt, /# Project background \(from desktop handoff\)\n\nA prior decision from the desktop\./);
   assert.equal(fs.readFileSync(f.out, 'utf8'), 'SSH role result');
   assert.equal(fs.existsSync(path.join(projectTeam(f.cwd).directory, 'memory.db')), false);
 });

@@ -6,7 +6,8 @@ const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { promptText, rememberClaudeSource } = require('../electron/prompt-queue.cjs');
-const { listClaudeSessions, encodeClaudeCwd } = require('../electron/claude-sessions.cjs');
+const { listClaudeSessions, encodeClaudeCwd, useWorkerSessions } = require('../electron/claude-sessions.cjs');
+const { createRunFacts } = require('../electron/app/run-facts.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 
@@ -23,33 +24,37 @@ test('host identities distinguish default SDK owner messages from workers and un
   assert.equal(promptText('Injection', { ...record, sessionId: owner, isMeta: true }), null);
 });
 
-test('team session identities exclude CLI workers from restore and project memory without inspecting their text', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-provenance-')); t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+function sessionFolder(t, prefix, ids) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true });
   const home = path.join(root, 'fake-home'), folder = path.join(home, 'projects', encodeClaudeCwd(root)); fs.mkdirSync(folder, { recursive: true });
-  const worker = randomUUID(), owner = randomUUID();
-  for (const id of [worker, owner]) fs.writeFileSync(path.join(folder, id + '.jsonl'), JSON.stringify({ type: 'user', sessionId: id, message: { content: 'The identical normal human text' } }) + '\n');
-  const journal = path.join(root, '.git/agentrix/journal.jsonl'); fs.mkdirSync(path.dirname(journal));
-  fs.writeFileSync(journal, JSON.stringify({ type: 'end', agent: 'claude', session: worker }) + '\n');
-  const result = await listClaudeSessions(root, null, home);
-  assert.deepEqual(result.map(row => row.id), [owner]);
+  for (const id of ids) fs.writeFileSync(path.join(folder, id + '.jsonl'), JSON.stringify({ type: 'user', sessionId: id, message: { content: 'The identical normal human text' } }) + '\n');
+  t.after(() => useWorkerSessions(async () => []));
+  return { root, home };
+}
+
+test('role sessions in the project record stay out of restore and project memory without inspecting their text or a journal', async t => {
+  const worker = randomUUID(), owner = randomUUID(), { root, home } = sessionFolder(t, 'agx-provenance-', [worker, owner]), asked = [];
+  const facts = createRunFacts({ projectOf: () => null, memory: { record() {}, async openProjectMemory(project, op, query, cwd) {
+    asked.push({ project, op, query, cwd }); return { available: true, sessions: [worker] };
+  } } });
+  useWorkerSessions(facts.workerSessions);
+  assert.equal(fs.existsSync(path.join(root, '.git/agentrix/journal.jsonl')), false);
+  assert.deepEqual((await listClaudeSessions(root, null, home)).map(row => row.id), [owner]);
+  assert.deepEqual(asked[0], { project: { kind: 'local', path: root }, op: 'worker-sessions', query: { agent: 'claude' }, cwd: root });
   const memory = require('../electron/features/agents/project-memory.cjs');
   await memory.gather(path.join(root, 'archive'), root, { claudeHome: home, codexHome: path.join(root, 'empty-codex') });
   const rounds = await memory.readArchive(path.join(root, 'archive'), root);
   assert.ok(rounds.every(row => row.session !== worker));
 });
 
-test('a worker whose end entry lacks agent stays out of the history list; owner and Codex-worker sessions do not', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-end-agent-')); t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
-  execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true });
-  const home = path.join(root, 'fake-home'), folder = path.join(home, 'projects', encodeClaudeCwd(root)); fs.mkdirSync(folder, { recursive: true });
-  const [worker, owner, codex] = [randomUUID(), randomUUID(), randomUUID()];
-  for (const id of [worker, owner, codex]) fs.writeFileSync(path.join(folder, id + '.jsonl'), JSON.stringify({ type: 'user', sessionId: id, message: { content: 'Same text' } }) + '\n');
-  const journal = path.join(root, '.git/agentrix/journal.jsonl'); fs.mkdirSync(path.dirname(journal));
-  const lines = [{ type: 'skip', id: 'w1', agent: 'claude', session: null }, { type: 'end', id: 'w1', session: worker },
-    { type: 'skip', id: 'c1', agent: 'codex', session: null }, { type: 'end', id: 'c1', session: codex }];
-  fs.writeFileSync(journal, lines.map(line => JSON.stringify(line)).join('\n') + '\n');
-  assert.deepEqual((await listClaudeSessions(root, null, home)).map(row => row.id).sort(), [owner, codex].sort());
+test('an unavailable project record still lists the sessions, hiding only roles this process saw start', async t => {
+  const [seen, owner] = [randomUUID(), randomUUID()], { root, home } = sessionFolder(t, 'agx-no-record-', [seen, owner]);
+  rememberClaudeSource(seen, 'dispatch');
+  for (const lookup of [async () => { throw new Error('memory_unavailable'); }, () => null, async () => ({ available: false })]) {
+    useWorkerSessions(lookup);
+    assert.deepEqual((await listClaudeSessions(root, null, home)).map(row => row.id), [owner]);
+  }
 });
 
 test('host owner identities survive a fresh process without a query or a transcript marker', t => {

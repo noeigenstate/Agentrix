@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { AgentSettings, ProjectTerminal, SeatsInfo } from '../../shared/types';
-import { leadRoutingScope, routingNotice, setLeadRoutingFailure, setLeadRoutingPending, trackLeadRouting, type LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
+import { leadRoutingScope, routedLead, routingNotice, setLeadRoutingFailure, setLeadRoutingPending, trackLeadRouting, type LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
 import { t } from '../../shared/i18n';
 import { screenOf, unverifiedScreenStep } from '../cli-screens/index.ts';
 import { applyLeadStep } from './lead-picker.ts';
@@ -109,7 +109,8 @@ function useLeadSync(projectId: string, terminal: ProjectTerminal, onError?: (me
     let failed = '', scope = '', previous: AgentSettings | null = null, observed: Partial<AgentSettings> = {};
     const clearFailure = () => { if (failed) { failed = ''; setLeadRoutingFailure(scope, null); } };
     const clearPending = () => setLeadRoutingPending(scope, null);
-    const target = () => seats?.conductor ? seats.leads?.[agent] : null;
+    // A seat moved to another CLI types nothing here: that CLI's default is not this conversation's target.
+    const target = () => routedLead(seats, agent).seat;
     const conversation = () => leadRoutingScope(current.current);
     const frame = (): Screen | null => {
       const screen = readScreen(id);

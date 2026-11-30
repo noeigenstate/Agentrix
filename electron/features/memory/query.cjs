@@ -3,7 +3,8 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { globRegExp } = require('../../boundaries.cjs');
-const { bytes, getRow, isCorruption, isStorageError, isUnavailable, posixPath, prefixBytes, projectPath, timelineId } = require('./db.cjs');
+const { bytes, getRow, hasRunFacts, isCorruption, isStorageError, isUnavailable, posixPath, prefixBytes, projectPath, timelineId } = require('./db.cjs');
+const { runFactTypes } = require('./write.cjs');
 
 const RESPONSE_BYTES = 12 * 1024;
 const ENTRY_BYTES = 64 * 1024;
@@ -515,6 +516,16 @@ function formatBriefFailure(check) {
   return '- Failed check ' + clip(check.command, 140) + ' | ' + clip(check.summary, 100) + codeState;
 }
 
+function formatRecentRoleFindings(db, { exclude = [], maxBytes = 800 } = {}) {
+  const heading = '## Recent role findings\n';
+  const rows = db.prepare("SELECT id,body FROM timeline WHERE kind='role_finding' AND length(trim(body))>0 ORDER BY occurred_at DESC,seq DESC LIMIT 2")
+    .all().filter(row => !exclude.includes(row.id));
+  if (!rows.length) return '';
+  const perLine = Math.min(360, Math.floor((maxBytes - bytes(heading)) / rows.length) - 3);
+  if (perLine < 8) return '';
+  return heading + rows.map(row => '- ' + clip(row.body.replace(/\s+/g, ' ').trim(), perLine)).join('\n') + '\n';
+}
+
 function buildBriefContext(db, { taskId, allow = [], brief = '', small = false, code_fingerprint } = {}) {
   const task = getRow(db, 'tasks', taskId);
   const budget = small ? 1536 : 4096;
@@ -529,6 +540,7 @@ function buildBriefContext(db, { taskId, allow = [], brief = '', small = false, 
   const scopes = [...allow, ...fromBrief];
   const rules = listActiveRules(db, scopes).map(rule => '- ' + clip(rule.title, 150) + ': ' + clip(rule.body, 650));
   const sections = [section('Your task', taskLines, small ? 720 : 960), section('Owner rules', rules, small ? 650 : 960)];
+  const matched = new Map();
   if (!small) {
     const tasks = taskBoard(db, { status: ACTIVE, include_done_limit: 0, lean: true }).tasks.filter(item => item.id !== taskId).slice(0, 12);
     sections.push(section('Project tasks', tasks.map(item => '- ' + item.id + ' | ' + (item.seat ?? 'unassigned') + ' | ' + item.status + ' | ' + item.title), 960));
@@ -545,12 +557,19 @@ function buildBriefContext(db, { taskId, allow = [], brief = '', small = false, 
     if (history.length < 3 && brief) {
       const query = brief.match(/[\p{L}\d_.-]{3,}/gu)?.slice(0, 2).join(' ');
       if (query) for (const item of search(db, { query, kinds: ['change', 'bug', 'timeline'], limit: 2 }).items) {
-        if (item.task_id !== taskId) history.push('- ' + item.title + ' | ' + item.snippet);
+        if (item.task_id === taskId) continue;
+        const line = '- ' + item.title + ' | ' + item.snippet;
+        if (item.entity_type === 'timeline') matched.set(item.entity_id, line);
+        history.push(line);
       }
     }
     sections.push(section('Related records', [...new Set(history)].slice(0, 5), 960));
   }
-  return contextResult('', sections, 'Use my_task, task_board, memory_search or file_history for details.', budget);
+  const footer = 'Use my_task, task_board, memory_search or file_history for details.';
+  const rendered = [...sections.filter(Boolean), footer].join('\n');
+  const exclude = [...matched].filter(([, line]) => rendered.includes(line)).map(([id]) => id);
+  sections.push(formatRecentRoleFindings(db, { exclude, maxBytes: budget - bytes(rendered) - 1 }));
+  return contextResult('', sections, footer, budget);
 }
 
 const conversationLabels = { owner_ask: 'Owner', orchestrator_reply: 'Orchestrator', session_input: '输入（发送者未证实）' };
@@ -569,10 +588,26 @@ function recentConversation(dialogue, budget) {
     messages.push(message);
     remaining -= bytes(message);
   }
-  return messages.length ? heading + messages.reverse().join('') : '';
+  return messages.reverse();
 }
 
-function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024 } = {}) {
+function handoffSection(title, lines, budget) {
+  if (!lines.length || budget < 8) return null;
+  const heading = '## ' + title + '\n';
+  let remaining = budget - bytes(heading);
+  const items = [];
+  for (const line of lines) {
+    if (remaining < 1) break;
+    const text = prefixBytes(line + '\n', remaining);
+    items.push(text);
+    remaining -= bytes(text);
+    if (text.length <= line.length) break;
+  }
+  if (items.length) items[items.length - 1] = items.at(-1).trimEnd() + '\n';
+  return { title, head: prefixBytes(heading, budget).trimEnd() + '\n', items };
+}
+
+function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, structured = false } = {}) {
   const budget = Math.max(0, limitOf(maxBytes, 16 * 1024, 16 * 1024, 0) - 3);
   const rules = listActiveRules(db);
   const board = taskBoard(db, { status: [...ACTIVE, 'verified', 'accepted'], include_done_limit: 5, lean: true });
@@ -586,7 +621,9 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024 } = {}
   const header = '# Project memory for ' + clip(folderLabel, 240) + '\n';
   const footer = 'Use memory_search, task_board or file_history for details.';
   let remaining = budget - bytes(header) - bytes(footer) - 1;
-  const recent = recentConversation(dialogue, Math.min(6 * 1024 - 380, remaining - 1));
+  const messages = recentConversation(dialogue, Math.min(6 * 1024 - 380, remaining - 1));
+  const recentHead = '## Recent conversation\n';
+  const recent = messages.length ? recentHead + messages.join('') : '';
   if (recent) remaining -= bytes(recent) + 1;
   const summaries = [
     ['Owner rules', rules.map(rule => '- ' + clip(rule.title, 160) + ': ' + clip(rule.body, 1000)), 3 * 1024 - 32],
@@ -598,17 +635,54 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024 } = {}
   ];
   const sections = [];
   for (const [title, lines, cap] of summaries) {
-    const part = section(title, lines, Math.min(cap, remaining - 2));
+    const budget = Math.min(cap, remaining - 2);
+    const part = structured ? handoffSection(title, lines, budget) : section(title, lines, budget);
     if (!part) continue;
     sections.push(part);
-    remaining -= bytes(part) + 1;
+    remaining -= bytes(structured ? part.head + part.items.join('') : part) + 1;
+  }
+  if (structured) {
+    if (recent) sections.push({ title: 'Recent conversation', head: recentHead, items: messages });
+    return { header, sections, empty: false };
   }
   return { ...contextResult(header, [...sections, recent], footer, budget), empty: false };
 }
 
+function listRunFacts(db, { runId, sessionId, messageIds, types, limit } = {}) {
+  if (isUnavailable(db) || db.readOnly && !hasRunFacts(db)) return [];
+  const choices = [], args = [];
+  if (typeof runId === 'string' && runId) { choices.push('run_id=?'); args.push(runId); }
+  if (typeof sessionId === 'string' && sessionId) {
+    // A control can precede session confirmation. Old facts can also outlive the corresponding run row.
+    choices.push('run_id IN (SELECT id FROM runs WHERE provider_session_id=? UNION SELECT run_id FROM run_facts WHERE provider_session_id=?)');
+    args.push(sessionId, sessionId);
+  }
+  const messages = Array.isArray(messageIds) ? messageIds.filter(id => typeof id === 'string' && id.trim()) : [];
+  if (messages.length) {
+    choices.push('message_id IN (SELECT value FROM json_each(?))');
+    args.push(JSON.stringify(messages));
+  }
+  if (!choices.length) return [];
+  let where = '(' + choices.join(' OR ') + ')';
+  if (Array.isArray(types)) {
+    const selected = runFactTypes.filter(type => types.includes(type));
+    if (!selected.length) return [];
+    where += ' AND type IN (' + placeholders(selected) + ')';
+    args.push(...selected);
+  }
+  return db.prepare('SELECT fact_json FROM run_facts WHERE ' + where + ' ORDER BY occurred_at,rowid LIMIT ?')
+    .all(...args, Number.isSafeInteger(limit) && limit >= 0 ? limit : -1).map(row => JSON.parse(row.fact_json));
+}
+
+function listWorkerSessions(db, { agent } = {}) {
+  if (isUnavailable(db) || typeof agent !== 'string' || !agent) return [];
+  return db.prepare("SELECT DISTINCT provider_session_id FROM runs WHERE agent=? AND provider_session_id<>'' ORDER BY provider_session_id")
+    .all(agent).map(row => row.provider_session_id);
+}
+
 const reads = {
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
-  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs,
+  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings,
 };
 
 function createMemoryReader(db) {
@@ -623,4 +697,4 @@ function createMemoryReader(db) {
   }]));
 }
 
-module.exports = { createMemoryReader, codeFingerprint, formatBriefFailure };
+module.exports = { createMemoryReader, codeFingerprint, formatBriefFailure, listRunFacts, listWorkerSessions };

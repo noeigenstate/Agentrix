@@ -40,6 +40,20 @@ test('workflow rules apply even with an empty file scope', t => {
   assert.match(read.buildBriefContext({ small: true }).markdown, /Keep the review order/);
 });
 
+test('role cards include the two newest findings without repeating a related search result', t => {
+  const { read, write } = memory(t);
+  for (const [index, body] of ['An older observation', 'The previous implementation finding', 'Matching text from the latest finding'].entries()) {
+    write.appendTimeline({ id: 'finding-' + index, kind: 'role_finding', speaker_kind: 'role', body, provenance: 'finish_role', occurred_at: 100 + index });
+  }
+  for (const [small, cap] of [[true, 1536], [false, 4096]]) {
+    const { markdown, bytes } = read.buildBriefContext({ small, brief: 'Matching text' });
+    assert.equal(markdown.split('Matching text from the latest finding').length, 2);
+    assert.match(markdown, /The previous implementation finding/);
+    assert.doesNotMatch(markdown, /An older observation/);
+    assert.ok(bytes <= cap);
+  }
+});
+
 test('read-only cards take module rules from paths in their task description', t => {
   const { read, write } = memory(t);
   for (const group of ['target', 'other']) write.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:' + group },

@@ -1,10 +1,11 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFile: execute } = require('node:child_process');
-const { promisify } = require('node:util');
+const { isDeepStrictEqual, promisify } = require('node:util');
 const { createHash } = require('node:crypto');
 const { batchChangedPaths, checkpointMemoryWal, getRow, insertRow, isUnavailable, projectPath, runInTx, timelineId, updateRow } = require('./db.cjs');
-const { registerLegacyReply, repairTimelineRounds } = require('./write.cjs');
+const { registerLegacyReply, repairTimelineRounds, recordRunFact, runFactRow, runFactTypes } = require('./write.cjs');
+const { MARKDOWN_VIEW, listLegacyFiles, readLegacyFile, readMarkdownEntries, generatedMemoryView } = require('./legacy-files.cjs');
 
 const exec = promisify(execute);
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -56,13 +57,18 @@ function readLines(content, summary) {
   return rows;
 }
 
-async function teamLines(dir, entries, filename, summary) {
-  if (!dir) return [];
-  const names = entries.filter(entry => entry.isFile()
-    && (entry.name === filename || entry.name.startsWith(filename + '.') && /\.archive(?:\.pending)?$/.test(entry.name)))
-    .map(entry => entry.name).sort((left, right) => left === filename ? 1 : right === filename ? -1 : left.localeCompare(right));
-  const content = await Promise.all(names.map(name => optionalRead(path.join(dir, name))));
-  return content.flatMap(text => readLines(text, summary));
+async function readTeamSources(dir, files) {
+  const sources = await Promise.all(files.map(file => readLegacyFile(dir, file)));
+  for (const source of sources) {
+    if (source.text === undefined) continue;
+    if (source.kind === 'markdown') {
+      source.lines = source.text.split(/\r?\n/).filter(line => line.trim()).length;
+    } else {
+      source.rows = readLines(source.text, source);
+      source.entries = source.lines = source.rows.length + source.malformed;
+    }
+  }
+  return sources;
 }
 
 async function detachedRows(teamDir, summary) {
@@ -109,7 +115,7 @@ function startedEvent(receipt) {
   return event?.type === 'dispatch.started' && event.id === receipt.id ? event : null;
 }
 
-function makeLegacyRun(journal, receipt, now) {
+function makeLegacyRun(journal, receipt, now, agentHint) {
   const id = journal?.id ?? receipt.id, flags = receiptArgs(receipt?.argv);
   const flag = name => flags.get(name)?.at(-1);
   const started = startedEvent(receipt), ended = endedEvent(receipt);
@@ -121,7 +127,7 @@ function makeLegacyRun(journal, receipt, now) {
   const origin = receipt ? 'legacy_detached' : 'legacy_journal';
   const title = string(journal?.title, flag('--title')) ?? 'unknown';
   const role = string(journal?.role, flag('--role')) ?? 'unknown';
-  const agent = string(ended?.agent, started?.agent, journal?.agent, flag('--agent')) ?? 'unknown';
+  const agent = string(ended?.agent, started?.agent, journal?.agent, agentHint, flag('--agent')) ?? 'unknown';
   const model = string(ended?.model, started?.model, journal?.model) ?? 'unreported';
   const allow = json(flags.get('--allow') ?? []);
   const seat = string(flag('--seat')) ?? 'unknown';
@@ -160,7 +166,12 @@ function legacyRunEvent(db, task, run, from = null) {
 }
 
 function completeImportedRun(db, existing, task, run) {
-  if (existing.origin_source === 'live' || existing.ended_at != null || run.ended_at == null) return existing;
+  if (existing.origin_source === 'live') return existing;
+  if (existing.agent === 'unknown' && run.agent !== 'unknown') {
+    updateRow(db, 'runs', existing.id, { agent: run.agent });
+    existing = { ...existing, agent: run.agent };
+  }
+  if (existing.ended_at != null || run.ended_at == null) return existing;
   const finishFields = ['ended_at', 'end_reason', 'exit_code', 'active_ms', 'input_tokens', 'cached_tokens', 'output_tokens', 'total_output_tokens'];
   const values = Object.fromEntries(finishFields.filter(field => run[field] != null).map(field => [field, run[field]]));
   if (existing.provider_session_id == null && run.provider_session_id != null) values.provider_session_id = run.provider_session_id;
@@ -174,16 +185,22 @@ function completeImportedRun(db, existing, task, run) {
   return { ...existing, ...values };
 }
 
+const isJournalEnd = row => ROLES_ENDED.has(row.type) && !!string(row.id) && (row.type === 'end' || Object.hasOwn(row, 'session'));
+
 function importRuns(db, journal, receipts, summary, now) {
-  const ends = new Map(), byRun = new Map(), bySession = new Map();
+  const ends = new Map(), hints = new Map(), byRun = new Map(), bySession = new Map();
   for (const row of journal) {
-    if (ROLES_ENDED.has(row.type) && typeof row.id === 'string' && (row.type === 'end' || Object.hasOwn(row, 'session'))) ends.set(row.id, row);
+    if (isJournalEnd(row)) ends.set(row.id, row);
+    if (['skip', 'meeting'].includes(row.type) && string(row.id) && string(row.agent) && row.agent !== 'unknown') {
+      const known = hints.get(row.id);
+      hints.set(row.id, known === undefined || known === row.agent ? row.agent : null);
+    }
   }
   const detached = new Map(receipts.map(receipt => [receipt.id, receipt]));
   summary.detached_matched = [...detached.keys()].filter(id => ends.has(id)).length;
   for (const id of new Set([...ends.keys(), ...detached.keys()])) {
     const end = ends.get(id), receipt = detached.get(id);
-    const { task, run } = makeLegacyRun(end, receipt, now);
+    const { task, run } = makeLegacyRun(end, receipt, now, hints.get(id));
     let existing = getRow(db, 'runs', id);
     if (!existing) {
       summary.tasks += insertRow(db, 'tasks', task, { duplicate: true });
@@ -212,12 +229,17 @@ function legacyTimeline(db, summary, now, row) {
   return inserted;
 }
 
+function verifyTimeline(db, summary, now, row) {
+  legacyTimeline(db, summary, now, row);
+  return getRow(db, 'timeline', row.id) ? 'mapped' : 'missing';
+}
+
 function importControl(db, summary, now, row, run) {
   const message = row.messageId;
   const details = [row.type, message, row.status ?? null, row.reason ?? null, typeof row.text === 'string' ? row.text : null];
   const id = 'legacy:control:' + hash(message ? details : row);
   const owner = row.type === 'intervention' || row.type === 'stop';
-  legacyTimeline(db, summary, now, {
+  return verifyTimeline(db, summary, now, {
     id, run, kind: row.type === 'intervention' ? 'owner_intervention' : row.type === 'stop' ? 'owner_stop' : 'legacy_memory',
     speaker_kind: owner ? 'owner' : 'unknown', occurred_at: time(row.at, row.time),
     body: typeof row.text === 'string' ? row.text : json(row), metadata_json: json(row),
@@ -228,60 +250,118 @@ function isIncident(row) {
   return row.type === 'finding' || row.type === 'incident' || ('cause' in row && 'fix' in row && !row.id);
 }
 
-function importJournal(db, summary, now, journal, links) {
-  for (const row of journal) {
-    if (RETIRED.has(row.type)) { summary.skipped++; continue; }
-    if (CONTROL.has(row.type)) { importControl(db, summary, now, row, links.byRun.get(row.id)); continue; }
-    if (isIncident(row)) {
-      const id = 'legacy:bug:' + hash(row), at = time(row.time, row.at) ?? now;
-      const bug = {
-        id, title: string(row.title, row.category, row.type) ?? 'unknown', description: json(row), found_by_kind: 'legacy',
-        severity: ['critical', 'high', 'medium', 'low'].includes(row.severity) ? row.severity : 'unknown', status: row.fixed === true ? 'fixed' : 'open',
-        attribution_evidence: 'legacy_journal_unverified', created_at: at, updated_at: at,
-      };
-      summary.bugs += insertRow(db, 'bugs', bug, { duplicate: true });
-      insertRow(db, 'bug_events', {
-        id, bug_id: id, event_kind: 'created', payload_json: json(row), actor_kind: 'legacy', occurred_at: at,
-      }, { duplicate: true });
-      continue;
+function importIncident(db, summary, now, row) {
+  const id = 'legacy:bug:' + hash(row), at = time(row.time, row.at) ?? now;
+  summary.bugs += insertRow(db, 'bugs', {
+    id, title: string(row.title, row.category, row.type) ?? 'unknown', description: json(row), found_by_kind: 'legacy',
+    severity: ['critical', 'high', 'medium', 'low'].includes(row.severity) ? row.severity : 'unknown', status: row.fixed === true ? 'fixed' : 'open',
+    attribution_evidence: 'legacy_journal_unverified', created_at: at, updated_at: at,
+  }, { duplicate: true });
+  insertRow(db, 'bug_events', {
+    id, bug_id: id, event_kind: 'created', payload_json: json(row), actor_kind: 'legacy', occurred_at: at,
+  }, { duplicate: true });
+  return getRow(db, 'bugs', id) && getRow(db, 'bug_events', id) ? 'mapped' : 'missing';
+}
+
+function importJournalRow(db, summary, now, links, row) {
+  if (RETIRED.has(row.type)) return 'retired';
+  if (runFactTypes.includes(row.type)) {
+    const projected = runFactRow(row);
+    if (!projected) return 'malformed';
+    summary.run_facts += recordRunFact(db, row).added;
+    const stored = getRow(db, 'run_facts', projected.id);
+    return stored && isDeepStrictEqual(JSON.parse(stored.fact_json), row) ? 'mapped' : 'missing';
+  }
+  if (isIncident(row)) return importIncident(db, summary, now, row);
+  const outcome = verifyTimeline(db, summary, now, {
+    id: 'legacy:jrn-entry:' + hash(row), run: links.byRun.get(row.id), occurred_at: time(row.time, row.at), title: string(row.title, row.type),
+    body: json(row),
+  });
+  return isJournalEnd(row) && !getRow(db, 'runs', row.id) ? 'missing' : outcome;
+}
+
+function importMemoryRow(db, summary, now, links, accumulated, row) {
+  if (row.v !== undefined && row.v !== 1 || typeof row.text !== 'string' && !object(row.text)) return 'malformed';
+  const at = time(row.at);
+  let run = typeof row.runId === 'string' ? links.byRun.get(row.runId) ?? getRow(db, 'runs', row.runId) : null;
+  if (CONTROL.has(row.source)) return importControl(db, summary, now, { ...row, ...(object(row.text) ? row.text : {}), id: row.runId, type: row.source }, run);
+  const finding = row.source === 'findings' || row.source === 'legacy-findings';
+  const session = row.source === 'legacy-markdown' ? SESSION.exec(row.title ?? '')?.[1] : null;
+  let joined = false;
+  if (!run && session && at != null) {
+    const hits = (links.bySession.get(session.toLowerCase()) ?? []).filter(candidate => Math.abs(candidate.when - at) <= 300_000);
+    if (hits.length === 1) { run = hits[0].run; joined = true; }
+  }
+  const known = finding && run;
+  if (known && run.origin_source !== 'live') {
+    if (!accumulated.has(run.id)) accumulated.set(run.id, new Set(JSON.parse(run.findings_json || '[]')));
+    accumulated.get(run.id).add(body(row.text));
+  }
+  return verifyTimeline(db, summary, now, {
+    id: 'legacy:mem:' + hash(row), run, kind: finding ? 'role_finding' : 'legacy_memory', speaker_kind: known ? 'role' : 'unknown',
+    speaker_seat: known ? run.seat : null, speaker_agent: known ? run.agent : null, speaker_model: known ? run.observed_model : null,
+    provider_session_id: session ?? run?.provider_session_id ?? null, title: string(row.title), body: body(row.text),
+    occurred_at: at, provenance: joined ? 'legacy_session_join' : 'legacy_import', metadata_json: json({ source: row.source ?? null }),
+  });
+}
+
+const viewProof = 'legacy.markdown_view';
+const markdownKey = (source, title, text) => hash([source, string(title), text]);
+
+function verifyGeneratedView(db, file, memory, now) {
+  if (file.name !== 'memory.md' || !file.text.startsWith(MARKDOWN_VIEW)) return false;
+  const active = memory.find(source => source.name === 'memory.jsonl');
+  const view = generatedMemoryView(active?.rows ?? [], active?.lines ?? 0);
+  if (view.text === file.text && !active?.missing) {
+    file.entries = file.mapped = view.entries;
+    mark(db, viewProof, { sha256: file.sha256, entries: view.entries }, now);
+    return true;
+  }
+  const previous = db.prepare('SELECT value FROM meta WHERE key=?').get(viewProof);
+  const proof = previous && JSON.parse(previous.value);
+  if (proof?.sha256 === file.sha256) {
+    file.entries = file.mapped = proof.entries;
+    return true;
+  }
+  if (!memory.length) return false;
+  file.entries = file.missing = 1;
+  return true;
+}
+
+function importMarkdown(db, sources, memory, importRow, now) {
+  const files = sources.filter(file => file.kind === 'markdown' && file.text !== undefined);
+  if (!files.length) return;
+  const stored = db.prepare("SELECT title,body,json_extract(metadata_json,'$.source') AS source FROM timeline WHERE kind='legacy_memory' "
+    + "AND id LIKE 'legacy:mem:%' AND json_extract(metadata_json,'$.source') IN ('legacy-markdown','legacy-preface')").all();
+  // Older importers picked different timestamps from identical headings. The heading and body retain the original text.
+  const mapped = new Set(stored.map(row => markdownKey(row.source, row.title, row.body)));
+  for (const file of files) {
+    if (verifyGeneratedView(db, file, memory, now)) continue;
+    const rows = readMarkdownEntries(file.text);
+    file.entries = rows.length;
+    for (const row of rows) {
+      const key = markdownKey(row.source, row.title, row.text);
+      const result = mapped.has(key) ? 'mapped' : importRow(row);
+      file[result]++;
+      if (result === 'mapped') mapped.add(key);
     }
-    // Keep the source evidence as well as the projected task/run fields.
-    legacyTimeline(db, summary, now, {
-      id: 'legacy:jrn-entry:' + hash(row), run: links.byRun.get(row.id), occurred_at: time(row.time, row.at), title: string(row.title, row.type),
-      body: json(row),
-    });
   }
 }
 
-function importMemory(db, summary, now, rows, links) {
+function importTeamSources(db, summary, now, sources, receipts) {
+  const journal = sources.filter(file => file.kind === 'journal'), memory = sources.filter(file => file.kind === 'memory');
+  const links = importRuns(db, journal.flatMap(file => file.rows ?? []), receipts, summary, now);
   const accumulated = new Map();
-  for (const row of rows) {
-    const at = time(row.at);
-    let run = row.runId ? links.byRun.get(row.runId) ?? getRow(db, 'runs', row.runId) : null;
-    if (CONTROL.has(row.source)) {
-      importControl(db, summary, now, { ...row, ...(object(row.text) ? row.text : {}), id: row.runId, type: row.source }, run);
-      continue;
-    }
-    const finding = row.source === 'findings' || row.source === 'legacy-findings';
-    const session = row.source === 'legacy-markdown' ? SESSION.exec(row.title ?? '')?.[1] : null;
-    let joined = false;
-    if (!run && session && at != null) {
-      const hits = (links.bySession.get(session.toLowerCase()) ?? []).filter(candidate => Math.abs(candidate.when - at) <= 300_000);
-      if (hits.length === 1) { run = hits[0].run; joined = true; }
-    }
-    const known = finding && run;
-    if (known && run.origin_source !== 'live') {
-      if (!accumulated.has(run.id)) accumulated.set(run.id, new Set(JSON.parse(run.findings_json || '[]')));
-      accumulated.get(run.id).add(body(row.text));
-    }
-    legacyTimeline(db, summary, now, {
-      id: 'legacy:mem:' + hash(row), run, kind: finding ? 'role_finding' : 'legacy_memory', speaker_kind: known ? 'role' : 'unknown',
-      speaker_seat: known ? run.seat : null, speaker_agent: known ? run.agent : null, speaker_model: known ? run.observed_model : null,
-      provider_session_id: session ?? run?.provider_session_id ?? null, title: string(row.title), body: body(row.text),
-      occurred_at: at, provenance: joined ? 'legacy_session_join' : 'legacy_import', metadata_json: json({ source: row.source ?? null }),
-    });
-  }
+  const importRow = row => importMemoryRow(db, summary, now, links, accumulated, row);
+  for (const file of journal) for (const row of file.rows ?? []) file[importJournalRow(db, summary, now, links, row)]++;
+  for (const file of memory) for (const row of file.rows ?? []) file[importRow(row)]++;
+  importMarkdown(db, sources, memory, importRow, now);
   for (const [id, findings] of accumulated) updateRow(db, 'runs', id, { findings_json: json([...findings]) });
+  for (const file of sources) {
+    summary.skipped += file.retired;
+    summary.malformed += file.malformed;
+    summary.unprojected += file.missing;
+  }
 }
 
 function archiveChecks(db, summary, now, round, rawId, at) {
@@ -445,37 +525,36 @@ function mark(db, key, value, at) {
     .run(key, json(value), at);
 }
 
-async function importLegacyProject(db, { teamDir, archiveFile, repoRoot, archiveRoot = repoRoot, execFile = exec } = {}) {
+async function importLegacyProject(db, { teamDir, teamFiles, archiveFile, repoRoot, archiveRoot = repoRoot, execFile = exec } = {}) {
   const start = performance.now(), now = Date.now();
   const summary = {
     tasks: 0, runs: 0, bugs: 0, timeline: 0, changes: 0, change_files: 0, checks: 0, git_commits: 0,
-    detached_matched: 0, skipped: 0, malformed: 0, unprojected: 0, took_ms: 0,
+    detached_matched: 0, skipped: 0, malformed: 0, unprojected: 0, run_facts: 0, files: [], took_ms: 0,
   };
   if (isUnavailable(db)) return { ...summary, available: false, reason: db?.reason ?? 'memory_db_unavailable' };
   if (!teamDir && !archiveFile && !repoRoot) return summary;
-  const entries = await directoryOf(teamDir);
   const previous = db.prepare("SELECT value FROM meta WHERE key='legacy.git_head'").get()?.value;
-  const [journal, memory, receipts, archive, git] = await Promise.all([
-    teamLines(teamDir, entries, 'journal.jsonl', summary), teamLines(teamDir, entries, 'memory.jsonl', summary),
+  const [sources, receipts, archive, git] = await Promise.all([
+    (teamFiles ? Promise.resolve(teamFiles) : listLegacyFiles(teamDir)).then(files => readTeamSources(teamDir, files)),
     detachedRows(teamDir, summary), optionalRead(archiveFile), gitHistory(execFile, repoRoot, previous ? JSON.parse(previous) : null),
   ]);
   const rounds = readLines(archive, summary);
   runInTx(db, () => {
-    const links = importRuns(db, journal, receipts, summary, now);
-    importJournal(db, summary, now, journal, links);
-    importMemory(db, summary, now, memory, links);
+    importTeamSources(db, summary, now, sources, receipts);
     batchChangedPaths(db, indexed => {
       importArchive(db, summary, now, rounds, archiveRoot, indexed);
       importGit(db, summary, git, indexed);
     });
     if (git.head) mark(db, 'legacy.git_head', git.head, now);
     mark(db, 'legacy.watermark', {
-      journal: journal.length, memory: memory.length, detached: receipts.length, rounds: rounds.length,
+      journal: sources.filter(file => file.kind === 'journal').reduce((count, file) => count + (file.rows?.length ?? 0), 0),
+      memory: sources.filter(file => file.kind === 'memory').reduce((count, file) => count + (file.rows?.length ?? 0), 0),
+      detached: receipts.length, rounds: rounds.length,
       skipped: summary.skipped, malformed: summary.malformed, unprojected: summary.unprojected,
     }, now);
   });
   checkpointMemoryWal(db);
-  return { ...summary, took_ms: performance.now() - start };
+  return { ...summary, files: sources.map(({ rows, text, ...file }) => file), took_ms: performance.now() - start };
 }
 
 module.exports = { importLegacyProject };

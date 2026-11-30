@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -31,8 +31,7 @@ test('each native provider gets a fresh database handoff before start and /new',
   const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'memory-handoff-'));
   const project = { id: 'project', kind: 'local', path: path.join(root, 'work') };
   fs.mkdirSync(project.path);
-  execFileSync('git', ['init', '--quiet', '--template='], { cwd: project.path, windowsHide: true,
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'unused-global-config') } });
+  initMemoryTestGit(project.path);
   const sessions = new Map(), memory = createMainMemory({ userData: root });
   t.after(async () => { await memory.flush(); fs.rmSync(root, { recursive: true, force: true }); });
   const { handoffFile, refreshHandoff } = createProjectHandoff({ app: { getPath: () => root }, memory, sessions });
@@ -87,6 +86,7 @@ test('handoff imports archive replies written after the first handoff', async t 
   const base = fs.realpathSync.native(os.tmpdir()), root = fs.mkdtempSync(path.join(base, 'memory-handoff-late-'));
   const project = { id: 'example', kind: 'local', path: path.join(root, 'work') };
   fs.mkdirSync(project.path);
+  initMemoryTestGit(project.path);
   const memory = createMainMemory({ userData: root });
   t.after(async () => {
     await memory.flush();
@@ -116,8 +116,7 @@ test('reopening a previously imported archive fills in absolute project paths on
     assert.equal(path.dirname(fs.realpathSync.native(profile)), base);
     fs.rmSync(profile, { recursive: true, force: true });
   });
-  execFileSync('git', ['init', '--quiet', '--template='], { cwd: root, windowsHide: true, stdio: 'pipe',
-    env: { ...process.env, GIT_CEILING_DIRECTORIES: base, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(profile, 'unused-config') } });
+  initMemoryTestGit(root);
   const project = { id: 'example', kind: 'local', path: fs.realpathSync.native(root) };
   const folder = process.platform === 'win32' ? project.path.toLowerCase() : project.path;
   const archive = createHash('sha1').update(folder).digest('hex').slice(0, 20) + '.jsonl';

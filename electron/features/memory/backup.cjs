@@ -4,8 +4,8 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
-  SCHEMA_VERSION, acquireInitLock, batchChangedPaths, bytes, checkpointMemoryWal, drainSpool, enforceSingleActiveRun, insertRow,
-  isUnavailable, memoryError, normalizeTimelineKind, openMemoryDb, quickCheck, recoveryMarkerOf, replayRecoveryWrites, runInTx, syncDirectory,
+  SCHEMA_VERSION, acquireInitLock, batchChangedPaths, bytes, checkpointMemoryWal, checkSelfMemoryWrite, drainSpool, enforceSingleActiveRun, insertRow,
+  hasRunFacts, isUnavailable, memoryError, normalizeTimelineKind, openMemoryDb, quickCheck, recoveryMarkerOf, replayRecoveryWrites, runInTx, syncDirectory,
 } = require('./db.cjs');
 const { applySpoolOperation, createMemoryWriter, repairTimelineRounds, repairClaudeBackfills } = require('./write.cjs');
 const { importLegacyProject } = require('./import-legacy.cjs');
@@ -20,7 +20,9 @@ const TABLES = [
 const invalidBackup = () => memoryError('memory.invalid_backup', 'Memory backup is incomplete or invalid');
 
 function* snapshot(db) {
-  yield { format: FORMAT, version: SCHEMA_VERSION };
+  // 1.6.8 accepts extra header fields and includes them in its checksum. Its table rows use a fixed list.
+  const runFacts = hasRunFacts(db) ? db.prepare('SELECT * FROM run_facts ORDER BY rowid').all() : [];
+  yield { format: FORMAT, version: SCHEMA_VERSION, ...(runFacts.length ? { runFacts } : {}) };
   for (const table of TABLES) {
     for (const row of db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').iterate()) yield { table, row };
   }
@@ -36,6 +38,10 @@ function readBackup(text, apply) {
     if (version === undefined) {
       if (record?.format !== FORMAT || !Number.isInteger(record.version) || record.version < 1 || record.version > SCHEMA_VERSION) throw invalidBackup();
       version = record.version;
+      if (record.runFacts !== undefined) {
+        if (version !== 5 || !Array.isArray(record.runFacts)) throw invalidBackup();
+        if (apply) for (const row of record.runFacts) apply({ table: 'run_facts', row }, version);
+      }
     } else if (typeof record?.sha256 === 'string') {
       if (record.rows !== rows || digest.digest('hex') !== record.sha256) throw invalidBackup();
       footerRead = true;
@@ -103,7 +109,6 @@ async function pruneRecoveryWrites(spoolDir, current, previous) {
 }
 
 async function withBackupLock(dir, action) {
-  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
   const deadline = Date.now() + 15_000;
   let unlock;
   while (!unlock) {
@@ -115,7 +120,7 @@ async function withBackupLock(dir, action) {
   try { return await action(); } finally { unlock(); }
 }
 
-async function writeBackup(db, backupDir) {
+async function writeBackup(db, backupDir, pruneRecovery) {
   if (isUnavailable(db) || !backupDir) throw memoryError('memory.backup_unavailable', 'Memory backup has no open database or destination');
   const file = path.join(backupDir, CURRENT), temporary = file + '.' + randomUUID() + '.tmp';
   const source = db.dbPath === ':memory:' ? db : openMemoryDb(db.dbPath, { readOnly: true });
@@ -151,7 +156,7 @@ async function writeBackup(db, backupDir) {
     await fsp.rename(temporary, file);
     syncDirectory(backupDir);
     // A receipt is still needed if recovery has to start from the retained older snapshot.
-    if (db.spoolDir && db.backupDir && path.resolve(backupDir) === path.resolve(db.backupDir)) {
+    if (pruneRecovery && db.spoolDir && db.backupDir && path.resolve(backupDir) === path.resolve(db.backupDir)) {
       await pruneRecoveryWrites(db.spoolDir, receipts, previous);
     }
     return { file, rows, writeSeq };
@@ -163,11 +168,15 @@ async function writeBackup(db, backupDir) {
 
 const exportsByDirectory = new Map();
 
-function exportBackupJsonl(db, backupDir = db?.backupDir) {
-  if (!backupDir) return writeBackup(db, backupDir);
+function exportBackupJsonl(db, backupDir = db?.backupDir, { pruneRecovery = true } = {}) {
+  if (!backupDir) return writeBackup(db, backupDir, pruneRecovery);
   const key = path.resolve(backupDir);
   const previous = exportsByDirectory.get(key);
-  const job = (previous ?? Promise.resolve()).catch(() => {}).then(() => withBackupLock(backupDir, () => writeBackup(db, backupDir))).then(result => {
+  const job = (previous ?? Promise.resolve()).catch(() => {}).then(() => {
+    if (db?.dbPath) checkSelfMemoryWrite(db.dbPath);
+    if (pruneRecovery && db?.spoolDir) checkSelfMemoryWrite(db.spoolDir);
+    return withBackupLock(backupDir, () => writeBackup(db, backupDir, pruneRecovery));
+  }).then(result => {
     checkpointMemoryWal(db);
     return result;
   }).finally(() => {
@@ -178,7 +187,7 @@ function exportBackupJsonl(db, backupDir = db?.backupDir) {
 }
 
 function restoreRows(db, text) {
-  const columns = Object.fromEntries(TABLES.map(table => [table, db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name)]));
+  const columns = Object.fromEntries([...TABLES, 'run_facts'].map(table => [table, db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name)]));
   return runInTx(db, () => {
     db.exec('PRAGMA defer_foreign_keys = ON; DROP INDEX idx_runs_active_task');
     let count, backupVersion;
@@ -290,7 +299,9 @@ async function rebuild(dbPath, backupDir, legacyOpts) {
   }
 }
 
-function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
+async function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
+  checkSelfMemoryWrite(dbPath);
+  if (legacyOpts.spoolDir) checkSelfMemoryWrite(legacyOpts.spoolDir);
   return withBackupLock(backupDir, () => rebuild(dbPath, backupDir, legacyOpts));
 }
 

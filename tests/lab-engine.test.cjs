@@ -105,13 +105,6 @@ function fakeDispatchModule(settingsFile, helperFormat) {
         { encoding: 'utf8', timeout: 15000 });
       if (result.status !== 0) throw new Error(result.stdout + result.stderr);
       tell({ kind: 'nested', output: result.stdout });
-      const childId = result.stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.ended').id;
-      const journal = path.join(cwd, '.git/agentrix'); fs.mkdirSync(journal, { recursive: true });
-      fs.writeFileSync(path.join(journal, 'journal.jsonl'), [
-        { type: 'end', id: 'plan', kind: 'investigate', activeMs: 120 },
-        { type: 'end', id: childId, role: '执行', activeMs: 2000 },
-        { type: 'end', id: 'review', role: '审查', activeMs: 200 },
-      ].map(entry => JSON.stringify(entry)).join('\n'));
     }
     const code = process.env.LAB_FAKE_EARLY_EXIT === 'yes' ? 'process.exit(0);\n'
       : 'module.exports = ' + (config.model === 'gpt-6.1-sol' || orchestrated ? 3 : 2) + ';\n';
@@ -359,10 +352,9 @@ isolatedTest('all four arms include nested usage, phase evidence and cleanup of 
   assert.deepEqual(states, ['passed', 'failed', 'passed', 'failed']);
   assert.ok(Math.abs(orchestrated.costUsd - 0.12) < 1e-8); assert.equal(orchestrated.outputTokens, 150);
   assert.equal(orchestrated.rework, null);
-  assert.deepEqual(orchestrated.phases.map(phase => phase.name), ['plan', 'build', 'review']);
+  assert.deepEqual(orchestrated.phases, [{ name: 'build', ms: 2000, count: 1 }], 'only the metered nested worker, not the lead or blind review');
   const folder = await fs.realpath(path.join(f.userData, 'lab', id, 'runs', orchestrated.id));
-  const journal = (await fs.readFile(path.join(folder, 'artifacts/journal.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.ok(journal.every(entry => entry.type === 'end'));
+  await assert.rejects(fs.lstat(path.join(folder, 'artifacts/journal.jsonl')), { code: 'ENOENT' });
   const workerCwd = path.join(folder, 'workspaces/workers/a');
   const events = (await fs.readFile(path.join(folder, 'artifacts/events.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   const worker = events.find(event => event.type === 'dispatch-start' && event.cwd === workerCwd);
@@ -497,14 +489,16 @@ test('hidden test restoration rejects linked parent directories and files', asyn
   await assert.rejects(restoreTests(f.projectPath, destination, f.task), /链接/);
 });
 
-test('phase measurements use journal evidence and leave unreported rework unknown', () => {
-  const entries = [{ type: 'end', id: 'plan', kind: 'investigate', activeMs: 120 },
-    { type: 'end', id: 'meet', role: '圆桌', activeMs: 50 }, { type: 'end', id: 'build', role: '执行', activeMs: 1000 },
-    { type: 'end', id: 'review', role: '审查', activeMs: 200 }, { type: 'skip', id: 'fix', reason: 'review follow-up' },
-    { type: 'end', id: 'fix', role: '执行', activeMs: 100 }, { type: 'finding', fixed: true }];
-  const result = phaseEvidence(entries, []);
-  assert.deepEqual(result.phases.map(phase => [phase.name, phase.ms]), [['plan', 120], ['roundtable', 50], ['build', 1000], ['review', 200], ['rework', 100]]);
-  assert.equal(result.rework, 1); assert.deepEqual(phaseEvidence([], []), { phases: [], rework: null });
+test('phase measurements use metered worker calls and report no rework phase', () => {
+  const calls = [{ id: 'plan', role: '执行', kind: 'investigate', activeMs: 120, startedAt: 1, endedAt: 500 },
+    { id: 'design', role: '执行', kind: 'core', title: 'Plan the interfaces', startedAt: 1000, endedAt: 1030 },
+    { id: 'meet', role: '圆桌', activeMs: 50, endedAt: 2 }, { id: 'build', role: '执行', kind: 'core', activeMs: 1000, endedAt: 3 },
+    { id: 'fix', role: '执行', kind: 'core', activeMs: 100, endedAt: 4 },
+    { id: 'review', role: '审查', kind: 'review', activeMs: 200, endedAt: 5 },
+    { id: 'running', role: '执行', kind: 'core', activeMs: 9000, startedAt: 1 }, { id: 'unmeasured', role: '执行', endedAt: 6 }];
+  assert.deepEqual(phaseEvidence(calls).map(phase => [phase.name, phase.ms, phase.count]),
+    [['plan', 150, 2], ['roundtable', 50, 1], ['build', 1100, 2], ['review', 200, 1]]);
+  assert.deepEqual(phaseEvidence([]), []);
 });
 
 test('persisted running experiments are stopped on reload and store ids cannot escape userData', async t => {

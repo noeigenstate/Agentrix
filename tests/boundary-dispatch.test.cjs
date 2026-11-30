@@ -170,7 +170,7 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
 
 // Main's event loop also serves the pipe, the window and every terminal: a synchronous Git call for a team lookup stalled the control
 // registration past the helper's wait, so a worker lost its account name. Main asks locateTeam; only the helper keeps projectTeam.
-test('main, the control channel and the sub-agent view ask the team without a synchronous Git call', () => {
+test('main, the control channel and the sub-agent view make no synchronous Git team lookup', () => {
   const files = ['electron/main.cjs', 'electron/features/agents/dispatch-control.cjs', 'electron/features/agents/subagent-feed.cjs'];
   const syncLookups = new Set(['projectTeam', 'execFileSync', 'execSync', 'spawnSync']);
   for (const file of files) {
@@ -185,9 +185,4 @@ test('main, the control channel and the sub-agent view ask the team without a sy
   }
   const intake = syntax('electron/features/agents/dispatch-intake.cjs');
   assert.ok(nodes(intake, node => ts.isPropertyAccessExpression(node) && node.name.text === 'locateTeam').length);
-  const feed = syntax('electron/features/agents/subagent-feed.cjs');
-  const calls = nodes(feed, node => ts.isCallExpression(node) && ts.isIdentifier(node.expression));
-  const imports = calls.filter(node => node.expression.text === 'require').map(node => node.arguments[0].text);
-  assert.ok(imports.includes('../team/team-locate.cjs'), 'the sub-agent view asks the asynchronous lookup');
-  assert.ok(calls.some(node => node.expression.text === 'locateTeam'));
 });

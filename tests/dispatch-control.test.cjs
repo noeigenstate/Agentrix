@@ -6,10 +6,13 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createDispatchControl, connectDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { createInterventions } = require('../electron/features/agents/interventions.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
+const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
+const { createRunFacts } = require('../electron/app/run-facts.cjs');
 const { run, locateCodex } = require('../integration/dispatch.cjs');
 
 // The registration protocol over real Node streams, without opening a named pipe.
@@ -264,7 +267,7 @@ for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${actio
   const lifetime = resources(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-native-dispatch-'))), repo = path.join(root, 'repo'); fs.mkdirSync(repo);
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
-  execFileSync('git', ['init', '-q'], { cwd: repo, windowsHide: true });
+  initMemoryTestGit(repo);
   const team = projectTeam(repo, true), bootstrap = path.join(root, 'bootstrap.json'), brief = path.join(root, 'brief.md'), out = path.join(root, 'answer.md');
   fs.writeFileSync(brief, 'Synthetic task');
   const bin = path.join(root, 'bin');
@@ -305,14 +308,29 @@ for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${actio
     assert.equal(fs.readFileSync(out, 'utf8'), 'final answer'); return;
   }
   const id = /\[dispatch\] started ([\w-]+)/.exec(stdout)[1];
+  const project = { kind: 'local', path: repo };
+  const memory = createMainMemory({ userData: path.join(root, 'profile') });
+  lifetime.defer('flush project memory', () => memory.flush());
+  const facts = createRunFacts({ memory, projectOf: () => project });
   const api = createInterventions({ resolve: () => ({ terminalId: 't', callId: `dispatch:${id}`, parentSessionId: 'planner', confirmed: true,
     route: 'dispatch', runId: id, title: 'Synthetic native', cwd: repo, projectPath: repo, local: true }),
-    sendParentPrompt: () => assert.fail('planner paste'), pushControl: control.pushControl });
+    facts, pushControl: control.pushControl });
   const receipt = action === 'intervene' ? await api.interveneAgent('t', `dispatch:${id}`, 'Owner correction') : await api.stopAgent('t', `dispatch:${id}`);
   assert.ok((action === 'intervene' ? ['delivered', 'consumed'] : ['delivered']).includes(receipt.status));
   assert.equal(await result, action === 'intervene' ? 0 : 1);
   if (action === 'intervene') assert.equal(fs.readFileSync(out, 'utf8'), 'Owner correction');
   assert.match(stdout, /intervention .* (?:delivered|consumed)/); assert.doesNotMatch(stdout, /fallback|resume failed/);
-  const replies = fs.readFileSync(team.memoryJsonl, 'utf8').trimEnd().split('\n').map(JSON.parse);
-  assert.ok(replies.some(row => row.source === 'control-receipt' && row.runId === id && ['delivered', 'consumed'].includes(row.text.status)));
+  const stored = await memory.openProjectMemory(project, 'run-facts', { runId: id });
+  assert.equal(stored.available, true);
+  const replies = stored.facts.filter(fact => fact.type === 'control-receipt' && fact.messageId === receipt.id);
+  assert.ok(replies.some(fact => ['delivered', 'consumed'].includes(fact.status)));
+  const controlType = action === 'intervene' ? 'intervention' : 'stop';
+  assert.ok(stored.facts.some(fact => fact.type === controlType && fact.messageId === receipt.id));
+  if (action === 'intervene') {
+    const input = stored.facts.find(fact => fact.type === 'dispatch-input' && fact.inputId === receipt.id);
+    assert.equal(input?.origin, 'owner');
+    assert.deepEqual(input.ownerMessageIds, [receipt.id]);
+    assert.ok(input.sessionId && !Object.hasOwn(input, 'text'));
+  }
+  assert.deepEqual(fs.readdirSync(team.directory).filter(name => /^(?:journal\.jsonl|memory\.(?:jsonl|md|legacy\.md))/.test(name)), []);
 });

@@ -372,6 +372,61 @@ test('generic references and the runner use the provider context and bind the br
   assert.equal(invalid.state, 'error'); assert.match(invalid.error, /评分结果/);
 });
 
+test('an orchestrated run times its phases from metered workers when the sandbox has no journal.jsonl', async t => {
+  const root = await temporary(t), id = randomUUID(), controller = new AbortController();
+  const provider = fakeProvider('oss', {
+    prepare: async (_task, _scope, ctx) => {
+      const cwd = path.join(ctx.workspaceRoot, 'task'); await fs.mkdir(cwd);
+      await fs.writeFile(path.join(cwd, 'value.py'), 'value = 0\n');
+      return tools.files(cwd, { signal: ctx.signal });
+    },
+  });
+  provider.review = 'diff';
+  provider.reference = async () => ({ diffFiles: ['value.py'] });
+  const { ended } = require('./helpers/dispatch-events.cjs');
+  const sessionFactory = settings => ({ ...settings, controller: new AbortController(), nodePath: process.execPath,
+    privateDirectory: path.join(root, 'private'), publicHelper: '/fake-helper', control: path.join(settings.workspaceRoot, 'control'),
+    async start() { await fs.mkdir(this.control, { recursive: true }); },
+    async root(args, options) {
+      const value = name => args[args.indexOf(name) + 1], auth = { projectId: this.usage.projectId, sessionKey: this.usage.key };
+      const call = (callId, fields) => {
+        this.usage.accept({ ...auth, type: 'dispatch-start', id: callId, startedAt: 1, ...fields });
+        this.usage.accept({ ...auth, type: 'dispatch-end', id: callId, model: fields.model, reportedCostUsd: 0.01, endedAt: 2,
+          activeMs: fields.activeMs });
+      };
+      const model = 'claude-opus-5-5';
+      if (options.review) call('blind', { role: '审查', kind: 'review', cwd: value('--cwd'), model, activeMs: 7000 });
+      else {
+        this.usage.accept({ ...auth, type: 'dispatch-start', id: 'lead', role: '执行', kind: 'core', cwd: value('--cwd'), model, startedAt: 1 });
+        call('plan', { role: '调查', kind: 'investigate', model, activeMs: 300 });
+        call('build', { role: '执行', kind: 'core', title: 'Build the change', model, activeMs: 2000 });
+        call('check', { role: '审查', kind: 'review', model, activeMs: 400 });
+        this.usage.accept({ ...auth, type: 'dispatch-end', id: 'lead', model, reportedCostUsd: 0.01, endedAt: 3, activeMs: 9000 });
+      }
+      await fs.writeFile(value('--out'), options.review ? '{"issues":0}' : 'fixture answer');
+      const event = ended(options.review ? 'blind' : 'lead', 'exit', { agent: 'claude', model });
+      options.onEvent(event);
+      return { code: 0, stdout: JSON.stringify(event) + '\n', stderr: '' };
+    },
+    async close() {},
+  });
+  const context = { tools, getProjects: () => [], credential: () => null, platform: process.platform,
+    t: text => text, signal: controller.signal, cacheDirectory: path.join(root, 'cache') };
+  const common = { provider, scope: {}, context, signal: controller.signal, sessionFactory, socketDirectory: root,
+    env: { ...cleanEnvironment(), CODEX_HOME: path.join(root, 'codex'), CLAUDE_CONFIG_DIR: path.join(root, 'claude') },
+    task: provider.tasks[0], prices: { models: {} } };
+  const reference = await validateReference(common), directory = path.join(root, 'runs', id);
+  const result = await runTask({ ...common, reference, run: { id, arm: 'orchestrated' }, directory });
+  assert.equal(result.state, 'passed', JSON.stringify(result)); assert.equal(result.reviewIssues, 0);
+  assert.deepEqual(result.phases, [{ name: 'plan', ms: 300, count: 1 }, { name: 'build', ms: 2000, count: 1 },
+    { name: 'review', ms: 400, count: 1 }], 'workers only: neither the lead nor the blind review is a phase');
+  assert.equal('rework' in result, false, 'rework stays unknown without evidence');
+  assert.ok(Math.abs(result.costUsd - 0.05) < 1e-9, 'cost still covers every metered call');
+  await assert.rejects(fs.lstat(path.join(directory, 'artifacts/journal.jsonl')), { code: 'ENOENT' });
+  const measured = JSON.parse(await fs.readFile(path.join(directory, 'artifacts/measurements.json'), 'utf8'));
+  assert.equal('skippedJournalRows' in measured, false);
+});
+
 test('the history provider conforms and restores its real Node tests over an isolated Git snapshot', { timeout: 45000 }, async t => {
   const root = await temporary(t), projectPath = path.join(root, 'project'), cache = path.join(root, 'cache');
   await fs.mkdir(path.join(projectPath, 'src'), { recursive: true }); await fs.mkdir(path.join(projectPath, 'tests'));

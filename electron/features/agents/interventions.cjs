@@ -1,10 +1,21 @@
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { projectTeam } = require('../team/team.cjs');
-const { validText, runId } = require('../team/inbox.cjs');
+const { controlOf, recordControl, validText, runId } = require('../team/inbox.cjs');
 
-function createInterventions({ resolve, pushControl, sendDirect, noteInput = () => {}, onControl = () => {}, now = Date.now }) {
+const RECEIPT_STATUSES = ['queued', 'delivered', 'consumed', 'rejected', 'unknown'];
+const RECEIPT_REASONS = ['worker_ended_without_resume', 'worker_ended_before_read'];
+const NO_FACTS = { read: async () => [] };
+
+// `facts.recordControl` returns true once the project record or its durable queue accepts the fact.
+function createInterventions({ resolve, pushControl, sendDirect, noteInput = () => {}, onControl = () => {}, facts = NO_FACTS, now = Date.now }) {
   const pending = new Map();
+  const recorder = (target, receipt) => async fact => {
+    const audit = fact.type === 'withdrawn' ? fact : { ...fact, origin: 'owner',
+      ...(fact.type === 'stop' ? { reason: fact.reason ?? 'owner_requested' } : {}) };
+    try { if (await facts.recordControl?.(target.terminalId, target.cwd, audit) === true) return; } catch {}
+    receipt.recordingFailed = true;
+  };
   function submit(terminalId, callId, text, stopping) {
     if (typeof terminalId !== 'string' || !terminalId || typeof callId !== 'string' || !/^(?:dispatch:|agent:)[\w-]{1,160}$/.test(callId)) return Promise.reject(new Error('无效的子代理。'));
     if (!stopping && !validText(text)) return Promise.reject(new Error('插话须为 1 至 4000 个字符。'));
@@ -17,6 +28,7 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
       const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop' } : { text }) };
       const receipt = { id: control.id, callId, text: stopping ? '停下' : text, at: control.at, route: target.route, status: 'queued' };
+      const record = recorder(target, receipt);
       const notify = async () => {
         const current = await resolve(terminalId, callId);
         if (!current || current.parentSessionId !== target.parentSessionId || current.terminalId !== terminalId || current.callId !== callId || current.done || !current.confirmed) throw new Error('工作者会话已变化，消息未发送。');
@@ -25,20 +37,21 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
         if (!sendDirect) throw new Error('此工作者的插话通道不可用。');
         const team = typeof target.projectPath === 'string' && projectTeam(target.projectPath);
         const deliver = async () => { await notify(); await sendDirect(target, control); };
-        if (team) await team.recordControl(callId, target.title, control, deliver); else await deliver();
+        if (team) await team.recordControl(callId, target.title, control, deliver, record);
+        else await recordControl(callId, controlOf(control), deliver, record);
         try { onControl(target, receipt, stopping); } catch {}
         return receipt;
       }
       if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}` || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error('此工作者的插话通道不可用。');
       const team = projectTeam(target.cwd), parent = projectTeam(target.projectPath);
       if (!team || !parent || fs.realpathSync.native(team.directory) !== fs.realpathSync.native(parent.directory)) throw new Error('此工作者的插话通道不可用。');
-      await team.queueControl(target.runId, control, notify);
+      await team.queueControl(target.runId, control, notify, record);
       try { onControl(target, receipt, stopping); } catch {}
       if (!stopping) { try { noteInput(target, control.id, { text, at: control.at }); } catch {} }
       if (pushControl) {
         try {
           const result = await pushControl(target.runId, { messageId: control.id, type: stopping ? 'stop' : 'intervene', ...(!stopping ? { text } : {}) });
-          if (['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(result?.status)) receipt.status = result.status;
+          if (RECEIPT_STATUSES.includes(result?.status)) receipt.status = result.status;
           if (receipt.status === 'rejected' && typeof result.reason === 'string') receipt.reason = result.reason.slice(0, 300);
         } catch { receipt.status = 'unknown'; }
       }
@@ -55,25 +68,15 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
       const target = await resolve(terminalId, callId);
       if (!target || target.local !== true || target.route !== 'dispatch' || target.terminalId !== terminalId
         || target.callId !== callId || !runId(target.runId) || callId !== `dispatch:${target.runId}`) return [];
-      const team = projectTeam(target.cwd), parent = projectTeam(target.projectPath);
-      if (!team || !parent || fs.realpathSync.native(team.directory) !== fs.realpathSync.native(parent.directory)) return [];
-      let fd;
-      try {
-        fd = fs.openSync(team.journal, 'r');
-        const size = fs.fstatSync(fd).size, start = Math.max(0, size - 1024 * 1024), bytes = Buffer.alloc(size - start);
-        fs.readSync(fd, bytes, 0, bytes.length, start);
-        const lines = bytes.toString('utf8').split(/\r?\n/), receipts = new Map();
-        if (start) lines.shift();
-        for (const line of lines) {
-          let entry; try { entry = JSON.parse(line); } catch { continue; }
-          if (entry.type !== 'control-receipt' || entry.id !== target.runId || !runId(entry.messageId)
-            || !['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(entry.status)) continue;
-          receipts.set(entry.messageId, { id: entry.messageId, status: entry.status,
-            ...(['worker_ended_without_resume', 'worker_ended_before_read'].includes(entry.reason) ? { reason: entry.reason } : {}) });
-        }
-        return [...receipts.values()].slice(-2000);
-      } catch { return []; }
-      finally { if (fd !== undefined) fs.closeSync(fd); }
+      let entries;
+      try { entries = await facts.read(terminalId, target.cwd, { runId: target.runId, types: ['control-receipt'] }); } catch { return []; }
+      // Oldest first, so the latest status of each message wins.
+      const receipts = new Map();
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (entry?.type !== 'control-receipt' || entry.id !== target.runId || !runId(entry.messageId) || !RECEIPT_STATUSES.includes(entry.status)) continue;
+        receipts.set(entry.messageId, { id: entry.messageId, status: entry.status, ...(RECEIPT_REASONS.includes(entry.reason) ? { reason: entry.reason } : {}) });
+      }
+      return [...receipts.values()].slice(-2000);
     },
   };
 }

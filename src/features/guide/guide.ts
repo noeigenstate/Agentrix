@@ -3,13 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "协作记忆", text: "每个项目有一份共用的开发记录，任务、改动、检查结果和缺陷都记在里面，角色开工时自动拿到和自己任务有关的部分。", highlight: true },
-  { title: "不重复测", text: "角色跑过的检查会连同当时的代码状态一起记下，代码没变时，后面的角色直接看结果，不用再跑一遍。" },
-  { title: "保护修复", text: "修好的缺陷带一条保护检查，后来的改动让它失败时，那个任务会自动退回返工。" },
-  { title: "任务状态", text: "同一个任务不能同时开两次，上游任务没交回时依赖它的任务不会开工，角色进程意外中断后任务不再一直显示进行中。" },
-  { title: "记录更准", text: "你发的话在收到时就记进项目记录，无法确认是谁发的输入会标成“发送者未证实”。" },
-  { title: "角色进展", text: "阅读视图里，总指挥调用角色、查任务、搜记录这些步骤改成直白的说法，例如「后端 已开始：修复登录」「等待 前端 完成」。" },
-  { title: "改动历史", text: "旧开发记录里的改动文件清单已补进项目记录，文件的改动历史可以翻页。" },
-  { title: "交接更短", text: "新会话开工前读到的近期工作摘要更短，更早的细节可以按需查询。" },
-  { title: "新项目", text: "在还没有历史的项目里发第一条消息，不再出现一次读取失败。" },
+  { title: "换总指挥", text: "把总指挥改成另一个 CLI 的模型后，正在进行的对话会在空闲后自动换到那个 CLI 上，不用再手动新开会话。", highlight: true },
+  { title: "完整交接", text: "换之前旧总指挥会写一份交接说明，连同在跑的角色、任务板、仓库现状和你最近的原话一起交给新总指挥。" },
+  { title: "角色接管", text: "旧总指挥派出的角色由新总指挥继续等待、读结果和回答提问，不会重复派发。" },
+  { title: "不再错切", text: "总指挥属于别的 CLI 时，正在跑的会话不再被切到自己的默认模型。" },
+  { title: "记录合一", text: "旧的开发记录文件在确认全部进入项目记录库后会被清除，项目记录只剩一份。" },
+  { title: "远端背景", text: "SSH 远端的角色开工时会带上桌面整理的项目背景。" },
+  { title: "并行启动", text: "同时启动多个角色时，不再偶尔有一个启动失败。" },
 ];

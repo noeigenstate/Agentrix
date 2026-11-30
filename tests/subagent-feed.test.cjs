@@ -11,6 +11,10 @@ const { containedFile, findRolloutSession, rolloutFiles } = require('../electron
 const { ConversationLog, claudeConversation, codexConversation } = require('../electron/conversation.cjs');
 const { registerAgentsIpc } = require('../electron/features/agents/ipc.cjs');
 const { createIpcAdapter } = require('../electron/shared/ipc.cjs');
+const { createRunFacts } = require('../electron/app/run-facts.cjs');
+const { openMemoryDb } = require('../electron/features/memory/db.cjs');
+const { createMemoryReader } = require('../electron/features/memory/query.cjs');
+const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 
 const BASE = Date.UTC(2026, 0, 1), iso = seconds => new Date(BASE + seconds * 1000).toISOString();
 const lines = records => records.map(record => JSON.stringify(record) + '\n').join('');
@@ -61,13 +65,21 @@ test('Codex input aliases retain the owner and a helper cannot invent an owner m
   assert.equal((await f.calls.feed(call.id)).revision, revision);
 });
 
-test('resume replays identifier provenance and late input facts never change completion or review', async t => {
-  const f = await fixture(t), sessionId = dispatch(f, 'resume-sender', 'claude');
-  const call = f.calls.byId('dispatch:resume-sender'), entry = f.calls.feeds.owned(call);
+test('resume replays identifier provenance from the project record and late input facts never change completion or review', async t => {
+  const db = openMemoryDb(':memory:'), queries = [], reader = createMemoryReader(db), writer = createMemoryWriter(db);
+  t.after(() => db.close());
+  const facts = createRunFacts({ projectOf: () => ({ kind: 'local', path: '/project' }), memory: {
+    record() {},
+    async openProjectMemory(project, op, query) {
+      queries.push({ op, ...query });
+      return { available: true, facts: reader.listRunFacts(query) };
+    },
+  } });
+  const f = await fixture(t, { terminalId: 'terminal', facts }), sessionId = dispatch(f, 'resume-sender', 'claude');
+  const call = f.calls.byId('dispatch:resume-sender');
   call.planner = { kind: 'planner', agent: 'codex', model: 'gpt-6.1-sol' };
-  const journal = path.join(f.root, 'input-journal.jsonl'); entry.team = { journal };
-  await fs.writeFile(journal, lines([
-    { type: 'dispatch-input', id: 'bad', sessionId, entryId: 'u:bad', origin: 'owner', ownerMessageIds: 'malformed' },
+  writer.createRun({ run_id: 'previous-run', title: 'Previous run', description: 'Synthetic run', provider_session_id: sessionId });
+  const stored = [
     { type: 'intervention', id: 'previous-run', messageId: 'owner-before-resume' },
     { type: 'intervention', id: 'legacy-run', messageId: 'legacy-owner' },
     { type: 'dispatch-input', id: 'previous-run', sessionId, entryId: 'u:old-owner', inputId: 'owner-before-resume', origin: 'owner' },
@@ -75,15 +87,24 @@ test('resume replays identifier provenance and late input facts never change com
     { type: 'intervention', id: call.key, messageId: 'owner-a', text: 'First owner message', at: BASE + 2100 },
     { type: 'intervention', id: call.key, messageId: 'owner-b', text: 'Second owner message', at: BASE + 2200 },
     { type: 'dispatch-input', id: call.key, sessionId, entryId: 'u:resumed-owner', inputId: 'resume-input', ownerMessageIds: ['owner-a', 'owner-b'], origin: 'owner' },
-  ]));
+    { type: 'intervention', id: 'previous-run', messageId: 'withdrawn-owner', text: 'Withdrawn owner message', at: BASE + 2300 },
+    { type: 'withdrawn', id: 'previous-run', messageId: 'withdrawn-owner' },
+    { type: 'dispatch-input', id: 'previous-run', sessionId, entryId: 'u:withdrawn-transcript', inputId: 'withdrawn-owner', origin: 'owner' },
+  ];
+  for (const fact of stored) assert.equal(writer.run_fact({ at: BASE, inputId: null, ownerMessageIds: [], ...fact }).added, 1);
   const project = path.join(f.claudeHome, 'projects', encodeClaudeCwd(f.cwd)); await fs.mkdir(project, { recursive: true });
-  await fs.writeFile(path.join(project, `${sessionId}.jsonl`), lines(['old-owner', 'old-brief', 'resumed-owner', 'legacy-owner', 'minutes'].map((uuid, index) =>
+  const messageIds = ['old-owner', 'old-brief', 'resumed-owner', 'legacy-owner', 'withdrawn-transcript', 'minutes'];
+  await fs.writeFile(path.join(project, `${sessionId}.jsonl`), lines(messageIds.map((uuid, index) =>
     ({ type: 'user', uuid, sessionId, timestamp: iso(index + 1), message: { content: 'Identical text' } }))));
   const feed = await f.calls.feed(call.id);
+  assert.deepEqual(queries[0], { op: 'run-facts', runId: call.key, sessionId, messageIds, types: ['dispatch-input', 'intervention', 'withdrawn'] });
+  assert.deepEqual(feed.entries.find(item => item.id === 'u:old-owner').sender, { kind: 'owner' }, 'an earlier run of the same session keeps its owner');
+  assert.deepEqual(feed.entries.find(item => item.id === 'u:legacy-owner').sender, { kind: 'owner' }, 'an unlinked legacy run matches by the transcript message ID');
   assert.deepEqual(feed.entries.find(item => item.id === 'u:resumed-owner').sender, call.planner, 'the assembled resume brief belongs to the planner');
   assert.deepEqual(feed.entries.filter(item => ['u:owner-a', 'u:owner-b'].includes(item.id)).map(item => [item.text, item.sender]),
     [['First owner message', { kind: 'owner' }], ['Second owner message', { kind: 'owner' }]], 'owner words retain their admitted identities outside the helper envelope');
-  assert.deepEqual(feed.entries.find(item => item.id === 'u:legacy-owner').sender, { kind: 'owner' });
+  assert.deepEqual(feed.entries.find(item => item.id === 'u:withdrawn-transcript').sender, { kind: 'planner', agent: null, model: null });
+  assert.equal(feed.entries.some(item => item.text === 'Withdrawn owner message'), false);
   const lateBundle = { type: 'dispatch-input', id: call.key, sessionId, entryId: 'u:minutes', inputId: 'late-envelope', origin: 'planner', ownerMessageIds: ['late-owner'] };
   f.calls.dispatch(lateBundle);
   f.calls.ownerInput(call.id, 'late-owner', { text: 'Owner text arrived after the envelope fact', at: BASE + 4500 });
@@ -97,6 +118,21 @@ test('resume replays identifier provenance and late input facts never change com
   assert.equal(f.calls.dispatch({ type: 'dispatch-input', id: call.key, sessionId, entryId: 'u:minutes', inputId: 'late-control', origin: 'owner' }), true);
   assert.deepEqual((await f.calls.feed(call.id)).entries.at(-1).sender, { kind: 'owner' });
   assert.equal(call.done, true); assert.equal(call.pendingReview, state); assert.equal(f.finished.length, finished);
+});
+
+test('dispatch input and receipt events become run facts, and a refusal reads back at once while the record is unavailable', async t => {
+  const written = [], memory = { openProjectMemory: async () => ({ available: false }), record: (project, cwd, data) => written.push({ cwd, facts: data.facts }) };
+  const facts = createRunFacts({ memory, projectOf: () => ({ kind: 'ssh', path: '/remote' }) });
+  const f = await fixture(t, { terminalId: 'terminal', facts }), sessionId = dispatch(f, 'recorded', 'claude');
+  assert.equal(f.calls.dispatch({ type: 'dispatch-input', id: 'recorded', sessionId: 'another-thread', entryId: 'u:other', origin: 'planner', at: 6 }), false);
+  f.calls.dispatch({ type: 'dispatch-input', id: 'recorded', sessionId, entryId: 'u:brief', origin: 'planner', at: 7 });
+  f.calls.dispatch({ type: 'dispatch-receipt', id: 'recorded', messageId: 'message-1', status: 'rejected', reason: 'worker_ended_before_read', at: 8 });
+  assert.deepEqual(written, [
+    { cwd: f.cwd, facts: [{ type: 'dispatch-input', id: 'recorded', sessionId, entryId: 'u:brief', inputId: null, origin: 'planner', ownerMessageIds: [], at: 7 }] },
+    { cwd: f.cwd, facts: [{ type: 'control-receipt', id: 'recorded', messageId: 'message-1', status: 'rejected', reason: 'worker_ended_before_read', at: 8 }] },
+  ]);
+  assert.deepEqual((await facts.read('terminal', f.cwd, { runId: 'recorded', types: ['control-receipt'] })).map(fact => [fact.status, fact.reason]),
+    [['rejected', 'worker_ended_before_read']]);
 });
 const start = (id, cwd, background = true) => ({ type: 'assistant', timestamp: iso(0), cwd,
   message: { content: [{ type: 'tool_use', name: 'Agent', id, input: { model: 'sonnet', effort: 'high', description: `Synthetic task ${id}`, run_in_background: background } }] } });

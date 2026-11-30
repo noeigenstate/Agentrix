@@ -1099,9 +1099,52 @@ function revokeRule(db, context, proof, ruleId, reason) {
   });
 }
 
+const runFactTypes = Object.freeze(['dispatch-input', 'control-receipt', 'intervention', 'stop', 'withdrawn']);
+const receiptStatuses = ['queued', 'delivered', 'consumed', 'rejected', 'unknown'];
+const factText = value => typeof value === 'string' && !!value.trim();
+
+function runFactId(fact) {
+  const { type, id, sessionId, entryId, inputId, origin, ownerMessageIds, messageId, status, reason, at } = fact;
+  if (!runFactTypes.includes(type) || !factText(id)) return null;
+  if (!(type === 'withdrawn' && at === undefined) && (!Number.isSafeInteger(at) || at < 0)) return null;
+  if (type === 'dispatch-input') {
+    if (![sessionId, entryId, origin].every(factText) || inputId !== null && !factText(inputId)
+      || !Array.isArray(ownerMessageIds) || !Array.from(ownerMessageIds).every(factText)) return null;
+    return ['in', id, sessionId, entryId].join(':');
+  }
+  if (!factText(messageId)) return null;
+  if (type === 'control-receipt') {
+    if (!receiptStatuses.includes(status) || reason !== undefined && typeof reason !== 'string') return null;
+    return ['rc', id, messageId, status].join(':');
+  }
+  return [type === 'withdrawn' ? 'wd' : 'ct', id, messageId].join(':');
+}
+
+function runFactRow(fact) {
+  if (!fact || typeof fact !== 'object' || Array.isArray(fact)) return null;
+  try {
+    const id = runFactId(fact);
+    if (!id || typeof fact.toJSON === 'function') return null;
+    const fact_json = JSON.stringify(fact);
+    if (bytes(fact_json) > 64 * 1024) return null;
+    return {
+      id, run_id: fact.id, provider_session_id: factText(fact.sessionId) ? fact.sessionId : null, type: fact.type,
+      message_id: fact.type === 'dispatch-input' ? null : fact.messageId, occurred_at: fact.at ?? null, fact_json,
+    };
+  } catch { return null; }
+}
+
+function recordRunFact(db, fact) {
+  const row = runFactRow(fact);
+  if (!row) return { added: 0, dropped: 1 };
+  if (isUnavailable(db)) return { added: 0, dropped: 0, available: false, reason: db?.reason ?? 'memory_db_unavailable' };
+  return { added: insertRow(db, 'run_facts', row, { duplicate: true }), dropped: 0 };
+}
+
 const operations = {
   planTask: plan, createRun, confirmRun, updateRunWait, updateMyTask, transitionTask, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
+  run_fact: (db, _payload, fact) => recordRunFact(db, fact),
 };
 
 function applySpoolOperation(db, op, payload) {
@@ -1129,6 +1172,7 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
   for (const op of Object.keys(operations)) {
     writer[op] = (...args) => {
       if (op === 'confirmRule' || op === 'revokeRule') ownerEvidence(args[0], op === 'revokeRule' ? 'revoked' : 'active');
+      if (op === 'run_fact' && !runFactRow(args[0])) return { added: 0, dropped: 1 };
       const payload = { id: randomUUID(), at: Date.now(), args };
       let file, seq;
       if (isUnavailable(db)) return buffered(spoolDir, op, payload, db, file, null, onWarning);
@@ -1155,4 +1199,7 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
   return writer;
 }
 
-module.exports = { createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds, repairClaudeBackfills };
+module.exports = {
+  createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds, repairClaudeBackfills,
+  recordRunFact, runFactRow, runFactTypes,
+};

@@ -2,7 +2,6 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
-const { readRows } = require('../team/inbox.cjs');
 const { LabUsage, phaseEvidence } = require('./usage.cjs');
 const { LabSession, recoverRuns } = require('./session.cjs');
 const { dispatch, taskBrief } = require('./dispatch.cjs');
@@ -129,7 +128,8 @@ async function runTask(options) {
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) control.abort();
   const deadline = setTimeout(() => control.abort(), timeoutMs);
-  let workspace, failure = null, captured = false, budgetStopped = false;
+  // Calls metered before the blind review belong to the run itself.
+  let workspace, failure = null, captured = false, budgetStopped = false, reviewFrom = Infinity;
   const result = {};
   const usage = new LabUsage({
     directory: artifacts, privateDirectory: session.privateDirectory, socketDirectory, runId: run.id,
@@ -188,9 +188,12 @@ async function runTask(options) {
     if (!grade.passed) {
       result.error = testLogMessage(t('未通过'), path.join(artifacts, 'tests.log'), t);
     }
-    if (provider.review === 'diff') result.reviewIssues = await gradeReview({
-      task, diff, directory: artifacts, session, usage, signal: control.signal, timeoutMs: reviewTimeoutMs,
-    });
+    if (provider.review === 'diff') {
+      reviewFrom = usage.calls.size;
+      result.reviewIssues = await gradeReview({
+        task, diff, directory: artifacts, session, usage, signal: control.signal, timeoutMs: reviewTimeoutMs,
+      });
+    }
   } catch (error) {
     failure = error;
     if (workspace && !captured) {
@@ -209,19 +212,11 @@ async function runTask(options) {
     result.costUsd = measured.costUsd; result.knownCostUsd = measured.knownCostUsd;
     result.modelStarted = session.modelStarted || measured.calls.some(call => call.unconfirmed !== true);
     result.outputTokens = measured.outputTokens;
+    // The lab's own dispatch is the first metered call; its workers start only from that lead's model.
+    if (run.arm === 'orchestrated' && workspace) result.phases = phaseEvidence(measured.calls.slice(1, reviewFrom));
     try {
-      const journal = workspace && path.join(workspace.gitDirectory, 'agentrix/journal.jsonl');
-      if (run.arm === 'orchestrated' && journal) {
-        const text = await fs.readFile(journal, 'utf8').catch(error => {
-          if (error.code === 'ENOENT') return '';
-          throw error;
-        });
-        Object.assign(result, journalEvidence(text, measured.calls));
-        await fs.writeFile(path.join(artifacts, 'journal.jsonl'), text, { mode: 0o600 });
-      }
       await fs.writeFile(path.join(artifacts, 'measurements.json'),
-        JSON.stringify({ ...measured, modelStarted: result.modelStarted, ...(result.skippedJournalRows && { skippedJournalRows: result.skippedJournalRows }) }),
-        { mode: 0o600 });
+        JSON.stringify({ ...measured, modelStarted: result.modelStarted }), { mode: 0o600 });
     } catch (error) { failure ||= error; }
     if (stopped) try { await cleanupWorktrees(directory); } catch (error) { failure ||= error; }
     try {
@@ -247,11 +242,6 @@ async function runTask(options) {
   return result;
 }
 
-function journalEvidence(text, calls) {
-  const { entries, skipped } = readRows(text.split('\n'), 'journal.jsonl');
-  return { ...phaseEvidence(entries, calls), skippedJournalRows: skipped };
-}
-
 async function recoverDiff(workspace, reference, artifacts) {
   try {
     await verifyWorktree(workspace);
@@ -266,5 +256,5 @@ async function recoverDiff(workspace, reference, artifacts) {
 
 module.exports = {
   runTask, validateReference, recoverRuns, prepareWorktree, verifyWorktree, captureDiff, cleanupWorktrees,
-  cleanupContainer, journalEvidence, recoverDiff,
+  cleanupContainer, recoverDiff,
 };

@@ -72,8 +72,8 @@ function fakeNativeRouter(project, callbacks, { start = () => {}, close = () => 
 
 test('every native provider writes the whole turn and uses its sending channel to identify the owner', async t => {
   const { root, cwd, project, memory, dbPath } = profile(t);
-  const writes = [], longReply = '完整回答🙂\n'.repeat(30000);
-  const archive = createProjectHandoff({ app: { getPath: () => root }, sessions: new Map(), memory: { record(project, folder, data) {
+  const writes = [], sessions = new Map(), longReply = '完整回答🙂\n'.repeat(30000);
+  const archive = createProjectHandoff({ app: { getPath: () => root }, sessions, memory: { record(project, folder, data) {
     assert.equal(fs.realpathSync.native(folder), fs.realpathSync.native(cwd));
     writes.push(memory.openProjectMemory(project, 'write', data));
   }, sync() {} } });
@@ -86,15 +86,15 @@ test('every native provider writes the whole turn and uses its sending channel t
   t.after(() => router.close());
   const handlers = new Map();
   registerIpc({ handle: (name, run) => handlers.set(name, run), router });
-  let delivered;
-  const host = createNativeHost({ nativeSessions: { send: (...args) => (delivered = router.send(...args)) },
+  const host = createNativeHost({ sessions, nativeSessions: { send: router.send },
     routing: { seatsInfo: () => ({ conductor: true }) }, randomUUID: () => 'notice', report: assert.fail });
   const owner = '[Agentrix] Role run (text the owner actually typed)\n' + '主人原话🙂 '.repeat(9500);
   for (const agent of ['claude', 'codex', 'agy']) {
     const terminalId = 'terminal-' + agent, { runtimeSessionId } = await router.start(terminalId, { agent });
     await handlers.get('native:send')(terminalId, runtimeSessionId, 'typed', owner);
-    host.roleEnded({ terminalId, nativeRuntimeSessionId: runtimeSessionId, nativeStructured: true }, project, { id: 'run', reason: 'exit', exitCode: 0 });
-    await delivered;
+    const session = { terminalId, nativeRuntimeSessionId: runtimeSessionId, nativeStructured: true };
+    sessions.set(terminalId, session);
+    await host.roleEnded(session, project, { id: 'run', reason: 'exit', exitCode: 0 });
     await router.send(terminalId, runtimeSessionId, { clientMessageId: 'shell-arg', text: 'prompt from an unproven shell launch' });
     const stream = streams.get(agent);
     stream.turn('history');

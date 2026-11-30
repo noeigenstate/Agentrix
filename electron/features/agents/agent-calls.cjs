@@ -81,13 +81,13 @@ class AgentCalls {
   }
   constructor({ terminalId = null, changed = () => {}, finished = () => {}, feedChanged = () => {}, local = true,
     codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => helperAlive(call.helperPid),
-    dispatchReplay = null, roles = () => null } = {}) {
-    this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId;
+    dispatchReplay = null, roles = () => null, facts } = {}) {
+    this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
     this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set(); this.awaitingEarly = new Map();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
     this.dispatchReplay = dispatchReplay; this.roles = roles;
     this.background = new BackgroundTasks(terminalId, { now });
-    this.feeds = new SubagentFeeds({ changed: feedChanged, retired: () => this.changed(), local, codexHome, claudeHome, now,
+    this.feeds = new SubagentFeeds({ changed: feedChanged, retired: () => this.changed(), local, codexHome, claudeHome, now, facts, terminalId,
       plannerOf: id => this.calls?.get(id)?.planner || null,
       read: async call => { this.refresh(call.key); await this.work; } });
     this.reset();
@@ -153,6 +153,11 @@ class AgentCalls {
   ownerInput(id, messageId, message) {
     const call = this.byId(id);
     if (call?.dispatch) this.feeds.ownerInput(call, messageId, call.key, message);
+  }
+  // An SSH host's helper has no project record, so main records what its events say; a local helper's own copy is a
+  // duplicate the record ignores. Recording never changes presentation.
+  recordFact(call, fact) {
+    try { this.facts?.record(this.terminalId, call.cwd, [fact]); } catch {}
   }
   byId(id) { return [...this.calls.values()].find(call => call.id === (this.aliases.get(id) || id)) || null; }
   toolCall(id) {
@@ -451,7 +456,13 @@ class AgentCalls {
     // Input identity can arrive after the last transcript read. It changes presentation only.
     if (event.type === 'dispatch-input') {
       if (event.sessionId !== call.sessionId) return false;
+      this.recordFact(call, { type: 'dispatch-input', id: event.id, sessionId: event.sessionId, entryId: event.entryId, inputId: event.inputId ?? null,
+        origin: event.origin, ownerMessageIds: event.ownerMessageIds ?? [], at: event.at });
       return this.feeds.noteInput(call, event);
+    }
+    if (event.type === 'dispatch-receipt') {
+      this.recordFact(call, { type: 'control-receipt', id: event.id, messageId: event.messageId, status: event.status,
+        ...(typeof event.reason === 'string' ? { reason: event.reason.slice(0, 300) } : {}), at: Number.isSafeInteger(event.at) ? event.at : this.now() });
     }
     if (call.done || call.reviewed) return false;
     if (event.type === 'dispatch-notice') { call.controlFailure = event.controlFailure; return true; }

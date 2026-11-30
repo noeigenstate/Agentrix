@@ -14,6 +14,24 @@ Use these four as acceptance checks for every change. A finding that breaks one 
 3. No lost record: start, hand-back and state changes survive a locked database, a killed process and a damaged file (queue, receipts, text backup, rebuild).
 4. No wrong record: who said or changed something is stored only with proof. Unknown stays unknown. A hand-back is only handed back; verified needs program evidence; accepted needs the owner, later than the last hand-back.
 
+## Historical team records
+
+Agentrix has stopped writing `journal.jsonl`, `memory.jsonl` and their archives, `memory.md` and `memory.legacy.md`.
+The database stays at v5. Writable opens add the append-only `run_facts` table for input origins, control receipts, interventions, stops and withdrawals.
+Both text backup generations carry these facts in the checksummed `runFacts` header field. The 1.6.8 reader restores the ordinary v5 rows.
+Desktop controls wait for a durable queue file or a SQLite commit before delivery. A failure of both writes is reported and the control can proceed.
+Before deleting an old file, verify every record is stored or explicitly retired, confirm both text backups cover it,
+check for active roles and recheck the file's identity and timestamps. Keep the file when any check fails.
+Always preserve the runtime directories `board/`, `detached/`, `inbox/` and `scope-quarantine/`.
+
+## Isolate tests from real project records
+
+Source code refuses its own checkout's Git record directory with `memory_db_self_guard` before opening the database,
+creating backup directories, locking or queuing writes. `AGENTRIX_ALLOW_SELF_MEMORY=1` is an explicit opt-in for a source
+session. Leave it unset in tests. Initialize an independent Git repository for every temporary project that opens a
+file-backed record database, including temporary projects inside the checkout. Use `initMemoryTestGit` to verify that
+Git resolves the fixture's own common directory before opening the database.
+
 ## Real data finds what unit tests do not
 1.6.8-beta.1 passed 5,900 tests on four platforms. Ten minutes of real use showed duplicated rounds, ids containing `undefined`, owner messages stored as system notices and 1,960 receipts never pruned. Two read-only reviews then found about fifty more defects.
 

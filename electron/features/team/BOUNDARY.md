@@ -1,7 +1,7 @@
 # Boundary: Team
 
-Shares project memory, a live worker board and an end journal under Git's common directory.
-The structured migration uses `memory.jsonl` as the source for rendered `memory.md`. The journal retains a v0 reader for historical rows.
+Coordinates live workers through the board and inbox under Git's common directory.
+Historical JSONL readers serve migration and compatibility. Project memory owns durable records and verified cleanup.
 Inbox records add v1 in 1.6.4. The intervention type starts in 1.6.5 to keep old inbox readers working.
 
 ## Owns
@@ -10,9 +10,9 @@ Inbox records add v1 in 1.6.4. The intervention type starts in 1.6.5 to keep old
 - `electron/features/team/team-locate.cjs`
 
 ## Interface
-- `projectTeam` (`electron/features/team/team.cjs`) — opens repository coordination state. `register` publishes a live entry, `context` builds the brief prefix, and `finish` appends findings and worker end metadata.
-- `RunInbox` (`electron/features/team/inbox.cjs`) — a dispatched run's bounded owner inbox: incremental reads, atomic final closure; `queueControl` and `recordControl` serialize owner controls, their audit record and the planner's notification, rolling back when the planner's admission fails
-- `readRows` (`electron/features/team/inbox.cjs`) — returns supported memory or journal entries and a count of skipped rows
+- `projectTeam` (`electron/features/team/team.cjs`) — opens repository coordination state. `register` publishes a live entry, `context` supplies live peers and repository status, and `finish` appends findings to an explicitly supplied ledger.
+- `RunInbox` (`electron/features/team/inbox.cjs`) — handles incremental reads and atomic final closure. `queueControl` and `recordControl` await the recording callback before delivery and use it again for withdrawals after a refused admission.
+- `readRows` (`electron/features/team/inbox.cjs`) — reads historical entries and counts skipped rows.
 - `locateTeam` (`electron/features/team/team-locate.cjs`) — main's team lookup for a working directory without blocking: Git runs off the event loop, Git's common directory is remembered 30 s by the directory's real path and a failed lookup or a Git that takes over 10 s (null) is never kept, and whether the team folder exists is checked on every lookup; `createTeamLocator({ execFile, now })` lets a test delay or fail Git — covered by `tests/team-locate.test.cjs`; the helper keeps the synchronous `projectTeam`
 
 ## May import
@@ -23,10 +23,11 @@ Inbox records add v1 in 1.6.4. The intervention type starts in 1.6.5 to keep old
 ## Invariants
 - Historical envelope reads and the 1.6.4 inbox shape are pinned — test: `tests/wire-format.test.cjs` › "wire fixtures preserve fields and reject unsupported versions with their channel"
 - Team text readers stay within the module baseline — test: `tests/self-format-guard.test.cjs` › "product and test text readers match the per-module self-format baseline"
-- All worktrees share Git's common-directory state. Outside Git, workers start without repository context — test: `tests/dispatch-team.test.cjs` › "worktrees share team state and outside git the helper behaves as before"; main and its consumers ask `locateTeam` without blocking the control channel — test: `tests/boundary-dispatch.test.cjs` › "main, the control channel and the sub-agent view ask the team without a synchronous Git call"
+- All worktrees share Git's common-directory state. Outside Git, workers start without repository context — test: `tests/dispatch-team.test.cjs` › "worktrees share team state and outside git the helper behaves as before" — test: `tests/boundary-dispatch.test.cjs` › "main, the control channel and the sub-agent view make no synchronous Git team lookup"
 - Each run registers its helper PID with an atomic rename, releases the entry on exit, and board reads remove dead helpers — test: `tests/dispatch-team.test.cjs` › "a scoped build starts while a worker with overlapping scope is still running"; test: `tests/dispatch-team.test.cjs` › "board entries leave on failed spawn and interruption"
-- Inbox updates and worker end writes retain the exclusive lock with its 15 s deadline and stale-lock recovery — test: `tests/dispatch-team.test.cjs` › "dead board entries and stale locks are removed while a live lock is respected"
-- Normal briefs carry the newest two entries and relevant older entries within 6 KiB, truncating at paragraph boundaries. Read-only roles whose memory file is outside their folder get a notice to request entries from the lead. Small briefs skip memory. Findings reach memory and any explicit ledger — test: `tests/dispatch-team.test.cjs` › "memory includes the newest two entries and matches older bodies within its byte budget"; test: `tests/dispatch-team.test.cjs` › "findings always reach memory and also reach an explicit ledger"
+- Inbox updates and explicit ledger writes retain the exclusive lock with its 15 s deadline and stale-lock recovery — test: `tests/dispatch-team.test.cjs` › "dead board entries and stale locks are removed while a live lock is respected"
+- A control waits for the recording attempt. A failed write leaves the control deliverable. A refused admission records the withdrawal and leaves the inbox usable — test: `tests/team-wire.test.cjs` › "delivery waits for recording, then a rejected write still admits the control" — test: `tests/team-wire.test.cjs` › "failed planner admission records a withdrawal and leaves the inbox available"
+- Local dispatch leaves the live board and inbox without creating historical journal or memory files. An explicit ledger receives findings once — test: `tests/dispatch-team.test.cjs` › "local dispatch leaves the team board and inbox without creating legacy records" — test: `tests/dispatch-team.test.cjs` › "dispatch appends findings once to an explicit ledger"
 
 ## Not ours
 - Launching workers, checking their working-tree changes and authenticating their events — Dispatch
