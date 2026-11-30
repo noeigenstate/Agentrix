@@ -128,7 +128,10 @@ async function detachedResult(f, id) {
 function setupHost(f, project, root, runtimeDir, memory) {
   const sessions = new Map(), nativeSpecs = new Map(), record = { restore: {} };
   const store = { projects: [project], settings: { language: 'en' }, warning: null, findTerminal: () => ({ project, record }),
-    setRestore(_id, patch) { record.restore = { ...record.restore, ...patch }; },
+    setRestore(_id, patch) {
+      record.restore = { ...record.restore, ...patch };
+      if (patch.pendingLeadSwitch === null) delete record.restore.pendingLeadSwitch;
+    },
     expectCompletion(_id, expected = true) { if (expected) f.completionArms++; },
     complete() { f.completionCalls++; return false; } };
   const host = {
@@ -172,7 +175,7 @@ function setupHost(f, project, root, runtimeDir, memory) {
   return host;
 }
 
-async function fixture(t, { kind = 'local', conductor = true, silent = false, claudePath = 'api-only', terminalSource = false, restored = false } = {}) {
+async function fixture(t, { kind = 'local', conductor = true, silent = false, claudePath = 'api-only', terminalSource = false, initialSeat, restore } = {}) {
   const parent = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(parent, { recursive: true });
   const root = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'cross-cli-main-')));
@@ -185,16 +188,17 @@ async function fixture(t, { kind = 'local', conductor = true, silent = false, cl
     assert.equal(path.resolve(location.gitRoot), fs.realpathSync(project.path));
     assert.equal(path.resolve(location.dir), path.join(project.path, '.git', 'agentrix'));
   }
-  const f = { runtimes: [], events: [], completionArms: 0, completionCalls: 0, silent, terminalSource, restored, project, root, runtimeDir, memoryErrors: [] };
+  const f = { runtimes: [], events: [], completionArms: 0, completionCalls: 0, silent, terminalSource, restored: !!restore, project, root, runtimeDir, memoryErrors: [] };
   const memory = createMainMemory({ userData: root, report: reason => f.memoryErrors.push(reason) });
   const host = setupHost(f, project, root, runtimeDir, memory);
   const provider = fakeProvider(f), presentation = createSessionPresentation(host), reconciles = [];
   let router;
   const routing = host.routing = new RoutingStore({ dataDir: root, guideFile: path.resolve(__dirname, '../resources/routing/model-routing.md'),
     getProjects: () => [project], getAgents: host.agents.getState, changed: presentation.refreshRoutingNotes, report: assert.fail });
-  const save = (seat, enabled = true) => {
+  const save = (seat, enabled = true, roles = {}) => {
     const current = routing.seatsInfo(project.id);
-    assert.deepEqual(routing.setRouting('project', project.id, { conductor: enabled, roles: { orchestrator: seat } }, current.routing.digest ?? null), { ok: true });
+    const config = { conductor: enabled, roles: { ...roles, orchestrator: seat } };
+    assert.deepEqual(routing.setRouting('project', project.id, config, current.routing.digest ?? null), { ok: true });
   };
   t.after(async () => {
     routing.close();
@@ -204,12 +208,12 @@ async function fixture(t, { kind = 'local', conductor = true, silent = false, cl
     assert.equal(path.dirname(root), fs.realpathSync(parent));
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
-  save(restored ? AGY : terminalSource ? CLAUDE : CODEX, conductor);
+  save(initialSeat ?? (terminalSource ? CLAUDE : CODEX), conductor);
   router = createRouter({ ...host.nativeRouterOptions(root, provider, provider, { agy: provider }), claude: provider,
     settings: { get: () => ({ claudePath }) } });
-  host.nativeSessions = { ...router, reconcileLead(id) { reconciles.push(id); return router.reconcileLead(id); } };
-  if (restored) host.store.setRestore('pane', { terminal: true, codex: true, agent: 'codex', threadId: randomUUID() });
-  const { runtimeSessionId } = restored ? await host.restoreTerminal('pane') :
+  host.nativeSessions = { ...router, reconcileLead(id, terminals) { reconciles.push(id); return router.reconcileLead(id, terminals); } };
+  if (restore) host.store.setRestore('pane', restore);
+  const { runtimeSessionId } = restore ? await host.restoreTerminal('pane') :
     terminalSource ? setupTerminalSource(f, host, project, root) : await router.start('pane', { agent: 'codex' });
   const settle = async () => {
     await Promise.resolve();
@@ -247,6 +251,7 @@ function setupTerminalSource(f, host, project, root) {
   const source = f.oldTerminal = host.sessions.get('pane'), at = Date.now() - 100;
   Object.assign(source, { agent: 'claude', status: 'codex', cliActive: true, activitySince: at - 100,
     cliState: { state: 'idle', sessionId: source.sessionId, updatedAt: at }, memoryOwnerSubmissions: [{ text: OWNER, at }] });
+  host.routing.launch(project, false, source.sessionId, { agent: source.agent, started: true });
   const append = (type, uuid, text, time) => fs.appendFileSync(transcript, JSON.stringify({ type, uuid, sessionId: provider, timestamp: new Date(time).toISOString(),
     message: { content: [{ type: 'text', text }], ...(type === 'assistant' && { model: CLAUDE.model, stop_reason: 'end_turn' }) },
   }) + '\n', { mode: 0o600 });
@@ -582,8 +587,15 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.completionArms, 0);
   });
 
-  test('a restored native pane returns to the routing choice when the source becomes idle', limits, async t => {
-    const f = await fixture(t, { restored: true });
+  test('a native pane with a saved pending switch continues it after restart when the source becomes idle', limits, async t => {
+    const before = await fixture(t);
+    before.source.state('running');
+    before.save(AGY);
+    await before.settle();
+    const restore = structuredClone(before.host.store.findTerminal('pane').record.restore);
+    assert.deepEqual(restore.pendingLeadSwitch, { fromAgent: 'codex', toAgent: 'agy' });
+    await before.router.close();
+    const f = await fixture(t, { initialSeat: AGY, restore });
     await f.settle();
     assert.equal(f.reconciles.length, 0);
     assert.equal(f.router.switchState('pane')?.phase, 'waiting-turn');
@@ -591,6 +603,27 @@ if (process.argv[2] === 'lead-role-peer') {
     await f.settle();
     assert.equal(f.active().agent, 'agy');
     assert.equal(f.runtimes.at(-1).sent.length, 0);
+    assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch, undefined);
+  });
+
+  test('a manually launched non-lead CLI survives another routing save and application restart', limits, async t => {
+    const before = await fixture(t, { initialSeat: AGY });
+    before.save(AGY, true, { researcher: CLAUDE });
+    await before.settle();
+    before.save(CLAUDE);
+    await before.settle();
+    const restore = structuredClone(before.host.store.findTerminal('pane').record.restore);
+    assert.equal(before.active().agent, 'codex');
+    assert.equal(before.source.sent.length, 0);
+    assert.equal(restore.pendingLeadSwitch, undefined);
+    await before.router.close();
+    const f = await fixture(t, { initialSeat: CLAUDE, restore });
+    f.source.state('idle');
+    await f.settle();
+    assert.equal(f.active().agent, 'codex');
+    assert.equal(f.source.provider, restore.threadId);
+    assert.equal(f.router.switchState('pane'), null);
+    assert.equal(f.source.sent.length, 0);
   });
 
   test('closing a pane and sweeping after startup remove only that pane and orphan switch handoffs', limits, async t => {
@@ -667,6 +700,7 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.router.switchState('pane')?.phase, 'stable');
     assert.equal(f.active().agent, 'codex');
     assert.equal(f.source.sent.length, 0);
+    assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch, undefined);
   });
 
   test('turning conductor mode on schedules the existing lead for the saved CLI', limits, async t => {
@@ -707,15 +741,32 @@ if (process.argv[2] === 'lead-role-peer') {
     const staged = await warming.promise;
     assert.notEqual(staged.bootstrapFile, old.bootstrapFile);
     assert.equal(fs.readFileSync(old.bootstrapFile, 'utf8'), boot);
+    const pending = f.host.store.findTerminal().record.restore;
+    assert.deepEqual(pending, { ...restore, pendingLeadSwitch: { fromAgent: 'codex', toAgent: 'claude' } });
     f.host.store.setRestore('pane', { agent: 'claude', threadId: randomUUID() });
-    assert.equal(f.host.store.findTerminal().record.restore, restore);
+    assert.equal(f.host.store.findTerminal().record.restore, pending);
     f.host.onEvent({ projectId: 'pane', sessionKey: staged.sessionKey, sequence: 1, type: 'agent-exited', agent: 'claude', exitCode: 2 });
     await f.settle();
     assert.equal(f.router.switchState('pane')?.cause, 'terminal_agent_exited');
     assert.equal(f.active(), old);
     assert.equal(f.source.closed, false);
-    assert.equal(f.host.store.findTerminal().record.restore, restore);
+    assert.deepEqual(f.host.store.findTerminal().record.restore, restore);
     assert.equal(fs.readFileSync(old.bootstrapFile, 'utf8'), boot);
+    assert.equal(fs.existsSync(staged.bootstrapFile), false);
+  });
+
+  test('canceling a switch during terminal warmup clears the saved pending switch', limits, async t => {
+    const f = await fixture(t, { claudePath: 'terminal-only' }), old = f.active();
+    const warming = Promise.withResolvers(), startTerminal = f.host.startTerminal;
+    f.host.startTerminal = (...args) => { startTerminal(...args); warming.resolve(f.active()); };
+    f.save(CLAUDE);
+    const staged = await warming.promise;
+    assert.notEqual(staged, old);
+    assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch.toAgent, 'claude');
+    f.save(CODEX);
+    await f.settle();
+    assert.equal(f.active(), old);
+    assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch, undefined);
     assert.equal(fs.existsSync(staged.bootstrapFile), false);
   });
 }

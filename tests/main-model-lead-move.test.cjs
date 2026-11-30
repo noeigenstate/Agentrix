@@ -24,20 +24,23 @@ const catalog = [{ model: 'gpt-6.2-sol', family: 'codex', label: 'GPT-6.2-Sol' }
 const leads = { claude: { model: 'opus', effort: 'high' }, codex: { model: 'gpt-6.2-sol', effort: 'high' } };
 const terminal = { id: 'moved-lead', sessionId: 'pty', agent: 'claude', cliActive: true, prompts: [], agentUsage: { model: 'claude-fable-5-2' } };
 
-function render(seats, language = 'zh') {
+function render(seats, language = 'zh', switchState) {
   const { MainModel, useMainTurn } = mainModel(language);
-  return renderToStaticMarkup(React.createElement(() => React.createElement(MainModel, { turn: useMainTurn(terminal), seats })));
+  return renderToStaticMarkup(React.createElement(() => React.createElement(MainModel, { turn: useMainTurn({ ...terminal, switchState }), seats })));
 }
 
 test('a lead seat moved to another CLI is named as it is, not as a switch to this CLI’s default', () => {
-  const local = render({ conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: false } });
+  const localSeats = { conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: false } };
+  const pending = { fromAgent: 'claude', toAgent: 'codex', phase: 'waiting-turn' };
+  const local = render(localSeats, 'zh', pending);
   assert.match(local, /总指挥已改为 Codex · GPT-6\.2-Sol，空闲后切换/);
   assert.doesNotMatch(local, /正在切换到/);
   const ssh = render({ conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: true } });
   assert.match(ssh, /总指挥已改为 Codex · GPT-6\.2-Sol，新开会话时生效/);
   assert.doesNotMatch(ssh, /空闲后切换|正在切换到/);
-  assert.match(render({ conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: false } }, 'en'),
+  assert.match(render(localSeats, 'en', pending),
     /Orchestrator changed to Codex · GPT-6\.2-Sol; switches when this session is idle/);
+  assert.doesNotMatch(render(localSeats), /空闲后切换|正在切换到/, 'a manually chosen CLI has no scheduled switch');
   assert.match(render({ conductor: true, leadAgent: 'claude', leads, catalog }), /正在切换到 Opus/, 'the same CLI still shows its own switch');
   assert.doesNotMatch(render({ conductor: false, leadAgent: 'codex', leads, catalog }), /总指挥已改为|正在切换到/, 'native mode names no seat');
 });

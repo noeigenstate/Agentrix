@@ -72,10 +72,10 @@ function createSessionPresentation(host) {
   }
 
   // Wrappers reread idle shells' notes. Running agents keep the note actually delivered at their launch.
-  function refreshRoutingNotes() {
+  function refreshRoutingNotes(leadMoves = new Set()) {
     const { sessions, store, nativeSessions, routing, report, refreshRemoteRouting, tellRemoteRouting, send, t,
         updateDispatchSeats, updateBootstrapMode, tellMode, adapterOf, updateBootstrapLead, startupNote, READING_NOTE, handoffFile, path, writeFileAtomic } = host;
-    const remoteWrites = [], reconcile = new Set();
+    const remoteWrites = [], reconcile = new Map();
     for (const current of sessions.values()) {
       const s = current.switchPreviousHost || current;
       if (s.status === 'exited') continue;
@@ -86,15 +86,20 @@ function createSessionPresentation(host) {
       // Routing sets a lead's model only in conductor mode and only when the orchestrator seat is that CLI's model;
       // otherwise the seat lookup falls back to the CLI's own default.
       const owns = agent => info?.conductor === true && info.leadAgent === agent;
-      const moving = project.kind !== 'ssh' && info?.conductor === true && info.leadAgent && s.agent && info.leadAgent !== s.agent;
+      const launched = routing.sessionSnapshot?.(project.id, s.skillSessionId || s.nativeSpec?.sessionId || s.sessionId);
+      const moving = project.kind !== 'ssh' && leadMoves.has(project.id) && s.cliActive && !s.agentCommand
+        && s.agent && info?.leadAgent !== s.agent && launched?.configuredLead === s.agent;
       const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
       const changing = state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
-      if (project.kind !== 'ssh' && (changing || moving && s.cliActive && !s.agentCommand)) reconcile.add(project.id);
+      if (project.kind !== 'ssh' && (changing || moving)) {
+        if (!reconcile.has(project.id)) reconcile.set(project.id, new Set());
+        if (moving) reconcile.get(project.id).add(s.terminalId);
+      }
       const lead = s.nativeStructured && nativeSessions && owns(s.agent) && routing.leadOptions(project.id, s.agent, { remote: !!remoteSeat });
       const terminalLead = remote => owns('claude') ? routing.terminalLead(project.id, { remote }) : null;
       // A running terminal conductor reads its seats once; a change rides its next prompt, as a mode switch does.
       if (!s.nativeStructured && s.agent === 'claude' && s.cliActive && project.kind !== 'ssh') {
-        const change = routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats, s.agent);
+        const change = routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats, s.agent, !!(moving || changing));
         if (change) { s.toldSeats = change.table; s.routingNote = change.note; }
       }
       if (lead) nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast === true }).catch(report);
@@ -115,7 +120,7 @@ function createSessionPresentation(host) {
       if (s.bootstrapFile) {
         try {
           updateDispatchSeats(s.bootstrapFile, routing.dispatchSeats(project.id) ?? {});
-          if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive && !moving) tellMode(s, project);
+        if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive && !(info?.conductor && (moving || changing))) tellMode(s, project);
         } catch (error) { report(error); }
         if (s.skillNoteFile || lead && adapterOf(s.agent)?.terminal?.hookSession) {
           try { updateBootstrapLead(s.bootstrapFile, s.nativeStructured ? lead : terminalLead(false)); } catch (error) { report(error); }
@@ -129,7 +134,7 @@ function createSessionPresentation(host) {
         s.skillNote = note;
       }
     }
-    for (const projectId of reconcile) nativeSessions?.reconcileLead?.(projectId).catch(report);
+    for (const [projectId, terminals] of reconcile) nativeSessions?.reconcileLead?.(projectId, terminals).catch(report);
     return remoteWrites.length ? Promise.allSettled(remoteWrites) : null;
   }
 

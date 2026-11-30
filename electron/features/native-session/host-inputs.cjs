@@ -133,7 +133,7 @@ function createHostInputs(deps) {
     // A Codex session runs with the permissions Settings say when it is made; /permissions changes only that session afterwards.
     const modelOptions = nativePolicy.rememberModelOptions;
     const seats = routing?.seatsInfo?.(project.id);
-    const lead = seats?.conductor && seats.leadAgent === agent && routing.leadOptions(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
+    const lead = routing?.leadOptions?.(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
     const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast === true : null,
       ...nativePolicy.permissions?.(store.settings) };
     const launchModelOptions = modelOptions ? { model: runOptions.model, effort: runOptions.effort } : null;

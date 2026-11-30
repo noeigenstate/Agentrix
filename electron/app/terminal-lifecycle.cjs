@@ -142,8 +142,8 @@ function localShell(deps, shellCache, fresh = false) {
 function restoreTerminal(deps, id) {
   const found = deps.store.findTerminal(id), saved = found?.record.restore;
   const reconcileLead = () => {
-    if (found && found.project.kind !== 'ssh' && (saved?.codex || saved?.nativeTransport)) {
-      void deps.nativeSessions?.reconcileRestored?.(id)?.catch(deps.report);
+    if (found?.project.kind !== 'ssh' && saved?.pendingLeadSwitch) {
+      void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
     }
   };
   const agent = saved?.agent || deps.legacyRestoreAgent, nativePolicy = deps.adapterOf(agent)?.nativePolicy;
@@ -153,7 +153,7 @@ function restoreTerminal(deps, id) {
     deps.restorePlans.delete(id);
     if (!deps.nativeSessions) throw new Error(nativePolicy.restoreWithoutNative);
     const interrupted = saved.interrupted === true;
-    return deps.nativeSessions.start(id, { agent, resume: !!saved.threadId }).catch(error => {
+    return deps.nativeSessions.start(id, { agent, resume: !!saved.threadId, ...(saved.pendingLeadSwitch && { restoring: true }) }).catch(error => {
       deps.startupErrors.set(id, error.message); deps.broadcast();
     }).then(async opened => {
       if (!opened) return opened;
@@ -439,7 +439,7 @@ function acceptSwitchShellEvent(deps, admit, s, event) {
 
 function isolateStagedRestore(store, sessions) {
   const setRestore = (id, patch) => {
-    if (!sessions.get(id)?.switchPreviousHost) store.setRestore(id, patch);
+    if (!sessions.get(id)?.switchPreviousHost || Object.hasOwn(patch, 'pendingLeadSwitch')) store.setRestore(id, patch);
   };
   return new Proxy(store, { get: (source, key, receiver) => key === 'setRestore' ? setRestore : Reflect.get(source, key, receiver) });
 }

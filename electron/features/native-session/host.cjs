@@ -253,12 +253,15 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     ...(deps.prepareHandoff && { prepareHandoff: deps.prepareHandoff, prepareFallbackHandoff: deps.prepareFallbackHandoff,
       chooseSwitchTarget: deps.leadSwitchTarget, checkSwitchTarget: deps.checkLeadSwitch, switchOptions: deps.switchOptions }),
     rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory, settleLeadSwitch: deps.flushRoleEnds,
+    savePendingLeadSwitch: (id, pendingLeadSwitch) => {
+      if (!deps.quitting && (pendingLeadSwitch || deps.store.findTerminal?.(id)?.record.restore?.pendingLeadSwitch)) {
+        deps.store.setRestore(id, { pendingLeadSwitch });
+      }
+    },
     prepareConversation: (spec, transition = {}) => {
       const project = deps.findProject(spec.terminalId), previous = spec.skillSessionId || spec.sessionId, skillSessionId = deps.randomUUID();
       const { nativePolicy } = deps.adapterOf(spec.agent);
-      const seats = deps.routing.seatsInfo?.(project.id);
-      const lead = seats?.conductor && seats.leadAgent === spec.agent && deps.routing.leadOptions(project.id, spec.agent,
-        { remote: project.kind === 'ssh' && !!nativePolicy.rememberModelOptions });
+      const lead = deps.routing.leadOptions(project.id, spec.agent, { remote: project.kind === 'ssh' && !!nativePolicy.rememberModelOptions });
       const launch = deps.routing.launch(project, project.kind === 'ssh', skillSessionId, { agent: spec.agent, started: true });
       const cleanBootstrap = transition.newConversation ? deps.prepareConversationBootstrap?.(spec, launch, lead || null) : null;
       if (transition.crossProvider) deps.prepareSwitchEnvironment(spec);

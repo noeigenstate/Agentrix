@@ -33,14 +33,14 @@ function createRouter({
   readCommands = async () => [],
   terminalSessions = () => [], observeTerminal = () => ({ state: 'unknown' }), prepareTerminal, activateNative = () => {},
   prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
-  chooseSwitchTarget, checkSwitchTarget, prepareHandoff, prepareFallbackHandoff, settleLeadSwitch,
+  chooseSwitchTarget, checkSwitchTarget, prepareHandoff, prepareFallbackHandoff, settleLeadSwitch, savePendingLeadSwitch = () => {},
   retireTerminal = () => {}, switchOptions = {}, ...providers
 }) {
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
   const { native: api } = nativeAdapterOf(defaultNativeAgent);
   const sessions = new Map(), terminalStreams = new Map(), busy = new Set(), occupied = new Set();
-  const leadCandidates = new WeakSet(), restoredPanes = new Set();
+  const leadCandidates = new WeakSet(), restoredPanes = new Map();
   const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) => [id, { path: null, reason: null, limits: null }]));
   const projectLimits = new Map(), historyReads = new Map();
   let closed = false;
@@ -222,7 +222,7 @@ function createRouter({
     flushFailures(record);
     throw error;
   }
-  async function start(id, { agent, resume = false, launch = null, sessionId }) {
+  async function start(id, { agent, resume = false, launch = null, sessionId, restoring = false }) {
     if (busy.has(id)) throw new Error('会话正在启动。');
     busy.add(id);
     try {
@@ -248,6 +248,7 @@ function createRouter({
       const previous = sessions.get(id);
       if (previous && !ended.has(previous.runtime.snapshot().state)) throw new Error('请先停止当前会话。');
       switches.forget(id);
+      if (!restoring) { restoredPanes.delete(id); savePendingLeadSwitch(id, null); }
       if (previous) {
         try { if (!previous.closeSettled) await closeRecord(previous); }
         finally { sessions.delete(id); }
@@ -450,13 +451,17 @@ function createRouter({
       return { reason: await retireSource(old) };
     } };
   }
-  function chooseTarget(session) {
-    const { agent } = session.spec, adapter = nativeAdapterOf(agent);
-    if (!adapter || session.path === 'terminal' && adapter.terminal.redirect) return null;
-    const target = chooseSwitchTarget?.(session, nextAgent => {
+  function leadTarget(session) {
+    return chooseSwitchTarget?.(session, nextAgent => {
       const next = nativeAdapterOf(nextAgent);
       return next?.native ? selection({ ...session.spec, agent: nextAgent, apiTrial: null }) : { path: next?.nativePolicy.path };
     });
+  }
+  function chooseTarget(session) {
+    const { agent } = session.spec, adapter = nativeAdapterOf(agent);
+    if (!adapter || session.path === 'terminal' && adapter.terminal.redirect) return null;
+    const target = leadTarget(session);
+    if (!target?.agent || target.agent === agent) leadCandidates.delete(session.identity);
     const restored = switches.state(session.spec.terminalId)?.outcome === 'restored';
     if (target && (!target.agent || target.agent === agent || restored || leadCandidates.has(session.identity))) return target;
     if (session.record?.fallbackReason) return { path: 'terminal', reason: session.record.fallbackReason };
@@ -496,6 +501,7 @@ function createRouter({
     ...switchOptions,
     list: localSessions, choose: chooseTarget, observe: switchActivity, checkTarget: inspectTarget,
     prepareHandoff: prepareHandoff ?? switchOptions.prepareHandoff, prepareFallbackHandoff,
+    savePendingLeadSwitch,
     publish: (session, state) => {
       let stream = session.record?.stream || terminalStreams.get(session.spec.terminalId);
       if (!stream || stream.runtimeSessionId !== session.spec.runtimeSessionId) { stream = eventStream(session.spec); terminalStreams.set(session.spec.terminalId, stream); }
@@ -531,19 +537,23 @@ function createRouter({
       return switches.settled();
     });
   }
-  function reconcileLead(projectId) {
+  function reconcileLead(projectId, terminals = new Set()) {
     for (const session of localSessions()) {
-      if (session.spec.projectId === projectId && session.spec.kind !== 'ssh') leadCandidates.add(session.identity);
+      if (session.spec.projectId === projectId && session.spec.kind !== 'ssh' && terminals.has(session.spec.terminalId)) leadCandidates.add(session.identity);
     }
     reroutedProjects.add(projectId);
     return reconcile();
   }
   function markRestoredLead(id) {
-    const record = sessions.get(id);
-    const identity = record?.spec.kind !== 'ssh' && (record || terminalSessions().find(session => session.spec.terminalId === id)?.identity);
-    if (!identity) return;
+    const pending = restoredPanes.get(id);
+    const session = localSessions().find(candidate => candidate.spec.terminalId === id && candidate.spec.kind !== 'ssh');
+    if (!session || pending.threadId && !session.spec.providerSessionId) return;
     restoredPanes.delete(id);
-    leadCandidates.add(identity);
+    if (session.spec.agent !== pending.fromAgent || pending.threadId && session.spec.providerSessionId !== pending.threadId
+      || leadTarget(session)?.agent !== pending.toAgent) {
+      savePendingLeadSwitch(id, null); return;
+    }
+    leadCandidates.add(session.identity);
     return reconcile();
   }
   const unsubscribeAvailability = api.onAvailabilityChange?.(() => reconcile());
@@ -756,7 +766,7 @@ function createRouter({
     // The same settle point without asking for a pass: whatever was already requested has run and every change has settled.
     settled: () => Promise.resolve(reconcileQueued).then(() => switches.settled()),
     reconcile, reconcileLead,
-    reconcileRestored(id) { restoredPanes.add(id); return markRestoredLead(id); },
+    reconcileRestored(id, pending, threadId) { restoredPanes.set(id, { ...pending, threadId }); return markRestoredLead(id); },
     observe(id) {
       if (restoredPanes.has(id)) markRestoredLead(id);
       switches.observe(id);

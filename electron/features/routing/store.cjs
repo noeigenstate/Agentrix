@@ -107,6 +107,7 @@ class RoutingStore {
     this.routingReviews = new Map();
     this.routingSeedTried = new Set();
     this.launches = new Map();
+    this.localLeads = new Map();
     this.modelCatalog = new ModelCatalog({ dataDir, probes: modelProbes, now, report, changed: () => this.publish() });
     try {
       if (fs.statSync(guideFile).size > MAX_BYTES) throw new Error('Routing guide is too large.');
@@ -121,7 +122,16 @@ class RoutingStore {
 
   publish() {
     this.launches.clear();
-    this.launchRefresh = this.changed();
+    const moves = new Set(), leads = new Map();
+    for (const project of this.getProjects()) {
+      if (project.kind === 'ssh') continue;
+      const seats = this.seatsInfo(project.id), previous = this.localLeads.get(project.id);
+      if (!seats?.conductor || !seats.leadAgent) continue;
+      leads.set(project.id, seats.leadAgent);
+      if (previous !== seats.leadAgent) moves.add(project.id);
+    }
+    this.localLeads = leads;
+    this.launchRefresh = this.changed(moves);
   }
 
   pruneRenderedGuides(now = this.now()) {
@@ -442,7 +452,7 @@ class RoutingStore {
     const agentSeats = launchSeatMap(seatsMap, seats?.catalog);
     const roles = seats?.roles.slice().sort((a, b) => Number(b.enabled) - Number(a.enabled)) ?? null;
     const guide = seats?.conductor && seatsMap ? this.renderedGuide(seats, seatsMap, leadAgent, remote, weights) : null;
-    return { seatsMap, agentSeats, roles, guide, remote };
+    return { seatsMap, agentSeats, roles, guide, remote, configuredLead: seats?.leadAgent };
   }
 
   launch(project, remote = false, sessionId = null, { agent = null, started = false } = {}) {
@@ -505,7 +515,7 @@ class RoutingStore {
   }
 
   // What a running conductor conversation is told after a routing change: the note and the table it now knows, or null.
-  routingChange(projectId, sessionId, told, agent = 'claude') {
+  routingChange(projectId, sessionId, told, agent = 'claude', switching = true) {
     const table = this.seatTable(projectId);
     if (!table) return null;
     const started = this.sessionSnapshot(projectId, sessionId);
@@ -517,7 +527,8 @@ class RoutingStore {
       const known = told !== undefined ? told : started?.guide ? this.seatTable(projectId, started.seatsMap) : null;
       if (known === table) return null;
     }
-    return { table, note: routingChangeNote(table, this.leadMove(projectId, agent)) };
+    const move = this.leadMove(projectId, agent);
+    return { table, note: routingChangeNote(table, move && { ...move, switching }) };
   }
 
   modeNote(project, sessionId, agent) {

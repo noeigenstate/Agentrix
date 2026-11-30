@@ -10,13 +10,16 @@ conversation in the same pane. A timeout produces an incomplete handoff with a r
 old session closes. A startup failure keeps the old session. A disconnect before the first owner submission can restore the
 previous provider session. Drafts and unsent messages are returned to the owner for review, and the target receives no
 automatic owner message. SSH keeps its current conversation and uses the saved CLI for a new session.
+Only conversations running on their launch's configured lead CLI are eligible when the saved conductor seat moves.
+An application restart resumes a pending switch only when the saved source conversation and current target still match.
+See `tests/cross-cli-main-wiring.test.cjs` for manual launch and pending-switch restart coverage.
 
 ## Owns
 - `electron/features/native-session/**`
 
 ## Interface
 - `createNativeHost` (`electron/features/native-session/host.cjs`) — assemble provider runtimes and router callbacks, register the worker broker and handle the unavailable runtime fallback
-- `createNativeSessions` (`electron/features/native-session/index.cjs`) — compose trusted runtimes, register native IPC and expose `reconcileLead(projectId)` for routing saves
+- `createNativeSessions` (`electron/features/native-session/index.cjs`) — compose trusted runtimes, register native IPC and expose `reconcileLead(projectId, terminals)` for the affected panes on a routing save
 - `choosePath` (`electron/features/native-session/routing.cjs`) — the path choice in the shape the dispatcher's worker reads, a wrapper of claude-runtime's `decide()` until R4; Codex always selects app-server, and legacy codexView preferences are ignored on read. Router start accepts host-mapped shell launch settings through resolveSpec; renderer start IPC still accepts only agent/resume.
 - `readJson` (`electron/features/native-session/storage.cjs`) — local metadata reads and atomic writeJson persistence
 - `createEventStream` (`electron/features/native-session/events.cjs`) — versioned event publication and replay snapshots

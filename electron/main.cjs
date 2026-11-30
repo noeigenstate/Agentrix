@@ -408,8 +408,8 @@ if (!app.requestSingleInstanceLock()) {
             appliedRouting: (session.remoteConnection || session.terminal)?.appliedRouting } : null;
       },
       getProjects: () => store.projects, getAgents: () => agents.getState(),
-      changed: () => {
-        const refreshed = refreshRoutingNotes();
+      changed: leadMoves => {
+        const refreshed = refreshRoutingNotes(leadMoves);
         send('routing:changed');
         return refreshed;
       }, report,
@@ -498,8 +498,8 @@ if (!app.requestSingleInstanceLock()) {
     for (const project of store.projects) projectImageAuto.enqueue(project);
     updateIndicators();
     if (!process.env.AGENTRIX_DATA_DIR) updateManager.start();
-    await firstLooksSettled();
     sweepLeadHandoffs();
+    await firstLooksSettled();
     restoreTerminals({ store, restorePlans, startupErrors, startTerminal: restoreTerminal, broadcast, isQuitting: () => quitting });
   }).catch(error => {
     dialog.showErrorBox(t('Agentrix 无法启动'), t(String(error?.stack || error)));

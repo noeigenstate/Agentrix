@@ -174,7 +174,9 @@ test('the plain startup note and the ordinary handoff stay byte for byte as they
   assert.equal(digest(startupNote('Reading view note.', 'C:\\h\\t1.md', 'D:\\w\\skills', { note: 'Launch note.' }, 'C:\\a\\dispatch.cjs')),
     'c2dea5d35bbe2457ba203412e615362fe126383c39a0080bf8d5a2bccf480b53');
   assert.equal(digest(startupNote('R.', null)), '8caaa68fd9767db208fdcc3358cdc8b767a36399abbe0e2fec104bffd3d6d04b');
-  assert.equal(digest(boundedContext('汉'.repeat(7000))), 'a412a95548ef32a69113f9234f580fcf6d7c23e1901b2e0dd21af10e840a3e2a');
+  // The 16 KiB file budgets three bytes for its UTF-8 BOM on Windows.
+  const characters = process.platform === 'win32' ? 5459 : 5460;
+  assert.equal(boundedContext('汉'.repeat(7000)), '汉'.repeat(characters) + '…\n');
 });
 
 test('the takeover startup note tells the new lead to read the whole handoff, take over roles and not redo or redispatch', () => {

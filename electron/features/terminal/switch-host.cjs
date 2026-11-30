@@ -124,7 +124,10 @@ function createSwitchHost(deps) {
       if ((owned || !staged && !sessions.has(id)) && found) {
         sessions.set(id, old); nativeSpecs.set(id, old.nativeSpec);
         if (restore && found.record?.restore !== restore) {
-          store.setRestore(id, { threadId: null, nativeTransport: null, interrupted: false, ...restore });
+          const sourceRestore = { threadId: null, nativeTransport: null, interrupted: false, ...restore };
+          // Routing may replace or cancel the pending switch while this terminal warms up.
+          delete sourceRestore.pendingLeadSwitch;
+          store.setRestore(id, sourceRestore);
         }
         deps.bindDispatchInbox?.(old, found.project);
       }

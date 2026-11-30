@@ -3,8 +3,9 @@
 Defines model seats, roles and project routing files. Tracks available models, probes provider catalogs and
 validates and renders the shipped guide in `resources/routing/model-routing.md`. Stores project trust, freezes launch choices and prepares mode and seat notices.
 
-When a local conductor seat moves to another CLI, main asks the native-session router to wait for idle, obtain the previous
-lead's handoff, and warm up the target before closing the old session. A failed startup keeps the old session. A successful
+When a local conductor seat moves to another CLI, publish names the affected projects. Main selects the conversations that
+launched on their configured lead CLI and asks the native-session router to wait for idle, obtain the previous lead's handoff,
+and warm up the target before closing the old session. A failed startup keeps the old session. A successful
 switch returns drafts to the owner and sends no owner message. An SSH save updates the choice for the next new session.
 
 ## Owns

@@ -26,6 +26,9 @@ test('the routing note keeps its meaning on the same CLI and tells where a moved
   assert.match(moved, /Once this session is idle, Agentrix will move this conversation to that CLI and first ask you to write a handoff note\./);
   assert.match(moved, /Until then, do not change your model yourself\.$/);
   assert.doesNotMatch(moved, /try to switch this session/);
+  const manual = routingChangeNote('table', { target: 'Codex · gpt-6.2-sol', switching: false });
+  assert.match(manual, /This conversation stays on its current CLI and model/);
+  assert.doesNotMatch(manual, /Once this session is idle|try to switch/);
   const remote = routingChangeNote('table', { target: 'Codex · gpt-6.2-sol', remote: true });
   assert.match(remote, /belongs to Codex · gpt-6\.2-sol\. This SSH conversation stays on its current CLI and model/);
   assert.match(remote, /takes effect in a new session/);

@@ -56,12 +56,21 @@ function agentFields(restore) {
   };
 }
 
+function pendingLeadSwitchOf(restore, kind) {
+  const { fromAgent, toAgent } = restore?.pendingLeadSwitch ?? {};
+  if (kind === 'ssh' || restore?.terminal !== true || restore.codex !== true || fromAgent !== (restore.agent || legacyRestoreAgent)
+    || fromAgent === toAgent || !adapterOf(fromAgent)?.nativePolicy || !adapterOf(toAgent)?.nativePolicy) return null;
+  return { fromAgent, toAgent };
+}
+
 function cleanRestore(input, kind) {
+  const pendingLeadSwitch = pendingLeadSwitchOf(input, kind);
   return {
     terminal: input?.terminal === true, codex: input?.codex === true,
     cwd: typeof input?.cwd === 'string' && (kind === 'ssh' ? input.cwd.startsWith('/') : path.isAbsolute(input.cwd)) ? input.cwd : null,
     ...(/^[a-f\d-]{36}$/i.test(input?.threadId || '') ? { threadId: input.threadId } : {}),
     ...agentFields(input),
+    ...(pendingLeadSwitch && { pendingLeadSwitch }),
   };
 }
 
@@ -356,6 +365,9 @@ class WorkspaceStore {
     if (next.threadId !== record.restore?.threadId || next.agent !== record.restore?.agent) delete next.nativeModelOptions;
     const modelOptions = restoredOptions(next.agent, patch.nativeModelOptions);
     if (next.threadId && modelOptions) next.nativeModelOptions = modelOptions;
+    const pendingLeadSwitch = Object.hasOwn(patch, 'pendingLeadSwitch') ? patch.pendingLeadSwitch : record.restore?.pendingLeadSwitch;
+    const pending = pendingLeadSwitchOf({ ...next, pendingLeadSwitch }, project.kind);
+    if (pending) next.pendingLeadSwitch = pending;
     const wasClosed = project.primaryTerminalClosed;
     if (record === project) {
       if (patch.terminal === true) project.primaryTerminalClosed = false;

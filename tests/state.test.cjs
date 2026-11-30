@@ -523,6 +523,22 @@ test('each terminal remembers whether Claude Code or Codex ran, and an unfinishe
   assert.equal(Object.hasOwn(saved.projects[0].terminals[0].restore, 'agent'), false, 'Codex keeps the legacy on-disk encoding');
 });
 
+test('only a local pane with a matching pending lead switch restores that intent', t => {
+  const { file, store, project } = fixture(t);
+  const split = store.addTerminal(project.id), remote = store.addSSH({ host: 'fixture', path: '/work' }).project.id;
+  const pendingLeadSwitch = { fromAgent: 'codex', toAgent: 'agy' };
+  const restore = { terminal: true, codex: true, pendingLeadSwitch };
+  store.setRestore(split, restore);
+  store.setRestore(remote, restore);
+  const reopened = new WorkspaceStore(file);
+  const pending = id => reopened.findTerminal(id).record.restore?.pendingLeadSwitch;
+  assert.deepEqual(pending(split), pendingLeadSwitch);
+  assert.equal(pending(project.id), undefined);
+  assert.equal(pending(remote), undefined);
+  reopened.setRestore(split, { agent: 'agy' });
+  assert.equal(pending(split), undefined);
+});
+
 test('glass transparency is optional, validated and preserved across material changes and restart', t => {
   const { store, file } = fixture(t);
   assert.equal(store.settings.glassTransparency, null);

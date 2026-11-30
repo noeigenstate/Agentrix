@@ -26,10 +26,11 @@ function launchNote({ conductor, remote, guidePath }) {
 }
 
 // What a session hears about its own seat: a switch within its CLI, or the CLI and model the seat moved to.
-function leadMoveWords({ target, remote } = {}) {
+function leadMoveWords({ target, remote, switching = true } = {}) {
   if (!target) return 'Agentrix will try to switch this session to the orchestrator seat. Check the CLI for the active model, effort, and fast mode.';
   if (remote) return `The orchestrator seat now belongs to ${target}. This SSH conversation stays on its current CLI and model; `
     + 'the new orchestrator takes effect in a new session. Do not change your model yourself.';
+  if (!switching) return `The orchestrator seat belongs to ${target}. This conversation stays on its current CLI and model.`;
   return `The orchestrator seat now belongs to ${target}. Once this session is idle, Agentrix will move this conversation to that CLI `
     + 'and first ask you to write a handoff note. Until then, do not change your model yourself.';
 }

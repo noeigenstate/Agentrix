@@ -51,6 +51,7 @@ async function withinDeadline(run, timeoutMs, code, signal) {
 // The source remains bound until the prepared destination commits.
 function createSwitches({
   list, choose, observe, prepare, publish, prepareHandoff, prepareFallbackHandoff, checkTarget, retire = async () => {},
+  savePendingLeadSwitch = () => {},
   retryMs = 1000, maxRetries = 4, handoffTimeoutMs = 15000, prepareHandoffTimeoutMs = 175000,
 }) {
   const entries = new Map();
@@ -69,7 +70,9 @@ function createSwitches({
   }
   function update(entry, patch) {
     if (entry.cancelled) return;
+    const { phase, fromAgent } = entry.state;
     entry.state = { ...entry.state, ...patch };
+    if (fromAgent && phase !== 'stable' && entry.state.phase === 'stable') savePendingLeadSwitch(entry.session.spec.terminalId, null);
     return publish(entry.session, structuredClone(entry.state));
   }
   function fail(entry, error) {
@@ -328,6 +331,9 @@ function createSwitches({
       background: { known: false, count: null }, requestId: null, reason: unavailable,
       ...(crossProvider && { fromAgent: session.spec.agent, toAgent: target.agent, toModel: target.model ?? null,
         previousSession: { agent: session.spec.agent, providerSessionId: session.spec.providerSessionId ?? null } }) };
+    if (crossProvider || entry.state?.fromAgent) {
+      savePendingLeadSwitch(session.spec.terminalId, crossProvider ? { fromAgent: session.spec.agent, toAgent: target.agent } : null);
+    }
     if (entry.state) { entry.state = {}; update(entry, patch); }
     else entry.state = patch;
     if (!staying) kick(entry);

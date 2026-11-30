@@ -144,7 +144,7 @@ async function fixture(t, surface, switchOptions = {}) {
   }
   return Object.assign(f, { shell, router, handoff, source: f.runtimes[0], original: f.hosts.get('pane'),
     state: () => router.switchState('pane'),
-    route(next) { target = next; return router.reconcileLead(project.id); },
+    route(next) { target = next; return router.reconcileLead(project.id, new Set(['pane'])); },
     observe() { router.observe('pane'); return router.settled(); },
     answer(value) {
       const id = router.snapshot('pane').runtimeSessionId, state = router.switchState('pane');

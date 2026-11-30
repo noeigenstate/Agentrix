@@ -80,9 +80,10 @@ function LeadModelNotice({ terminal, seats, actual }: { terminal: ProjectTermina
   const pendingModel = chosen && actual && !sameModel(chosen, actual) ? modelLabel(seats?.catalog ?? [], chosen) : null;
   const currentFailure = failure && failure.targetModel === chosen ? failure.notice : null;
   const deferred = !moved && waiting && !currentFailure && seats?.conductor !== false;
+  const change = terminal.switchState;
+  const switching = change && change.phase !== 'stable' && change.fromAgent === agent && change.toAgent === moved?.agent;
   let words;
-  if (moved) {
-    // The seat went to another CLI: this conversation keeps its model. SSH projects cannot move a conversation across CLIs yet.
+  if (moved && (switching || seats?.routing?.remote)) {
     const target = [screenLabel(moved.agent), moved.seat && modelLabel(seats?.catalog ?? [], moved.seat.model)].filter(Boolean).join(' · ');
     words = seats?.routing?.remote ? t('总指挥已改为 {target}，新开会话时生效', { target }) : t('总指挥已改为 {target}，空闲后切换', { target });
   } else if (currentFailure) words = !currentFailure.unavailable && pendingModel
