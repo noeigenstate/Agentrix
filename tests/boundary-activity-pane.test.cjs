@@ -79,12 +79,19 @@ test('account modules read usage without changing credentials, and only the owne
 test('a sub-agent view opens only on the owner’s click on a row, reads the sub-agent’s record and speaks to it through the main process only', () => {
   const callers = filesIn('src').filter(file => sourceNodes(file, node =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && splitControls.includes(node.expression.text)).length).sort();
-  assert.deepEqual(callers, ['src/features/agents/AgentCalls.tsx', 'src/features/agents/subagent-splits.ts']);
-  const pane = 'src/features/agents/AgentCalls.tsx';
-  const calls = sourceNodes(pane, node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'toggleSplit');
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every(node => ts.isArrowFunction(node.parent) && ts.isJsxExpression(node.parent.parent)
-    && node.parent.parent.parent.name.text === 'onClick'));
+  const callsPane = 'src/features/agents/AgentCalls.tsx', room = 'src/features/room/RoomLive.tsx';
+  assert.deepEqual(callers, [callsPane, 'src/features/agents/subagent-splits.ts', room]);
+  const callsTo = (file, name) => sourceNodes(file, node =>
+    ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name);
+  const roomOpens = callsTo(room, 'openSplit');
+  assert.equal(roomOpens.length, 1);
+  assert.ok(ts.isArrowFunction(roomOpens[0].parent) && roomOpens[0].parent.parent.name?.text === 'openRun');
+  for (const [file, name, count] of [[callsPane, 'toggleSplit', 2], [room, 'openRun', 3]]) {
+    const calls = callsTo(file, name);
+    assert.equal(calls.length, count);
+    assert.ok(calls.every(node => ts.isArrowFunction(node.parent) && ts.isJsxExpression(node.parent.parent)
+      && node.parent.parent.parent.name.text === 'onClick'));
+  }
 
   const files = ['SubagentPane.tsx', 'SubagentInput.tsx', 'subagent-splits.ts', 'BackgroundPane.tsx'].map(name => 'src/features/agents/' + name);
   for (const file of files) assert.deepEqual(identifiers(file, [...terminalWrites, 'readClipboard', 'workerTerminalKeys', 'copy']), []);

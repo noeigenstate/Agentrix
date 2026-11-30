@@ -13,6 +13,7 @@ const { roleDefinitionText, roleCardKey } = require('../electron/features/agents
 const { readRouting, writeRouting } = require('../electron/features/routing/project-routing.cjs');
 const { workerRefusal, workerToolArgs } = require('../electron/features/cli-adapters/workers.cjs');
 const { createPolicy, workerTools } = require('../electron/features/claude-sdk/policy.cjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 
 const text = readFileSync(require.resolve('../resources/routing/model-routing.md'), 'utf8');
 const entry = { ...guideMetadata(text, 'model-routing'), text };
@@ -64,6 +65,8 @@ test('the guide renders role goals, relationships and permissions without losing
   const guide = renderRoutingGuide(text, { roles: team.roles.filter(role => role.enabled), map: team.effective,
     leadAgent: 'codex', installed: { codex: true }, catalog: [] });
   assert.match(guide, /\| x-audit \| Code Audit.*Verify the component.*owner.*reviewer.*read-only.*commands disabled.*start_role seat x-audit/);
+  for (const version of [text, guide]) assert.match(version, /^\| orchestrator \| .+ \| full access, commands allowed \|/m);
+  assert.doesNotMatch(text.split('\n')[2], /researcher|DevOps|security/i);
 });
 
 test('dispatch pins restrictions from the accepted seat before checking the writable scope', t => {
@@ -77,20 +80,21 @@ test('dispatch pins restrictions from the accepted seat before checking the writ
   assert.equal(options.commands, false);
   assert.deepEqual(options.allow, []);
   assert.equal(options.resume, undefined);
-  assert.ok(commandOf(options).includes('features.shell_tool=false'));
+  assert.deepEqual(commandOf(options), ['-c', 'features.multi_agent=false', 'app-server', '--listen', 'stdio://']);
   assert.equal(workerRefusal(options, { operation: 'command', command: 'pwd' }), 'commands_disabled');
   const args = workerToolArgs(true, 'win32', undefined, undefined, false);
   assert.equal(args[args.indexOf('--disallowedTools') + 1].split(',').filter(tool => ['Bash', 'PowerShell'].includes(tool)).length, 2);
   const brief = briefOf(options, Buffer.from('The original brief'), null, { memoryContext: 'background '.repeat(600) }).toString();
   assert.match(brief, /^# Role: Code Audit\n\n## 1. Mission & Position[\s\S]*## 2. Strict Boundaries[\s\S]*## 3. Workflow[\s\S]*## 4. Output Contract/);
   assert.match(brief, /## Findings\n## Evidence[\s\S]*## Tool Permissions[\s\S]*## Completion and Escalation/);
+  assert.match(brief, /keeps its command tool for file reads.*applies a read-only sandbox/);
   assert.ok(brief.endsWith('# Task\n\nThe original brief'));
 });
 
-test('start_role ignores write globs for a read-only definition and explains the restriction', async t => {
+test('start_role makes a Codex role with commands disabled read-only and explains the restriction', async t => {
   const cwd = temporary(t), bootstrap = path.join(cwd, 'dispatch.json');
   writeFileSync(bootstrap + '.mode', 'conductor');
-  writeFileSync(bootstrap + '.seats', JSON.stringify({ 'x-audit': { ...defaults.orchestrator, tools: definition.tools, fresh: true } }));
+  writeFileSync(bootstrap + '.seats', JSON.stringify({ 'x-audit': { ...defaults.orchestrator, tools: { write: 'scoped', commands: false }, fresh: true } }));
   const { tools } = createRoleTools({ cwd, tempRoot: cwd, env: { AGENTRIX_BOOTSTRAP: bootstrap }, ssh: true,
     engine: async (args, { onEvent }) => {
       assert.ok(args.includes('--read-only'));
@@ -100,7 +104,27 @@ test('start_role ignores write globs for a read-only definition and explains the
     } });
   const result = await tools.start_role({ seat: 'x-audit', title: 'Audit', brief: 'Read the file', allow: ['src/**'] });
   assert.equal(result.readOnly, true);
-  assert.match(result.permissionNotice, /role definition.*read-only/);
+  assert.match(result.permissionNotice, /keeps its command tool for file reads.*applies a read-only sandbox/);
+});
+
+test('read-only task cards give diff commands or a bounded list and excerpt', t => {
+  const cwd = temporary(t);
+  initMemoryTestGit(cwd);
+  const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+  writeFileSync(path.join(cwd, 'changed.txt'), 'original\n');
+  git('add', 'changed.txt');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'fixture');
+  writeFileSync(path.join(cwd, 'changed.txt'), 'replacement\n' + 'trailing text\n'.repeat(400));
+  writeFileSync(path.join(cwd, 'new.txt'), '');
+  const card = { cwd, agent: 'codex', readOnly: true, allow: [], roleCard: '# Role' };
+  const task = Buffer.from('Read the change');
+  assert.match(briefOf(card, task).toString(), /diff --no-ext-diff --no-textconv HEAD/);
+  const text = briefOf({ ...card, commands: false }, task).toString();
+  assert.match(text, / M changed\.txt\r?\n\?\? new\.txt/);
+  assert.match(text, /-original\r?\n\+replacement/);
+  const excerpt = text.split('# Tracked changes (bounded excerpts)\n\n')[1].split('\n\n# ')[0];
+  assert.ok(Buffer.byteLength(excerpt) < 2100);
+  assert.match(excerpt, /truncated/);
 });
 
 test('the SDK role tool policy removes shell access and rejects a command request even on a writable assignment', t => {
@@ -114,9 +138,7 @@ test('the SDK role tool policy removes shell access and rejects a command reques
 
 test('reading a legacy routing file preserves its bytes and a save stores the normalized definition', t => {
   const cwd = temporary(t);
-  execFileSync('git', ['init', '-q', cwd]);
-  const common = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd, encoding: 'utf8' }).trim();
-  assert.equal(path.resolve(common), path.join(cwd, '.git'));
+  initMemoryTestGit(cwd);
   mkdirSync(path.join(cwd, '.agentrix'));
   const file = path.join(cwd, '.agentrix', 'routing.json');
   const previous = JSON.stringify({ format: 'agentrix-routing', version: 1, roles: {

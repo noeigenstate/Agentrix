@@ -302,6 +302,11 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-role-switch { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .seats-dialog .seats-role-switch .seats-check { white-space: normal; font-weight: 600; }
 .seats-role-switch > .seats-role-hint { padding-inline-start: 40px; }
+/* What turning commands off really does on each CLI; the seat's own CLI reads in the strong text colour with a small tag. */
+.seats-role-notes { display: grid; gap: 4px; padding: 4px 0 0 40px; }
+.seats-role-cli-limits { display: grid; gap: 4px; margin: 0; padding-inline-start: 16px; color: var(--text-2); font-size: 12px; line-height: 16px; }
+.seats-role-cli-limits li.is-current { color: var(--text-1); font-weight: 600; }
+.seats-role-cli-now { display: inline-block; margin-inline-end: 4px; padding: 0 6px; border-radius: 999px; background: var(--bg-selected); color: var(--text-1); }
 .seats-role-advanced { display: grid; justify-items: start; gap: 8px; }
 .seats-role-advanced > div { justify-self: stretch; }
 .seats-role-fields :is(input:not([type="checkbox"]), textarea) {

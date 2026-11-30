@@ -84,7 +84,8 @@ function mount(t, file, name, props) {
   return { props, render() { cursor = 0; const tree = component(this.props); while (effects.length) effects.shift()(); return tree; } };
 }
 
-const inline = new Set(['RoleTemplateBar', 'RoleTemplateReport', 'Field', 'Section', 'TextField', 'ListField', 'PeerTags', 'ToolSwitch', 'DefinitionSections', 'RoleModel', 'RunSettings', 'Advanced',
+const inline = new Set(['RoleTemplateBar', 'RoleTemplateReport', 'Field', 'Section', 'TextField', 'ListField', 'PeerTags', 'ToolSwitch', 'CommandLimits',
+  'DefinitionSections', 'RoleModel', 'RunSettings', 'Advanced',
   'EditorFooter', 'RoutingTabs', 'MenuHeader', 'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'PresetChoice', 'RetiredTag',
   'ModelPalette', 'DialogMenu', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'ProviderMark', 'PathText']);
 const childrenOf = node => inline.has(node.type?.name) ? node.type(node.props) : node.props.children;
@@ -231,6 +232,24 @@ test('the two permission switches set the tools and each says what follows from 
   fillValid(handle);
   byAttr(handle.render(), 'data-save-role').props.onClick();
   assert.deepEqual(handle.saves[0][1].definition.tools, { write: 'scoped', commands: true });
+});
+
+test('the command switch says what turning it off really does on each CLI and marks the CLI this seat runs', t => {
+  const limits = handle => findAll(byAttr(handle.render(), 'data-role-cli-limits'), node => node.props['data-cli']);
+  const current = handle => limits(handle).filter(node => node.props.className === 'is-current').map(node => node.props['data-cli']);
+  const handle = editor(t);
+  assert.equal(textOf(find(handle.render(), node => node.props.id === 'role-hint-commands')),
+    en['关：它不能运行测试、构建和 git diff 这类命令，只能读文件和搜索。']);
+  assert.deepEqual(limits(handle).map(node => node.props['data-cli']), ['claude', 'codex', 'agy']);
+  assert.deepEqual(current(handle), ['codex'], 'a new role inherits the developer seat, which runs on Codex');
+  assert.match(textOf(byAttr(handle.render(), 'id', 'role-notes-commands')), /review/);
+  assert.match(textOf(limits(handle)[1]), /not a hard block/);
+  assert.equal(byAttr(handle.render(), 'data-role-tool', 'commands').props['aria-describedby'], 'role-hint-commands role-notes-commands');
+  find(handle.render(), node => node.type?.name === 'Select' && node.props.label === (en['模型'] ?? '模型')).props.onChange('opus');
+  assert.deepEqual(current(handle), ['claude'], 'the role’s own model choice decides which line is marked');
+  const reviewer = roles().find(role => role.id === 'reviewer');
+  const builtin = editor(t, { id: 'reviewer', existing: reviewer, initial: { name: 'Reviewer', definition: REVIEWER } });
+  assert.deepEqual(current(builtin), ['claude'], 'a saved role marks the seat it runs now (the reviewer runs Opus)');
 });
 
 test('upstream and downstream are multi-select member tags with the owner first, up to six each', t => {

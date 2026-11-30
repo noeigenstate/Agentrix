@@ -63,7 +63,7 @@ test('unknown worker seats stay visible under an inferred role from declaration 
   function check(state) {
     const [item] = f.calls.snapshot()[0].items;
     assert.equal(item.state, state);
-    assert.equal(item.seat, 'researcher'); assert.equal(item.seatSource, 'inferred'); assert.equal(item.specialty, undefined);
+    assert.equal(item.seat, 'architect'); assert.equal(item.seatSource, 'inferred'); assert.equal(item.specialty, undefined);
   }
   check('starting');
   assert.equal(f.send(launch), true);

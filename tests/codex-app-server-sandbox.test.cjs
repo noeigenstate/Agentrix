@@ -6,7 +6,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 
-test('N5: both worker assignments resume with full access and untrusted; owners retain their configured policy', async t => {
+test('N5: worker resumes use the assigned access and approval policy; owners retain their configured policy', async t => {
   const lifetime = resources(t), root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-resume-policy-'));
   const policyFile = path.join(root, 'policy.json');
   const factory = createCodexRuntime({ resolveExecutable: async () => 'synthetic-only', spawnProcess: (_file, _args, options) =>
@@ -20,8 +20,8 @@ test('N5: both worker assignments resume with full access and untrusted; owners 
   }
   for (const readOnly of [true, false]) {
     const worker = await open({ owner: 'dispatch', readOnly });
-    assert.equal(worker.threadResponse.sandbox.type, 'dangerFullAccess');
-    assert.equal(worker.threadResponse.approvalPolicy, 'untrusted');
+    assert.equal(worker.threadResponse.sandbox.type, readOnly ? 'readOnly' : 'dangerFullAccess');
+    assert.equal(worker.threadResponse.approvalPolicy, readOnly ? 'never' : 'untrusted');
     await worker.close();
   }
   fs.writeFileSync(policyFile, JSON.stringify({ sandbox: 'read-only' }));

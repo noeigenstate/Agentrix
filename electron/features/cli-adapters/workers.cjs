@@ -293,7 +293,7 @@ function workerRules(rules) {
       'Do not commit, push, or run git reset --hard. Do not change files outside the project. Do not start another worker or agent.',
       'Reply with reply_owner or reply_role, then keep working.',
       'Run no GUI smoke test and never read or write the system clipboard.',
-      ...(options.commands === false ? ['Do not execute terminal commands.', ...(rules.commandLimit ? [rules.commandLimit] : [])] : rules.commands ? [rules.commands] : []),
+      ...(options.commands === false ? [rules.commandLimit ?? 'Do not execute terminal commands.'] : rules.commands ? [rules.commands] : []),
       ...(readOnly && options.commands !== false && rules.shellScope ? [rules.shellScope] : []),
       'Run only the tests the task touches, never the whole suite.',
       'Use check_result before running a check. Skip a rerun only when check.reusable is true. '
@@ -330,6 +330,8 @@ const claudeWorker = Object.freeze({
     answer: 'Never call ExitPlanMode.',
   }),
 });
+const codexCommandLimit = 'Codex keeps its command tool for file reads. Agentrix applies a read-only sandbox and this instruction: '
+  + 'as an exception to the role’s command restriction, use commands only to read files or repository metadata. Delegate tests, builds and other commands.';
 const codexWorker = Object.freeze({
   command: () => 'native', leadMode: () => 'codex',
   validate: options => { if (options.permission) throw new Error('--permission is only for Claude'); },
@@ -338,7 +340,8 @@ const codexWorker = Object.freeze({
   routingVerdict: strictRoutingVerdict,
   applyRateRecord: (meter, record) => meter.codex(record),
   parseSettings: codexSettings,
-  rules: workerRules({ readOnlyScope: 'This task is read-only: change, create and delete no file.' }),
+  commandLimit: codexCommandLimit,
+  rules: workerRules({ readOnlyScope: 'This task is read-only: change, create and delete no file.', commandLimit: codexCommandLimit }),
 });
 
 const agyWorker = Object.freeze({
@@ -358,13 +361,17 @@ const agyWorker = Object.freeze({
   rules: workerRules({
     readOnlyScope: 'This task is read-only: do not change, create, or delete project files.',
     commands: 'Agentrix checks ACP approval requests. Commands outside those requests are not sandboxed by Agentrix. Run only commands allowed by this role.',
-    commandLimit: 'Agentrix rejects the ACP command approvals it receives. This CLI does not give Agentrix a switch to remove the command tool.',
+    commandLimit: 'Do not execute terminal commands. Agentrix rejects the ACP command approvals it receives. This CLI keeps its command tool.',
     shellScope: 'For this read-only role, execute only commands that leave files unchanged.',
   }),
 });
 
 const workers = new Map([['claude', claudeWorker], ['agy', agyWorker], ['codex', codexWorker]]);
 const workerOf = id => workers.get(id);
+function readOnlyNotice(tools, worker) {
+  if (tools?.commands === false && worker.commandLimit) return worker.commandLimit;
+  if (tools?.write === 'none') return 'The role definition permits read-only access. Any editable scope was ignored.';
+}
 const workerIds = () => [...workers.keys()];
 const brokerMethods = new Set([...workers.values()].map(worker => worker.brokerMethod).filter(Boolean));
 const manifestOfModel = model => manifests.find(({ models }) => models.match.test(model));
@@ -387,7 +394,7 @@ function sameWorkerModel(left, right) {
   return local(left) === local(right);
 }
 
-module.exports = { workerOf, workerIds, brokerMethods, claudeSettings, codexSettings, claudeFastModeEcho, agentOfModel, manifestOfModel,
+module.exports = { workerOf, readOnlyNotice, workerIds, brokerMethods, claudeSettings, codexSettings, claudeFastModeEcho, agentOfModel, manifestOfModel,
   workerManifest, workerLocalModel, workerModelKey, ROLE_MCP_TOOLS,
   defaultWorkerRules: codexWorker.rules, isReadOnly, word, count,
   READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED, workerToolArgs, workerToolEnvironment, forbiddenGit, workerRefusal };

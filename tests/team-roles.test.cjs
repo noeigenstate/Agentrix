@@ -59,6 +59,7 @@ test('stored partial seats are ignored and saved overrides omit inherited values
   assert.deepEqual(ignored, ['roles.future', 'roles.frontend.seat']);
   const team = resolveTeam(entry, clean, defaults);
   assert.deepEqual(compactConfig(entry, clean), config({ frontend: { enabled: true }, 'game-qa': { enabled: true } }));
+  assert.ok(['qa', 'game-qa'].every(id => team.roles.some(role => role.id === id && role.enabled)));
   assert.throws(() => cleanConfig(config({ reviewer: { name: 'Review' } }), entry, catalog), { code: 'invalid-role' });
   const tooMany = config(Object.fromEntries(Array.from({ length: 9 }, (_, index) => ['x-extra-' + index, copy('developer', 'Role ' + index, { enabled: false })])));
   assert.equal(validateTeam(resolve(tooMany)).code, 'role-limit');

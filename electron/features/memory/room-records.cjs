@@ -32,6 +32,7 @@ function roomRecord(terminalId, entry, source = {}) {
     speaker_kind: owner ? 'owner' : source.kind || role ? 'role' : 'orchestrator', speaker_agent: source.agent ?? speaker.agent ?? null,
     speaker_model: source.model ?? speaker.model ?? null, speaker_seat: source.from?.seat ?? speaker.seatId ?? null,
     run_id: source.runId ?? speaker.runId ?? null, provenance: owner ? 'ipc_send' : 'native_event',
+    ...(source.supersedesId && { supersedes_id: source.supersedesId }),
     body: source.projectionOnly ? '' : source.text ?? block.text ?? block.summary ?? block.title ?? block.question ?? '', occurred_at: source.at ?? entry.at,
     metadata: { roomTerminal: terminalId, roomEntry: entry, roomEvent: source.kind ? source : undefined, roomRun: source.run,
       terminalId, imageCount: entry.blocks.find(item => item.kind === 'images')?.count ?? 0 } };

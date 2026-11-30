@@ -10,6 +10,8 @@ const { listClaudeSessions, encodeClaudeCwd, useWorkerSessions } = require('../e
 const { createRunFacts } = require('../electron/app/run-facts.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 
 test('host identities distinguish default SDK owner messages from workers and unknown old records', () => {
   const owner = randomUUID(), worker = randomUUID();
@@ -26,7 +28,7 @@ test('host identities distinguish default SDK owner messages from workers and un
 
 function sessionFolder(t, prefix, ids) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
-  execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true });
+  initMemoryTestGit(root);
   const home = path.join(root, 'fake-home'), folder = path.join(home, 'projects', encodeClaudeCwd(root)); fs.mkdirSync(folder, { recursive: true });
   for (const id of ids) fs.writeFileSync(path.join(folder, id + '.jsonl'), JSON.stringify({ type: 'user', sessionId: id, message: { content: 'The identical normal human text' } }) + '\n');
   t.after(() => useWorkerSessions(async () => []));
@@ -65,10 +67,12 @@ test('host owner identities survive a fresh process without a query or a transcr
   assert.equal(execFileSync(process.execPath, ['-e', script], { windowsHide: true, encoding: 'utf8' }), 'Owner after restart');
 });
 
-test('only an authenticated confirmed dispatch start registers a live worker identity in real main composition', () => {
+test('only an authenticated confirmed dispatch start registers a live worker identity in real main composition', t => {
   const id = randomUUID(), sessionId = randomUUID(), session = { terminalId: 't', projectId: 'p', sessionKey: 'fake-session-key' };
+  const calls = new AgentCalls({ local: false });
+  t.after(() => calls.dispose());
   const context = { sessions: new Map([['t', session]]), store: { projects: [{ id: 'p' }] },
-    callsOf: () => ({ dispatch: () => true }), broadcast() {}, rememberClaudeSource,
+    callsOf: () => calls, broadcast() {}, rememberClaudeSource,
     require: () => require('../electron/features/agents/dispatch-events.cjs') };
 
   context.onEvent = createShellEvents(context).onEvent;
@@ -77,6 +81,6 @@ test('only an authenticated confirmed dispatch start registers a live worker ide
     model: 'claude-sonnet', effort: 'high', fast: false, title: 'Offline task', cwd: '/offline', brief: '/offline/brief', out: '/offline/out', startedAt: 1 };
   const record = { sessionId, turnOrigin: 'sdk', promptSource: 'sdk', entrypoint: 'agentrix-sdk' };
   context.onEvent({ ...event, sessionKey: 'wrong' }); assert.equal(promptText('Legacy record', record), 'Legacy record');
-  context.onEvent({ ...event, unconfirmed: true }); assert.equal(promptText('Legacy record', record), 'Legacy record');
+  context.onEvent({ ...event, id: randomUUID(), unconfirmed: true }); assert.equal(promptText('Legacy record', record), 'Legacy record');
   context.onEvent(event); assert.equal(promptText('Legacy record', record), null);
 });

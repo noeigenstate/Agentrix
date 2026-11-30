@@ -82,10 +82,11 @@ test('isolated PowerShell fixtures preserve module discovery paths and use a sys
 
 test('Linux native desktop smoke retains Xvfb access while isolating credentials', async () => {
   const { desktopEnvironment } = await import('../scripts/native-session-smoke.mjs');
-  const inherited = { DISPLAY: ':99', XAUTHORITY: '/offline/xauth', ANTHROPIC_API_KEY: 'offline-secret', GH_TOKEN: 'offline-token' };
+  const inherited = { DISPLAY: ':99', XAUTHORITY: '/offline/xauth', CODEX_HOME: '/outside/codex', ANTHROPIC_API_KEY: 'offline-secret', GH_TOKEN: 'offline-token' };
   const env = desktopEnvironment('/offline/home', inherited, 'linux');
   assert.equal(env.DISPLAY, ':99'); assert.equal(env.XAUTHORITY, '/offline/xauth');
   assert.equal(env.ANTHROPIC_API_KEY, undefined); assert.equal(env.GH_TOKEN, undefined);
+  assert.equal(env.CODEX_HOME, path.join('/offline/home', 'codex'));
   for (const platform of ['win32', 'darwin']) assert.equal(desktopEnvironment('/offline/home', inherited, platform).DISPLAY, undefined);
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8');
   const commands = [...workflow.matchAll(/- name: Verify packaged SDK and app-server through fake native executables\s+(?:if:[^\n]+\s+)?run: ([^\n]+)/g)].map(match => match[1].trim());

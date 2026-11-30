@@ -17,16 +17,26 @@ function targetOf(request) {
 async function createHookServer(ingest, { limit = BODY_LIMIT, createServer = http.createServer } = {}) {
   const notes = new Map();
   function reserveNote(target, key, response) {
-    if (target.event !== 'UserPromptSubmit') return null;
+    if (target.event !== 'UserPromptSubmit' || response.destroyed) return null;
     const id = target.terminalId, previous = notes.get(id);
     if (previous?.key === key && previous.response) return null;
-    const note = ingest.note?.(id, target.event) ?? (previous?.key === key ? previous.note : null);
-    if (note === null) { notes.delete(id); return null; }
-    const entry = { key, note, response };
+    const claimed = ingest.note?.(id, target.event);
+    const mode = (typeof claimed === 'string' ? claimed : claimed?.mode) ?? (previous?.key === key ? previous.mode : null);
+    const note = [mode, claimed?.text].filter(Boolean).join('\n\n');
+    if (!note) { notes.delete(id); return null; }
+    const entry = { key, mode, response };
     notes.set(id, entry);
     if (notes.size > 1024) notes.delete(notes.keys().next().value);
-    response.once('finish', () => { if (notes.get(id) === entry) notes.delete(id); });
-    response.once('close', () => { if (notes.get(id) === entry) entry.response = null; });
+    let finished = false;
+    response.once('finish', () => {
+      finished = true;
+      if (notes.get(id) === entry) notes.delete(id);
+    });
+    response.once('close', () => {
+      if (finished) return;
+      claimed?.restore?.();
+      if (notes.get(id) === entry) entry.response = null;
+    });
     return note;
   }
   const server = createServer((request, response) => {

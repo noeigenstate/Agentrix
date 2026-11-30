@@ -8,7 +8,7 @@ The structured migration uses the shared wire fields for shell and command-hook 
 Lead seat and mode sidecars use key=value. The 1.6.4 writer also retains the legacy sidecars.
 An unsupported seat sidecar version produces one diagnostic and allows the shell to launch without applying that seat.
 The cross-language file format and the reader baseline are checked by `tests/wire-format.test.cjs` and `tests/self-format-guard.test.cjs`.
-The local HTTP hook can carry the current pane's room summary on the owner's next prompt. Command-hook fallback has no room summary channel.
+The local HTTP hook can carry the current pane's room summary on the owner's next prompt. A response closed before its write finishes returns the claimed summary to the room. Command-hook fallback has no room summary channel.
 
 ## Owns
 - `electron/features/terminal-events/**`

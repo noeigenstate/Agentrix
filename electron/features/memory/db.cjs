@@ -1074,7 +1074,9 @@ function replayFiles(db, dir, folders, apply, { archive = false, quarantine = fa
   const result = { applied: 0, failed: 0 }, orphaned = recoveryOrphans(dir);
   for (const folder of folders) {
     try { files = files.concat(filesIn(folder).map(name => ({ folder, name }))); }
-    catch {
+    catch (error) {
+      // POSIX reports ENOTDIR for an absent orphan folder when the archive path is blocked by a file.
+      if (folder === orphaned && error.code === 'ENOTDIR' && !fs.existsSync(folder)) continue;
       inaccessible++;
       result.unreadable = true;
       if (folder === orphaned) result.orphanedFailed = true;

@@ -19,6 +19,8 @@ Claude roles can run commands and tests. They decide whether to run tests and wh
 The CLI permission rules and SDK worker policy deny explicit Git commit, push and reset --hard operations.
 Both CLI paths allow Bash, plus PowerShell on Windows. Writable roles use acceptEdits and follow their assigned file scope.
 Read-only roles leave project files untouched and use dontAsk with editing, planning, questions and MCP tools disabled.
+Codex roles with commands disabled keep the command tool for reads, run in a verified read-only sandbox and receive explicit limits in the brief and launch result.
+Read-only role briefs include Git inspection instructions or a bounded status and diff excerpt when commands are restricted.
 The legacy plan argument selects this read-only behavior.
 Read-only runs check the Git working tree after execution even with no allow globs. Changes are reported with unknown authorship and do not trigger restoration, quarantine or failure.
 Custom IDs select enabled roles directly. A Developer specialty selects the enabled specialty first and falls back to Developer when enabled.

@@ -4036,8 +4036,6 @@
   "开：{words}范围外的文件一律不能改。": "On: {words} Files outside them can never be changed.",
   "关：{words}": "Off: {words}",
   "可以执行命令": "Can run commands",
-  "开：它能在终端里运行命令，比如跑测试或构建。": "On: it can run terminal commands, such as tests or builds.",
-  "关：它不能运行终端命令，测试和构建要交给别的角色。": "Off: it cannot run terminal commands; tests and builds go to another role.",
   "完工与上报": "Done and escalation",
   "什么时候算完成，什么时候必须停下来交回。": "When the work is done, and when it must stop and hand back.",
   "写成一句能检查的话，例如“新行为的测试通过并交回报告”。": "One sentence that can be checked, such as “The new behaviour's tests pass and the report is handed back”.",
@@ -4166,5 +4164,13 @@
   "角色阵容": "Role line-up",
   "默认团队精简为 7 个角色，新增游戏开发团队：游戏策划、玩法程序、引擎工具、游戏测试等。": "The default team is trimmed to 7 roles, and there is a game development team: game designer, gameplay programmer, engine tools, game QA and more.",
   "记录补全": "Records caught up",
-  "待写的项目记录不再卡住，同一原因的提示只出现一次。": "Queued project records no longer get stuck, and a notice for the same cause appears once."
+  "待写的项目记录不再卡住，同一原因的提示只出现一次。": "Queued project records no longer get stuck, and a notice for the same cause appears once.",
+  "开：它能运行命令，比如跑测试、构建和 git diff。": "On: it can run commands, such as tests, builds and git diff.",
+  "关：它不能运行测试、构建和 git diff 这类命令，只能读文件和搜索。": "Off: it cannot run commands such as tests, builds or git diff; it can only read and search files.",
+  "审查这类要看改动内容的角色，建议保持打开。": "Keep this on for roles that need to see the changes, such as review.",
+  "关掉后，各 CLI 能拦住的程度不同：": "When it is off, how much each CLI can stop differs:",
+  "当前席位": "This seat",
+  "Claude：直接拿掉命令工具，它运行不了任何命令。": "Claude: the command tool is removed, so it cannot run any command.",
+  "Codex：读文件本身就要用命令工具，所以改为只读沙箱（命令改不了文件）加上文字要求，不是硬隔离，它仍可能运行命令。": "Codex: reading files itself needs the command tool, so this becomes a read-only sandbox (commands cannot change files) plus a written instruction. It is not a hard block; it may still run commands.",
+  "Antigravity：只能拦住需要它提交审批的命令，不需要审批的命令照样能运行。": "Antigravity: only commands that ask for approval can be stopped; commands that need no approval still run."
 }

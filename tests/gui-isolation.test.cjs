@@ -18,7 +18,7 @@ function isolatedOrLive(source) {
   const lines = source.split(/\r?\n/);
   const code = lines.filter(line => !/^\s*(?:\/\/|#|\*)/.test(line)).join('\n');
   return !sets('AGENTRIX_DATA_DIR').test(code) || sets('CODEX_HOME').test(code)
-    || /\.\.\.\s*isolatedEnvironment\s*\(/.test(code) || lines.some(line => line.trim() === marker);
+    || /\.\.\.\s*(?:isolatedEnvironment|desktopEnvironment)\s*\(/.test(code) || lines.some(line => line.trim() === marker);
 }
 
 test('every script with an Agentrix profile isolates Codex or marks a live login', () => {
@@ -40,6 +40,7 @@ test('profile guard accepts isolated and marked live scripts, and rejects missin
   assert.equal(isolatedOrLive(profile), false);
   assert.equal(isolatedOrLive(`${marker}\n${profile}`), true);
   assert.equal(isolatedOrLive('const env = { ...isolatedEnvironment(home), AGENTRIX_DATA_DIR: profile };'), true);
+  assert.equal(isolatedOrLive('const env = { ...desktopEnvironment(home), AGENTRIX_DATA_DIR: profile };'), true);
 });
 
 // Node reads a file with no extension by its folder's package.json: a `#!node` stand-in under this repository's

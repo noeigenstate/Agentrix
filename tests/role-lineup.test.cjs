@@ -1,8 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRunFacts } = require('../electron/app/run-facts.cjs');
 const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
@@ -34,6 +34,7 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(output, 'role-lineup-'));
   const dataDir = path.join(root, 'profile'), project = { id: 'project', path: path.join(root, 'project') };
   fs.mkdirSync(project.path);
+  initMemoryTestGit(project.path);
   const agents = { claude: { installed: true }, codex: { installed: true } };
   const options = { dataDir, guideFile, getProjects: () => [project], getAgents: () => agents };
   const stores = [];
@@ -44,11 +45,11 @@ function fixture(t) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   const file = path.join(project.path, '.agentrix', 'routing.json');
+  fs.mkdirSync(path.dirname(file));
   return { open, project, file, settings: path.join(dataDir, 'routing-settings.json') };
 }
 
 function writeLegacy(file, config) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   const bytes = JSON.stringify({ format: 'agentrix-routing', version: 1, ...config }, null, 2);
   fs.writeFileSync(file, bytes);
   return bytes;
@@ -62,7 +63,11 @@ test('the 18 factory roles have complete valid bilingual definitions', () => {
     assert.deepEqual(normalizeRoleDefinition(factory[id][lang], ids), { definition: factory[id][lang] }, id + '.' + lang);
   }
   assert.deepEqual(factory['game-qa'].en.tools, { write: 'none', commands: true });
-  assert.deepEqual(factory.reviewer.en.tools, { write: 'none', commands: false });
+  for (const id of ['reviewer', 'architect', 'product', 'designer', 'game-designer']) {
+    for (const language of ['en', 'zh']) {
+      assert.deepEqual(factory[id][language].tools, { write: 'none', commands: ['reviewer', 'architect'].includes(id) });
+    }
+  }
 });
 
 test('new projects seed the selected seven seats and keep the preset on a save without a preset field', t => {
@@ -200,12 +205,7 @@ test('history keeps unconfigured DevOps and Security enabled without changing th
   const { project, file, open } = fixture(t);
   const unrelated = { ...project, id: 'other', path: path.join(path.dirname(project.path), 'other') };
   fs.mkdirSync(unrelated.path);
-  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  for (const item of [project, unrelated]) {
-    git(item.path, 'init', '--quiet');
-    const common = git(item.path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-    assert.equal(fs.realpathSync(common), fs.realpathSync(path.join(item.path, '.git')));
-  }
+  initMemoryTestGit(unrelated.path);
   const db = openMemoryDb(resolveDbPath(project.path, { create: true }).dbPath);
   assert.equal(db.available, true);
   try {

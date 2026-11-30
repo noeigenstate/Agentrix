@@ -250,7 +250,8 @@ async function runtimeSmoke(output, stages) {
         const seats = page.locator('.seats-dialog');
         await page.locator('[data-native-session="' + id + '"] .native-toast').waitFor();
         await seats.waitFor();
-        assert.equal(await seats.locator('[data-seat]').count(), 10);
+        const team = require('../tests/fixtures/team-seats.json');
+        assert.equal(await seats.locator('[data-seat]').count(), team.seats.length);
         const teamTab = seats.locator('[data-routing-tab="team"]');
         const libraryTab = seats.locator('[data-routing-tab="library"]');
         await teamTab.press('ArrowRight');

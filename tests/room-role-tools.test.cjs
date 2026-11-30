@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { execFileSync, spawn } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 require('./fixtures/team-isolation.cjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRoomRoleHandler, createRoomRoleTools, openRoomRoleServer, callRoomRole } = require('../integration/role-tools.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
@@ -21,13 +22,11 @@ const { createRoomHost } = require('../electron/app/room-host.cjs');
 async function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-room-'));
   const close = [];
-  t.after(() => {
-    for (const dispose of close) dispose();
-    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+  t.after(async () => {
+    for (const dispose of close) await dispose();
+    await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   });
-  execFileSync('git', ['init', '-q'], { cwd });
-  const common = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd, encoding: 'utf8' }).trim();
-  assert.equal(fs.realpathSync.native(common), fs.realpathSync.native(path.join(cwd, '.git')));
+  initMemoryTestGit(cwd);
   const team = projectTeam(cwd, true);
   const group = 'a'.repeat(64);
   async function role(seat, room = group, ready = true) {
@@ -218,9 +217,9 @@ test('a running role answers the owner through the inbox and signed outbox, with
   assert.equal(await host.message(project, session, roomMessageOf(frame)), true);
   assert.deepEqual(entries[1].replyTo, { entryId: messageId, excerpt: 'How far did you get?' });
   assert.equal(saved.find(row => row.metadata.roomEvent?.kind === 'owner-reply').body, '');
-  assert.deepEqual(notices, [messageId]);
+  assert.deepEqual(notices, []);
   const note = host.claimNote(project.id, terminalId);
   assert.match(note.text, /How far did you get\?[\s\S]+The build passed\./);
   note.restore();
-  assert.equal(host.takeNote(project.id, terminalId), note.text);
+  assert.equal(host.claimNote(project.id, terminalId).text, note.text);
 });

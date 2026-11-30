@@ -40,10 +40,11 @@ test('local Claude transcript tracking follows a junction and refuses a link out
 test('native input text is removed on final receipts and the pending queue is bounded', () => {
   const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
   const { PromptQueue } = require('../electron/prompt-queue.cjs');
+  const { CompletionWork } = require('../electron/completion-work.cjs');
   const sessions = new Map(), project = { id: 'p' };
   const shell = createShellEvents({ sessions, nativeSpecs: new Map([['t', { agent: 'codex' }]]), store: { findTerminal: () => ({ project }), setRestore() {} },
     createNativeUsage: () => ({ apply() {} }), scheduleState() {}, bindDispatchInbox() {}, PromptQueue,
-    CompletionWork: class {}, ActionLog: class {}, ConversationLog: class {} });
+    CompletionWork, ActionLog: class {}, ConversationLog: class {} });
   const send = (type, payload) => shell.structuredEvent('t', { type, payload, runtimeSessionId: 'test', receivedAtMs: Date.now() });
   send('session.state', { state: 'starting' });
   const terminal = sessions.get('t');
@@ -91,12 +92,17 @@ test('SSH sends connected routing writes in order and an old acknowledgment cann
   assert.deepEqual(remote.appliedRouting.roles, ['two']);
 });
 
-test('a mode-switch note survives a response that closes before its write finishes', async t => {
+test('a mode-switch note and room summary survive a response that closes before its write finishes', async t => {
   const { createHookServer } = require('../electron/features/terminal-events/hook-server.cjs');
   const { createHookIngest } = require('../electron/features/terminal-events/hook-ingest.cjs');
-  let supplied = 'Selected a different mode', requestHandler;
+  let mode = 'Selected a different mode', pending = ['First role message'], requestHandler;
   const ingest = createHookIngest({ keyOf: id => id === 't' ? 'key' : null, deliver() {},
-    noteOf() { const note = supplied; supplied = null; return note; } });
+    noteOf() {
+      const claimed = pending.splice(0), previousMode = mode;
+      mode = null;
+      if (!claimed.length) return previousMode;
+      return { mode: previousMode, text: claimed.join('\n'), restore() { pending.unshift(...claimed); } };
+    } });
   const socket = new EventEmitter();
   Object.assign(socket, { listen(_port, _host, ready) { ready(); }, address: () => ({ port: 1 }), close: done => done(), closeAllConnections() {} });
   const server = await createHookServer(ingest, { createServer: handler => { requestHandler = handler; return socket; } });
@@ -109,12 +115,14 @@ test('a mode-switch note survives a response that closes before its write finish
     return response;
   };
   const first = submit();
-  assert.equal(first.result.hookSpecificOutput.additionalContext, 'Selected a different mode');
+  assert.equal(first.result.hookSpecificOutput.additionalContext, 'Selected a different mode\n\nFirst role message');
   assert.deepEqual(submit().result, {});
+  pending.push('Second role message');
   first.emit('close');
   const retry = submit();
-  assert.equal(retry.result.hookSpecificOutput.additionalContext, 'Selected a different mode');
+  assert.equal(retry.result.hookSpecificOutput.additionalContext, 'Selected a different mode\n\nFirst role message\nSecond role message');
   retry.emit('finish');
+  retry.emit('close');
   assert.deepEqual(submit().result, {});
 });
 

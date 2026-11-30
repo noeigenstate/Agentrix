@@ -564,12 +564,12 @@
   },
   "dynamicLoads": {
     "electron/app/room-launch.cjs": {
+      "digest": "39aaf567ea52d135322dd28ee8da651cbab9cfc02c6cb8932f8e5d7225697659",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
       ],
-      "reason": "Room delivery loads the dispatch helper and role artifact implementation from the source or installed integration directory.",
-      "digest": "5326c63c4211863b79bfb38224eebc53228f97b5b9418f8d284eab467c6f617b"
+      "reason": "Loads the desktop dispatch helper and role artifact manager from the supplied source or packaged integration directory."
     },
     "electron/features/agents/dispatch-memory.cjs": {
       "targets": [
@@ -585,7 +585,7 @@
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "520b5d1d693ed0b61ebc22bb673b8d86a36adfeb196da63844598f03316939e3"
+      "digest": "f505e77f1c2a370b5fb9373b14dda43e1dab14b0a7b65d2305b34436b41cd749"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -661,7 +661,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "9bc0876476f0316e2ffc670612ff0ea861352c054caddd81ab209a681fc0521d",
+      "digest": "acd4055b2f8ce4ed8d292b56a6b78975ac938ec859b9cbecad358d9c380fbd5d",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -684,6 +684,8 @@
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/agents/start-failure.cjs",
         "integration/dispatch-outbox.cjs",
+        "integration/role-tools.cjs",
+        "integration/role-artifacts.cjs",
         "integration/shims/intercept.cjs",
         "electron/features/cli-adapters/workers.cjs",
         "electron/features/cli-adapters/worker-git.cjs",
@@ -739,7 +741,7 @@
       "reason": "A worker terminal applies the installed intercept module the parent terminal's bootstrap names (withShims at depth 1)."
     },
     "integration/role-tools.cjs": {
-      "digest": "13772a5c066af8717c6c3403f956486d6f549e632e777c16d76dea31d5e4ce3c",
+      "digest": "57218c3aa1c558d1dfcaabf7aabfaee48800c76157b7ff11e6bf4bc18e8c2328",
       "targets": [
         "electron/features/agents/call-seat.cjs",
         "electron/features/agents/dispatch-events.cjs",

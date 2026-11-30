@@ -556,8 +556,8 @@
     "id": "electron/features/team/team-locate.cjs:eed0e88bda6ebd12f2a4ef55"
   },
   {
-    "text": "execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 * 1024 * 1024 })",
-    "id": "electron/features/team/team.cjs:51c7551f037343e4bd6a903b"
+    "text": "execFileSync('git', args, {\n  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...options,\n})",
+    "id": "electron/features/team/team.cjs:043738e19a6ef4074af1b601"
   },
   {
     "text": "s.gate.input(data)",

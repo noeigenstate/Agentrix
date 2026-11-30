@@ -49,7 +49,7 @@ test('role messages join only through the proved sender, recipient and reply ide
   assert.equal(pushed[0].entries[0].id, pushed.at(-1).entries[0].id);
 });
 
-test('role speech takes no completion credit and one owner send completes after all reached roles answer', async () => {
+test('replies update the conversation without notifying, and lead notes hide credentials only', async () => {
   const terminalId = 'pane', project = { id: 'project', path: 'unused' };
   const roles = [{ id: 'lead', name: '总指挥', enabled: true }, { id: 'review', name: '审查', enabled: true }, { id: 'docs', name: '文档', enabled: true }];
   const model = 'sonnet';
@@ -61,19 +61,21 @@ test('role speech takes no completion credit and one owner send completes after 
   const host = createRoomHost({ history: { context }, memory: { openProjectMemory: async () => ({ available: true }) },
     routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: { lead: { model }, review: { model }, docs: { model } } }) }),
     send() {}, intervene: async () => ({ status: 'delivered' }), notify: (room, id) => notices.push(id), report: assert.fail });
-  const { messageId, deliveries } = await host.send(project.id, terminalId, { text: '请都回答', targets: [{ seat: 'review' }, { seat: 'docs' }] });
+  const { messageId, deliveries } = await host.send(project.id, terminalId,
+    { text: '请都回答 password="fixture-pass" /repo/a example.test', targets: [{ seat: 'review' }, { seat: 'docs' }] });
   assert.deepEqual(deliveries.map(item => item.status), ['delivered', 'delivered'], JSON.stringify(deliveries));
   const reply = (speaker, id, at) => host.message(project, session, { id, kind: 'owner-reply', at, runId: speaker.runId,
-    from: { runId: speaker.runId, seat: speaker.seatId }, to: { kind: 'owner' }, replyTo: messageId, text: '收到' });
+    from: { runId: speaker.runId, seat: speaker.seatId }, to: { kind: 'owner' }, replyTo: messageId, text: '收到 token="fixture-token"' });
   assert.equal(await reply(review, 'first', Date.now()), true);
   assert.deepEqual(notices, []);
   assert.equal(await reply(docs, 'second', Date.now()), true);
   await reply(docs, 'another', Date.now());
-  assert.deepEqual(notices, [messageId]);
-  const note = host.takeNote(project.id, terminalId);
-  assert.match(note, /主人 对 审查、文档：请都回答/);
-  assert.match(note, /文档 对 主人：收到/);
-  assert.equal(host.takeNote(project.id, terminalId), null);
+  assert.deepEqual(notices, []);
+  const { text } = host.claimNote(project.id, terminalId);
+  assert.match(text, /主人 对 审查、文档：请都回答 password="<secret>" \/repo\/a example\.test/);
+  assert.match(text, /文档 对 主人：收到 token="<secret>"/);
+  assert.doesNotMatch(text, /fixture-pass|fixture-token/);
+  assert.equal(host.claimNote(project.id, terminalId), null);
 });
 
 test('isolated Git project records recover owner messages, delivery proof and the newest dispatch projection', async t => {
@@ -104,4 +106,37 @@ test('isolated Git project records recover owner messages, delivery proof and th
       readRoomRecords: (project, filter) => memory.openProjectMemory(project, 'room-records', filter) });
     assert.deepEqual((await history.history(project.id, 'pane')).activeEntries, [ask, done]);
   } finally { await memory.flush(); }
+});
+
+test('the project record marks an undelivered owner message and a retry has only one delivered revision', async t => {
+  const cwd = fs.mkdtempSync(path.join(path.resolve(__dirname, '../.test-output'), 'room-retry-'));
+  initMemoryTestGit(cwd);
+  const project = { id: 'project', kind: 'local', path: cwd }, terminalId = 'pane';
+  const session = { terminalId, agent: 'claude', calls: { calls: new Map([['run-a', {
+    dispatch: true, key: 'run-a', seat: 'review', sourceAgent: 'claude', model: 'sonnet', startedAt: 100,
+  }]]) } };
+  const context = () => ({ project, cwd, terminalId, segmentId: 'segment', segmentIds: ['segment'], session, lead });
+  const memory = createMainMemory({ userData: path.join(cwd, '.test-profile') });
+  t.after(async () => {
+    await memory.flush();
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+  const roles = [{ id: 'review', name: '审查', enabled: true }];
+  let released = false;
+  const host = createRoomHost({ history: { context }, memory, send() {}, report: assert.fail,
+    routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: { review: { model: 'sonnet' } } }) }),
+    intervene: async () => ({ status: released ? 'delivered' : 'rejected' }) });
+  const send = () => host.send(project.id, terminalId, { text: '请复查', targets: [{ seat: 'review' }] });
+  const first = await send();
+  assert.equal(first.deliveries[0].status, 'failed');
+  assert.equal(host.claimNote(project.id, terminalId), null);
+  released = true;
+  const retry = await send();
+  assert.equal(retry.deliveries[0].status, 'delivered');
+  const { rows } = await memory.openProjectMemory(project, 'room-records', { terminalId, segmentId: 'segment' });
+  const entries = new Map(rows.map(({ entry }) => [entry.id, entry]));
+  assert.equal(entries.size, 2);
+  assert.equal(entries.get(first.messageId).delivery, 'failed');
+  assert.equal(entries.get(first.messageId).blocks[0].text, '未送达\n请复查');
+  assert.equal(entries.get(retry.messageId).blocks[0].text, '请复查');
 });

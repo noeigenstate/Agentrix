@@ -79,8 +79,8 @@ test('Codex puts the result MCP in the read-only worker thread configuration', a
     await runtime.start();
     const rows = (await fs.readFile(log, 'utf8')).trimEnd().split('\n').map(JSON.parse);
     const config = rows.find(row => row.method === 'thread/start').params;
-    assert.equal(config.sandbox, 'danger-full-access');
-    assert.equal(config.approvalPolicy, 'untrusted');
+    assert.equal(config.sandbox, 'read-only');
+    assert.equal(config.approvalPolicy, 'never');
     const { toolNames, ...server } = roleServer;
     assert.deepEqual(config.config.mcp_servers, { agentrix_role: { ...server,
       tools: Object.fromEntries(toolNames.map(name => [name, { approval_mode: 'approve' }])) } });

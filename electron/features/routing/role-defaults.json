@@ -202,7 +202,7 @@
         "reviewer"
       ],
       "doNot": [
-        "不编写业务实现代码、不直接修改项目文件、不执行终端命令",
+        "不编写业务实现代码、不直接修改项目文件，只运行不改动文件的命令",
         "不改动需求优先级、玩法数值规则或视觉交互方案",
         "不跳过现有代码与边界文档凭空设计不兼容的架构",
         "不把同一份契约拆成含糊口头描述而不给出字段、类型与文件归属",
@@ -222,7 +222,7 @@
       "output": "## 架构结论与选型\n- 推荐方案与取舍理由：\n## 模块边界与文件归属\n- <角色>：<负责路径与职责边界>\n## 接口与数据契约\n- <接口/数据结构/事件定义>\n## 不变量与迁移风险\n- 必须保持的行为与兼容策略：",
       "tools": {
         "write": "none",
-        "commands": false
+        "commands": true
       },
       "doneWhen": "选型结论、模块文件归属、共享接口/数据契约与不变量均已定稿，下游可并行编码且审查有明确对照基线。",
       "escalateWhen": [
@@ -247,7 +247,7 @@
         "reviewer"
       ],
       "doNot": [
-        "Do not write implementation code, edit files, or run commands",
+        "Do not implement features, edit files, or run commands that change files",
         "Do not alter product priorities, game balance, or UI visuals",
         "Do not design specs without inspecting existing module boundaries",
         "Do not leave field names, types, or file ownership ambiguous",
@@ -267,7 +267,7 @@
       "output": "## Decision & Trade-offs\n- Recommended approach and rationale:\n## Module Ownership\n- <role>: <allowed paths and boundary>\n## Interfaces & Data Contracts\n- <types, payloads, schemas, events>\n## Invariants & Migration\n- Preserved behavior and compatibility plan:",
       "tools": {
         "write": "none",
-        "commands": false
+        "commands": true
       },
       "doneWhen": "Tech choice, disjoint file scopes, shared contracts, and invariants are complete so builders can work in parallel and reviewer has a clear baseline.",
       "escalateWhen": [
@@ -470,7 +470,7 @@
         "orchestrator"
       ],
       "doNot": [
-        "不直接修改任何代码或文档文件，不执行终端命令",
+        "不直接修改任何代码或文档文件，只运行不改动文件的命令",
         "不代替测试角色跑回归套件、性能压测或动态功能验证",
         "不提出没有代码行号依据的臆测问题或主观风格挑刺",
         "不因作者说明而跳过对实际变更差异与边界约束的独立核查",
@@ -490,7 +490,7 @@
       "output": "```json\n{\n  \"status\": \"approve | request_changes\",\n  \"summary\": \"一句话总体结论\",\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"file\": \"path/to/file\",\n      \"line\": 42,\n      \"issue\": \"具体缺陷与触发条件\",\n      \"fix\": \"明确修复方向\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
-        "commands": false
+        "commands": true
       },
       "doneWhen": "已独立核查全部变更文件并按 JSON 格式输出明确放行或打回结论，每条问题均含精确定位与修复方向。",
       "escalateWhen": [
@@ -513,7 +513,7 @@
         "orchestrator"
       ],
       "doNot": [
-        "Do not edit any project files or execute terminal commands",
+        "Do not edit project files. Run only commands that leave files unchanged.",
         "Do not replace QA by running regression suites or dynamic tests",
         "Do not report speculative issues without exact file and line proof",
         "Do not trust author summaries without reading the actual diff",
@@ -533,7 +533,7 @@
       "output": "```json\n{\n  \"status\": \"approve | request_changes\",\n  \"summary\": \"One-line overall verdict\",\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"file\": \"path/to/file\",\n      \"line\": 42,\n      \"issue\": \"Concrete defect and trigger\",\n      \"fix\": \"Clear fix direction\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
-        "commands": false
+        "commands": true
       },
       "doneWhen": "Every changed file has been independently reviewed and a strict JSON verdict with exact locations and fixes has been returned.",
       "escalateWhen": [

@@ -42,7 +42,7 @@ test('defaults and catalog describe installed-agent substitutions and provider e
 
 test('team defaults follow the newest Sol and substitute on either single-agent install', () => {
   assert.deepEqual(defaultsFor(both, fixture.catalog), fixture.defaults);
-  assert.deepEqual(defaultsFor({ claude: true }, fixture.catalog), { ...fixture.defaults, developer: seat('opus'), devops: seat('sonnet') });
+  assert.deepEqual(defaultsFor({ claude: true }, fixture.catalog), { ...fixture.defaults, developer: seat('opus') });
   assert.deepEqual(defaultsFor({ codex: true }, fixture.catalog), Object.fromEntries(ids.map(id => [id, seat('gpt-6.2-sol', 'high', true)])));
   assert.deepEqual(defaultsFor({}), {});
 });

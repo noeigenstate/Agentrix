@@ -386,18 +386,7 @@ const interventions = createInterventions({ resolve: resolveIntervention, facts:
   pushControl: (runId, control) => dispatchControl?.pushControl(runId, control),
   sendDirect: async () => { throw new Error('该子代理没有直达控制通道。'); } });
 const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, send, report,
-  intervene: interventions.interveneRoom,
-  notify(room, messageId) {
-    const project = store.findTerminal(room.terminalId)?.project, eventId = `room:${messageId}`;
-    if (project !== room.project || project.seenEvents.includes(eventId)) return;
-    project.seenEvents = [...project.seenEvents, eventId].slice(-128);
-    project.unread += 1;
-    project.lastCompletedAt = Date.now();
-    store.save();
-    notifyCompletion(project);
-    broadcast();
-  },
-});
+  intervene: interventions.interveneRoom });
 host.roomHost = roomHost;
 // The agent chosen on a new project's card, typed at its terminal's first prompt (see agent:launch).
 const launchPlans = new Map();
@@ -478,7 +467,9 @@ if (!app.requestSingleInstanceLock()) {
       takeModeNote(id) {
         const s = sessions.get(id), project = store.findTerminal(id)?.project;
         if (!project || s?.roleNoticeHookUntil > Date.now()) return takeModeNote(id);
-        return [takeModeNote(id), roomHost.takeNote(project.id, id)].filter(Boolean).join('\n\n') || null;
+        const note = roomHost.claimNote(project.id, id);
+        const mode = takeModeNote(id);
+        return note ? { ...note, mode } : mode;
       },
     });
     await startNativeWithWarnings({

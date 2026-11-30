@@ -11,7 +11,8 @@ const vm = require('node:vm');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { argumentsOf, run, runDetached, startDetached } = require('../integration/dispatch.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { intercept } = require('../integration/shims/intercept.cjs');
@@ -35,13 +36,15 @@ const { WorkspaceStore } = require('../electron/state.cjs');
 
 test('the first confirmed role notice survives restart until its conversation acknowledges it', t => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-role-notice-'));
+  const calls = new AgentCalls({ local: false });
+  t.after(() => calls.dispose());
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const file = path.join(folder, 'workspace.json');
   let store = new WorkspaceStore(file);
   const first = store.add(fs.mkdtempSync(path.join(folder, 'first-'))).project;
   const second = store.add(fs.mkdtempSync(path.join(folder, 'second-'))).project;
   const intake = () => createDispatchIntake({ store, broadcast() {}, rememberClaudeSource() {},
-    callsOf: () => ({ dispatch: () => true }) });
+    callsOf: () => calls });
   const start = (host, project, terminalId = project.id, extra = {}) => {
     const session = { terminalId, sessionKey: 'fixture-key' };
     return host.acceptDispatchEvent(session, project, { type: 'dispatch-start', id: randomUUID(), projectId: terminalId,
@@ -100,7 +103,10 @@ test('roles from a Windows terminal bootstrap appear under the lead project and 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-terminal-roles-'));
   const project = { id: randomUUID(), path: path.join(root, 'project'), kind: 'local' };
   const outside = path.join(root, 'outside-worktree');
-  for (const folder of [project.path, outside]) fs.mkdirSync(folder);
+  for (const folder of [project.path, outside]) {
+    fs.mkdirSync(folder);
+    initMemoryTestGit(folder);
+  }
   const session = { terminalId: randomUUID(), sessionKey: randomUUID(), bootstrapFile: path.join(root, 'terminal.json'), agent: 'claude' };
   const dashboard = new DashboardRecords(root);
   const calls = new AgentCalls({ terminalId: session.terminalId, finished: (call, event) => dashboard.run(project, call, event), dispatchAlive: () => true });
@@ -350,7 +356,7 @@ test('a transient registration refusal preserves the admitted helper\'s final co
 async function boardRun(t, { refused = false, native = false } = {}) {
   const lifetime = resources(t), f = mainFixture(t, { native });
   assert.equal(f.binds(), 1, 'main must bind the real helper delivery before registration');
-  execFileSync('git', ['init', '-q'], { cwd: f.root, windowsHide: true });
+  initMemoryTestGit(f.root);
   const events = [], server = await createEventServer(event => { events.push(event); f.context.onEvent(event); });
   lifetime.defer('close event server', () => server.close());
   const control = createDispatchControl({ resolveRun: registration => registrationOnBoard(

@@ -6,7 +6,7 @@ function entryFor(room, key, at, speaker, block) {
     at, speaker, provenance: 'runtime_event', blocks: [block] };
 }
 
-function createRoomEntries({ save, load, publish, deferReply, deferredReplies = () => [], said = () => {}, answered = () => {} }) {
+function createRoomEntries({ save, load, publish, deferReply, deferredReplies = () => [], said = () => {} }) {
   const pending = new Map();
   function serialize(room, action) {
     const key = room.terminalId;
@@ -62,11 +62,11 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
       const replyKey = `reply:${replyTo}:${from.runId}`;
       if ((await load(room, { key: replyKey })).length || (await load(room, { key: `reply:${id}` })).length) return false;
       const [previous] = await load(room, { key: replyTo });
-      if (previous?.speaker.kind !== 'owner' || !await room.provesTarget?.(replyTo, from.runId, previous)) return false;
+      if (previous?.speaker.kind !== 'owner' || previous.delivery === 'failed' || !await room.provesTarget?.(replyTo, from.runId, previous)) return false;
       const entry = { ...entryFor({ ...room, segmentId: previous.segmentId }, replyKey, at, from, { kind: 'text', text }),
         replyTo: { entryId: previous.id, excerpt: excerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
       if (!await put(room, entry, event)) throw new Error('角色答复暂时无法保存。');
-      said(room, { id, at, from, to, text }); answered(room, replyTo, from.runId);
+      said(room, { id, at, from, to, text });
       return true;
     }
     return false;

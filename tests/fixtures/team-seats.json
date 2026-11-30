@@ -88,19 +88,6 @@
     "qa": {
       "model": "sonnet",
       "effort": "high"
-    },
-    "researcher": {
-      "model": "sonnet",
-      "effort": "high"
-    },
-    "devops": {
-      "model": "gpt-6.2-sol",
-      "effort": "high",
-      "fast": true
-    },
-    "security": {
-      "model": "opus",
-      "effort": "high"
     }
   },
   "catalog": [

@@ -778,7 +778,7 @@ function createRouter({
       try {
         if (rooms && ownerMessage) rememberRoomInput(record, message);
         if (!observation) rememberRuntimeInput(record.spec, message, source);
-        const note = ownerMessage && !/^\s*[!/]/.test(message.text) && claimRoomNote(record.spec.projectId, id);
+        const note = ownerMessage && !/^\s*[!/]/.test(message.text) ? claimRoomNote(record.spec.projectId, id) : undefined;
         const receipt = await record.runtime.send(note ? { ...message, roomNote: note.text } : message);
         if (receipt.status === 'rejected') note?.restore();
         if (ownerMessage && ['delivered', 'consumed'].includes(receipt.status)) {

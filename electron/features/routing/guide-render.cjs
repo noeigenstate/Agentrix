@@ -43,6 +43,7 @@ function teamRows(shipped, library, roles, spec, summary) {
       : role.source === 'custom' ? cell(name) + ' (project role)' : shipped?.[0] ?? cell(name);
     const definition = role.definitionEnglish ?? role.definition;
     const cells = definition ? definitionCells(definition) : shipped?.slice(1);
+    if (cells && id === lead) cells[3] = 'full access, commands allowed';
     return cells ? ['| ' + [id, label + freshness, ...cells, model, launch].join(' | ') + ' |'] : [];
   });
   const enabled = new Set(ids);

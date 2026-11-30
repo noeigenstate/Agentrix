@@ -15,7 +15,7 @@ const { createRoleArtifacts, stampRoleArtifacts, sweepRoleArtifacts, readRoleRes
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { launchSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
-const { workerOf, agentOfModel } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
+const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { runId, validText } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { createRoomRoleHandler: roomHandler, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
@@ -613,14 +613,14 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
       const seats = liveSeatMap(env.AGENTRIX_BOOTSTRAP) ?? {}, id = launchSeat(seat, Object.keys(seats));
       if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
-      const choice = seats[id], forcedReadOnly = choice.tools?.write === 'none';
-      const permissionNotice = forcedReadOnly ? 'The role definition permits read-only access. Any editable scope was ignored.' : undefined;
-      if (forcedReadOnly) {
+      const choice = seats[id], agent = agentOfModel(choice.model), worker = workerOf(agent);
+      const permissionNotice = readOnlyNotice(choice.tools, worker);
+      if (permissionNotice) {
         readOnly = true;
         allow = [];
       }
       if (worktree !== undefined && readOnly) {
-        throw new Error(forcedReadOnly ? 'The role definition forces read-only access, so it cannot create a worktree.' : 'A read-only role cannot create a worktree.');
+        throw new Error('A read-only role cannot create a worktree.');
       }
       if (from !== undefined && (worktree === undefined || typeof from !== 'string' || !from.trim())) {
         throw new Error('from must be a non-empty branch or commit and requires worktree.');
@@ -631,7 +631,6 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (typeof brief !== 'string' || !brief.trim()) throw new Error('A role needs a non-empty brief.');
       if (typeof title !== 'string' || !title.trim()) throw new Error('A role needs a non-empty title.');
       const taskFlags = taskArguments(taskId, parentTaskId, dependsOn);
-      const agent = agentOfModel(choice.model);
       const checkout = worktree === undefined ? undefined : await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
       let waitingId;
       try {
@@ -643,7 +642,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
         const { events, timing } = await call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
           ...(small ? ['--small'] : []), ...taskFlags,
-          ...workerOf(agent).roleArgs(readOnly),
+          ...worker.roleArgs(readOnly),
           '--cwd', work, '--brief', briefFile, '--out', out, ...allow.flatMap(glob => ['--allow', glob])], {
           roleArtifacts: artifacts,
           onTiming: status => {

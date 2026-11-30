@@ -71,7 +71,7 @@ test('assigning and swapping keep the settings a model can use and drop the ones
   assert.deepEqual(swapped.map.developer, { model: 'sonnet', effort: 'max' }, 'sonnet moves to developer with its own settings: no fast flag appears');
   assert.deepEqual(swapped.map.designer, { model: 'gpt-6.2-sol', effort: 'high', fast: true });
   assert.equal(map.developer.model, 'gpt-6.2-sol', 'the input map is not mutated');
-  assert.deepEqual(swapSlots(map, 'researcher', 'researcher', catalog()), { ok: false, reason: 'same' });
+  assert.deepEqual(swapSlots(map, 'architect', 'architect', catalog()), { ok: false, reason: 'same' });
 });
 
 test('an unavailable model cannot be placed and its seat shows the default it falls back to', () => {

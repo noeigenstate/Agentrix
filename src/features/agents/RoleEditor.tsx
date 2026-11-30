@@ -1,5 +1,6 @@
 import { CaretDown, CaretRight, Warning, X } from '@phosphor-icons/react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import type { AgentProvider } from '../../shared/agent-events';
 import type { RoleConfig, RoleDefinition, RoleTools, Seat, SeatMap, SeatModel, TeamRole } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
@@ -158,17 +159,36 @@ function PeerTags({ field, label, hint, members, definition, locked, errors, upd
   </Field>;
 }
 
-function ToolSwitch({ id, label, on, consequence, locked, change }: { id: string; label: string; on: boolean; consequence: string; locked: boolean; change: (on: boolean) => void }) {
+type SwitchProps = { id: string; label: string; on: boolean; consequence: string; locked: boolean; change: (on: boolean) => void; notes?: ReactNode };
+function ToolSwitch({ id, label, on, consequence, locked, change, notes }: SwitchProps) {
   return <div className="seats-role-field seats-role-switch" data-role-field={id}>
     <label className="seats-check"><input type="checkbox" role="switch" checked={on} disabled={locked} data-role-tool={id}
-      aria-describedby={'role-hint-' + id} onChange={event => change(event.target.checked)} />{t(label)}</label>
+      aria-describedby={['role-hint-' + id, notes && 'role-notes-' + id].filter(Boolean).join(' ')} onChange={event => change(event.target.checked)} />{t(label)}</label>
     <p className="seats-role-hint" id={'role-hint-' + id}>{consequence}</p>
+    {notes && <div className="seats-role-notes" id={'role-notes-' + id}>{notes}</div>}
   </div>;
+}
+
+// How far each CLI can really keep a role from running commands; the seat's own CLI is marked.
+function CommandLimits({ cli }: { cli?: AgentProvider }) {
+  const limits: [AgentProvider, string][] = [
+    ['claude', t('Claude：直接拿掉命令工具，它运行不了任何命令。')],
+    ['codex', t('Codex：读文件本身就要用命令工具，所以改为只读沙箱（命令改不了文件）加上文字要求，不是硬隔离，它仍可能运行命令。')],
+    ['agy', t('Antigravity：只能拦住需要它提交审批的命令，不需要审批的命令照样能运行。')],
+  ];
+  return <>
+    <p className="seats-role-hint">{t('审查这类要看改动内容的角色，建议保持打开。')}</p>
+    <p className="seats-role-hint">{t('关掉后，各 CLI 能拦住的程度不同：')}</p>
+    <ul className="seats-role-cli-limits" data-role-cli-limits>
+      {limits.map(([id, text]) => <li key={id} data-cli={id} className={id === cli ? 'is-current' : undefined}>
+        {id === cli && <span className="seats-role-cli-now">{t('当前席位')}</span>}{text}</li>)}
+    </ul>
+  </>;
 }
 
 // The owner's role template in its order (role-definition-contract.md): 1 mission and position, 2 strict boundaries, 3 workflow, 4 output
 // contract, then the tools and the exit. The preview and the task card read in the same order.
-function DefinitionSections({ part, members, name }: { part: DefinitionPart; members: Member[]; name: ReactNode }) {
+function DefinitionSections({ part, members, name, cli }: { part: DefinitionPart; members: Member[]; name: ReactNode; cli?: AgentProvider }) {
   const { definition, locked, update } = part, tools = definition.tools, words = toolWords(tools, t);
   const setTools = (next: Partial<RoleDefinition['tools']>) => update({ ...definition, tools: { ...tools, ...next } });
   return <>
@@ -193,8 +213,9 @@ function DefinitionSections({ part, members, name }: { part: DefinitionPart; mem
         consequence={t(tools.write === 'scoped' ? '开：{words}范围外的文件一律不能改。' : '关：{words}', { words: words.write })}
         change={on => setTools({ write: on ? 'scoped' : 'none' })} />
       <ToolSwitch id="commands" label="可以执行命令" on={tools.commands} locked={locked}
-        consequence={t(tools.commands ? '开：它能在终端里运行命令，比如跑测试或构建。' : '关：它不能运行终端命令，测试和构建要交给别的角色。')}
-        change={commands => setTools({ commands })} />
+        consequence={tools.commands ? t('开：它能运行命令，比如跑测试、构建和 git diff。')
+          : t('关：它不能运行测试、构建和 git diff 这类命令，只能读文件和搜索。')}
+        change={commands => setTools({ commands })} notes={<CommandLimits cli={cli} />} />
     </Section>
     <Section id="exit" step={6} title={t('完工与上报')} hint={t('什么时候算完成，什么时候必须停下来交回。')}>
       <TextField {...part} field="doneWhen" rows={2} label="完工标准" hint="写成一句能检查的话，例如“新行为的测试通过并交回报告”。" />
@@ -371,6 +392,12 @@ function EditorFooter({ editor, props, discard, keep, requestClose, prompt }: {
   </div></footer>;
 }
 
+// The CLI the role's seat runs: its own model in the draft, else the seat it has now, else the model it inherits.
+function seatCli({ catalog, models }: EditorProps, self: string, value: RoleConfig) {
+  const model = value.model ?? models[self]?.model ?? models[value.from ?? 'developer']?.model;
+  return model ? rowFor(catalog, model)?.family : undefined;
+}
+
 export function RoleEditor(props: EditorProps) {
   const { existing, idLocked, roles } = props;
   const fieldset = useRef<HTMLDivElement>(null);
@@ -405,7 +432,7 @@ export function RoleEditor(props: EditorProps) {
           <RoleTemplateBar members={members} example={{ name: value.name, definition: value.definition }} onFill={role => editor.setValue({ ...value,
             name: role.name ?? value.name, definition: { ...value.definition, ...role.definition, upstream: known(role.definition.upstream, value.definition.upstream),
               downstream: known(role.definition.downstream, value.definition.downstream) } })} /></>}
-        <DefinitionSections part={part} members={members} name={name} />
+        <DefinitionSections part={part} members={members} name={name} cli={seatCli(props, self, value)} />
         {!locked && <RunSettings editor={editor} props={props} />}
         {!locked && <Advanced editor={editor} idLocked={idLocked} />}
         {!locked && form.tried > 0 && team && <p role="status" className="seats-role-error">{routingError(team)}</p>}

@@ -84,7 +84,7 @@ function createRoomSend({ scope, record, intervene, launch, authorize = () => tr
         if (!seen.has(key)) seen.set(key, deliver(room, target, prior, text, messageId, images));
         return { ...await seen.get(key), target };
       }));
-      completeTargets(room, messageId, deliveries);
+      await completeTargets(room, entry, deliveries);
       return { messageId, deliveries };
     },
   };

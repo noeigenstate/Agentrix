@@ -132,7 +132,7 @@ test('newest numeric Sol defaults do not rewrite choices; rendering degrades uns
   const roles = [{ id: 'orchestrator' }, { id: 'developer' }], installed = { claude: true };
   const render = (model, fast = false) => renderRoutingGuide(text, { roles, map: { developer: { model, effort: 'high', fast } }, leadAgent: 'claude', installed, catalog: models });
   assert.match(render('claude-opus-5-5', true), /\| claude-opus-5-5 · high · fast \| start_role seat developer;/);
-  assert.match(render('claude-opus-5-5'), /Agent call, model "opus", effort "high"/);
+  assert.match(render('claude-opus-5-5'), /\| claude-opus-5-5 · high \| start_role seat developer;/);
   assert.match(render('claude-opus-5-4'), /\| claude-opus-5-4 · high \| start_role seat developer/);
 });
 

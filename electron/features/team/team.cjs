@@ -11,12 +11,34 @@ const { queueControl, recordControl, controlOf, readBoard, writeBoard, readRows,
 const { roomMessageOf } = require('../agents/dispatch-events.cjs');
 
 const FINDINGS = '## Findings for the ledger';
-const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+const git = (cwd, args, options) => execFileSync('git', args, {
+  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...options,
+});
 const read = file => {
   try { return fs.readFileSync(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
 };
 const jsonLine = value => JSON.stringify(value) + '\n';
 const LOCK_RETRY = new Set(['ENOENT', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM', 'EACCES', 'EBUSY']);
+
+function roleChanges({ cwd, commands }) {
+  if (commands !== false) {
+    return '# Inspecting changes\n\nRun `git --no-optional-locks status --short` and `git --no-pager diff --no-ext-diff --no-textconv HEAD`. '
+      + 'Read untracked files listed by status. For committed changes use the base or commit named in the task.';
+  }
+  const snippet = (args, maxBuffer) => {
+    let output;
+    try { output = git(cwd, args, { encoding: 'buffer', maxBuffer, timeout: 2000 }); }
+    catch (error) {
+      if (error.code !== 'ENOBUFS' || !Buffer.isBuffer(error.stdout)) return '(unavailable)';
+      output = error.stdout;
+    }
+    const text = output.subarray(0, maxBuffer).toString('utf8').trimEnd();
+    return text + (output.length >= maxBuffer ? '\n… (truncated)' : '') || '(none)';
+  };
+  const files = snippet(['--no-optional-locks', 'status', '--short', '-uall'], 1024);
+  const changes = snippet(['--no-pager', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', 'HEAD', '--'], 2048);
+  return `# Changed files (working tree)\n\n${files}\n\n# Tracked changes (bounded excerpts)\n\n${changes}`;
+}
 
 function clearDeadLock(file) {
   try {
@@ -281,4 +303,4 @@ async function callRoomRole(binding, name, args) {
   return reply.result;
 }
 
-module.exports = { projectTeam, teamAt, recordFindings, FINDINGS, createRoomRoleHandler, openRoomRoleServer, callRoomRole };
+module.exports = { projectTeam, teamAt, recordFindings, FINDINGS, roleChanges, createRoomRoleHandler, openRoomRoleServer, callRoomRole };

@@ -10,7 +10,7 @@ function startFailure(event) {
   return `角色未能启动。${event.message || ''}`;
 }
 
-function createRoomLaunch({ integrationDir, current, admit, report }) {
+function createRoomLaunch({ integrationDir, current, admit, report, tempRoot = os.tmpdir() }) {
   return async function launch(room, role, request) {
     const { session, project } = room;
     if (project.kind === 'ssh') return { reason: '远程窗格暂时不能从房间直接新开角色。' };
@@ -23,9 +23,9 @@ function createRoomLaunch({ integrationDir, current, admit, report }) {
     }
     const dispatch = require(path.join(integrationDir, 'dispatch.cjs'));
     const { createRoleArtifacts, readRoleBinding, stampRoleArtifacts } = require(path.join(integrationDir, 'role-artifacts.cjs'));
-    const runs = new Map(), registry = leadRunRegistry(session.bootstrapFile, os.tmpdir(), runs, Date.now, readRoleBinding);
+    const runs = new Map(), registry = leadRunRegistry(session.bootstrapFile, tempRoot, runs, Date.now, readRoleBinding);
     if (!registry) return { reason: '角色运行无法绑定到这个窗格。' };
-    const artifacts = await createRoleArtifacts(os.tmpdir());
+    const artifacts = await createRoleArtifacts(tempRoot);
     const out = path.join(artifacts.folder, 'answer.md'), brief = path.join(artifacts.folder, 'brief.md');
     const title = `${role.name} · 回答主人`;
     const cwd = previous?.cwd ?? room.cwd;

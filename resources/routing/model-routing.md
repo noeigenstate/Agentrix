@@ -1,11 +1,11 @@
 ---
 name: model-routing
-description: Use before any task while Agentrix runs the session in conductor mode; the lead session is the project's conductor and gets every task done fast and well by planning it and calling the roles of the project's team (by default product, architect, designer, developer, reviewer, QA, researcher, DevOps and security, plus any library or project roles the owner adds), each with fixed model settings, instead of doing the tasks itself; it answers the owner and reports every role's progress while they work.
+description: Use when in conductor mode. Software defaults to Product, Architect, Designer, Developer, Reviewer and QA. Game defaults to Game Designer, Architect, Gameplay, Engine Tools, Reviewer and Game QA.
 trigger: always
 when: 每个任务开始前
 requires: any-agent
 title: 模型路由
-summary: 指挥家模式下，总指挥只规划和调度，任务交给产品、架构、设计、开发、审查、测试、研究、运维和安全角色完成。角色执行期间，总指挥随时回答你并汇报各角色进度。
+summary: 软件预设启用产品、架构师、设计师、开发、审查和测试。总指挥规划和调度、回答主人并汇报进度。
 seats: orchestrator, product, architect, designer, developer, reviewer, qa
 gameSeats: orchestrator, game-designer, architect, gameplay, engine-tools, reviewer, game-qa
 library: devops, security, frontend, backend, performance, game-designer, gameplay, engine-tools, game-qa, tech-art, level-content
@@ -38,17 +38,18 @@ integrate their work and hold the permissions (commits, pushes, releases, secret
 yourself; you answer the owner's questions yourself. Each role is a seat with a fixed model, effort and fast setting. Agentrix writes the table from the project's routing (the
 roles on its team and their models) and the installed agents when it renders this routing guide; the table as shipped shows
 the software preset with both agents installed and a Claude lead. The project's `.agentrix/routing.json` holds the current
-settings. The optional preset is software by default or game for game development. A table delivered when the session started can be older than the file, so read the file when they may differ.
+settings. The optional preset is software by default or game for game development. Software defaults to QA and game defaults to Game QA. The owner may enable both.
+A table delivered when the session started can be older than the file, so read the file when they may differ.
 
 <!-- agentrix:team -->
 | Seat | Role | Objective | Upstream | Downstream | Tool permissions | Model | Launch |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| orchestrator | Orchestrator | Plan and dispatch team roles to fulfill the owner's goal, integrate results, and deliver verified reports. | owner, reviewer, qa, game-qa, security | owner, product, game-designer, architect, developer, gameplay | read-only, commands disabled | opus · high | this session |
+| orchestrator | Orchestrator | Plan and dispatch team roles to fulfill the owner's goal, integrate results, and deliver verified reports. | owner, reviewer, qa, game-qa, security | owner, product, game-designer, architect, developer, gameplay | full access, commands allowed | opus · high | this session |
 | product | Product | Turn owner goals into unambiguous software requirements, scope boundaries, and testable acceptance criteria. | orchestrator | architect, designer, developer, frontend | read-only, commands disabled | opus · high | start_role seat product |
-| architect | Architect | Define module boundaries, data models, technical choices, and shared interface contracts for parallel builds. | orchestrator, product, game-designer | developer, backend, gameplay, engine-tools, devops, reviewer | read-only, commands disabled | opus · high | start_role seat architect |
+| architect | Architect | Define module boundaries, data models, technical choices, and shared interface contracts for parallel builds. | orchestrator, product, game-designer | developer, backend, gameplay, engine-tools, devops, reviewer | read-only, commands allowed | opus · high | start_role seat architect |
 | designer | Designer | Produce clear UI layout, interaction states, visual specs, and accessibility rules for implementation and QA. | product, game-designer | developer, frontend, tech-art, qa | read-only, commands disabled | sonnet · high | start_role seat designer |
 | developer | Developer | Implement software features or bug fixes within allowed files and pass simple functional checks. | orchestrator, product, architect, designer | reviewer, qa, security, performance | scoped writes, commands allowed | gpt-6.2-sol · high · fast | start_role seat developer; specialties: seat developer/<frontend or backend> |
-| reviewer | Reviewer | Independently audit code diffs for correctness, architecture compliance, and risk, returning actionable JSON findings. | architect, developer, frontend, backend, gameplay, engine-tools | orchestrator | read-only, commands disabled | opus · high | start_role seat reviewer |
+| reviewer | Reviewer | Independently audit code diffs for correctness, architecture compliance, and risk, returning actionable JSON findings. | architect, developer, frontend, backend, gameplay, engine-tools | orchestrator | read-only, commands allowed | opus · high | start_role seat reviewer |
 | qa | QA Tester | Run complete regression, guards, edge-case, multi-env, and real-data checks, delivering a reproducible JSON test report. | designer, developer, frontend, backend, devops, performance | orchestrator | read-only, commands allowed | sonnet · high | start_role seat qa |
 <!-- /agentrix:team -->
 

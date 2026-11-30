@@ -17,7 +17,7 @@ const { rolloutFiles, sessionMeta, isOwnedDirectory } = require(path.join(runtim
 const { TranscriptTail } = require(path.join(runtime, 'transcript-tail.cjs'));
 const { imageMetadata } = require(path.join(runtime, 'oversized-record.cjs'));
 const { matches, snapshot, changedBetween, boundariesFor, repoFiles } = require(path.join(runtime, 'boundaries.cjs'));
-const { projectTeam, recordFindings } = require(path.join(runtime, 'features/team/team.cjs'));
+const { projectTeam, recordFindings, roleChanges } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { DISPATCH_TASK_KINDS, taskKind } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
 const { createCodexRuntime, workerEnvironment } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
@@ -310,7 +310,7 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   if (!/^[A-Za-z0-9][\w.:@+/[\]-]*$/.test(options.model)) throw new Error('Expected a model name for --model');
   if (!/^[A-Za-z][\w-]*$/.test(options.effort)) throw new Error('Expected an effort level for --effort');
   worker.validate(options);
-  if (options.roleWrite === 'none') {
+  if (options.roleWrite === 'none' || options.commands === false && worker.commandLimit) {
     options.readOnly = true;
     options.allow = [];
   }
@@ -337,8 +337,7 @@ function commandOf(options, lab = false) {
   if (command !== 'native') return command;
   // The Lab links the account file into a private home without keyring access.
   return [...(lab ? ['-c', 'cli_auth_credentials_store="file"'] : []),
-    ...(options.roleCard ? ['-c', 'features.multi_agent=false'] : []),
-    ...(options.commands === false ? ['-c', 'features.shell_tool=false', '-c', 'features.unified_exec=false'] : []), 'app-server', '--listen', 'stdio://'];
+    ...(options.roleCard ? ['-c', 'features.multi_agent=false'] : []), 'app-server', '--listen', 'stdio://'];
 }
 
 function reportChangedFiles(event, changed) {
@@ -443,6 +442,7 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
       + 'reported to the lead as out of scope and the work is rejected. If the task cannot be done within these paths, stop and say which file you would need and why.');
   }
   parts.push(standingRules(options));
+  if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
   if (options.ledger || team || options.small) parts.push('# Handing back\n\nRecord the facts, decisions and pitfalls the next worker must know in finish_role.findings '
     + '(file:line where it helps). They are added to the shared context.');
   parts.push(PLAIN_REPLIES);

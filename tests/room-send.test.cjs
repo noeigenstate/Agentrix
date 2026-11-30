@@ -1,6 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
+const { createRoomLaunch } = require('../electron/app/room-launch.cjs');
 const { createRoomSend } = require('../electron/app/room-send.cjs');
+const dispatch = require('../integration/dispatch.cjs');
 
 const runId = '9eaf2aae-3cb6-4149-b9c8-a071df424bd7';
 const roles = [
@@ -71,6 +77,44 @@ test('resumes a finished role and falls back to a new read-only run only on expl
   assert.equal(options[1].includeBackground, true);
   assert.ok(options.every(item => item.readOnly));
   assert.equal(result.deliveries[0].status, 'started');
+});
+
+test('room launches and resumes pass read-only arguments and an empty write scope to dispatch', async t => {
+  const base = path.resolve(__dirname, '../.test-output');
+  fs.mkdirSync(base, { recursive: true });
+  const root = fs.mkdtempSync(path.join(base, 'room-launch-')), cwd = path.join(root, 'repo');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(cwd);
+  initMemoryTestGit(cwd);
+  const terminalId = 'pane', bootstrapFile = path.join(root, 'dispatch.json');
+  fs.writeFileSync(bootstrapFile, JSON.stringify({ format: 'agentrix.bootstrap', version: 1,
+    projectId: terminalId, projectPath: cwd, sessionKey: 'fixture-key', pipeName: 'fixture' }), { mode: 0o600 });
+  fs.writeFileSync(bootstrapFile + '.seats', JSON.stringify({
+    docs: { model: 'gpt-5.4', effort: 'high' }, review: { model: 'sonnet', effort: 'high' },
+  }));
+  const launch = createRoomLaunch({ integrationDir: path.resolve(__dirname, '../integration'), tempRoot: root,
+    current: () => true, report: assert.fail, admit(_room, run) {
+      assert.equal(run.readOnly, true);
+      assert.deepEqual(run.allow, []);
+      return true;
+    } });
+  const room = { cwd, project: { kind: 'local' }, conductor: true, session: { agent: 'codex', bootstrapFile } };
+  const parsed = [];
+  t.mock.method(dispatch, 'startDetached', async (argv, { env, store, roleArtifacts, beforeLaunch, onEvent }) => {
+    const options = dispatch.argumentsOf(argv, env), id = randomUUID();
+    parsed.push({ agent: options.agent, readOnly: options.readOnly, allow: options.allow, resume: options.resume });
+    store.create({ id, argv, cwd, out: options.out, createdAt: Date.now(), roleArtifacts });
+    await beforeLaunch();
+    onEvent({ id, type: 'dispatch.started' });
+  });
+  for (const role of roles.slice(1)) {
+    for (const session of [undefined, 'previous-session']) {
+      const result = await launch(room, role, { messageId: randomUUID(), text: '请复查',
+        previous: session && { agent: role.agent, cwd, session, readOnly: false, allow: ['src/**'] } });
+      assert.match(result.runId ?? '', /^[\da-f-]{36}$/, result.reason);
+      assert.deepEqual(parsed.at(-1), { agent: role.agent, readOnly: true, allow: [], resume: session });
+    }
+  }
 });
 
 test('does not deliver when the project record and queue both reject the owner message', async () => {
