@@ -1,6 +1,8 @@
 # Boundary: Application host
 
 Assembles terminal sessions, IPC, window state and presentation from application shell dependencies.
+Room history keeps the prior conversation segments of a pane and joins bounded saved snapshots with project memory.
+Sender-checked room IPC also exposes pane members, addressed messages and authenticated role replies.
 
 ## Owns
 - `electron/app/terminal-lifecycle.cjs`
@@ -30,7 +32,6 @@ Assembles terminal sessions, IPC, window state and presentation from application
 - `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading
 
 - `createProjectHandoff` (`electron/app/project-handoff.cjs`) — project memory scope, launch-note files and the legacy round archive, with an injected database writer and reader
-- `repositoryState` (`electron/app/lead-switch-handoff.cjs`) — read-only Git facts (branch, changed files, unpushed commits) for the lead-switch handoff
 - `createRunFacts` (`electron/app/run-facts.cjs`) — combine recent authenticated facts with the bounded project record lookup and read known role sessions.
 
 - `createUsageHost` (`electron/features/agents/usage-host.cjs`) — usage meters, account watchers, CLI checks and model probes

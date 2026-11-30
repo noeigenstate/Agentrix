@@ -82,9 +82,10 @@ function codexSettings(record) {
 const READ_ONLY_MODE = 'dontAsk';
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'LS'];
 const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
-const WORKER_DENIED = ['EnterPlanMode'];
+const WORKER_DENIED = ['EnterPlanMode', 'Agent', 'Task'];
 const READ_ONLY_DENIED = [...EDIT_TOOLS, ...WORKER_DENIED, 'ExitPlanMode', 'AskUserQuestion', 'mcp__*'];
-const ROLE_MCP_TOOLS = Object.freeze(['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result']);
+const ROLE_MCP_TOOLS = Object.freeze(['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result',
+  'reply_owner', 'ask_role', 'reply_role']);
 const roleResultConfig = ({ toolNames, ...server }) => ({ mcpServers: { agentrix_role: server } });
 
 const FORBIDDEN_GIT_OPERATIONS = ['commit', 'push', 'reset --hard'];
@@ -116,7 +117,8 @@ function pathRefusal(root, file, edit, allow) {
   return normalized && matches(allow, normalized) ? null : 'outside_scope';
 }
 
-function workerRefusal({ cwd, readOnly, allow = [] }, { operation, command, paths = [] }) {
+function workerRefusal({ cwd, readOnly, allow = [], commands }, { operation, command, paths = [] }) {
+  if (commands === false && operation === 'command') return 'commands_disabled';
   if (typeof command === 'string' && gitMutationInCommand(command)) return 'git_forbidden';
   if (operation === 'command' && (typeof command !== 'string' || !command.trim())) return 'invalid_command';
   const edit = operation === 'edit';
@@ -134,16 +136,18 @@ function workerRefusal({ cwd, readOnly, allow = [] }, { operation, command, path
 
 const isReadOnly = options => options.readOnly || ['plan', READ_ONLY_MODE].includes(options.permission);
 
-function workerToolArgs(readOnly, platform = process.platform, configFile, roleTools = ['finish_role']) {
+function workerToolArgs(readOnly, platform = process.platform, configFile, roleTools = ['finish_role'], commands = true) {
   const shells = platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
   const gitRules = shells.flatMap(shell => FORBIDDEN_GIT_OPERATIONS.map(operation => {
     const command = operation.includes(' ') ? operation.replace(' ', ' *') + '*' : operation + ' *';
     return shell + '(git ' + command + ')';
   }));
-  const tools = readOnly ? ['--tools', [...READ_TOOLS, ...shells].join(',')] : [];
+  const permittedShells = commands ? shells : [];
+  const tools = readOnly ? ['--tools', [...READ_TOOLS, ...permittedShells].join(',')] : [];
   const denied = readOnly ? READ_ONLY_DENIED.filter(tool => !configFile || tool !== 'mcp__*') : WORKER_DENIED;
-  const allowed = configFile ? [...shells, ...roleTools.map(name => `mcp__agentrix_role__${name}`)] : shells;
-  return [...tools, '--allowedTools', allowed.join(','), '--disallowedTools', [...denied, ...gitRules].join(','),
+  const allowed = configFile ? [...permittedShells, ...roleTools.map(name => `mcp__agentrix_role__${name}`)] : permittedShells;
+  return [...tools, ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
+    '--disallowedTools', [...denied, ...(commands ? gitRules : shells)].join(','),
     ...(configFile ? ['--mcp-config', configFile, '--strict-mcp-config'] : [])];
 }
 
@@ -154,14 +158,15 @@ function workerToolEnvironment(env, platform = process.platform) {
 }
 
 const claudePermission = readOnly => readOnly ? READ_ONLY_MODE : 'acceptEdits';
-const claudePolicy = (readOnly, platform, configFile, server) => ({ args: workerToolArgs(readOnly, platform, configFile, server?.toolNames), mode: claudePermission(readOnly),
-  refusal: ({ cwd, allow }, intent) => workerRefusal({ cwd, allow, readOnly }, intent),
+const claudePolicy = (readOnly, platform, configFile, server, commands) => ({
+  args: workerToolArgs(readOnly, platform, configFile, server?.toolNames, commands), mode: claudePermission(readOnly),
+  refusal: ({ cwd, allow }, intent) => workerRefusal({ cwd, allow, readOnly, commands }, intent),
   ...(server && { mcpConfig: roleResultConfig(server) }) });
 
 function claudeCommand(options) {
   const settings = options.fast || options.fastFromSeat ? ['--settings', JSON.stringify({ fastMode: options.fast })] : [];
   const readOnly = isReadOnly(options), mode = claudePermission(readOnly);
-  const args = workerToolArgs(readOnly, undefined, options.roleConfig, options.roleToolNames);
+  const args = workerToolArgs(readOnly, undefined, options.roleConfig, options.roleToolNames, options.commands);
   return ['-p', ...(options.resume ? ['--resume', options.resume] : []), '--model', options.model,
     '--effort', options.effort, ...settings, '--permission-mode', mode, ...args, '--output-format', 'stream-json', '--verbose'];
 }
@@ -286,8 +291,10 @@ function workerRules(rules) {
       `Scope: ${scope}`,
       ...(options.lab ? [] : ['Roles run with the same account and permissions as the orchestrator and can access the network.']),
       'Do not commit, push, or run git reset --hard. Do not change files outside the project. Do not start another worker or agent.',
+      'Reply with reply_owner or reply_role, then keep working.',
       'Run no GUI smoke test and never read or write the system clipboard.',
-      ...(rules.commands ? [rules.commands] : []),
+      ...(options.commands === false ? ['Do not execute terminal commands.', ...(rules.commandLimit ? [rules.commandLimit] : [])] : rules.commands ? [rules.commands] : []),
+      ...(readOnly && options.commands !== false && rules.shellScope ? [rules.shellScope] : []),
       'Run only the tests the task touches, never the whole suite.',
       'Use check_result before running a check. Skip a rerun only when check.reusable is true. '
         + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.',
@@ -295,11 +302,11 @@ function workerRules(rules) {
       'Never ask the user. Finish independent work. Record exact refusals in finish_role.needsApproval. Do not work around them.',
       ...(small ? ['Decide implementation (one line with why), take the smaller viable approach (note the other), '
         + 'and defer scope changes, irreversible actions, or changes to UI or behavior in finish_role.needsDecision (options, effects, recommendation).'] : [
-        'Decide implementation details and explain your choice in one line. Take the smaller viable approach and note the other.',
+        'Decide implementation in one line with why. Choose the smaller viable option and note the other.',
         'Stop before scope changes, irreversible actions, or changes to UI or behavior. Give the lead options, effects and a recommendation in finish_role.needsDecision.',
       ]),
       ...(rules.answer ? [rules.answer] : []),
-      'Call finish_role at the end with your final answer. Give the lead the complete answer as final text if the tool is unavailable.',
+      'Call finish_role. Give the lead the full answer as final text if the tool is unavailable.',
       `Report ${readOnly ? 'what you found, with the evidence (file:line)' : 'what you changed'}, what you ran with its result, and what stays unverified.`,
       'Write your messages and report in the language the task is written in; code, identifiers and comments follow the project\'s convention.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');
@@ -319,6 +326,7 @@ const claudeWorker = Object.freeze({
   rules: workerRules({
     readOnlyScope: 'This task is read-only: do not change, create, or delete project files.',
     commands: 'You may run commands and tests. Decide whether to run tests and which to run based on the task.',
+    shellScope: 'Read-only tool permissions do not sandbox shell commands. Run only commands that leave files unchanged.',
     answer: 'Never call ExitPlanMode.',
   }),
 });
@@ -349,7 +357,9 @@ const agyWorker = Object.freeze({
   },
   rules: workerRules({
     readOnlyScope: 'This task is read-only: do not change, create, or delete project files.',
-    commands: 'Agentrix approves tool requests. For a read-only task, run only commands that leave files unchanged.',
+    commands: 'Agentrix checks ACP approval requests. Commands outside those requests are not sandboxed by Agentrix. Run only commands allowed by this role.',
+    commandLimit: 'Agentrix rejects the ACP command approvals it receives. This CLI does not give Agentrix a switch to remove the command tool.',
+    shellScope: 'For this read-only role, execute only commands that leave files unchanged.',
   }),
 });
 

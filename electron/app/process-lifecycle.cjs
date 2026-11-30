@@ -48,6 +48,7 @@ function quitSteps(host) {
       }
     } catch (error) { report(error); }
   };
+  run(host.checkpointTerminalRoles ?? (() => {}));
   run(disposeDispatchInbox);
   run(() => dashboardWindow?.dispose());
   run(() => labWindow?.dispose());
@@ -67,6 +68,7 @@ function quitSteps(host) {
   clearTimeout(stateTimer);
   for (const id of sessions.keys()) run(() => disposeTerminal(id, { preserveNative: !!nativeSessions }));
   run(() => host.flushRestore?.());
+  if (host.flushRooms) run(() => nativeDrain ? nativeDrain.then(host.flushRooms) : host.flushRooms());
   run(() => workerTerminals.closeAll());
   run(() => sshAuth?.close());
   run(() => eventServer?.close());

@@ -21,7 +21,7 @@ class DispatchOutbox {
     }
   }
   append(event) {
-    if (event.id !== this.id) throw new Error('dispatch.invalid_event');
+    if ((event.type === 'room-message' ? event.runId : event.id) !== this.id) throw new Error('dispatch.invalid_event');
     this.acknowledged();
     const frame = dispatchFrame(event, { projectId: this.projectId, sessionKey: this.sessionKey, seq: this.seq + 1 });
     const bytes = JSON.stringify(frame);

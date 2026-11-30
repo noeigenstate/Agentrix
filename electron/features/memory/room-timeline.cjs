@@ -1,0 +1,85 @@
+const metadata = "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END";
+const inputKinds = "kind IN ('owner_ask','session_input','system_notice')";
+const leadScope = `(${inputKinds} OR kind='orchestrator_reply') AND provider_session_id=? AND speaker_agent=?
+  AND json_extract(${metadata}, '$.terminalId')=?`;
+const roleScope = `kind='role_finding' AND speaker_kind='role' AND provenance='finish_role' AND run_id IN (SELECT value FROM json_each(?))
+  AND occurred_at>? AND occurred_at<=?`;
+const imageCount = `json_extract(${metadata}, '$.imageCount')`;
+const visible = `NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes_id=timeline.id)
+  AND (body<>'' OR (${inputKinds} AND ${imageCount}>0))`;
+const columns = `id, seq, kind, speaker_kind, speaker_agent, speaker_model, speaker_seat, turn_id, run_id, body, provenance,
+  occurred_at, ${imageCount} AS image_count`;
+
+function readRoomTimeline(db, { segment, terminalId, before, limit, matches = [] }) {
+  const params = [segment.providerSessionId, segment.agent, terminalId];
+  const roleParams = [JSON.stringify(segment.runIds), segment.startedAt ?? 0, segment.endedAt];
+  const cutoff = before ? `AND (COALESCE(occurred_at, -1), seq) < (?, ?)` : '';
+  const rows = db.prepare(`SELECT ${columns} FROM timeline WHERE ((${leadScope}) OR (${roleScope})) AND ${visible} ${cutoff}
+    ORDER BY occurred_at DESC, seq DESC LIMIT ?`).all(...params, ...roleParams, ...(before ? [before.at, before.seq] : []), limit);
+  return { available: true, rows, matches: matches.length ? matchSnapshot(db, params, matches) : [] };
+}
+
+const MATCH_WINDOW_MS = 2000;
+const matchSpeaker = `CASE ? WHEN 'agent' THEN kind='orchestrator_reply'
+  WHEN 'owner' THEN kind='owner_ask' AND speaker_kind='owner'
+  ELSE ${inputKinds} AND speaker_kind IN ('owner','unknown','system') END`;
+
+function matchSnapshot(db, params, matches) {
+  // Match the bounded live snapshot even when its durable copy lies outside this page.
+  const identifiedInput = db.prepare(`SELECT id FROM timeline WHERE ${leadScope} AND ${visible} AND (${matchSpeaker})
+    AND (substr(id, -length(?))=? OR EXISTS (SELECT 1 FROM timeline_aliases WHERE timeline_id=timeline.id AND substr(id, -length(?))=?))
+    ORDER BY seq DESC LIMIT 2`);
+  const exactTurn = db.prepare(`SELECT id FROM timeline WHERE ${leadScope} AND ${visible} AND (${matchSpeaker})
+    AND body=? AND turn_id=? ORDER BY seq DESC LIMIT 2`);
+  const nearby = db.prepare(`SELECT id, ABS(occurred_at - ?) AS distance FROM timeline WHERE ${leadScope} AND ${visible} AND (${matchSpeaker})
+    AND body=? AND occurred_at BETWEEN ? AND ? ORDER BY distance, seq LIMIT ?`);
+  const resolved = new Map(), used = new Set();
+  function claim(id, row, otherItems = []) {
+    if (!row || used.has(row.id)) return;
+    resolved.set(id, { id: row.id, ...(otherItems.length && { otherItems }) });
+    for (const itemId of otherItems) resolved.set(itemId, null);
+    used.add(row.id);
+  }
+
+  // Resolve the strongest evidence first, so a close timestamp cannot take a row with a known identity.
+  for (const { id, inputId, actor } of matches) {
+    if (!inputId || actor === 'agent') continue;
+    const suffix = ':' + inputId;
+    const rows = identifiedInput.all(...params, actor, suffix, suffix, suffix, suffix);
+    if (rows.length === 1) claim(id, rows[0]);
+  }
+  // Native memory can store several message items as one reply. Require its complete body before replacing that group.
+  const repliesByTurn = new Map();
+  for (const item of matches) {
+    if (item.actor !== 'agent' || !item.turnId || !item.text) continue;
+    if (!repliesByTurn.has(item.turnId)) repliesByTurn.set(item.turnId, []);
+    repliesByTurn.get(item.turnId).push(item);
+  }
+  for (const [turnId, replies] of repliesByTurn) {
+    if (replies.length < 2) continue;
+    const rows = exactTurn.all(...params, 'agent', replies.map(item => item.text).join('\n\n'), turnId);
+    if (rows.length === 1) claim(replies[0].id, rows[0], replies.slice(1).map(item => item.id));
+  }
+  for (const { id, turnId, text, actor } of matches) {
+    if (!turnId || resolved.has(id)) continue;
+    const rows = exactTurn.all(...params, actor, text, turnId);
+    if (rows.length === 1) claim(id, rows[0]);
+  }
+
+  const pending = [];
+  for (const { id, text, at, actor } of matches) {
+    if (!text || resolved.has(id)) continue;
+    // At most one row per snapshot entry can be consumed. Keep one extra to detect an equal-distance tie.
+    const rows = nearby.all(at, ...params, actor, text, at - MATCH_WINDOW_MS, at + MATCH_WINDOW_MS, matches.length + 1)
+      .filter(row => !used.has(row.id));
+    if (rows.length) pending.push({ id, rows });
+  }
+  pending.sort((a, b) => a.rows[0].distance - b.rows[0].distance);
+  for (const { id, rows } of pending) {
+    const [nearest, next] = rows.filter(row => !used.has(row.id));
+    if (nearest && nearest.distance !== next?.distance) claim(id, nearest);
+  }
+  return matches.map(({ id }) => [id, resolved.get(id) ?? null]);
+}
+
+module.exports = { readRoomTimeline };

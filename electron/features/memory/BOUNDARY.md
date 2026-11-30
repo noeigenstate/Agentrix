@@ -11,6 +11,9 @@ Both text backup generations store the extra table in the checksummed `runFacts`
 
 `createMainMemory().recordControlFact(project, cwd, fact)` returns `true` after synchronously queuing a control, or a promise for the result of a bounded SQLite write.
 The caller waits before delivery. If both attempts fail, the desktop reports the failure and returns `false`.
+The room history reader pages prior conversation entries within a bound terminal and provider session.
+The Git and CI synchronizer is used inside the memory host.
+It joins admitted role results and matches snapshot entries to durable records only when the evidence identifies one row.
 
 ## Owns
 - `electron/features/memory/**`
@@ -27,7 +30,7 @@ The caller waits before delivery. If both attempts fail, the desktop reports the
 - `exportBackupJsonl` (`electron/features/memory/backup.cjs`) — export a consistent v5 snapshot. `rebuildFromBackup` restores it and replays newer durable writes.
 - `createBackupScheduler` (`electron/features/memory/backup.cjs`) — schedule desktop backup exports and cap exit waiting.
 - `registerMemoryIpc` (`electron/features/memory/ipc.cjs`) — desktop integration and main-window identity checks.
-- `syncNewCommits` (`electron/features/memory/git-ci-sync.cjs`) — desktop Git and CI synchronization.
+- `roomRecord` (`electron/features/memory/room-records.cjs`) — storage shapes and readers for room entries, delivery proofs and handbacks.
 
 ## May import
 - `electron/boundaries.cjs` — repository file scope syntax.

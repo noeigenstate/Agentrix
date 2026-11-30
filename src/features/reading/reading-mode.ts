@@ -4,13 +4,14 @@ import { readScreen, subscribeScreen } from '../terminal/terminal-screen.ts';
 import { parseAgentScreen } from '../agents/agent-screen.ts';
 import { readingState, nextCliState, type CliState } from './reading-state.ts';
 
-// While Codex or Claude Code runs in a terminal, its conversation shows in the reading view by default. The toggle
-// in the card header shows the raw terminal instead; that choice lasts until the agent exits, and the next agent
-// started there opens in the reading view again.
+// A development conversation (a CLI running in a pane, or its checked history) always shows in the reading view; a
+// terminal the owner opened with 新建终端并分屏 always shows its terminal. There is no switch between the two. The one
+// exception is automatic: when the CLI waits on something the reading view cannot lay out, the raw terminal shows for
+// that notice and the reading view comes back by itself once it ends.
 let terminals = new Set<string>();
 const listeners = new Set<() => void>();
 let snapshot: string[] = [];
-const inputSeen = new Set<string>(), automatic = new Set<string>();
+const inputSeen = new Set<string>();
 const choices = new Set<string>();
 const handoffs = new Map<string, ReturnType<typeof setTimeout>>();
 const READING_HANDOFF_DELAY = 1500;
@@ -34,29 +35,30 @@ export function setChoiceVisible(id: string, visible: boolean) {
   else choices.delete(id);
 }
 
-export function setReading(id: string, on: boolean, auto = false) {
-  if (!auto) { automatic.delete(id); cancelHandoff(id); }
-  if (terminals.has(id) === !on) return;
+function showRaw(id: string, raw: boolean) {
+  if (terminals.has(id) === raw) return;
   terminals = new Set(terminals);
-  if (on) terminals.delete(id); else terminals.add(id);
+  if (raw) terminals.add(id); else terminals.delete(id);
   snapshot = [...terminals];
   listeners.forEach(listener => listener());
 }
-// The terminals switched to the raw terminal while their agent runs.
-export function useTerminalChoice() {
+// The terminals the automatic fallback shows raw for the notice they wait on.
+export function useRawTerminals() {
   return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => snapshot);
 }
-export const readingShown = (terminal: ProjectTerminal, raw: string[]) => (!!terminal.sessionId && terminal.cliActive || !!terminal.readingHistory) && !raw.includes(terminal.id);
-// Forget a terminal's choice once its agent has exited.
+export const readingShown = (terminal: ProjectTerminal, raw: string[]) =>
+  !terminal.ownerShell && (!!terminal.sessionId && terminal.cliActive || !!terminal.readingHistory) && !raw.includes(terminal.id);
+// Forget a terminal's fallback once its agent has exited.
 export function agentExited(terminal: ProjectTerminal) {
   if (!terminal.cliActive || !terminal.sessionId) releaseMonitor(terminal.id);
   if (terminal.cliActive || terminal.readingHistory) return;
-  cancelHandoff(terminal.id); choices.delete(terminal.id); inputSeen.delete(terminal.id); automatic.delete(terminal.id);
-  if (terminals.has(terminal.id)) setReading(terminal.id, true);
+  cancelHandoff(terminal.id); choices.delete(terminal.id); inputSeen.delete(terminal.id);
+  showRaw(terminal.id, false);
 }
-// One handoff per permission notice; a manual toggle cancels its return trip.
+// One handoff per waiting notice, and its return once the notice ends.
 export function syncReading(terminal: ProjectTerminal) {
   agentExited(terminal);
+  if (terminal.ownerShell) return;
   // Keep watching the terminal after an automatic handoff unmounts ReadingView; no new host output is needed to return.
   if (terminal.cliActive && terminal.sessionId && terminal.agent) {
     const current = monitors.get(terminal.id);
@@ -88,7 +90,7 @@ export function syncReading(terminal: ProjectTerminal) {
   if (!waiting || !terminal.cliActive) {
     cancelHandoff(terminal.id);
     inputSeen.delete(terminal.id);
-    if (automatic.delete(terminal.id) && terminals.has(terminal.id)) setReading(terminal.id, true, true);
+    showRaw(terminal.id, false);
     return;
   }
   if (inputSeen.has(terminal.id)) return;
@@ -97,6 +99,13 @@ export function syncReading(terminal: ProjectTerminal) {
   handoffs.set(terminal.id, setTimeout(() => {
     handoffs.delete(terminal.id);
     if (!inputSeen.has(terminal.id) || choices.has(terminal.id) || !readingShown(terminal, snapshot)) return;
-    automatic.add(terminal.id); setReading(terminal.id, false, true);
+    showRaw(terminal.id, true);
   }, READING_HANDOFF_DELAY));
+}
+
+// The reading view's inline terminal, asked for from outside it (the decision page's 打开终端): the reading view of
+// that terminal opens its popup. A pane that shows its terminal already has nothing to open.
+export const SHOW_TERMINAL_EVENT = 'agentrix:show-terminal';
+export function showTerminal(terminalId: string) {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(SHOW_TERMINAL_EVENT, { detail: { terminalId } }));
 }

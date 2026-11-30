@@ -34,7 +34,7 @@ test('every repository test belongs to a boundary or the explicit global list, a
   assert.deepEqual(c.errors, []);
   for (const file of c.tests) assert.ok(c.memberships.get(file).length || c.globalTests.has(file), file);
   const { suites } = await import('../scripts/gui-suites.mjs');
-  assert.deepEqual(Object.keys(c.manifest.gui).sort(), [...suites, 'focus-motion'].sort());
+  assert.deepEqual(Object.keys(c.manifest.gui).sort(), [...suites, 'focus-motion', 'lead-switch'].sort());
   const { parseWorkflow } = await import('../scripts/ci-preflight-core.mjs');
   const workflow = parseWorkflow(fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -43,6 +43,8 @@ test('every repository test belongs to a boundary or the explicit global list, a
   const names = guiSteps.map(step => guiForStep(step.run, c.manifest, pkg));
   assert.ok(names.every(Boolean));
   assert.deepEqual(names.sort(), Object.keys(c.manifest.gui).sort());
+  const { selectTests } = await core;
+  assert.ok(selectTests(c, ['electron/features/terminal-events/claude-activity.cjs']).gui.includes('lead-switch'));
   for (const step of guiSteps) assert.ok(step.if.endsWith(`&& contains(fromJSON(needs.windows.outputs.gui), '${guiForStep(step.run, c.manifest, pkg)}')`), step.name);
   assert.equal(workflow.jobs.windows.steps.find(step => step.id === 'affected').env.AFFECTED_FULL_MATRIX, '${{ inputs.full_matrix }}');
   assert.equal(workflow.jobs.windows.steps.find(step => step.name === 'Check out source').with['fetch-depth'], 0);

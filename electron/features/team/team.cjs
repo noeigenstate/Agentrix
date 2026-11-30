@@ -2,10 +2,13 @@ const process = require('node:process');
 // Repository-wide coordination for dispatched workers. Git's common directory is shared by worktrees and stays uncommitted.
 const fs = require('node:fs');
 const path = require('node:path');
+const net = require('node:net');
+const { once } = require('node:events');
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
-const { queueControl, recordControl, controlOf, readBoard, boardEntry, readRows } = require('./inbox.cjs');
+const { queueControl, recordControl, controlOf, readBoard, writeBoard, readRows, runId } = require('./inbox.cjs');
+const { roomMessageOf } = require('../agents/dispatch-events.cjs');
 
 const FINDINGS = '## Findings for the ledger';
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
@@ -14,18 +17,6 @@ const read = file => {
 };
 const jsonLine = value => JSON.stringify(value) + '\n';
 const LOCK_RETRY = new Set(['ENOENT', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM', 'EACCES', 'EBUSY']);
-const BOARD_RETRY = new Set(['EPERM', 'EBUSY', 'EACCES']);
-const boardWait = new Int32Array(new SharedArrayBuffer(4));
-
-function retryBoardFile(operation) {
-  for (let attempt = 0; ; attempt++) {
-    try { return operation(); }
-    catch (error) {
-      if (attempt >= 4 || !BOARD_RETRY.has(error.code)) throw error;
-      Atomics.wait(boardWait, 0, 0, 5 * 2 ** attempt);
-    }
-  }
-}
 
 function clearDeadLock(file) {
   try {
@@ -141,7 +132,10 @@ class Team {
         if (entry) {
           try { process.kill(entry.pid, 0); alive = true; } catch (error) { alive = error.code === 'EPERM'; }
         }
-      } catch (error) { if (error.code?.startsWith('wire.')) throw error; }
+      } catch (error) {
+        if (error.code?.startsWith('wire.')) throw error;
+        if (error.code) continue;
+      }
       if (alive) entries.push(entry);
       else fs.rmSync(file, { force: true });
     }
@@ -150,14 +144,7 @@ class Team {
   register(options, id) {
     const entry = { id, pid: process.pid, title: options.title, role: options.role, agent: options.agent, model: options.model,
       cwd: options.cwd, allow: options.allow, startedAt: Date.now() };
-    const temporary = path.join(this.board, id + '.tmp');
-    try {
-      fs.writeFileSync(temporary, jsonLine(boardEntry(entry)));
-      retryBoardFile(() => fs.renameSync(temporary, path.join(this.board, id + '.json')));
-    } catch (error) {
-      retryBoardFile(() => fs.rmSync(temporary, { force: true }));
-      throw error;
-    }
+    writeBoard(this.board, id, entry);
   }
   release(id) {
     for (const extension of ['.json', '.tmp']) fs.rmSync(path.join(this.board, id + extension), { force: true });
@@ -185,4 +172,113 @@ class Team {
   }
 }
 
-module.exports = { projectTeam, teamAt, recordFindings, FINDINGS };
+function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit, record, ownerMessageId }, validate) {
+  const from = { runId: id, seat }, owner = { kind: 'owner' };
+  const questions = new Map();
+  if (runId(ownerMessageId)) questions.set(ownerMessageId, owner);
+  const liveInRoom = worker => worker?.room === group && worker.controls && !worker.closing;
+  function observe(control) {
+    const room = control.room;
+    if (runId(room?.ownerMessageId)) questions.set(room.ownerMessageId, owner);
+    else if (room?.question) questions.set(control.id, { runId: room.runId, seat: room.seat });
+  }
+  async function publish(event) {
+    let saved;
+    try { saved = await record?.(event); } catch { /* The signed outbox still supplies desktop recovery. */ }
+    const recorded = !!saved?.id || saved?.spooled === true;
+    if (!emit({ ...event, ...(recorded && { recorded: true }) }) && !recorded) throw new Error('room_event_unavailable');
+  }
+  async function deliver(event) {
+    const question = event.kind === 'role-ask';
+    const marker = question ? '问你' : '回答你';
+    const note = question ? '\n\n用 reply_role 回答后继续手上的工作。' : '';
+    const text = `[Agentrix] ${seat} ${marker}（message_id=${event.id}）：\n${event.text}${note}`;
+    const control = { id: event.id, at: event.at, text, room: { ...from, question } };
+    let published = false;
+    try {
+      await team.queueControl(event.to.runId, control, async worker => {
+        if (!liveInRoom(worker) || worker.seat !== event.to.seat) throw new Error('room_not_running');
+        await publish(event);
+        published = true;
+      });
+      return true;
+    } catch (error) {
+      if (!published && (error.message === 'room_not_running' || !team.live().some(worker => worker.id === event.to.runId && liveInRoom(worker)))) return false;
+      throw error;
+    }
+  }
+  async function invoke(name, args) {
+    validate(name, args);
+    const live = team?.live() ?? [];
+    if (team ? !live.some(worker => worker.id === id && worker.seat === seat && liveInRoom(worker))
+      : name !== 'reply_owner' || !ownerMessageId) throw new Error('room_unavailable');
+    const replyTo = args.message_id ?? null;
+    let to, kind;
+    if (name === 'ask_role') {
+      if (args.to === id || args.to === seat) return { ok: false, reason: 'self' };
+      const target = live.filter(worker => liveInRoom(worker) && (worker.id === args.to || worker.seat === args.to))
+        .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id))[0];
+      if (!target) {
+        const known = runId(args.to) || seats.includes(args.to) || live.some(worker => worker.seat === args.to);
+        return { ok: false, reason: known ? 'not_running' : 'unknown_role' };
+      }
+      to = { runId: target.id, seat: target.seat }; kind = 'role-ask';
+    } else {
+      to = questions.get(replyTo);
+      kind = name === 'reply_owner' ? 'owner-reply' : 'role-reply';
+      if (!to || (to === owner) !== (kind === 'owner-reply')) throw new Error('room_message_not_received');
+    }
+    const event = roomMessageOf({ type: 'room-message', id: randomUUID(), runId: id, at: Date.now(), kind, from, to, replyTo,
+      text: args.question ?? args.text });
+    if (!event) throw new Error('Invalid room message');
+    if (kind === 'owner-reply') await publish(event);
+    else if (!await deliver(event)) {
+      if (kind === 'role-ask') return { ok: false, reason: 'not_running' };
+      await publish(event);
+    }
+    return kind === 'role-ask' ? { ok: true, message_id: event.id } : { ok: true };
+  }
+  return { invoke, observe };
+}
+
+async function readRoomFrame(socket) {
+  let data = '', bytes = 0;
+  socket.setEncoding('utf8');
+  for await (const chunk of socket) {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > 16384) throw new Error('Invalid room request');
+    data += chunk;
+  }
+  return JSON.parse(data);
+}
+
+async function openRoomRoleServer(invoke) {
+  const host = '127.0.0.1', token = randomUUID();
+  const server = net.createServer({ allowHalfOpen: true }, async socket => {
+    socket.setTimeout(17000, () => socket.destroy());
+    socket.on('error', () => {});
+    let reply;
+    try {
+      const request = await readRoomFrame(socket);
+      if (request.token !== token) throw new Error('room_unavailable');
+      reply = { result: await invoke(request.name, request.args) };
+    } catch (error) { reply = { error: /^room_\w+$/.test(error.message) ? error.message : 'room_delivery_unavailable' }; }
+    socket.end(JSON.stringify(reply));
+  });
+  server.listen(0, host);
+  await once(server, 'listening');
+  server.unref();
+  return { binding: { port: server.address().port, token }, close: () => server.close() };
+}
+
+async function callRoomRole(binding, name, args) {
+  if (!Number.isInteger(binding?.port) || binding.port < 1 || binding.port > 65535 || !runId(binding.token)) throw new Error('room_unavailable');
+  const socket = net.connect(binding.port, '127.0.0.1');
+  socket.setTimeout(17000, () => socket.destroy(new Error('room_unavailable')));
+  socket.end(JSON.stringify({ token: binding.token, name, args }));
+  const reply = await readRoomFrame(socket).catch(() => { throw new Error('room_unavailable'); });
+  if (reply.error) throw new Error(reply.error);
+  return reply.result;
+}
+
+module.exports = { projectTeam, teamAt, recordFindings, FINDINGS, createRoomRoleHandler, openRoomRoleServer, callRoomRole };

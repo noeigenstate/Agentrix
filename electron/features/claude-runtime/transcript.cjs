@@ -5,6 +5,7 @@ const { promptText } = require('../../prompt-queue.cjs');
 const { claudeSettings, claudeFastModeEcho } = require('../agents/agent-settings.cjs');
 const { root, sessions } = require('./transcript-files.cjs');
 const { completion, nativeCompletion, done, isServiceCommand } = require('./transcript-completion.cjs');
+const { commandLine, commandOutput } = require('./command-record.cjs');
 
 const { claudeConfigDir: home, findClaudeSession: find, listClaudeSessions } = sessions;
 
@@ -32,4 +33,4 @@ function record(value) {
 const activity = { bound: (s, restore) => s.claudeSessionId || (restore ? s.claudeResumeId : undefined) };
 
 module.exports = { home, root, find, list, validate, record, conversation: claudeConversation, oversizedLine: ClaudeImageLine,
-  sessions, activity, fastModeEcho: claudeFastModeEcho, completion, nativeCompletion, isServiceCommand };
+  sessions, activity, fastModeEcho: claudeFastModeEcho, completion, nativeCompletion, isServiceCommand, commandLine, commandOutput };

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 import { waitFor } from './wait.mjs';
-import { setMode } from './mode-switch.mjs';
+import { closeLiveTerminal } from './mode-switch.mjs';
 
 const require = createRequire(import.meta.url), root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A terminal agent's input surface. Codex opens in native mode and has no terminal run, so the agent here is Claude
@@ -57,38 +57,34 @@ try {
   await waitFor(async () => (await state()).projects[0].shellReady, 'shell ready');
   await first.getByRole('button', { name: `${projects[0].name} 的更多操作`, exact: true }).click(); await first.getByRole('menuitem', { name: '新建终端并分屏', exact: true }).click();
   await waitFor(async () => (await state()).projects[0].terminals.length === 2 && (await state()).projects[0].terminals.every(terminal => terminal.shellReady), 'independent split ready');
-  controlId = (await state()).projects[0].terminals[1].id;
-  const terminal = page.locator(`[data-terminal-id="${projects[0].id}"]`), control = page.locator(`[data-terminal-id="${controlId}"]`);
-  // The title-bar switch acts on the split in use: select the split, then switch it to the raw terminal.
-  const showTerminal = async split => {
-    await setMode(page, projects[0].name, 'terminal', { terminalId: await split.getAttribute('data-terminal-id') });
-    await split.locator('.reading-view').waitFor({ state: 'detached' });
-  };
+  const readingId = projects[0].id, owner = (await state()).projects[0].terminals[1];
+  assert.equal(owner.ownerShell, true);
+  controlId = owner.id;
+  const raw = page.locator(`[data-terminal-id="${controlId}"]`), conversation = page.locator(`[data-terminal-id="${readingId}"]`);
   const fixture = '\x1b[48;2;30;30;30mDARK_SURFACE\x1b[0m\r\n\x1b[48;2;69;31;29mDIFF_RED\x1b[0m\r\n\x1b[48;2;29;60;35mDIFF_GREEN\x1b[0m\r\n\x1b[41mANSI_RED\x1b[0m\r\n\x1b[7mINVERSE\x1b[0m\r\n';
   const paint = `[Console]::Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(fixture).toString('base64')}')))`;
-  await write(controlId, `Clear-Host; ${paint}\r`);
-  const cellBackgrounds = () => control.locator('.xterm-rows').evaluate(rows => Object.fromEntries(['DARK_SURFACE', 'DIFF_RED', 'DIFF_GREEN', 'ANSI_RED', 'INVERSE'].map(label => {
+  await write(readingId, `Clear-Host; ${paint}\r`);
+  const cellBackgrounds = split => split.locator('.xterm-rows').evaluate(rows => Object.fromEntries(['DARK_SURFACE', 'DIFF_RED', 'DIFF_GREEN', 'ANSI_RED', 'INVERSE'].map(label => {
     const cell = [...rows.querySelectorAll('span')].find(cell => cell.textContent.trim() === label);
     return [label, cell ? getComputedStyle(cell).backgroundColor : null];
   })));
-  await waitFor(async () => (await cellBackgrounds()).INVERSE !== null, 'ANSI controls rendered');
-  const original = await cellBackgrounds();
+  await waitFor(async () => (await cellBackgrounds(conversation)).INVERSE !== null, 'ANSI controls rendered');
+  const original = await cellBackgrounds(conversation);
   assert.equal(original.DARK_SURFACE, 'rgb(30, 30, 30)');
   // The stand-in's screen: a faint hint on the dark surface, then Claude Code's empty input box, where the prompt waits.
   const surface = `[Console]::Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from('\x1b[48;2;30;30;30m \x1b[2mAsk the agent to do anything\x1b[22m \x1b[0m\r\n').toString('base64')}')))`;
   const idle = `Clear-Host; ${surface}; Show-ReadingFixtureInput\r`;
-  await write(projects[0].id, `. '${path.join(root, 'scripts/reading-smoke-fixture.ps1').replace(/'/g, "''")}'; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r`);
-  await waitFor(async () => { const agent = (await state()).projects[0].terminals[0]; return agent.cliActive && agent.agent === 'claude'; }, 'agent identity reaches renderer');
-  await write(projects[0].id, idle);
-  // A running agent shows its conversation as a document by default; this test is about the agent's own input box in
-  // the terminal, so it switches to the terminal the way a user does.
-  await showTerminal(terminal);
+  const startFixture = id => write(id, `. '${path.join(root, 'scripts/reading-smoke-fixture.ps1').replace(/'/g, "''")}'; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r`);
+  await startFixture(controlId);
+  await waitFor(async () => (await state()).projects[0].terminals[1].cliActive, 'agent identity reaches the owner split');
+  await write(controlId, idle);
+  let terminal = raw;
   await waitFor(async () => terminal.locator('.xterm-rows').innerText().then(text => text.includes('Ask the agent to do anything')), 'the stand-in input prompt');
-  assert.deepEqual(await cellBackgrounds(), original, 'another shell in the same project keeps all ANSI backgrounds');
+  assert.deepEqual(await cellBackgrounds(conversation), original, 'another shell in the same project keeps all ANSI backgrounds');
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   assert.equal(await terminal.isVisible(), true, "the agent's terminal is visible in the small card");
-  assert.equal(await control.isVisible(), false, 'the independent plain shell stays hidden in the small card');
+  assert.equal(await conversation.isVisible(), false, 'the independent plain shell stays hidden in the small card');
   const sessions = (await state()).projects[0].terminals.map(terminal => terminal.sessionId);
   await terminal.locator('.terminal-host').evaluate(node => { globalThis.composerTerminal = node; });
   await composerSample(terminal, 'catalina');
@@ -125,11 +121,14 @@ try {
   assert.ok(await terminal.locator('.terminal-host').evaluate(node => node === globalThis.composerTerminal));
   // Ctrl+C drops the draft (sent again as its byte, in case the key copied a selection still held); the stand-in then
   // draws its empty input again.
-  await terminal.locator('textarea.xterm-helper-textarea').focus(); await page.keyboard.press('Control+c'); await write(projects[0].id, '\x03'); await write(projects[0].id, idle);
+  await terminal.locator('textarea.xterm-helper-textarea').focus(); await page.keyboard.press('Control+c'); await write(controlId, '\x03'); await write(controlId, idle);
   await waitFor(async () => terminal.locator('.xterm-rows').innerText().then(text => text.includes('Ask the agent to do anything') && !text.includes('保留中文草稿')), 'cleared draft restores placeholder');
   await composerSample(terminal, 'cleared');
+  await startFixture(readingId);
+  await waitFor(async () => (await state()).projects[0].terminals[0].cliActive, 'conversation fixture ready');
+  await write(readingId, idle);
+  terminal = conversation;
   await terminal.locator('.xterm').evaluate(node => { globalThis.composerXterm = node; });
-  await setMode(page, projects[0].name, 'reading');
   const reader = terminal.locator('.reading-composer textarea'), popup = terminal.locator('.reading-terminal-popup');
   await app.evaluate(() => { globalThis.composerWrites = []; });
   await reader.fill('/status'); await reader.press('Enter'); await popup.waitFor();
@@ -149,13 +148,13 @@ try {
   await reader.fill('preserved reading draft');
   await page.evaluate(id => window.dispatchEvent(new CustomEvent('agentrix:command', { detail: { terminalId: id, text: '/status' }, cancelable: true })), projects[0].id);
   await popup.waitFor();
-  await control.locator('.xterm-helper-textarea').focus(); await popup.waitFor({ state: 'detached' });
+  await raw.locator('.xterm-helper-textarea').focus(); await popup.waitFor({ state: 'detached' });
   assert.equal(await reader.inputValue(), 'preserved reading draft');
-  assert.ok(await control.locator('.xterm-helper-textarea').evaluate(node => document.activeElement === node), 'closing on terminal switch keeps the new focus');
+  assert.ok(await raw.locator('.xterm-helper-textarea').evaluate(node => document.activeElement === node), 'closing on terminal switch keeps the new focus');
   await reader.click();
   await page.evaluate(id => window.dispatchEvent(new CustomEvent('agentrix:command', { detail: { terminalId: id, text: '/status' }, cancelable: true })), projects[0].id);
   await popup.waitFor();
-  await page.locator('.titlebar-tools').getByRole('button', { name: '切换到终端', exact: true }).click();
+  await closeLiveTerminal(page, projects[0].id);
   await popup.waitFor({ state: 'detached' });
   assert.ok(await terminal.locator('.terminal-host > .xterm').evaluate(node => node === globalThis.composerXterm), 'leaving reading restores the same terminal');
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
@@ -166,9 +165,8 @@ try {
   const quote = value => "'" + value.replaceAll("'", "''") + "'";
   await write(controlId, `Clear-Host; Send-AgentrixEvent 'agent-started' -Agent 'claude'; ${paint}; for ($pgComposer=0; $pgComposer -lt 1200 -and -not (Test-Path -LiteralPath ${quote(doneFile)}); $pgComposer++) { Start-Sleep -Milliseconds 100 }; Send-AgentrixEvent 'agent-exited' -Agent 'claude'\r`);
   await waitFor(async () => (await state()).projects[0].terminals[1].cliActive, 'control becomes an authenticated agent fixture');
-  await showTerminal(control);
-  await waitFor(async () => (await cellBackgrounds()).DARK_SURFACE === 'rgba(0, 0, 0, 0)', 'same dark history surface becomes transparent');
-  const agentColors = await cellBackgrounds();
+  await waitFor(async () => (await cellBackgrounds(raw)).DARK_SURFACE === 'rgba(0, 0, 0, 0)', 'same dark history surface becomes transparent');
+  const agentColors = await cellBackgrounds(raw);
   for (const label of ['DIFF_RED', 'DIFF_GREEN', 'ANSI_RED', 'INVERSE']) assert.equal(agentColors[label], original[label], `${label} background survives`);
   assert.deepEqual(errors, []);
   await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ packaged, samples, original, agentColors, sessions, errors }, null, 2));

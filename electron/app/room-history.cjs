@@ -1,0 +1,227 @@
+const { randomUUID } = require('node:crypto');
+const { agentIds } = require('../features/cli-adapters/registry.mjs');
+const { createRoomSegments, sameProvider } = require('./room-segments.cjs');
+
+const agents = new Set(agentIds());
+const token = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
+const owner = { kind: 'owner' }, unconfirmed = { kind: 'unconfirmed_input' };
+const systemNotice = { kind: 'system', source: 'notice' };
+const provenanceOf = { ipc_send: 'owner_ipc', hook_user_prompt: 'owner_hook', native_event: 'runtime_event', transcript_backfill: 'transcript' };
+const order = (a, b) => (a.at ?? -1) - (b.at ?? -1) || a.seq - b.seq;
+const PAGE_CACHE_BYTES = 1024 * 1024;
+const PAGE_CACHE_ENTRIES = 120;
+
+function agentSpeaker(agent, seatId, seatName, model, role = 'lead', runId = null) {
+  const verified = typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
+  return { kind: 'agent', role, seatId: seatId ?? null, seatName: seatName ?? null, agent: agents.has(agent) ? agent : null,
+    model: verified ? model : null, modelVerified: verified, runId };
+}
+
+function segmentOf(spec, at, { host, model, roles = [], runIds = [] } = {}) {
+  const seatId = spec.memorySeat ?? host?.memorySeat ?? null;
+  const names = Object.fromEntries(roles.filter(role => token(role.id) && typeof role.name === 'string').map(role => [role.id, role.name.slice(0, 200)]));
+  return { id: spec.runtimeSessionId || randomUUID(), agent: spec.agent, providerSessionId: spec.providerSessionId ?? null,
+    cwd: spec.cwd, startedAt: Number.isSafeInteger(at) ? at : null, endedAt: null, reason: null,
+    model: model ?? null, seatId, seatName: names[seatId] ?? null, seatNames: names, runIds: [...new Set(runIds.filter(token))] };
+}
+
+function publicSegment(segment) {
+  const { id, agent, providerSessionId, startedAt, endedAt, seatId, seatName, model } = segment;
+  return { id, agent, providerSessionId, startedAt, endedAt, speaker: agentSpeaker(agent, seatId, seatName, model) };
+}
+
+function roomEntry(roomId, segment, id, at, turnId, speaker, provenance, blocks) {
+  return { id: `${segment.id}:${id}`, roomId, segmentId: segment.id, turnId, at, speaker, provenance, blocks };
+}
+
+function timelineEntry(roomId, segment, row) {
+  const durableOwner = row.kind === 'owner_ask' && row.speaker_kind === 'owner' && ['ipc_send', 'hook_user_prompt'].includes(row.provenance);
+  const role = row.kind === 'role_finding';
+  const system = row.kind === 'system_notice' && row.speaker_kind === 'system';
+  const input = row.kind === 'owner_ask' || row.kind === 'session_input' || row.kind === 'system_notice';
+  const seatId = row.speaker_seat ?? (!role && !input ? segment.seatId : null);
+  const speaker = input ? durableOwner ? owner : system ? systemNotice : unconfirmed
+    : agentSpeaker(row.speaker_agent, seatId, segment.seatNames[seatId], row.speaker_model, role ? 'role' : 'lead', row.run_id);
+  const blocks = row.body ? [{ kind: 'text', text: row.body }] : [];
+  if (input && row.image_count > 0) blocks.push({ kind: 'images', items: [], omitted: true });
+  return roomEntry(roomId, segment, `record:${row.id}`, row.occurred_at, row.turn_id, speaker,
+    speaker === unconfirmed ? 'unconfirmed' : provenanceOf[row.provenance] ?? 'memory', blocks);
+}
+
+function snapshotEntry(roomId, segment, item) {
+  const speaker = item.actor === 'agent' ? agentSpeaker(segment.agent, segment.seatId, segment.seatName, item.model)
+    : item.actor === 'owner' ? owner : unconfirmed;
+  return roomEntry(roomId, segment, `snapshot:${item.id}`, item.at, item.turnId, speaker, item.provenance, item.blocks);
+}
+
+function mergePage(terminalId, segment, snapshot, timeline, before) {
+  const matches = new Map(), overlays = new Map(), items = [];
+  for (const [id, row] of timeline.matches) {
+    if (!row) continue;
+    matches.set(id, row.id);
+    for (const itemId of row.otherItems ?? []) matches.set(itemId, row.id);
+  }
+  for (const [index, item] of snapshot.entries()) {
+    const rowId = matches.get(item.id);
+    if (rowId) {
+      const picture = item.blocks.find(block => block.kind === 'images' && block.items.length);
+      if (picture) {
+        if (!overlays.has(rowId)) overlays.set(rowId, []);
+        overlays.get(rowId).push(picture);
+      }
+      continue;
+    }
+    const entry = snapshotEntry(terminalId, segment, item);
+    const position = { at: entry.at, seq: index - snapshot.length };
+    if (!before || order(position, before) < 0) items.push({ entry, ...position });
+  }
+  for (const row of timeline.rows) {
+    const entry = timelineEntry(terminalId, segment, row), pictures = overlays.get(row.id);
+    if (pictures) entry.blocks = [...entry.blocks.filter(block => block.kind !== 'images'), ...pictures];
+    items.push({ entry, at: entry.at, seq: row.seq });
+  }
+  return items.sort((a, b) => order(b, a));
+}
+
+function switchEntry(roomId, from, to) {
+  return roomEntry(roomId, from, `switch:${to.id}`, from.endedAt, null, { kind: 'system', source: 'switch' }, 'runtime_event',
+    [{ kind: 'seam', reason: from.reason, from: publicSegment(from).speaker, to: publicSegment(to).speaker }]);
+}
+
+function activeFor(room, live, saved, legacyAgent) {
+  const last = room.segments.at(-1);
+  if (live) {
+    const liveId = live.nativeRuntimeSessionId, agent = live.agent ?? live.nativeSpec?.agent;
+    const providerSessionId = live.claudeSessionId || live.cliProviderId || live.nativeSpec?.providerSessionId || null;
+    if (last && (last.id === liveId || !providerSessionId && last.agent === agent)) return last;
+    if (agents.has(agent) && providerSessionId) return room.segments.findLast(segment => sameProvider(segment, { agent, providerSessionId }))
+      ?? segmentOf({ agent, providerSessionId, runtimeSessionId: liveId || providerSessionId }, live.activitySince);
+  }
+  if (!live && saved?.threadId) {
+    const agent = saved.agent || legacyAgent;
+    if (agents.has(agent)) return room.segments.findLast(segment => sameProvider(segment, { agent, providerSessionId: saved.threadId }))
+      ?? segmentOf({ agent, providerSessionId: saved.threadId, runtimeSessionId: saved.threadId }, null);
+  }
+  return last ?? null;
+}
+
+function createReadingPageCache(liveSession) {
+  const readingPages = new WeakMap();
+  function rememberReadingPage(id, scope, entries) {
+    const session = liveSession(id);
+    if (!session || session.nativeStructured || scope.agent !== session.agent) return;
+    const previous = readingPages.get(session);
+    const recent = new Map(previous?.key === scope.key ? previous.entries.map(entry => [entry.id, entry]) : []);
+    for (const entry of entries.slice(-PAGE_CACHE_ENTRIES)) recent.set(entry.id, entry);
+    const bounded = [];
+    let bytes = 0;
+    for (const entry of [...recent.values()].sort((a, b) => b.at - a.at)) {
+      if (entry.images?.some(src => src.length > PAGE_CACHE_BYTES)) continue;
+      const size = Buffer.byteLength(JSON.stringify(entry));
+      if (size + bytes > PAGE_CACHE_BYTES || bounded.length >= PAGE_CACHE_ENTRIES) break;
+      bytes += size;
+      bounded.push(entry);
+    }
+    readingPages.set(session, { ...scope, entries: bounded.reverse() });
+  }
+  return {
+    rememberReadingPage,
+    readingEntries(session, spec) {
+      const page = readingPages.get(session);
+      return page?.threadId === spec.providerSessionId && page.agent === spec.agent ? page.entries : [];
+    },
+  };
+}
+
+function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }) }) {
+  const journal = createRoomSegments(userData, report), cursors = new Map();
+  const liveSession = id => { const live = getSession(id); return live?.switchPreviousHost || live; };
+  function historyScope(projectId, terminalId) {
+    const found = findTerminal(terminalId);
+    if (found?.project?.id !== projectId) throw new Error('项目或窗格已关闭。');
+    const room = journal.room(projectId, terminalId);
+    return { project: found.project, room, active: activeFor(room, liveSession(terminalId), found.record?.restore, legacyAgent) };
+  }
+  async function timelinePage(project, terminalId, segment, snapshot, before, limit) {
+    const matches = snapshot.filter(item => item.match && Number.isSafeInteger(item.at)).map(item => ({
+      id: item.id, inputId: item.inputId, at: item.at, turnId: item.turnId, actor: item.actor,
+      text: item.matchText ?? item.blocks.find(block => block.kind === 'text')?.text ?? '',
+    }));
+    const result = segment.providerSessionId || segment.runIds.length
+      ? await memory.openProjectMemory(project, 'room-timeline', { segment, terminalId, before, limit, matches }, segment.cwd)
+      : { available: true };
+    return { available: result?.available === true, rows: result?.rows ?? [], matches: result?.matches ?? [] };
+  }
+  const roomRecords = (project, terminalId, segment, before, limit) => readRoomRecords(project, {
+    terminalId, segmentId: segment.id, before, limit,
+  }, segment.cwd);
+  async function history(projectId, terminalId, cursor = null, limit = 40) {
+    if (!token(projectId) || !token(terminalId) || cursor !== null && !token(cursor) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new Error('无效的房间历史请求。');
+    }
+    const { project, room, active } = historyScope(projectId, terminalId), revision = room.revision;
+    const start = cursor && cursors.get(cursor), activeId = active?.id ?? null;
+    if (cursor && (!start || start.room !== room || start.revision !== revision || start.activeId !== activeId)) throw new Error('房间历史已变化，请刷新后重试。');
+    const groups = [], activeIndex = room.segments.indexOf(active);
+    let index = start?.index ?? (activeIndex < 0 ? room.segments.length : activeIndex) - 1, before = start?.before ?? null;
+    let remaining = limit, timelineAvailable = true;
+    const activeRecords = active && (!cursor || start.activeBefore) ? await roomRecords(project, terminalId, active, start?.activeBefore, 101) : null;
+    const activeRows = activeRecords?.rows ?? [];
+    const activeEntries = activeRows.slice(0, 100).map(row => row.entry).reverse();
+    const activeBefore = activeRows.length > 100 ? { at: activeRows[99].at, seq: activeRows[99].seq } : null;
+    if (activeRecords) timelineAvailable &&= activeRecords.available === true;
+    for (; !activeBefore && index >= 0 && remaining > 0; index--, before = null) {
+      const segment = room.segments[index];
+      if (sameProvider(segment, active) || segment.endedAt == null) continue;
+      const snapshot = room.latest?.id === segment.id ? room.latest.entries : [];
+      const [timeline, records] = await Promise.all([
+        timelinePage(project, terminalId, segment, snapshot, before, remaining + 1),
+        roomRecords(project, terminalId, segment, before, remaining + 1),
+      ]);
+      const current = historyScope(projectId, terminalId);
+      if (current.project !== project || room.revision !== revision || (current.active?.id ?? null) !== activeId) throw new Error('房间历史已变化，请刷新后重试。');
+      timelineAvailable &&= timeline.available && records?.available === true;
+      const items = mergePage(terminalId, segment, snapshot, timeline, before).concat(records?.rows ?? []).sort((a, b) => order(b, a));
+      const chosen = items.slice(0, remaining);
+      const next = room.segments[index + 1] ?? active;
+      groups.unshift({ segment: publicSegment(segment), entries: chosen.map(item => item.entry).reverse(),
+        switchAfter: !before && next ? switchEntry(terminalId, segment, next) : null });
+      if (items.length > remaining) {
+        const { at, seq } = chosen.at(-1);
+        before = { at: at ?? -1, seq };
+        break;
+      }
+      remaining -= Math.max(1, chosen.length);
+    }
+    let nextCursor = null;
+    if (index >= 0 || activeBefore) {
+      if (cursors.size >= 256) cursors.delete(cursors.keys().next().value);
+      nextCursor = randomUUID();
+      cursors.set(nextCursor, { room, revision, activeId, index, before, activeBefore });
+    }
+    return { activeSegment: active ? publicSegment(active) : null, activeEntries, segments: groups, nextCursor, timelineAvailable };
+  }
+  return {
+    history, flush: journal.flush, ...createReadingPageCache(liveSession),
+    context(projectId, terminalId) {
+      const { active, project, room } = historyScope(projectId, terminalId), session = liveSession(terminalId);
+      const segmentIds = room.segments.slice(room.segments.findLastIndex(segment => segment.reason === 'new-conversation') + 1).map(segment => segment.id);
+      if (active && !segmentIds.includes(active.id)) segmentIds.push(active.id);
+      return { project, session, terminalId, segmentId: active?.id, segmentIds, cwd: active?.cwd ?? session?.agentCwd ?? project.path,
+        lead: active ? publicSegment(active).speaker : null };
+    },
+    observe(spec, at, details) {
+      if (spec.owner === 'gui' && agents.has(spec.agent)) journal.observe(spec.projectId, spec.terminalId, segmentOf(spec, at, details), at ?? Date.now());
+    },
+    commit(source, target, at, { snapshot, sourceRoles, targetRoles, targetHost, targetModel, recovering, runIds, newConversation }) {
+      const from = segmentOf(source.spec, source.record?.roomStartedAt ?? source.identity?.activitySince, {
+        host: source.identity, model: snapshot?.model, roles: sourceRoles, runIds,
+      });
+      const to = segmentOf(target, at, { host: targetHost, roles: targetRoles, model: targetModel });
+      journal.switched(target.projectId, target.terminalId, { from, to, at, recovering, reason: newConversation ? 'new-conversation' : 'lead-switch' },
+        snapshot?.entries ?? []);
+    },
+  };
+}
+
+module.exports = { createRoomHistory };

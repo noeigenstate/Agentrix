@@ -26,12 +26,12 @@ export function commandList<Item extends PaletteItem>(palette: Palette<Item>) {
   })}</div>;
 }
 
-// What the message box says about the list or the file list that is open over it, for assistive technology.
+// What the message box says about the list or the @ list (team and files) that is open over it, for assistive technology.
 export function composerAria(palette: Omit<Palette<PaletteItem>, 'matches' | 'complete' | 'disabledReason'>, mentions: ReturnType<typeof useMentions>) {
-  const file = mentions.open ? mentions.files[mentions.selection] : undefined;
+  const item = mentions.open ? mentions.items[mentions.selection] : undefined;
   return {
     'aria-expanded': palette.open || mentions.open,
     'aria-controls': palette.open ? palette.listId : mentions.open ? mentions.listId : undefined,
-    'aria-activedescendant': palette.open && palette.selected ? palette.optionId(palette.selection) : file ? mentions.optionId(mentions.selection) : undefined,
+    'aria-activedescendant': palette.open && palette.selected ? palette.optionId(palette.selection) : item ? mentions.optionId(mentions.selection) : undefined,
   };
 }

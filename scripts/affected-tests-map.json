@@ -98,6 +98,63 @@
     "tests/workspace-ipc-updates.test.cjs"
   ],
   "tests": {
+    "tests/folder-trust.test.cjs": [
+      "src/features/terminal/BOUNDARY.md",
+      "src/features/reading/BOUNDARY.md"
+    ],
+    "tests/lead-start.test.cjs": [
+      "src/features/terminal/BOUNDARY.md",
+      "src/features/native-session/BOUNDARY.md",
+      "electron/features/routing/BOUNDARY.md"
+    ],
+    "tests/owner-shell.test.cjs": [
+      "electron/app/BOUNDARY.md",
+      "electron/features/terminal/BOUNDARY.md",
+      "src/features/terminal/BOUNDARY.md"
+    ],
+    "tests/room-snapshot.test.cjs": [
+      "electron/app/room/BOUNDARY.md",
+      "electron/features/memory/BOUNDARY.md",
+      "electron/features/native-session/BOUNDARY.md"
+    ],
+    "tests/room-entries.test.cjs": [
+      "electron/app/room/BOUNDARY.md",
+      "electron/features/memory/BOUNDARY.md",
+      "src/features/room/BOUNDARY.md"
+    ],
+    "tests/room-role-tools.test.cjs": [
+      "electron/app/room/BOUNDARY.md",
+      "electron/features/team/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
+    "tests/role-definition.test.cjs": [
+      "electron/features/cli-adapters/BOUNDARY.md",
+      "electron/features/routing/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
+    "tests/native-role-wait.test.cjs": [
+      "electron/features/native-session/BOUNDARY.md",
+      "electron/features/terminal-events/BOUNDARY.md"
+    ],
+    "tests/room-send.test.cjs": [
+      "electron/app/room/BOUNDARY.md",
+      "src/features/room/BOUNDARY.md"
+    ],
+    "tests/room-view.test.cjs": [
+      "src/features/room/BOUNDARY.md",
+      "src/features/reading/BOUNDARY.md",
+      "src/features/native-session/BOUNDARY.md"
+    ],
+    "tests/speaker-names.test.cjs": [
+      "src/features/reading/BOUNDARY.md",
+      "src/features/native-session/BOUNDARY.md",
+      "src/features/agents/BOUNDARY.md"
+    ],
+    "tests/terminal-role-notices.test.cjs": [
+      "electron/app/BOUNDARY.md",
+      "electron/features/agents/lead-runs/BOUNDARY.md",
+      "electron/features/terminal-events/BOUNDARY.md"
+    ],
     "tests/module-audit-regressions.test.cjs": [
       "electron/features/claude-runtime/BOUNDARY.md",
       "electron/features/cli-adapters/BOUNDARY.md",
@@ -478,6 +535,23 @@
         "electron/features/codex-app-server/BOUNDARY.md"
       ]
     },
+    "lead-switch": {
+      "file": "scripts/lead-switch-smoke.mjs",
+      "shard": "reading",
+      "modules": [
+        "electron/app/BOUNDARY.md",
+        "electron/app/room/BOUNDARY.md",
+        "electron/features/cli-adapters/BOUNDARY.md",
+        "electron/features/codex-app-server/BOUNDARY.md",
+        "electron/features/native-session/BOUNDARY.md",
+        "electron/features/routing/BOUNDARY.md",
+        "electron/features/terminal/BOUNDARY.md",
+        "electron/features/terminal-events/BOUNDARY.md",
+        "electron/features/team/BOUNDARY.md",
+        "integration/BOUNDARY.md",
+        "src/features/native-session/BOUNDARY.md"
+      ]
+    },
     "reading-hierarchy": {
       "file": "scripts/reading-hierarchy-smoke.mjs",
       "shard": "reading",
@@ -489,6 +563,14 @@
     }
   },
   "dynamicLoads": {
+    "electron/app/room-launch.cjs": {
+      "targets": [
+        "integration/dispatch.cjs",
+        "integration/role-artifacts.cjs"
+      ],
+      "reason": "Room delivery loads the dispatch helper and role artifact implementation from the source or installed integration directory.",
+      "digest": "5326c63c4211863b79bfb38224eebc53228f97b5b9418f8d284eab467c6f617b"
+    },
     "electron/features/agents/dispatch-memory.cjs": {
       "targets": [
         "electron/features/memory/db.cjs",
@@ -496,14 +578,14 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "2ec80e70f0ac3fbac54b9d30ef8e6dbd85417eb3f09794d234a1230dc362307b"
+      "digest": "b0a259eb8b93cb95c7228a14a0b3c6d9040b5bb6a172690ba46f568226ef3f9c"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "3fef488e182578d1824dbb9f2d63f6204848a57773da6fb3168cbf2035fdda0d"
+      "digest": "520b5d1d693ed0b61ebc22bb673b8d86a36adfeb196da63844598f03316939e3"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -517,7 +599,7 @@
         "electron/features/agents/agent-command.cjs"
       ],
       "reason": "The shell event handler loads the Codex argument mapper when admitting a native launch.",
-      "digest": "5a6c7cfda39ef29423af695136d728fee668211f58e95f6b55dd8c1883c59b11"
+      "digest": "c49b85572892987027cce06e6d83938ea0e9d856f01abc655e2930c49540724c"
     },
     "electron/features/agents/agent-command.cjs": {
       "targets": [
@@ -579,7 +661,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "6d6655119f5f1a5b8f1182b9704d0a3df4cab140adf94784ba2944a4c34165ad",
+      "digest": "9bc0876476f0316e2ffc670612ff0ea861352c054caddd81ab209a681fc0521d",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -624,7 +706,7 @@
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "720f1f75e1817ccf0d92fd156e3848a004d7119fb823d1dceef79f5c944487aa",
+      "digest": "15352650e94cbbcfeb3f6eea2267482a0076531ccacd48773ae9a475e290ee8a",
       "targets": [
         "electron/features/agents/dispatch-events.cjs"
       ],
@@ -650,22 +732,23 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "electron/features/worker-terminals/worker-terminals.cjs": {
-      "digest": "30e3fd68535eff930985e7031ae46626e8890e20c9d6be6f61dd31b65b29a1ac",
+      "digest": "f5f3ce64d5f19876c8dd697cad70679cfa02ee82457273229ebd3af16fe8e6d0",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
       "reason": "A worker terminal applies the installed intercept module the parent terminal's bootstrap names (withShims at depth 1)."
     },
     "integration/role-tools.cjs": {
-      "digest": "3f480279faeaa3ee6ae829a03b9618478000bc8055cd20cd60125d3fb1d1bcfc",
+      "digest": "13772a5c066af8717c6c3403f956486d6f549e632e777c16d76dea31d5e4ce3c",
       "targets": [
         "electron/features/agents/call-seat.cjs",
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/cli-adapters/workers.cjs",
         "electron/features/team/inbox.cjs",
+        "electron/features/team/team.cjs",
         "electron/features/agents/lead-runs.cjs"
       ],
-      "reason": "The role tools load seat readers, worker policy, dispatch event validators and the inbox run ID from the helper runtime. Only a bound local lead can load the signed role manifest."
+      "reason": "The role tools load seat readers, worker policy, dispatch event validators, inbox identity and local room messaging from the helper runtime. Only a bound local lead loads the signed role manifest."
     }
   },
   "unresolvedImports": {

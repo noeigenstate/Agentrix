@@ -126,7 +126,7 @@ class ConversationLog {
   endHistory() { if (!this.loading) return; this.loading = false; this.changed({ reset: true }); }
   snapshot() { return this.loading ? [] : this.list; }
   reset() {
-    this.codexUser = null; this.codexPictures = null; this.codexTurn = null;
+    this.codexUser = null; this.codexPictures = null; this.codexTurn = null; this.codexModel = null;
     this.queue = []; this.received.clear(); this.deliveries = [];
     if (!this.list.length) return;
     this.list = []; this.changed({ reset: true });
@@ -270,6 +270,8 @@ function receivedPrompt(log, entry, { inOrder = false, fromQueue = false, queueO
   if (!queueOnly) { if (previous?.queued) log.drop(entry.id); log.put(entry, inOrder); }
 }
 
+const spokenBy = model => typeof model === 'string' && model && !model.startsWith('<') ? { model } : {};
+
 function claudeConversation(log, record, cwd, { queueOnly = false } = {}) {
   if (record?.type === 'queue-operation') { if (!record.isSidechain) claudeQueue(log, record, queueOnly); return; }
   if (!record || record.isSidechain) return;
@@ -319,11 +321,12 @@ function claudeConversation(log, record, cwd, { queueOnly = false } = {}) {
   if (claudeApiError(record)) {
     log.put({ id: `a:${base}:0`, at, role: 'assistant', text: conversationTranslator(apiErrorText(record)) }); return;
   }
-  const original = messageText(content);
+  // Each reply and step keeps the model that wrote it, so the reading view names who spoke; Claude Code's own records say <synthetic>.
+  const original = messageText(content), model = spokenBy(record.message.model);
   content.forEach((block, index) => {
     const text = block.type === 'text' ? clean(block.text) : '';
-    if (text) log.put({ id: `a:${base}:${index}`, at, role: 'assistant', text: bounded(text), original });
-    else if (block.type === 'tool_use') { const action = claudeAction(block, at, record.cwd || cwd); log.put({ id: action.id, at, role: 'tool', tool: brief(action, record.cwd || cwd) }); }
+    if (text) log.put({ id: `a:${base}:${index}`, at, role: 'assistant', text: bounded(text), original, ...model });
+    else if (block.type === 'tool_use') { const action = claudeAction(block, at, record.cwd || cwd); log.put({ id: action.id, at, role: 'tool', tool: brief(action, record.cwd || cwd), ...model }); }
   });
 }
 
@@ -360,6 +363,8 @@ function codexConversation(log, record, cwd) {
       else log.codexPictures.turn = turn;
     }
     if (turn) log.codexTurn = turn;
+    // The turn's model names the replies and steps spoken in it.
+    if (typeof payload.model === 'string' && payload.model) log.codexModel = payload.model;
     return;
   }
   if (record.type === 'event_msg') {
@@ -368,12 +373,12 @@ function codexConversation(log, record, cwd) {
     else if (payload.type === 'item_completed' && ['UserMessage', 'AgentMessage'].includes(payload.item?.type)) {
       if (payload.item.type === 'UserMessage') { codexUserMessage(log, record, payload.item, payload.item.id || at, 'item'); return; }
       const original = messageText(payload.item.content), text = clean(original);
-      if (text) log.put({ id: `a:${payload.item.id || at}`, at, role: 'assistant', text: bounded(text), original });
+      if (text) log.put({ id: `a:${payload.item.id || at}`, at, role: 'assistant', text: bounded(text), original, ...spokenBy(log.codexModel) });
     } else if (['user_message', 'agent_message'].includes(payload.type) && (typeof payload.message === 'string' || Array.isArray(payload.message) || payload.type === 'user_message' && (payload.images?.length || payload.local_images?.length))) {
       const original = messageText(payload.message), id = legacyCodexMessageId(at, payload);
       if (payload.type === 'user_message') { codexUserMessage(log, record, payload, id, 'event'); return; }
       const text = clean(original);
-      if (text) log.put({ id: `a:${id}`, at, role: 'assistant', text: bounded(text), original });
+      if (text) log.put({ id: `a:${id}`, at, role: 'assistant', text: bounded(text), original, ...spokenBy(log.codexModel) });
     } else if (['task_complete', 'turn_completed', 'turn_aborted', 'turn_interrupted'].includes(payload.type)) { log.codexUser = null; log.codexPictures = null; log.settle(); }
     return;
   }
@@ -385,7 +390,7 @@ function codexConversation(log, record, cwd) {
   if (['custom_tool_call_output', 'function_call_output', 'local_shell_call_output'].includes(payload.type)) {
     log.finish(String(payload.call_id || ''), codexFailed(payload), true, payload.output); return;
   }
-  for (const action of codexActions(payload, at, log.cwd || cwd)) log.put({ id: action.id, at, role: 'tool', tool: brief(action) });
+  for (const action of codexActions(payload, at, log.cwd || cwd)) log.put({ id: action.id, at, role: 'tool', tool: brief(action), ...spokenBy(log.codexModel) });
 }
 
 module.exports = { ConversationLog, claudeConversation, codexConversation, clean, brief, generatedImage, isGeneratedImage, setThumbnailer, setGeneratedPreview, setConversationTranslator, questionReply };

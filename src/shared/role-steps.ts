@@ -104,12 +104,13 @@ export function seatNames(info: Pick<SeatsInfo, 'roles' | 'currentRoles'> | null
     return name ? [[role.id, { name, custom: role.source === 'custom' }] as const] : [];
   }));
 }
-// A seat's name; developer/frontend runs as frontend when the team has it (electron/features/agents/call-seat.cjs launchSeat).
-function nameOf(names: SeatNames, seat: string | undefined, t: Translate) {
+// A seat's name, or null when the team has none for it; developer/frontend runs as frontend when the team has it (electron/features/agents/call-seat.cjs launchSeat).
+export function roleName(names: SeatNames, seat: string | undefined, t: Translate) {
   const [head = '', tail] = seat?.split('/') ?? [];
   const role = names.get(seat ?? '') ?? (head === 'developer' && tail ? names.get(tail) : undefined) ?? names.get(head);
-  return !role ? t('角色') : role.custom ? role.name : routingRoleName(role.name, t);
+  return !role ? null : role.custom ? role.name : routingRoleName(role.name, t);
 }
+const nameOf = (names: SeatNames, seat: string | undefined, t: Translate) => roleName(names, seat, t) ?? t('角色');
 
 // What one run's row says once a wait returned. A run waiting on an answer names its task too: one seat can run two.
 function rowLine(row: Row, role: string, title: string | undefined, t: Translate) {

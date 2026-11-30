@@ -8,6 +8,12 @@ function registerApplicationIpc(host) {
     send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc, registerWindowIpc, requestQuit } = host;
   const { handle, listen } = createIpcAdapter({ ipcMain, getWindow: () => host.window, devUrl, t, report });
   host.registerMemoryIpc?.({ handle, findProject, openProjectMemory: host.openProjectMemory, broadcast });
+  if (host.rooms) handle('room:history', host.rooms.history);
+  if (host.roomHost) {
+    handle('room:members', host.roomHost.members);
+    handle('room:send', host.roomHost.send);
+    handle('room:entries', host.roomHost.entries);
+  }
   if (nativeSessions) nativeSessions.register(handle);
   else registerUnavailableNative(handle);
   registerTitlebarState(host, listen);
@@ -19,7 +25,12 @@ function registerApplicationIpc(host) {
       dashboard.grade(grade, project, session);
       host.recordGrade?.(grade, project, session);
     },
-    readingPage: (id, request) => readingHistory.page(id, request.key, request.cursor),
+    readingPage: async (id, request) => {
+      const page = await readingHistory.page(id, request.key, request.cursor), summary = readingHistory.summary(id);
+      if (summary?.key === page.key) host.rooms?.rememberReadingPage(id, summary, page.entries);
+      return summary?.key === page.key && summary.agent === 'claude' && host.roleNoticeSender
+        ? { ...page, entries: page.entries.map(entry => host.roleNoticeSender(summary.threadId, entry)) } : page;
+    },
     // The legacy reply IPC remains inert; no planner relay requests are emitted.
     listAgentCommands, interventions, relayResult() {}, t });
   registerCallFile(host, handle);
@@ -190,7 +201,7 @@ function registerAppTerminal(host, { handle, listen }) {
     hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal,
     fastSettings: { claudeConfigDir, writeFileAtomic, onQuit: fn => host.app?.once('will-quit', fn),
       report: error => { console.error('Fast settings:', error.message); host.report?.(error); } },
-    addTerminal: id => store.addTerminal(id), removeTerminal: id => { store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {}); },
+    addTerminal: (id, options) => store.addTerminal(id, options), removeTerminal: id => { store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {}); },
     confirmTerminalClose, forgetRestorePlan: id => restorePlans.delete(id),
     disposeTerminal, clearStartupError: id => startupErrors.delete(id), broadcast, getProjectById: id => store.projects.find(p => p.id === id),
     acknowledgeProject: id => store.acknowledge(id), expectCompletion: id => store.expectCompletion(id), scheduleState, applyActivity, pollAfterSubmission, send,

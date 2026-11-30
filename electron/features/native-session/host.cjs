@@ -2,41 +2,127 @@ const { remoteGuide } = require('../routing/store.cjs');
 const { canLead, support } = require('../cli-adapters/capabilities.mjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
-const { isLeadRun } = require('../agents/lead-runs.cjs');
+const { isLeadRun, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
+
+function rememberRoleInput(inputs, s, clientMessageId, release) {
+  if (!inputs.has(s)) inputs.set(s, new Map());
+  const known = inputs.get(s);
+  if (known.size >= 256) {
+    const oldest = known.keys().next().value;
+    known.get(oldest)?.(true);
+    known.delete(oldest);
+  }
+  const settle = replay => {
+    if (known.get(clientMessageId) !== settle) return;
+    known.set(clientMessageId, null);
+    release?.(replay);
+  };
+  known.set(clientMessageId, release ? settle : null);
+  return settle;
+}
+
+function settleRoleInput(pending, { type, payload }) {
+  if (type === 'turn.started' || type === 'input.receipt' && payload.status === 'consumed') pending?.get(payload.clientMessageId)?.(false);
+  if (type === 'input.receipt' && ['rejected', 'unknown'].includes(payload.status)) pending?.get(payload.clientMessageId)?.(true);
+  if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) for (const settle of pending?.values() ?? []) settle?.(true);
+}
 
 function createRoleDelivery(deps) {
-  const pending = new Map();
-  async function roleEnded(s, project, event, inherited = false) {
-    if (!s || !deps.routing?.seatsInfo(project.id)?.conductor) return;
-    const id = s.terminalId, switching = () => {
-      const change = deps.nativeSessions?.switchState?.(id);
-      return change?.phase !== 'stable' ? change : null;
+  const ends = new Map(), waits = new Map(), inputs = new WeakMap();
+  const switching = id => {
+    const change = deps.nativeSessions?.switchState?.(id);
+    return change?.phase !== 'stable' ? change : null;
+  };
+  async function deliver(s, notice, inherited = false) {
+    const { project, event, waiting, release } = notice;
+    if (!s || !deps.routing?.seatsInfo(project.id)?.conductor) return release?.();
+    const id = s.terminalId;
+    const currentWait = () => !waiting || waits.get(id)?.get(event.id) === notice;
+    const hold = shouldWait => {
+      if (!shouldWait) return release?.();
+      if (waiting) { notice.pending = true; return; }
+      if (!ends.has(id)) ends.set(id, new Map());
+      const pending = ends.get(id);
+      pending.set(event.id, notice);
+      if (pending.size > 128) {
+        const oldest = pending.keys().next().value;
+        pending.get(oldest).release?.(true);
+        pending.delete(oldest);
+      }
     };
-    const hold = change => {
-      if (!change?.fromAgent) return;
-      if (!pending.has(id)) pending.set(id, new Map());
-      pending.get(id).set(event.id, { project, event });
-    };
-    const change = switching();
-    if (change) { hold(change); return; }
-    if (!s.nativeStructured || !s.nativeRuntimeSessionId) return;
-    if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return;
-    if ((inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return;
-    if (deps.sessions.get(id) !== s || switching()) { hold(switching()); return; }
-    const text = `[Agentrix] Role run ${event.id} has ended (${event.reason}${event.exitCode == null ? '' : `, exit ${event.exitCode}`}). Read it with role_result and report to the owner.`;
-    await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId: deps.randomUUID(), text }, 'system');
+    if (!currentWait()) return;
+    const key = waiting ? { id: event.id, kind: 'waiting', sequence: event.ownerWaitSequence } : { id: event.id, kind: 'finished' };
+    if (deps.hasRoleNotice?.(id, key)) return release?.(true);
+    const change = switching(id);
+    if (change) return hold(change.fromAgent);
+    if (!s.nativeStructured || !s.nativeRuntimeSessionId) {
+      release?.(true);
+      if (s.bootstrapFile) hold(true);
+      return;
+    }
+    if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(waiting);
+    if ((inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return release?.();
+    if (!currentWait()) return;
+    const next = switching(id);
+    if (deps.sessions.get(id) !== s || next) return hold(next?.fromAgent);
+    const text = waiting ? roleWaitText(event) : roleEndText(event), clientMessageId = deps.randomUUID();
+    const settle = rememberRoleInput(inputs, s, clientMessageId, replay => {
+      try { if (!replay) deps.markRoleNotice?.(id, key); }
+      catch (error) { deps.report(error); }
+      finally { release?.(replay); }
+    });
+    try {
+      const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text }, 'system');
+      if (!['queued', 'delivered', 'consumed'].includes(receipt?.status)) settle(true);
+    } catch (error) { settle(true); throw error; }
+  }
+  function send(s, notice, inherited) {
+    return deliver(s, notice, inherited).catch(error => { notice.release?.(); deps.report(error); });
+  }
+  function roleWaiting(s, project, event) {
+    if (!s || !Number.isSafeInteger(event.ownerWaitSequence) || event.ownerWaitSequence <= 0) return;
+    const id = s.terminalId;
+    if (!deps.routing?.seatsInfo(project.id)?.conductor) return;
+    if (!waits.has(id)) waits.set(id, new Map());
+    const runs = waits.get(id), previous = runs.get(event.id);
+    if (!event.ownerWait) {
+      if (previous && previous.event.ownerWaitSequence <= event.ownerWaitSequence) runs.set(event.id, { event });
+      return;
+    }
+    if (previous?.event.ownerWaitSequence >= event.ownerWaitSequence) return;
+    const notice = { project, event, waiting: true };
+    runs.set(event.id, notice);
+    return send(s, notice);
+  }
+  async function flushWaiting(id) {
+    for (const notice of waits.get(id)?.values() ?? []) {
+      if (!notice.pending) continue;
+      notice.pending = false;
+      await send(deps.sessions.get(id), notice, true);
+    }
   }
   return {
-    roleEnded: (...args) => roleEnded(...args).catch(deps.report),
-    pendingRoleEnds: id => pending.get(id),
-    async flushRoleEnds(id) {
-      const events = pending.get(id);
-      pending.delete(id);
-      for (const { project, event } of events?.values() ?? []) {
-        await roleEnded(deps.sessions.get(id), project, event, true).catch(deps.report);
-      }
+    roleWaiting,
+    roleEnded(s, project, event, release) {
+      waits.get(s?.terminalId)?.delete(event.id);
+      return send(s, { project, event, release });
     },
-    discardRoleEnds: id => pending.delete(id),
+    isRoleInput: (s, clientMessageId) => inputs.get(s)?.has(clientMessageId) ?? false,
+    roleInputEvent(s, event) {
+      settleRoleInput(inputs.get(s), event);
+      if (event.type === 'turn.started' && event.payload.origin === 'user') void flushWaiting(s.terminalId);
+    },
+    pendingRoleEnds: id => ends.get(id),
+    async flushRoleEnds(id) {
+      const events = ends.get(id);
+      ends.delete(id);
+      for (const notice of events?.values() ?? []) await send(deps.sessions.get(id), notice, true);
+      await flushWaiting(id);
+    },
+    discardRoleEnds(id) {
+      for (const notice of ends.get(id)?.values() ?? []) notice.release?.(false);
+      ends.delete(id); waits.delete(id);
+    },
   };
 }
 
@@ -66,6 +152,7 @@ function tellRemoteRouting(deps, s, project, remote, modeChanged) {
 // The note a terminal's next prompt carries, handed over once.
 function takeModeNote(deps, terminalId) {
   const s = deps.sessions.get(terminalId);
+  if (s?.roleNoticeHookUntil > Date.now()) return null;
   const note = [s?.modeNote, s?.routingNote?.()].filter(Boolean).join(' ') || null;
   if (s) { s.modeNote = null; s.routingNote = null; }
   return note;
@@ -257,6 +344,16 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     }), reserveLeadHandoff: deps.reserveLeadHandoff,
       chooseSwitchTarget: deps.leadSwitchTarget, checkSwitchTarget: deps.checkLeadSwitch, switchOptions: deps.switchOptions }),
     rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory,
+    rooms: deps.rooms, roomError: deps.report, claimRoomNote: (...args) => deps.roomHost?.claimNote(...args),
+    roomRoles: (spec, host) => deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId ?? host?.skillSessionId ?? spec.sessionId)?.roles ?? [],
+    roomTerminal: id => {
+      const host = deps.sessions.get(id), found = deps.store.findTerminal(id);
+      if (!found || !host?.cliActive || host.nativeStructured || host.switchPreviousHost || !host.agent) return null;
+      const providerSessionId = host.claudeSessionId || host.cliProviderId;
+      if (!providerSessionId) return null;
+      return { identity: host, spec: { owner: 'gui', projectId: found.project.id, terminalId: id, agent: host.agent, providerSessionId,
+        runtimeSessionId: host.nativeRuntimeSessionId || host.sessionId, cwd: host.agentCwd || found.project.path, sessionId: host.sessionId } };
+    },
     settleLeadSwitch: id => deps.flushRoleEnds?.(id),
     savePendingLeadSwitch: (id, pendingLeadSwitch) => {
       if (!deps.quitting && (pendingLeadSwitch || deps.store.findTerminal?.(id)?.record.restore?.pendingLeadSwitch)) {

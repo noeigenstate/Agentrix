@@ -3,7 +3,7 @@
 //
 // The item content fields read here: messages and plans `text` (a string, or blocks with `text`);
 // the owner's message `clientMessageId` and `images`; commands `command` (string or list), `phrase` (main's few words for it), `cwd`, `exitCode`, `durationMs`, `output`;
-// file changes `changes[{ path, kind, diff }]` or `path`, `kind`, `diff`; tools `name` or `tool`, `server`, `path`, `output` (or `result`), and `input` or `arguments`
+// file changes `changes[{ path }]` or `path`; tools `name` or `tool`, `server`, `path`, `output` (or `result`), and `input` or `arguments`
 // only to name a step by (never shown); an assistant picture `generated { path, prompt, copied, copyNote, deferred }` and `images`. Quota windows are `{ usedPercent, windowDurationMins, resetsAtMs }` with `resetsAtMs` in milliseconds.
 import { t } from '../../shared/i18n';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -47,9 +47,10 @@ export function commandOf(item: NativeItem) {
   };
 }
 
-export function fileChanges(item: NativeItem) {
-  const found = list(item.content.changes).map(change => ({ path: str(change.path) ?? '', kind: str(change.kind), diff: str(change.diff) ?? '' }));
-  return found.length ? found : [{ path: str(item.content.path) ?? '', kind: str(item.content.kind), diff: str(item.content.diff) ?? '' }];
+// The files a change names, each by its path ('' for one it gives none).
+export function changedPaths(item: NativeItem) {
+  const found = list(item.content.changes).map(change => str(change.path) ?? '');
+  return found.length ? found : [str(item.content.path) ?? ''];
 }
 
 export function toolOf(item: NativeItem) {
@@ -73,6 +74,16 @@ export function itemState(item: NativeItem, settled = false): StepMark {
 // ── States ──
 // The word for a turn that failed with no message of its own.
 export const turnFailed = () => t('本轮出错');
+
+// A session over ACP (its transport, agent-events' NativeTransport) takes one message per turn: the protocol has no way to add to a turn in hand, so one sent
+// meanwhile waits for the turn's end. The other transports read it at their next pause: the pending bubble's own words say that.
+export const oneMessagePerTurn = (transport: string | null | undefined) => !!transport && /-acp$/.test(transport);
+export const queuedNote = (transport: string | null | undefined) => (oneMessagePerTurn(transport) ? t('等这一轮结束后发出：回复中途读不到新消息') : undefined);
+
+// A turn that has run this long gets a light line on the status: how long, and that the owner can still write or stop it.
+export const LONG_TURN_MS = 120_000;
+export const longTurnWords = (elapsedMs: number) => (elapsedMs < LONG_TURN_MS ? null
+  : t('这一轮已进行 {minutes} 分钟。你可以随时发消息，或按 Esc 中断。', { minutes: Math.floor(elapsedMs / 60_000) }));
 
 const RECEIPT_WORDS: Record<string, string> = { queued: '已排队', delivered: '已送达', consumed: '已被读取', rejected: '未送达', unknown: '送达状态未知' };
 export const receiptWord = (status: string | null | undefined) => (status && RECEIPT_WORDS[status] ? t(RECEIPT_WORDS[status]) : null);

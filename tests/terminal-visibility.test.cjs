@@ -28,7 +28,7 @@ function loadUI(name, overrides = {}) {
     if (key === 'Select') return { Select: () => null };
     if (key === 'native-words.ts') return { reasonWords: reason => reason };
     if (key === 'active-terminal') return { useActiveTerminal: () => null, setActiveTerminal() {} };
-    if (key === 'reading-mode') return { useTerminalChoice: () => [], syncReading() {}, readingShown: item => !!item.sessionId && item.cliActive };
+    if (key === 'reading-mode') return { useRawTerminals: () => [], syncReading() {}, readingShown: item => !!item.sessionId && item.cliActive };
     if (key === 'NativeSessionView') return { NativeSessionView: () => null };
     if (key === 'NativePathNote') return { NativePathNote: () => null };
     if (key === 'NativeToast') return { NativeToast: ({ text }) => React.createElement('span', { role: 'status' }, text) };
@@ -48,37 +48,6 @@ function loadUI(name, overrides = {}) {
   return mod.exports;
 }
 
-test('launcher shows official agent marks, giving way to the busy spinner only while each agent installs or starts', () => {
-  const { ClaudeLogo, CodexLogo } = require('../src/features/agents/AgentBrandIcon.ts');
-  const CircleNotch = ({ size, className }) => React.createElement('svg', { 'data-icon': 'circle-notch', width: size, height: size, className });
-  const Terminal = ({ size }) => React.createElement('svg', { 'data-icon': 'terminal', width: size, height: size });
-  const expected = {
-    claude: renderToStaticMarkup(React.createElement(ClaudeLogo, { size: 22 })),
-    codex: renderToStaticMarkup(React.createElement(CodexLogo, { size: 22 })),
-  };
-  const spinner = renderToStaticMarkup(React.createElement(CircleNotch, { size: 16, className: 'loading-spinner' }));
-  const terminal = renderToStaticMarkup(React.createElement(Terminal, { size: 13 }));
-  for (const state of [{}, { missing: 'claude' }, { missing: 'codex' }, { installing: 'claude' }, { installing: 'codex' }, { starting: 'claude' }, { starting: 'codex' }]) {
-    let index = 0;
-    const slots = [null, 'new', state.starting ?? null, {
-      npm: true, codex: { installed: state.missing !== 'codex' }, claude: { installed: state.missing !== 'claude' }, installing: state.installing ?? null,
-    }];
-    const { AgentLauncher } = loadUI('terminal/AgentLauncher.tsx', { react: {
-      useRef: current => ({ current }), useCallback: callback => callback,
-      useState: () => [slots[index++], () => {}], useEffect() {},
-    }, '@phosphor-icons/react': { CircleNotch, Terminal } });
-    const html = renderToStaticMarkup(AgentLauncher({ terminalId: 't', projectId: 'p', onAction() {}, onOpenTerminal() {} }));
-    for (const agent of ['claude', 'codex']) {
-      const tile = html.match(new RegExp(`<button[^>]+class="agent-launcher-agent is-${agent}[^"]*"[\\s\\S]*?<\\/button>`))[0];
-      const busy = state.installing === agent || state.starting === agent;
-      assert.equal(tile.includes(expected[agent]), !busy, `${agent}: ${JSON.stringify(state)}`);
-      assert.equal(tile.includes(spinner), busy, `${agent}: ${JSON.stringify(state)}`);
-      assert.doesNotMatch(tile, /✻|(?:&gt;|>)_/);
-    }
-    assert.ok(html.includes(`${terminal}只打开终端`));
-  }
-});
-
 test('cards use live agent detection, including typed commands and startup, rather than shell or saved agent metadata', () => {
   const shells = ['powershell', 'bash', 'zsh', 'cmd'].map(shell => terminal(shell, { shell, agent: 'codex', task: 'codex', agentCommand: 'codex', nativeMode: 'codex-native' }));
   assert.deepEqual(visibleTerminals(shells, false), []);
@@ -95,13 +64,13 @@ test('cards use live agent detection, including typed commands and startup, rath
 });
 
 test('a single visible agent fills the card while hidden shell panes remain rendered, and expansion restores splits', () => {
-  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { AgentLauncher: { AgentLauncher: () => React.createElement('div', { className: 'agent-launcher' }) } });
+  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { LeadStart: { LeadStart: () => React.createElement('div', { className: 'lead-start' }) } });
   const props = { project: { id: 'p', name: 'Project', terminals: [terminal('shell'), terminal('codex', { cliActive: true })] }, activeId: 'shell', fontSize: 14, setActiveId() {}, onExpand() {} };
   const card = renderToStaticMarkup(React.createElement(ProjectTerminals, { ...props, focused: false }));
   assert.match(card, /data-terminal-slot="shell" style="display:none"/);
   assert.match(card, /data-pane="shell"/);
   assert.match(card, /is-active-terminal[^>]*data-terminal-id="codex"/);
-  assert.doesNotMatch(card, /has-splits|agent-launcher|terminal-split-tools/);
+  assert.doesNotMatch(card, /has-splits|lead-start|terminal-split-tools/);
   const expanded = renderToStaticMarkup(React.createElement(ProjectTerminals, { ...props, focused: true }));
   assert.match(expanded, /has-splits/); assert.doesNotMatch(expanded, /display:none/);
   assert.match(expanded, /is-active-terminal[^>]*data-terminal-id="shell"/);
@@ -110,7 +79,7 @@ test('a single visible agent fills the card while hidden shell panes remain rend
 });
 
 test('the first-role notice appears only in the conversation that dispatched the role', () => {
-  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { AgentLauncher: { AgentLauncher: () => null } });
+  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { LeadStart: { LeadStart: () => null } });
   const props = { project: { id: 'p', name: 'Project', terminals: [terminal('shell'), terminal('codex', { cliActive: true })] },
     focused: true, activeId: 'shell', roleNotice: { projectId: 'p', terminalId: 'codex', message: 'Role permissions changed', dismiss() {} },
     fontSize: 14, setActiveId() {}, onExpand() {} };
@@ -154,25 +123,30 @@ test('the notice acknowledges once when the toast enters the visible window', t 
   assert.equal(intersection, undefined);
 });
 
-test('a shell-only card offers the launcher and live count without unmounting its pane', () => {
-  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { AgentLauncher: { AgentLauncher: props => React.createElement('div', { className: 'agent-launcher', 'data-running': props.runningCount }) } });
+// The stand-in for the pane that starts the orchestrator says what it was given.
+const leadStart = props => React.createElement('div', { className: 'lead-start', 'data-kind': props.kind, 'data-terminal': props.terminalId,
+  'data-armed': String(props.armed) }, props.runningCount > 0 && `${props.runningCount} 个终端运行中 · 点击展开`);
+
+test('a shell-only card offers the lead start and live count without unmounting its pane', () => {
+  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { LeadStart: { LeadStart: leadStart } });
   const card = renderToStaticMarkup(React.createElement(ProjectTerminals, { project: { id: 'p', terminals: [terminal('shell'), terminal('exited', { status: 'exited' })] }, focused: false, activeId: 'shell', setActiveId() {} }));
-  assert.match(card, /data-pane="shell"/); assert.match(card, /data-running="1"/);
+  assert.match(card, /data-pane="shell"/); assert.match(card, /1 个终端运行中 · 点击展开/);
   assert.doesNotMatch(card, /is-active-terminal/);
 });
 
-test('empty grid cards render one launcher, and expansion renders one for each session-less terminal', () => {
-  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { AgentLauncher: { AgentLauncher: ({ terminalId }) => React.createElement('div', { className: 'agent-launcher', 'data-launcher-terminal': terminalId }, React.createElement('p', { className: 'agent-launcher-title' }, 'Pick an agent')) } });
+test('a small card starts no CLI by itself; an expanded project starts only the split in use, the others at the owner’s touch', () => {
+  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { LeadStart: { LeadStart: leadStart } });
   for (const count of [1, 2]) {
     const terminals = Array.from({ length: count }, (_, index) => terminal(`empty-${index}`, { sessionId: null, status: 'stopped' }));
     const props = { project: { id: 'p', terminals }, activeId: null, setActiveId() {} };
     const card = renderToStaticMarkup(React.createElement(ProjectTerminals, { ...props, focused: false }));
-    assert.equal((card.match(/class="agent-launcher"/g) ?? []).length, 1);
-    assert.equal((card.match(/class="agent-launcher-title"/g) ?? []).length, 1);
-    assert.doesNotMatch(card, /data-terminal-slot/, 'session-less grid slots do not mount hidden launchers');
+    assert.deepEqual([...card.matchAll(/class="lead-start"[^>]*data-terminal="([^"]+)" data-armed="(\w+)"/g)].map(match => match.slice(1)), [['empty-0', 'false']]);
+    assert.doesNotMatch(card, /data-terminal-slot/, 'session-less grid slots mount nothing hidden');
     const expanded = renderToStaticMarkup(React.createElement(ProjectTerminals, { ...props, focused: true }));
-    assert.equal((expanded.match(/class="agent-launcher"/g) ?? []).length, count);
-    for (const item of terminals) assert.ok(expanded.includes(`data-launcher-terminal="${item.id}"`));
+    assert.deepEqual([...expanded.matchAll(/class="lead-start"[^>]*data-terminal="([^"]+)" data-armed="(\w+)"/g)].map(match => match.slice(1)),
+      terminals.map((item, index) => [item.id, String(index === 0)]));
+    const hidden = renderToStaticMarkup(React.createElement(ProjectTerminals, { ...props, focused: true, visible: false }));
+    assert.doesNotMatch(hidden, /data-armed="true"/, 'a hidden project starts nothing');
   }
 });
 
@@ -181,7 +155,7 @@ test('grid visibility preserves the expanded selection and plain-launch keeps it
   let activeId = 'chosen', expanded = false, expansion;
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
     react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect: effect => effects.push(effect) },
-    AgentLauncher: { AgentLauncher: () => null },
+    LeadStart: { LeadStart: () => null },
   });
   const render = focused => {
     const tree = ProjectTerminals({ project: { id: 'p', terminals }, focused, activeId, setActiveId: id => { activeId = id; }, onExpand: () => { expansion = Promise.resolve().then(() => { expanded = true; }); } });
@@ -194,10 +168,10 @@ test('grid visibility preserves the expanded selection and plain-launch keeps it
   assert.ok(!card.find(node => node.props?.['data-terminal-id'] === 'chosen').props.className.includes('is-active-terminal'));
   assert.equal(render(true).find(node => node.props?.id === 'chosen').props.focused, true);
   terminals[1].sessionId = null; terminals[2].cliActive = false; activeId = 'first';
-  const launcher = render(false).find(node => node.props?.terminalId === 'chosen');
-  assert.ok(launcher);
+  const start = render(false).find(node => node.props?.terminalId === 'chosen');
+  assert.deepEqual([start.props.armed, start.props.projectId], [false, 'p'], 'a small card’s start waits for the owner');
   terminals[1].sessionId = 'session-chosen';
-  launcher.props.onOpenTerminal('chosen');
+  start.props.onOpenTerminal('chosen');
   assert.equal(expanded, false);
   render(false);
   assert.equal(activeId, 'chosen', 'an intervening grid render must not clear the requested plain terminal');
@@ -229,72 +203,46 @@ function elements(node) {
   return [node, ...React.Children.toArray(node.props?.children).flatMap(elements)];
 }
 
-test('launcher reserves a dedicated Codex terminal slot without starting, writing to or restarting a shell', async t => {
-  const previous = globalThis.window;
-  t.after(() => { if (previous) globalThis.window = previous; else delete globalThis.window; });
-  for (const agent of ['codex']) await t.test(agent, async () => {
-    const calls = [], terminals = [terminal('earlier-spare', { status: 'exited' }), terminal('busy-shell')];
-    const before = structuredClone(terminals);
-    let stateIndex = 0;
-    globalThis.window = { agentrix: {
-      getState: async () => ({ ok: true, value: { projects: [{ id: 'p', terminals }] } }),
-      addTerminal: async (id, start) => { calls.push(['add', id, start]); terminals.push(terminal('new', { sessionId: null, status: 'stopped' })); return { ok: true, value: 'new' }; },
-      startTerminal: id => calls.push(['start', id]),
-      writeTerminal: (...args) => calls.push(['write', ...args]),
-      restartTerminal: id => calls.push(['restart', id]),
-      agentLaunch: async (...args) => { calls.push(['launch', ...args]); return { ok: true, value: true }; },
-    } };
-    const { AgentLauncher } = loadUI('terminal/AgentLauncher.tsx', { react: {
-      useRef: current => ({ current }), useCallback: callback => callback,
-      useState: initial => [[null, 'new', null, { codex: { installed: true }, claude: { installed: true } }][stateIndex++] ?? initial, () => {}], useEffect() {},
-    } });
-    const tree = AgentLauncher({ terminalId: 'busy-shell', projectId: 'p', onAction: async promise => { const result = await promise; assert.equal(result.ok, true); return result.value; }, onOpenTerminal() {} });
-    elements(tree).find(node => node.props?.className === `agent-launcher-agent is-${agent}`).props.onClick();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, [['add', 'p', false], ['launch', 'new', agent, 'new']]);
-    assert.deepEqual(terminals.slice(0, 2), before, 'the running shell and unrelated earlier spare remain untouched');
-  });
-});
-
-test('an expanded later-terminal launcher targets its own terminal despite an earlier exited terminal', async t => {
-  const previous = globalThis.window, calls = [];
-  t.after(() => { if (previous) globalThis.window = previous; else delete globalThis.window; });
-  globalThis.window = { agentrix: {
-    getState: async () => ({ ok: true, value: { projects: [{ id: 'p', terminals }] } }),
-    agentLaunch: async (...args) => { calls.push(['launch', ...args]); return { ok: true, value: true }; },
-    startTerminal: async id => { calls.push(['start', id]); return { ok: true }; },
-  } };
+test('an expanded project’s later split starts in its own terminal despite an earlier exited terminal', () => {
   const terminals = [terminal('first', { status: 'exited' }), terminal('chosen', { sessionId: null, status: 'stopped' })];
-  let stateIndex = 0;
-  const { AgentLauncher } = loadUI('terminal/AgentLauncher.tsx', { react: {
-    useRef: current => ({ current }), useCallback: callback => callback,
-    useState: initial => [[null, 'new', null, { codex: { installed: true }, claude: { installed: true } }][stateIndex++] ?? initial, () => {}], useEffect() {},
-  } });
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} }, AgentLauncher: { AgentLauncher },
+    react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} }, LeadStart: { LeadStart: leadStart },
   });
-  const expanded = ProjectTerminals({ project: { id: 'p', terminals }, focused: true, activeId: 'chosen', setActiveId: id => calls.push(['active', id]), onAction: async promise => (await promise).value, onExpand: () => assert.fail('the project is already expanded') });
-  const launcher = elements(expanded).find(node => node.type === AgentLauncher);
-  assert.equal(launcher.props.terminalId, 'chosen');
-  const tree = AgentLauncher(launcher.props);
-  elements(tree).find(node => node.props?.className === 'agent-launcher-agent is-codex').props.onClick();
-  await new Promise(resolve => setImmediate(resolve));
-  elements(tree).find(node => node.type === 'button' && React.Children.toArray(node.props.children).includes('只打开终端')).props.onClick();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, [['launch', 'chosen', 'codex', 'new'], ['start', 'chosen'], ['active', 'chosen']]);
+  const expanded = ProjectTerminals({ project: { id: 'p', terminals }, focused: true, activeId: 'chosen', setActiveId() {}, onAction: async promise => (await promise).value, onExpand: () => assert.fail('the project is already expanded') });
+  const start = elements(expanded).find(node => node.type === leadStart);
+  assert.deepEqual([start.props.terminalId, start.props.armed], ['chosen', true]);
 });
 
-// The launcher of an SSH project is the same card as a local one, told its kind: the stand-in says what it was given.
-const sshLauncher = props => React.createElement('div', { className: 'agent-launcher', 'data-kind': props.kind, 'data-terminal': props.terminalId }, props.runningCount > 0 && `${props.runningCount} 个终端运行中 · 点击展开`);
+test('a terminal the owner opened never starts the orchestrator: with no shell yet, the selected pane of an expanded project only offers to open it', async () => {
+  const calls = [], previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { agentrix: { startTerminal: async id => { calls.push(['terminal', id]); return { ok: true, value: null }; } } };
+  try {
+    const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
+      react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} }, LeadStart: { LeadStart: leadStart },
+    });
+    const own = terminal('own', { sessionId: null, status: 'stopped', ownerShell: true }), empty = terminal('empty', { sessionId: null, status: 'stopped' });
+    const props = { project: { id: 'p', terminals: [own, empty] }, activeId: 'own', setActiveId() {}, onAction: async promise => (await promise).value };
+    const expanded = ProjectTerminals({ ...props, focused: true });
+    const starts = elements(expanded).filter(node => node.type === leadStart);
+    assert.deepEqual(starts.map(node => [node.props.terminalId, node.props.armed]), [['empty', false]], 'only the other pane has a start, and it is not in use');
+    const open = elements(expanded).find(node => node.type === 'button' && React.Children.toArray(node.props.children).includes('打开终端'));
+    await open.props.onClick();
+    assert.deepEqual(calls, [['terminal', 'own']]);
+    const card = elements(ProjectTerminals({ ...props, focused: false })).filter(node => node.type === leadStart);
+    assert.deepEqual(card.map(node => [node.props.terminalId, node.props.split]), [['empty', true]], 'a small card’s start skips the owner’s terminal');
+    const onlyOwn = elements(ProjectTerminals({ ...props, project: { id: 'p', terminals: [own] }, focused: false })).filter(node => node.type === leadStart);
+    assert.deepEqual(onlyOwn.map(node => [node.props.terminalId, node.props.split]), [['own', true]], 'with only the owner’s terminal it opens a split of its own');
+  } finally { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; }
+});
 
-test('SSH empty cards mount the agent launcher told they are SSH, in place of the old start block', () => {
+test('SSH empty cards mount the lead start told they are SSH, in place of the old start block', () => {
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    AgentLauncher: { AgentLauncher: sshLauncher },
+    LeadStart: { LeadStart: leadStart },
   });
   for (const count of [1, 2]) for (const focused of [false, true]) {
     const terminals = Array.from({ length: count }, (_, index) => terminal(`empty-${index}`, { sessionId: null, status: 'stopped' }));
     const markup = renderToStaticMarkup(React.createElement(ProjectTerminals, { project: { id: 'p', kind: 'ssh', terminals }, focused, activeId: null, setActiveId() {} }));
-    assert.equal((markup.match(/class="agent-launcher" data-kind="ssh"/g) ?? []).length, focused ? count : 1, 'one launcher on a small card, one per terminal on an expanded one');
+    assert.equal((markup.match(/class="lead-start" data-kind="ssh"/g) ?? []).length, focused ? count : 1, 'one on a small card, one per terminal on an expanded one');
     assert.doesNotMatch(markup, /terminal-empty|项目已就位|启动终端|个终端运行中/);
   }
 });
@@ -302,47 +250,48 @@ test('SSH empty cards mount the agent launcher told they are SSH, in place of th
 test('SSH shell-only cards retain hidden panes and expand through their running count', () => {
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
     react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} },
-    AgentLauncher: { AgentLauncher: sshLauncher },
+    LeadStart: { LeadStart: leadStart },
   });
   for (const count of [1, 2]) {
     const calls = [], shells = Array.from({ length: count }, (_, index) => terminal(`shell-${index}`));
     const terminals = [terminal('empty', { sessionId: null, status: 'stopped' }), ...shells, terminal('exited', { status: 'exited' })];
     const props = { project: { id: 'p', kind: 'ssh', terminals }, activeId: 'shell-0', setActiveId: id => calls.push(['active', id]), onExpand: () => calls.push('expand') };
     const tree = ProjectTerminals({ ...props, focused: false }), markup = renderToStaticMarkup(tree);
-    assert.match(markup, /class="agent-launcher" data-kind="ssh" data-terminal="empty">/); assert.doesNotMatch(markup, /is-active-terminal/);
+    assert.match(markup, /class="lead-start" data-kind="ssh" data-terminal="empty" data-armed="false">/); assert.doesNotMatch(markup, /is-active-terminal/);
     for (const item of [...shells, terminals.at(-1)]) {
       assert.ok(markup.includes(`data-terminal-slot="${item.id}" style="display:none"`));
       assert.ok(markup.includes(`data-pane="${item.id}"`), 'plain PTY panes stay mounted while hidden');
     }
     assert.match(markup, new RegExp(`${count} 个终端运行中 · 点击展开`));
-    elements(tree).find(node => node.type === sshLauncher).props.onExpand();
-    assert.deepEqual(calls, ['expand'], 'only the launcher’s explicit count action expands, preserving selection');
+    elements(tree).find(node => node.type === leadStart).props.onExpand();
+    assert.deepEqual(calls, ['expand'], 'only the explicit count action expands, preserving selection');
     const expanded = renderToStaticMarkup(ProjectTerminals({ ...props, focused: true }));
     assert.doesNotMatch(expanded, /display:none|个终端运行中/);
-    assert.match(expanded, /class="agent-launcher" data-kind="ssh" data-terminal="empty">/, 'expanded session-less SSH terminals keep their launcher');
+    assert.match(expanded, /class="lead-start" data-kind="ssh" data-terminal="empty" data-armed="false">/, 'an expanded session-less SSH split not in use waits for the owner');
     for (const item of shells) assert.ok(expanded.includes(`data-pane="${item.id}"`));
   }
 });
 
-test('an SSH launcher opens its terminal through the card: its record is selected and only a small card expands', () => {
+test('an SSH lead start is told its project and terminal; only opening the plain terminal from a small card expands it', () => {
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
     react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} },
-    AgentLauncher: { AgentLauncher: sshLauncher },
+    LeadStart: { LeadStart: leadStart },
   });
   for (const focused of [false, true]) {
     const calls = [], terminals = ['first', 'chosen'].map(id => terminal(id, { sessionId: null, status: 'stopped' }));
-    const tree = ProjectTerminals({ project: { id: 'p', kind: 'ssh', terminals }, focused, activeId: null, setActiveId: id => calls.push(['active', id]), onExpand: () => calls.push('expand'), onAction: async promise => (await promise).value });
+    const tree = ProjectTerminals({ project: { id: 'p', kind: 'ssh', terminals }, focused, activeId: 'chosen', setActiveId: id => calls.push(['active', id]), onExpand: () => calls.push('expand'), onAction: async promise => (await promise).value });
     renderToStaticMarkup(tree);
-    const launcher = elements(tree).filter(node => node.type === sshLauncher).at(-1), id = focused ? 'chosen' : 'first';
-    assert.deepEqual([launcher.props.kind, launcher.props.terminalId, launcher.props.projectId], ['ssh', id, 'p']);
-    launcher.props.onOpenTerminal(id);
-    assert.deepEqual(calls, [['active', id], ...(!focused ? ['expand'] : [])], 'typing, selecting and copying in a small card never expand it; opening the terminal does');
+    const start = elements(tree).filter(node => node.type === leadStart).at(-1), id = focused ? 'chosen' : 'first';
+    assert.deepEqual([start.props.kind, start.props.terminalId, start.props.projectId, start.props.armed], ['ssh', id, 'p', focused]);
+    assert.deepEqual(calls, [], 'typing, selecting and copying in a small card never expand it');
+    start.props.onOpenTerminal(id);
+    assert.deepEqual(calls, [['active', id], ...(!focused ? ['expand'] : [])], 'opening the plain terminal does');
   }
 });
 
 test('a user-typed SSH agent becomes visible while plain PTY panes stay mounted', () => {
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    AgentLauncher: { AgentLauncher: sshLauncher },
+    LeadStart: { LeadStart: leadStart },
   });
   for (const agent of ['claude', 'codex']) {
     const shell = terminal('shell'), typed = terminal('typed');
@@ -355,7 +304,7 @@ test('a user-typed SSH agent becomes visible while plain PTY panes stay mounted'
     assert.match(active, /data-terminal-slot="typed"><section/);
     assert.match(active, /data-terminal-slot="shell" style="display:none"/);
     assert.match(active, /data-pane="shell"/); assert.match(active, /data-pane="typed"/);
-    assert.doesNotMatch(active, /terminal-empty|agent-launcher|has-splits/);
+    assert.doesNotMatch(active, /terminal-empty|lead-start|has-splits/);
     Object.assign(typed, { cliActive: false, status: 'shell' });
     const exited = render();
     assert.match(exited, /data-terminal-slot="typed" style="display:none"/);
@@ -382,30 +331,24 @@ test('card restart and voice actions target the visible agent even when the stor
   assert.deepEqual(calls, [['restart', 'agent'], ['voice', 'agent', 'session-agent']]);
 });
 
-test('the title bar switch shows both modes for the terminal in use, selects the current one and acts on that terminal', () => {
-  const calls = [];
-  let picked = null, raw = [];
-  const { ModeSwitch } = loadUI('reading/ModeSwitch.tsx', {
-    'active-terminal': { useActiveTerminal: () => picked },
-    'reading-mode': { useTerminalChoice: () => raw, readingShown: (item, hidden) => !!item.sessionId && item.cliActive && !hidden.includes(item.id), setReading: (id, on) => calls.push([id, on]) },
+test('a conversation pane always reads, the owner’s own terminal always shows its terminal, and there is no switch between them', () => {
+  const { readingShown } = require('../src/features/reading/reading-mode.ts');
+  const seen = [];
+  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
+    'reading-mode': { useRawTerminals: () => [], syncReading() {}, readingShown },
+    ReadingView: { ReadingView: props => { seen.push(props.terminal.id); return null; } }, LeadStart: { LeadStart: () => null },
   });
-  const project = { id: 'p', terminals: [terminal('shell'), terminal('agent', { cliActive: true })] };
-  const buttons = () => elements(ModeSwitch({ project })).filter(node => node.type === 'button');
-  // The terminal in use of the expanded project is the one picked, else the first: a plain shell has no switch (only an agent session has two modes).
-  assert.equal(ModeSwitch({ project }), null);
-  picked = 'shell';
-  assert.equal(ModeSwitch({ project }), null);
-  picked = 'agent';
-  assert.deepEqual(buttons().map(node => [node.props['aria-label'], node.props['aria-pressed']]), [['切换到终端', false], ['阅读视图：按文档排版显示对话', true]]);
-  assert.deepEqual(buttons().map(node => node.props.title), ['切换到终端', '阅读视图：按文档排版显示对话']);
-  buttons()[0].props.onClick(); buttons()[1].props.onClick();
-  assert.deepEqual(calls, [['agent', false], ['agent', true]], 'each button sets its own mode, never toggles');
-  raw = ['agent'];
-  assert.deepEqual(buttons().map(node => node.props['aria-pressed']), [true, false]);
+  const agent = terminal('agent', { cliActive: true, agent: 'claude' }), own = terminal('own', { cliActive: true, agent: 'claude', ownerShell: true });
+  const html = renderToStaticMarkup(React.createElement(ProjectTerminals, { project: { id: 'p', name: 'Project', kind: 'local', path: '/work/p', terminals: [agent, own] },
+    activeId: 'own', fontSize: 14, setActiveId() {}, onExpand() {}, focused: true }));
+  assert.deepEqual(seen, ['agent'], 'only the conversation pane mounts a reading view');
+  assert.match(html, /data-terminal-id="own"[^]*?data-reading="false"/, 'the owner’s terminal shows its terminal while claude runs in it');
+  assert.equal(readingShown({ ...own, ownerShell: true, readingHistory: { key: 'k', agent: 'claude', threadId: 't' } }, []), false, 'not even with a checked history');
+  assert.equal(fs.existsSync(path.join(__dirname, '../src/features/reading/ModeSwitch.tsx')), false, 'the title bar switch is gone');
 });
 
 test('splits have no title or status bars: a corner cluster (grip, restart, close), a restart over a stopped body, and the grip is what reorders them', () => {
-  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { AgentLauncher: { AgentLauncher: () => React.createElement('div', { className: 'agent-launcher' }) } });
+  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { LeadStart: { LeadStart: () => React.createElement('div', { className: 'lead-start' }) } });
   const props = { project: { id: 'p', name: 'Project', kind: 'local', terminals: [terminal('shell', { title: '终端 1' }), terminal('codex', { title: '终端 2', cliActive: true, agent: 'codex' }), terminal('old', { title: '终端 3', status: 'exited' })] },
     activeId: 'shell', fontSize: 14, setActiveId() {}, onExpand() {}, focused: true };
   const html = renderToStaticMarkup(React.createElement(ProjectTerminals, props));

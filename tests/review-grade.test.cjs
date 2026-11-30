@@ -5,11 +5,27 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
 
 const home = path.join(__dirname, '../src/features/home');
 const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : React.isValidElement(node) ? [node, ...nodes(node.props.children)] : [];
 const words = node => [node.props.children].flat(Infinity).filter(child => typeof child === 'string').join('');
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+test('a delivery titled by a slash command displays the action and keeps ordinary task titles', () => {
+  const load = rendererLoader({
+    '@phosphor-icons/react': { CaretDown: () => null },
+    './decisions': {}, './ReviewCard': {}, './index': {}, './i18n': {
+      t: (key, values) => key.replace(/\{(\w+)\}/g, (_, name) => values[name]),
+    },
+  }, /pending-prompts$/);
+  const { decisionTitle } = load('src/features/home/DecisionCard.tsx');
+  const title = value => decisionTitle({ kind: 'review', projectName: '工作台', title: value });
+  assert.equal(title('/effort high'), '执行了 /effort');
+  assert.equal(title('/tmp/report.txt'), '交付：/tmp/report.txt');
+  assert.equal(title('核对发布流程'), '交付：核对发布流程');
+  assert.equal(title(''), '工作台 交付了这一轮的工作');
+});
 
 // The real ReviewCard and review-history, compiled as the renderer would; React, the browser and the card's neighbours
 // are stand-ins. Only the grade call and what the review does around it are under test.

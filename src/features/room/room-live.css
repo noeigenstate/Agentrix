@@ -1,0 +1,48 @@
+/* The room's live items in the conversation's own rail: a dispatch is one line, a question stands out without a popup, a handback is a few lines,
+   the roles' talk one folded line. */
+.room-live { display: flex; flex-direction: column; min-width: 0; }
+/* A small card shows only the newest role in progress. */
+.project-panel:not(.is-focused) .room-live:not(.is-current) { display: none; }
+
+.room-dispatch { align-self: flex-start; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 28px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); font: inherit; font-size: calc(12px * var(--reading-text, 1)); color: var(--text-2);
+  text-align: left; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
+.room-dispatch:hover { background: var(--bg-hover); border-color: var(--border-hover); }
+.room-dispatch:focus-visible, .room-talk-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.room-dispatch > b { flex: none; font-weight: 600; color: var(--text-1); }
+.room-dispatch-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-dispatch-state { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.room-dispatch-state.is-running { color: var(--running); }
+.room-dispatch-state.is-waiting { color: var(--warning); }
+.room-dispatch-state.is-done { color: var(--success-text); }
+.room-dispatch-state.is-failed { color: var(--danger); }
+.room-tag { flex: none; padding: 0 6px; border: 1px solid var(--divider); border-radius: 4px; font-size: 11px; line-height: 16px; color: var(--text-3); }
+.room-dispatch-more { flex: none; color: var(--text-3); white-space: nowrap; }
+.room-dot { flex: none; font-style: normal; color: var(--text-3); }
+/* On a narrow card the title gives way first, then the tag and the count. */
+@container (max-width: 360px) { .room-tag, .room-dispatch-more { display: none; } }
+
+/* A question waits in the role's own words: a tinted rule at its side, never a dialog. */
+.room-question { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-left: 3px solid var(--warning); border-radius: 0 8px 8px 0;
+  background: var(--bg-hover); color: var(--text-1); }
+.room-question.is-lead { border-left-color: var(--border-hover); }
+.room-question > p { flex: 1 1 240px; min-width: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.room-question-wait { font-size: 12px; color: var(--text-3); }
+
+.room-handback { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.room-handback-summary { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-1);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.room-handback-summary.is-open { display: block; }
+.room-handback-facts { margin: 0; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.room-handback-facts .has-failed { color: var(--danger); }
+.room-handback-facts .room-dot { margin: 0 4px; }
+.room-handback-actions { display: flex; gap: 16px; }
+
+.room-talk-head { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0; border: 0; background: none; font: inherit;
+  font-size: calc(12px * var(--reading-text, 1)); color: var(--text-2); cursor: pointer; }
+.room-talk-head:hover { color: var(--text-1); }
+.room-talk-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0 0 0 12px; border-left: 2px solid var(--divider); list-style: none; }
+.room-talk-list p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.room-talk-list b { margin-right: 6px; font-weight: 600; color: var(--text-2); }
+.room-talk-list .is-quiet { color: var(--text-3); }
+.room-said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -127,6 +127,13 @@ class PromptQueue {
     else this.items.push({ id: `p${++this.count}`, recordId: id, text: value, summary: promptSummary(value, { keepFollowUp: true }), state: 'queued', at, expires: Infinity });
     this.schedule(); this.changed();
   }
+  deliver(id) {
+    const item = id && this.items.find(item => item.recordId === id && item.state === 'queued');
+    if (!item) return false;
+    item.state = 'delivered';
+    this.changed();
+    return true;
+  }
   // The agent's record shows a message it received; id makes a record read twice count once.
   // Return its confirmed input time, preserving a submission handled after the record's timestamp.
   start(text, at = this.now(), id = '', localCommand = false) {
@@ -141,7 +148,7 @@ class PromptQueue {
       }
       return;
     }
-    const waiting = this.items.filter(item => item.state === 'queued' && (item.recordId ? item.recordId === id : item.at <= at + 500)), key = promptKey(value);
+    const waiting = this.items.filter(item => item.state !== 'working' && (item.recordId ? item.recordId === id : item.at <= at + 500)), key = promptKey(value);
     const item = waiting.find(candidate => id && candidate.recordId === id) || waiting.find(candidate => promptKey(candidate.text) === key) || waiting[0];
     const inputAt = Math.max(at, item?.at || 0);
     const summary = promptSummary(value);

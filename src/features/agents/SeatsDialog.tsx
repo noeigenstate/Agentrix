@@ -11,7 +11,7 @@ import { useReorder, type ReorderTarget } from '../workspace/useProjectReorder';
 import { nativeBridge } from '../native-session/native-bridge.ts';
 import type { AgentProvider } from '../../shared/agent-events';
 import { agentShortLabel } from '../../shared/agent-label.ts';
-import type { RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
+import type { RoleConfig, RoutingAction, RoutingConfig, RoutingPreset, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
   paletteGroups, ageOf, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
@@ -25,7 +25,7 @@ import { rankByName } from '../../../electron/features/routing/seat-rules.mjs';
 import { roleBrandIcons } from './AgentBrandIcon.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { checkTeamRules, MAX_CUSTOM_ROLES, MAX_ENABLED_ROLES, nextRoleId } from '../../../electron/features/routing/role-rules.mjs';
-import { copyRole, roleName, RoleEditor, sameRoleConfig } from './RoleEditor';
+import { blankDefinition, copyRole, roleDefinition, roleName, RoleEditor, sameRoleConfig, toolSummary } from './RoleEditor';
 import { resolveRouting, RoutingReview, routingError, routingLayer } from './RoutingReview';
 import './seats-dialog.css';
 
@@ -41,7 +41,10 @@ const ROLE_NAMES: Record<string, string> = {
   orchestrator: 'Orchestrator', product: 'Product', architect: 'Architect', designer: 'Designer', developer: 'Developer',
   reviewer: 'Reviewer', qa: 'QA / Tester', researcher: 'Researcher', devops: 'DevOps', security: 'Security',
   frontend: 'Frontend', backend: 'Backend', desktop: 'Desktop', database: 'Database', ai: 'AI', docs: 'Docs', performance: 'Performance', a11y: 'Accessibility',
+  'game-designer': 'Game Designer', gameplay: 'Gameplay', 'engine-tools': 'Engine & Tools', 'game-qa': 'Game QA', 'tech-art': 'Tech Art', 'level-content': 'Level & Content',
 };
+// The two shipped teams a scope can start from.
+const PRESETS: { id: RoutingPreset; title: string }[] = [{ id: 'software', title: '普通软件' }, { id: 'game', title: '游戏开发' }];
 const REFUSALS = {
   'unknown-model': '没有这个模型', unavailable: '不可用', same: '', effort: '这个模型不支持该强度', fast: '这个模型不能开快速',
   'invalid-id': '模型名只能含字母、数字和 . : @ + / [ ] - _，以字母或数字开头，最多 160 个字符',
@@ -233,7 +236,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, projectId?: string) {
   const saved = cleanDraft(info, original);
   const roleIds = new Set([...Object.keys(clean.roles), ...Object.keys(saved.roles)]);
   const count = [...roleIds].filter(id => !sameRoleConfig(clean.roles[id], saved.roles[id])).length + Number(!!clean.conductor !== !!saved.conductor)
-    + Number(String(clean.order ?? '') !== String(saved.order ?? ''));
+    + Number(String(clean.order ?? '') !== String(saved.order ?? '')) + Number((clean.preset ?? 'software') !== (saved.preset ?? 'software'));
   const dirty = !!current && count > 0;
   const teamError = checkTeamRules(roles);
   const refusal = firstRefusal(live, catalog);
@@ -276,7 +279,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, projectId?: string) {
   return {
     baseline, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, saving, createFile, mayOverwrite, stale, reload,
     hasDrafts: dirty || !!drafts[scope === 'project' ? 'template' : 'project'],
-    canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
+    canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order || !!clean.preset,
     discardShown: discarding, setDiscarding, setDraft, setConfig, changeScope: setScope, reset, save,
   };
 }
@@ -495,12 +498,13 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
   const close = () => setEditor(null);
   const edit = (role: TeamRole) => open({
     id: role.id, existing: role, idLocked: Object.hasOwn(configFor(source.info, draft.scope).roles, role.id),
-    initial: role.source === 'custom' ? draft.config.roles[role.id] : { name: role.name, duty: role.detail || role.duty, outputs: role.outputs },
+    initial: role.source === 'custom' ? draft.config.roles[role.id] : { name: role.name, definition: roleDefinition(role) },
   });
-  const create = (from = draft.roles.find(role => role.id === 'developer'), replace?: string) => {
-    if (!from || draft.saving || draft.roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES) return;
-    const id = nextRoleId(from.id, taken);
-    open({ id, initial: copyRole(id, { from, roles: draft.roles, replace }), replace });
+  // 新建角色 starts blank; 复制后自定义 and 复制并替换 start from that role's content.
+  const create = (from?: TeamRole, replace?: string) => {
+    if (draft.saving || draft.roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES) return;
+    const id = nextRoleId(from?.id ?? 'role', taken);
+    open({ id, initial: from ? copyRole(id, { from, roles: draft.roles, replace }) : { name: '', definition: blankDefinition(), enabled: true }, replace });
   };
   const change = (role: TeamRole, value: RoleConfig) => draft.setConfig({
     ...draft.config, roles: { ...draft.config.roles, [role.id]: { ...draft.config.roles[role.id], ...value } },
@@ -708,7 +712,7 @@ function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart &
   const customCount = roles.filter(role => role.source === 'custom').length;
   const search = query.trim().toLocaleLowerCase();
   const visible = roles.filter(role => (!filter || filter === 'enabled' && role.enabled || role.source === filter)
-    && [roleName(role), role.id, role.duty, role.detail].some(value => value.toLocaleLowerCase().includes(search)));
+    && [roleName(role), role.id, role.duty, role.detail, role.definition?.objective ?? ''].some(value => value.toLocaleLowerCase().includes(search)));
   return <section className="seats-library" id="seats-library-panel" role="tabpanel" aria-labelledby="seats-library-tab">
     <div className="seats-library-tools">
       <div className="seats-library-filters" role="group" aria-label={t('筛选角色')}>
@@ -734,6 +738,7 @@ function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart &
         <div className="seats-team-name"><RoleIcon id={role.id} /><h3 title={roleName(role)}>{roleName(role)}</h3>
           {currentLanguage() === 'zh' && ROLE_NAMES[role.id] && <span className="seats-role-english" lang="en">{ROLE_NAMES[role.id]}</span>}
           {role.source === 'custom' && <span className="seats-tag">{t('项目角色')}</span>}
+          <RetiredTag state={state} role={role} />
           {role.enabled && <span className="seats-tag seats-library-joined">✓ {t('已加入')}</span>}
         </div>
         <p title={duty} role="group" tabIndex={0} aria-label={duty} data-role-detail>{duty}</p>
@@ -744,13 +749,40 @@ function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart &
   </section>;
 }
 
+// A role Agentrix no longer ships stays for the project that still uses it: it says so, names the role that took its work over, and on a team card
+// stops it in one click (a draft change, saved like any other).
+function RetiredTag({ state, role, stop }: DialogPart & { role: TeamRole; stop?: boolean }) {
+  if (!role.deprecated) return null;
+  const heir = state.draft.roles.find(item => item.id === role.deprecated!.replacement), words = t('已下线，建议改用「{role}」', { role: heir ? roleName(heir) : role.deprecated.replacement });
+  return <>
+    <span className="seats-tag is-retired" title={words} data-role-retired={role.id}>{t('已下线')}<span className="seats-sr-only">{words}</span></span>
+    {stop && role.enabled && <button type="button" className="seats-btn is-small" data-retire-role={role.id} disabled={state.draft.saving} title={words}
+      onClick={() => state.roles.change(role, { enabled: false })}>{t('停用')}</button>}
+  </>;
+}
+
+// Which shipped team the scope starts from. Changing it is a draft change: main builds the team on save and keeps every role setting already made.
+function PresetChoice({ state }: DialogPart) {
+  const { info } = state.source, { config, setConfig, saving, scope } = state.draft;
+  if (!info.preset) return null;
+  const chosen = config.preset ?? 'software', saved = configFor(info, scope).preset ?? 'software';
+  return <div className="seats-preset" role="group" aria-label={t('团队预设')} data-preset={chosen}>
+    <span>{t('团队预设')}</span>
+    {PRESETS.map(preset => <button key={preset.id} type="button" className="seats-btn is-small" aria-pressed={chosen === preset.id} disabled={saving}
+      data-preset-choice={preset.id} onClick={() => setConfig({ ...config, preset: preset.id })}>{t(preset.title)}</button>)}
+    {chosen !== saved && <span className="seats-preset-note" role="status">{t('保存后改用「{preset}」的默认团队；已改过的角色设置保留。',
+      { preset: t(PRESETS.find(preset => preset.id === chosen)!.title) })}</span>}
+  </div>;
+}
+
 function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole; lead?: boolean; changed: boolean }) {
   const { over } = state.drag;
   const { menu, openMenu } = state.popup;
   const { slotState, stateMark } = seatControls(state);
   const id = role.id, mark = slotState(id), custom = role.source === 'custom';
   const duty = custom ? role.duty : t(role.detail || role.duty);
-  const output = role.outputs && t('产出：{outputs}', { outputs: custom ? role.outputs : t(role.outputs) });
+  // A defined role shows its permissions where the old output line was.
+  const output = role.definition ? toolSummary(role.definition.tools) : role.outputs && t('产出：{outputs}', { outputs: custom ? role.outputs : t(role.outputs) });
   const specialties = id === 'developer' ? state.draft.roles.filter(item => item.source === 'library' && item.kind === 'author').map(roleName) : [];
   const specialtyCount = specialties.length === 1 ? t('专长 1') : t('专长 {count}', { count: specialties.length });
   const specialtyNames = specialties.join(roleSeparator());
@@ -765,6 +797,7 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
         {specialties.length > 0 && <span className="seats-tag" title={specialtyNames} role="group" tabIndex={0}
           aria-label={`${specialtyCount} · ${specialtyNames}`} data-role-detail>{specialtyCount}</span>}
         {custom && <span className="seats-tag">{t('项目角色')}</span>}
+        <RetiredTag state={state} role={role} stop />
         {lead && <span className="seats-tag seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
         {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor
           aria-pressed={!!state.draft.config.conductor} disabled={state.draft.saving}
@@ -800,6 +833,7 @@ function TeamChart({ state }: DialogPart) {
     {lead && <><div className="seats-chart-link" aria-hidden="true" />
       <TeamCard state={state} role={lead} lead changed={changed.includes(lead.id)} /><div className="seats-chart-bus" aria-hidden="true" /></>}
     {!state.draft.config.conductor && <p className="seats-mode-note" role="status">{t('指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。')}</p>}
+    <PresetChoice state={state} />
     <div className={`seats-team-grid${state.draft.config.conductor ? '' : ' is-unavailable'}${drag ? ' is-reordering' : ''}`}
       aria-disabled={!state.draft.config.conductor || undefined} onPointerDown={onPointerDown} onClickCapture={onClickCapture}>
       {shown.map(role => <div key={role.id} className={`seats-team-slot${drag?.id === role.id ? ' drag-placeholder' : ''}`} data-role-slot={role.id}>

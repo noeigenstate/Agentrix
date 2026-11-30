@@ -91,5 +91,7 @@ test('the appearance smoke measures both themes under the GUI lock', () => {
   const smoke = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'question-appearance-smoke.mjs'), 'utf8');
   assert.match(smoke, /withGuiLock\('question-appearance'/);
   assert.match(smoke, /THEMES = \['mono', 'light'\]/);
-  assert.match(smoke, /AGENTRIX_DATA_DIR: profile/);
+  assert.match(smoke, /runNativeQuestion\(theme, output, inspectQuestion\)/);
+  const fixture = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'native-question-smoke.mjs'), 'utf8');
+  assert.match(fixture, /AGENTRIX_DATA_DIR: profile/);
 });

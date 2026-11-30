@@ -119,19 +119,19 @@ test('native launch has only its mode sentence and a conductor reads one rendere
 
 test('a running Claude or Codex launch keeps the guide and seats it was given while new launches use the accepted settings', t => {
   const f = fixture(t);
-  assert.deepEqual(f.save({ researcher: { model: 'haiku', effort: 'high' } }), { ok: true });
+  assert.deepEqual(f.save({ architect: { model: 'haiku', effort: 'high' } }), { ok: true });
   const claude = f.launch('claude'), codex = f.launch('codex', 'codex');
   const latest = f.store.seatsInfo(f.project.id);
-  const roles = { researcher: { model: 'opus', effort: 'high' } };
+  const roles = { architect: { model: 'opus', effort: 'high' } };
   assert.deepEqual(f.store.setRouting('project', f.project.id, { conductor: true, roles }, latest.routing.digest), { ok: true });
-  assert.equal(f.store.dispatchSeats(f.project.id).researcher.model, 'opus');
+  assert.equal(f.store.dispatchSeats(f.project.id).architect.model, 'opus');
   for (const [agent, started] of [['claude', claude], ['codex', codex]]) {
     const pinned = f.launch(agent, agent);
     assert.deepEqual(pinned.guide, started.guide);
-    assert.equal(pinned.seatsMap.researcher.model, 'haiku');
+    assert.equal(pinned.seatsMap.architect.model, 'haiku');
     assert.equal(fs.readFileSync(pinned.guide.path, 'utf8'), started.guide.text);
   }
-  assert.match(f.launch('new', 'codex').guide.text, /^\| researcher \|.*\| opus · high \|/m);
+  assert.match(f.launch('new', 'codex').guide.text, /^\| architect \|.*\| opus · high \|/m);
 });
 
 test('a launch restores a changed read-only rendered guide at the same path', t => {
@@ -153,7 +153,7 @@ test('switching a running local Claude from native to conductor gives the seats 
   terminal.session.toldSeats = 'Seats from the previous conversation in this terminal.';
   terminal.startSkillSession(f.project, terminal.session);
   assert.match(terminal.writes[0], /in native mode/);
-  const roles = { researcher: { model: 'haiku', effort: 'high' } };
+  const roles = { architect: { model: 'haiku', effort: 'high' } };
   assert.deepEqual(f.saveProject(roles), { ok: true });
   terminal.refreshRoutingNotes();
   terminal.refreshRoutingNotes();
@@ -162,12 +162,12 @@ test('switching a running local Claude from native to conductor gives the seats 
   assert.doesNotMatch(note, /the owner changed model routing/);
   assert.ok(guidePath);
   assert.equal(fs.realpathSync.native(path.dirname(guidePath)), fs.realpathSync.native(f.store.renderedDir));
-  assert.match(fs.readFileSync(guidePath, 'utf8'), /^\| researcher \|.*\| haiku /m);
+  assert.match(fs.readFileSync(guidePath, 'utf8'), /^\| architect \|.*\| haiku /m);
   assert.equal(terminal.nextPromptNote(), null);
   for (const model of ['opus', 'haiku']) {
-    assert.deepEqual(f.saveProject({ researcher: { ...roles.researcher, model } }), { ok: true });
+    assert.deepEqual(f.saveProject({ architect: { ...roles.architect, model } }), { ok: true });
     terminal.refreshRoutingNotes();
-    assert.match(terminal.nextPromptNote(), new RegExp(`the owner changed model routing.*\\(researcher\\): ${model}`));
+    assert.match(terminal.nextPromptNote(), new RegExp(`the owner changed model routing.*\\(architect\\): ${model}`));
     terminal.refreshRoutingNotes();
     assert.equal(terminal.nextPromptNote(), null);
   }
@@ -178,9 +178,9 @@ test('idle shells rewrite the startup note once per changed mode or routing and 
   terminal.refreshRoutingNotes();
   assert.equal(terminal.writes.length, 1);
   assert.match(terminal.writes[0], /in native mode/);
-  const roles = { researcher: { model: 'haiku', effort: 'high' } };
+  const roles = { architect: { model: 'haiku', effort: 'high' } };
   for (const [index, model] of ['haiku', 'opus'].entries()) {
-    assert.deepEqual(f.saveProject({ researcher: { ...roles.researcher, model } }), { ok: true });
+    assert.deepEqual(f.saveProject({ architect: { ...roles.architect, model } }), { ok: true });
     terminal.refreshRoutingNotes();
     terminal.refreshRoutingNotes();
     assert.equal(terminal.writes.length, index + 2);
@@ -190,7 +190,7 @@ test('idle shells rewrite the startup note once per changed mode or routing and 
     const guidePath = /read and follow (.*?\/routing\/rendered\/[a-f0-9]{32}\.md)\./.exec(note)?.[1];
     assert.ok(guidePath);
     assert.equal(fs.realpathSync.native(path.dirname(guidePath)), fs.realpathSync.native(f.store.renderedDir));
-    assert.match(fs.readFileSync(guidePath, 'utf8'), new RegExp(`^\\| researcher \\|.*\\| ${model} `, 'm'));
+    assert.match(fs.readFileSync(guidePath, 'utf8'), new RegExp(`^\\| architect \\|.*\\| ${model} `, 'm'));
   }
 });
 

@@ -8,6 +8,7 @@ const os = require('node:os');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
+const { Worker } = require('node:worker_threads');
 const { setTimeout: delay } = require('node:timers/promises');
 const { run, argumentsOf, commandOf, briefOf } = require('../integration/dispatch.cjs');
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
@@ -92,6 +93,33 @@ function options(cwd, extra = []) {
     '--cwd', cwd, '--brief', 'brief.md', '--out', 'answer.md', ...extra]);
 }
 
+test('twenty concurrent board registrations retry repeated Windows sharing failures without leaving temporary files', async t => {
+  const { repo } = await lab(t);
+  const team = projectTeam(repo, true);
+  const script = `
+    const { workerData } = require('node:worker_threads');
+    const fs = require('node:fs');
+    const { projectTeam } = require(workerData.module);
+    const rename = fs.renameSync;
+    let failures = 6;
+    fs.renameSync = (from, to) => {
+      if (from.endsWith(workerData.id + '.tmp') && failures-- > 0) throw Object.assign(new Error('Sharing violation'), { code: 'EPERM' });
+      return rename(from, to);
+    };
+    const { cwd, id } = workerData;
+    projectTeam(cwd).register({ cwd, title: 'Board fixture', role: '执行', model: 'gpt-test', agent: 'codex', allow: [] }, id);
+  `;
+  const module = require.resolve('../electron/features/team/team.cjs');
+  const results = await Promise.all(Array.from({ length: 20 }, () => {
+    const worker = new Worker(script, { eval: true, workerData: { cwd: repo, id: randomUUID(), module } });
+    return once(worker, 'exit');
+  }));
+  assert.ok(results.every(([code]) => code === 0));
+  const names = await fs.readdir(team.board);
+  assert.equal(names.length, 20);
+  assert.ok(names.every(name => name.endsWith('.json')));
+});
+
 test('local dispatch leaves the team board and inbox without creating legacy records', async t => {
   const f = await lab(t);
   const running = await start(f, { answer: 'Done.\n\n## Findings for the ledger\n\n- Record this finding.\n' });
@@ -127,7 +155,7 @@ test('board registration retries sharing errors and cleans up a failed temporary
     attempts = 0;
     persistent = true;
     assert.throws(() => team.register(options(f.repo), randomUUID()), { code: failure });
-    if (failure === 'EPERM') assert.ok(attempts > 1 && attempts <= 6);
+    if (failure === 'EPERM') assert.equal(attempts, 11);
     else assert.equal(attempts, 1);
     assert.deepEqual(await fs.readdir(team.board), []);
   }

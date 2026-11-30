@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowCounterClockwise, DotsSixVertical, X } from '@phosphor-icons/react';
+import { ArrowCounterClockwise, DotsSixVertical, Terminal as TerminalIcon, X } from '@phosphor-icons/react';
 import { BackgroundPane, SubagentPane } from '../agents/SubagentPane';
 import { closeSplit, isBackgroundCall, splitsOf, useSplits } from '../agents/subagent-splits.ts';
-import { AgentLauncher } from './AgentLauncher';
+import { LeadStart } from './LeadStart';
 import { TerminalPane } from './TerminalPane';
 import { LeadSync } from './lead-sync';
+import { FolderTrust } from './folder-trust.ts';
 import { terminalInUse, visibleTerminals } from './terminal-visibility.ts';
 import { ReadingView } from '../reading/ReadingView';
-import { readingShown, setReading, syncReading, useTerminalChoice } from '../reading/reading-mode';
+import { readingShown, syncReading, useRawTerminals } from '../reading/reading-mode';
 import { NativePathNote } from '../native-session/NativePathNote';
 import { NativeToast } from '../native-session/NativeToast';
 import { NativeSessionView } from '../native-session/NativeSessionView';
@@ -61,10 +62,13 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
   // A last row that is not full gives its unused cells to the last split, so the grid never shows an unfilled area (the grid colour) beside it.
   const spare = cells % columns ? columns - (cells % columns) : 0;
   const selected = terminalInUse(visible, activeId)?.id ?? null;
-  const launcherTerminal = terminals.find(terminal => !terminal.sessionId || terminal.status === 'exited') ?? terminals[0];
+  // A small card's start takes a free pane that is not the owner's own terminal, else opens a split of its own (`split`).
+  const launcherTerminal = terminals.find(terminal => !terminal.ownerShell && (!terminal.sessionId || terminal.status === 'exited')) ?? terminals[0];
   const runningCount = terminals.filter(terminal => terminal.sessionId && terminal.status !== 'exited' && terminal.status !== 'stopped').length;
   const openTerminal = (id: string) => { setActiveId(id); if (!focused) onExpand(); };
-  const raw = useTerminalChoice();
+  // What the reading view offers when the CLI needs the command line: a terminal of the owner's own, as 新建终端并分屏 opens.
+  const newTerminal = async () => { const id = await onAction(window.agentrix.addTerminal(project.id, true)); if (id) openTerminal(id); };
+  const raw = useRawTerminals();
   useEffect(() => { terminals.forEach(syncReading); }, [terminals, raw]);
   // A window opened (or reloaded) onto a native session that runs asks once for it; terminals with a pty have none.
   useEffect(() => { for (const terminal of terminals) if (!terminal.sessionId) ensureNativeSession(terminal.id); }, [terminals]);
@@ -88,6 +92,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
       const name = `${project.name} ${terminal.title}`;
       return <div key={terminal.id} className={`terminal-slot ${reorder.drag?.id === terminal.id ? 'drag-placeholder' : ''}`} data-terminal-slot={terminal.id} style={{ display: visibleIds.has(terminal.id) ? undefined : 'none' }}>
       <LeadSync projectId={project.id} terminal={terminal} onError={onError} />
+      <FolderTrust root={project.path} terminal={terminal} />
       <section className={`terminal-split ${selected === terminal.id ? 'is-active-terminal' : ''} ${reorder.drag?.id === terminal.id ? 'drag-source' : ''} ${reorder.drag?.targetId === terminal.id ? 'drop-target' : ''}`} data-terminal-id={terminal.id} data-session-id={terminal.sessionId || ''} data-codex-active={terminal.cliActive} aria-label={name} onPointerDownCapture={() => setActiveId(terminal.id)} onFocusCapture={() => setActiveId(terminal.id)}>
         {/* Only with several splits, and only while the pointer or the keyboard is in one: its drag grip (splits are reordered by it), restart and close, in its corner. */}
         {multiple && <div className="terminal-split-tools">
@@ -96,17 +101,25 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
           <button className="icon-button" title={t('关闭此终端')} aria-label={t('关闭 {name}', { name })} onClick={() => void onAction(window.agentrix.closeTerminal(terminal.id))}><X size={13} /></button>
         </div>}
         <WithHandoff terminal={terminal}>{handoff => <div className="terminal-split-body" data-reading={reading || native || !!terminal.agentStarting}>
-          {reading && <ReadingView projectId={project.id} terminal={terminal} remote={project.kind === 'ssh'} visible={projectVisible && visibleIds.has(terminal.id)} autoFocus={projectVisible && focused && selected === terminal.id} active={selected === terminal.id} handoff={handoff} onShowTerminal={() => setReading(terminal.id, false)} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
+          {reading && <ReadingView projectId={project.id} terminal={terminal} remote={project.kind === 'ssh'} visible={projectVisible && visibleIds.has(terminal.id)}
+            autoFocus={projectVisible && focused && selected === terminal.id} active={selected === terminal.id} handoff={handoff}
+            projectPath={project.path} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
           {/* A change of run mode on its way to a terminal card, and the note of a path that did not go as chosen; the native view draws its own line and question. */}
           <NativePathNote terminalId={terminal.id} terminalActive={!!terminal.sessionId} switchState={terminal.switchState}
-            sessionId={terminal.nativeRuntimeSessionId ?? null} onOpenPrevious={setActiveId} />
+            sessionId={terminal.nativeRuntimeSessionId ?? null} />
           {terminal.sessionId ? <TerminalPane id={terminal.id} sessionId={terminal.sessionId} agent={terminal.agent}
             agentActive={terminal.cliActive} agentStartedAt={terminal.agentStartedAt} installedVersion={terminal.agent ? agents?.[terminal.agent]?.version : null}
             queue={terminal.cliState?.queue ?? 0} fontSize={fontSize} focused={focused && selected === terminal.id && !reading && !terminal.agentStarting}
             onError={onError} onOpenLink={(_id, target) => onOpenLink(project.id, target)} remote={project.kind === 'ssh'} />
             : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} switchState={terminal.switchState} handoff={handoff} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />
-            // The card's launcher: a local project picks its agent here; an SSH project offers Codex (it runs on the other computer) and a plain terminal.
-            : reading ? null : <AgentLauncher terminalId={terminal.id} projectId={project.id} kind={project.kind} onAction={onAction} onOpenTerminal={openTerminal} />}
+            : reading ? null
+            // The owner's own terminal is only ever a terminal: with no shell yet it offers to open one, never the orchestrator's CLI.
+            : terminal.ownerShell ? <div className="lead-start"><div className="lead-start-actions">
+              <button type="button" className="text-button" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}><TerminalIcon size={13} />{t('打开终端')}</button>
+            </div></div>
+            // No session yet: the orchestrator seat's CLI starts here once this split is the one in use of an expanded project, or on the owner's first touch.
+            : <LeadStart terminalId={terminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={projectVisible && focused && selected === terminal.id}
+              onAction={onAction} onOpenTerminal={openTerminal} onNewTerminal={() => void newTerminal()} />}
           {projectVisible && visibleIds.has(terminal.id) && roleNotice?.terminalId === terminal.id
             && <NativeToast text={roleNotice.message} onDismiss={roleNotice.dismiss} onShown={roleNotice.onShown} />}
         </div>}</WithHandoff>
@@ -116,8 +129,11 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
     {views.map((view, index) => <div key={`${view.terminalId}/${view.callId}`} className="subagent-slot" style={index === views.length - 1 && spare ? { gridColumn: `span ${spare + 1}` } : undefined}>
       {isBackgroundCall(view.callId)
         ? <BackgroundPane terminal={records.get(view.terminalId)} callId={view.callId} onClose={() => closeSplit(view.terminalId, view.callId)} />
-        : <SubagentPane terminalId={view.terminalId} callId={view.callId} projectId={project.id} onClose={() => closeSplit(view.terminalId, view.callId)} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
+        : <SubagentPane terminal={records.get(view.terminalId)} terminalId={view.terminalId}
+          callId={view.callId} projectId={project.id} onClose={() => closeSplit(view.terminalId, view.callId)} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
     </div>)}
-    {!focused && !visible.length && <AgentLauncher terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} onAction={onAction} onOpenTerminal={openTerminal} runningCount={runningCount} onExpand={onExpand} />}
+    {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner touches one. */}
+    {!focused && !visible.length && <LeadStart key={launcherTerminal.id} terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split
+      onAction={onAction} onOpenTerminal={openTerminal} onNewTerminal={() => void newTerminal()} runningCount={runningCount} onExpand={onExpand} />}
   </div>;
 }

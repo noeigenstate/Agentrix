@@ -111,12 +111,12 @@ test('a Select option\'s description is its own element, not part of the option\
   assert.equal(row.props.title, 'Name\nDetail');
 });
 
-test('no selected-row override touches the reading view or the Agent tab rows, and the launcher no longer calls text-3 the darker', () => {
+test('no selected-row override touches the reading view or the Agent tab rows, and the lead start never calls text-3 the darker', () => {
   assert.ok(selectedRows.length > 0);
   assert.deepEqual(selectedRows.filter(({ selector }) => /\.reading-command|\.activity-call-rows/.test(selector)), []);
-  const css = readCss('src/features/terminal/agent-launcher.css');
+  const css = readCss('src/features/terminal/lead-start.css');
   assert.deepEqual(css.declarations.filter(({ selector, property, value }) =>
-    selector.endsWith('.agent-launcher-agent small') && property === 'color' && value === 'var(--text-3)'), []);
+    selector.startsWith('.lead-start') && property === 'color' && value === 'var(--text-3)'), []);
 });
 
 test('the busy card composer: the hint fits from the row, not from the textarea own (content-sized) width, and a short rung shows at card widths', t => {

@@ -87,7 +87,7 @@ function dialog(t, info, frame) {
   return render;
 }
 
-const inline = new Set(['RoutingTabs', 'MenuHeader', 'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart',
+const inline = new Set(['RoutingTabs', 'MenuHeader', 'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'PresetChoice', 'RetiredTag',
   'ModelPalette', 'DialogMenu', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview',
   'RoleTextFields', 'RoleModel', 'ProviderMark', 'PathText']);
 const childrenOf = node => inline.has(node.type?.name) ? node.type(node.props) : node.props.children;

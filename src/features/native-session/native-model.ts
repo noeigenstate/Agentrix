@@ -3,19 +3,20 @@
 //
 // The payload fields read here (the contract fixes the envelope and the event types, not these; native-words.ts reads the item content):
 //   item.upsert  kind, status, content (content.discarded: a stream a newer message replaced)     item.delta  channel (text|output|plan; a reasoning summary is no part of the model), text
-//   turn.diff    diff                              plan.updated  explanation, steps[{ step|text|title, status }]
 //   request.opened  requestId, kind, blocking, title, preview, questions[{ id, header, question, options[{ label, description }], multiSelect, isSecret }]
 //   session.state  state, reason     input.receipt  clientMessageId, status     path.changed  previous, selected, reason
 //   turn.completed  status, error, terminalReason, message, durationMs, costUsdMicros, costEstimated, tokens (how the provider says the turn ended)
 //   error  code, message, willRetry     switch.updated  a SwitchState (the whole payload)     limits.updated  providerStatus, notice { code, message, resetsAtMs }
 //   context.compacting  active     context.compacted  trigger, preTokens, postTokens     item.dropped  bytes  (the last two become a line of the conversation: native-notices.ts)
-// usage.updated and routing.updated are not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
+//   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under)
+// turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs).
+// usage.updated is not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
 // the provider's own notice that a limit was reached is kept, to be said in the conversation.
 import type { AgentEvent, AgentProvider, LimitsPayload, SwitchState, TokenCounts } from '../../shared/agent-events';
 
 export type Payload = Record<string, unknown>;
 export type NativeItem = {
-  id: string; kind: string; status: string | null; content: Payload; turnId: string | null; at: number | null;
+  id: string; kind: string; status: string | null; content: Payload; turnId: string | null; at: number | null; model: string | null;
   // Streamed pieces; a completed snapshot that carries its own text replaces them.
   deltas: { text: string; output: string; plan: string };
 };
@@ -31,7 +32,6 @@ export type NativeModel = {
   session: { state: string; reason: string | null } | null;
   turn: { running: boolean; status: string | null; error: string | null; end: TurnEnd | null };
   order: string[]; items: Record<string, NativeItem>; requests: NativeRequest[]; receipts: Record<string, string>;
-  diff: string | null; plan: { explanation: string | null; steps: { text: string; status: string | null }[] } | null;
   path: { previous: string | null; selected: string; reason: string | null; at: number } | null;
   error: { code: string | null; message: string; willRetry: boolean } | null;
   // What the provider said about its allowance: whether it rejects, and the notice that a limit was reached (null while it says none).
@@ -40,12 +40,14 @@ export type NativeModel = {
   switchState: SwitchState | null;
   // The context is being compacted now (live events only: a replayed one is over).
   compacting: boolean;
+  // The model routing last said speaks (null until it says), which the items begun after it keep.
+  model: string | null;
 };
 
 export const emptyModel = (): NativeModel => ({
   identity: null, lastSequence: null, refused: [], session: null, turn: { running: false, status: null, error: null, end: null },
-  order: [], items: {}, requests: [], receipts: {}, diff: null, plan: null, path: null, error: null,
-  limits: null, switchState: null, compacting: false,
+  order: [], items: {}, requests: [], receipts: {}, path: null, error: null,
+  limits: null, switchState: null, compacting: false, model: null,
 });
 
 const SEND_STATES = new Set(['starting', 'idle', 'running', 'waiting']);
@@ -74,7 +76,7 @@ function touch(draft: NativeModel, event: AgentEvent, kind: string): NativeItem 
   if (!id) return null;
   const known = draft.items[id];
   if (!known) draft.order.push(id);
-  return known ?? { id, kind, status: null, content: {}, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, deltas: { text: '', output: '', plan: '' } };
+  return known ?? { id, kind, status: null, content: {}, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, model: draft.model, deltas: { text: '', output: '', plan: '' } };
 }
 
 function upsert(draft: NativeModel, event: AgentEvent, payload: Payload) {
@@ -102,7 +104,7 @@ function delta(draft: NativeModel, event: AgentEvent, payload: Payload) {
 function note(draft: NativeModel, event: AgentEvent, kind: string, content: Payload) {
   const id = `notice:${event.sequence}`;
   draft.order.push(id);
-  draft.items[id] = { id, kind, status: 'completed', content, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, deltas: { text: '', output: '', plan: '' } };
+  draft.items[id] = { id, kind, status: 'completed', content, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, model: draft.model, deltas: { text: '', output: '', plan: '' } };
 }
 
 function handle(draft: NativeModel, event: AgentEvent) {
@@ -114,16 +116,10 @@ function handle(draft: NativeModel, event: AgentEvent) {
       if (OVER_STATES.has(state)) { draft.requests = []; draft.compacting = false; }
       break;
     }
-    // A new turn starts with no plan and no diff: the last turn's are not this one's.
-    case 'turn.started': draft.turn = { running: true, status: null, error: null, end: null }; draft.error = null; draft.plan = null; draft.diff = null; break;
+    case 'turn.started': draft.turn = { running: true, status: null, error: null, end: null }; draft.error = null; break;
     case 'turn.completed': draft.turn = { running: false, status: text(payload.status), error: text(payload.error), end: endOf(payload) }; draft.compacting = false; break;
     case 'item.upsert': upsert(draft, event, payload); break;
     case 'item.delta': delta(draft, event, payload); break;
-    case 'turn.diff': draft.diff = text(payload.diff) ?? text(payload.text); break;
-    case 'plan.updated': draft.plan = {
-      explanation: text(payload.explanation),
-      steps: objects(payload.steps).map(step => ({ text: text(step.step) ?? text(step.text) ?? text(step.title) ?? '', status: text(step.status) })),
-    }; break;
     case 'request.opened': {
       const id = text(payload.requestId);
       if (id && !draft.requests.some(request => request.id === id)) draft.requests.push({
@@ -143,6 +139,8 @@ function handle(draft: NativeModel, event: AgentEvent) {
         ...(notice.action === 'check-console' ? { action: 'check-console' as const } : {}), ...(url ? { url } : {}) } : null };
       break;
     }
+    // The same reading as the usage meter's (electron/features/native-session/agent-usage.cjs): what was observed, else what is in effect.
+    case 'routing.updated': draft.model = text(object(payload.observed).model) ?? text(object(payload.effective).model) ?? draft.model; break;
     case 'context.compacting': draft.compacting = payload.active === true && !event.replay; break;
     case 'context.compacted':
       draft.compacting = false;

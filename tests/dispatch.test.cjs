@@ -23,9 +23,11 @@ const { PLAIN_REPLIES } = require('../integration/dispatch.cjs');
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
 const session = '22222222-2222-4222-8222-222222222222';
-const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result'];
+const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result',
+  'reply_owner', 'ask_role', 'reply_role'];
 const checkReuseRule = '- Use check_result before running a check. Skip a rerun only when check.reusable is true. '
   + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.\n';
+const roomReplyRule = '- Reply with reply_owner or reply_role, then keep working.\n';
 const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 
 test('Antigravity routing clears the prior turn and never borrows the configured model', () => {
@@ -277,7 +279,7 @@ test('helper constructs exact Codex/Claude argv and rejects incomplete or ambigu
   const git = shells.flatMap(shell => [`${shell}(git commit *)`, `${shell}(git push *)`, `${shell}(git reset *--hard*)`]);
   assert.deepEqual(commandOf(argumentsOf(['claude', ...base, '--permission', 'acceptEdits'])),
     ['-p', '--model', 'test-model', '--effort', 'high', '--permission-mode', 'acceptEdits', '--allowedTools', shells.join(','),
-      '--disallowedTools', ['EnterPlanMode', ...git].join(','), '--output-format', 'stream-json', '--verbose']);
+      '--disallowedTools', ['EnterPlanMode', 'Agent', 'Task', ...git].join(','), '--output-format', 'stream-json', '--verbose']);
   for (const seat of ['designer', 'developer/frontend', 'a' + '1'.repeat(31) + '/b' + '2'.repeat(23)]) {
     assert.equal(argumentsOf(['codex', ...base, '--seat', seat]).seat, seat);
   }
@@ -369,7 +371,7 @@ test('Codex receives stdin/argv/cwd and reads its rollout for routing and final 
   const log = await fs.readFile(f.out + '.log', 'utf8');
   assert.ok(log.split('\n').filter(Boolean).map(JSON.parse).some(event => event.type === 'turn.completed'));
   const policy = capture.requests.find(request => request.method === 'thread/start').params;
-  assert.equal(policy.sandbox, 'danger-full-access'); assert.equal(policy.approvalPolicy, 'untrusted'); assert.equal(policy.serviceTier, 'fast');
+  assert.equal(policy.sandbox, 'read-only'); assert.equal(policy.approvalPolicy, 'never'); assert.equal(policy.serviceTier, 'fast');
   assert.equal(policy.config.model_reasoning_effort, 'max');
   assert.deepEqual(policy.config.mcp_servers.agentrix_role.args.slice(1, 3), ['mcp-role', start.id]);
   assert.deepEqual(policy.config.mcp_servers.agentrix_role.tools,
@@ -675,15 +677,13 @@ test('Codex 0.170 command and file approvals use raw actions and every path from
     const result = await f.finished;
     assert.equal(result.code, 0, result.stdout);
     const { requests } = JSON.parse(await fs.readFile(f.capture, 'utf8'));
-    const edit = readOnly ? 'decline' : 'accept';
-    assert.deepEqual(requests.filter(row => /^request-/.test(row.id)).map(row => row.result.decision), [
+    assert.deepEqual(requests.filter(row => /^request-/.test(row.id)).map(row => row.result.decision), readOnly ? Array(18).fill('decline') : [
       'accept', 'decline', 'decline', 'accept', 'decline', 'accept', 'decline', 'accept', 'decline',
-      edit, 'decline', 'decline', edit, edit, 'decline', 'decline', 'decline', 'decline',
+      'accept', 'decline', 'decline', 'accept', 'accept', 'decline', 'decline', 'decline', 'decline',
     ]);
-    assert.deepEqual(f.events.at(-1).refused.map(item => item.reason), [
-      'git_forbidden', 'git_forbidden', 'invalid_command', 'git_forbidden', 'invalid_command',
-      ...(readOnly ? Array(9).fill('read_only') : ['outside_scope', 'outside_worktree',
-        'outside_scope', 'outside_worktree', 'outside_worktree', 'invalid_path']),
+    assert.deepEqual(f.events.at(-1).refused.map(item => item.reason), readOnly ? Array(18).fill('read_only') : [
+      'git_forbidden', 'git_forbidden', 'invalid_command', 'git_forbidden', 'invalid_command', 'outside_scope', 'outside_worktree',
+      'outside_scope', 'outside_worktree', 'outside_worktree', 'invalid_path',
     ]);
   }
 });
@@ -692,7 +692,7 @@ test('a detached Codex role declines ungranted operations immediately and record
   const request = { method: 'item/commandExecution/requestApproval', params: { command: 'git push --token=synthetic-secret', itemId: 'asked' } };
   const declined = id => ({ notify: { method: 'item/completed', params: { item: { id, type: 'commandExecution', status: 'declined', command: 'npm test' } } } });
   const permissions = { method: 'item/permissions/requestApproval', params: { isBlocking: false, itemId: 'asked', permissions: { network: {} } } };
-  const f = await fixture(t, [...codex, { request }, { request: permissions }, declined('asked'), declined('other')], { detached: true });
+  const f = await fixture(t, [...codex, { request }, { request: permissions }, declined('asked'), declined('other')], { detached: true, readOnly: false });
   const result = await f.finished;
   assert.equal(result.code, 0);
   assert.match(result.stdout, /requires owner approval; declining/);
@@ -1258,6 +1258,7 @@ test('small role briefs trim context by permission and preserve the default byte
   const withoutSharedRules = options => render(options).toString()
     .replace(`\n\n${PLAIN_REPLIES}\n\n# Task`, '\n\n# Task')
     .replace(checkReuseRule, '')
+    .replace(roomReplyRule, '')
     .replace(/^- Skip a named skill.*\n/m, '').replace(/^- Never ask the user\.[\s\S]*?(?=^- Report )/m, '');
   assert.deepEqual([read, write].map(options => createHash('sha256').update(withoutSharedRules(options)).digest('hex')),
     ['55aa1c885d0fde96810e9daf725c6dab144adaa7eba55b65c0b0a5b230226e4f', '8546a2961f014ffbf6b5a85ae682829468a582e9dbfca19810cc3943ae92dd36']);
@@ -1291,6 +1292,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
       assert.match(text, /same account and permissions as the orchestrator and can access the network/);
       assert.match(text, /Do not commit, push, or run git reset --hard. Do not change files outside the project/);
       assert.ok(text.includes(checkReuseRule));
+      assert.ok(text.includes(roomReplyRule));
       assert.match(text, /^- Never ask the user\. Finish independent work\. Record exact refusals in finish_role\.needsApproval\./m);
       assert.match(text, /Decide implementation.+one line.+smaller.+other/);
       assert.match(text, /(?:options.+effects.+recommendation.+finish_role\.needsDecision|finish_role\.needsDecision.+options.+effects.+recommendation)/);

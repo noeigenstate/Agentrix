@@ -6,14 +6,16 @@ const { rankByName } = require('./seat-rules.mjs');
 const { cleanConfig, resolveTeam, validateTeam } = require('./team-roles.cjs');
 
 const ROUTING_PATH = '.agentrix/routing.json';
-const MAX_BYTES = 32 * 1024;
+const MAX_BYTES = 512 * 1024;
 const FORMAT = 'agentrix-routing';
 const hash = (...parts) => {
   const digest = createHash('sha256');
   for (const part of parts) digest.update(part);
   return digest.digest('hex');
 };
-const invalid = (code, digest, raw) => ({ digest, raw, error: { code, message: code } });
+const invalid = (code, digest, raw, { role, field } = {}) => ({
+  digest, raw, error: { code, message: code, ...(role && { role }), ...(field && { field }) },
+});
 const refusal = code => ({ ok: false, code, message: code });
 
 function canonicalJSON(document) {
@@ -24,7 +26,7 @@ function canonicalJSON(document) {
     if (typeof token === 'string') { chunks.push(token); continue; }
     const { value, depth } = token;
     if (!value || typeof value !== 'object') { chunks.push(JSON.stringify(value)); continue; }
-    if (depth >= 4) tooDeep = true;
+    if (depth >= 5 || depth === 4 && token.definition !== true) tooDeep = true;
     const array = Array.isArray(value), keys = Object.keys(value);
     if (!array) keys.sort();
     chunks.push(array ? '[' : '{');
@@ -32,7 +34,8 @@ function canonicalJSON(document) {
     for (let index = keys.length - 1; index >= 0; index--) {
       const key = keys[index];
       if (key === '__proto__' || key === 'constructor') unsafe = true;
-      pending.push({ value: value[key], depth: depth + 1 });
+      const definition = token.definition || depth === 2 && key === 'definition';
+      pending.push({ value: value[key], depth: depth + 1, definition });
       if (!array) pending.push(JSON.stringify(key) + ':');
       if (index) pending.push(',');
     }
@@ -73,9 +76,11 @@ function parseRouting(bytes, entry, catalog, defaults, { rejectIgnored = false }
     const { config, ignored } = cleanConfig(body, entry, catalog, { stored: true, file: true, rejectIgnored });
     const team = resolveTeam(entry, config, defaults);
     const error = validateTeam(team, entry);
-    return error ? invalid(error.code, digest, raw) : { digest, raw, config, ignored };
+    if (error) return invalid(error.code, digest, raw, error);
+    const legacyCopies = Object.keys(config.roles).filter(id => id.startsWith('x-') && body.roles[id].definition === undefined);
+    return { digest, raw, config, ignored, legacyCopies };
   } catch (error) {
-    return invalid(error.code || 'bad-format', digest, raw);
+    return invalid(error.code || 'bad-format', digest, raw, error);
   }
 }
 
@@ -138,8 +143,8 @@ function readAtRoot(root, entry, catalog, defaults) {
 }
 
 function serializeRouting(config) {
-  const { conductor, order, roles } = config;
-  return JSON.stringify({ format: FORMAT, version: 1, ...(conductor && { conductor: true }), ...(order && { order }), roles }, null, 2) + '\n';
+  const { conductor, order, preset, roles } = config;
+  return JSON.stringify({ format: FORMAT, version: 1, ...(preset && { preset }), ...(conductor && { conductor: true }), ...(order && { order }), roles }, null, 2) + '\n';
 }
 
 function removeStaleTemps(target) {
@@ -190,11 +195,11 @@ function writeRouting(root, config, base, context, beforeRename) {
 
 function reviewRoleState(item) {
   if (!item) return null;
-  const { row, seat } = item, { enabled, fresh, from, name, duty, outputs } = row;
+  const { row, seat } = item, { enabled, fresh, from, name, duty, outputs, definition } = row;
   return {
     enabled, fresh, ...(seat && { model: seat.model, effort: seat.effort }), fast: seat?.fast === true,
     ...(seat?.ultracode === true && { ultracode: true }),
-    ...(from && { from }), ...(row.source === 'custom' && { custom: { name, duty, outputs } }),
+    ...(from && { from }), ...(row.source === 'custom' && { custom: { name, duty, outputs } }), definition,
   };
 }
 
@@ -203,6 +208,10 @@ function diffRole(id, before, after, diff) {
   if (isDeepStrictEqual(oldState, newState)) return null;
   for (const field of ['enabled', 'fresh', 'from', 'model', 'effort', 'fast', 'ultracode']) diff(id, field, oldState?.[field], newState?.[field]);
   for (const field of ['name', 'duty', 'outputs']) diff(id, field, oldState?.custom?.[field], newState?.custom?.[field]);
+  for (const field of Object.keys(newState?.definition ?? oldState.definition)) {
+    const beforeValue = oldState?.definition?.[field], afterValue = newState?.definition?.[field];
+    if (!isDeepStrictEqual(beforeValue, afterValue)) diff(id, 'definition.' + field, JSON.stringify(beforeValue), JSON.stringify(afterValue));
+  }
   let status = 'changed';
   if (!oldState || !oldState.enabled && newState?.enabled) status = 'added';
   else if (!newState || oldState.enabled && !newState.enabled) status = 'removed';
@@ -235,7 +244,7 @@ function reviewFile(file, reason, team, previous, catalog) {
   return { digest, reason, config, changes, roleChanges, flags, ignored };
 }
 
-function routingState(project, file, stored, seen = false) {
+function routingState(project, file, stored, seen = false, acceptedConfig) {
   const id = project?.id, remote = project?.kind === 'ssh';
   const local = id && Object.hasOwn(stored.local || {}, id) ? stored.local[id] : null;
   const trust = id && Object.hasOwn(stored.trust || {}, id) ? stored.trust[id] : null;
@@ -244,7 +253,7 @@ function routingState(project, file, stored, seen = false) {
     if (!remote && (trust || seen)) source.notice = 'file-deleted';
     return { source, config: local };
   }
-  if (file.config && trust?.digest === file.digest && isDeepStrictEqual(file.config, trust.config)) {
+  if (file.config && trust?.digest === file.digest && isDeepStrictEqual(file.config, acceptedConfig === undefined ? trust.config : acceptedConfig)) {
     return { source: { ...source, layer: 'file', state: 'trusted' }, config: file.config };
   }
   const rejected = trust?.rejected === file.digest;

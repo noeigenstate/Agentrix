@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled, timeoutScale } from './wait.mjs';
-import { setMode } from './mode-switch.mjs';
+import { closeLiveTerminal, showLiveTerminal } from './mode-switch.mjs';
 import { guiCodexEnvironment, windowsCodexStandIn } from './gui-codex-env.mjs';
 import { claudeHook, sendClaudeHook, terminalBootstrap } from '../tests/helpers/desktop-task-fixture.mjs';
 
@@ -78,22 +78,24 @@ try {
   await waitFor(async () => (await state()).shellReady, 'isolated plain PowerShell ready');
   const plainSession = (await state()).sessionId;
   await plain.locator('.xterm').evaluate(node => { globalThis.readingPlainXterm = node; });
-  const added = await page.evaluate(id => window.agentrix.addTerminal(id), project.id);
+  const added = await page.evaluate(id => window.agentrix.addTerminal(id, false), project.id);
   assert.ok(added.ok); terminalId = added.value;
+  assert.ok((await page.evaluate(id => window.agentrix.startTerminal(id), terminalId)).ok);
   await waitFor(async () => (await state()).shellReady, 'isolated agent fixture PowerShell ready');
   const terminal = page.locator(`[data-terminal-id="${terminalId}"]`);
   const composer = terminal.locator('.reading-composer textarea'), palette = terminal.getByRole('listbox');
   const reading = () => composer.waitFor({ state: 'visible' });
-  const raw = () => composer.waitFor({ state: 'detached' });
-  const showReading = async () => { await setMode(page, project.name, 'reading', { terminalId }); await reading(); };
-  const showRaw = async () => { await setMode(page, project.name, 'terminal', { terminalId }); await raw(); };
+  const showReading = async () => { await closeLiveTerminal(page, terminalId); await reading(); };
+  const showRaw = () => showLiveTerminal(page, terminalId);
   // A normal shell prompt reports the agent's exit. Keep this fixture active without launching a CLI, and let
   // PowerShell read at the cursor the idle frame supplies. A truly empty return invokes PowerShell's PS> fallback,
   // so return one blank that overwrites the frame's blank after ❯ instead of drawing a second prompt below it.
   const fixturePrompt = ". '" + path.join(root, 'scripts/reading-smoke-fixture.ps1').replace(/'/g, "''") + "'";
   await write(fixturePrompt + "; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r");
   await waitFor(async () => (await state()).cliActive && (await state()).agent === 'claude', 'authenticated Claude fixture');
-  await showReading(); // The activity pane follows the selected split; the first plain shell is still selected.
+  await showReading();
+  if (!await page.locator('.focus-mode').count()) await card.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
+  await composer.focus(); // The activity pane follows the selected split.
   const claudeQuota = page.locator('.activity-pane').getByRole('region', { name: 'Claude', exact: true });
   await claudeQuota.waitFor();
   const limitValues = () => claudeQuota.locator('.activity-limit > b').allTextContents();
@@ -532,10 +534,11 @@ try {
         if (performance.now() - begin >= 1000) { clearInterval(timer); resolve(clicks); }
       }, 25);
     }), terminalId);
-    assert.ok(lingeringClicks > 0, `${label}: the lingering Stop button was clicked at least once (${lingeringClicks})`);
     assert.deepEqual((await writes()).filter(item => item.data === '\x1b'), [], `${label}: a click on the lingering Stop button writes no Esc`);
     console.log(`${label}: clicks on the lingering Stop button after the round: ${lingeringClicks}`);
     const samples = await page.evaluate(() => { clearInterval(window.agentrixComposerSamples.timer); return window.agentrixComposerSamples.samples; });
+    assert.ok(samples.some(sample => sample.interrupt === 'enabled'), `${label}: Stop was available during work`);
+    assert.ok(['disabled', 'absent'].includes(samples.at(-1)?.interrupt), `${label}: Stop is unavailable after the round`);
     const summary = {};
     for (const field of ['placeholder', 'textareaDisabled', 'interrupt', 'sendDisabled', 'composerClass', 'composerHeight', 'textareaHeight']) {
       const transitions = {}; let flips = 0;

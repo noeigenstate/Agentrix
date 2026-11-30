@@ -534,7 +534,7 @@ test('role timing follows the engine across delayed queries, running roles, stop
   }
 });
 
-test('wait_roles selects running roles, returns on the first ending across folders and supports a timeout', async t => {
+test('SSH wait_roles keeps its default and limit and returns on the first ending across folders', async t => {
   const { env, folder } = session(t, 'conductor');
   const firstEnded = Promise.withResolvers();
   let next = 0;
@@ -548,7 +548,7 @@ test('wait_roles selects running roles, returns on the first ending across folde
     } else assert.ok(['0', '2', '540'].includes(args.at(-1)));
     return runningEvent(id);
   });
-  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run, ssh: true });
   assert.deepEqual(await tools.wait_roles(), []);
   const request = { seat: 'developer', title: 'Inspect', brief: 'Read the code', readOnly: true };
   await tools.start_role(request);
@@ -566,6 +566,7 @@ test('wait_roles selects running roles, returns on the first ending across folde
   for (const options of [{ seconds: 2 }, { ids: ['run-2', 'run-2'], seconds: 540 }]) {
     const remaining = await tools.wait_roles(options);
     assert.deepEqual(remaining.map(({ id, state }) => [id, state]), [['run-2', 'running']]);
+    assert.equal(remaining.advice, undefined);
     assert.equal(fake.calls.at(-1).at(-1), String(options.seconds));
   }
   const [settled] = await tools.wait_roles({ ids: ['run-1', 'run-2'] });
@@ -574,6 +575,49 @@ test('wait_roles selects running roles, returns on the first ending across folde
   assert.deepEqual(await tools.wait_roles({ ids: [] }), []);
   await assert.rejects(tools.wait_roles({ ids: ['other'] }), /No role run other in this conversation/);
   await assert.rejects(tools.wait_roles({ seconds: 541 }), /between 0 and 540/);
+});
+
+test('local wait_roles checks immediately by default and sends capped or idle wait advice over MCP', async t => {
+  const { env, folder } = session(t, 'conductor');
+  const fake = engine(args => args.includes('--detach') ? startEvent('run-1') : runningEvent('run-1'));
+  const roles = createRoleTools({ env, cwd: folder, engine: fake.run, tempRoot: folder });
+  await roles.tools.start_role({ seat: 'developer', title: 'Inspect', brief: 'Read', readOnly: true });
+  assert.equal((await roles.tools.wait_roles())[0].state, 'running');
+  assert.equal(fake.calls.at(-1).at(-1), '0');
+  const idle = await roles.tools.wait_roles({ seconds: 2 });
+  assert.equal(fake.calls.at(-1).at(-1), '2');
+  assert.equal(idle.advice, 'End your turn now; Agentrix will wake you when a role finishes or waits.');
+
+  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'wait_roles', arguments: { seconds: 240 } } };
+  const output = new PassThrough();
+  let reply;
+  output.on('data', bytes => { reply = JSON.parse(bytes); });
+  await serve({ roles, input: PassThrough.from([JSON.stringify(request) + '\n']), output });
+  const [rows, advice] = reply.result.content.map(item => JSON.parse(item.text));
+  assert.equal(fake.calls.at(-1).at(-1), '15');
+  assert.equal(rows[0].id, 'run-1');
+  assert.deepEqual(advice, { advice: idle.advice });
+});
+
+test('local roles_status advises after an unchanged role state within one conversation', async t => {
+  const { env, folder } = session(t, 'conductor');
+  let ended = false, clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  const fake = engine(args => args.includes('--detach') ? startEvent('run-1') : ended ? endEvent('run-1') : runningEvent('run-1'));
+  const options = { env, cwd: folder, engine: fake.run, tempRoot: folder };
+  const { tools } = createRoleTools(options);
+  await tools.start_role({ seat: 'developer', title: 'Inspect', brief: 'Read', readOnly: true });
+  const first = await tools.roles_status();
+  assert.equal(first.advice, undefined);
+  clock += 1000;
+  const next = await tools.roles_status();
+  assert.ok(next.roles[0].seconds > first.roles[0].seconds);
+  assert.equal(next.advice, 'End your turn now; Agentrix will wake you when a role finishes or waits.');
+  assert.equal((await createRoleTools(options).tools.roles_status()).advice, undefined);
+  ended = true;
+  const changed = await tools.roles_status();
+  assert.equal(changed.roles[0].state, 'ended');
+  assert.equal(changed.advice, undefined);
 });
 
 test('roles_status keeps the ten-minute boundary and role_result can still read older answers', async t => {
@@ -702,7 +746,7 @@ test('MCP starts roles concurrently and answers a status request while a wait is
   const inspect = { seat: 'developer', brief: 'Read', readOnly: true };
   const first = request(1, 'start_role', { ...inspect, title: 'first' });
   assert.equal((await request(2, 'start_role', { ...inspect, title: 'second' })).id, 'second');
-  const waiting = request(3, 'wait_roles', { ids: ['second'] });
+  const waiting = request(3, 'wait_roles', { ids: ['second'], seconds: 5 });
   const status = await request(4, 'roles_status', {});
   assert.deepEqual(status.roles.map(({ id, state }) => [id, state]), [['second', 'running']]);
   firstStart.resolve();
@@ -806,7 +850,7 @@ test('MCP cancels a pending wait when stdin closes', { timeout: 5000 }, async t 
   const input = new PassThrough();
   t.after(() => { release.resolve(); input.end(); });
   const done = serve({ roles, input, output: new PassThrough() });
-  input.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait_roles"}}\n');
+  input.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait_roles","arguments":{"seconds":5}}}\n');
   const signal = await waiting.promise;
   input.end();
   assert.ok(signal);

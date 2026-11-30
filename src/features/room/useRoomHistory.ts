@@ -1,0 +1,22 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createRoomLoader, EMPTY_ROOM, type RoomState } from './room-loader';
+
+// Records per page: a small card that reaches the top reads only the most recent part, and scrolling further asks for more.
+export const ROOM_PAGE = 20;
+
+// A pane's room history: nothing is asked until more() (the view calls it when the top of the conversation comes near), and a new session or pane
+// starts again from the newest page.
+export function useRoomHistory(projectId: string, terminalId: string, session: string | null) {
+  const [state, setState] = useState<RoomState>(EMPTY_ROOM);
+  const loader = useRef<ReturnType<typeof createRoomLoader> | null>(null);
+  useEffect(() => {
+    const room = window.agentrix?.room;
+    setState(EMPTY_ROOM);
+    if (!room) return;
+    const current = createRoomLoader((cursor, limit) => room.history(projectId, terminalId, cursor, limit), ROOM_PAGE, setState);
+    loader.current = current;
+    return () => { current.stop(); if (loader.current === current) loader.current = null; };
+  }, [projectId, terminalId, session]);
+  const more = useCallback(() => { void loader.current?.more(); }, []);
+  return { ...state, more };
+}

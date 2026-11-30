@@ -1,0 +1,101 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+
+const sameProvider = (a, b) => a?.agent === b?.agent && !!a?.providerSessionId && a.providerSessionId === b?.providerSessionId;
+const sameSegment = (a, b) => !!a && !!b && (a.id === b.id && (!a.providerSessionId || !b.providerSessionId || sameProvider(a, b)) || sameProvider(a, b));
+const keyOf = (projectId, terminalId) => JSON.stringify([projectId, terminalId]);
+const combine = (a, b) => ({ ...b, id: a.id, providerSessionId: b.providerSessionId ?? a.providerSessionId, startedAt: a.startedAt ?? b.startedAt,
+  seatId: a.seatId ?? b.seatId, seatName: a.seatName ?? b.seatName, seatNames: { ...b.seatNames, ...a.seatNames }, model: b.model ?? a.model });
+
+function apply(room, { from, to, at, reason, recovering }) {
+  const active = room.segments.at(-1);
+  if (recovering && sameSegment(active, from) && sameSegment(room.segments.at(-2), to)) {
+    room.segments.pop();
+    const original = room.segments.pop();
+    room.segments.push({ ...combine(original, to), endedAt: null, reason: null });
+    return;
+  }
+  if (!from && sameSegment(active, to)) {
+    room.segments[room.segments.length - 1] = combine(active, to);
+    return;
+  }
+  if (active || from) {
+    const retired = sameSegment(active, from) ? combine(active, from) : from ?? active;
+    if (active && !sameSegment(active, retired)) {
+      room.segments[room.segments.length - 1] = { ...active, endedAt: retired.startedAt ?? at, reason: 'new-conversation' };
+    } else if (active) room.segments.pop();
+    room.segments.push({ ...retired, endedAt: at, reason });
+  }
+  room.segments.push(to);
+}
+
+function createRoomSegments(userData, report) {
+  const directory = path.join(userData, 'room-segments'), rooms = new Map();
+  let directoryReady;
+  function room(projectId, terminalId) {
+    const key = keyOf(projectId, terminalId);
+    if (rooms.has(key)) return rooms.get(key);
+    const file = path.join(directory, createHash('sha256').update(key).digest('hex') + '.jsonl');
+    const state = { file, segments: [], latest: null, previousLatest: null, revision: 0, pending: [] };
+    try {
+      // Every append starts on a new line, so a torn last append cannot swallow a later valid one.
+      const seen = new Set();
+      for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        let entry;
+        try { entry = JSON.parse(line); } catch { continue; }
+        if (entry.version !== 1 || !entry.to?.id || seen.has(entry.operationId)) continue;
+        seen.add(entry.operationId);
+        apply(state, entry);
+      }
+    } catch (error) { if (error.code !== 'ENOENT') report?.(error); }
+    rooms.set(key, state);
+    return state;
+  }
+
+  function persist(state) {
+    if (state.writing || !state.pending.length) return state.writing;
+    directoryReady ||= fs.promises.mkdir(directory, { recursive: true, mode: 0o700 })
+      .catch(error => { directoryReady = null; throw error; });
+    state.writing = directoryReady.then(async () => {
+      while (state.pending.length) {
+        const count = state.pending.length;
+        await fs.promises.appendFile(state.file, state.pending.join('') + '\n', { mode: 0o600 });
+        state.pending.splice(0, count);
+      }
+    }).catch(error => { report?.(error); }).finally(() => { state.writing = null; });
+    return state.writing;
+  }
+
+  function append(state, record) {
+    apply(state, record);
+    state.revision++;
+    state.pending.push('\n' + JSON.stringify({ version: 1, operationId: randomUUID(), ...record }));
+    void persist(state);
+  }
+
+  return {
+    room, flush: () => Promise.all([...rooms.values()].map(persist)),
+    observe(projectId, terminalId, to, at) {
+      const state = room(projectId, terminalId), active = state.segments.at(-1);
+      if (sameSegment(active, to) && (!to.providerSessionId || active.providerSessionId === to.providerSessionId)
+        && (!to.model || to.model === active.model) && (!to.seatId || active.seatId === to.seatId)) return;
+      append(state, { to, at, reason: 'new-conversation' });
+      if (!sameSegment(active, to)) state.latest = state.previousLatest = null;
+    },
+    switched(projectId, terminalId, record, snapshot) {
+      const state = room(projectId, terminalId);
+      append(state, record);
+      if (record.recovering) {
+        state.latest = state.previousLatest;
+        state.previousLatest = null;
+      } else {
+        state.previousLatest = state.latest;
+        state.latest = { id: state.segments.at(-2).id, entries: snapshot };
+      }
+    },
+  };
+}
+
+module.exports = { createRoomSegments, sameProvider };

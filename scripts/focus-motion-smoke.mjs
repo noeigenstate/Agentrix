@@ -9,6 +9,7 @@ import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
 import { pick, picked } from './select-helper.mjs';
 import { openSettings } from './app-menu-helper.mjs';
+import { startOwnerTerminal } from './mode-switch.mjs';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -68,20 +69,22 @@ try {
     const window = BrowserWindow.getAllWindows()[0]; window.setBounds({ x: 40, y: 40, width: 1180, height: 780 }); window.focus();
   });
   await page.waitForSelector('.project-panel');
+  // The other project we expand below is a shell fixture too.
+  assert.equal((await page.evaluate(id => window.agentrix.startTerminal(id), projects[0].id)).ok, true);
   console.log('System reduced motion:', await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches));
   assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getBackgroundThrottling()), false, 'the installed app itself keeps visible animations rendering');
   const id = projects.at(-1).id, panel = page.locator(`[data-project-id="${id}"]`);
-  await panel.getByRole('button', { name: '只打开终端', exact: true }).click();
-  await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(project => project.id === id).shellReady, 'initial PowerShell prompt');
+  const terminalId = await startOwnerTerminal(page, id);
+  const split = panel.locator(`[data-terminal-id="${terminalId}"]`), host = split.locator('.terminal-host');
+  const terminalState = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(project => project.id === id)
+    .terminals.find(terminal => terminal.id === terminalId);
+  await waitFor(async () => (await terminalState())?.shellReady, 'initial PowerShell prompt');
+  assert.equal((await terminalState()).ownerShell, true);
   // Keep the real PowerShell editor active as an offline agent terminal, including after each submitted command.
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'PS ' + (Get-Location).Path + '> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), id);
-  await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(project => project.id === id).cliActive, 'authenticated agent fixture');
-  await panel.locator('.reading-view').waitFor();
-  await page.locator('.titlebar-tools').getByRole('button', { name: '切换到终端', exact: true }).click();
-  await panel.locator('.reading-view').waitFor({ state: 'detached' });
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'PS ' + (Get-Location).Path + '> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), terminalId);
+  await waitFor(async () => (await terminalState()).cliActive, 'authenticated agent fixture');
   await settled(false);
-  assert.equal(await panel.locator('.terminal-split').isVisible(), true, 'the agent terminal is visible before the small-card input checks');
+  assert.equal(await split.isVisible(), true, 'the owner terminal is visible before the small-card input checks');
   await panel.locator('.panel-terminal-area').click({ position: { x: 36, y: 95 } });
   await page.keyboard.type("[IO.File]::WriteAllText('first-line.txt', 'FIRST')");
   await page.keyboard.press('Shift+Enter');
@@ -90,28 +93,28 @@ try {
   assert.equal(await page.locator('.focus-mode').count(), 0);
   await page.keyboard.press('Enter');
   await waitFor(async () => fs.access(path.join(projects.at(-1).path, 'second-line.txt')).then(() => true, () => false), 'both submitted PowerShell lines execute');
-  await waitFor(async () => panel.locator('.xterm-rows > div').allTextContents().then(rows => rows.join('').replace(/\s/g, '').endsWith(`PS${projects.at(-1).path}>`.replace(/\s/g, ''))), 'PowerShell prompt after multiline input');
-  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects.find(project => project.id === id).cliActive, true, 'the fixture remains an agent after multiline execution');
+  await waitFor(async () => split.locator('.xterm-rows > div').allTextContents().then(rows => rows.join('').replace(/\s/g, '').endsWith(`PS${projects.at(-1).path}>`.replace(/\s/g, ''))), 'PowerShell prompt after multiline input');
+  assert.equal((await terminalState()).cliActive, true, 'the fixture remains an agent after multiline execution');
   assert.equal(await fs.readFile(path.join(projects.at(-1).path, 'first-line.txt'), 'utf8'), 'FIRST');
   assert.equal(await fs.readFile(path.join(projects.at(-1).path, 'second-line.txt'), 'utf8'), 'SECOND');
   console.log('PASS: real PowerShell edits two lines with Shift+Enter and executes both only after Enter');
-  const sessionId = (await page.evaluate(() => window.agentrix.getState())).value.projects.find(project => project.id === id).sessionId;
+  const sessionId = (await terminalState()).sessionId;
   await panel.locator('.panel-terminal-area').click({ position: { x: 36, y: 95 } });
   await page.keyboard.type("Write-Output 'PENDING_INPUT'");
   assert.equal(await page.locator('.focus-mode').count(), 0, 'clicking the terminal input and typing stays in the small card');
-  assert.equal(await panel.locator('textarea').evaluate(element => element === document.activeElement), true);
+  assert.equal(await split.locator('textarea').evaluate(element => element === document.activeElement), true);
   const area = panel.locator('.panel-terminal-area'), areaBox = await area.boundingBox();
   await area.click({ position: { x: areaBox.width - 20, y: areaBox.height - 12 } });
   assert.equal(await page.locator('.focus-mode').count(), 0, 'clicking the bottom of the card body does not expand it');
-  await panel.evaluate(panel => { globalThis.motionTerminal = panel.querySelector('.terminal-host'); });
+  await host.evaluate(node => { globalThis.motionTerminal = node; });
   // The welcome banner can legitimately scroll out of a small terminal after
   // multiline input. Select the current prompt, which remains on screen.
-  const outputRow = panel.locator('.xterm-rows > div').filter({ hasText: /^PS / }).last();
+  const outputRow = split.locator('.xterm-rows > div').filter({ hasText: /^PS / }).last();
   const rowBox = await outputRow.boundingBox();
   await page.mouse.move(rowBox.x + 12, rowBox.y + rowBox.height / 2); await page.mouse.down();
   await page.mouse.move(rowBox.x + 108, rowBox.y + rowBox.height / 2, { steps: 6 }); await page.mouse.up();
   assert.equal(await page.locator('.focus-mode').count(), 0, 'dragging text in an ordinary card keeps it in the overview');
-  assert.equal(await panel.locator('.terminal-host').getAttribute('data-has-selection'), 'true');
+  assert.equal(await host.getAttribute('data-has-selection'), 'true');
   const original = await panel.boundingBox();
   const overviewViewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   await page.screenshot({ path: path.join(output, 'overview.png') });
@@ -142,7 +145,7 @@ try {
   assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen()), false, 'project expansion keeps the native window windowed');
   assert.deepEqual(await page.evaluate(() => ({ width: innerWidth, height: innerHeight })), overviewViewport, 'expansion preserves the window viewport');
   await page.screenshot({ path: path.join(output, 'focused.png') });
-  assert.ok(await panel.evaluate(panel => panel.querySelector('.terminal-host') === globalThis.motionTerminal));
+  assert.ok(await host.evaluate(node => node === globalThis.motionTerminal));
   const full = await panel.boundingBox();
   await holdMotion(panel);
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
@@ -162,8 +165,8 @@ try {
   await page.screenshot({ path: path.join(output, 'returning.png') });
   await playMotion(panel);
   await settled(false); await landed(id);
-  assert.ok(await panel.evaluate(panel => panel.querySelector('.terminal-host') === globalThis.motionTerminal));
-  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects.find(project => project.id === id).sessionId, sessionId);
+  assert.ok(await host.evaluate(node => node === globalThis.motionTerminal));
+  assert.equal((await terminalState()).sessionId, sessionId);
   // A narrow card wraps the line, so the rows are joined before looking for the draft.
   assert.ok((await panel.innerText()).replace(/\s+/g, '').includes("Write-Output'PENDING_INPUT'"), 'unsubmitted terminal input survives both transitions');
   console.log('PASS: last card expands and shrinks through intermediate bounds, with the same live terminal and pending input');

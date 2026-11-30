@@ -120,7 +120,26 @@ function recordDetachedControl(cwd, env, notice, fact) {
   finally { memory?.close?.(); }
 }
 
-const briefMemoryBudget = small => small ? 1536 : 4096;
+function roomTimelineInput(event, { agent, model }) {
+  const { id, runId, at, kind, from, to, replyTo, text } = event;
+  return { id: 'room:' + id, kind: 'system_notice', speaker_kind: 'role', speaker_seat: from.seat, speaker_agent: agent, speaker_model: model,
+    run_id: runId, occurred_at: at, provenance: 'finish_role', body: text, metadata: { room: { id, kind, from, to, replyTo } } };
+}
+
+function recordRoomMessage(memory, event, speaker, notice = () => {}) {
+  return dispatchMemoryWriter(memory, notice)('appendTimeline', roomTimelineInput(event, speaker));
+}
+
+async function roomImages(folder) {
+  const file = path.join(folder, 'room-images.json');
+  const info = await fs.promises.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (!info) return undefined;
+  if (!info.isFile() || info.size > 12 * 1024 * 1024 + 32) throw new Error('Invalid room attachments');
+  const images = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+  if (!Array.isArray(images) || images.length > 8 || images.some(image => typeof image !== 'string'
+    || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(image))) throw new Error('Invalid room attachments');
+  return images;
+}
 
 function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_fingerprint) {
   if (!taskId || !memory?.reader) return '';
@@ -128,11 +147,14 @@ function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_
     const task = memory.reader.getMyTask({ runId: id, taskId });
     if (!task || task.available === false) return '';
     const text = brief.toString('utf8'), small = !!options.small;
+    const budget = (small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || '');
+    if (budget <= 0) return '';
     const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
     const footer = 'Use my_task, task_board, memory_search, file_history or check_result for details.';
     const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450),
       !small && briefTaskBoard(memory.db, taskId)].filter(Boolean);
-    const remaining = () => briefMemoryBudget(small) - Buffer.byteLength([...sections, '', footer].join('\n\n'));
+    const remaining = () => budget - Buffer.byteLength([...sections, '', footer].join('\n\n'));
+    if (options.roleCard) while (sections.length && remaining() < 0) sections.pop();
     const related = briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining());
     if (related.markdown) sections.push(related.markdown);
     const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
@@ -313,4 +335,4 @@ function settleDetachedMemory(entry, reason, env, notice) {
 }
 
 module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, dispatchMemoryContext, recordDetachedControl,
-  memoryChange, memoryFinalInput, settleDetachedMemory, roleMemoryUnavailable };
+  memoryChange, memoryFinalInput, settleDetachedMemory, roleMemoryUnavailable, recordRoomMessage, roomTimelineInput, roomImages };

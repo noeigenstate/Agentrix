@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
+import { showLiveTerminal, closeLiveTerminal } from './mode-switch.mjs';
 
 const require = createRequire(import.meta.url), root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = await testRun('reading-live');
@@ -44,9 +45,9 @@ for (const agent of agents) {
     const screenText = async () => (await terminal.locator('.xterm-rows > div').allTextContents()).join('\n');
     const readingText = async () => (await terminal.locator('.reading-content').innerText().catch(() => ''));
     const shot = async name => page.screenshot({ path: path.join(output, agent, `${name}.png`) }).catch(() => {});
-    await card.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
     await card.getByRole('button', { name: '只打开终端', exact: true }).click();
     for (let i = 0; i < 150 && !(await state()).shellReady; i++) await sleep(200);
+    if (!await page.locator('.focus-mode').count()) await card.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
     await page.evaluate(({ id, agent }) => window.agentrix.writeTerminal(id, agent + '\r'), { id: project.id, agent });
     for (let i = 0; i < 150 && !(await state()).cliActive; i++) await sleep(300);
     await composer.waitFor({ state: 'visible' }); await sleep(4000);
@@ -128,7 +129,7 @@ for (const agent of agents) {
     check(agent, 'markdown', 'no raw Markdown left', !/^\s*(##|\|---|```)/m.test(markdown.blocks.join('\n')));
 
     await turn('tools', '读取 notes.txt 的内容，再运行一个列出当前目录文件的命令，然后用一句话总结。最后单独一行写 MARK-2。', 'MARK-2');
-    check(agent, 'tools', 'tool calls grouped', await terminal.locator('.reading-tools').count() > 0);
+    check(agent, 'tools', 'tool calls stay out of the conversation', await terminal.locator('.reading-tools').count() === 0);
 
     // A command that changes the folder: in the default permission mode the agent asks first.
     if (await answerCard('permission', '用命令行在当前目录创建文件 perm-test.txt，内容为 ok（必须执行命令，不要只描述）。完成后单独一行写 MARK-P。', 'MARK-P', firstOption))
@@ -191,9 +192,9 @@ for (const agent of agents) {
     check(agent, 'leave and return', 'returned to the reading view', await composer.isVisible().catch(() => false));
 
     await terminal.locator('.reading-scroll').evaluate(node => { node.scrollTop = 0; });
-    await page.locator('.titlebar-tools').getByRole('button', { name: '切换到终端', exact: true }).click();
+    await showLiveTerminal(page);
     await sleep(1500);
-    await page.locator('.titlebar-tools').getByRole('button', { name: '阅读视图：按文档排版显示对话', exact: true }).click();
+    await closeLiveTerminal(page);
     await composer.waitFor({ state: 'visible' }); await sleep(1500);
     check(agent, 'switch views', 'conversation kept after switching', (await readingText()).includes('MARK-4'));
     check(agent, 'switch views', 'back on the latest message', await terminal.locator('.reading-scroll').evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight < 40));

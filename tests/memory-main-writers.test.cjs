@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -25,12 +24,12 @@ const { createMainMemory, registerMemoryIpc } = require('../electron/features/me
 const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
 const { createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 
 function profile(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-main-')), cwd = path.join(root, 'workspace');
   fs.mkdirSync(cwd);
-  execFileSync('git', ['init', '--quiet', '--template='], { cwd, windowsHide: true,
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'unused-global-config') } });
+  initMemoryTestGit(cwd);
   const project = { id: 'project', kind: 'local', path: cwd };
   const warnings = [], memory = createMainMemory({ userData: root, report: code => warnings.push(code) });
   t.after(async () => { await memory.flush(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -247,6 +246,28 @@ test('Claude triage input source preserves unproven inputs and recognizes CLI no
   )));
 });
 
+test('a slash command Claude Code ran leaves no record tags in the project record and never becomes the owner', async () => {
+  const at = 1700000000000, project = { id: 'project', kind: 'ssh', path: '/fixture' };
+  const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {}, conversation: { endHistory() {} } };
+  const ran = (name, args) => `<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args>${args}</command-args>`;
+  const user = (index, content, extra = {}) => ({ type: 'user', uuid: `row-${index}`, sessionId: 'provider', timestamp: new Date(at + index).toISOString(), message: { content }, ...extra });
+  // Agentrix typed the routing switch into the terminal, so the write tracker holds it as a sent line.
+  s.memoryOwnerSubmissions = [{ text: '/effort high', at }, { text: '/synthetic-review the parser', at: at + 6 }];
+  const records = [
+    user(0, '<local-command-caveat>The command below was run directly in Claude Code.</local-command-caveat>', { isMeta: true }),
+    user(1, ran('effort', 'high')), user(2, '<local-command-stdout>Set effort level to high (this session only)</local-command-stdout>'),
+    user(3, 'Synthetic scheduled self-check.', { isMeta: true, promptSource: 'system', turnOrigin: 'scheduled' }),
+    user(4, '<local-command-stderr>Synthetic local error.</local-command-stderr>'),
+    user(6, ran('synthetic-review', 'the parser')),
+  ];
+  s.terminal = { request: async () => ({ records, historyDone: true }) };
+  const { deps, entries } = claudeMemoryFixture(project, s);
+  deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
+  await s.activityMonitor.poll();
+  assert.deepEqual(entries.map(row => [row.kind, row.speaker_kind, row.body]), [['owner_ask', 'owner', '/synthetic-review the parser']],
+    'a local command and its output are not input; a command that runs the model is kept as typed');
+});
+
 function claudePromptSession(terminalId, at, records) {
   return { terminalId, sessionId: 'pty', agent: 'claude', cliActive: true, activitySince: at,
     promptQueue: { list: () => [], finish() {} }, conversation: { settle() {}, endHistory() {}, list: [] }, actions: { settle() {} },
@@ -352,6 +373,64 @@ function persistedClaude({ root, project, memory }, records) {
   }
   return { file, open, drain };
 }
+
+test('a cold Claude transcript pairs delayed enqueue echoes and preserves a restore notice through another restart', async t => {
+  const scope = profile(t), at = Date.now() - 60000;
+  const continuation = '\u7ee7\u7eed', body = 'Continue the queued work';
+  const row = (offset, data) => ({ ...data, sessionId: 'provider', timestamp: new Date(at + offset).toISOString() });
+  let records = [];
+  const { file, open, drain } = persistedClaude(scope, () => records);
+  const live = open('terminal', at - 1);
+  live.s.memoryRestoringPrompt = { sessionId: 'provider', at };
+  live.deps.claudeActivity(scope.project, live.s, { ...claudePromptEvent(at, continuation, 'restore-event'), transcriptPath: file });
+  await drain();
+  records = [row(46, { type: 'user', uuid: 'restored-input', message: { content: continuation } })];
+  for (const [index, gap] of [145, 163].entries()) {
+    const time = 1000 + index * 27000;
+    records.push(row(time, { type: 'attachment', uuid: 'attachment-' + index,
+      attachment: { type: 'queued_command', prompt: body, source_uuid: 'command-' + index, delivery_id: 'delivery-' + index } }));
+    records.push(row(time + gap, { type: 'queue-operation', operation: 'enqueue', uuid: 'enqueue-' + index, content: body }));
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    const resumed = open('terminal', at + 60000);
+    resumed.deps.followClaude(scope.project, resumed.s, { sessionId: 'provider', transcriptPath: file });
+    await resumed.s.activityMonitor.poll();
+    await drain();
+  }
+  using db = openMemoryDb(scope.dbPath, { readOnly: true });
+  assert.deepEqual(db.prepare('SELECT kind,body FROM timeline ORDER BY occurred_at').all().map(Object.values),
+    [['system_notice', continuation], ['session_input', body], ['session_input', body]]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM timeline_aliases').get().n, 3);
+});
+
+test('a terminal role notice writes one system row in both receipt orders, and the owner can quote it independently', async t => {
+  const scope = profile(t), at = Date.now(), text = '[Agentrix] Role run fixture has ended (exit, exit 0).';
+  let records = [];
+  const harness = persistedClaude(scope, () => records);
+  for (const [index, transcriptFirst] of [false, true].entries()) {
+    const time = at + index * 100, proof = { id: `system-proof-${index}`, at: time - 5 }, record = `entry-${index}`, hook = `hook-${index}`;
+    const { s, deps } = harness.open('terminal', time - 1);
+    deps.terminalRolePrompt = (_s, _thread, body, _at, channel, key) => body === text && key === (channel === 'record' ? record : hook) && proof;
+    const row = { type: 'user', uuid: record, sessionId: 'provider', timestamp: new Date(time).toISOString(), message: { content: text } };
+    const submit = () => deps.claudeActivity(scope.project, s, { ...claudePromptEvent(time, text, hook, hook), transcriptPath: harness.file });
+    records = [];
+    deps.followClaude(scope.project, s, { sessionId: 'provider', transcriptPath: harness.file });
+    if (!transcriptFirst) submit();
+    records = [row];
+    await s.activityMonitor.poll();
+    if (transcriptFirst) submit();
+    await harness.drain();
+  }
+  const { s, deps } = harness.open('terminal', at + 199);
+  s.memoryOwnerSubmissions = [{ text, at: at + 200 }];
+  deps.claudeActivity(scope.project, s, { ...claudePromptEvent(at + 200, text, 'owner', 'owner'), transcriptPath: harness.file });
+  await harness.drain();
+  const db = openMemoryDb(scope.dbPath, { readOnly: true });
+  try {
+    const rows = db.prepare('SELECT kind, speaker_kind, body FROM timeline ORDER BY seq').all().map(row => Object.values(row));
+    assert.deepEqual(rows, [['system_notice', 'system', text], ['system_notice', 'system', text], ['owner_ask', 'owner', text]]);
+  } finally { db.close(); }
+});
 
 test('Claude remembers each queued input once from arrival through completion and restart in either transcript order', async t => {
   const scope = profile(t), { project, dbPath } = scope;

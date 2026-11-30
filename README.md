@@ -83,17 +83,17 @@ Agentrix opens on **Decide** by default. Select a project from the session list;
 
 Select a decision to see its request and source. Screen-derived permission cards open the terminal for approval; choice cards confirm the selected answer, and question cards use the CLI's answer controls. You can open the source or put a request off while execution waits. Review cards show the round's reply, files and recorded checks: Pass acknowledges that round, and Send back with notes sends your feedback as the next instruction. Passing does not commit, merge or push changes.
 
-**Native approvals (opt-in):** Select **Native approvals** in the new-session launcher. Codex keeps its real TUI through an owned, authenticated loopback app-server connection (experimental remote transport). Reading and Decide show requests issued on that connection and respond with the original typed JSON-RPC request ID. Command and file approvals offer Allow once, Deny and Cancel turn when supported; permission requests grant exactly the requested permissions for the current turn or deny them. Session-wide grants and policy amendments are unavailable from cards.
+**Native approvals:** Codex runs through app-server. When its permission settings require confirmation, the conversation shows the request from that session. Command and file approvals offer Allow once, Deny and Cancel turn when supported. Permission requests can be granted for the current turn or denied.
 
 **Claude SDK (managed)** is an explicit structured conversation mode with its own Reading composer and CLI-issued tool approval IDs. Allow returns the original tool input; Deny rejects the tool. It does not provide Claude's interactive TUI, slash-command menus, image attachments or resume. Existing user permission settings and hooks remain in force; Agentrix does not install a blanket tool-allow hook. Ordinary Claude TUI sessions remain available through the standard launch modes.
 
-**Other sessions stay terminal-only:** manual terminals, SSH, ordinary menus and sign-in keep their existing behavior, and their screen-derived cards only open the source terminal. Unknown Codex requests are handled in the real TUI; unsupported Claude control requests stop the managed channel. Native mode starts fresh sessions only and does not restore or reconnect them. A transport error, malformed stream, reused ID or an approval left for 10 minutes revokes the pending cards and closes that session; there is no automatic retry or PTY fallback. Choose a standard terminal session when native transport is unavailable.
+For a development conversation backed by a live terminal, a decision based on its screen opens that terminal so you can answer in the CLI.
 
 ### 🧩 Direct every project from one screen
 
 <img src="docs/images/overview.jpg" alt="Workbench grid with Codex and Claude Code sessions working, awaiting review with a white inward glow, and completed" width="100%" />
 
-Workbench cards show only terminals running Codex or Claude Code. Plain shells keep running and appear when you expand the project. Without an agent, a local card shows the launcher and an SSH card shows its empty state; if shells are running, **N terminals running · Click to expand** opens them.
+Open a project to enter the conversation for the CLI assigned to the orchestrator in Model Routing. Agentrix continues that CLI’s latest conversation for the folder when possible. Plain shells keep running in their own panes and appear when you expand the project. Choose **New split terminal** to open one.
 
 - ● **Working label and dot in the header**: work is in progress, with no coloured card edge
 - ⚪ **Inward breathing glow and a notification**: the round's work has finished and awaits your review
@@ -108,9 +108,9 @@ Drag cards by their headers to reorder. The header, waiting-status action or exp
 
 ### 📖 The terminal, laid out again
 
-<img src="docs/images/reading-view.jpg" alt="Expanded Codex reading view with an image preview, title-bar Terminal/Reading switch, main model, tasks, context and usage limits" width="100%" />
+<img src="docs/images/reading-view.jpg" alt="Expanded Codex reading view with an image preview, main model, tasks, context and usage limits" width="100%" />
 
-In an expanded project, use **Terminal | Reading** in the title bar to switch a Claude Code or Codex conversation to the **reading view**: a centred chat column with equal side margins, your messages on the right and the agent's replies on the left. Your avatar and the official Claude and Codex marks (also used in the launcher) fill their timeline nodes without decorative coloured rings. Replies support headings, lists, tables and code blocks with a Copy button. Commands and tool calls fold into groups with summaries and changed-file names. The latest finished round shows its status above the result. Code results show the checks run, without a changed-file list. Relevant actions appear below: open a file, view or save a picture, copy an answer, continue or retry. Saving a generated picture is unavailable over SSH; retry is available only when the agent can accept a new prompt. The box at the bottom sends to the same session; each picture pasted into it has its own remove button.
+Development conversations always use the **reading view**, with your messages on the right and replies on the left. The speaker’s role and model help identify each reply. Replies support headings, lists, tables and code blocks with a Copy button. The latest finished round shows its status above the result, with actions to open files, view or save pictures, copy a reply, continue or retry. The box at the bottom sends to the same session. Each pasted picture has its own remove button.
 
 - **What it made is in the answer.** Supported pictures, web pages, videos and Markdown an agent writes or names appear with its answer; an ordinary click opens the preview in a popup over the current view (Esc closes it). Generated pictures show a two-line prompt summary that you can expand.
 - **Reveal a path.** In Reading, Ctrl+click a local file path (Command+click on macOS) to select the file in the system file manager; directories open there. Relative paths use the project root; existing absolute paths can be outside it. Missing paths report an error; SSH paths cannot be revealed locally. Ordinary links and previews for supported files stay in-app.
@@ -122,7 +122,7 @@ The **activity pane** starts with the **main model**: the model its latest reply
 
 Codex's **Reset limit** row shows the remaining reset count or query status inline. Clicking it opens a large, centred 10-second countdown; *Cancel*, Esc or a click outside cancels it. At zero, Codex's own `/usage` opens, where you pick a reset and confirm. Agentrix itself never calls a reset. Supported local official Codex accounts supply the remaining reset count through a separate read-only app-server query. Local wrappers check the complete launch arguments: flag-free launches, `resume`, `-m`/`--model` and `-c`/`--config` overrides limited to `model`, `model_reasoning_effort` and `service_tier` (including fast mode) are supported. Unproven profiles, account/provider overrides, relevant environment overrides and home changes remain explicitly unavailable. Unknown, failed and unsupported reads stay distinct from zero. Remote, custom-provider and ambiguous launch scopes never borrow the local account’s count.
 
-> The reading view currently supports **Claude Code** and **Codex**. OpenCode, Gemini CLI and other command-line agents run as usual in an expanded project's terminals.
+> Agentrix opens development conversations for **Claude Code**, **Codex** and **Antigravity**. OpenCode, Gemini CLI and other command-line agents can run in a terminal split.
 
 ### ✅ Keep only what matters
 

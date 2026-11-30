@@ -8,6 +8,13 @@ const listen = (channel, callback) => {
 };
 
 contextBridge.exposeInMainWorld('agentrix', {
+  room: {
+    history: (projectId, terminalId, cursor, limit) => ipcRenderer.invoke('room:history', projectId, terminalId, cursor, limit),
+    members: (projectId, terminalId) => ipcRenderer.invoke('room:members', projectId, terminalId),
+    send: (projectId, terminalId, input) => ipcRenderer.invoke('room:send', projectId, terminalId, input),
+    entries: (projectId, terminalId) => ipcRenderer.invoke('room:entries', projectId, terminalId),
+    onEntries: callback => listen('room:entries', callback),
+  },
   nativeSession: {
     start: (terminalId, options) => ipcRenderer.invoke('native:start', terminalId, options),
     resume: (terminalId, options) => ipcRenderer.invoke('native:resume', terminalId, options),

@@ -169,6 +169,39 @@ test('slash commands are shown as the command while their original wrapper remai
   assert.deepEqual(q.list(), before); assert.equal(q.task.summary, 'Human request.');
 });
 
+// The records Claude Code writes for a slash command it ran itself, in its own shape (synthetic words only).
+const CAVEAT = '<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request.</local-command-caveat>';
+const ranCommand = (name, args) => `<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args>${args}</command-args>`;
+const commandRound = (at, name, args, output) => [claude(CAVEAT, at, { uuid: `caveat-${at}`, isMeta: true }), claude(ranCommand(name, args), at, { uuid: `command-${at}` }),
+  claude(`<local-command-stdout>${output}</local-command-stdout>`, at, { uuid: `stdout-${at}` })];
+const scheduledCheck = (text, at) => claude(text, at, { uuid: `scheduled-${at}`, isMeta: true, promptSource: 'system', turnOrigin: 'scheduled', wakeupSource: 'schedule_wakeup' });
+
+test('a slash command Claude Code recorded is published as its command line, never as its record tags', () => {
+  const h = activityHarness('claude'), { s, project, context } = h;
+  Object.assign(context, { terminalIds: () => [s.terminalId], shownTerminalIds: () => [s.terminalId], getBranch: () => '', localShell: () => ({ kind: 'powershell' }),
+    t: text => text, briefAction: value => value, startupErrors: new Map(), restorePlans: new Map(), readingHistory: { summary: () => null },
+    process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'synthetic' } }, app: { getVersion: () => '0.0.0' } });
+  const card = () => createPublicState(context).publicState().projects[0].terminals[0];
+  const tags = /<\/?(?:command-|local-command-)/;
+  // The model setting Agentrix synced, then the scheduled self-check that ran the round: it has no owner prompt.
+  for (const record of [...commandRound(2000, 'effort', 'high', 'Set effort level to high (this session only)'), scheduledCheck('Synthetic scheduled self-check.', 2100),
+    { type: 'assistant', uuid: 'a-2200', timestamp: stamp(2200), message: { content: [{ type: 'text', text: 'Checked.' }] } }]) claudeConversation(s.conversation, record);
+  s.promptQueue.finish(2300);
+  assert.equal(card().taskTitle, '/effort high', 'the round names the command as typed');
+  assert.equal(card().task, '/effort');
+  for (const [index, [name, args, line]] of [['model', 'claude-fable-5-2', '/model claude-fable-5-2'], ['fast', '', '/fast'], ['compact', '', '/compact']].entries()) {
+    const at = 2400 + index * 100;
+    for (const record of commandRound(at, name, args, 'Synthetic local output.')) claudeConversation(s.conversation, record);
+    s.promptQueue.finish(at + 50);
+    assert.equal(card().taskTitle, line); assert.doesNotMatch(JSON.stringify(card()), tags);
+  }
+  // A command the model runs (a custom one) is listed while it works; its hover is the command, not the record.
+  claudeConversation(s.conversation, claude(ranCommand('synthetic-review', 'the parser'), 3000, { uuid: 'command-3000' }));
+  assert.deepEqual(card().prompts.map(item => [item.text, item.summary, item.state]), [['/synthetic-review the parser', '/synthetic-review', 'working']]);
+  assert.equal(card().taskTitle, '/synthetic-review the parser');
+  assert.doesNotMatch(JSON.stringify(card()), tags);
+});
+
 test('request summaries drop tagged pastes, code, markup, attachments and paths, then stop at the first sentence or line', () => {
   const cases = [
     ['**修复按钮**。然后更新测试！', '修复按钮。'],

@@ -35,6 +35,16 @@ export function plainExcerpt(excerpt: string): string {
     .filter(Boolean).join(' ');
 }
 
+// The words a CLI writes for a picture pasted into its input ("[Image #25]"). It numbers pictures across its session, so N is no index into the message's own.
+const PICTURE_WORDS = /\[Image #\d+\]/g;
+// A message's words with its pictures' placeholders paired to the pictures it recorded, in order (the k-th placeholder is the k-th picture). A placeholder
+// whose picture is shown goes; one whose picture is not stays, so the owner still sees there was one. missing: placeholders with no picture recorded at all.
+export function placePictures(text: string, images: readonly string[], shown: (src: string) => boolean): { text: string; missing: number } {
+  let index = 0;
+  const words = text.replace(PICTURE_WORDS, found => shown(images[index++] ?? '') ? '' : found);
+  return { text: words === text ? text : words.replace(/[ \t]{2,}/g, ' ').trim(), missing: Math.max(0, index - images.length) };
+}
+
 // Only an ordinary message carries a quote: a slash command or shell line is typed as it is and keeps the quote for the next one.
 export const withQuote = (excerpt: string | undefined, text: string) =>
   excerpt ? `${excerpt.split('\n').map(line => line ? `> ${line}` : '>').join('\n')}\n\n${text}` : text;

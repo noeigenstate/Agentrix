@@ -1,0 +1,8 @@
+/* The earlier conversations stand above the current one in the same column and rhythm; they never take the scroll's spare height. */
+.room-history { flex: none; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.room-history.has-history { margin-bottom: 16px; }
+.room-edge { display: block; height: 0; }
+/* The switch line: one quiet row between two hairlines, never a card that stops the reading. */
+.room-seam { display: flex; align-items: center; gap: 10px; margin: 4px 0; font-size: calc(11px * var(--reading-text, 1)); line-height: 18px; color: var(--text-3); text-align: center; }
+.room-seam::before, .room-seam::after { content: ''; flex: 1; min-width: 16px; border-top: 1px solid var(--divider); }
+.room-unconfirmed p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

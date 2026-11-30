@@ -415,7 +415,7 @@ test('a read-only SDK role exposes Bash and automatically refuses disallowed req
   assert.equal(options.permissionMode, 'dontAsk');
   assert.equal(options.allowDangerouslySkipPermissions, undefined);
   assert.deepEqual(options.tools, ['Read', 'Glob', 'Grep', 'LS', 'Bash']);
-  assert.deepEqual(options.disallowedTools, ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'EnterPlanMode', 'ExitPlanMode', 'AskUserQuestion', 'mcp__*']);
+  assert.deepEqual(options.disallowedTools, ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'EnterPlanMode', 'Agent', 'Task', 'ExitPlanMode', 'AskUserQuestion', 'mcp__*']);
   const policyHook = options.hooks.PreToolUse[0].hooks[0];
   for (const [command, decision] of [['node --test tests/example.test.cjs', 'allow'], ['git push', 'deny']]) {
     const input = { command };

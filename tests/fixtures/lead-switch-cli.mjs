@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -57,6 +59,7 @@ function acp() {
 function codexRole() {
   const threadId = randomUUID(), turn = { id: randomUUID(), status: 'inProgress', items: [] };
   const send = message => process.stdout.write(JSON.stringify(message) + '\n');
+  let roleServer;
   createInterface({ input: process.stdin }).on('line', async line => {
     const { method, id, params } = JSON.parse(line);
     if (id === undefined) return;
@@ -75,13 +78,38 @@ function codexRole() {
       log({ finished: process.env.AGENTRIX_RUN_ID });
       return;
     }
+    if (method === 'turn/steer') {
+      const text = params.input.find(part => part.type === 'text')?.text || '';
+      const messageId = /message_id=([a-f0-9-]{36})/.exec(text)?.[1];
+      send({ id, result: { turnId: turn.id } });
+      if (messageId) await replyToOwner(roleServer, messageId);
+      return;
+    }
     let result = {};
     if (method === 'initialize') result = { userAgent: 'codex/0.166.0' };
-    if (method === 'thread/start') result = { thread: { id: threadId, turns: [] }, cwd: params.cwd,
-      model: params.model, reasoningEffort: 'high', approvalPolicy: params.approvalPolicy, sandbox: { type: 'dangerFullAccess' } };
+    if (method === 'thread/start') {
+      roleServer = params.config?.mcp_servers?.agentrix_role;
+      const sandbox = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
+      result = { thread: { id: threadId, turns: [] }, cwd: params.cwd, model: params.model, reasoningEffort: 'high',
+        approvalPolicy: params.approvalPolicy, sandbox: { type: sandbox[params.sandbox] } };
+      log({ roleSandbox: params.sandbox, approvalPolicy: params.approvalPolicy });
+    }
     if (method === 'account/read') result = { account: { type: 'chatgpt', email: 'fixture@example.invalid' } };
     send({ id, result });
   });
+}
+
+async function replyToOwner({ command, args, env }, messageId) {
+  const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const closed = once(child, 'close');
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  child.stdin.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'reply_owner', arguments: { message_id: messageId, text: 'Fixture role answered while working.' } } }) + '\n');
+  assert.deepEqual(await closed, [0, null], stderr);
+  const result = JSON.parse(stdout).result;
+  assert.deepEqual(JSON.parse(result.content[0].text), { ok: true });
 }
 
 async function startIndependentRole(cwd) {

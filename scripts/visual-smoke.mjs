@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 import { waitFor } from './wait.mjs';
-import { setMode } from './mode-switch.mjs';
+import { startOwnerTerminal } from './mode-switch.mjs';
 import { terminalBootstrap, sendClaudeHook } from '../tests/helpers/desktop-task-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,7 +26,10 @@ const packaged = process.argv.includes('--packaged');
 let app, page;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
 const panel = index => page.locator(`[data-project-id="${projects[index].id}"]`);
-const write = (index, data) => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id: projects[index].id, data });
+const terminalIds = projects.map(project => project.id);
+const split = index => panel(index).locator(`[data-terminal-id="${terminalIds[index]}"]`);
+const terminalState = async index => (await state()).projects[index].terminals.find(terminal => terminal.id === terminalIds[index]);
+const write = (index, data) => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id: terminalIds[index], data });
 const breathing = index => panel(index).evaluate(node => node.getAnimations({ subtree: true }).filter(animation => animation.animationName === 'signal-breathe').length);
 async function checkContrast() {
   // Hide only body content in this isolated profile so the screenshot measures the actual
@@ -77,29 +80,28 @@ try {
   assert.equal((await state()).settings.theme, 'mono');
   for (let index = 0; index < 4; index++) {
     // Seed native sessions without expanding/acknowledging the restored unread card.
-    await page.evaluate(id => window.agentrix.startTerminal(id), projects[index].id);
-    await waitFor(async () => (await state()).projects[index].shellReady, 'native terminal ready');
     // Submitting a shell command acknowledges a restored unread completion.
-    if (index === 1) continue;
+    if (index === 1) {
+      assert.equal((await page.evaluate(id => window.agentrix.startTerminal(id), projects[index].id)).ok, true);
+      continue;
+    }
+    terminalIds[index] = await startOwnerTerminal(page, projects[index].id);
+    await waitFor(async () => (await terminalState(index))?.shellReady, 'owner terminal ready');
     await write(index, `function global:prompt { 'AGENT_FIXTURE> ' }; Clear-Host; Write-Host 'Agentrix / ${names[index]}'; Write-Host ''; Write-Host '  项目、终端和输入草稿各自独立。'; Write-Host '  Ctrl + 鼠标左键打开文件与链接'; Write-Host ''; Write-Host '  PASS  ANSI colors and readable text' -ForegroundColor Green; Write-Host '  INFO  状态变更后继续工作' -ForegroundColor Cyan; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r`);
-    await waitFor(async () => (await state()).projects[index].cliActive, 'visible visual fixture agent');
-    await setMode(page, names[index], 'terminal');
-    await waitFor(async () => panel(index).locator('.xterm-rows').innerText().then(text => text.includes('ANSI colors and readable text')), 'readable terminal output');
+    await waitFor(async () => (await terminalState(index)).cliActive, 'visible visual fixture agent');
+    await waitFor(async () => split(index).locator('.xterm-rows').innerText().then(text => text.includes('ANSI colors and readable text')), 'readable terminal output');
   }
   assert.equal(await page.locator('.focus-mode').count(), 0, 'visual grid checks start in overview');
   const quote = value => "'" + value.replaceAll("'", "''") + "'";
-  await setMode(page, names[0], 'reading');
   // This blocking task restores shell events so cleanup can observe its return to PowerShell. It is a new run of the
   // agent in this terminal, which the earlier fixture agent's start time tells apart.
-  const earlier = (await state()).projects[0].terminals[0].agentStartedAt;
+  const earlier = (await terminalState(0)).agentStartedAt;
   await write(0, `function global:prompt { Send-AgentrixEvent 'shell-prompt'; 'PS> ' }; Clear-Host; Write-Host 'Agentrix / 界面开发'; Write-Host ''; Write-Host '  正在处理：验证独立项目的任务状态' -ForegroundColor Cyan; Write-Host '  背景任务运行中，可操作其他窗口。'; Write-Host ''; Send-AgentrixEvent 'agent-started' -Agent 'claude'; for ($pgVisual=0; $pgVisual -lt 2400 -and -not (Test-Path -LiteralPath ${quote(doneFile)}); $pgVisual++) { Start-Sleep -Milliseconds 100 }; Send-AgentrixEvent 'agent-exited' -Agent 'claude'\r`);
-  await waitFor(async () => { const project = (await state()).projects[0]; return project.cliActive && project.agent === 'claude' && project.terminals[0].agentStartedAt > earlier; }, 'offline task active');
+  await waitFor(async () => { const terminal = await terminalState(0); return terminal.cliActive && terminal.agent === 'claude' && terminal.agentStartedAt > earlier; }, 'offline task active');
   // The agent a terminal runs is Claude Code. Its rounds are reported by its hooks, sent here by the real hook script
   // while the stand-in occupies the shell: a submitted prompt starts a round and Stop ends it.
-  const bootstrap = await terminalBootstrap(profile, (await state()).projects[0].terminals[0].id), session = randomUUID();
+  const bootstrap = await terminalBootstrap(profile, terminalIds[0]), session = randomUUID();
   const hook = (kind, payload) => sendClaudeHook(bootstrap, kind, { session_id: session, ...payload });
-  // The running agent's conversation shows as a document by default; these checks are about the terminal surface.
-  await setMode(page, names[0], 'terminal');
   await hook('start', { prompt: '验证独立项目的任务状态' });
   await waitFor(async () => panel(0).getAttribute('data-status').then(status => status === 'working'), 'working lifecycle reaches UI');
   await page.evaluate(() => document.activeElement?.blur()); await page.mouse.move(2, 2);
@@ -109,9 +111,9 @@ try {
   const liveSamples = [];
   for (const mode of ['normal', 'hover', 'input-focus']) {
     if (mode === 'hover') await panel(0).locator('.panel-header').hover();
-    if (mode === 'input-focus') { await panel(0).locator('textarea.xterm-helper-textarea').focus(); await page.mouse.move(2, 2); }
-    const samples = await panel(0).evaluate(async node => {
-      const edge = node.querySelector('.panel-signal'), text = node.querySelector('.xterm-rows');
+    if (mode === 'input-focus') { await split(0).locator('textarea.xterm-helper-textarea').focus(); await page.mouse.move(2, 2); }
+    const samples = await split(0).evaluate(async node => {
+      const edge = node.closest('.project-panel').querySelector('.panel-signal'), text = node.querySelector('.xterm-rows');
       const values = [];
       for (let index = 0; index < 12; index++) {
         values.push({ edgeShadow: getComputedStyle(edge).boxShadow, text: { opacity: getComputedStyle(text).opacity, color: getComputedStyle(text).color, animation: getComputedStyle(text).animationName } });
@@ -150,9 +152,8 @@ try {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 2, mobile: false });
   await page.screenshot({ path: path.join(output, 'grey-3840x2160.png') });
-  await cdp.send('Emulation.clearDeviceMetricsOverride'); await cdp.detach();
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(820, 560));
-  await page.waitForFunction(() => Math.abs(innerWidth - 820) <= 1); // Windows DPI can round the client width by one CSS pixel.
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 820, height: 560, deviceScaleFactor: 1, mobile: false });
+  await page.waitForFunction(() => innerWidth === 820);
   const compact = await page.locator('.panel-header').evaluateAll(headers => headers.map(header => {
     const bounds = header.getBoundingClientRect(), name = header.querySelector('.panel-name').getBoundingClientRect();
     return { titleWidth: name.width, inside: [...header.children].filter(child => getComputedStyle(child).display !== 'none').every(child => { const box = child.getBoundingClientRect(); return box.left >= bounds.left && box.right <= bounds.right + 1; }), metaSize: getComputedStyle(header.querySelector('.status-badge')).fontSize };
@@ -166,6 +167,7 @@ try {
   assert.ok([compactEdges.top, compactEdges.left, compactEdges.right - compactEdges.width].every(gap => Math.abs(gap) < 1), `compact bars meet viewport edges within DPI rounding: ${JSON.stringify(compactEdges)}`);
   await panel(3).locator('.panel-terminal-area').click({ position: { x: 40, y: 50 } });
   await page.keyboard.type('DRAFT_STAYS_SMALL'); assert.equal(await page.locator('.focus-mode').count(), 0);
+  await cdp.send('Emulation.clearDeviceMetricsOverride'); await cdp.detach();
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
   await panel(0).getByRole('button', { name: `进入 ${names[0]}`, exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
@@ -179,7 +181,7 @@ try {
   const lit = await panel(0).evaluate(node => ({ edge: getComputedStyle(node.querySelector('.panel-signal')).boxShadow, dot: node.querySelector('.status-dot').getAnimations().length }));
   assert.ok(lit.edge.endsWith(' 0px 0px 48px 8px inset') && !lit.edge.includes('rgb('), `a soft white glow, not a ring: ${lit.edge}`);
   assert.equal(lit.dot, 0, 'the dot stays still');
-  const text = await panel(0).locator('.xterm-rows').evaluate(node => ({ opacity: getComputedStyle(node).opacity, animation: getComputedStyle(node).animationName }));
+  const text = await split(0).locator('.xterm-rows').evaluate(node => ({ opacity: getComputedStyle(node).opacity, animation: getComputedStyle(node).animationName }));
   assert.deepEqual(text, { opacity: '1', animation: 'none' }, 'terminal text itself never pulses');
   const completed = (await state()).projects[0].lastCompletedAt;
   await page.screenshot({ path: path.join(output, 'fresh-completion.png') });
@@ -226,13 +228,13 @@ try {
   if (app) {
     try {
       if (page && !page.isClosed()) {
-        const active = (await state()).projects.filter(project => project.sessionId && project.status !== 'exited');
-        if (active.some(project => project.id === projects[0].id)) await waitFor(async () => {
-          const project = (await state()).projects.find(project => project.id === projects[0].id);
-          return project.shellReady || project.status === 'exited';
+        const active = (await state()).projects.flatMap(project => project.terminals).filter(terminal => terminal.sessionId && terminal.status !== 'exited');
+        if (active.some(terminal => terminal.id === terminalIds[0])) await waitFor(async () => {
+          const terminal = await terminalState(0);
+          return terminal.shellReady || terminal.status === 'exited';
         }, 'visual task returned to its shell');
-        for (const project of active) await page.evaluate(id => window.agentrix.writeTerminal(id, '\x03exit\r'), project.id);
-        await waitFor(async () => (await state()).projects.every(project => !project.sessionId || project.status === 'exited'), 'visual fixture shells exited');
+        for (const terminal of active) await page.evaluate(id => window.agentrix.writeTerminal(id, '\x03exit\r'), terminal.id);
+        await waitFor(async () => (await state()).projects.flatMap(project => project.terminals).every(terminal => !terminal.sessionId || terminal.status === 'exited'), 'visual fixture shells exited');
         console.log('PASS: isolated visual task and terminal processes exited before closing the app');
       }
     } finally { await app.close(); }

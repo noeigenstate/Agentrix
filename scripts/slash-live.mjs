@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 import { waitFor } from './wait.mjs';
+import { closeLiveTerminal } from './mode-switch.mjs';
 
 const require = createRequire(import.meta.url), root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { listAgentCommands } = require('../electron/agent-commands.cjs');
@@ -91,8 +92,7 @@ async function settle(agent, startup = false) {
     } else if (s.cliActive && !v.composer) {
       // Handed off to the raw terminal for a prompt: take its default, then return to reading.
       await write('\r'); await sleep(800);
-      const back = page.locator('.titlebar-tools').getByRole('button', { name: '阅读视图：按文档排版显示对话', exact: true });
-      if (await visible(back)) await back.click();
+      await closeLiveTerminal(page);
     }
     await sleep(700);
   }
@@ -172,9 +172,10 @@ try {
   await page.waitForSelector('.project-panel');
   card = page.locator(`[data-project-id="${project.id}"]`); terminal = page.locator(`[data-terminal-id="${project.id}"]`);
   composer = terminal.locator('.reading-composer textarea');
-  await card.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
-  await card.getByRole('button', { name: '只打开终端', exact: true }).click();
+  const shell = await page.evaluate(id => window.agentrix.startTerminal(id), project.id);
+  if (!shell.ok) throw new Error(shell.error);
   await waitFor(async () => (await state()).shellReady, 'PowerShell ready', 60000);
+  await card.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
   for (const agent of agents) {
     await start(agent);
     const listed = (await listAgentCommands({ agent, projectPath: project.path })).filter(command => command.source === 'builtin').map(command => command.name);

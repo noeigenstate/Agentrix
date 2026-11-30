@@ -1,0 +1,78 @@
+const DONE = new Set(['done', 'failed', 'stopped']);
+const excerpt = (text, limit) => String(text ?? '').trim().slice(0, limit);
+
+function entryFor(room, key, at, speaker, block) {
+  return { id: `${room.segmentId}:room:${key}`, roomId: room.terminalId, segmentId: room.segmentId, turnId: null,
+    at, speaker, provenance: 'runtime_event', blocks: [block] };
+}
+
+function createRoomEntries({ save, load, publish, deferReply, deferredReplies = () => [], said = () => {}, answered = () => {} }) {
+  const pending = new Map();
+  function serialize(room, action) {
+    const key = room.terminalId;
+    const next = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(action);
+    pending.set(key, next);
+    void next.finally(() => { if (pending.get(key) === next) pending.delete(key); }).catch(() => {});
+    return next;
+  }
+
+  async function put(room, entry, source) {
+    const saved = await save(room, entry, source);
+    if (saved === true || saved?.changed) publish({ projectId: room.project.id, terminalId: room.terminalId, entries: [entry] });
+    return saved === true || saved?.accepted === true;
+  }
+
+  async function run(room, row) {
+    const { id, seat, title, state, readOnly, startedAt, endedAt, speaker, question, handback } = row;
+    const block = { kind: 'dispatch', runId: id, seat, title, state: state === 'starting' ? 'running' : state,
+      readOnly: !!readOnly, startedAt, endedAt: endedAt ?? null };
+    const { question: _question, handback: _handback, ...binding } = row;
+    const source = { run: binding, revision: row.revision };
+    if (!row.ownerStarted) await put(room, entryFor(room, `dispatch:${id}`, startedAt, room.lead, block), source);
+    if (question?.text) await put(room, entryFor(room, `question:${id}:${question.id ?? question.at ?? startedAt}`, question.at ?? startedAt, speaker,
+      { kind: 'role-question', runId: id, text: question.text, awaiting: question.awaiting }));
+    if (DONE.has(state) && handback) {
+      await put(room, entryFor(room, `handback:${id}`, endedAt, speaker,
+        { kind: 'handback', runId: id, ...handback, summary: excerpt(handback.summary, 600) }), source);
+    }
+  }
+
+  async function message(room, event, from, to) {
+    if (!event.text || from?.kind !== 'agent' || from.role !== 'role' || !from.runId) return false;
+    const { id, kind, at, text, replyTo } = event;
+    if (kind === 'role-ask' && to?.runId && to.runId !== from.runId) {
+      if ((await load(room, { key: `talk:${id}` })).length) return false;
+      const entry = entryFor(room, `talk:${id}`, at, from, { kind: 'role-talk', askId: id, from, to, question: text, answer: null });
+      if (!await put(room, entry, event)) throw new Error('角色发言暂时无法保存。');
+      said(room, { id, at, from, to, text });
+      for (const deferred of await deferredReplies(room, id)) await message(room, deferred.event, deferred.from, deferred.to);
+      return true;
+    }
+    if (kind === 'role-reply' && replyTo && to?.runId) {
+      const [previous] = await load(room, { key: `talk:${replyTo}` });
+      if (!previous) return deferReply?.(room, { event, from, to }) ?? false;
+      const block = previous?.blocks[0];
+      if (block?.kind !== 'role-talk' || block.to.runId !== from.runId || block.from.runId !== to.runId || block.answer !== null) return false;
+      const updated = { ...previous, blocks: [{ ...block, answer: text }] };
+      if (!await put(room, updated, event)) throw new Error('角色回答暂时无法保存。');
+      said(room, { id, at, from, to, text });
+      return true;
+    }
+    if (kind === 'owner-reply' && replyTo && to?.kind === 'owner') {
+      const replyKey = `reply:${replyTo}:${from.runId}`;
+      if ((await load(room, { key: replyKey })).length || (await load(room, { key: `reply:${id}` })).length) return false;
+      const [previous] = await load(room, { key: replyTo });
+      if (previous?.speaker.kind !== 'owner' || !await room.provesTarget?.(replyTo, from.runId, previous)) return false;
+      const entry = { ...entryFor({ ...room, segmentId: previous.segmentId }, replyKey, at, from, { kind: 'text', text }),
+        replyTo: { entryId: previous.id, excerpt: excerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
+      if (!await put(room, entry, event)) throw new Error('角色答复暂时无法保存。');
+      said(room, { id, at, from, to, text }); answered(room, replyTo, from.runId);
+      return true;
+    }
+    return false;
+  }
+
+  return { put, run: (room, row) => serialize(room, () => run(room, row)), message: (...args) => serialize(args[0], () => message(...args)) };
+}
+
+module.exports = { createRoomEntries };

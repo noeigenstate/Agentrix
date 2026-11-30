@@ -215,7 +215,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       const ownPermissions = () => spec.owner === 'gui' && !spec.readOnly;
       // Dispatch answers Codex approvals using the role's assignment. The owner's session keeps its own permissions choice.
       function threadPolicy() {
-        if (spec.owner === 'dispatch') return { sandbox: 'danger-full-access', approvalPolicy: 'untrusted' };
+        if (spec.owner === 'dispatch') return spec.readOnly ? { sandbox: 'read-only', approvalPolicy: 'never' }
+          : { sandbox: 'danger-full-access', approvalPolicy: 'untrusted' };
         const policy = ownPermissions() ? PERMISSIONS[spec.permissions] : {};
         const sandbox = spec.readOnly ? 'read-only' : policy.sandbox;
         return { ...(sandbox ? { sandbox } : {}), ...(policy.approvalPolicy ? { approvalPolicy: policy.approvalPolicy } : {}) };
@@ -306,6 +307,17 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         } else {
           if (spec.owner === 'dispatch') requests.observeFileChange(method, params);
           if (manualCommand === 'compact' && params.item?.type === 'contextCompaction') params = { ...params, item: { ...params.item, trigger: 'manual' } };
+          if (params.item?.type === 'userMessage') {
+            const entry = receipts.get(params.item.clientId ?? clientMessageId);
+            if (entry?.roomNote && Array.isArray(params.item.content)) {
+              const content = params.item.content.slice();
+              const note = content.findLastIndex(part => part.type === 'text' && part.text === entry.roomNote);
+              if (note !== -1) {
+                content.splice(note, 1);
+                params = { ...params, item: { ...params.item, content } };
+              }
+            }
+          }
           events.notification(method, params);
           // The receipt follows the message it names: the host matches a taken-up prompt by that item's text, and a
           // receipt it cannot match leaves the prompt queued and the card working after the turn has ended.
@@ -560,6 +572,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           }
           inputReceipt(clientId, 'queued');
           const userInput = [...(input.text.trim() ? [{ type: 'text', text: input.text, text_elements: [] }] : []), ...(input.images || []).map(value => value.startsWith('data:') ? { type: 'image', url: value } : { type: 'localImage', path: value })];
+          if (input.roomNote) userInput.push({ type: 'text', text: input.roomNote, text_elements: [] });
           try {
             const command = owned && /^\/([\w][\w:.-]{0,159})(?:\s|$)/.exec(input.text.trim());
             if (command) {
@@ -599,7 +612,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             return { clientMessageId: clientId, status, ...(!error.uncertain && error.code === -32602 ? { reason: 'worker_ended' } : {}) };
           }
         });
-        const entry = { fingerprint, promise, settled: false };
+        const entry = { fingerprint, promise, settled: false, roomNote: input.roomNote };
         receipts.set(input.clientMessageId, entry);
         // A refused local control never reached the provider. It may be corrected
         // and retried by the caller; accepted/uncertain requests stay deduplicated.

@@ -1,6 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
-const { exact, text, assert } = require('./validate.cjs');
+const { exact, text, assert, validImages } = require('./validate.cjs');
 const { choosePath } = require('./routing.cjs');
 const { createEventStream } = require('./events.cjs');
 const { validModel, EFFORT } = require('../routing/seat-rules.mjs');
@@ -16,15 +16,17 @@ function workerEnvironment(env) {
 // terminals: main's worker terminals (worker-terminals/BOUNDARY.md); a local terminal lead's worker runs in one of them.
 function registerClaudeWorker({ control, claude, settings, terminals = null, context = () => '', env = () => process.env, roleResultServer }) {
   return control.onRequest('claude-sdk.run', async (run, payload, stream) => {
-    assert(exact(payload, ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'out', 'permission', 'roleResultFolder']) && text(payload.prompt) &&
+    assert(exact(payload, ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'out', 'permission', 'roleResultFolder', 'commands']) && text(payload.prompt) &&
       (payload.model === undefined || validModel(payload.model)) && (payload.effort === undefined || typeof payload.effort === 'string' && EFFORT.test(payload.effort))
       && (payload.fast === undefined || typeof payload.fast === 'boolean')
+      && (payload.commands === undefined || payload.commands === false)
+      && validImages(payload.images)
       && (payload.roleResultFolder === undefined || text(payload.roleResultFolder, 4096) && path.isAbsolute(payload.roleResultFolder))
       && (payload.permission == null || ['plan', READ_ONLY_MODE, 'acceptEdits'].includes(payload.permission)) && (payload.resume == null || SESSION_ID.test(payload.resume)));
     const runtimeSessionId = randomUUID();
     const runtimeEnv = workerEnvironment(env(run));
     const spec = { agent: 'claude', owner: 'dispatch', runtimeSessionId, terminalId: run.runId, projectId: run.projectId, runId: run.runId,
-      cwd: run.cwd, worktree: run.worktree || run.cwd, allow: run.allow, readOnly: run.readOnly,
+      cwd: run.cwd, worktree: run.worktree || run.cwd, allow: run.allow, readOnly: run.readOnly, commands: payload.commands,
       model: payload.model, effort: payload.effort, fast: payload.fast, context: context(run), env: runtimeEnv,
       providerSessionId: payload.resume || null, permission: run.readOnly ? READ_ONLY_MODE : 'acceptEdits' };
     const pathEvent = reason => createEventStream(spec, event => stream.emit(event)).publish('path.changed', { previous: null, selected: 'terminal', reason });
@@ -55,12 +57,14 @@ function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, gemi
   return control.onRequest(ACP_WORKER, (run, payload, stream) => {
     const adapter = adapterOf(run.agent);
     assert(adapter?.worker?.brokerMethod === ACP_WORKER && run.local === true
-      && exact(payload, ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'out', 'permission', 'roleResultFolder'])
+      && exact(payload, ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'out', 'permission', 'roleResultFolder', 'commands'])
+      && (payload.commands === undefined || payload.commands === false)
+      && validImages(payload.images)
       && text(payload.prompt) && (payload.model === undefined || validModel(payload.model) && adapterOfModel(payload.model) === adapter)
       && (payload.effort === undefined || typeof payload.effort === 'string' && EFFORT.test(payload.effort))
       && (payload.resume == null || typeof payload.resume === 'string' && SESSION_ID.test(payload.resume))
       && (payload.roleResultFolder === undefined || text(payload.roleResultFolder, 4096) && path.isAbsolute(payload.roleResultFolder)));
-    const scope = { cwd: run.cwd, allow: run.allow, readOnly: run.readOnly };
+    const scope = { cwd: run.cwd, allow: run.allow, readOnly: run.readOnly, commands: payload.commands };
     const context = [
       'Follow the role brief and use the Agentrix role tools to report your result.',
       run.readOnly ? 'This role is read-only.' : 'Write only to these project paths: ' + JSON.stringify(run.allow),
@@ -145,6 +149,7 @@ async function driveWorker({ spec, payload, stream, create, startupFallback, pat
       finish({ status: outcome }); return { status: 'delivered' };
     }
     if (controlMessage.type === 'intervene') {
+      if (!validImages(controlMessage.images)) return { status: 'rejected', reason: 'invalid_images' };
       if (!runtime || cancelled || ['failed', 'stopped', 'stopping', 'disconnected'].includes(state)) return { status: 'rejected', reason: 'worker_ended' };
       const previous = { done, finishRequested };
       const restore = () => {
@@ -153,9 +158,9 @@ async function driveWorker({ spec, payload, stream, create, startupFallback, pat
       };
       finishRequested = false; done = false;
       try {
-        const result = await runtime.send({ clientMessageId: controlMessage.messageId, text: controlMessage.text });
+        const result = await runtime.send({ clientMessageId: controlMessage.messageId, text: controlMessage.text, images: controlMessage.images });
         if (result.status === 'rejected') restore();
-        return result.status;
+        return result.status === 'rejected' && result.reason ? result : result.status;
       } catch (error) { restore(); throw error; }
     }
     return 'rejected';

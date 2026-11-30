@@ -2,6 +2,7 @@ import { createElement, useSyncExternalStore } from 'react';
 import { currentTheme, subscribeTheme } from '../../shared/themes.ts';
 import marks from '../../../assets/brands/official-marks.json' with { type: 'json' };
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
+import { modelBrand } from '../../shared/speaker.ts';
 
 // Official SVG paths, copied without redrawing. OpenAI and Claude source attribution lives with the assets.
 // Keep this JSX-free so the source-only reading UI tests can import it through Node's TypeScript support.
@@ -43,3 +44,5 @@ export function AntigravityLogo({ size = 16 }: BrandIconProps = {}) {
 export const roleBrandIcons: Partial<Record<string, typeof AntigravityLogo>> = { agy: AntigravityLogo };
 const marksByBrand = { anthropic: ClaudeLogo, openai: CodexLogo, antigravity: AntigravityLogo };
 export const brandIconOf = (agent: string) => marksByBrand[adapterOf(agent)?.manifest.brand ?? 'openai'];
+// A speaker's mark: the maker of the model that spoke (src/shared/speaker.ts), else the mark of the CLI that runs it.
+export const speakerIconOf = (model: string | null | undefined, agent: string) => { const brand = modelBrand(model); return brand ? marksByBrand[brand] : brandIconOf(agent); };

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { guideMetadata } = require('../electron/features/routing/guide-format.cjs');
 const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
+const { launchNote, modeNote } = require('../electron/features/routing/mode-notes.cjs');
 const { MAX_BYTES } = require('../electron/shared/front-matter.cjs');
 const modelSeats = require('../electron/features/routing/model-seats.cjs');
 
@@ -15,9 +16,9 @@ const guide = (name = 'example', fields = {}) => Object.entries({ name,
   description: 'Use when the task needs it; follow a tested procedure.', trigger: 'auto', when: '描述匹配时生效', requires: 'none',
   title: '示例技能', summary: '按步骤处理任务。', ...fields })
   .map(([key, value]) => `${key}: ${value}`).join('\n').replace(/^/, '---\n') + '\n---\n\n' + body;
-const team = '\n<!-- agentrix:team -->\n| Seat | Role | Duty | Outputs | Model | Launch |\n<!-- /agentrix:team -->\n';
+const team = '\n<!-- agentrix:team -->\n| Seat | Role | Objective | Upstream | Downstream | Tool permissions | Model | Launch |\n<!-- /agentrix:team -->\n';
 
-test('routing renderer retains the pinned HEAD cells for template, project and SSH', () => {
+test('routing renderer matches the model and launch cells for template, project and SSH', () => {
   const text = fs.readFileSync(guideFile, 'utf8');
   const { resolveTeam } = require('../electron/features/routing/team-roles.cjs');
   const { catalogRows, fixtures } = require('./fixtures/routing-cells.json');
@@ -29,13 +30,31 @@ test('routing renderer retains the pinned HEAD cells for template, project and S
     return renderRoutingGuide(text, { roles, map, leadAgent, installed, catalog });
   };
   assert.equal(render({ roles: {} }), text);
+  for (const config of [{ roles: {} }, ...Object.values(fixtures).map(({ global, project }) => ({ roles: { ...global, ...project } }))]) {
+    const rendered = render(config);
+    assert.match(rendered, /Delegate all multistep investigations, verification and long commands to roles\./);
+    assert.match(rendered, /tell the owner what you launched in one or two sentences and end the turn immediately\./);
+    assert.match(rendered, /Agentrix notifies you when a role finishes or waits for input\./);
+    assert.match(rendered, /Never wait, sleep, or poll just to keep a turn open\./);
+    assert.match(rendered, /Ask implementation roles for simple functional checks only\. Assign comprehensive\s+testing separately to a testing role\./);
+  }
   for (const { global, project, cells } of Object.values(fixtures)) {
     const table = render({ roles: { ...global, ...project } }).split('<!-- agentrix:team -->')[1].split('<!-- /agentrix:team -->')[0];
     const rendered = Object.fromEntries(table.trim().split(/\r?\n/).slice(2).map(line => {
       const columns = line.split('|').map(cell => cell.trim());
-      return [columns[1], columns.slice(5, 7)];
+      return [columns[1], columns.slice(7, 9)];
     }));
     assert.deepEqual(rendered, cells);
+  }
+});
+
+test('conductor launch and mode changes enforce short turns and separate comprehensive testing', () => {
+  for (const note of [launchNote({ conductor: true }), modeNote(true)]) {
+    assert.match(note, /After your start_role calls, tell the owner what you launched in one or two sentences and end the turn immediately\./);
+    assert.match(note, /Delegate all multistep investigations, verification and long commands to roles\./);
+    assert.match(note, /Never wait or poll just to keep a turn open\./);
+    assert.match(note, /Agentrix notifies you when a role finishes or waits for input\./);
+    assert.match(note, /Ask implementation roles for simple functional checks only\. Assign comprehensive testing separately to a testing role\./);
   }
 });
 
@@ -55,7 +74,7 @@ test('routing renderer moves enabled library roles into the team and frames cust
   const library = rendered.split('<!-- agentrix:library -->')[1].split('<!-- /agentrix:library -->')[0];
   assert.match(table, /Rows marked \(project role\) were written in this project\./);
   assert.match(table, /specialties: seat frontend/);
-  assert.match(table, /\| frontend \| Frontend .+\r?\n\| x-mobile \| Mobile \(project role, based on Frontend\) \| Verify builds \| Build notes \|/);
+  assert.match(table, /\| frontend \| Frontend .+\r?\n\| x-mobile \| Mobile \(project role\) \| Verify builds \|.*scoped writes, commands allowed \|/);
   assert.doesNotMatch(table, /\| qa \|/);
   assert.doesNotMatch(library, /\| frontend \|/);
   assert.match(library, /\| backend \|/);
@@ -78,8 +97,8 @@ test('rendered routing writes safe summaries and exposes role freshness changes'
   assert.match(summary, /x-mobile/);
   assert.doesNotMatch(summary, /Mobile Team/);
   assert.match(rendered, /\| designer \| Designer \(fresh instance\) \|/);
-  assert.match(rendered, /\| qa \| QA \/ Tester \(may reuse an instance\) \|/);
-  assert.match(rendered, /\| x-mobile \| Mobile Team \(project role, based on Designer\) \(fresh instance\) \|/);
+  assert.match(rendered, /\| qa \| QA Tester \(may reuse an instance\) \|/);
+  assert.match(rendered, /\| x-mobile \| Mobile Team \(project role\) \(fresh instance\) \|/);
   assert.doesNotMatch(rendered, /\| developer \|[^\r\n]+specialties:[^\r\n]+--seat performance/);
 });
 
@@ -111,10 +130,10 @@ test('routing guide metadata validates library authors, freshness, duties and ta
     duties: ['orchestrator', 'developer', 'reviewer', 'frontend', 'a11y'].map(id => id + '=\u89D2\u8272|\u804C\u8D23|\u8BF4\u660E|\u4EA7\u51FA').join('; '),
   }) + team + [
     '<!-- agentrix:library -->',
-    '| Seat | Role | Duty | Outputs |',
-    '| --- | --- | --- | --- |',
-    '| frontend | Frontend | Build UI | UI changes |',
-    '| a11y | Accessibility | Verify UI | Findings |',
+    '| Seat | Role | Objective | Upstream | Downstream | Tool permissions |',
+    '| --- | --- | --- | --- | --- | --- |',
+    '| frontend | Frontend | Build UI | developer | owner | scoped writes |',
+    '| a11y | Accessibility | Verify UI | frontend | owner | read-only |',
     '<!-- /agentrix:library -->',
   ].join('\n');
   const { seats, library, authors, fresh, roles } = guideMetadata(text, 'example');
@@ -133,7 +152,7 @@ test('routing guide metadata validates library authors, freshness, duties and ta
     text.replace(/; a11y=.+\n/, '\n'),
     text.replace('<!-- /agentrix:library -->', ''),
     text.replace('<!-- agentrix:library -->', '<!-- agentrix:library -->\n<!-- agentrix:library -->'),
-    text.replace('| Seat | Role | Duty | Outputs |\n', '| Seat | Role | Duty | Model |\n'),
+    text.replace('| Seat | Role | Objective | Upstream | Downstream | Tool permissions |\n', '| Seat | Role | Duty | Model |\n'),
     text.replace(/^\| a11y \|.+\n/m, ''),
   ]) assert.throws(() => guideMetadata(malformed, 'example'));
 });
@@ -210,6 +229,6 @@ test('seat ids, fresh roles, and duties come from front matter and the team regi
   const shipped = guideMetadata(fs.readFileSync(guideFile, 'utf8'), 'model-routing');
   const shared = require('./fixtures/team-seats.json');
   assert.deepEqual(shipped.seats, shared.seats); assert.deepEqual(shipped.roles.filter(role => shipped.seats.includes(role.id)), shared.roles);
-  assert.deepEqual(shipped.fresh, ['reviewer', 'qa', 'a11y']);
+  assert.deepEqual(shipped.fresh, ['reviewer', 'qa', 'security', 'game-qa']);
 });
 

@@ -6,7 +6,7 @@ Keeps the signed, desktop-only list of roles a pane's new CLI can take over duri
 - `electron/features/agents/lead-runs.cjs`
 
 ## Interface
-- `leadRunRegistry` (`electron/features/agents/lead-runs.cjs`) — load and update the pane's role list. Also exports `leadRunFile` for cleanup, `leadRunSnapshot` for handoff, and `isLeadRun` for control event admission.
+- `leadRunRegistry` (`electron/features/agents/lead-runs.cjs`) — load and update the pane's role list. Also exports `leadRunFile` for cleanup, `leadRunSnapshot` for handoff, `isLeadRun` for control event admission, and `readLeadRoles`, `readLeadRolesSync` and `roleEndText` for role delivery.
 
 ## May import
 - `electron/session-files.cjs` (physical path and directory ownership)

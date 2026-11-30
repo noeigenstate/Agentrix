@@ -103,7 +103,7 @@ test('every original desktop step runs in exactly one shard with its entire comm
   const parsed = await workflow();
   const actual = localPlan(parsed).filter(step => step.kind === 'gui');
   assert.equal(originalDesktopSteps.length, 21);
-  assert.equal(actual.length, originalDesktopSteps.length + 2);
+  assert.equal(actual.length, originalDesktopSteps.length + 3);
   const native = actual.filter(step => step.run?.includes('npm run test:native-session'));
   assert.equal(native.length, 2);
   assert.deepEqual(native.map(step => step.run), [
@@ -111,6 +111,17 @@ test('every original desktop step runs in exactly one shard with its entire comm
     'node scripts/retry.mjs npm run test:native-session -- --packaged --runtime',
   ]);
   assert.ok(native.every(step => step.key.startsWith('windows-desktop/reading/')));
+  const lead = actual.filter(step => step.run?.includes('scripts/lead-switch-smoke.mjs'));
+  assert.equal(lead.length, 1);
+  assert.deepEqual(lead[0].run.trim().split(/\r?\n/), [
+    'npx --no-install vite build',
+    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+    'node scripts/retry.mjs node scripts/lead-switch-smoke.mjs',
+  ]);
+  assert.ok(lead[0].key.startsWith('windows-desktop/reading/'));
+  assert.equal(actual.indexOf(lead[0]), actual.indexOf(native[1]) + 1);
+  const screenshots = parsed.jobs['windows-desktop'].steps.find(step => step.name === 'Upload desktop test screenshots');
+  assert.ok(screenshots.with.path.split(/\r?\n/).includes('.test-output/lead-switch-*/**/*.png'));
   for (const original of originalDesktopSteps) {
     const matches = actual.filter(step => step.name === original.name);
     assert.equal(matches.length, 1, original.name);
@@ -118,7 +129,7 @@ test('every original desktop step runs in exactly one shard with its entire comm
     assert.ok(matches[0].key.startsWith('windows-desktop/'), original.name);
   }
   for (const { shard } of parsed.jobs['windows-desktop'].strategy.matrix.include) {
-    assert.equal(actual.filter(step => step.key.startsWith(`windows-desktop/${shard}/`)).length, shard === 'reading' ? 9 : 7);
+    assert.equal(actual.filter(step => step.key.startsWith(`windows-desktop/${shard}/`)).length, shard === 'reading' ? 10 : 7);
   }
 });
 

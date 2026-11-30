@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { CompletionWork, LOST_WORK_TIMEOUT } = require('../electron/completion-work.cjs');
 const { createClaudeActivity } = require('../electron/features/terminal-events/claude-activity.cjs');
@@ -17,8 +18,8 @@ function fixture(t, agent = 'claude', nativeStructured = false) {
     completionWork: new CompletionWork(), promptQueue: { finish() {}, list: () => [] },
     actions: { settle() {} }, conversation: { settle() {}, list: [] } };
   const deps = { AgentCalls, sameDirectory, sessions: new Map([[s.terminalId, s]]),
-    store: { projects: [project], setRestore() {}, expectCompletion(_id, value = true) { armed = value; },
-      complete(_id, key) { if (!armed || completed.has(key)) return false; completed.add(key); armed = false; return true; } },
+    store: { projects: [project], setRestore() {}, expectCompletion(_id, value = true) { project.completionArmed = armed = value; },
+      complete(_id, key) { if (!armed || completed.has(key)) return false; completed.add(key); project.completionArmed = armed = false; return true; } },
     broadcast() {}, scheduleState() {}, summarizeTask: () => '', refreshClaudeAccounts() {}, notifyCompletion() { notifications++; },
     memoryFolder: () => '', memoryDir: () => '', remember: async () => {}, roundsOf: () => [], scrubProjectSkills: async () => {},
     promptText: require('../electron/prompt-queue.cjs').promptText,
@@ -94,6 +95,44 @@ test('without dispatch runs completion is unchanged, and acknowledged holds neve
   const h = fixture(t); h.begin(); h.end(); assert.equal(h.notifications(), 1);
   const id = h.launch(); h.replay(); h.finish(id); h.replay(); assert.equal(h.notifications(), 1);
 });
+
+function nativeNoticeFixture(t, status) {
+  const h = fixture(t, 'claude', true), sent = [];
+  h.s.nativeRuntimeSessionId = 'runtime';
+  Object.assign(h.deps, { randomUUID, routing: { seatsInfo: () => ({ conductor: true }) }, report: assert.ifError,
+    nativeSessions: { async send(_id, _runtime, message, source) { sent.push({ ...message, source }); return { status }; } } });
+  Object.assign(h.deps, createNativeHost(h.deps));
+  return { ...h, sent };
+}
+
+test('the last role keeps the armed completion through delivery and the native summary turn', t => {
+  const h = nativeNoticeFixture(t, 'queued');
+  h.begin(); const id = h.launch(); h.end(); h.finish(id); h.replay();
+  assert.equal(h.notifications(), 0);
+  assert.equal(h.sent[0].source, 'system');
+  const clientMessageId = h.sent[0].clientMessageId;
+  h.deps.roleInputEvent(h.s, { type: 'input.receipt', payload: { clientMessageId, status: 'delivered' } });
+  h.replay(); assert.equal(h.notifications(), 0);
+  const summary = { threadId: 'provider', turnId: 'summary', updatedAt: Date.now() + 1 };
+  h.deps.applyActivity(h.project, h.s, { ...summary, state: 'working' });
+  h.deps.roleInputEvent(h.s, { type: 'turn.started', payload: { clientMessageId, origin: 'automatic' } });
+  assert.equal(h.notifications(), 0);
+  h.deps.applyActivity(h.project, h.s, { ...summary, state: 'complete', ended: true, updatedAt: summary.updatedAt + 1 });
+  h.replay(); assert.equal(h.notifications(), 1);
+  h.finish(h.launch()); h.replay(); assert.equal(h.notifications(), 1);
+});
+
+for (const status of ['rejected', 'queued']) {
+  test(`a ${status} native role notice releases completion on rejection or delivery timeout`, async t => {
+    const h = nativeNoticeFixture(t, status);
+    h.begin(); const id = h.launch(); h.end(); h.finish(id);
+    assert.equal(h.notifications(), 0);
+    await Promise.resolve();
+    if (status === 'queued') t.mock.timers.tick(30000);
+    h.replay(); assert.equal(h.notifications(), 1, status);
+    assert.equal(h.armed(), false);
+  });
+}
 
 test('a fresh run board inherits no hold, and done or reviewed rows do not count', t => {
   const h = fixture(t), id = h.launch();

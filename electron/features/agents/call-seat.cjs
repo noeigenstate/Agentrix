@@ -108,8 +108,7 @@ function agentDescription(description, rolesOf) {
 function inferredSeat({ role, kind, agentType }, model) {
   if (role === '审查' || kind === 'review') return 'reviewer';
   if (kind === 'ui-check' || kind === 'test') return 'qa';
-  if (role === '调查' || kind === 'investigate' || agentType === 'Explore' || /^(?:claude-)?haiku(?:[-\[]|$)/i.test(model || '')) return 'researcher';
-  if (agentType === 'Plan') return 'architect';
+  if (role === '调查' || kind === 'investigate' || ['Explore', 'Plan'].includes(agentType) || /^(?:claude-)?haiku(?:[-\[]|$)/i.test(model || '')) return 'architect';
   return 'developer';
 }
 

@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
 import { waitFor } from './wait.mjs';
-import { setMode } from './mode-switch.mjs';
+import { showLiveTerminal } from './mode-switch.mjs';
 import { assertClaudeTerminalArgs } from './claude-terminal-args.mjs';
 
 const require = createRequire(import.meta.url);
@@ -149,11 +149,10 @@ try {
   await page.evaluate(id => window.agentrix.writeTerminal(id, 'claude\r'), projects[0].id);
   await waitFor(async () => (await receipt(projects[0]))?.args.includes('--settings') && (await first()).agent === 'claude', 'manually typed Claude Code');
   assertClaudeTerminalArgs((await receipt(projects[0])).args, 'manually typed Claude Code');
-  const panel = page.locator(`[data-project-id="${projects[0].id}"]`);
-  // A running agent's conversation shows as a document by default; the title-bar switch shows the terminal itself.
-  await panel.locator('.reading-view').waitFor();
-  await setMode(page, projects[0].name, 'terminal');
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'switching to the terminal keeps the small card');
+  const card = page.locator(`[data-project-id="${projects[0].id}"]`);
+  await card.locator('.reading-view').waitFor();
+  const panel = await showLiveTerminal(page, projects[0].id);
+  assert.equal(await page.locator('.focus-mode').count(), 0, 'opening the terminal popup keeps the small card');
   await waitFor(async () => panel.locator('.xterm-rows').innerText().then(text => text.includes('RESTORE_FIXTURE_READY')), 'rendered terminal text');
 
   // Keep the user's clipboard formats in this process only; never log them.

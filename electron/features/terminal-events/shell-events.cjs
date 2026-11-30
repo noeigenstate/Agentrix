@@ -21,12 +21,17 @@ async function openNativeFromShell(deps, project, s, event, adapter = deps.adapt
     if (launch.prompt) await deps.nativeSessions.send(s.terminalId, opened.runtimeSessionId, { clientMessageId: deps.randomUUID(), text: launch.prompt });
     deps.broadcast();
   } catch (error) {
-    if (deps.sessions.get(s.terminalId) === s && !s.nativeStructured) {
-      const data = `\r\n${error.message}\r\n`;
-      s.chunks.push(data); s.bytes += data.length; s.pending += data; s.flush();
-    } else if (deps.store.findTerminal(s.terminalId)) deps.startupErrors.set(s.terminalId, error.message);
+    if (deps.sessions.get(s.terminalId) === s && !s.nativeStructured) writeNotice(s, error.message);
+    else if (deps.store.findTerminal(s.terminalId)) deps.startupErrors.set(s.terminalId, error.message);
     deps.broadcast();
   }
+}
+
+// A terminal the owner opened with 新建终端并分屏 stays a terminal: its saved record says so (terminal:add, start true).
+const ownerShell = (deps, s) => deps.store.findTerminal(s.terminalId)?.record.ownerShell === true;
+function writeNotice(s, text) {
+  const data = `\r\n${text}\r\n`;
+  s.chunks.push(data); s.bytes += data.length; s.pending += data; s.flush();
 }
 
 function onEvent(deps, event, remote) {
@@ -50,7 +55,12 @@ function onEvent(deps, event, remote) {
   if (event.type === 'hook-channel') { deps.reportHookChannel(s, event.command, event.sequence); return; }
   if (event.type !== 'turn-complete' && !deps.acceptShellEvent(s, event)) return;
   const shellAdapter = event.type === 'agent-started' ? deps.adapterOf(event.agent) ?? deps.adapterOf('codex') : null;
-  if (shellAdapter?.terminal?.redirect === 'native') { void openNativeFromShell(deps, project, s, event, shellAdapter); return; }
+  if (shellAdapter?.terminal?.redirect === 'native') {
+    // The owner's own terminal is never taken over by a conversation; it says so where the command was typed.
+    if (ownerShell(deps, s)) writeNotice(s, `这是你新建的终端，${shellAdapter.manifest.label} 不会在这里打开对话。要和它对话，请用项目的对话窗格；要直接运行命令行，请在 Agentrix 外的终端里运行。`);
+    else void openNativeFromShell(deps, project, s, event, shellAdapter);
+    return;
+  }
   if (event.type === 'agent-exited') {
     const terminal = deps.adapterOf(event.agent)?.terminal;
     if (!terminal || terminal.redirect) return;
@@ -82,6 +92,10 @@ function onEvent(deps, event, remote) {
 }
 
 function resetShellState(deps, s, project, event) {
+  deps.stopTerminalRoleWatch?.(s);
+  s.roleNoticeScreen = null;
+  s.roleNoticeThreadSince = null;
+  s.roleNoticeHookUntil = 0;
   s.cliState = s.cliStateMeta = s.cliProviderId = null;
   s.codexReadEvent = null;
   deps.endSkillSession(s);
@@ -107,6 +121,7 @@ function startAgent(deps, s, project, event, shellAdapter) {
   const hookSession = shellAdapter?.terminal?.hookSession;
   if (hookSession) deps.startHookLaunch(s, event.sequence);
   s.cliState = s.cliStateMeta = s.cliProviderId = null;
+  s.roleNoticeScreen = null;
   s.codexReadEvent = null;
   s.needsInput = null;
   s.agentStarting = false;
@@ -603,23 +618,40 @@ function finishNativeRound(deps, project, spec, model, turn, event) {
       files: files.slice(0, 40).map(file => file.file_path), checks: [] } });
 }
 
-function trackNativeInput(s, event) {
+const deliveredInput = id => 'native-input:' + id;
+
+function rememberNativeMessage(s, id, text, at) {
+  s.nativeMessages.set(id, text);
+  if (s.nativeMessages.size <= MAX_NATIVE_MESSAGES) return;
+  const oldest = s.nativeMessages.keys().next().value;
+  s.promptQueue.cancel(s.nativeMessages.get(oldest), at, oldest);
+  s.completionWork?.notifications.delete(deliveredInput(oldest));
+  s.nativeMessages.delete(oldest);
+}
+
+function trackNativeInput(deps, s, event) {
   const { type, payload, receivedAtMs, itemId } = event;
   if (type === 'item.upsert' && payload.kind === 'user-message' && payload.content.unsent !== true && payload.content.text) {
     const id = payload.content.clientMessageId || itemId;
-    s.nativeMessages.set(id, payload.content.text);
-    s.promptQueue.enqueue(payload.content.text, receivedAtMs, id);
-    if (s.nativeMessages.size > MAX_NATIVE_MESSAGES) {
-      const oldest = s.nativeMessages.keys().next().value;
-      s.promptQueue.cancel(s.nativeMessages.get(oldest), receivedAtMs, oldest);
-      s.nativeMessages.delete(oldest);
-    }
+    if (deps.isRoleInput?.(s, id)) return;
+    if (!s.nativeMessages.has(id)) rememberNativeMessage(s, id, payload.content.text, receivedAtMs);
+    s.promptQueue.enqueue(s.nativeMessages.get(id), receivedAtMs, id);
   }
-  if (type !== 'input.receipt' || !['consumed', 'rejected', 'unknown'].includes(payload.status)) return;
+  if (type !== 'input.receipt') return;
   const id = payload.clientMessageId, text = s.nativeMessages.get(id);
+  if (payload.status === 'queued' || payload.status === 'delivered') {
+    if (text) s.promptQueue.enqueue(text, receivedAtMs, id);
+    if (payload.status === 'delivered' && s.promptQueue.deliver(id)) s.completionWork?.notifications.add(deliveredInput(id));
+    return;
+  }
+  if (!['consumed', 'rejected', 'unknown'].includes(payload.status)) return;
   if (!s.nativeMessages.delete(id)) return;
+  const delivered = s.completionWork?.notifications.delete(deliveredInput(id));
   if (payload.status === 'consumed') s.promptQueue.start(text, receivedAtMs, id);
-  else s.promptQueue.cancel(text, receivedAtMs, id);
+  else {
+    s.promptQueue.cancel(text, receivedAtMs, id);
+    return delivered;
+  }
 }
 
 function structuredEvent(deps, id, event) {
@@ -660,7 +692,7 @@ function structuredEvent(deps, id, event) {
     if (typeof observed?.model === 'string') s.nativeObservedModel = observed.model;
     s.agentSettings = Object.fromEntries(['model', 'effort', 'fast', 'ultracode'].map(key => [key, observed?.[key] ?? effective?.[key] ?? s.agentSettings?.[key] ?? null]));
   }
-  trackNativeInput(s, event);
+  if (trackNativeInput(deps, s, event)) deps.replayCompletion?.(project, s);
   if (event.type === 'turn.started') {
     if (event.payload.origin === 'user') { s.completionWork.begin(event.receivedAtMs); deps.store.expectCompletion(project.id); }
     s.activityInputAt = event.receivedAtMs;
@@ -670,10 +702,14 @@ function structuredEvent(deps, id, event) {
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId,
       state: event.payload.status === 'completed' ? 'complete' : event.payload.status === 'unknown' ? 'unknown' : 'interrupted', ended: true, updatedAt: event.receivedAtMs });
   }
+  deps.roleInputEvent?.(s, event);
   if (event.type === 'session.state') {
     s.nativeState = event.payload.state;
     if (['stopped', 'failed', 'disconnected'].includes(event.payload.state)) {
-      for (const [clientId, text] of s.nativeMessages) s.promptQueue.cancel(text, event.receivedAtMs, clientId);
+      for (const [clientId, text] of s.nativeMessages) {
+        s.promptQueue.cancel(text, event.receivedAtMs, clientId);
+        s.completionWork?.notifications.delete(deliveredInput(clientId));
+      }
       s.nativeMessages.clear();
       s.calls?.endSession();
       s.status = 'exited'; s.cliActive = false;
@@ -695,13 +731,23 @@ function recordTranscriptCompleteness(writeRound, project, cwd, round) {
 
 function createShellEvents(deps) {
   const writeRound = deps.recordMemoryRound;
+  const nativeMemory = createNativeRoundMemory(deps, writeRound);
   const recordMemoryRound = writeRound && Object.assign((project, cwd, round) => Promise.resolve()
     .then(() => recordTranscriptCompleteness(writeRound, project, cwd, round)).catch(() => deps.report?.('memory_write_failed')),
   { recoversInputs: writeRound.recoversInputs });
   return {
     // Main shares this callback with both terminal transcript readers.
     ...(recordMemoryRound && { recordMemoryRound, rememberTerminalInput: rememberTerminalInput.bind(null, deps) }),
-    ...createNativeRoundMemory(deps, writeRound),
+    ...nativeMemory,
+    rememberNativeInput(spec, message, source) {
+      nativeMemory.rememberNativeInput(spec, message, source);
+      if (source !== 'owner' || spec.owner !== 'gui' || !message.text) return;
+      const s = deps.sessions?.get(spec.terminalId);
+      // Codex can acknowledge a send before its user item arrives.
+      if (s?.nativeMessages && s.nativeRuntimeSessionId === spec.runtimeSessionId && !s.nativeMessages.has(message.clientMessageId)) {
+        rememberNativeMessage(s, message.clientMessageId, message.text, (deps.now ?? Date.now)());
+      }
+    },
     onEvent: onEvent.bind(null, deps),
     structuredEvent: structuredEvent.bind(null, deps),
     openCodexFromShell: openNativeFromShell.bind(null, deps),

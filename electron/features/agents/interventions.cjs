@@ -16,7 +16,7 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
     try { if (await facts.recordControl?.(target.terminalId, target.cwd, audit) === true) return; } catch {}
     receipt.recordingFailed = true;
   };
-  function submit(terminalId, callId, text, stopping) {
+  function submit(terminalId, callId, text, stopping, ownerMessageId, images) {
     if (typeof terminalId !== 'string' || !terminalId || typeof callId !== 'string' || !/^(?:dispatch:|agent:)[\w-]{1,160}$/.test(callId)) return Promise.reject(new Error('无效的子代理。'));
     if (!stopping && !validText(text)) return Promise.reject(new Error('插话须为 1 至 4000 个字符。'));
     const previous = pending.get(terminalId) || Promise.resolve();
@@ -26,7 +26,8 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
       const target = await resolve(terminalId, callId);
       if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !target.confirmed || target.done) throw new Error('子代理已结束或尚未就绪。');
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
-      const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop' } : { text }) };
+      const room = runId(ownerMessageId) ? { ownerMessageId, ...(images?.length && { images }) } : null;
+      const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop' } : { text, ...(room && { room }) }) };
       const receipt = { id: control.id, callId, text: stopping ? '停下' : text, at: control.at, route: target.route, status: 'queued' };
       const record = recorder(target, receipt);
       const notify = async () => {
@@ -39,14 +40,14 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
         const deliver = async () => { await notify(); await sendDirect(target, control); };
         if (team) await team.recordControl(callId, target.title, control, deliver, record);
         else await recordControl(callId, controlOf(control), deliver, record);
-        try { onControl(target, receipt, stopping); } catch {}
+        if (!room) { try { onControl(target, receipt, stopping); } catch {} }
         return receipt;
       }
       if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}` || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error('此工作者的插话通道不可用。');
       const team = projectTeam(target.cwd), parent = projectTeam(target.projectPath);
       if (!team || !parent || fs.realpathSync.native(team.directory) !== fs.realpathSync.native(parent.directory)) throw new Error('此工作者的插话通道不可用。');
       await team.queueControl(target.runId, control, notify, record);
-      try { onControl(target, receipt, stopping); } catch {}
+      if (!room) { try { onControl(target, receipt, stopping); } catch {} }
       if (!stopping) { try { noteInput(target, control.id, { text, at: control.at }); } catch {} }
       if (pushControl) {
         try {
@@ -63,6 +64,7 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
   }
   return {
     interveneAgent: (terminalId, callId, text) => submit(terminalId, callId, text, false),
+    interveneRoom: (terminalId, callId, text, ownerMessageId, images) => submit(terminalId, callId, text, false, ownerMessageId, images),
     stopAgent: (terminalId, callId) => submit(terminalId, callId, '', true),
     async receipts(terminalId, callId) {
       const target = await resolve(terminalId, callId);

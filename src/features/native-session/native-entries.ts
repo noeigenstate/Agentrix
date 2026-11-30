@@ -7,11 +7,11 @@ import { roleCallOf } from '../../shared/role-steps.ts';
 import { splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
 import { isOver, type NativeItem, type NativeModel } from './native-model.ts';
 import { noticeText } from './native-notices.ts';
-import { commandOf, fieldOf, fileChanges, generatedOf, itemState, messageText, picturesOf, planText, shortPath, toolOf, type StepMark } from './native-words';
+import { changedPaths, commandOf, fieldOf, generatedOf, itemState, messageText, picturesOf, planText, shortPath, toolOf, type StepMark } from './native-words';
 
-// The reading view's tool step, with what the step printed (a command's output, a diff, a tool's result) for the opened group to show.
+// The reading view's tool step, with what the step printed (a command's output, a tool's result): a "!" card shows it, and a failed round's last step
+// gives the first line as its reason.
 type Step = AgentActionBrief & { failed: boolean; output?: string; unconfirmed?: boolean };
-const DONE_STEP = /^(completed|done)$/i;
 const idOf = (item: NativeItem) => (typeof item.content.clientMessageId === 'string' && item.content.clientMessageId ? item.content.clientMessageId : item.id);
 
 // By its name, what kind of step a tool is (Claude's tools by their names; Codex's tools carry a server).
@@ -43,11 +43,10 @@ function commandStep(item: NativeItem, state: StepMark): Step {
 }
 
 function fileStep(item: NativeItem, state: StepMark): Step {
-  const changes = fileChanges(item), { fields, result } = toolOf(item);
+  const { fields, result } = toolOf(item);
   // A change named by its path, else (an older record) by the input of the Edit or Write.
-  const paths = changes.map(change => change.path).filter(Boolean), named = paths.length ? paths : [fieldOf(fields, 'file_path', 'path')].filter(Boolean);
-  const diffs = changes.filter(change => change.diff).map(change => (changes.length > 1 && change.path ? `${change.path}\n${change.diff}` : change.diff));
-  return { kind: 'edit', tool: 'file-change', target: named.join('、'), detail: '', ...marks(state), written: named, output: diffs.length ? diffs.join('\n\n') : result };
+  const paths = changedPaths(item).filter(Boolean), named = paths.length ? paths : [fieldOf(fields, 'file_path', 'path')].filter(Boolean);
+  return { kind: 'edit', tool: 'file-change', target: named.join('、'), detail: '', ...marks(state), written: named, output: result };
 }
 
 function stepOf(item: NativeItem, settled: boolean): Step | null {
@@ -78,7 +77,7 @@ export function nativeEntries(model: NativeModel, images: Readonly<Record<string
   const settled = isOver(model) || model.session?.state === 'idle' && !model.turn.running;
   const entries: MessageEntry[] = [];
   for (const id of model.order) {
-    const item = model.items[id], at = item.at ?? 0, line = noticeText(item);
+    const item = model.items[id], at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
     if (item.content.discarded === true) continue;
     if (item.kind === 'user-message') {
       const text = messageText(item), pictures = picturesOf(item) ?? images[idOf(item)], omitted = item.content.imagesOmitted === true && !pictures;
@@ -87,21 +86,14 @@ export function nativeEntries(model: NativeModel, images: Readonly<Record<string
       const text = item.kind === 'plan' ? planText(item) : messageText(item), generated = generatedOf(item), pictures = picturesOf(item);
       // A drawn picture is drawn by the feed only with a picture to show; its words may be none. Its project copy's line
       // shows with or without the picture.
-      if (text || generated && pictures) entries.push({ id: item.id, at, role: 'assistant', text, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) });
+      if (text || generated && pictures) entries.push({ id: item.id, at, role: 'assistant', text, ...spoke, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) });
     } else if (line) {
       entries.push({ id: item.id, at, role: 'assistant', text: line });
     } else {
       const tool = stepOf(item, settled);
-      if (tool) entries.push({ id: item.id, at, role: 'tool', tool });
+      if (tool) entries.push({ id: item.id, at, role: 'tool', tool, ...spoke });
     }
   }
-  const at = entries.at(-1)?.at ?? 0, { plan, diff } = model;
-  if (plan?.steps.length) {
-    const output = plan.steps.map(step => `${DONE_STEP.test(step.status ?? '') ? '[x]' : '[ ]'} ${step.text}`).join('\n');
-    const done = plan.steps.filter(step => DONE_STEP.test(step.status ?? '')).length;
-    entries.push({ id: 'native:plan', at, role: 'tool', tool: { kind: 'other', tool: 'plan', target: t('计划'), detail: t('{done} / {total} 步', { done, total: plan.steps.length }), done: true, failed: false, output: [plan.explanation, output].filter(Boolean).join('\n\n') } as Step });
-  }
-  if (diff) entries.push({ id: 'native:diff', at, role: 'tool', tool: { kind: 'edit', tool: 'diff', target: t('本轮改动'), detail: '', done: true, failed: false, output: diff } as Step });
   return entries;
 }
 
@@ -132,6 +124,9 @@ export function nativePending(model: NativeModel, sent: readonly SentMessage[], 
   for (const id of discarded) { lost.delete(id); queued.delete(id); }
   return { prompts: [...prompts.values()].sort((a, b) => a.at - b.at), queued, lost };
 }
+
+// The message the runtime sends next once the turn in hand ends: the oldest it holds.
+export const nextQueued = ({ prompts, queued }: NativePending) => prompts.find(prompt => queued.has(prompt.id))?.id ?? null;
 
 // Whether the latest round (after the owner's last message) holds a "!" line: it has no message of its own, so the message above it is not the round's to send again.
 export const shellRound = (entries: readonly ConversationEntry[]) => entries.slice(entries.map(entry => entry.role).lastIndexOf('user') + 1).some(entry => entry.id.startsWith('shell:'));

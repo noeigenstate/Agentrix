@@ -8,9 +8,11 @@ const modelSeats = require('./model-seats.cjs');
 const { adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
 const { support } = require('../cli-adapters/capabilities.mjs');
 const { adapterOfModel, agentOfModel, allowsUltracode } = require('./seat-rules.mjs');
-const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam } = require('./team-roles.cjs');
+const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
+const { roleIds } = require('./role-defaults.cjs');
 const { readRouting, writeRouting, routingState, reviewFile, routingWatch } = require('./project-routing.cjs');
 const { renderRoutingGuide, modelWords } = require('./guide-render.cjs');
+const { roleDefinitionText, roleCardKey, roleCardMarker } = require('../agents/role-definition.cjs');
 const { ModelCatalog, trackModelRuntime } = require('./model-catalog.cjs');
 const { probeCodex, probeClaude } = require('./model-probe.cjs');
 const { writeFileAtomic: writeFile } = require('../../atomic-write.cjs');
@@ -28,12 +30,17 @@ const canonical = file => {
   return process.platform === 'win32' ? resolved.replace(/\\/g, '/').toLowerCase() : resolved;
 };
 
-function launchSeatMap(map, catalog) {
+function launchSeatMap(map, catalog, roles, localCard) {
   if (!map) return null;
-  return Object.fromEntries(Object.entries(map).map(([id, choice]) => [id, {
-    ...choice, agentModel: choice.model === 'fable' ? 'fable'
-      : choice.model.includes('[') ? null : modelSeats.agentAlias(choice.model, catalog || []),
-  }]));
+  const byId = new Map(roles?.map(role => [role.id, role]));
+  return Object.fromEntries(Object.entries(map).map(([id, choice]) => {
+    const role = byId.get(id), agentModel = choice.model === 'fable' ? 'fable'
+      : choice.model.includes('[') ? null : modelSeats.agentAlias(choice.model, catalog || []);
+    if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel }];
+    const text = roleDefinitionText(role), card = roleCardKey(text);
+    localCard?.(card, text);
+    return [id, { ...choice, agentModel, tools: role.definition.tools, fresh: role.fresh, card }];
+  }));
 }
 
 function leadForHost({ effective, installed, catalog, lead, leads }, agent, remote) {
@@ -45,7 +52,7 @@ function leadForHost({ effective, installed, catalog, lead, leads }, agent, remo
 
 const routingFailure = (code, error = {}) => ({
   ok: false, code, message: error.message ?? code,
-  ...(error.role && { role: error.role }), ...(error.seat && { seat: error.seat }),
+  ...(error.role && { role: error.role }), ...(error.seat && { seat: error.seat }), ...(error.field && { field: error.field }),
 });
 
 function loadOptions(file, report) {
@@ -95,8 +102,8 @@ function migrateOptions(file, report) {
 
 class RoutingStore {
   constructor({ dataDir, guideFile, getProjects = () => [], getAgents = () => ({}), routingNote = () => '', changed = () => {}, report = () => {},
-    getModels = () => [], modelProbes = {}, now = Date.now, seatSession = () => null }) {
-    Object.assign(this, { dataDir, getProjects, getAgents, routingNote, changed, report, getModels, seatSession, now });
+    getModels = () => [], modelProbes = {}, now = Date.now, seatSession = () => null, getUsedSeats = () => [] }) {
+    Object.assign(this, { dataDir, getProjects, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, now });
     this.renderedDir = path.join(dataDir, 'routing', 'rendered');
     this.optionsFile = path.join(dataDir, 'routing-settings.json');
     const options = loadOptions(this.optionsFile, report);
@@ -144,12 +151,13 @@ class RoutingStore {
     if (!entry?.seats?.length || this.options.routing) return;
     const { team, ...rest } = this.options;
     if (!team) return;
-    const roles = modelSeats.cleanStoredSeats(team?.global, entry.seats);
+    const ids = roleIds(entry);
+    const roles = modelSeats.cleanStoredSeats(team?.global, ids);
     const template = { roles };
     const local = Object.fromEntries(this.getProjects().flatMap(({ id }) => {
       const seatOverride = Object.hasOwn(team?.projects || {}, id);
       if (!seatOverride) return [];
-      const projectRoles = modelSeats.cleanStoredSeats(team.projects[id], entry.seats);
+      const projectRoles = modelSeats.cleanStoredSeats(team.projects[id], ids);
       return [[id, { roles: { ...roles, ...projectRoles } }]];
     }));
     this.options = { ...rest, routing: { template, local, trust: {} } };
@@ -200,7 +208,20 @@ class RoutingStore {
 
   dispatchSeats(projectId) {
     const info = this.seatsInfo(projectId);
-    return launchSeatMap(info?.effective, info?.catalog);
+    const remote = this.getProjects().some(project => project.id === projectId && project.kind === 'ssh');
+    return this.roleSeats(info?.effective, info, remote);
+  }
+
+  roleSeats(map, info, remote) {
+    let folder;
+    const seats = launchSeatMap(map, info?.catalog, info?.roles, remote ? undefined : (key, text) => {
+      try {
+        this.writeRendered(key, text);
+        folder = this.renderedDir;
+      } catch (error) { this.report(error); }
+    });
+    if (folder && seats[info.lead]) seats[info.lead].roleDir = folder;
+    return seats;
   }
 
   leadAgent(projectId) { return this.seatsInfo(projectId)?.leadAgent ?? null; }
@@ -239,12 +260,12 @@ class RoutingStore {
     if (!entry?.seats?.length) return null;
     const agents = this.getAgents(), installed = Object.fromEntries(agentIds().map(id => [id, !!agents[id]?.installed]));
     const catalog = modelSeats.catalog(installed, [...(this.modelCatalog?.rows() || []), ...this.getModels()]);
-    const defaults = modelSeats.defaultsFor(installed, catalog, entry.seats);
+    const defaults = modelSeats.defaultsFor(installed, catalog, roleIds(entry));
     const stored = this.options.routing || {};
-    const restore = raw => {
+    const restore = (raw, options) => {
       if (raw === undefined || raw === null) return null;
       try {
-        const { config } = cleanConfig(raw, entry, catalog, { stored: true });
+        const { config } = cleanConfig(raw, entry, catalog, { stored: true, ...options });
         return validateTeam(resolveTeam(entry, config, defaults), entry) ? null : config;
       } catch { return null; }
     };
@@ -256,24 +277,30 @@ class RoutingStore {
     const { entry, catalog, defaults, stored, restore, template } = context;
     const file = project && project.kind !== 'ssh' ? readRouting(project.path, entry, catalog, defaults) : { digest: null };
     if (file.digest && project) this.routingSeen.add(project.id);
-    const { config, source, reason } = routingState(project, file, stored, this.routingSeen.has(project?.id));
+    const trust = project && Object.hasOwn(stored.trust || {}, project.id) ? stored.trust[project.id] : null;
+    // Both copies use the same migration. The original digest still detects every external edit.
+    const accepted = trust?.config && trust.digest === file.digest ? restore(trust.config, { legacyCopies: file.legacyCopies }) : undefined;
+    const { config, source, reason } = routingState(project, file, stored, this.routingSeen.has(project?.id), accepted);
     const active = source.layer === 'file' ? config : restore(config);
     if (config != null && !active) {
       source.layer = 'template';
       source.notice = 'invalid-local';
     }
     if (!active && context.invalidTemplate && !source.notice) source.notice = 'invalid-template';
+    const usedSeats = project ? this.getUsedSeats(project).filter(id => movedToLibrary.has(id) && entry.library?.includes(id)) : [];
+    const current = active ?? template, resolved = withHistoricalRoles(entry, current, defaults, usedSeats);
     if (review && file.config && source.state !== 'trusted') {
-      source.review = this.routingReview(project, file, reason, active ?? template, context);
+      source.review = this.routingReview(project, file, reason, resolved, context, usedSeats);
     }
-    return { config: active, source, file };
+    return { config: resolved === current ? active : resolved, source, file, usedSeats };
   }
 
-  routingReview(project, file, reason, active, { entry, defaults, catalog }) {
-    const key = JSON.stringify([routingWatch(project.path).signature, file.digest, reason, file.config, active, catalog]);
+  routingReview(project, file, reason, active, { entry, defaults, catalog }, usedSeats) {
+    const key = JSON.stringify([routingWatch(project.path).signature, file.digest, reason, file.config, active, catalog, usedSeats]);
     const cached = this.routingReviews.get(project.id);
     if (cached?.entry === entry && cached.key === key) return structuredClone(cached.review);
-    const next = resolveTeam(entry, file.config, defaults), previous = resolveTeam(entry, active, defaults);
+    const proposed = withHistoricalRoles(entry, file.config, defaults, usedSeats);
+    const next = resolveTeam(entry, proposed, defaults), previous = resolveTeam(entry, active, defaults);
     const review = reviewFile(file, reason, next, previous, catalog);
     this.routingReviews.set(project.id, { entry, key, review });
     return structuredClone(review);
@@ -296,7 +323,7 @@ class RoutingStore {
     const restartLead = agent && agent === leadConfig.leadAgent && leadForHost({ effective, installed, catalog, lead, leads: leadConfig.leads }, agent, remote);
     const applied = snapshot && binding.appliedRouting;
     const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: restartLead || runningLead } : null;
-    return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
+    return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh, preset: (config ?? template).preset ?? 'software',
       ...leadConfig, defaults, template, config, routing: source, conductor: !!(config ?? template).conductor,
       effective, current, currentRoles: current ? applied?.roles ?? roles : null,
       catalog, installed, issues: modelSeats.seatIssues(effective, catalog),
@@ -364,7 +391,7 @@ class RoutingStore {
       if (raw != null && !local) return false;
       const file = readRouting(project.path, entry, catalog, defaults);
       if (file.error) return false;
-      const config = compactConfig(entry, local ?? template);
+      const config = compactConfig(entry, local ?? template, defaults);
       if (file.digest === null) return this.writeProjectRouting(context, project, config, null).ok;
       // Compare in the parsed form used by the writer's trust record.
       const parsed = cleanConfig(config, entry, catalog, { stored: true, file: true });
@@ -379,16 +406,21 @@ class RoutingStore {
     const context = this.routingContext();
     if (!context) return routingFailure('unknown-seat');
     const { entry, catalog, defaults, stored } = context;
-    if (scope === 'project' && project.kind !== 'ssh' && readRouting(project.path, entry, catalog, defaults).digest !== base) {
-      return routingFailure('file-changed');
-    }
+    const current = scope === 'project' ? this.routingSelection(context, project) : null;
+    if (current && project.kind !== 'ssh' && current.file.digest !== base) return routingFailure('file-changed');
+    const preset = (current?.config ?? context.template).preset;
     let config, team;
     try {
-      ({ config } = cleanConfig(raw, entry, catalog));
+      ({ config } = cleanConfig(preset && raw?.preset === undefined ? { ...raw, preset } : raw, entry, catalog));
+      // The dialog omits library roles set to their shipped default (disabled).
+      for (const id of current?.usedSeats ?? []) {
+        const role = config.roles[id];
+        if (role?.enabled === undefined) config.roles[id] = { ...role, enabled: false };
+      }
       team = resolveTeam(entry, config, defaults);
       const invalid = validateTeam(team, entry);
       if (invalid) return invalid;
-      config = compactConfig(entry, config);
+      config = compactConfig(entry, config, defaults);
     } catch (error) {
       const code = ['unknown-key', 'bad-format'].includes(error.code) ? 'invalid-role' : error.code || 'invalid-role';
       return routingFailure(code, error);
@@ -407,7 +439,7 @@ class RoutingStore {
     if (action === 'overwrite' && ['link', 'not-file'].includes(file.error?.code)) return routingFailure('file-unwritable');
     if (!source.actions.includes(action)) return routingFailure('action-unavailable');
     if (action === 'overwrite') {
-      return this.writeProjectRouting(context, project, compactConfig(entry, config ?? template), digest);
+      return this.writeProjectRouting(context, project, compactConfig(entry, config ?? template, context.defaults), digest);
     }
     if (action === 'keep') {
       const trust = stored.trust || {};
@@ -420,36 +452,46 @@ class RoutingStore {
   renderedGuide(seats, map, leadAgent, remote, weights) {
     const entry = this.entry;
     const rendered = renderRoutingGuide(entry.text, { ...seats, map, leadAgent });
-    const text = weights ? rendered.trimEnd() + '\n\n### Adopted routing weights\n\n' + weights + '\n' : rendered;
+    let text = weights ? rendered.trimEnd() + '\n\n### Adopted routing weights\n\n' + weights + '\n' : rendered;
+    if (remote) {
+      const markers = seats.roles.filter(role => role.enabled && role.kind !== 'lead').map(role => {
+        const card = roleDefinitionText(role);
+        return roleCardMarker(roleCardKey(card), card);
+      });
+      text = text.trimEnd() + '\n\n' + markers.join('\n') + '\n';
+    }
     if (remote) return { path: '{AGENTRIX_ROUTING}', text };
-    try {
-      for (const folder of [path.dirname(this.renderedDir), this.renderedDir]) {
-        const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
-        if (stat && !stat.isDirectory()) throw new Error('Invalid routing guide directory.');
-      }
-      const file = path.join(this.renderedDir, digest(text).slice(0, 32) + '.md');
-      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-      if (stat && !stat.isFile()) throw new Error('Invalid rendered routing guide.');
-      if (stat?.size === Buffer.byteLength(text) && fs.readFileSync(file, 'utf8') === text) {
-        const now = new Date(this.now());
-        fs.utimesSync(file, now, now);
-      } else {
-        if (stat) fs.chmodSync(file, 0o600);
-        writeFile(file, text);
-      }
-      try { fs.chmodSync(file, 0o444); } catch { /* A read-only mode is best effort. */ }
-      return { path: file, text };
-    } catch (error) {
+    try { return { path: this.writeRendered(digest(text).slice(0, 32), text), text }; }
+    catch (error) {
       this.report(error);
       return { path: entry.path, text: entry.text };
     }
+  }
+
+  writeRendered(key, text) {
+    for (const folder of [path.dirname(this.renderedDir), this.renderedDir]) {
+      const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) throw new Error('Invalid routing guide directory.');
+    }
+    const file = path.join(this.renderedDir, key + '.md');
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new Error('Invalid rendered routing guide.');
+    if (stat?.size === Buffer.byteLength(text) && fs.readFileSync(file, 'utf8') === text) {
+      const now = new Date(this.now());
+      fs.utimesSync(file, now, now);
+    } else {
+      if (stat) fs.chmodSync(file, 0o600);
+      writeFile(file, text);
+    }
+    try { fs.chmodSync(file, 0o444); } catch { /* A read-only mode is best effort. */ }
+    return file;
   }
 
   launchSnapshot(remote, seats, agent, weights) {
     const leadAgent = agent || seats?.leadAgent;
     const lead = seats && leadForHost(seats, leadAgent, remote);
     const seatsMap = seats ? { ...seats.effective, ...(lead && { [seats.lead]: lead }) } : null;
-    const agentSeats = launchSeatMap(seatsMap, seats?.catalog);
+    const agentSeats = this.roleSeats(seatsMap, seats, remote);
     const roles = seats?.roles.slice().sort((a, b) => Number(b.enabled) - Number(a.enabled)) ?? null;
     const guide = seats?.conductor && seatsMap ? this.renderedGuide(seats, seatsMap, leadAgent, remote, weights) : null;
     return { seatsMap, agentSeats, roles, guide, remote, configuredLead: seats?.leadAgent };
@@ -479,7 +521,9 @@ class RoutingStore {
   }
 
   freezeLaunch(projectId, sessionId, snapshot) {
-    liveSessionSnapshots.set(this.sessionKey(projectId, sessionId), { ...structuredClone(snapshot), files: new Set() });
+    const roleDir = Object.values(snapshot.agentSeats ?? {}).find(seat => seat.roleDir)?.roleDir;
+    const files = new Set(roleDir ? Object.values(snapshot.agentSeats).flatMap(seat => seat.card ? [path.join(roleDir, seat.card + '.md')] : []) : []);
+    liveSessionSnapshots.set(this.sessionKey(projectId, sessionId), { ...structuredClone(snapshot), files });
   }
 
   endSession(projectId, sessionId) {

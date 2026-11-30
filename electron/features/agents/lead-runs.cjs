@@ -209,12 +209,20 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now, readRoleBinding) {
   return { save, load: () => ready.then(load), validate };
 }
 
-async function leadRunSnapshot(bootstrap, { terminalId, sessionKey, calls, readReceipt, now = Date.now() } = {}) {
+function readLeadRolesSync(bootstrap, { terminalId, sessionKey, recovery = false } = {}) {
   const session = leadRunSession(bootstrap);
-  if (!session || session.projectId !== terminalId || session.sessionKey !== sessionKey) return [];
+  if (!session || session.projectId !== terminalId || !recovery && session.sessionKey !== sessionKey) return [];
   const { file, projectId, sign, leadScope } = session;
-  const runs = await retryLeadFile(() => readLeadRuns(file, projectId, sign)).catch(() => []);
-  const current = runs.filter(run => (run.leadScope ?? null) === leadScope && !expired(run, now));
+  return readLeadRuns(file, projectId, sign).filter(run => (run.leadScope ?? null) === leadScope);
+}
+
+function readLeadRoles(bootstrap, binding) {
+  return retryLeadFile(() => readLeadRolesSync(bootstrap, binding)).catch(() => []);
+}
+
+async function leadRunSnapshot(bootstrap, { calls, readReceipt, ...binding } = {}) {
+  const now = binding.now ?? Date.now();
+  const current = (await readLeadRoles(bootstrap, binding)).filter(run => !expired(run, now));
   const rows = await Promise.all(current.map(async run => {
     const call = calls?.get(run.id);
     let receipt;
@@ -239,5 +247,12 @@ async function isLeadRun(bootstrap, id) {
   return runs.some(run => run.id === id && (run.leadScope ?? null) === leadScope);
 }
 
-module.exports = { leadRunFile, leadRunRegistry, leadRunSnapshot, isLeadRun };
+const roleEndText = ({ id, reason, exitCode }) => reason === 'lost'
+  ? `[Agentrix] Role run ${id} has lost its receipt. Check it with role_result and report to the owner.`
+  : `[Agentrix] Role run ${id} has ended (${reason}${exitCode == null ? '' : `, exit ${exitCode}`}). Read it with role_result and report to the owner.`;
+
+const roleWaitText = ({ id }) =>
+  `[Agentrix] Role run ${id} is waiting for an answer. Check roles_status and answer its menu with answer_role if available.`;
+
+module.exports = { leadRunFile, leadRunRegistry, leadRunSnapshot, isLeadRun, readLeadRoles, readLeadRolesSync, roleEndText, roleWaitText };
 

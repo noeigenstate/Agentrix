@@ -487,6 +487,17 @@ jobs:
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'native-session-runtime')) }}
         run: node scripts/retry.mjs npm run test:native-session -- --packaged --runtime
 
+      - name: Verify orchestrator switches through fake executables
+        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'lead-switch')) }}
+        run: |
+          npx --no-install vite build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/retry.mjs node scripts/lead-switch-smoke.mjs
+
+      - name: Verify role replies and read-only dispatch
+        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'lead-switch')) }}
+        run: node --test --test-concurrency=1 tests/room-role-tools.test.cjs tests/room-send.test.cjs tests/role-definition.test.cjs tests/codex-permissions.test.cjs
+
       - name: Verify agent hierarchy, queued messages, paged popups and slow autosave
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'reading-hierarchy')) }}
         run: node scripts/retry.mjs node scripts/reading-hierarchy-smoke.mjs --packaged
@@ -503,6 +514,8 @@ jobs:
             .test-output/sessions-*/*.png
             .test-output/workspace-*/*.png
             .test-output/reading-hierarchy-*/*.png
+            .test-output/lead-switch-*/**/*.png
+            .test-output/lead-switch-*/**/failure.json
             .test-output/focus-motion-*/*.png
             .test-output/editor-terminals-*/*.png
             .test-output/themes-markdown-*/*.png

@@ -942,7 +942,7 @@ function openMemoryDb(dbPath, {
       db.repairedInputs = writer.repairClaudeBackfills(db);
       db.repairedReplies = writer.repairTranscriptReplies(db);
     }
-    if (!readOnly && drain && spoolDir && hasPending(spoolDir)) {
+    if (!readOnly && drain && spoolDir && hasQueuedWrites(spoolDir)) {
       const { applySpoolOperation } = require('./write.cjs');
       db.spoolResult = drainSpool(db, spoolDir, (op, payload) => applySpoolOperation(db, op, payload));
     }
@@ -1006,7 +1006,13 @@ function hasPending(dir) {
 
 const quarantinedWrites = dir => path.join(dir, 'quarantined-writes');
 const recoveryOrphans = dir => path.join(dir, 'recovery-writes', 'orphaned');
+function hasQueuedWrites(dir) {
+  if (hasPending(dir)) return true;
+  try { return filesIn(recoveryOrphans(dir)).length > 0; } catch { return true; }
+}
 const allowMissingTimelineRun = Symbol('allowMissingTimelineRun');
+const replayingTimeline = Symbol('replayingTimeline');
+const replayingHandback = Symbol('replayingHandback');
 
 function rememberWrite(db, id) {
   const inserted = rowStatement(db, 'INSERT INTO memory_writes(id) VALUES (?) ON CONFLICT(id) DO NOTHING RETURNING seq').get(id);
@@ -1017,7 +1023,8 @@ function archiveWrite(dir, file, seq) {
   try {
     const folder = path.join(dir, 'recovery-writes');
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const name = String(seq).padStart(16, '0') + '-' + path.basename(file);
+    const original = path.dirname(file) === recoveryOrphans(dir) ? path.basename(file).replace(/^\d{16}-/, '') : path.basename(file);
+    const name = String(seq).padStart(16, '0') + '-' + original;
     fs.renameSync(file, path.join(folder, name));
     syncDirectory(folder);
     syncDirectory(path.dirname(file));
@@ -1037,32 +1044,57 @@ function readSpoolItem(file) {
   return item;
 }
 
-function quarantineSpoolFile(dir, file) {
+function quarantineSpoolFile(dir, file, code) {
   const folder = quarantinedWrites(dir);
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-  fs.renameSync(file, path.join(folder, path.basename(file, '.json') + '-' + randomUUID() + '.json'));
+  fs.renameSync(file, path.join(folder, path.basename(file, '.json') + '-' + code + '-' + randomUUID() + '.json'));
   syncDirectory(folder);
   syncDirectory(path.dirname(file));
 }
 
+function quarantineReason(error, settling, archive) {
+  const { code } = error;
+  return ['memory.invalid_spool', 'memory.invalid_input', 'memory.invalid_path', 'memory.test_fixture'].includes(code)
+    || archive && ['memory.conflicting_record', 'memory.run_already_finalized'].includes(code) || settling && code === 'task_missing';
+}
+
+function rejectRecoveryFixture({ op, payload }, orphaned) {
+  if (op !== 'appendTimeline') return;
+  const row = payload?.args?.[0], fields = row?.metadata ?? {};
+  let metadata = fields;
+  try { if (typeof row?.metadata_json === 'string') metadata = JSON.parse(row.metadata_json); }
+  catch { throw memoryError('memory.invalid_spool', 'Invalid timeline metadata'); }
+  if (metadata?.testFixture === true || orphaned && metadata?.terminalId === 'pane') {
+    throw memoryError('memory.test_fixture', 'Test evidence cannot be recovered into project memory');
+  }
+}
+
 function replayFiles(db, dir, folders, apply, { archive = false, quarantine = false, settleMissing = false } = {}) {
-  let files;
-  const result = { applied: 0, failed: 0 };
-  try {
-    files = folders.flatMap(folder => filesIn(folder).map(name => ({ folder, name })));
-    files.sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
-  } catch { return { applied: 0, failed: 1, unreadable: true }; }
+  let files = [], inaccessible = 0;
+  const result = { applied: 0, failed: 0 }, orphaned = recoveryOrphans(dir);
+  for (const folder of folders) {
+    try { files = files.concat(filesIn(folder).map(name => ({ folder, name }))); }
+    catch {
+      inaccessible++;
+      result.unreadable = true;
+      if (folder === orphaned) result.orphanedFailed = true;
+    }
+  }
+  files.sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
+  let settling = false;
   do {
     const failed = [];
     for (const [index, { folder, name }] of files.entries()) {
       const file = path.join(folder, name);
-      const canSettleMissing = settleMissing && failed.length === 0;
+      let item;
       try {
-        const item = readSpoolItem(file);
+        item = readSpoolItem(file);
         const { seq, applied } = runInTx(db, () => {
           const known = db.prepare('SELECT seq FROM memory_writes WHERE id=?').get(item.id);
           if (known) return { seq: known.seq, applied: false };
-          const payload = canSettleMissing && item.op === 'appendTimeline' ? { ...item.payload, [allowMissingTimelineRun]: true } : item.payload;
+          rejectRecoveryFixture(item, folder === orphaned);
+          const payload = item.op === 'appendTimeline' ? { ...item.payload, [replayingTimeline]: true, [allowMissingTimelineRun]: settling }
+            : item.op === 'finalizeRun' ? { ...item.payload, [replayingHandback]: true } : item.payload;
           apply(item.op, payload);
           return { seq: rememberWrite(db, item.id), applied: true };
         });
@@ -1070,25 +1102,33 @@ function replayFiles(db, dir, folders, apply, { archive = false, quarantine = fa
         if (applied) result.applied++;
       } catch (error) {
         if (isBusy(error) || error.code === 'EBUSY') {
-          result.failed = failed.length + files.length - index;
+          result.failed = inaccessible + failed.length + files.length - index;
           return result;
         }
-        if (quarantine && (['memory.invalid_spool', 'memory.invalid_input', 'memory.invalid_path'].includes(error.code)
-          || canSettleMissing && error.code === 'task_missing')) {
+        if (quarantine && quarantineReason(error, settling, archive)) {
           try {
-            quarantineSpoolFile(dir, file);
+            quarantineSpoolFile(dir, file, error.code);
             result.quarantined = (result.quarantined ?? 0) + 1;
+            (result.quarantineReasons ??= new Set()).add(error.code);
             continue;
           } catch (moveError) { if (moveError.code === 'ENOENT' && !fs.existsSync(file)) continue; }
         }
-        if (error.code !== 'ENOENT') failed.push({ folder, name, error });
+        if (error.code !== 'ENOENT') failed.push({ folder, name, error, op: item?.op });
       }
     }
-    result.failed = failed.length;
+    result.failed = inaccessible + failed.length;
     if (failed.length >= files.length) {
+      const missing = failed.some(({ error }) => ['memory.run_link_pending', 'task_missing'].includes(error.code));
+      const unresolvedDependencies = failed.some(({ error, op }) => !op || op === 'createRun' || isStorageError(error));
+      if (!settling && settleMissing && missing && !inaccessible && !unresolvedDependencies) {
+        settling = true;
+        files = failed;
+        continue;
+      }
       if (failed.some(({ error }) => isCorruption(error))) result.corrupt = true;
       if (failed.some(({ error }) => error.code === 'memory.db_replaced')) result.replaced = true;
       if (failed.some(({ error }) => !isStorageError(error))) result.unreadable = true;
+      if (failed.some(({ folder }) => folder === orphaned)) result.orphanedFailed = true;
       break;
     }
     files = failed;
@@ -1099,7 +1139,9 @@ function replayFiles(db, dir, folders, apply, { archive = false, quarantine = fa
 function drainSpool(db, dir, apply, { archive = true } = {}) {
   if (isUnavailable(db)) return { applied: 0, failed: 0 };
   // A rebuild can still import dependencies before the live database acknowledges pending files.
-  const result = replayFiles(db, dir, [path.join(dir, 'pending-writes')], apply, { archive, quarantine: true, settleMissing: archive });
+  const pending = path.join(dir, 'pending-writes');
+  const folders = archive ? [pending, recoveryOrphans(dir)] : [pending];
+  const result = replayFiles(db, dir, folders, apply, { archive, quarantine: true, settleMissing: archive });
   if (result.applied >= 100) checkpointMemoryWal(db);
   return result;
 }
@@ -1176,9 +1218,9 @@ function projectPath(file) {
 }
 
 module.exports = {
-  allowMissingTimelineRun,
+  allowMissingTimelineRun, replayingTimeline, replayingHandback,
   SCHEMA_VERSION, FULL_COMMIT_ID, isSqliteAvailable, resolveDbPath, resolveCommitId, openMemoryDb, runInTx, spoolWrite, drainSpool, enforceSingleActiveRun,
   acquireInitLock, archiveWrite, batchChangedPaths, bytes, checkpointMemoryWal, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError, isUnavailable, memoryError,
-  checkSelfMemoryWrite, hasPending, hasRunFacts, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
+  checkSelfMemoryWrite, hasPending, hasQueuedWrites, hasRunFacts, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
   quarantinedWrites, recoveryOrphans, replayRecoveryWrites, rowStatement, setLockWait, syncDirectory, timelineId, updateRow, waitForMemoryWrite,
 };

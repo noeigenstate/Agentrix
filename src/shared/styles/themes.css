@@ -80,7 +80,7 @@
 :root[data-theme="light"] :is(.markdown-body blockquote, .markdown-body pre, .markdown-body th, .git-diff-note, .editor-message, .workspace-warning, .home-notice) { background: var(--bg-hover); }
 /* The wells that paint --bg-input take the hover grey here by redefining the token for themselves, so their own hover, picked and answered states keep working. */
 :root[data-theme="light"] :is(.inbox-tag, .decision-kind, .decision-mode, .decision-option, .review-goal, .review-checks li, .review-unverified, .review-file-status, .review-last-note, .review-delivery-part, .file-card-name,
-  .reading-sign-in-code code, .reading-jump.icon-button, .reading-unseen, .reading-markdown :not(pre) > code, .reading-markdown th, .reading-question-tab, .reading-question-review > div, .reading-generating-bar,
+  .reading-jump.icon-button, .reading-unseen, .reading-markdown :not(pre) > code, .reading-markdown th, .reading-question-tab, .reading-question-review > div, .reading-generating-bar,
   .voice-halo.is-near, .voice-overlay-keys kbd, .theme-option, .panel-name small, .panel-error, .explorer-tab-count, .git-hunk-bar, .markdown-body :not(pre) > code) { --bg-input: var(--bg-hover); }
 :root[data-theme="light"] :is(.decision-option, .file-card-name, .theme-option, .reading-jump.icon-button):hover { --bg-hover: var(--bg-selected); }
 

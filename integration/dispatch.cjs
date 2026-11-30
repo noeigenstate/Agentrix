@@ -1,10 +1,9 @@
 const process = require('node:process');
-// A command-line worker declares its assignment here; Agentrix never infers it from shell commands.
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { spawn, execFileSync } = require('node:child_process');
-const { randomUUID, createHmac, randomBytes } = require('node:crypto');
+const { randomUUID, createHmac, createHash, randomBytes } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
 const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { setImmediate } = require('node:timers');
@@ -28,7 +27,7 @@ const { createCodexLocator } = require(path.join(runtime, 'features/codex-runtim
 const { createLocator } = require(path.join(runtime, 'features/claude-runtime/locator.cjs'));
 const { workerOf, workerIds, agentOfModel, defaultWorkerRules, isReadOnly, word, count, workerRefusal } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { isolatedRoot } = require(path.join(runtime, 'features/cli-adapters/worker-git.cjs'));
-const { dispatchDirectory, validSeat, REFUSAL_LIMIT, validRefusal } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { dispatchDirectory, dispatchKeyId, validSeat, REFUSAL_LIMIT, validRefusal } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { launchSeat, liveSeatMap, launchSeatMap, parseSeatMap } =
   require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
@@ -157,6 +156,34 @@ function seatChoice(seats, seat) {
   return id ? seats[id] : null;
 }
 
+function readRoleCard({ card }, roleDir, remote) {
+  if (!/^[a-f0-9]{32}$/.test(card)) return '';
+  const read = (file, limit) => {
+    try {
+      const info = fs.lstatSync(file);
+      return info.isFile() && info.size <= limit ? fs.readFileSync(file, 'utf8') : '';
+    } catch { return ''; }
+  };
+  const matches = text => createHash('sha256').update(text).digest('hex').startsWith(card);
+  if (typeof roleDir === 'string' && path.isAbsolute(roleDir)) {
+    const text = read(path.join(roleDir, card + '.md'), 16384);
+    if (matches(text)) return text;
+  }
+  if (!remote) return '';
+  const dir = path.join(homedir(), '.local', 'state', 'agentrix', 'ssh-routing');
+  const marker = new RegExp('^<!-- agentrix:role:' + card + ' ([A-Za-z0-9+/=]+) -->$', 'm');
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return ''; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
+    const encoded = marker.exec(read(path.join(dir, entry.name, 'model-routing.md'), 524288))?.[1];
+    if (!encoded) continue;
+    const text = Buffer.from(encoded, 'base64').toString('utf8');
+    if (matches(text)) return text;
+  }
+  return '';
+}
+
 function applySeatDefaults(options, env, pinnedLive, explicitFast) {
   if (!options.seat) return;
   const live = pinnedLive === undefined ? liveSeatMap(env.AGENTRIX_BOOTSTRAP) : pinnedLive;
@@ -164,6 +191,14 @@ function applySeatDefaults(options, env, pinnedLive, explicitFast) {
   const launch = seatChoice(baseline, options.seat);
   const choice = live ? seatChoice(live, options.seat) : launch;
   if (!choice) return;
+  const tools = choice.tools;
+  if (tools) {
+    options.roleWrite = tools.write;
+    options.commands = tools.commands;
+    options.freshRole = choice.fresh;
+    options.roleCard = readRoleCard(choice, (live || baseline)?.orchestrator?.roleDir, isSshDispatch(env));
+    if (!options.roleCard) throw new Error('The accepted role definition is unavailable. Reopen the conductor session and retry.');
+  }
   options.expectedSeat = { model: choice.model, effort: choice.effort, fast: choice.fast === true };
   const agent = agentOfModel(choice.model);
   if (agent !== options.agent) {
@@ -275,6 +310,13 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   if (!/^[A-Za-z0-9][\w.:@+/[\]-]*$/.test(options.model)) throw new Error('Expected a model name for --model');
   if (!/^[A-Za-z][\w-]*$/.test(options.effort)) throw new Error('Expected an effort level for --effort');
   worker.validate(options);
+  if (options.roleWrite === 'none') {
+    options.readOnly = true;
+    options.allow = [];
+  }
+  if (options.roleWrite === 'scoped' && !isReadOnly(options) && options.role === roles.get('exec') && !options.allow.length) {
+    throw new Error('This role requires --allow for its editable file scope.');
+  }
   for (const key of ['taskId', 'parentTaskId']) if (options[key] !== undefined && !runId(options[key])) throw new Error('Expected a task UUID');
   if (options.dependsOn !== undefined) {
     options.dependsOn = options.dependsOn.split(',');
@@ -282,6 +324,7 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   }
   if (options.small) validateSmallScope(options.readOnly, options.allow);
   if (options.resume && !/^[A-Za-z0-9][\w-]{0,159}$/.test(options.resume)) throw new Error('Expected a session id for --resume');
+  if (options.freshRole && !runId(env.AGENTRIX_ROOM_OWNER_MESSAGE_ID)) delete options.resume;
   options.cwd = path.resolve(options.cwd);
   for (const key of ['brief', 'out', 'ledger']) if (options[key]) options[key] = path.resolve(options.cwd, options[key]);
   options.images = options.images.map(file => path.resolve(options.cwd, file));
@@ -293,7 +336,9 @@ function commandOf(options, lab = false) {
   const command = workerOf(options.agent)?.command(options) ?? 'native';
   if (command !== 'native') return command;
   // The Lab links the account file into a private home without keyring access.
-  return [...(lab ? ['-c', 'cli_auth_credentials_store="file"'] : []), 'app-server', '--listen', 'stdio://'];
+  return [...(lab ? ['-c', 'cli_auth_credentials_store="file"'] : []),
+    ...(options.roleCard ? ['-c', 'features.multi_agent=false'] : []),
+    ...(options.commands === false ? ['-c', 'features.shell_tool=false', '-c', 'features.unified_exec=false'] : []), 'app-server', '--listen', 'stdio://'];
 }
 
 function reportChangedFiles(event, changed) {
@@ -372,17 +417,20 @@ function readSshHandoff(filename) {
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
 function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env } = {}) {
-  const parts = [];
+  const parts = options.roleCard ? [options.roleCard] : [];
+  const contextBudget = Math.max(0, (options.small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || ''));
   const smallReadOnly = options.small && isReadOnly(options);
   if (options.ledger) {
     let ledger = '';
     try { ledger = fs.readFileSync(options.ledger, 'utf8').trim(); } catch {}
     if (ledger) parts.push(`# Shared context for this task\n\n${ledger}`);
   }
-  if (memoryContext) parts.push(memoryContext);
+  if (memoryContext) {
+    if (!options.roleCard || Buffer.byteLength(memoryContext) <= contextBudget) parts.push(memoryContext);
+  }
   else {
     const handoff = !options.small && isSshDispatch(env) && readSshHandoff(env.AGENTRIX_SSH_HANDOFF_FILE);
-    if (handoff) parts.push(`# Project background (from desktop handoff)\n\n${handoff}`);
+    if (handoff && (!options.roleCard || Buffer.byteLength(handoff) <= contextBudget)) parts.push(`# Project background (from desktop handoff)\n\n${handoff}`);
     if (team && !smallReadOnly) parts.push(...team.context(id, before));
   }
   if (smallReadOnly) parts.push('# Files you may change\n\nNone.');
@@ -507,6 +555,7 @@ function renderNotice({ id, code, detail }) {
     case 'codex_control_unavailable': return `transport ${id} app-server: ${detail}`;
     case 'receipt_unavailable': return `receipt unavailable ${id}: ${detail}`;
     case 'role_result_unavailable': return `role result unavailable ${id} (${detail}); using final-text`;
+    case 'room_unavailable': return `room tools unavailable ${id}`;
     case 'memory_write_spooled': return `memory_write_spooled ${id} (${detail})`;
     case 'memory_write_unavailable': return `memory_write_unavailable ${id} (${detail})`;
     case 'stop_queued': return `stop queued ${id}`;
@@ -614,10 +663,8 @@ function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS) {
     sending = true;
     const address = process.platform === 'win32' && !bootstrap.pipeName.startsWith('\\\\') ? `\\\\.\\pipe\\${bootstrap.pipeName}` : bootstrap.pipeName;
     const event = queue.shift(), socket = net.connect(address);
-    // A socket write is only a wake. Main's signed disk acknowledgment is the delivery proof.
     let failure = null, written = false;
-    // The wake is only a nudge (the disk records are the delivery), so a slow pipe on a busy machine is given time
-    // before the planner is told: at 250 ms a slow Windows runner reported "not delivered" for a pipe that was listening.
+    // A busy Windows pipe can deliver a late wake. The signed outbox holds the actual event.
     socket.setTimeout(wakeTimeout, () => { failure ??= 'timeout'; socket.destroy(); });
     socket.on('error', error => { failure ??= error.code || 'socket_error'; socket.destroy(); });
     socket.once('close', () => {
@@ -636,13 +683,11 @@ function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS) {
         try { value = JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, '')); }
         catch (error) { if (error instanceof SyntaxError) return undelivered('bootstrap_invalid'); throw error; }
         if (![value?.pipeName, value?.projectId, value?.sessionKey].every(word)) return undelivered('bootstrap_invalid');
-        // First event is the admitted declaration; later bootstrap replacements cannot change its signing identity.
         bootstrap = value; send.bootstrap = value;
         const pane = value.paneOutbox === true && /^[a-z\d_-]{1,100}$/i.test(value.projectId);
         const outboxBootstrap = pane ? path.join(path.dirname(filename), value.projectId + '.json') : filename;
         outbox = new DispatchOutbox({ directory: dispatchDirectory(outboxBootstrap), id: event.id, projectId: value.projectId, sessionKey: value.sessionKey,
           wake: frame => {
-            // These wakes can coalesce; their records on disk remain complete and ordered.
             if (['dispatch-rate', 'dispatch-routing', 'dispatch-account'].includes(frame.type)) {
               const index = queue.findIndex(value => value.type === frame.type);
               if (index >= 0) queue.splice(index, 1);
@@ -651,9 +696,8 @@ function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS) {
           } });
         send.directory = outbox.directory;
       }
-      outbox.append(event);
+      return outbox.append(event);
     } catch (error) {
-      // Paths and credentials are never printed, including when durable storage is unavailable.
       undelivered(error.message === 'dispatch.oversize_event' ? 'dispatch.oversize_event' : 'dispatch.outbox_unreadable');
     }
   };
@@ -885,11 +929,11 @@ const meterRecord = record => !!record && typeof record === 'object' && !Array.i
   && !!record.message && typeof record.message === 'object' && Array.isArray(record.message.content) && JSON.stringify(record).length <= 16384;
 
 // Associate a provider echo with the input channel that supplied its identifier. Content never selects an origin.
-function workerInput(event, controls, resumeIds, resumeInputId) {
+function workerInput(event, controls, resumeIds, resumeInputId, roomControls) {
   if (event.type !== 'item.upsert' || event.payload?.kind !== 'user-message' || event.replay || typeof event.itemId !== 'string') return null;
   const inputId = event.payload.content?.clientMessageId;
-  const direct = controls.has(inputId);
-  const ownerMessageIds = direct ? [inputId] : resumeIds.length && inputId === resumeInputId ? resumeIds : [];
+  const direct = controls.has(inputId) && !roomControls?.has(inputId);
+  const ownerMessageIds = direct ? [inputId] : inputId === resumeInputId ? resumeIds.filter(id => !roomControls?.has(id)) : [];
   return { entryId: `u:${event.itemId}`, inputId, origin: direct ? 'owner' : 'planner', ownerMessageIds };
 }
 
@@ -997,8 +1041,7 @@ function hasDecisionHeading(answer) {
 }
 
 async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming,
-  roleArtifacts, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
-  // Keep the admitted choices stable if routing changes before the detached child starts.
+  roleArtifacts, beforeLaunch, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
   const seatSnapshot = argv.includes('--seat') ? liveSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   const launchSnapshot = argv.includes('--seat') ? parseSeatMap(env.AGENTRIX_SEATS) ?? launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   env = { ...env, AGENTRIX_DISPATCH_PINNED_SEATS: JSON.stringify(seatSnapshot), AGENTRIX_SEATS: JSON.stringify(launchSnapshot) };
@@ -1012,6 +1055,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     const saved = argv.filter(arg => arg !== '--detach');
     saved[saved.indexOf('--cwd') + 1] = options.cwd;
     store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), roleArtifacts });
+    await beforeLaunch?.(id);
     try { store.prune(); } catch { /* Old receipt cleanup never prevents a new launch. */ }
     descriptor = fs.openSync(file + '.log', 'ax', 0o600);
   } catch (error) {
@@ -1058,7 +1102,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   } finally { controller.abort(); }
   let current = entry || read(id);
   if (failure && !current?.settled) {
-    // A cached read after exit can predate the child's final rename. Only fresh disk state may authorize settlement.
+    // Use a fresh receipt before settling an exited helper.
     current = await store.update(id, { settled: true, exitCode: failure.code || 1 }, { unlessEnded: true }).catch(() => null)
       || read(id, { fresh: true }) || current;
     settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'lost', env, emit);
@@ -1229,13 +1273,16 @@ async function run(argv, deps = {}) {
   }
   if (argv[0] === 'mcp-role') {
     const [, runId, folder] = argv;
-    const { createRoleResultTools, readRoleBinding, ROLE_RESULT_SERVER } = require('./role-artifacts.cjs');
-    const { serve, createRoleMemoryTools } = require('./role-tools.cjs');
+    const { createRoleResultTools, readRoleBinding, readRoleRoomBinding, ROLE_RESULT_SERVER } = require('./role-artifacts.cjs');
+    const { serve, createRoleMemoryTools, createRoomRoleTools, callRoomRole } = require('./role-tools.cjs');
     const ssh = isSshDispatch(env);
     const binding = ssh ? null : await readRoleBinding(folder, runId).catch(() => null);
     const unavailable = ssh ? null : loadDispatchMemory().roleMemoryUnavailable(env);
     const memoryTools = createRoleMemoryTools({ binding, env, ssh, unavailable });
-    const roles = createRoleResultTools({ runId, folder, memoryTools, checkEvidence: binding && (checks => checkEvidenceAtHandback(binding, env, checks)) });
+    const roomBinding = await readRoleRoomBinding(folder, runId).catch(() => null);
+    const roomTools = createRoomRoleTools((name, input) => callRoomRole(roomBinding, name, input));
+    const roles = createRoleResultTools({ runId, folder, memoryTools, roomTools,
+      checkEvidence: binding && (checks => checkEvidenceAtHandback(binding, env, checks)) });
     return serve({ name: ROLE_RESULT_SERVER, roles }).then(() => 0);
   }
   const { args, jsonl, error } = dispatchArguments(argv);
@@ -1277,7 +1324,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const send = labMeter ?? eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout);
   // Keep reporting authority in the helper; preserve the owner's environment outside marked SDK parents.
   let workerEnv = workerEnvironment(env);
-  for (const name of Object.keys(workerEnv)) if (['AGENTRIX_SEATS', 'AGENTRIX_SSH_HANDOFF_FILE'].includes(name.toUpperCase())) delete workerEnv[name];
+  for (const name of Object.keys(workerEnv)) if (/^AGENTRIX_(SEATS|SSH_HANDOFF_FILE|ROOM_OWNER_MESSAGE_ID)$/i.test(name)) delete workerEnv[name];
   let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, pollTimer, rateTimer, lastRate, sentRoute, endSent = false;
   let started = false, unconfirmed = false, killed = false, exited = false, spawnError = null, before = null, drain;
   let workerStartedAt;
@@ -1285,7 +1332,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let inbox = null, inboxTimer, inboxRead = Promise.resolve(), messages = [], noResume = false, segmentStopped = false;
   let interventions = 0, stops = 0, completedUsage = null, resumeSession = null, segmentConfirmed = false;
   let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed;
-  let artifacts, localArtifacts, roleFolder, roleServer, roleConfig;
+  let artifacts, localArtifacts, roleFolder, roleServer, roleConfig, roomRole;
   let memory, taskId, memoryRun, memorySeat, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
   let recordRunFact = () => {};
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
@@ -1318,6 +1365,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     detached?.refusals?.(refused);
   }
   const controlInputs = new Map(), retriedControls = new Set(), unreadControls = new Set();
+  const roomControls = new Set(), imageControls = new Set(), earlyRoomInputs = [];
   const deferredControlIds = [];
   let resumeControlIds = [], resumeInputId;
   const inputFacts = new Map();
@@ -1330,7 +1378,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (started) send(fact);
     recordRunFact(fact);
   }
-  const cliInput = uuid => recordInput(`u:${uuid}`, uuid, 'planner', resumeControlIds);
+  const cliInput = uuid => recordInput(`u:${uuid}`, uuid, 'planner', resumeControlIds.filter(id => !roomControls.has(id)));
   function recordReceipt(messageId, status, reason) {
     if (!['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(status)) status = 'unknown';
     const previous = controlReceipts.get(messageId);
@@ -1338,6 +1386,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     controlReceipts.set(messageId, status);
     if (['queued', 'delivered'].includes(status)) unreadControls.add(messageId);
     if (['consumed', 'rejected'].includes(status)) unreadControls.delete(messageId);
+    if (roomControls.has(messageId)) return;
     const detail = diagnosticLine(reason);
     const receipt = { id, messageId, status, at: Date.now(), ...(detail && { reason: detail }) };
     emit(dispatchEvent('intervention', id, receipt));
@@ -1352,6 +1401,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   function queueUnreadControls() {
     for (const [messageId, text] of controlInputs) {
       if (!unreadControls.has(messageId) || deferredControlIds.includes(messageId)) continue;
+      if (imageControls.has(messageId)) { recordReceipt(messageId, 'rejected', 'worker_attachments_unavailable'); continue; }
       if (retriedControls.has(messageId)) { recordReceipt(messageId, 'rejected', 'worker_ended_before_read'); continue; }
       messages.push(text); deferredControlIds.push(messageId);
     }
@@ -1430,6 +1480,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       recordMemoryConfirmation(confirmedAt);
       detached?.confirmed?.(workerStartedAt, confirmedAt, roleRouting());
       sentRoute = actual; send({ ...assignment(), ...actual, ...(mismatch ? { declared: requested } : {}) });
+      if (roomRole && !final) roomRole.ready = inbox?.readyRoom(roomRole.group, roomRole.seat).catch(() => notice('room_unavailable'));
       signal('started', { ...reported(), routing, pid: child.pid, session: output.sessionId });
       for (const fact of inputFacts.values()) send(fact);
       if (heldLimits !== undefined) { reportAccount(heldLimits); heldLimits = undefined; }
@@ -1605,21 +1656,30 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             recordReceipt(control.id, status);
           }
         } else {
-          interventions++;
+          if (control.room) {
+            roomControls.add(control.id);
+            if (!roomRole) earlyRoomInputs.push(control);
+          }
+          else interventions++;
+          roomRole?.observe(control);
           controlInputs.set(control.id, control.text);
-          if (activeRuntime && activeRuntime !== finishingCodex) {
+          const images = control.room?.images;
+          if (images) imageControls.add(control.id);
+          if (images && (!activeRuntime || activeRuntime === finishingCodex)) {
+            recordReceipt(control.id, 'rejected', 'worker_attachments_unavailable');
+          } else if (activeRuntime && activeRuntime !== finishingCodex) {
             controlReceipts.set(control.id, null);
             let receipt;
-            try { receipt = await activeRuntime.send({ clientMessageId: control.id, text: control.text }); }
+            try { receipt = await activeRuntime.send({ clientMessageId: control.id, text: control.text, images }); }
             catch (error) { receipt = { status: error.message === 'control_unavailable' ? 'rejected' : 'unknown', reason: error.message }; }
-            if (receipt?.status === 'rejected' && ['worker_ended', 'control_unavailable'].includes(receipt.reason)) {
+            if (!images && receipt?.status === 'rejected' && ['worker_ended', 'control_unavailable'].includes(receipt.reason)) {
               messages.push(control.text); deferredControlIds.push(control.id); receipt.status = 'queued';
-              notice('intervened', control.text);
+              if (!control.room) notice('intervened', control.text);
             }
             recordReceipt(control.id, receipt?.status, receipt?.reason);
           } else {
             messages.push(control.text); deferredControlIds.push(control.id);
-            notice('intervened', control.text);
+            if (!control.room) notice('intervened', control.text);
             recordReceipt(control.id, 'queued');
           }
         }
@@ -1642,11 +1702,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!['dispatch', 'intercepted'].includes(source)) throw new Error('Unknown dispatch source');
     process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); process.on('SIGHUP', onHangup);
     team = projectTeam(options.cwd, true);
-    // Watch before board registration: a peer that finishes before us must still disable restoration.
-    // Lost, malformed or unresolvable board evidence is report-only, never proof of exclusive ownership.
+    // Watch before registration so a short-lived peer still disables restoration.
     let scopeRoot;
     if (team) try {
-      // Resolve the current worktree once; peer checks need only canonical paths.
       const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: options.cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       scopeRoot = fs.realpathSync.native(root);
     } catch { scopeRestoreBlocked = true; }
@@ -1826,7 +1884,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (sshRuntime) bootstrap = send.bootstrap;
     else await openControl();
     if (!controlClient && (needsBroker || worker.brokerMethod && controlLeadMode === 'native')) throw new Error(controlFailure);
-    // Lab's private helper is loaded from memory and has no script for a child MCP server to execute.
+    // The in-memory Lab helper cannot spawn its own MCP script.
     if (fs.existsSync(__filename)) {
       artifacts = require('./role-artifacts.cjs');
       if (!roleArtifacts) localArtifacts = await artifacts.createRoleArtifacts();
@@ -1837,13 +1895,36 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         try { await artifacts.writeRoleBinding(roleFolder, binding); }
         catch { notice('memory_write_unavailable', 'role_binding'); }
       }
+      const seat = options.seat ?? memorySeat;
+      const ownerMessageId = env.AGENTRIX_ROOM_OWNER_MESSAGE_ID;
+      if ((inbox || runId(ownerMessageId)) && send.directory && validSeat(seat)) {
+        const { createRoomRoleHandler, openRoomRoleServer } = require('./role-tools.cjs');
+        const profile = path.dirname(path.dirname(env.AGENTRIX_BOOTSTRAP));
+        const group = dispatchKeyId([profile, bootstrap.projectId, bootstrap.leadScope].join('\0'));
+        const seats = Object.keys(liveSeatMap(env.AGENTRIX_BOOTSTRAP) ?? {});
+        const record = isSshDispatch(env) ? null : event => loadDispatchMemory().recordRoomMessage(memory, event,
+          { agent: options.agent, model: output.model }, notice);
+        const room = createRoomRoleHandler({ team, runId: id, group, seat, seats, emit: send, record, ownerMessageId });
+        try {
+          roomRole = { ...room, ...await openRoomRoleServer(async (name, input) => {
+            await roomRole?.ready;
+            return room.invoke(name, input);
+          }), group, seat };
+          for (const control of earlyRoomInputs.splice(0)) room.observe(control);
+          await artifacts.writeRoleRoomBinding(roleFolder, roomRole.binding);
+        } catch {
+          roomRole?.close();
+          roomRole = null;
+          notice('room_unavailable');
+        }
+      }
     }
     function answerWorkerApproval(requestId, kind, itemId) {
       const runtime = activeRuntime;
       let reason = 'approval_required';
       try {
         const intent = runtime.workerIntent(requestId);
-        if (intent) reason = workerRefusal(options, intent);
+        if (intent) reason = options.readOnly ? 'read_only' : workerRefusal(options, intent);
         if (reason) {
           const action = deniedAction({ toolName: kind === 'command' ? 'Command' : 'File-change',
             command: intent?.summary, paths: intent?.paths }, workerEnv);
@@ -1907,7 +1988,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         if (usesAppServer) void rollout.read().then(() => confirm()); else confirm();
         if (resumeControlIds.length && !resumeInputId) resumeInputId = event.payload.clientMessageId;
       } else if (event.type === 'item.upsert' && event.payload.kind === 'user-message' && !event.replay) {
-        const fact = workerInput(event, controlInputs, resumeControlIds, resumeInputId);
+        const fact = workerInput(event, controlInputs, resumeControlIds, resumeInputId, roomControls);
         if (fact) recordInput(fact.entryId, fact.inputId, fact.origin, fact.ownerMessageIds);
       } else if (event.type === 'routing.updated') {
         // Provider settings can arrive after the start was confirmed.
@@ -2009,7 +2090,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const stopFailure = stopFailureFor(reason);
       if (!endSent) send(reportChangedFiles({ type: 'dispatch-end', id, ...route, ...billing(), exitCode, reason, ...measured,
         ...(stopFailure && { treeStopFailure: stopFailure }),
-        verdict: routeVerdict(),
+        verdict: routeVerdict(), ...(needsDecision && { needsDecision: true }),
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
         ...(outOfScope?.length ? { outOfScope: outOfScope.slice(0, 50) } : {}), ...(refused.length && { refused }), ...(checks && { checks }),
         endedAt: Date.now() },
@@ -2023,6 +2104,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       });
       return exitCode;
     };
+    const roomImages = roleFolder && runId(env.AGENTRIX_ROOM_OWNER_MESSAGE_ID) && !isSshDispatch(env)
+      ? await loadDispatchMemory().roomImages(roleFolder) : undefined;
     let result;
     for (;;) {
       const effective = resumeSession ? { ...options, resume: resumeSession } : options;
@@ -2040,7 +2123,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const codeState = memory?.reader ? readCodeFingerprint(options.cwd, env, memory.gitRoot) : null;
         const memoryContext = taskId && memory?.reader
           ? loadDispatchMemory().dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState) : '';
-        brief = briefOf(options, Buffer.from(messages.splice(0).map(text => `业主插话：${text}`).join('\n\n') + '\n\n继续执行当前任务。'), team,
+        const additions = messages.splice(0).map((text, index) => roomControls.has(resumeControlIds[index])
+          ? text : `业主插话：${text}`).join('\n\n');
+        brief = briefOf(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,
           { id, repo, before: checking ? before : undefined, memoryContext, env });
       }
       if (controlClient || usesAppServer || sshRuntime) {
@@ -2048,7 +2133,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const readOnly = roleReadOnly();
         const spec = { owner: 'dispatch', projectId: bootstrap?.projectId || id, terminalId: bootstrap?.projectId || id, runtimeSessionId: id, runId: id,
           cwd: options.cwd, worktree: options.cwd, model: options.model, effort: options.effort, fast: options.fast,
-          readOnly, allow: options.allow, env: workerEnv, roleServer,
+          readOnly, allow: options.allow, env: workerEnv, roleServer, commands: options.commands,
           providerSessionId: effective.resume || null };
         const completion = new Promise(resolve => { settleNative = resolve; });
         if (usesAppServer) {
@@ -2082,7 +2167,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             throw new Error(`Codex app-server startup failed (${stage}/${category})${detail}`);
           }
           child = { pid: activeRuntime.pid, exitCode: null };
-          // The read publishes limits.updated, which reports; an account without plan windows (an API key) reports without them.
           const read = activeRuntime.readLimits().catch(error => {
             if (pendingLimits === read && error.message !== 'account_changed') reportAccount(null);
           }).finally(() => {
@@ -2090,7 +2174,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           });
           pendingLimits = read;
           pollTimer = setInterval(() => { void rollout.read(); }, POLL_INTERVAL);
-          const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'), images: options.images });
+          const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
+            images: resumeSession ? options.images : roomImages ?? options.images });
           if (receipt.status !== 'delivered') throw new Error('native_input_' + receipt.status);
           result = await completion;
         } else if (sshRuntime) {
@@ -2117,7 +2202,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         } else {
           nativeBilling = 'api';
           activeRuntime = { send: async input => {
-            const receipt = await controlClient.request('control.deliver', { messageId: input.clientMessageId, type: 'intervene', text: input.text });
+            const receipt = await controlClient.request('control.deliver', { messageId: input.clientMessageId, type: 'intervene', text: input.text, images: input.images });
             return typeof receipt === 'string' ? { status: receipt } : receipt;
           },
             interrupt: () => controlClient.request('control.deliver', { messageId: randomUUID(), type: 'stop' }), close() {} };
@@ -2126,6 +2211,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           if (!started) workerStartedAt = Date.now();
           const remote = controlClient.request(worker.brokerMethod, { prompt: brief.toString('utf8'), model: options.model, effort: options.effort,
             fast: options.fast, resume: effective.resume || null, out: options.out, permission: options.permission,
+            ...(options.commands === false && { commands: false }),
+            ...(!resumeSession && roomImages && { images: roomImages }),
             ...(roleFolder && { roleResultFolder: roleFolder }) }).then(value => {
             nativeRunning = false;
             const result = value?.status ? { code: value.status === 'completed' ? 0 : 1, killedBy: value.status === 'interrupted' ? 'SIGTERM' : null } : undefined;
@@ -2198,6 +2285,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         }
         break;
       }
+      if (roomImages) throw new Error('The terminal role channel cannot deliver attachments.');
       if (!resumeSession && !transportFallback) signal('transport', { path: 'claude-cli', reason: `Agentrix control unavailable (${controlFailure || 'control/disconnected'})` });
       const claudeFile = resolveExecutable === executable ? await findClaude(env) : null;
       if (resolveExecutable === executable && !claudeFile) throw Object.assign(new Error('Claude Code was not found outside the Agentrix shim folder'), { code: 'ENOENT' });
@@ -2293,6 +2381,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     return 1;
   } finally {
     ending = true;
+    roomRole?.close();
     boardWatch?.close();
     clearTimeout(startTimer);
     clearInterval(pollTimer); clearInterval(rateTimer); clearInterval(inboxTimer);

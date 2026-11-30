@@ -259,6 +259,23 @@ function terminalAddition({ running = true, terminals = [], fail = false } = {})
   return { add: h.handles.get('terminal:add'), calls, project };
 }
 
+test('role delivery uses validated draft and screen facts only from the bound terminal', () => {
+  const h = handlers(), session = { sessionId: 'current', agent: 'claude', cliActive: true };
+  require('../electron/features/terminal/ipc.cjs').registerTerminalIpc({ ...h, getSession: id => id === 'pane' ? session : null });
+  const facts = h.listeners.get('terminal:screenFacts');
+  const screen = { sessionId: 'current', revision: 2, inputPresent: true, busy: false, dialog: false, menu: false, queueShown: false, draft: true };
+  facts('pane', screen);
+  facts('pane', { ...screen, revision: 1, draft: false });
+  assert.equal(session.roleNoticeScreen.draft, true);
+  facts('pane', { sessionId: 'previous', composerBlocked: true });
+  facts('pane', { sessionId: 'current', composerBlocked: true, text: 'private draft' });
+  assert.equal(session.roleNoticeComposerBlocked, undefined);
+  facts('pane', { sessionId: 'current', composerBlocked: true });
+  assert.equal(session.roleNoticeComposerBlocked, true);
+  facts('pane', { sessionId: 'current', composerBlocked: false });
+  assert.equal(session.roleNoticeComposerBlocked, false);
+});
+
 test('terminal add starts the new terminal when start is omitted or true', () => {
   for (const args of [[], [undefined], [true]]) {
     const h = terminalAddition();
@@ -359,4 +376,18 @@ test('window IPC toggles and reports fullscreen and reads the live window', () =
   assert.equal(h.handles.get('window:is-fullscreen')(), true);
   h.listeners.get('window:fullscreen')(); assert.equal(calls.at(-1), false);
   assert.equal(h.handles.get('app:quit')(), 'quit');
+});
+
+test('新建终端并分屏 asks for a terminal of the owner’s own; a pane the orchestrator starts in and the first pane do not', () => {
+  for (const [args, ownerShell] of [[[], true], [[true], true], [[false], false]]) {
+    const h = handlers(), options = [];
+    require('../electron/features/terminal/ipc.cjs').registerTerminalIpc({ ...h, findProject: () => ({ id: 'p', terminals: [{ id: 'p' }] }), hasSession: () => true,
+      addTerminal: (id, option) => { options.push(option); return 'new'; }, startTerminal() {}, removeTerminal() {}, broadcast() {} });
+    assert.equal(h.handles.get('terminal:add')('p', ...args), 'new');
+    assert.deepEqual(options, [{ ownerShell }], JSON.stringify(args));
+  }
+  const h = handlers(), options = [];
+  require('../electron/features/terminal/ipc.cjs').registerTerminalIpc({ ...h, findProject: () => ({ id: 'p', terminals: [] }), hasSession: () => false,
+    addTerminal: (_id, option) => { options.push(option); return 'new'; }, startTerminal() {}, removeTerminal() {}, broadcast() {} });
+  assert.equal(h.handles.get('terminal:add')('p', true), 'p'); assert.deepEqual(options, [], 'the project’s first pane is its conversation pane');
 });

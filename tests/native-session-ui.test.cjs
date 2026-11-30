@@ -12,7 +12,7 @@ const { waitFor } = require('../scripts/wait.mjs');
 const { hookHarness: harnessFor } = require('./helpers/hook-harness.cjs');
 const hookHarness = (filename, overrides) => harnessFor(filename, { './routing-command.ts': routingCommand, ...overrides });
 
-// The native session view: the model the events fold into, the store that keeps it, the view and its request cards, the launcher's choice of
+// The native session view: the model the events fold into, the store that keeps it, the view and its request cards, the words of a
 // route, the grid cell it takes and the parent relay that no longer types. A fake bridge stands in for the main process everywhere: no real
 // SDK, app-server, key or account is ever touched.
 const src = path.join(__dirname, '..', 'src');
@@ -460,7 +460,7 @@ test('events fold into one conversation: deltas stream, a completed snapshot rep
   assert.deepEqual([done.items.a1.deltas.text, done.items.a1.content.text, done.order], ['', 'Hello there', ['u1', 'a1']], 'the completed snapshot replaces the streamed pieces');
   assert.deepEqual(applyEvents(done, events).model, done, 'events heard again change nothing');
   const bare = applyEvents(emptyModel(), [ev('session.state', { state: 'idle' })]).model;
-  assert.deepEqual([bare.path, bare.diff, bare.plan, bare.error, bare.session.reason], [null, null, null, null, null], 'nothing is invented');
+  assert.deepEqual([bare.path, bare.error, bare.session.reason], [null, null, null], 'nothing is invented');
 });
 
 test('a gap stops the fold and asks for a snapshot; another session or connection epoch is dropped and asked about once', () => {
@@ -495,7 +495,7 @@ test('requests wait for the owner until they are resolved, an ended session has 
   assert.deepEqual([over.requests, canSend(model), canSend(over), isOver(over)], [[], true, false, true]);
 });
 
-test('a reasoning summary is no part of the model, a diff and a plan are replaced by the next and cleared by a new turn, and a turn ends with its own status', () => {
+test('a reasoning summary, a diff and a plan are no part of the model, and a turn ends with its own status', () => {
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
   const model = applyEvents(emptyModel(), [
     ev('turn.started', { origin: 'user', clientMessageId: 'c1' }),
@@ -506,14 +506,12 @@ test('a reasoning summary is no part of the model, a diff and a plan are replace
     ev('error', { code: 'rate', message: 'Too many requests', retryable: true, willRetry: true, stage: 'turn' }),
   ]).model;
   assert.deepEqual([model.items.th, model.order], [undefined, []], 'a thinking summary is kept nowhere: the conversation does not show it');
-  assert.equal(model.diff, '+one\n+two');
-  assert.deepEqual(model.plan, { explanation: null, steps: [{ text: 'A', status: 'completed' }, { text: 'B', status: null }] });
+  assert.deepEqual(['diff', 'plan'].filter(key => key in model), [], 'the round’s diff and plan are the agent’s work, which the conversation does not show');
   assert.deepEqual([model.path.selected, model.path.reason, model.error.willRetry, model.turn.running], ['terminal', 'credits_exhausted', true, true]);
   const ended = applyEvents(model, [ev('turn.completed', { status: 'interrupted', error: null })]).model;
   assert.deepEqual([ended.turn, ended.error], [{ running: false, status: 'interrupted', error: null, end: { reason: null, message: null, durationMs: null, costUsdMicros: null, costEstimated: null, tokens: null } }, model.error]);
-  assert.deepEqual([ended.diff === model.diff, ended.plan === model.plan], [true, true], 'the end of a turn keeps its diff and plan to read');
   const next = applyEvents(ended, [ev('turn.started', {})]).model;
-  assert.deepEqual([next.error, next.diff, next.plan], [null, null, null], 'a new turn clears the last error, diff and plan');
+  assert.equal(next.error, null, 'a new turn clears the last error');
 });
 
 test('a stream a newer message replaced is discarded whole: the half answer already heard goes, a late piece is dropped, and no entry is drawn for it', () => {
@@ -539,7 +537,8 @@ test('words: receipts, routes, money and quota windows say what is known and "�
   assert.deepEqual([words.messageText(item('agent-message', { text: 'final' }, { deltas: { text: 'streamed', output: '', plan: '' } })), words.messageText(item('agent-message', { text: 'final' }))], ['streamed', 'final']);
   assert.deepEqual(words.commandOf(item('command', { command: ['npm', 'test'], exitCode: 1, durationMs: 1500, output: 'old' }, { deltas: { text: '', output: 'live', plan: '' } })),
     { command: 'npm test', phrase: null, cwd: null, exitCode: 1, durationMs: 1500, output: 'live' });
-  assert.deepEqual(words.fileChanges(item('file-change', { path: 'a.ts', diff: '+x' })), [{ path: 'a.ts', kind: null, diff: '+x' }]);
+  assert.deepEqual(words.changedPaths(item('file-change', { path: 'a.ts', diff: '+x' })), ['a.ts']);
+  assert.deepEqual(words.changedPaths(item('file-change', { changes: [{ path: 'a.ts', diff: '+x' }, { kind: 'add' }] })), ['a.ts', '']);
 });
 
 // ---- the store ----------------------------------------------------------------------------------------------------------------------
@@ -642,271 +641,10 @@ test('a project’s usage change reaches only that project’s revision; a malfo
   });
 });
 
-// ---- how a session starts -----------------------------------------------------------------------------------------------------------
-// A stand-in for the main process on `window.agentrix`, for the launcher.
-// `kind`: the project's kind; `codexHere`: whether this computer has Codex installed; `startError`: what a start is refused with. `errors`: what the card shows of a refusal.
-// What main's decide() answers for a new Claude session (usage's `next`): the run mode and whether a key is saved, unless the case gives `next` itself.
-function nextOf({ settings, saved, next }) {
-  if (next !== undefined) return next;
-  if (settings.claudePath === 'terminal-only') return { path: 'terminal', reason: 'set_terminal' };
-  if (saved) return { path: 'api', reason: settings.claudePath === 'api-only' ? 'set_api' : null };
-  return { path: settings.claudePath === 'api-only' ? null : 'terminal', reason: 'no_key' };
-}
-function launcher(runtime, calls, {
-  kind = 'local', codexHere = true, startError = null, history = { claude: null, codex: null },
-  claude = { installed: true }, routing = null, agyHere = false, nativeCalls = {}, onRefresh = () => {},
-} = {}) {
-  const bridge = {
-    getSettings: async () => ({ ok: true, value: runtime.settings }), keyStatus: async () => ({ ok: true, value: { saved: runtime.saved } }),
-    usage: async () => ({ ok: true, value: { agents: { claude: { next: nextOf(runtime) } } } }),
-    start: async (...args) => { calls.push(['start', ...args]); return startError ? { ok: false, error: startError } : { ok: true, value: { runtimeSessionId: 'rs1' } }; },
-    ...nativeCalls,
-  };
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { dispatchEvent: event => { calls.push(['event', event.type, event.detail]); return true; }, agentrix: {
-    getAgents: async () => ({
-      ok: true, value: { npm: true, installing: null, error: null, codex: { installed: codexHere }, claude, agy: { installed: agyHere } },
-    }), onAgents: () => () => {},
-    routingSeats: async () => routing, onRouting: () => () => {},
-    startTerminal: async id => { calls.push(['terminal', id]); return { ok: true, value: null }; },
-    installAgent: async agent => { calls.push(['install', agent]); return { ok: true, value: null }; }, openNode: async () => { calls.push(['node']); return { ok: true, value: null }; },
-    agentHistory: async () => ({ ok: true, value: history }),
-    getState: async () => ({ ok: true, value: { projects: [{ id: 'p', terminals: [{ id: 't1', sessionId: null, status: 'stopped' }] }] } }),
-    agentLaunch: async (...args) => { calls.push(['launch', ...args]); return { ok: true, value: true }; }, nativeSession: bridge,
-  } } });
-  const bridgeModule = require('../src/features/native-session/native-bridge.ts');
-  const harness = hookHarness('src/features/terminal/AgentLauncher.tsx', {
-    '@phosphor-icons/react': { CircleNotch() {}, Terminal() {} }, './AgentBrandIcon.ts': { brandIconOf: () => () => null },
-    './time': { relativeTime: () => '' }, './i18n': { t: fill }, './agent-launcher.css': {},
-    './native-store.ts': { refreshNativeSession: id => { calls.push(['refresh', id]); onRefresh(); } }, './native-bridge.ts': bridgeModule,
-  });
-  const errors = [], props = { terminalId: 't1', projectId: 'p', kind, onAction: async promise => { const result = await promise; if (!result.ok) errors.push(result.error); return result.ok ? result.value : undefined; }, onOpenTerminal: id => calls.push(['open', id]) };
-  const render = () => harness.render('AgentLauncher', props).result;
-  const button = agent => elements(render()).find(node => node.type === 'button' && node.props.className?.startsWith(`agent-launcher-agent is-${agent}`));
-  const note = agent => elements(button(agent)).find(node => node.type === 'small').props.children;
-  return { render, button, note, errors, text: () => renderToStaticMarkup(render()), done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
-}
-
-test('an installed local agy starts natively and continues the selected Antigravity history entry', async () => {
-  const calls = [], history = Promise.withResolvers(), finished = [Promise.withResolvers(), Promise.withResolvers()];
-  const historyRequested = Promise.withResolvers();
-  let refreshed = 0;
-  const view = launcher({ settings: { claudePath: 'terminal-only' }, saved: false }, calls, {
-    agyHere: true, onRefresh: () => finished[refreshed++].resolve(),
-    nativeCalls: {
-      history: (id, agent) => { calls.push(['history', id, agent]); historyRequested.resolve(); return history.promise; },
-      resume: async (id, options) => { calls.push(['resume', id, options]); return { ok: true, value: { runtimeSessionId: 'rs2' } }; },
-    },
-  });
-  try {
-    assert.equal(view.button('agy'), undefined);
-    await Promise.resolve();
-    view.button('agy').props.onClick();
-    await finished[0].promise;
-    assert.deepEqual(calls, [['start', 't1', { agent: 'agy' }], ['refresh', 't1']]);
-    const next = elements(view.render()).find(node => node.props.role === 'radio' && node.props.children === '继承开发历史');
-    assert.equal(next.props.disabled, false);
-    next.props.onClick();
-    assert.equal(view.button('agy').props.disabled, true);
-    await historyRequested.promise;
-    assert.deepEqual(calls.at(-1), ['history', 't1', 'agy']);
-    history.resolve({ ok: true, value: [{ id: 'latest', title: 'Latest task', at: NOW }, { id: 'earlier', title: null, at: null }] });
-    const historyPicker = () => elements(view.render()).find(node => node.props.label === 'Antigravity 历史会话');
-    await waitFor(historyPicker, 'Antigravity history picker');
-    const picker = historyPicker();
-    assert.deepEqual(picker.props.options.map(option => option.label), ['Latest task', '无标题会话']);
-    picker.props.onChange('earlier');
-    view.button('agy').props.onClick();
-    await finished[1].promise;
-    assert.deepEqual(calls.slice(-2), [['resume', 't1', { agent: 'agy', sessionId: 'earlier' }], ['refresh', 't1']]);
-  } finally { view.done(); }
-});
-
-test('agy starts natively from an SSH launcher regardless of its local installation', async () => {
-  for (const agyHere of [false, true]) {
-    const calls = [], view = launcher({ settings: { claudePath: 'terminal-only' }, saved: false }, calls, { kind: 'ssh', agyHere });
-    try {
-      view.render();
-      assert.equal(view.note('agy'), '开始新的对话 · 原生模式');
-      view.button('agy').props.onClick();
-      await settle();
-      assert.deepEqual(calls, [['start', 't1', { agent: 'agy' }], ['refresh', 't1']]);
-    } finally { view.done(); }
-  }
-});
-
-test('a rejected launcher history read leaves a usable new conversation option', async () => {
-  const view = launcher({ settings: { claudePath: 'terminal-only' }, saved: false }, []);
-  try {
-    window.agentrix.agentHistory = async () => { throw new Error('history disconnected'); };
-    view.render(); await settle();
-    assert.equal(view.note('claude'), '开始新的对话');
-    assert.equal(view.button('claude').props.disabled, false);
-  } finally { view.done(); }
-});
-
-test('local history from either CLI selects Continue and leaves the launcher names in their usual order', async () => {
-  for (const agent of ['claude', 'codex']) {
-    const history = { [agent]: { id: 'previous', at: Date.now() } };
-    const calls = [], view = launcher({ settings: { claudePath: 'api-then-terminal' }, saved: true }, calls, { history });
-    try {
-      view.render(); await settle();
-      const nodes = elements(view.render());
-      const selected = nodes.find(node => node.props.role === 'radio' && node.props['aria-checked']);
-      assert.equal(selected.props.children, '继承开发历史');
-      const choices = nodes.filter(node => node.props.className?.startsWith('agent-launcher-agent is-'));
-      assert.deepEqual(choices.map(choice => elements(choice).find(node => node.type === 'b').props.children), ['Claude Code', 'Codex']);
-      view.button(agent).props.onClick(); await settle();
-      assert.deepEqual(calls, [['start', 't1', { agent, resume: true }], ['refresh', 't1']]);
-    } finally { view.done(); }
-  }
-});
-
-test('the launcher puts the orchestrator family first and labels both leads from C0', async () => {
-  const team = require('./fixtures/team-seats.json');
-  const routing = { ...team, conductor: true, leadAgent: 'codex', leads: { claude: team.defaults.orchestrator, codex: team.defaults.developer } };
-  const h = launcher({ settings: { claudePath: 'terminal-only' }, saved: false }, [], { routing });
-  try {
-    h.render(); await settle();
-    const primary = elements(h.render()).filter(node => node.props.className?.startsWith('agent-launcher-agent is-'))[0];
-    assert.equal(primary.props['data-routing-primary'], true);
-    assert.match(h.note('codex'), /总指挥 · GPT-6\.2-Sol/);
-    assert.match(h.note('claude'), /默认 · Opus/);
-  } finally { h.done(); }
-});
-
-test('the launcher always calls start and shows main decision with today texts: the labels, the missing-key notice, and no note of its own for a terminal main chose', async () => {
-  const set = claudePath => ({ claudePath }), started = [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']];
-  const cases = [
-    ['claude', { settings: set('api-then-terminal'), saved: true }, started, '开始新的对话 · API · 原生模式'],
-    ['claude', { settings: set('terminal-only'), saved: true }, started, '开始新的对话'],
-    ['claude', { settings: set('api-then-terminal'), saved: false }, started, '开始新的对话 · 没有 API key，改用终端'],
-    ['claude', { settings: set('api-only'), saved: false }, [], '开始新的对话 · 需先保存 API key'],
-    ['codex', { settings: set('api-then-terminal'), saved: false }, [['start', 't1', { agent: 'codex', resume: false }], ['refresh', 't1']], '开始新的对话 · 原生模式'],
-  ];
-  for (const [agent, runtime, expected, note] of cases) {
-    const calls = [], view = launcher(runtime, calls);
-    try {
-      view.render(); await settle();
-      assert.equal(view.note(agent), note, `${agent} ${JSON.stringify(runtime)}`);
-      view.button(agent).props.onClick(); await settle();
-      assert.deepEqual(calls, expected, `${agent} ${JSON.stringify(runtime)}`);
-      if (!expected.length) assert.match(view.text(), /只用 API 运行，但还没有保存 API key/, 'and it says why nothing started');
-    } finally { view.done(); }
-  }
-});
-
-test('the launcher label follows main decision even when the settings and the key would say otherwise; a reason with no label of its own shows none and the click still goes to main', async () => {
-  // Settings say API with a key saved (the old guess: "API · 原生模式"); main says a terminal for an old CLI, or no path for a billing mismatch.
-  for (const next of [{ path: 'terminal', reason: 'cli_too_old' }, { path: null, reason: 'billing_identity_mismatch' }, { path: 'terminal', reason: 'set_terminal' }]) {
-    const calls = [], view = launcher({ settings: { claudePath: 'api-then-terminal' }, saved: true, next }, calls);
-    try {
-      view.render(); await settle();
-      assert.equal(view.note('claude'), '开始新的对话', JSON.stringify(next));
-      view.button('claude').props.onClick(); await settle();
-      assert.deepEqual(calls, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']], 'main is asked; the card decides nothing');
-    } finally { view.done(); }
-  }
-  // The other way: settings say terminal-only (old guess: no label), main says the API.
-  const calls = [], view = launcher({ settings: { claudePath: 'terminal-only' }, saved: false, next: { path: 'api', reason: null } }, calls);
-  try { view.render(); await settle(); assert.equal(view.note('claude'), '开始新的对话 · API · 原生模式'); } finally { view.done(); }
-});
-
 test('the words of the route codes main gives for a path: the settings choices and the key and API refusals', () => {
   const { reasonWords } = load('features/native-session/native-words.ts');
   assert.deepEqual(['set_terminal', 'set_api', 'key_forbidden', 'api_unreachable', 'key_check_failed', 'cli_too_old', 'api_unavailable', 'no_key'].map(code => reasonWords(code)),
     ['按设置使用终端', '按设置只用 API', 'API 密钥没有调用权限。', '无法连接 Anthropic API。', '无法完成 API 连接检查。', 'Claude Code 版本过低，请升级到 2.1.317 或更高', 'Claude API 路径当前不可用。', '还没有保存 API key']);
-});
-
-test('an incomplete npm install of Claude Code is not installed again: the card says so and a click opens the run-mode page of the settings; a failed check or an old version still starts', async () => {
-  const runtime = { settings: { claudePath: 'api-then-terminal' }, saved: true };
-  const calls = [], view = launcher(runtime, calls, { claude: { installed: true, incomplete: true } });
-  try {
-    view.render(); await settle();
-    assert.equal(view.note('claude'), '安装不完整 · 去测试连接查看', 'no route words either: nothing would start');
-    assert.doesNotMatch(view.button('claude').props.className, /is-missing/, 'the card can be clicked and looks like one that can, no dimming');
-    view.button('claude').props.onClick(); await settle();
-    assert.deepEqual(calls, [['event', 'agentrix:open-settings', { section: 'runtime', focus: true }]], 'no npm install, no session, and the settings open on 运行方式, asking to focus the test or the key');
-  } finally { view.done(); }
-  // With no key saved the connection test cannot be clicked: the card says only that there is something to see; the click is the same.
-  const noKeyCalls = [], noKey = launcher({ ...runtime, saved: false }, noKeyCalls, { claude: { installed: true, incomplete: true } });
-  try {
-    noKey.render(); await settle(); assert.equal(noKey.note('claude'), '安装不完整 · 点击查看');
-    noKeyCalls.length = 0; noKey.button('claude').props.onClick(); await settle();
-    assert.deepEqual(noKeyCalls, [['event', 'agentrix:open-settings', { section: 'agents' }]], 'the page with the installer command opens, nothing to focus');
-  } finally { noKey.done(); }
-  // Installed but not passing its check (or old): not treated as missing, so nothing is installed over it, and the click starts as before.
-  for (const reason of ['too_old', 'timeout', 'failed', 'unreadable']) {
-    const started = [], other = launcher(runtime, started, { claude: { installed: true, reason } });
-    try {
-      other.render(); await settle();
-      assert.equal(other.note('claude'), '开始新的对话 · API · 原生模式', reason);
-      other.button('claude').props.onClick(); await settle();
-      assert.deepEqual(started, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']], reason);
-    } finally { other.done(); }
-  }
-});
-
-test('SSH offers Claude Code, Antigravity, Codex and a plain terminal, and Codex starts without a local install', async () => {
-  const runtime = { settings: { claudePath: 'api-then-terminal' }, saved: true };
-  const calls = [], remote = launcher(runtime, calls, { kind: 'ssh', codexHere: false });
-  const agents = view => elements(view.render()).filter(node => node.type === 'button' && node.props.className?.startsWith('agent-launcher-agent')).map(node => node.props.className.split(' ')[1]);
-  try {
-    remote.render(); await settle();
-    assert.deepEqual(agents(remote), ['is-claude', 'is-agy', 'is-codex']);
-    assert.equal(remote.note('claude'), '开始新的对话 · 远端终端', 'no install offer and no API route for a computer that is not this one');
-    assert.equal(remote.note('codex'), '开始新的对话 · 原生模式', 'no "not installed" for a computer that is not the one it runs on');
-    remote.button('codex').props.onClick(); await settle();
-    assert.deepEqual(calls, [['start', 't1', { agent: 'codex', resume: false }], ['refresh', 't1']], 'the session starts through the bridge, with no install and no Node.js');
-    calls.length = 0;
-    elements(remote.render()).find(node => node.type === 'button' && node.props.children?.includes?.('只打开终端')).props.onClick(); await settle();
-    assert.deepEqual(calls, [['terminal', 't1'], ['open', 't1']], 'the plain terminal starts and the card opens it');
-  } finally { remote.done(); }
-  const refused = [], failing = launcher(runtime, refused, { kind: 'ssh', codexHere: false, startError: '远端未找到 Codex 程序。' });
-  try {
-    failing.render(); await settle(); failing.button('codex').props.onClick(); await settle();
-    assert.deepEqual([refused, failing.errors], [[['start', 't1', { agent: 'codex', resume: false }], ['refresh', 't1']], []], 'the session that failed is asked for, nothing is installed, and no message goes to the corner of the window');
-    assert.match(failing.text(), /<p class="agent-launcher-error" role="alert">远端未找到 Codex 程序。<\/p>/, 'what main says about the other computer is said once, in the card, where no session has taken its place');
-  } finally { failing.done(); }
-  const local = launcher(runtime, [], { kind: 'local', codexHere: false });
-  try { local.render(); await settle(); assert.deepEqual(agents(local), ['is-claude', 'is-codex']); assert.match(local.note('codex'), /未安装/, 'a local project still offers the install'); assert.equal(local.note('claude'), '开始新的对话 · API · 原生模式'); } finally { local.done(); }
-});
-
-test('the history of an SSH project can always be chosen: it is asked after the click, which resumes and says main’s reason if there is none', async () => {
-  const runtime = { settings: { claudePath: 'api-then-terminal' }, saved: true };
-  const radio = view => elements(view.render()).find(node => node.props?.role === 'radio' && node.props.children === '继承开发历史');
-  const calls = [], remote = launcher(runtime, calls, { kind: 'ssh', codexHere: false });
-  try {
-    remote.render(); await settle();
-    assert.deepEqual([radio(remote).props.disabled, radio(remote).props.title], [false, undefined], 'no record is known here, and nothing says there is none');
-    radio(remote).props.onClick(); assert.equal(remote.note('codex'), '接着上次的对话 · 原生模式', 'it does not say it starts again: the click asks');
-    remote.button('codex').props.onClick(); await settle();
-    assert.deepEqual(calls, [['start', 't1', { agent: 'codex', resume: true }], ['refresh', 't1']]);
-  } finally { remote.done(); }
-  // A history known by its id only has no time to say: neither the time nor the dot before it is written.
-  const noted = async history => {
-    const view = launcher(runtime, [], { kind: 'ssh', codexHere: false, history });
-    try { view.render(); await settle(); radio(view).props.onClick(); return view.note('codex'); } finally { view.done(); }
-  };
-  assert.equal(await noted({ claude: null, codex: { id: 'thread-1' } }), '接着上次的对话 · 原生模式', 'no time, no dangling dot');
-  assert.match(await noted({ claude: null, codex: { id: 'thread-1', at: Date.now() } }), /^接着上次的对话 · .* · 原生模式$/, 'with a time it is the same sentence as a local one');
-  const failing = launcher(runtime, [], { kind: 'ssh', codexHere: false, startError: '远端没有可继承的对话。' });
-  try {
-    failing.render(); await settle(); radio(failing).props.onClick(); failing.button('codex').props.onClick(); await settle();
-    assert.match(failing.text(), /<p class="agent-launcher-error" role="alert">远端没有可继承的对话。<\/p>/, 'a remote with none says so, in main’s words');
-  } finally { failing.done(); }
-  const local = launcher(runtime, [], { kind: 'local' });
-  try { local.render(); await settle(); assert.deepEqual([radio(local).props.disabled, radio(local).props.title], [true, '这个文件夹还没有开发记录'], 'a local folder with no record still cannot continue'); } finally { local.done(); }
-});
-
-test('the launcher offers no terminal mode for Codex, and Codex starts natively whatever the settings say', async () => {
-  const calls = [], view = launcher({ settings: { claudePath: 'api-then-terminal' }, saved: true }, calls);
-  try {
-    view.render(); await settle();
-    assert.deepEqual(elements(view.render()).filter(node => node.props.role === 'radio').map(node => node.props.children), ['开始新开发', '继承开发历史']);
-    view.button('codex').props.onClick(); await settle();
-    assert.deepEqual(calls, [['start', 't1', { agent: 'codex', resume: false }], ['refresh', 't1']]);
-  } finally { view.done(); }
 });
 
 // ---- the view -----------------------------------------------------------------------------------------------------------------------
@@ -939,7 +677,7 @@ async function viewHtml(build, base = {}) {
   return html;
 }
 
-test('events become the reading view’s entries: your message and pictures, the reply, steps with their output and state, the plan and the diff, and nothing made up', () => {
+test('events become the reading view’s entries: your message and pictures, the reply, steps with their output and state, no plan or diff, and nothing made up', () => {
   const { nativeEntries } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
   const model = applyEvents(emptyModel(), [
     ...richSession(ev),
@@ -949,19 +687,18 @@ test('events become the reading view’s entries: your message and pictures, the
     ev('item.upsert', { kind: 'file-change', status: 'completed', content: { name: 'Edit', input: '{"file_path":"src/b.ts"}' } }, { itemId: 'f2' }),
   ]).model;
   const entries = nativeEntries(model, { c1: ['data:image/png;base64,AAAA'] });
-  assert.deepEqual(entries.map(entry => [entry.role, entry.id]), [['user', 'u1'], ['tool', 'k1'], ['tool', 'f1'], ['assistant', 'm1'], ['tool', 't1'], ['tool', 't2'], ['tool', 'k2'], ['tool', 'f2'], ['tool', 'native:plan'], ['tool', 'native:diff']],
-    'a thinking summary is not part of the reading view’s conversation');
+  assert.deepEqual(entries.map(entry => [entry.role, entry.id]), [['user', 'u1'], ['tool', 'k1'], ['tool', 'f1'], ['assistant', 'm1'], ['tool', 't1'], ['tool', 't2'], ['tool', 'k2'], ['tool', 'f2']],
+    'a thinking summary, the plan and the round’s diff are not part of the reading view’s conversation');
   const by = id => entries.find(entry => entry.id === id);
   assert.deepEqual([by('u1').text, by('u1').images], ['fix the test', ['data:image/png;base64,AAAA']]);
   assert.equal(by('m1').text, 'Done: it passes now.');
   assert.deepEqual([by('k1').tool.kind, by('k1').tool.target, by('k1').tool.done, by('k1').tool.failed, by('k1').tool.output], ['command', 'npm test', false, false, 'FAIL a.test.js'], 'a running command shows its output so far');
-  assert.deepEqual([by('f1').tool.kind, by('f1').tool.target, by('f1').tool.written, by('f1').tool.done, by('f1').tool.output], ['edit', 'src/a.ts', ['src/a.ts'], true, '-old\n+new']);
+  assert.deepEqual([by('f1').tool.kind, by('f1').tool.target, by('f1').tool.written, by('f1').tool.done, by('f1').tool.output], ['edit', 'src/a.ts', ['src/a.ts'], true, ''],
+    'a change keeps its files, not its diff');
   assert.deepEqual([by('t1').tool.kind, by('t1').tool.target, by('t1').tool.output], ['read', '/a/b.ts', 'file text'], 'a tool shows its result, never its input as JSON');
   assert.deepEqual([by('t2').tool.kind, by('t2').tool.target, by('t2').tool.failed, by('t2').tool.done], ['mcp', 'docs · search', true, true]);
   assert.deepEqual([by('k2').tool.failed, by('k2').tool.detail], [true, '退出码 1 · 用时 1.5 秒'], 'a failed exit code fails the step; a folder nobody gave is not written');
   assert.deepEqual([by('f2').tool.target, by('f2').tool.written], ['src/b.ts', ['src/b.ts']], 'Claude names its edited file only in the input');
-  assert.deepEqual([by('native:plan').tool.detail, by('native:plan').tool.output], ['1 / 2 步', '[x] Run tests\n[ ] Fix']);
-  assert.equal(by('native:diff').tool.output, '+added line\n-removed line');
   const bare = nativeEntries(applyEvents(emptyModel(), [ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'hi' } }, { itemId: 'a1', occurredAtMs: null, receivedAtMs: 5 }), ev('item.upsert', { kind: 'agent-message', status: 'completed', content: {} }, { itemId: 'a2' })]).model);
   assert.deepEqual(bare.map(entry => [entry.id, entry.at]), [['a1', 5]], 'an empty message is no entry');
   const stopped = nativeEntries(applyEvents(emptyModel(), [ev('item.upsert', { kind: 'command', status: 'in_progress', content: { command: 'sleep 9' } }, { itemId: 'k' }), ev('session.state', { state: 'stopped', reason: 'user' })]).model);
@@ -982,7 +719,7 @@ test('D6 an unknown command result is settled without a failed count, while a re
   }
 });
 
-test('tool steps read the structured fields first: the output, path, command and phrase, and a change’s diff; JSON and pictures are never shown, and TodoWrite is no file change', () => {
+test('tool steps read the structured fields first: the output, path, command and phrase, and a change’s files; JSON and pictures are never shown, and TodoWrite is no file change', () => {
   const { nativeEntries } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
   const upsert = (itemId, kind, content, status = 'completed') => ev('item.upsert', { kind, status, content }, { itemId });
   const big = '{"file_path":"' + 'x'.repeat(70000);
@@ -1003,8 +740,8 @@ test('tool steps read the structured fields first: the output, path, command and
   assert.equal(by('i').output, '[Image result]');
   for (const id of ['r', 'g', 'm', 'i', 't', 'w', 'e', 'b']) assert.doesNotMatch(by(id).output ?? '', /[{]["\s]|base64|QUJD/, `${id} shows no JSON or picture data`);
   assert.deepEqual([by('t').kind, by('t').written, by('t').output], ['other', undefined, 'Todos have been modified'], 'TodoWrite is a tool, not a change to a file');
-  assert.deepEqual([by('w').kind, by('w').target, by('w').written, by('w').output], ['edit', 'src/big.ts', ['src/big.ts'], 'line 1\nline 2'], 'a large Write keeps its path and shows its content as the diff');
-  assert.deepEqual([by('e').target, by('e').output], ['src/a.ts', 'old\n->\nnew']);
+  assert.deepEqual([by('w').kind, by('w').target, by('w').written, by('w').output], ['edit', 'src/big.ts', ['src/big.ts'], 'File created'], 'a large Write keeps its path and what the tool said');
+  assert.deepEqual([by('e').target, by('e').output], ['src/a.ts', '']);
   assert.deepEqual([by('b').target, by('b').phrase, by('b').output], ['npm test', '运行测试', 'ok']);
 });
 
@@ -1050,17 +787,15 @@ test('a drawn picture, the owner’s pictures and the note for omitted ones beco
   assert.equal(replayed.items.a.at, 500, 'a replayed record’s own time replaces the time it was first heard');
 });
 
-test('Codex: a command reads its phrase from main, and the plan and diff of an earlier turn are gone when a new one starts', () => {
+test('Codex: a command reads its phrase from main, and its plan and diff are no entries', () => {
   const { nativeEntries } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream({ provider: 'codex', transport: 'codex-app-server' });
   const first = applyEvents(emptyModel(), [
     ev('turn.started', { origin: 'user', clientMessageId: 'c1' }),
     ev('item.upsert', { kind: 'command', status: 'completed', content: { command: ['npm', 'test'], phrase: '运行测试', exitCode: 0 } }, { itemId: 'k' }),
     ev('plan.updated', { explanation: null, steps: [{ step: 'A', status: 'completed' }] }), ev('turn.diff', { diff: '+x' }), ev('session.state', { state: 'idle' }),
   ]).model;
-  assert.deepEqual(nativeEntries(first).map(entry => entry.id), ['k', 'native:plan', 'native:diff']);
+  assert.deepEqual(nativeEntries(first).map(entry => entry.id), ['k']);
   assert.equal(nativeEntries(first)[0].tool.phrase, '运行测试');
-  const second = applyEvents(first, [ev('turn.started', { origin: 'user', clientMessageId: 'c2' })]).model;
-  assert.deepEqual(nativeEntries(second).map(entry => entry.id), ['k'], 'the second turn does not end with the first one’s plan and changes');
 });
 
 test('what the owner sent and the conversation does not show is pending: sending, queued, or refused and lost; an echoed one is a message, and unknown delivery is never offered again', () => {
@@ -1087,11 +822,10 @@ test('the view is the reading view’s: its markup is the feed’s, the working 
   assert.match(html, /<div class="reading-view" data-agent="claude" data-native-session="rs1">/);
   assert.match(html, /class="reading-step is-user/); assert.match(html, /<p class="is-folded">fix the test<\/p>/); assert.match(html, /class="reading-step is-agent is-claude/);
   assert.match(html, /<div class="md">Done: it passes now\.<\/div>/);
-  assert.match(html, /class="reading-tools[^"]*is-running/); assert.match(html, /运行 1 条命令/);
+  assert.doesNotMatch(html, /reading-tools|运行 1 条命令|编辑 1 个文件|调用 1 个工具/, 'the conversation shows no step, plan or diff: the line under it says what it does');
   const running = await viewHtml(ev => [ev('session.state', { state: 'running' }), ev('item.upsert', { kind: 'command', status: 'in_progress', content: { command: 'npm test' } }, { itemId: 'k1' }), ev('item.delta', { channel: 'output', text: 'FAIL a.test.js' }, { itemId: 'k1' })]);
-  assert.match(running, /<code title="npm test">/, 'the group at the end that still runs is open, as the reading view opens it, with the step’s row');
-  assert.doesNotMatch(running, /reading-tool-output|FAIL a\.test\.js/, 'the native view draws no output box for a step, running or done');
-  assert.match(html, /运行 1 条命令 · 编辑 1 个文件/); assert.match(html, /<code class="reading-tools-file">[^>]*a\.ts/); assert.match(html, /调用 1 个工具/, 'the plan and the diff are steps of the last group');
+  assert.doesNotMatch(running, /<code title="npm test">|reading-tool-output|FAIL a\.test\.js/, 'a running step is no row and prints nothing here');
+  assert.match(running, /正在运行 npm test/, 'only the working line');
   assert.match(html, /reading-status is-working is-claude/); assert.match(html, /正在运行 npm test/); assert.match(html, /Esc 中断/);
   assert.match(html, /title="中断（Esc）"/, 'the stop button is the reading view’s, in the composer'); assert.doesNotMatch(html, /<textarea[^>]*disabled/, 'and the message box stays usable');
   assert.match(html, /<div class="native-tail">/); assert.match(html, /Run rm -rf build/); assert.match(html, />允许本次</); assert.match(html, />拒绝</);
@@ -1100,17 +834,17 @@ test('the view is the reading view’s: its markup is the feed’s, the working 
   assert.doesNotMatch(html, /Codex/);
 });
 
-test('the native view hides tool output: the rows stay, a failed step gives one reason, a "!" card keeps its output', async () => {
+test('the native view shows no step: no row, no reason, no output; a "!" card the owner ran stays', async () => {
   const html = await viewHtml(ev => [ev('session.state', { state: 'running' }),
     ev('item.upsert', { kind: 'command', status: 'completed', content: { command: 'npm run build', exitCode: 2, output: 'error TS1: first problem\nmore lines\nand more' } }, { itemId: 'k1' }),
     ev('item.upsert', { kind: 'tool', status: 'completed', content: { name: 'Read', input: '{"file_path":"/a/b.ts"}', output: 'FILE_TEXT_BODY' } }, { itemId: 't1' }),
     ev('item.upsert', { kind: 'command', status: 'completed', content: { command: 'ls -la', exitCode: 0, output: 'BANG_LISTING' } }, { itemId: 'shell:c1' }),
     ev('item.upsert', { kind: 'command', status: 'in_progress', content: { command: 'sleep 9' } }, { itemId: 'k3' })]); // a running step keeps the last group open
   assert.doesNotMatch(html, /FILE_TEXT_BODY|more lines|and more/, 'no output of a read or a command');
-  assert.match(html, /<code title="npm run build">/); assert.match(html, /<code title="\/a\/b\.ts">/, 'the rows keep the command and the path');
-  assert.match(html, /<small class="reading-tool-reason" title="error TS1: first problem">error TS1: first problem<\/small>/, 'a failed step says why in one line');
-  assert.match(html, /退出码 2/, 'and keeps its failed mark and exit code');
-  assert.match(html, /<pre class="reading-tool-output">BANG_LISTING<\/pre>/, 'a "!" card is the owner’s own command: its output shows');
+  assert.doesNotMatch(html, /npm run build|\/a\/b\.ts|error TS1|退出码 2|<code title="sleep 9">/, 'no row, reason or exit code of the agent’s steps');
+  assert.match(html, /正在运行 sleep 9/, 'what it does now is the working line');
+  assert.equal((html.match(/class="reading-tools[ "]/g) || []).length, 1, 'one card, the owner’s own "!" command');
+  assert.match(html, /<span>运行 1 条命令<\/span>/);
 });
 
 test('a finished session says why and offers a new conversation; a Codex session is the reading view’s Codex; an idle one has no stop and no line of its own before there is a reply', async () => {
@@ -1173,9 +907,9 @@ function sessionView(events, bridge, base = {}) {
   let change = null, voice = null;
   const VoiceButton = () => null, NativePanel = function NativePanel() {}, NativeToast = function NativeToast() {};
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge } }) });
+  Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge, room: base.room } }) });
   const build = list => ({ model: model.applyEvents(model.emptyModel(), list).model, dismissed: null, noteDismissed: false, handoff: null });
-  const parts = { AgentMark() {}, PendingPromptEntries() {}, QuoteChip() {}, quoteExcerpt: load('features/reading/message-quote.ts').quoteExcerpt, withQuote: load('features/reading/message-quote.ts').withQuote, ResultActions() {}, ResultChecks() {}, ResultStatus() {}, TimelineStep() {}, UserImages() {}, WorkingLine() {}, pastedPicture: load('features/reading/image-input.ts').pastedPicture, latestResult: load('features/reading/result-round.ts').latestResult, useStickToBottom: () => ({ stuck: true, unseen: 0, toBottom: () => toBottom.push(true), ready: true }) };
+  const parts = { AgentMark() {}, PendingPromptEntries() {}, QuoteChip() {}, quoteExcerpt: load('features/reading/message-quote.ts').quoteExcerpt, withQuote: load('features/reading/message-quote.ts').withQuote, ResultActions() {}, ResultChecks() {}, ResultLead() {}, ResultStatus() {}, TimelineStep() {}, UserImages() {}, WorkingLine() {}, pastedPicture: load('features/reading/image-input.ts').pastedPicture, latestResult: load('features/reading/result-round.ts').latestResult, useStickToBottom: () => ({ stuck: true, unseen: 0, toBottom: () => toBottom.push(true), ready: true }) };
   // The message box's helpers are the reading view's real ones, run on the same hooks as the view (the harness is made just below).
   const readingFile = file => harness.load(`src/features/reading/${file}`);
   Object.defineProperties(parts, {
@@ -1184,11 +918,19 @@ function sessionView(events, bridge, base = {}) {
     useMentions: { get: () => readingFile('useMentions.ts').useMentions }, MentionPalette: { get: () => harness.load('src/features/reading/MentionPalette.tsx').MentionPalette },
     commandList: { get: () => readingFile('CommandList.tsx').commandList }, composerAria: { get: () => readingFile('CommandList.tsx').composerAria },
   });
-  const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, RoleStepLabel() {} };
+  // The marks of the members a message goes to are stood in, and its bubble joins the feed's items as the message itself; the room's sending is the real one.
+  Object.assign(parts, { MentionTargets: function MentionTargets() {}, withRoomSent: (inserts, messages) => [...inserts, ...messages.map(message => ({ key: message.id, at: message.at, message }))],
+    ...require('../src/features/reading/room-mentions.ts') });
+  // The lead's speaker as the feed names it (role and model mark); its rule is the feed's own and tests/speaker-names.test.cjs reads it.
+  const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, RoleStepLabel() {},
+    latestModel: entries => [...entries].reverse().find(entry => entry.model)?.model ?? null,
+    useLeadSpeaker: (projectId, agent, model) => ({ name: '总指挥', detail: model, mark: { agent, model } }) };
   const harness = hookHarness('src/features/native-session/NativeSessionView.tsx', {
     './routing-command.ts': routingCommand,
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] },
     './action-text': { actionText: tool => `${tool.kind}:${tool.target}` }, './ConversationFeed': feed, './feed-parts': parts,
+    // The @ list draws each member's mark.
+    './Timeline': { AgentMark() {} },
     './native-entries.ts': load('features/native-session/native-entries.ts'), './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast }, './panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
     './native-store.ts': { dismissNative: id => dismissed.push(id), refreshNativeSession: id => refreshed.push(id), nativeItem: (terminal, id) => entry.model.items[id], nativeShown: () => true, useNativeEntries: () => new Map(), resolveSwitch: terminal => terminal },
     './native-composer.ts': load('features/native-session/native-composer.ts'),
@@ -1216,6 +958,22 @@ function sessionView(events, bridge, base = {}) {
 }
 const idle = ev => [ev('session.state', { state: 'idle', reason: null })];
 const stopButton = view => view.find(node => node.type === 'button' && node.props.title === '中断（Esc）');
+
+// The room's history (src/features/room): drawn once, first in the scroll and before the conversation, loaded apart.
+test('the native view draws the room once at the top of its scroll, before its own conversation', () => {
+  const view = sessionView(idle, {});
+  try {
+    const all = elements(view.tree()), scroll = all.find(node => node.props?.className === 'reading-scroll');
+    const [first, second] = React.Children.toArray(scroll.props.children), rooms = all.filter(node => node.props?.scroller);
+    assert.equal(rooms.length, 1, 'one room per pane');
+    assert.equal(first.type, React.Suspense, 'loaded apart: the new session is never kept waiting');
+    assert.equal(first.props.children, rooms[0]);
+    assert.deepEqual([rooms[0].props.scroller, rooms[0].props.terminalId], [scroll.props.ref, 't1']);
+    assert.ok(second.props.value.frame, 'the conversation, with its decorations, comes after it');
+    assert.equal(all.filter(node => node.props?.onInserts).length, 1, 'the room’s live items come from one source, loaded apart');
+    assert.deepEqual(view.feed().inserts, [], 'the conversation takes them as its inserts');
+  } finally { view.done(); }
+});
 
 function voiceBox(view, value = '', at = value.length, end = at) {
   const node = { value, selectionStart: at, selectionEnd: end, focus() { document.activeElement = node; }, setSelectionRange(start, finish) { node.selectionStart = start; node.selectionEnd = finish; } };
@@ -1617,6 +1375,40 @@ test('"@" lists the project’s files as in the reading view: the panel follows 
   } finally { view.done(); }
 });
 
+const member = (seat, name, extra = {}) => ({ seat, name, model: 'claude-opus-5-5', agent: 'claude', running: [], lastRunId: null, billing: 'subscription', ...extra });
+const TEAM = [member('lead', '总指挥'), member('backend', '后端', { running: [{ runId: 'r-b', title: 'API' }] }), member('frontend', '前端')];
+const delivered = seat => ({ ok: true, value: { messageId: 'm1', deliveries: [{ target: { seat }, runId: 'r-b', status: 'delivered' }] } });
+
+test('@ a member in the native box: the mark goes with the words to main’s room at once, even while the lead works; nothing goes to the lead, and a refusal brings it all back', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sends = [], talks = [];
+  let answer = delivered('backend');
+  const view = sessionView(ev => [ev('session.state', { state: 'running', reason: null })], { send: async (...args) => { sends.push(args); return { ok: true, value: {} }; } },
+    { room: { members: async () => ({ ok: true, value: TEAM }), send: async (...args) => { talks.push(args); return answer; } } });
+  globalThis.window.agentrix.findFiles = async () => ({ ok: true, value: [{ path: 'src/a.ts', kind: 'file' }] });
+  const marks = () => view.find(node => node.type === view.parts.MentionTargets)?.props.targets.map(target => target.seat);
+  const pick = async name => { view.box().props.ref.current = caretAt(name.length + 1); view.type(`@${name}`); view.tree(); t.mock.timers.tick(100); await settle(); keyIn(view, 'Enter'); view.tree(); };
+  try {
+    await pick('后');
+    assert.deepEqual([marks(), view.box().props.value], [['backend'], ''], 'the member is a mark, not words');
+    view.type('check the API'); assert.equal(view.press(), 1); await settle();
+    assert.deepEqual(talks, [['p1', 't1', { text: 'check the API', images: undefined, targets: [{ seat: 'backend' }] }]], 'sent at once while the lead works');
+    assert.deepEqual(sends, [], 'nothing goes to the lead');
+    assert.deepEqual([view.box().props.value, marks()], ['', undefined]);
+    const bubble = view.feed().inserts.at(-1).message;
+    assert.deepEqual([bubble.to, bubble.text, bubble.deliveries], [['后端'], 'check the API', [{ name: '后端', status: 'delivered' }]]);
+
+    answer = { ok: false, error: '房间暂时不可用' };
+    await pick('后'); view.type('again'); view.press(); await settle(); view.tree();
+    assert.deepEqual([view.box().props.value, marks()], ['again', ['backend']], 'the words and the mark come back');
+    assert.match(view.find(node => node.props?.role === 'alert').props.children, /房间暂时不可用/);
+
+    view.find(node => node.type === view.parts.MentionTargets).props.onRemove('backend'); view.tree();
+    view.type('to the lead'); view.press(); await settle();
+    assert.deepEqual([talks.length, sends.length, sends[0][3]], [2, 1, 'to the lead'], 'without a mark the message goes to the lead as before');
+  } finally { view.done(); }
+});
+
 test('the working line says the step in hand, the result belongs to a round that has ended, and a waiting session says it waits', () => {
   const user = ev => ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'go', clientMessageId: 'c1' } }, { itemId: 'u1' });
   const view = sessionView(ev => [...idle(ev), ev('turn.started', { origin: 'user', clientMessageId: 'c1' }), user(ev), ev('item.upsert', { kind: 'command', status: 'in_progress', content: { command: 'npm test' } }, { itemId: 'k1' })], {});
@@ -1625,7 +1417,9 @@ test('the working line says the step in hand, the result belongs to a round that
     assert.equal(working.type, view.parts.WorkingLine); assert.deepEqual([working.props.agent, working.props.label], ['claude', '正在command:npm test']);
     assert.equal(view.decorations().running, true); assert.equal(view.decorations().anchor, undefined, 'no result while it works');
     view.show([...idle(view.ev), view.ev('turn.started', { origin: 'user', clientMessageId: 'c1' }), user(view.ev)]);
-    assert.equal(view.find(node => node.type === view.parts.WorkingLine).props.label, 'Claude Code 正在思考', 'no step: it is thinking, on a step of its own after your message');
+    assert.equal(view.find(node => node.type === view.parts.WorkingLine).props.label, '正在思考', 'no step: it is thinking, on a step of its own after your message');
+    const thinking = view.find(node => node.type === view.parts.TimelineStep && node.props.state === 'running');
+    assert.equal(thinking.props.who, '总指挥', 'the line speaks as the lead, never as the CLI');
     view.show([...idle(view.ev), user(view.ev), view.ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'done' } }, { itemId: 'a1' }), view.ev('turn.completed', { status: 'completed', error: null })]);
     assert.deepEqual([view.decorations().status, view.decorations().anchor, view.feed().live], [null, 'a1', false], 'the round ended: the result stands on its reply');
     view.show([...idle(view.ev), view.ev('session.state', { state: 'waiting', reason: null })]);
@@ -1716,8 +1510,8 @@ function gridMarkup(terminals, { focused = false, native = [], moved = [], hando
   const marker = (name, props) => React.createElement('div', { className: name, 'data-terminal': props.terminalId ?? props.id, 'data-phase': props.switchState?.phase ?? '', 'data-active': String(props.terminalActive ?? '') });
   const load = makeLoader({
     '../agents/SubagentPane': { SubagentPane: () => null }, '../agents/subagent-splits.ts': { closeSplit() {}, splitsOf: () => [], useSplits: () => [] },
-    './AgentLauncher': { AgentLauncher: props => marker('launcher-stub', props) }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: props => marker('pane-stub', props) }, '../reading/ReadingView': { ReadingView: () => null },
-    '../reading/reading-mode': { readingShown: () => false, setReading() {}, syncReading() {}, useTerminalChoice: () => [] }, '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
+    './LeadStart': { LeadStart: props => marker('start-stub', props) }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: props => marker('pane-stub', props) }, '../reading/ReadingView': { ReadingView: () => null },
+    '../reading/reading-mode': { readingShown: () => false, syncReading() {}, useRawTerminals: () => [] }, '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
     '../native-session/NativeSessionView': { NativeSessionView: props => marker('native-stub', props) }, '../native-session/NativePathNote': { NativePathNote: props => marker('note-stub', props) },
     '../native-session/draft-handoff.ts': { useHandoff: (id, session, state) => { handoffs.push([id, session, state?.phase ?? null]); return {}; } },
     '../native-session/native-store.ts': { useNativeEntries: () => new Map(native.map(id => [id, { shown: true }])), nativeShown: entry => !!entry?.shown, ensureNativeSession() {} },
@@ -1726,14 +1520,14 @@ function gridMarkup(terminals, { focused = false, native = [], moved = [], hando
 }
 const terminal = (id, patch = {}) => ({ id, title: id, sessionId: null, status: 'stopped', cliActive: false, readingHistory: null, agentStarting: false, needsInput: null, ...patch });
 
-test('a native session takes the card’s cell where a terminal would, with no launcher; the terminal’s own view takes it back with the reason', () => {
+test('a native session takes the card’s cell where a terminal would, with no lead start; the terminal’s own view takes it back with the reason', () => {
   const small = gridMarkup([terminal('t1')], { native: ['t1'] });
-  assert.match(small, /class="native-stub" data-terminal="t1"/); assert.doesNotMatch(small, /launcher-stub|pane-stub/); assert.match(small, /data-reading="true"/);
-  assert.match(gridMarkup([terminal('t1')]), /launcher-stub/, 'without a session the launcher stays');
+  assert.match(small, /class="native-stub" data-terminal="t1"/); assert.doesNotMatch(small, /start-stub|pane-stub/); assert.match(small, /data-reading="true"/);
+  assert.match(gridMarkup([terminal('t1')]), /start-stub/, 'without a session the lead start stays');
   const back = gridMarkup([terminal('t1', { sessionId: 's1', cliActive: true })], { native: ['t1'] });
   assert.match(back, /pane-stub/); assert.match(back, /class="note-stub" data-terminal="t1"/); assert.doesNotMatch(back, /native-stub/, 'a terminal that runs shows the terminal, not the old native view');
   const both = gridMarkup([terminal('t1'), terminal('t2')], { focused: true, native: ['t2'] });
-  assert.deepEqual([(both.match(/native-stub/g) ?? []).length, (both.match(/launcher-stub/g) ?? []).length], [1, 1], 'an expanded project: the native split beside the one still to be started');
+  assert.deepEqual([(both.match(/native-stub/g) ?? []).length, (both.match(/start-stub/g) ?? []).length], [1, 1], 'an expanded project: the native split beside the one still to be started');
 });
 
 // ---- guards -------------------------------------------------------------------------------------------------------------------------
@@ -1812,10 +1606,11 @@ test('a new request pulls the view to it even when the owner had scrolled up; an
   } finally { view.done(); }
 });
 
-test('a command’s folder reads as its last two parts on one line with the whole path as the tooltip of the step’s line', async () => {
+test('a "!" command’s folder reads as its last two parts on one line with the whole path as the tooltip of its card’s line', async () => {
   const { shortPath } = words(), cwd = '/home/someone/work/very/long/path/to/the/project';
   assert.deepEqual([shortPath('/work'), shortPath('C:\\Users\\someone\\work\\very\\long\\path\\project\\sub'), shortPath(cwd)], ['/work', '…\\project\\sub', '…/the/project']);
-  const html = await viewHtml(ev => [ev('session.state', { state: 'running', reason: null }), ev('item.upsert', { kind: 'command', status: 'in_progress', content: { command: 'npm test', cwd } }, { itemId: 'k' })]);
+  const html = await viewHtml(ev => [ev('session.state', { state: 'running', reason: null }),
+    ev('item.upsert', { kind: 'command', status: 'in_progress', content: { command: 'npm test', cwd } }, { itemId: 'shell:k' })]);
   assert.ok(html.includes('…/the/project')); assert.doesNotMatch(html.replace(/ title="[^"]*"/g, ''), /\/home\/someone/, 'the folder’s head is not drawn');
 });
 
@@ -2583,27 +2378,25 @@ test('over a terminal card the path note carries the switch line and the questio
   } finally { harness.dispose(); }
 });
 
-test('the original conversation button makes one request and hides after a successful open for this switch', async () => {
-  const store = load('features/native-session/native-store.ts'), opened = [], pending = Promise.withResolvers(), calls = [];
-  const bridge = { openPrevious(...args) { calls.push(args); return pending.promise; } };
+test('after a switch to another CLI the note only says where it went: the earlier conversation is in the room above, with no button to open it apart', () => {
+  const store = load('features/native-session/native-store.ts'), calls = [];
+  const bridge = { openPrevious(...args) { calls.push(args); return Promise.resolve({ ok: true, value: 'history-pane' }); } };
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(),
     './native-bridge.ts': { nativeBridge: () => bridge }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
     './native-store.ts': { useNativeEntries: () => new Map(), terminalSwitch: store.terminalSwitch, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true },
   });
   const state = switchState({ phase: 'stable', outcome: 'switched', fromAgent: 'codex', toAgent: 'agy', previousSession: { agent: 'codex', providerSessionId: 'original' } });
-  const button = (switchState = state) => elements(harness.render('NativePathNote', { terminalId: 't1', switchState,
-    onOpenPrevious: id => opened.push(id) }).result).find(node => node.type === 'button' && node.props.children === '打开原对话');
+  const nodes = (patch = {}) => elements(harness.render('NativePathNote', { terminalId: 't1', switchState: { ...state, ...patch } }).result);
   try {
-    const click = button().props.onClick;
-    click(); click();
-    assert.deepEqual(calls, [['t1', state.changeId]]);
-    assert.equal(button().props.disabled, true);
-    pending.resolve({ ok: true, value: 'history-pane' });
-    await settle();
-    assert.equal(button(), undefined);
-    assert.deepEqual(opened, ['history-pane']);
-    assert.ok(button({ ...state, changeId: state.changeId + 1 }));
+    const shown = nodes();
+    assert.equal(shown.find(node => node.type === 'button' && node.props.children === '打开原对话'), undefined);
+    const told = shown.find(node => node.type === 'span' && typeof node.props.children === 'string')?.props.children;
+    assert.match(told, /^已切换到 .+。$/, told);
+    assert.doesNotMatch(told, /历史/);
+    assert.match(nodes({ reason: '旧进程退出时有警告' }).find(node => node.type === 'span' && typeof node.props.children === 'string').props.children, /^已切换到 .+。 旧进程退出时有警告$/,
+      'a reason main gave still follows');
+    assert.deepEqual(calls, []);
   } finally { harness.dispose(); }
 });
 
@@ -2681,7 +2474,8 @@ const mainWords = {
 const endedRound = (completed, { reply = true, extra = [], provider = {} } = {}) => viewHtml(ev => [ev('session.state', { state: 'idle', reason: null }),
   ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'go', clientMessageId: 'c1' } }, { itemId: 'u1' }), ...extra.map(make => make(ev)),
   ...(reply ? [ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'here is the answer' } }, { itemId: 'a1' })] : []), ev('turn.completed', completed)], provider);
-const resultRow = html => (html.match(/<div class="result-status[^"]*"[\s\S]*?<\/p>(?:<p class="result-sub">[^<]*<\/p>)?/) ?? [''])[0];
+// The round's status in the name line, and the sentence for a round that did not complete, under the quote.
+const resultRow = html => (html.match(/<span class="result-status[^"]*"[\s\S]*?<\/span><\/span>/) ?? [''])[0] + (html.match(/<p class="result-sub">[^<]*<\/p>/) ?? [''])[0];
 
 test('a resumed Codex result shows completion time without an invented duration', async () => {
   const row = resultRow(await viewHtml(ev => [
@@ -2689,7 +2483,7 @@ test('a resumed Codex result shows completion time without an invented duration'
     ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'old answer' } }, { itemId: 'a', replay: true }),
     ev('session.state', { state: 'idle', reason: null }),
   ], { provider: 'codex' }));
-  assert.match(row, /完成<\/p>/);
+  assert.match(row, /完成<\/span>/);
   assert.doesNotMatch(row, /用时/);
 });
 
@@ -2743,7 +2537,7 @@ test('the result row draws what the provider said: completed with duration, spen
   const cases = [['tool_deferred', 'interrupted', '已中断'], ['max_turns', 'interrupted', '已中断'], ['owner', 'interrupted', '已中断'], ['api_error', 'failed', '失败']];
   for (const [reason, status, label] of cases) {
     const html = await endedRound({ status, error: mainWords[reason], terminalReason: reason === 'owner' ? null : reason, message: mainWords[reason], durationMs: 2000, costUsdMicros: null, costEstimated: true, tokens: null }), row = resultRow(html);
-    assert.match(row, new RegExp(`class="result-status is-failed" role="status" aria-label="${label}"`), reason); assert.doesNotMatch(row, /aria-label="已完成"|[0-9:]+ 完成/, `${reason} is never drawn as done`);
+    assert.match(row, new RegExp(`class="result-status is-failed(?: is-stopped)?" role="status" aria-label="${label}"`), reason); assert.doesNotMatch(row, /aria-label="已完成"|[0-9:]+ 完成/, `${reason} is never drawn as done`);
     assert.match(row, new RegExp(`<p class="result-sub">${mainWords[reason]}</p>`), `${reason}: main’s sentence is the line under the row`); assert.match(row, /用时 2 秒/);
   }
   // A stopped round whose last step failed is still stopped; a round that failed says failed.
@@ -3096,7 +2890,7 @@ test('a step its provider could not settle (a tool left open by a lost frame, a 
   assert.deepEqual([rows.match(/is-unconfirmed/g)?.length, rows.match(/is-passed/g)?.length, rows.match(/is-failed/g)?.length, rows.match(/>结果未能确认</g)?.length, rows.match(/>通过</g)?.length], [2, 1, 1, 2, 1]);
   assert.deepEqual([rows.match(/data-icon="Question"/g)?.length, rows.match(/data-icon="CheckCircle"/g)?.length], [2, 1], 'a question for each, the check for the one that passed');
   const { ConversationFeed } = load('features/reading/ConversationFeed.tsx');
-  const group = list => renderToStaticMarkup(React.createElement(ConversationFeed, { entries: list, agent: 'claude', projectId: 'p', live: false, hideToolOutput: true, onError() {} }));
+  const group = list => renderToStaticMarkup(React.createElement(ConversationFeed, { entries: list, agent: 'claude', projectId: 'p', live: false, onError() {} }));
   const only = (...ids) => group(entries.filter(entry => entry.role === 'user' || ids.includes(entry.id))), unsettled = only('lost-frame', 'shell:s1');
   assert.deepEqual([unsettled.match(/data-icon="Question"/g)?.length, /data-icon="CheckCircle"/.test(unsettled)], [1, false], 'a group of nothing but unsettled steps shows the question in its head, not the check');
   assert.match(only('known'), /data-icon="CheckCircle"/);

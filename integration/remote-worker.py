@@ -2583,7 +2583,7 @@ class Worker:
                     if len(data) > 65536: return
                     event = json.loads(data)
                     if not isinstance(event, dict): return
-                    dispatch = str(event.get("type", "")).startswith("dispatch-")
+                    dispatch = event.get("type") == "room-message" or str(event.get("type", "")).startswith("dispatch-")
                     if dispatch:
                         if event.pop("sessionKey", None) != self.token or event.get("projectId") != self.project_id: return
                     else:

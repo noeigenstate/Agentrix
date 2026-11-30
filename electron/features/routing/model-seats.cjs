@@ -4,8 +4,9 @@ const { canLead } = require('../cli-adapters/capabilities.mjs');
 const { adapters, adapterOf, localModel, canonicalModelId } = require('../cli-adapters/registry.mjs');
 const { adapterOfModel, agentOfModel, EFFORT, allowsUltracode, validModel, rankByName: rankOf, unsupportedEffort } = require('./seat-rules.mjs');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const TEAM_ROLES = ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer', 'qa', 'researcher', 'devops', 'security'];
-const SONNET_ROLES = new Set(['designer', 'qa', 'researcher', 'devops']);
+const TEAM_ROLES = ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer', 'qa'];
+// The retired research seat keeps its old model for projects that still use it.
+const SONNET_ROLES = new Set(['designer', 'qa', 'game-qa', 'level-content', 'researcher', 'devops']);
 const refusal = (code, seat, message) => ({ ok: false, code, ...(seat ? { seat } : {}), message });
 const fail = (code, seat, message) => { throw Object.assign(new Error(message), refusal(code, seat, message)); };
 

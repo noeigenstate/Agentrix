@@ -108,3 +108,19 @@ for (const kind of ['local', 'ssh']) test(`${kind} native spec applies only the 
   assert.equal(spec.model, 'fixture-seat'); assert.equal(spec.effort, 'high'); assert.equal(spec.fast, true);
   if (kind === 'local') { assert.equal(spec.env.CODEX_HOME, '/private/codex'); assert.equal(spec.env.codex_home, undefined); }
 });
+
+test('codex or agy typed in the owner’s own terminal opens no conversation there and says so where it was typed', () => {
+  for (const agent of ['codex', 'agy']) {
+    const f = host();
+    f.context.store.findTerminal = () => ({ record: { ownerShell: true } });
+    defineMain(f.context, 'acceptDispatchEvent');
+    f.context.onEvent({ type: 'agent-started', projectId: 't', sessionKey: 'key', sequence: 2, agent, args: [], cwd: f.project.path });
+    assert.equal(f.starts.length, 0, `${agent}: the owner’s terminal stays a terminal`);
+    assert.match(f.warnings.join(''), /这是你新建的终端.*不会在这里打开对话/, agent);
+    assert.equal(f.session.cliActive, undefined);
+  }
+  const conversation = host();
+  defineMain(conversation.context, 'acceptDispatchEvent');
+  conversation.context.onEvent({ type: 'agent-started', projectId: 't', sessionKey: 'key', sequence: 2, agent: 'codex', args: [], cwd: conversation.project.path });
+  assert.equal(conversation.starts.length, 1, 'a conversation pane still opens its native session');
+});

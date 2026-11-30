@@ -1,3 +1,4 @@
 {
-  "electron/features/agents/call-seat.cjs": 1
+  "electron/features/agents/call-seat.cjs": 1,
+  "electron/features/agents/project-memory.cjs": 1
 }

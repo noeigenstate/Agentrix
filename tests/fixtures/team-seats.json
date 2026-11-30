@@ -6,10 +6,7 @@
     "designer",
     "developer",
     "reviewer",
-    "qa",
-    "researcher",
-    "devops",
-    "security"
+    "qa"
   ],
   "roles": [
     {
@@ -60,27 +57,6 @@
       "duty": "测试验证",
       "detail": "测试用例、自动化、回归、截图验收",
       "outputs": "测试报告"
-    },
-    {
-      "id": "researcher",
-      "name": "研究",
-      "duty": "技术研究",
-      "detail": "调研、方案比较、检索",
-      "outputs": "研究报告"
-    },
-    {
-      "id": "devops",
-      "name": "运维",
-      "duty": "构建与交付",
-      "detail": "构建、环境、部署、回滚",
-      "outputs": "构建产物、部署报告"
-    },
-    {
-      "id": "security",
-      "name": "安全",
-      "duty": "安全与权限",
-      "detail": "权限、依赖漏洞、安全审计",
-      "outputs": "安全报告"
     }
   ],
   "defaults": {

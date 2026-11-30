@@ -413,6 +413,134 @@ test('an enqueue by itself on startup finds its earlier round backfill and keeps
   assert.deepEqual(read.search({ query: body }).items.map(row => row.entity_id), [retained]);
 });
 
+test('a writable open upgrades queued reply extensions, quarantines conflicts and resolves later run dependencies', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  const base = { id: 'reply', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', speaker_agent: 'claude',
+    provenance: 'transcript_backfill', provider_session_id: 'provider', turn_id: 'turn', body: 'Opening', occurred_at: 10, metadata: { phase: 'early' } };
+  const complete = { ...base, body: 'Opening and continuation', occurred_at: 12, metadata: { phase: 'complete' } };
+  {
+    using db = openMemoryDb(filename);
+    const write = createMemoryWriter(db, { spoolDir: null });
+    write.appendTimeline(base);
+    const { task_id } = write.planTask({ title: 'Queued run', description: 'Queued run' });
+    const queued = createMemoryWriter(null, { spoolDir: dir });
+    queued.appendTimeline(complete);
+    queued.appendTimeline({ ...base, body: 'A different reply' });
+    queued.appendTimeline({ ...base, id: 'linked', body: 'Written for the later run', run_id: 'later-run' });
+    queued.appendTimeline({ ...base, id: 'unlinked', body: 'Written without the absent run', run_id: 'absent-run' });
+    queued.createRun({ run_id: 'later-run', task_id, seat: 'developer/core', agent: 'codex' });
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    using db = openMemoryDb(filename);
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'pending-writes')), []);
+    assert.equal(fs.readdirSync(path.join(dir, 'quarantined-writes')).length, 1);
+    const entry = id => db.prepare('SELECT * FROM timeline WHERE id=?').get(id);
+    assert.equal(entry('reply').body, 'Opening and continuation');
+    assert.equal(JSON.parse(entry('reply').metadata_json).roundCapture.body, base.body);
+    assert.equal(entry('linked').run_id, 'later-run');
+    assert.equal(entry('unlinked').run_id, null);
+    const writer = createMemoryWriter(db, { spoolDir: null });
+    assert.equal(writer.appendTimeline(base).inserted, false);
+    assert.equal(writer.appendTimeline(complete).inserted, false);
+    assert.equal(entry('reply').body, complete.body);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memory_writes').get().n, 4);
+  }
+});
+
+test('writable opens replay orphaned writes with durable receipts and quarantine invalid orphaned evidence', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  const orphaned = path.join(dir, 'recovery-writes', 'orphaned');
+  openMemoryDb(filename).close();
+  const queued = createMemoryWriter(null, { spoolDir: dir });
+  const { file } = queued.appendTimeline({ id: 'orphan', kind: 'system_notice', speaker_kind: 'system', provenance: 'system_recovery', body: 'Recovered notice' });
+  fs.mkdirSync(orphaned, { recursive: true });
+  const saved = path.join(orphaned, '0000000000000007-' + path.basename(file));
+  const evidence = fs.readFileSync(file);
+  fs.renameSync(file, saved);
+  fs.writeFileSync(path.join(orphaned, 'invalid.json'), '{}');
+  const marker = queued.appendTimeline({ id: 'fixture', kind: 'system_notice', speaker_kind: 'system',
+    provenance: 'system_recovery', body: 'Synthetic fixture', metadata: { terminalId: 'pane' } }).file;
+  fs.renameSync(marker, path.join(orphaned, path.basename(marker)));
+  for (let pass = 0; pass < 2; pass++) {
+    using db = openMemoryDb(filename);
+    assert.equal(db.prepare('SELECT body FROM timeline WHERE id=?').get('orphan')?.body, 'Recovered notice');
+    assert.equal(db.prepare('SELECT 1 FROM timeline WHERE id=?').get('fixture'), undefined);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memory_writes').get().n, 1);
+    assert.deepEqual(fs.readdirSync(orphaned), []);
+    assert.equal(fs.readdirSync(path.join(dir, 'quarantined-writes')).length, 2);
+    if (pass === 0) fs.writeFileSync(saved, evidence);
+  }
+  fs.rmdirSync(orphaned);
+  fs.writeFileSync(orphaned, 'The recovery folder cannot be read');
+  queued.appendTimeline({ id: 'pending', kind: 'system_notice', speaker_kind: 'system', provenance: 'system_recovery', body: 'Independent pending write' });
+  using db = openMemoryDb(filename);
+  assert.equal(db.spoolResult.orphanedFailed, true);
+  assert.equal(db.spoolResult.failed, 1);
+  assert.equal(db.prepare('SELECT body FROM timeline WHERE id=?').get('pending')?.body, 'Independent pending write');
+});
+
+test('a queued handback adds compatible evidence and preserves a conflicting handback in quarantine', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db'), run_id = 'queued-handback';
+  const handback = { run_id, reason: 'exit', answer: 'Delivered' };
+  {
+    using db = openMemoryDb(filename);
+    const writer = createMemoryWriter(db);
+    writer.createRun({ run_id, seat: 'developer/core', agent: 'codex', title: 'Queued handback', cwd: dir });
+    writer.finalizeRun({ ...handback, findings: ['Existing finding'] });
+    const queued = createMemoryWriter(null, { spoolDir: dir });
+    queued.finalizeRun({ ...handback, findings: ['Existing finding', 'Recovered finding'], checks: [{ command: 'node --test', status: 'pass' }] });
+    queued.finalizeRun({ ...handback, findings: ['Conflicting finding'] });
+  }
+  using db = openMemoryDb(filename);
+  assert.equal(db.spoolResult.applied, 1);
+  assert.equal(db.spoolResult.quarantined, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM checks WHERE run_id=?').get(run_id).n, 1);
+  assert.equal(db.prepare('SELECT body FROM timeline WHERE id=?').get('finding:' + run_id + ':1').body, 'Recovered finding');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'pending-writes')), []);
+});
+
+test('writable opens repair marked beta databases with two differently timed Claude queue observations', t => {
+  const filename = path.join(makeDir(t), 'memory.db'), at = 1_790_000_000_000, body = 'Continue the fixture';
+  const ids = [];
+  {
+    using db = openMemoryDb(filename);
+    db.prepare('INSERT INTO meta VALUES(?,?,?)').run('memory.claude_queue_backfill_repaired', '1', at);
+    const insert = db.prepare(`INSERT INTO timeline(id,kind,speaker_kind,speaker_agent,provider_session_id,turn_id,body,provenance,occurred_at,recorded_at,metadata_json)
+      VALUES(?,'session_input','unknown','claude','provider',?,?,'transcript_backfill',?,?,?)`);
+    for (const [index, gap] of [145, 163, 27000].entries()) {
+      const time = at + index * 60000, delivered = `terminal-in:claude:provider:attachment-${index}`;
+      const enqueue = queuedBackfillId('provider', time + gap, body);
+      insert.run(enqueue, null, body, time + gap, time, JSON.stringify({ claudeQueue: { format: 'enqueue', at: time + gap } }));
+      insert.run(delivered, 'turn', body, time, time, JSON.stringify({ claudeQueue: { format: 'attachment', at: time, commandUuid: delivered } }));
+      ids.push([enqueue, delivered]);
+    }
+  }
+  using db = openMemoryDb(filename);
+  assert.equal(db.repairedInputs, 2);
+  assert.deepEqual(db.prepare('SELECT id,timeline_id FROM timeline_aliases ORDER BY id').all().map(Object.values), ids.slice(0, 2));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM timeline').get().n, 4);
+});
+
+test('writable opens reconnect a Claude crash continuation with its system receipt', t => {
+  const filename = path.join(makeDir(t), 'memory.db'), continuation = '\u7ee7\u7eed', at = 1_790_000_000_000;
+  const session = 'provider', id = 'terminal-in:claude:provider:restore-input';
+  const { inputReceiptId } = require('../electron/features/terminal-events/memory-input.cjs');
+  const receipt = inputReceiptId('claude-terminal', session, 'restore-hook');
+  {
+    using db = openMemoryDb(filename);
+    const write = createMemoryWriter(db, { spoolDir: null });
+    const entry = { speaker_agent: 'claude', provider_session_id: session, body: continuation,
+      provenance: 'transcript_backfill', metadata: { terminalId: 'terminal' } };
+    write.appendTimeline({ ...entry, id: receipt, kind: 'system_notice', speaker_kind: 'system', occurred_at: at + 46 });
+    write.appendTimeline({ ...entry, id, kind: 'session_input', turn_id: 'turn', occurred_at: at });
+    write.appendTimeline({ ...entry, id: 'terminal-in:claude:provider:separate-input', kind: 'session_input', occurred_at: at + 27000 });
+  }
+  using db = openMemoryDb(filename);
+  assert.deepEqual(db.prepare('SELECT id,kind FROM timeline ORDER BY occurred_at').all().map(Object.values),
+    [[id, 'system_notice'], ['terminal-in:claude:provider:separate-input', 'session_input']]);
+  assert.equal(db.prepare('SELECT timeline_id FROM timeline_aliases WHERE id=?').get(receipt).timeline_id, id);
+});
+
 test('CLI migration and later writes keep archived placeholders out of search', t => {
   const filename = path.join(makeDir(t), 'memory.db'), original = openMemoryDb(filename);
   try {

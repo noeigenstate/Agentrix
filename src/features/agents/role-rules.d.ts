@@ -6,6 +6,7 @@ declare module '*electron/features/routing/role-rules.mjs' {
   export const MAX_CUSTOM_ROLES: number;
   export const MAX_ENABLED_ROLES: number;
   export const ROLE_TEXT_LIMITS: Readonly<Record<TextField, readonly [number, number]>>;
+  export function validCustomRoleId(id: unknown): boolean;
   export function nextRoleId(from: string, taken: Iterable<string>): string;
   export function orderRoles<T>(items: readonly T[], order: readonly string[] | undefined, roleOf: (item: T) => { id: string; kind: string }): T[];
   export function compactOrder(roles: readonly { id: string; kind: string; enabled: boolean }[], order: readonly string[] | undefined): string[] | undefined;

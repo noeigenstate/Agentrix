@@ -236,7 +236,9 @@ class WorkspaceStore {
         ...(Array.isArray(p.quotaAgents) ? { quotaAgents: [...new Set(p.quotaAgents.filter(hasFocusedQuota))] } : {}),
         restore: p.restore && typeof p.restore === 'object' ? cleanRestore(p.restore, p.kind) : null,
         terminals: Array.isArray(p.terminals)
-          ? p.terminals.filter(item => item && /^[a-f\d-]{36}$/i.test(item.id || '')).map(item => ({ id: item.id, restore: cleanRestore(item.restore, p.kind) }))
+          ? p.terminals.filter(item => item && /^[a-f\d-]{36}$/i.test(item.id || '')).map(item => ({
+            id: item.id, restore: cleanRestore(item.restore, p.kind), ...(item.ownerShell === true ? { ownerShell: true } : {}),
+          }))
           : [],
         unread: Number.isSafeInteger(p.unread) && p.unread > 0 ? p.unread : 0,
         lastCompletedAt: typeof p.lastCompletedAt === 'number' ? p.lastCompletedAt : null,
@@ -399,10 +401,10 @@ class WorkspaceStore {
     return null;
   }
 
-  addTerminal(projectId) {
+  addTerminal(projectId, { ownerShell } = {}) {
     const project = this.projects.find(item => item.id === projectId);
     if (!project) throw new Error('项目不存在。');
-    const terminal = { id: randomUUID(), restore: { terminal: true, codex: false, cwd: project.path } };
+    const terminal = { id: randomUUID(), restore: { terminal: true, codex: false, cwd: project.path }, ...(ownerShell === true ? { ownerShell: true } : {}) };
     project.terminals ||= []; project.terminals.push(terminal); this.save(); return terminal.id;
   }
 

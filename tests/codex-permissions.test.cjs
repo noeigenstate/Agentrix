@@ -83,14 +83,15 @@ function directory(t) {
   return root;
 }
 // A runtime over one stand-in, local or SSH. The SSH one reaches the stand-in through the injected remote launcher, as main's does.
-function runtime(t, { kind = 'local', platform = 'linux', server = codexServer(), spec = {}, timers } = {}) {
+function runtime(t, { kind = 'local', platform = 'linux', server = codexServer(), spec = {}, timers, emit = () => {} } = {}) {
   const root = directory(t), remote = kind === 'ssh';
   const launches = [];
   if (remote) Object.assign(server.child, { remote: true, remoteScope: 'remote-scope' });
   const factory = createCodexRuntime({ platform, timers, optionsHome: root, resolveExecutable: async () => 'fake-only',
     spawnProcess: (_file, args) => { launches.push(args); return server.child; },
     launchRemote: async () => ({ cwd: '/srv/project', child: server.child, hosts: [], context: spec.context }) });
-  const session = factory.create({ owner: 'gui', projectId: 'p', terminalId: 't', ...(remote ? { kind: 'ssh', cwd: '/srv/project', env: {} } : { cwd: root, env: { CODEX_HOME: root, PATH: '' } }), ...spec }, () => {});
+  const session = factory.create({ owner: 'gui', projectId: 'p', terminalId: 't',
+    ...(remote ? { kind: 'ssh', cwd: '/srv/project', env: {} } : { cwd: root, env: { CODEX_HOME: root, PATH: '' } }), ...spec }, emit);
   t.after(() => session.close());
   return { session, server, root, launches };
 }
@@ -98,6 +99,21 @@ const policyOf = params => ({ sandbox: params.sandbox, approvalPolicy: params.ap
 const FULL = { sandbox: 'danger-full-access', approvalPolicy: 'never', approvalsReviewer: 'user' };
 const ASK = { sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user' };
 const CONFIG = { sandbox: undefined, approvalPolicy: undefined, approvalsReviewer: 'user' };
+
+test('Codex gets the room note on the owner turn and publishes the original owner text', async t => {
+  const seen = Promise.withResolvers();
+  const { session, server } = runtime(t, { emit: event => {
+    if (event.type === 'item.upsert' && event.payload.kind === 'user-message') seen.resolve(event.payload.content.text);
+  } });
+  await session.start();
+  await session.send({ clientMessageId: 'owner-input', text: 'Continue', roomNote: 'The reviewer answered.' });
+  const request = await server.written(row => row.method === 'turn/start' && row.params?.threadId);
+  assert.deepEqual(request.params.input.map(part => part.text), ['Continue', 'The reviewer answered.']);
+  server.notify('item/completed', { threadId: request.params.threadId, turnId: 'turn-1', item: {
+    type: 'userMessage', id: 'message', clientId: 'owner-input', content: request.params.input,
+  } });
+  assert.equal(await seen.promise, 'Continue');
+});
 
 function confirmationClock() {
   let now = 0;
@@ -142,11 +158,12 @@ test('dispatched and read-only sessions keep their own sandbox and approvals wha
   // Even a conflicting caller policy cannot override the worker defaults.
   const helper = { owner: 'dispatch', policy: { approvalPolicy: 'never', sandbox: 'read-only' } };
   const workerPolicy = { sandbox: 'danger-full-access', approvalPolicy: 'untrusted', approvalsReviewer: 'user' };
+  const readOnlyWorker = { ...workerPolicy, sandbox: 'read-only', approvalPolicy: 'never' };
   for (const [spec, expected] of [
     [{ ...helper, permissions: 'full' }, workerPolicy],
-    [{ ...helper, readOnly: true, permissions: 'ask' }, workerPolicy],
+    [{ ...helper, readOnly: true, permissions: 'ask' }, readOnlyWorker],
     [{ owner: 'dispatch', permissions: 'full' }, workerPolicy],
-    [{ owner: 'dispatch', readOnly: true, permissions: 'full' }, workerPolicy],
+    [{ owner: 'dispatch', readOnly: true, permissions: 'full' }, readOnlyWorker],
     [{ owner: 'gui', readOnly: true, permissions: 'full' }, { sandbox: 'read-only', approvalPolicy: undefined, approvalsReviewer: 'user' }],
     [{ owner: 'gui', readOnly: true, permissions: 'ask' }, { sandbox: 'read-only', approvalPolicy: undefined, approvalsReviewer: 'user' }],
   ]) {
@@ -168,7 +185,8 @@ test('local and SSH dispatch start and resume without a sandbox setup or cwd pro
       const { session, launches } = runtime(t, { kind, platform, spec, server });
       await session[resume ? 'resume' : 'start']();
       const [request] = server.threadRequests(resume ? 'thread/resume' : 'thread/start');
-      assert.deepEqual(policyOf(request.params), { sandbox: 'danger-full-access', approvalPolicy: 'untrusted', approvalsReviewer: 'user' });
+      const expected = readOnly ? ['read-only', 'never'] : ['danger-full-access', 'untrusted'];
+      assert.deepEqual(policyOf(request.params), { sandbox: expected[0], approvalPolicy: expected[1], approvalsReviewer: 'user' });
       assert.deepEqual(request.params.config, {});
       assert.equal(server.wire.some(row => ['windowsSandbox/readiness', 'command/exec'].includes(row.method)), false);
       if (kind === 'local') assert.deepEqual(launches[0], ['app-server', '--listen', 'stdio://']);
@@ -184,7 +202,7 @@ test('dispatch refuses to send the brief if Codex reports approvals are disabled
   assert.equal(server.wire.some(row => row.method === 'turn/start' && row.params.threadId), false);
 });
 
-test('the dispatch helper keeps the sandbox mismatch category and full-access hint on local and SSH launches', async t => {
+test('the dispatch helper keeps the sandbox mismatch category and read-only hint on local and SSH launches', async t => {
   const { run } = require('../integration/dispatch.cjs');
   const cwd = directory(t), brief = path.join(cwd, 'brief.txt');
   fs.writeFileSync(brief, 'Synthetic review task');
@@ -198,7 +216,7 @@ test('the dispatch helper keeps the sandbox mismatch category and full-access hi
       env, stdout: { write: value => { output += value; } }, resolveExecutable: () => ({ file: 'fake-only', args: [] }), launch: () => child,
     });
     assert.equal(result, 1, output);
-    assert.match(output, /Codex 未应用完全访问权限/);
+    assert.match(output, /Codex 未应用只读沙箱/);
     assert.ok(output.includes('(thread_start/sandbox_mismatch)'), output);
   }
 });
@@ -207,7 +225,7 @@ test('local Windows dispatch still rejects sandbox mismatches without retrying',
   for (const readOnly of [false, true]) {
     const server = codexServer({ apply: () => ({ type: readOnly ? 'workspaceWrite' : 'readOnly' }) });
     const { session } = runtime(t, { platform: 'win32', server, spec: { owner: 'dispatch', readOnly } });
-    await assert.rejects(session.start(), { code: 'sandbox_mismatch', requestedSandbox: 'danger-full-access' });
+    await assert.rejects(session.start(), { code: 'sandbox_mismatch', requestedSandbox: readOnly ? 'read-only' : 'danger-full-access' });
     assert.equal(server.threadRequests('thread/start').length, 1);
   }
 });

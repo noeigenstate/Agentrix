@@ -120,6 +120,9 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   </li>;
   const task = (icon: ReactNode, className: string, word: string, summary: string, text: string, time: string, key = className) =>
     taskRow({ key, icon, className, word, subject: summary, title: `${text}\n${word}${time ? ` · ${time}` : ''}`, time });
+  // A message the CLI already has is delivered (it reads it at its next pause); only one Agentrix still holds waits in line.
+  // Antigravity cannot take a message mid-turn, so its held ones go when the turn ends.
+  const held = terminal.nativeMode === 'agy-acp' ? '本轮结束后发出' : '排队中';
   const rows = [
     cli.waiting && <li key="waiting" className="is-idle" role="status">
       <span className="activity-row-icon"><WarningCircle size={14} /></span><p>{cli.message || t('等待你确认')}</p><span />
@@ -135,7 +138,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   function promptTask(prompt: (typeof prompts)[number]) {
     const active = prompt.state === 'working' && activity === 'working', waiting = prompt === working && activity === 'waiting';
     return task(active ? CALL_STATES.running.icon : <Circle size={14} aria-hidden="true" />, active ? 'is-working' : waiting ? 'is-idle' : 'is-queued',
-      t(active ? '处理中' : waiting ? '等待你确认' : '排队中'), prompt.summary, prompt.text, prompt.at ? elapsedClock(now - prompt.at) : '', prompt.id);
+      t(active ? '处理中' : waiting ? '等待你确认' : prompt.state === 'delivered' ? '已送达' : held), prompt.summary, prompt.text, prompt.at ? elapsedClock(now - prompt.at) : '', prompt.id);
   }
   return <section className="activity-card activity-main agent-team-group" aria-label={t('主模型')}>
     <h4>{seats?.conductor === false ? t('主模型') : currentLanguage() === 'en' ? t('Agent 面板 · 总指挥') : '总指挥'}</h4>

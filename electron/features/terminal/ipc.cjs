@@ -8,6 +8,8 @@ const SCREEN_FLAGS = ['inputPresent', 'busy', 'dialog', 'menu', 'queueShown', 'd
 const validFacts = facts => !!facts && typeof facts === 'object' && !Array.isArray(facts) && Object.keys(facts).length === SCREEN_FLAGS.length + 2
   && typeof facts.sessionId === 'string' && facts.sessionId.length <= 200 && Number.isSafeInteger(facts.revision) && facts.revision >= 0
   && SCREEN_FLAGS.every(name => typeof facts[name] === 'boolean');
+const validComposerFacts = facts => !!facts && typeof facts === 'object' && Object.keys(facts).length === 2
+  && typeof facts.sessionId === 'string' && typeof facts.composerBlocked === 'boolean';
 
 // nativeHost: whether a native session holds the terminal or is starting on it, its PTY already gone.
 function registerTerminalIpc({
@@ -18,11 +20,13 @@ function registerTerminalIpc({
 }) {
   if (fastSettings) registerLeadFastSettings({ handle, getSession, findProject, now, ...fastSettings });
   handle('terminal:start', id => startTerminal(id));
+  // start: the owner's 新建终端并分屏 (a shell at once, saved as the owner's own terminal, which never becomes a
+  // conversation pane); false: a pane the orchestrator's CLI starts in. The project's first pane is always a conversation pane.
   handle('terminal:add', (id, start = true) => {
     if (typeof start !== 'boolean') throw new Error('无效的终端启动选项。');
     const project = findProject(id);
     const primary = !hasSession(project.id) && !project.terminals?.length;
-    const terminalId = primary ? project.id : addTerminal(project.id);
+    const terminalId = primary ? project.id : addTerminal(project.id, { ownerShell: start });
     try {
       if (start) startTerminal(terminalId); else broadcast();
       return terminalId;
@@ -42,6 +46,7 @@ function registerTerminalIpc({
     const s = getSession(id);
     if (!s || s.nativeStructured) return { sessionId: null, seq: 0, data: '' };
     // A renderer attaching again (a reload) counts its screen-fact revisions from the start, for this PTY session only.
+    s.roleNoticeScreen = null;
     s.cliStateMeta?.screenAttached?.();
     s.flush();
     return { sessionId: s.sessionId, seq: s.seq, data: s.chunks.join(''), ...(s.approval ? { approval: approvalStamp(s) } : {}) };
@@ -61,7 +66,7 @@ function registerTerminalIpc({
       throw new Error('请使用原生会话输入框。');
     }
     if (!s) return;
-    if (!response) s.approval?.invalidate();
+    if (!response) { s.approval?.invalidate(); s.roleNoticeKeyAt = now(); }
     if (s.status === 'exited') return;
     // Native Codex reports accepted user items itself. Raw TUI answers (including secret free text)
     // must never become guessed prompts, queued messages or completion notifications.
@@ -114,6 +119,7 @@ function registerTerminalIpc({
     const session = getSession(id);
     if (!session || session.sessionId !== sessionId || ['starting', 'exited'].includes(session.status)) throw new Error('终端已变化或尚未就绪，请复制文字后手动粘贴。');
     if (typeof text !== 'string' || text.length > 1024 * 1024) throw new Error('无效的文字。');
+    session.roleNoticeKeyAt = now();
     // Codex on Windows takes a pasted line break as Enter, even inside a bracketed paste, and drops a bare "\n" after
     // Chinese text; Alt+Enter is its new line.
     const lineBreak = platform === 'win32' && session.cliActive && session.agent === 'codex' ? '\x1b\r' : null;
@@ -122,7 +128,10 @@ function registerTerminalIpc({
   // Facts for the session the renderer drew, on change only; the Claude session machine decides what they mean.
   listen('terminal:screenFacts', (id, facts) => {
     const s = getSession(id);
-    if (!validFacts(facts) || !s || s.nativeStructured || !s.cliActive || s.agent !== 'claude' || s.sessionId !== facts.sessionId) return;
+    if (!s || s.nativeStructured || s.agent !== 'claude' || s.sessionId !== facts?.sessionId) return;
+    if (validComposerFacts(facts)) { s.roleNoticeComposerBlocked = facts.composerBlocked; return; }
+    if (!s.cliActive || !validFacts(facts) || facts.revision <= (s.roleNoticeScreen?.revision ?? -1)) return;
+    s.roleNoticeScreen = facts;
     s.cliStateMeta?.screenFacts?.(facts);
   });
   listen('terminal:focus', (id, focused) => { if (hasSession(id) && focused) { setActiveTerminal(id); setActiveFileTree(null); } else if (getActiveTerminal() === id) setActiveTerminal(null); });

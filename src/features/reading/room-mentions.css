@@ -1,0 +1,19 @@
+/* The @ list: the team first, each member with the mark it speaks with in the conversation and a dot while it runs; a quiet rule before the files. */
+.reading-member > svg, .reading-mention-target > svg { flex: none; width: 16px; height: 16px; }
+.reading-member > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reading-member-running { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
+.reading-member + .reading-file { position: relative; margin-top: 5px; }
+.reading-member + .reading-file::before { content: ""; position: absolute; top: -3px; left: 8px; right: 8px; border-top: 1px solid var(--divider); }
+
+/* The members a message goes to, as marks at the start of the box, set apart from @file words by their fill; they wrap inside half the box. */
+.reading-mention-targets { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-self: flex-end; gap: 4px; max-width: 50%; margin-bottom: 4px; min-width: 0; }
+.reading-mention-target { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; height: 24px; padding: 0 2px 0 6px; border-radius: 6px;
+  background: var(--bg-selected); color: var(--text-1); font: 500 calc(12px * var(--reading-text)) var(--font-ui); }
+.reading-mention-target > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reading-mention-target > button { display: grid; flex: none; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: none;
+  color: var(--text-2); cursor: pointer; }
+.reading-mention-target > button:hover { background: var(--bg-hover); color: var(--text-1); }
+.reading-mention-target > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+/* Whom your message went to, small above its words. */
+.reading-room-to { display: block; margin-bottom: 4px; font-size: calc(11px * var(--reading-text)); color: var(--text-3); }

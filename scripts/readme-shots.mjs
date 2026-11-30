@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
-import { setMode } from './mode-switch.mjs';
+import { showLiveTerminal } from './mode-switch.mjs';
 import { withGuiLock } from './gui-lock.mjs';
 
 const require = createRequire(import.meta.url);
@@ -173,9 +173,9 @@ background:radial-gradient(circle at 20% 15%,#ff7ab6 0,transparent 42%),radial-g
         const current = await state(index);
         return current.cliActive && current.terminals[0].agent === agent;
       }, `${projects[index].name}: fixture agent active`);
-      // Mode switches live only in the expanded title bar. Seed them before any completions can be acknowledged.
-      await setMode(page, projects[index].name, 'terminal');
-      await waitFor(() => panel(index).locator('.xterm-rows').innerText().then(text => text.replaceAll('\u00a0', ' ').includes(screens[index].at(-1)[0])), `${projects[index].name}: terminal frame`);
+      // Read the PTY snapshot without bringing hidden xterm rows onto the conversation surface.
+      await waitFor(() => page.evaluate(async ({ id, words }) => (await window.agentrix.attachTerminal(id)).value?.data?.includes(words),
+        { id: projects[index].id, words: screens[index].at(-1)[0] }), `${projects[index].name}: terminal frame`);
     }
     await waitFor(async () => (await state(3)).codexActivity === 'working' && (await state(3)).terminals[0].agentSettings?.model === 'claude-sonnet-5-5', 'Claude hook and transcript');
 
@@ -212,7 +212,7 @@ background:radial-gradient(circle at 20% 15%,#ff7ab6 0,transparent 42%),radial-g
     assert.ok(acknowledged.ok);
     await waitFor(() => panel(2).locator('.status-badge.is-complete').isVisible(), 'dashboard acknowledged');
     assert.equal(await page.locator('.focus-mode').count(), 0);
-    assert.equal(await page.locator('.project-panel .agent-launcher:visible').count(), 0);
+    assert.equal(await page.locator('.project-panel .lead-start:visible').count(), 0);
     assert.equal(await page.locator('.project-panel .terminal-split[data-codex-active="true"]:visible').count(), projects.length);
     for (const index of [0, 3, 5]) assert.ok(await panel(index).locator('.status-badge.is-working').isVisible());
     for (const index of [1, 4]) assert.ok(await panel(index).locator('.status-badge.is-review').isVisible());
@@ -240,7 +240,6 @@ background:radial-gradient(circle at 20% 15%,#ff7ab6 0,transparent 42%),radial-g
     await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 1040));
     await panel(0).getByRole('button', { name: '进入 商城前端', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
-    await setMode(page, projects[0].name, 'reading');
     const reader = panel(0).locator('.reading-view'), activity = page.locator('.activity-pane');
     await reader.getByRole('heading', { name: '方案', exact: true }).waitFor();
     await reader.getByText('接下来跑结算相关的测试。', { exact: false }).waitFor();
@@ -249,9 +248,7 @@ background:radial-gradient(circle at 20% 15%,#ff7ab6 0,transparent 42%),radial-g
     await preview.scrollIntoViewIfNeeded();
     await preview.getByRole('img', { name: 'coupon-preview.png', exact: true }).waitFor();
     await waitFor(() => preview.locator('img').evaluate(image => image.complete && image.naturalWidth > 0), 'the fixture preview image loads from the demo repository');
-    const modes = page.locator('.titlebar-tools').getByRole('group', { name: '显示方式', exact: true });
-    assert.deepEqual(await modes.locator('button span').allTextContents(), ['终端', '阅读']);
-    assert.equal(await modes.getByRole('button', { name: '阅读视图：按文档排版显示对话', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('.titlebar-tools').getByRole('group', { name: '显示方式', exact: true }).count(), 0, 'there is no reading / terminal switch');
     const sidebar = page.locator('.focus-sidebar');
     await sidebar.getByRole('button', { name: 'Agent', exact: true }).click();
     const mainModel = sidebar.getByRole('region', { name: '主模型', exact: true });
@@ -287,12 +284,12 @@ background:radial-gradient(circle at 20% 15%,#ff7ab6 0,transparent 42%),radial-g
     await page.locator('.git-history .git-commit-row').filter({ hasText: '结算页初版' }).waitFor();
     await shot('git-review.jpg');
     await diff.getByRole('button', { name: '关闭更改视图', exact: true }).click();
-    await setMode(page, projects[0].name, 'terminal');
     await page.getByRole('button', { name: '返回总览', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
 
     // Dictation over the payments card.
-    await panel(1).locator('.terminal-split-body').click({ position: { x: 40, y: 60 } });
+    const terminal = await showLiveTerminal(page, projects[1].id);
+    await terminal.locator('.terminal-host').click({ position: { x: 40, y: 60 } });
     assert.equal(await page.locator('.focus-mode').count(), 0, 'terminal interaction keeps the small card');
     await page.keyboard.press('Control+t');
     await page.locator('.voice-overlay .voice-title').filter({ hasText: '正在聆听…' }).waitFor();
@@ -337,7 +334,6 @@ background:radial-gradient(circle at 20% 15%,#ff7ab6 0,transparent 42%),radial-g
         await panel(0).getByRole('button', { name: `进入 ${projects[0].name}`, exact: true }).click();
         await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
         await page.waitForTimeout(700);
-        await setMode(page, projects[0].name, 'reading');
         await page.locator('.reading-view .reading-markdown h2').waitFor();
         await page.mouse.move(800, 2);
         await page.waitForTimeout(2000);

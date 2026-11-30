@@ -17,7 +17,7 @@
   "fixtures": {
     "template": {
       "global": {
-        "researcher": {
+        "architect": {
           "model": "haiku",
           "effort": "high"
         }
@@ -30,45 +30,33 @@
         ],
         "product": [
           "opus · high",
-          "start_role seat product, or Agent call, model \"opus\", effort \"high\", description starts with [product]"
+          "start_role seat product"
         ],
         "architect": [
-          "opus · high",
-          "start_role seat architect, or Agent call, model \"opus\", effort \"high\", description starts with [architect]"
+          "haiku · high",
+          "start_role seat architect"
         ],
         "designer": [
           "sonnet · high",
-          "start_role seat designer, or Agent call, model \"sonnet\", effort \"high\", description starts with [designer]"
+          "start_role seat designer"
         ],
         "developer": [
           "gpt-6.2-sol · high · fast",
-          "start_role seat developer; specialties: seat developer/<frontend or backend or desktop or database or ai>"
+          "start_role seat developer; specialties: seat developer/<frontend or backend>"
         ],
         "reviewer": [
           "opus · high",
-          "start_role seat reviewer, or Agent call, model \"opus\", effort \"high\", description starts with [reviewer]"
+          "start_role seat reviewer"
         ],
         "qa": [
           "sonnet · high",
-          "start_role seat qa, or Agent call, model \"sonnet\", effort \"high\", description starts with [qa]"
-        ],
-        "researcher": [
-          "haiku · high",
-          "start_role seat researcher, or Agent call, model \"haiku\", effort \"high\", description starts with [researcher]"
-        ],
-        "devops": [
-          "gpt-6.2-sol · high · fast",
-          "start_role seat devops"
-        ],
-        "security": [
-          "opus · high",
-          "start_role seat security, or Agent call, model \"opus\", effort \"high\", description starts with [security]"
+          "start_role seat qa"
         ]
       }
     },
     "project": {
       "global": {
-        "researcher": {
+        "architect": {
           "model": "haiku",
           "effort": "high"
         }
@@ -86,45 +74,33 @@
         ],
         "product": [
           "opus · high",
-          "start_role seat product, or Agent call, model \"opus\", effort \"high\", description starts with [product]"
+          "start_role seat product"
         ],
         "architect": [
-          "opus · high",
-          "start_role seat architect, or Agent call, model \"opus\", effort \"high\", description starts with [architect]"
+          "haiku · high",
+          "start_role seat architect"
         ],
         "designer": [
           "opus · medium",
-          "start_role seat designer, or Agent call, model \"opus\", effort \"medium\", description starts with [designer]"
+          "start_role seat designer"
         ],
         "developer": [
           "gpt-6.2-sol · high · fast",
-          "start_role seat developer; specialties: seat developer/<frontend or backend or desktop or database or ai>"
+          "start_role seat developer; specialties: seat developer/<frontend or backend>"
         ],
         "reviewer": [
           "opus · high",
-          "start_role seat reviewer, or Agent call, model \"opus\", effort \"high\", description starts with [reviewer]"
+          "start_role seat reviewer"
         ],
         "qa": [
           "sonnet · high",
-          "start_role seat qa, or Agent call, model \"sonnet\", effort \"high\", description starts with [qa]"
-        ],
-        "researcher": [
-          "haiku · high",
-          "start_role seat researcher, or Agent call, model \"haiku\", effort \"high\", description starts with [researcher]"
-        ],
-        "devops": [
-          "gpt-6.2-sol · high · fast",
-          "start_role seat devops"
-        ],
-        "security": [
-          "opus · high",
-          "start_role seat security, or Agent call, model \"opus\", effort \"high\", description starts with [security]"
+          "start_role seat qa"
         ]
       }
     },
     "ssh": {
       "global": {
-        "researcher": {
+        "architect": {
           "model": "haiku",
           "effort": "high"
         }
@@ -146,7 +122,7 @@
           "start_role seat product"
         ],
         "architect": [
-          "opus · high",
+          "haiku · high",
           "start_role seat architect"
         ],
         "designer": [
@@ -155,7 +131,7 @@
         ],
         "developer": [
           "gpt-6.2-sol · high · fast",
-          "start_role seat developer; specialties: seat developer/<frontend or backend or desktop or database or ai>"
+          "start_role seat developer; specialties: seat developer/<frontend or backend>"
         ],
         "reviewer": [
           "opus · high",
@@ -164,18 +140,6 @@
         "qa": [
           "sonnet · high",
           "start_role seat qa"
-        ],
-        "researcher": [
-          "haiku · high",
-          "start_role seat researcher"
-        ],
-        "devops": [
-          "gpt-6.2-sol · high · fast",
-          "start_role seat devops"
-        ],
-        "security": [
-          "opus · high",
-          "start_role seat security"
         ]
       }
     }

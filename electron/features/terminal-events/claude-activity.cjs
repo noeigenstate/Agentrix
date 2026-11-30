@@ -6,6 +6,7 @@ const { canMatchOwner, inputFields, inputLookup, inputReceiptId,
   mergeInputReceipt, takeOwnerSubmission, transcriptSource } = require('./memory-input.cjs');
 const { AgentCalls } = require('../agents/agent-calls.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
+const { createTerminalRoleNotices } = require('./role-notices.cjs');
 
 // The session machine's signal for each state claudeActivity takes.
 const SIGNALS = { working: 'start', complete: 'stop', attention: 'attention', progress: 'progress', session: 'session' };
@@ -58,10 +59,14 @@ const terminalText = value => typeof value === 'string' ? value : Array.isArray(
   ? value.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : '';
 const openClaudeMemoryTurn = state => state.turn ||= { replies: new Map(), model: null };
 const claudeMemoryFields = session => ({ speaker_agent: 'claude', provider_session_id: session });
+const roleInputReceipt = (s, session, body, proof) => ({
+  ...claudeMemoryFields(session), ...inputFields('system'), id: inputReceiptId('claude-terminal', session, proof.id),
+  body, occurred_at: proof.at, provenance: 'transcript_backfill', metadata: { terminalId: s.terminalId },
+});
 const restoreContinuation = (s, session, body, at) => s.memoryRestoringPrompt?.sessionId === session
   && body.trim() === '继续' && at >= s.memoryRestoringPrompt.at - 500 && at <= s.memoryRestoringPrompt.at + 30000;
 
-const QUEUE_LOG_SKEW_MS = 100;
+const QUEUE_LOG_SKEW_MS = 200;
 const queueFormats = ['enqueue', 'user', 'attachment'];
 const deliveryKeys = ['commandUuid', 'deliveryId'];
 const pendingEnqueue = input => input.formats.size === 1 && input.formats.has('enqueue');
@@ -119,14 +124,18 @@ function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurre
   const enqueued = record.type === 'queue-operation', attachment = record.attachment?.type === 'queued_command';
   const input = enqueued ? record.content : attachment ? record.attachment.prompt : record.message?.content;
   if (Array.isArray(input) && input.some(block => ['tool_result', 'tool_use'].includes(block?.type))) return;
-  const body = terminalText(input), origin = attachment ? { ...record, ...record.attachment } : record;
+  // A local command's output is no input, and a command is recorded as the line it ran, never as its tags.
+  const text = terminalText(input), origin = attachment ? { ...record, ...record.attachment } : record;
+  if (claudeTranscript.commandOutput(text)) return;
+  const body = claudeTranscript.commandLine(text) || text;
   if (!body.trim() || deps.isLocalAgentCommand?.('claude', body.trim())) return;
   const format = enqueued ? 'enqueue' : attachment ? 'attachment' : record.promptSource === 'queued' ? 'user' : null;
   const capture = format && { format, at, commandUuid: deliveryKey(origin.source_uuid || origin.commandUuid), deliveryId: deliveryKey(origin.delivery_id || origin.deliveryId) };
   const resumed = restoreContinuation(s, state.sessionId, body, at);
+  const system = !enqueued && !attachment && deps.terminalRolePrompt?.(s, state.sessionId, body, at, 'record', record.uuid || String(occurredAt));
   if (resumed) s.memoryRestoringPrompt = null;
-  const inferred = transcriptSource(deps, body, origin, resumed ? 'system' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
-  const canBeOwner = !resumed && canMatchOwner(origin);
+  const inferred = transcriptSource(deps, body, origin, resumed || system ? 'system' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
+  const canBeOwner = !resumed && !system && canMatchOwner(origin);
   const paired = capture && findClaudeQueueInput(state.queue, capture, body, canBeOwner);
   const round = enqueued || paired?.entry.turn_id != null ? null : openClaudeMemoryTurn(state);
   if (round) {
@@ -134,7 +143,7 @@ function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurre
     round.id ||= round.end?.id || id;
   }
   const promptId = record.prompt_id || record.promptId || capture?.commandUuid || id;
-  const hook = !paired && claimClaudeHook(state, body, promptId, at);
+  const hook = !system && !paired && claimClaudeHook(state, body, promptId, at);
   state.recentInputs.set(promptId, { body, at });
   if (state.recentInputs.size > 64) state.recentInputs.delete(state.recentInputs.keys().next().value);
   const submitted = !paired && canBeOwner && (hook?.receipt?.speaker_kind === 'owner' || s.cliActive && at >= (s.activitySince || 0)
@@ -142,13 +151,14 @@ function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurre
   const source = submitted || paired?.entry.speaker_kind === 'owner' ? 'owner' : inferred;
   const provenance = source === 'owner' ? paired?.entry.provenance ?? (hook ? 'hook_user_prompt' : 'ipc_send') : 'transcript_backfill';
   const metadata = { terminalId: s.terminalId, ...(capture && { claudeQueue: { ...capture, at: occurredAt } }) };
-  const entry = { ...claudeMemoryFields(state.sessionId), id: `terminal-in:claude:${state.sessionId}:${id}`, body,
+  const entry = system ? roleInputReceipt(s, state.sessionId, body, system) : { ...claudeMemoryFields(state.sessionId),
+    id: `terminal-in:claude:${state.sessionId}:${id}`, body,
     turn_id: enqueued ? null : round?.id ?? paired?.entry.turn_id ?? null,
     ...inputFields(source), occurred_at: occurredAt, provenance, metadata };
   const observed = mergeInputReceipt(entry, canBeOwner || hook?.receipt?.speaker_kind !== 'owner' ? hook?.receipt : null);
   const final = capture ? linkClaudeQueueInput(state.queue, observed, capture, paired) : observed;
   deps.recordMemoryRound(project, cwd, { entries: [final],
-    ...(!paired && final === entry && !hook?.receipt && { inputLookup: inputLookup('claude-terminal', state.sessionId, promptId, { time: true }) }) });
+    ...(!system && !paired && final === entry && !hook?.receipt && { inputLookup: inputLookup('claude-terminal', state.sessionId, promptId, { time: true }) }) });
 }
 
 function createClaudeMemory(deps) {
@@ -161,7 +171,7 @@ function createClaudeMemory(deps) {
     return sessions.get(s);
   };
 
-  function hook(project, s, cwd, event, at) {
+  function hook(project, s, cwd, event, at, system) {
     const promptEvent = event.hookEvent === 'UserPromptSubmit' || project.kind === 'ssh' && event.hookEvent == null && event.state === 'working';
     if (!deps.recordMemoryRound || s.nativeStructured || !promptEvent || event.agentId || typeof event.prompt !== 'string') return;
     if (!event.prompt.trim() || deps.isLocalAgentCommand?.('claude', event.prompt.trim())) return;
@@ -176,17 +186,20 @@ function createClaudeMemory(deps) {
       && (preview ? input.body.startsWith(event.prompt) : input.body === event.prompt));
     if (observed) return;
     const resumed = restoreContinuation(s, event.sessionId, event.prompt, at);
-    const sent = !resumed && canMatchOwner(origin) && takeOwnerSubmission(s, event.prompt, at, preview);
+    const sent = !resumed && !system && canMatchOwner(origin) && takeOwnerSubmission(s, event.prompt, at, preview);
     const body = sent && preview ? sent.text : event.prompt;
     // A queued transcript row already preserves this input when the provider later submits it to the model.
     if (!sent && state.queue.some(input => (pendingEnqueue(input) || Math.abs(input.at - at) <= 500)
       && (preview ? input.entry.body.startsWith(body) : input.entry.body === body))) return;
-    const source = transcriptSource(deps, body, origin, resumed ? 'system' : sent ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
-    const receipt = preview && !sent ? null : { ...claudeMemoryFields(event.sessionId), ...inputFields(source),
+    const source = transcriptSource(deps, body, origin, resumed || system ? 'system' : sent ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
+    const receipt = system ? roleInputReceipt(s, event.sessionId, body, system) : preview && !sent ? null : {
+      ...claudeMemoryFields(event.sessionId), ...inputFields(source),
       id: inputReceiptId('claude-terminal', event.sessionId, id), body, occurred_at: Number.isFinite(event.sentAt) ? event.sentAt : at,
       provenance: source === 'owner' ? 'hook_user_prompt' : 'transcript_backfill', metadata: { terminalId: s.terminalId } };
-    state.hooks.set(id, { id, at, body, preview: preview && !sent, receipt });
-    if (state.hooks.size > 64) state.hooks.delete(state.hooks.keys().next().value);
+    if (!system) {
+      state.hooks.set(id, { id, at, body, preview: preview && !sent, receipt });
+      if (state.hooks.size > 64) state.hooks.delete(state.hooks.keys().next().value);
+    }
     if (receipt) deps.recordMemoryRound(project, cwd, { entries: [receipt] });
   }
 
@@ -360,8 +373,10 @@ function createClaudeActivity(deps) {
           const subagents = callsOf(s, project).remoteSubagents();
           return s.terminal.request('claude-status', { path: file, since, ...(subagents.length ? { subagents } : {}) }).then(remoteStatus);
         }
-        await tail.read(onRecord);
+        s.roleNoticeTranscriptRead = false;
+        const read = await tail.read(onRecord);
         if (!readCurrent()) return null;
+        s.roleNoticeTranscriptRead = read === true;
         if (s.completionWork) {
           s.completionWork.reading = tail.historyPending || tail.offset < tail.fileSize || tail.buffer.length > 0;
           s.completionWork.uncertain ||= tail.workHistory?.uncertain;
@@ -548,7 +563,11 @@ function createClaudeActivity(deps) {
         if (hooksOf(s) && (snapshot.transcriptRead || !s.activityMonitor)) {
           memory.flush(project, s, sessionCwd(project, s), snapshot.threadId, snapshot.updatedAt, snapshot.state === 'complete' ? 'completed' : 'interrupted');
         }
-        setTimeout(() => { void remember(memoryDir(), folder, roundsOf(s.conversation.list, agent, snapshot.threadId)).catch(() => {}); }, 1500).unref?.();
+        const archive = () => {
+          const entries = s.conversation.list.map(entry => deps.roleNoticeSender?.(snapshot.threadId, entry) ?? entry);
+          return remember(memoryDir(), folder, roundsOf(entries, agent, snapshot.threadId)).catch(() => {});
+        };
+        setTimeout(archive, 1500).unref?.();
       }
       if (project.kind !== 'ssh') void scrubProjectSkills(project).catch(() => {});
     }
@@ -576,11 +595,13 @@ function createClaudeActivity(deps) {
     // Claude Code runs its prompt hooks for automatic turns and some local slash commands (/context, /doctor, /compact)
     // too. Neither is an owner round: an automatic one starts nothing, and a local one opens a screen or prints a line.
     const typed = event.state === 'working' && typeof event.prompt === 'string';
-    memory.hook(project, s, sessionCwd(project, s), event, at);
-    const human = !typed || promptText(event.prompt, event) !== null, local = typed && isLocalAgentCommand(s.agent, event.prompt);
+    const system = typed && event.hookEvent === 'UserPromptSubmit' && !event.agentId
+      && deps.terminalRolePrompt?.(s, event.sessionId, event.prompt, at, 'hook', event.promptId || event.eventId);
+    memory.hook(project, s, sessionCwd(project, s), event, at, system);
+    const turnInput = system || !typed || promptText(event.prompt, event) !== null, local = typed && isLocalAgentCommand(s.agent, event.prompt);
     // Every hook names the prompt whose turn it belongs to, and the session machine orders them (session-machine.cjs).
     const before = metaOf(s).machine;
-    if (human && !feed(s, { type: SIGNALS[event.state], at, prompt: typeof event.promptId === 'string' ? event.promptId : null, failed, local,
+    if (turnInput && !feed(s, { type: SIGNALS[event.state], at, prompt: typeof event.promptId === 'string' ? event.promptId : null, failed, local,
       notice: hooks.isNotice(event.hookEvent), dialog: event.dialog, agent: event.agentId, async: s.hooks?.channel === 'command-async',
       claudeSession: event.sessionId, compact: event.sessionSource === 'compact' })) return;
     const after = metaOf(s).machine;
@@ -595,19 +616,21 @@ function createClaudeActivity(deps) {
     if (event.state === 'progress') { publishCliState(s, 'working', { ...evidence, progress: !revived }); return; }
     if (event.state === 'session') {
       if (publishCliState(s, after.phase === 'working' ? 'working' : 'idle', { ...evidence, bind: true })) {
+        if (bound !== event.sessionId || s.roleNoticeThreadSince == null) s.roleNoticeThreadSince = s.leadScope || event.sessionSource === 'resume' ? 0 : at;
         s.claudeSessionSource = event.sessionSource; followClaude(project, s, event);
+        deps.watchTerminalRoles?.(s, project);
       }
       return;
     }
     if (s.usage && project.kind !== 'ssh') void refreshClaudeAccounts();
     if (event.state === 'working') {
-      if (!human) return;
+      if (!turnInput) return;
       if (local) { publishCliState(s, 'working', evidence); return; }
       if (!publishCliState(s, 'working', evidence)) return;
       // UserPromptSubmit is actual input, unlike a polled working snapshot or a Stop callback.
       if (s.claudePromptEventId !== event.eventId) {
         s.claudePromptEventId = event.eventId;
-        if (typed) {
+        if (typed && !system) {
           s.activityConfirmedInputAt = Math.max(s.activityConfirmedInputAt || 0, at);
           s.activityInputAt = Math.max(s.activityInputAt || 0, s.activityConfirmedInputAt);
           s.completionWork?.begin(); store.expectCompletion(project.id);
@@ -618,12 +641,12 @@ function createClaudeActivity(deps) {
     const revision = s.cliState.revision;
     const turnId = event.eventId.slice(event.sessionId.length + 1);
     // Remember the conversation and whether its turn is still open, so a restart can resume it and continue.
-    store.setRestore(s.terminalId, { threadId: event.sessionId, interrupted: event.state === 'working' });
+    store.setRestore(s.terminalId, { threadId: event.sessionId, interrupted: event.state === 'working' && !system });
     followClaude(project, s, event);
     // A Stop's snapshot is marked so applyActivity asks the session machine whether the round completes (hookStop).
     const stopped = event.state === 'complete' && !failed;
     const snapshot = { threadId: event.sessionId, turnId: stopped ? turnId : null, state: failed ? 'interrupted' : event.state, updatedAt: at,
-      prompt: typeof event.prompt === 'string' ? event.prompt.slice(0, 2000) : undefined, ...(stopped ? { hookStop: true } : {}) };
+      prompt: typed && !system ? event.prompt.slice(0, 2000) : undefined, ...(stopped ? { hookStop: true } : {}) };
     if (!stopped || !s.activityMonitor) { applyActivity(project, s, snapshot); return; }
     // Stop can beat the last tool-result write. Read it before granting a completion,
     // and let a newer turn/input win if it started while the read was in flight.
@@ -676,4 +699,4 @@ function createClaudeActivity(deps) {
   return { followClaude, followClaudeSession, publishCliState, applyActivity, replayCompletion, claudeActivity, claudeHook };
 }
 
-module.exports = { createClaudeActivity };
+module.exports = { createClaudeActivity, createTerminalRoleNotices };

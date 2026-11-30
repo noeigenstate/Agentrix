@@ -23,12 +23,15 @@ const archiveFile = (dir, folder) => path.join(dir, `${folderKey(folder)}.jsonl`
 // CLI puts in the user's place ("<task-notification>…") are not asks.
 function roundsOf(entries, agent, session) {
   const result = [];
+  let round;
   for (const entry of entries) {
+    if (entry.role === 'user' && entry.sender?.kind === 'system') { round = null; continue; }
     if (entry.role === 'user' && !entry.answer && !entry.queued && entry.text && !entry.text.trim().startsWith('<')) {
       const at = Number(entry.at) || 0;
-      result.push({ key: `${agent}:${session}:${crypto.createHash('sha1').update(`${at}\n${entry.text}`).digest('hex').slice(0, 16)}`, agent, session, at, ask: entry.text.slice(0, TEXT_LIMIT), reply: '', files: [], checks: [] });
+      const key = `${agent}:${session}:${crypto.createHash('sha1').update(`${at}\n${entry.text}`).digest('hex').slice(0, 16)}`;
+      round = { key, agent, session, at, ask: entry.text.slice(0, TEXT_LIMIT), reply: '', files: [], checks: [] };
+      result.push(round);
     }
-    const round = result.at(-1);
     if (!round) continue;
     if (entry.role === 'assistant' && entry.text) round.reply = entry.text.slice(0, TEXT_LIMIT);
     else if (entry.role === 'tool' && entry.tool) {
@@ -92,7 +95,7 @@ async function conversation(agent, filename, cwd) {
 
 // Every conversation both CLIs had in this folder, read again only when its file changed since the last look.
 const looked = new Map();
-async function gather(dir, cwd, homes = {}) {
+async function gather(dir, cwd, homes = {}, roleNoticeSender) {
   const sources = [];
   for (const { manifest: { id: agent }, transcript } of adapters()) {
     if (!transcript?.list) continue;
@@ -105,7 +108,8 @@ async function gather(dir, cwd, homes = {}) {
     if (looked.get(key) === mark) continue;
     const entries = await conversation(source.agent, source.filename, cwd).catch(() => null);
     if (!entries) continue;
-    rounds.push(...roundsOf(entries, source.agent, source.id));
+    const attributed = source.agent === 'claude' && roleNoticeSender ? entries.map(entry => roleNoticeSender(source.id, entry) ?? entry) : entries;
+    rounds.push(...roundsOf(attributed, source.agent, source.id));
     read.set(key, mark);
   }
   const changed = await remember(dir, cwd, rounds);

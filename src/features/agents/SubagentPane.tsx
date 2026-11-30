@@ -3,13 +3,16 @@
 // and what the owner sent shows under the conversation with the worker's delivery receipt.
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { ArrowDown, DotsThreeCircle, X } from '@phosphor-icons/react';
-import type { AgentIntervention, SubagentFeed } from '../../shared/types';
+import type { AgentIntervention, ProjectTerminal, SubagentFeed } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { useNow } from '../../shared/useNow';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { ConversationFeed } from '../reading/ConversationFeed';
-import { brandIconOf } from './AgentBrandIcon';
+import { speakerIconOf } from './AgentBrandIcon';
+import { roleName } from '../../shared/role-steps.ts';
+import { routingRoleName } from '../../shared/routing-command.ts';
+import { useSeatNames } from '../../shared/useSeatNames.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { CALL_STATES, failureWord, rateValue } from './AgentCalls';
@@ -41,15 +44,21 @@ function receiptOf(item: AgentIntervention, known: Receipt | undefined, delivere
   return delivered && (base.status === 'queued' || base.status === 'unknown') ? { status: 'delivered' } : base;
 }
 
+// The role a call runs as: the team's name for its seat, else the name recorded when it started; none for a call with no seat.
+function callRole(names: ReturnType<typeof useSeatNames>, terminal: ProjectTerminal | undefined, callId: string) {
+  const item = terminal?.agentUsage?.calls?.flatMap(call => call.items).find(entry => entry.id === callId);
+  return roleName(names, item?.seat, t) ?? (item?.seatName ? routingRoleName(item.seatName, t) : null);
+}
+
 // The owner scrolled up: the view stops following and remembers the last entry it had shown, so it can count what came after.
 type Paused = { after: string | null } | null;
 
-export function SubagentPane({ terminalId, callId, projectId, onClose, onError, onOpenLink }: {
-  terminalId: string; callId: string; projectId: string; onClose(): void; onError(message: string): void; onOpenLink(target: string): void;
+export function SubagentPane({ terminal: record, terminalId, callId, projectId, onClose, onError, onOpenLink }: {
+  terminal?: ProjectTerminal; terminalId: string; callId: string; projectId: string; onClose(): void; onError(message: string): void; onOpenLink(target: string): void;
 }) {
   const { feed, status, error } = useSubagentFeed(terminalId, callId), now = useNow(Date.now);
   const body = useRef<HTMLDivElement>(null), followingNow = useRef(true), [paused, setPaused] = useState<Paused>(null), [sent, setSent] = useState<AgentIntervention[]>([]), [noTerminal, setNoTerminal] = useState(false);
-  const entries = feed?.entries ?? [], lastId = entries.at(-1)?.id ?? null, following = paused === null;
+  const entries = feed?.entries ?? [], lastId = entries.at(-1)?.id ?? null, following = paused === null, names = useSeatNames(projectId);
   const unread = paused ? unreadAfter(entries, paused.after) : 0;
   followingNow.current = following;
 
@@ -74,7 +83,9 @@ export function SubagentPane({ terminalId, callId, projectId, onClose, onError, 
     if ((event.target as HTMLElement).tagName === 'TEXTAREA') body.current?.focus(); else onClose();
   };
   const agent = feed ? agentIdForLabel(feed.agent) ?? 'claude' : 'claude';
-  const name = feed ? callModelName(feed) : t('子 agent'), Mark = brandIconOf(agent);
+  // The model a header names is the call's own; one the worker has not confirmed marks nothing and names no speaker.
+  const known = feed && !feed.modelUnconfirmed ? feed.model : null, role = callRole(names, record, callId);
+  const name = feed ? callModelName(feed) : t('子 agent'), Mark = speakerIconOf(known, agent);
   // The task first, then the model: two splits of one model are told apart by their task, in the header and in every accessible name.
   const title = feed?.title ?? '', who = title ? `${title} · ${name}` : name;
   // A finished Task subagent is 'reviewing' but has an end time; either way nothing more can be said to it.
@@ -93,7 +104,7 @@ export function SubagentPane({ terminalId, callId, projectId, onClose, onError, 
   const ended = over ? feed?.endedAt ?? null : now;
   const elapsed = feed?.startedAt != null && ended !== null && (!over || ended > feed.startedAt) ? elapsedClock(ended - feed.startedAt) : '—';
   // Who it is, quietly under the task: the task takes the header's width; the role, model, settings and a known speed go on a second line.
-  const meta = feed ? [t(feed.role), name, how, rate !== null && `${rate} token/s`].filter(Boolean).join(' · ') : '';
+  const meta = feed ? [role ?? t(feed.role), name, how, rate !== null && `${rate} token/s`].filter(Boolean).join(' · ') : '';
 
   return <section className="subagent-split" aria-label={t('{name} 的输出，只读', { name: who })} onKeyDown={onKeyDown}>
     <header className="subagent-head">
@@ -112,7 +123,7 @@ export function SubagentPane({ terminalId, callId, projectId, onClose, onError, 
       <div ref={body} className="subagent-body" tabIndex={0} role="log" aria-live="off" aria-label={t('{name} 的消息和工具步骤，只读', { name: who })}
         onScroll={event => { const end = atEnd(event.currentTarget); setPaused(current => end ? null : current ?? { after: lastId }); }}>
         {asking && noTerminal && <p className="subagent-empty">{t('这个 worker 的终端现在不能显示。')}</p>}
-        {feed ? <ConversationFeed entries={feed.entries} agent={agent} projectId={projectId}
+        {feed ? <ConversationFeed entries={feed.entries} agent={agent} projectId={projectId} role={role} model={known}
           live={feed.state === 'running' && status === 'ok'} onError={onError} onOpenLink={onOpenLink} />
           : <p className="subagent-empty">{status === 'error' ? t('读取失败：{message}', { message: error ?? '' }) : t('正在读取…')}</p>}
         {/* Once the conversation shows a word, it is not shown again; a refused one stays, with why. Having been read needs no saying. */}

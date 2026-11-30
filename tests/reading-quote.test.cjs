@@ -5,7 +5,17 @@ const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { identifiers } = require('./helpers/source-structure.cjs');
 const { readingMarked } = require('../src/features/reading/markdown-escape.ts');
-const { QUOTE_LINES, QUOTE_CHARS, splitQuote, quoteExcerpt, plainExcerpt, withQuote } = require('../src/features/reading/message-quote.ts');
+const { QUOTE_LINES, QUOTE_CHARS, splitQuote, quoteExcerpt, plainExcerpt, withQuote, placePictures } = require('../src/features/reading/message-quote.ts');
+
+test('a picture placeholder pairs with the recorded pictures in order; it goes only where its picture is shown', () => {
+  const all = () => true, some = src => src === 'a';
+  assert.deepEqual(placePictures('[Image #25]这种好像是没有正确渲染', ['a'], all), { text: '这种好像是没有正确渲染', missing: 0 });
+  assert.deepEqual(placePictures('[Image #26][Image #27] 间距 [Image #28]', ['a', 'b'], all), { text: '间距', missing: 1 }, 'a placeholder past the pictures is missing');
+  assert.deepEqual(placePictures('[Image #3] and [Image #4]', ['a', 'b'], some), { text: 'and [Image #4]', missing: 0 }, 'a picture not shown keeps its words');
+  assert.deepEqual(placePictures('[Image #29]', ['a'], all), { text: '', missing: 0 }, 'only a picture leaves no words');
+  const plain = 'no  pictures  here ';
+  assert.equal(placePictures(plain, ['a'], all).text, plain, 'words without a placeholder are untouched');
+});
 
 // The rendering and send-flow tests of quotes sit beside the harnesses they use, in reading-ui.test.cjs.
 

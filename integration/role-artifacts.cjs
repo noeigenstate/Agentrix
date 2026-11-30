@@ -147,7 +147,7 @@ function writeRoleResult(folder, result) {
   return writeRoleJson(folder, RESULT_FILE, result);
 }
 
-function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, checkEvidence }) {
+function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roomTools, checkEvidence }) {
   let tail = Promise.resolve();
   function finish_role(input) {
     const request = tail.then(async () => {
@@ -171,7 +171,14 @@ function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, che
     tail = request.catch(() => {});
     return request;
   }
-  return { list: () => [finishRole, ...(memoryTools?.list() ?? [])], tools: { finish_role, ...memoryTools?.tools } };
+  return { list: () => [finishRole, ...(memoryTools?.list() ?? []), ...(roomTools?.list() ?? [])],
+    tools: { finish_role, ...memoryTools?.tools, ...roomTools?.tools } };
+}
+
+const writeRoleRoomBinding = (folder, binding) => writeRoleJson(folder, '.agentrix-room.json', binding);
+async function readRoleRoomBinding(folder, runId) {
+  await checkResultFolder(folder, runId);
+  return JSON.parse(await readStamp(folder, '.agentrix-room.json', 512) ?? 'null');
 }
 
 async function settleRoleResult({ folder, runId, answer, legacyDecision, warnings = [], now = Date.now }) {
@@ -285,4 +292,4 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
 
 module.exports = { createRoleArtifacts, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,
   ROLE_RESULT_SERVER, roleResultServer, createRoleResultTools, readRoleResultFile, settleRoleResult, roleNeedsDecision, roleChecks, roleResultFields,
-  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput };
+  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput, writeRoleRoomBinding, readRoleRoomBinding };

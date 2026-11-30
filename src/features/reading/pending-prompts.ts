@@ -5,7 +5,7 @@ export const PENDING_PROMPT_TIMEOUT = 20_000;
 // The reading view keeps 400 entries; the user records seen are bounded well above that.
 const SEEN_LIMIT = 1000;
 type UserRecord = { id: string; role: string; text?: string; original?: string; at?: number; receivedAt?: number;
-  queued?: boolean; cancelled?: boolean; undeliveredAt?: number; undeliveredReplaced?: boolean; images?: string[] };
+  queued?: boolean; cancelled?: boolean; undeliveredAt?: number; undeliveredReplaced?: boolean; images?: string[]; sender?: { kind: string } };
 export type PendingPrompt = { id: string; role: 'user'; text: string; at: number; sending: boolean; images?: string[]; imageCount?: number; undelivered?: boolean };
 export type PendingPrompts = { sessionId: string | null; prompts: readonly PendingPrompt[]; seen: readonly string[] };
 // A paste request in flight is ambiguous even if no echo has appeared. Only an unattempted/rejected paste can be
@@ -56,7 +56,7 @@ export function reconcileOutbox(messages: WaitingMessage[], records: readonly Us
   if (!candidates.size) return messages;
   const pending = [...candidates.values()], matched = new Set<string>(), seen = new Set<string>();
   for (const record of records) {
-    if (record.role !== 'user' || record.cancelled || seen.has(record.id) || !Number.isFinite(record.receivedAt ?? record.at)) continue;
+    if (record.role !== 'user' || record.sender?.kind === 'system' || record.cancelled || seen.has(record.id) || !Number.isFinite(record.receivedAt ?? record.at)) continue;
     const prompt = takeReceipt(pending, record);
     if (prompt) { matched.add(prompt.id); seen.add(record.id); }
   }
@@ -74,7 +74,7 @@ export function pendingPromptCards(prompts: readonly PendingPrompt[], records: r
   const remaining = [...prompts], queuedIds = new Set<string>();
   const cards: PendingPrompt[] = [];
   for (const record of records) {
-    if (record.role !== 'user' || !record.queued || record.undeliveredReplaced) continue;
+    if (record.role !== 'user' || record.sender?.kind === 'system' || !record.queued || record.undeliveredReplaced) continue;
     if (record.undeliveredAt !== undefined) {
       const shown = record.text ?? '';
       const original = record.original ?? shown;
@@ -117,7 +117,7 @@ export function reconcilePendingPrompts(state: PendingPrompts, sessionId: string
   const seen = new Set(state.seen), prompts = [...state.prompts];
   let changed = false;
   for (const entry of entries) {
-    if (entry.role !== 'user' || entry.queued && !entry.cancelled || seen.has(entry.id)) continue;
+    if (entry.role !== 'user' || entry.sender?.kind === 'system' || entry.queued && !entry.cancelled || seen.has(entry.id)) continue;
     // The echo with the same text, or one this record ends with: a prompt Claude put back after an interrupt can
     // precede what was sent.
     const text = normalizePrompt(entry.text ?? '');

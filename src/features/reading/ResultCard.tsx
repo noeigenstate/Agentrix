@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowCounterClockwise, ArrowsOutSimple, CheckCircle, ChatCircle, CopySimple, DotsThree, DownloadSimple, FileText, PencilSimple, Question, TerminalWindow, XCircle } from '@phosphor-icons/react';
+import { ArrowCounterClockwise, ArrowsOutSimple, CheckCircle, ChatCircle, CopySimple, DotsThree, DownloadSimple, FileText, PencilSimple, Question, Stop, TerminalWindow,
+  XCircle } from '@phosphor-icons/react';
 import type { ConversationEntry } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { t } from '../../shared/i18n';
@@ -9,11 +10,14 @@ import './result-card.css';
 import { openLinkInPopup, showPopup } from '../files/file-popup';
 import { stepTime } from './Timeline';
 import { useNow } from '../../shared/useNow.ts';
-import { elapsed, FALLBACK_TITLES, resultActions, type LatestResult, type ResultAction } from './result-round';
+import { elapsed, resultActions, type LatestResult, type ResultAction } from './result-round';
 import { PathText } from './PathText';
 import { markdownTitle } from './markdown-escape';
+import { isTypedCommand } from './pending-prompts.ts';
 
 const MENU_WIDTH = 224, MENU_GAP = 4, EDGE = 8;
+// The slash command a line runs ("/effort" of "/effort high"), or '' for anything else.
+const commandOf = (text: string) => isTypedCommand(text.trim()) && text.trim().startsWith('/') ? text.trim().split(/\s/, 1)[0] : '';
 
 // How long the round took: "40 秒", "3 分 10 秒", "1 小时 5 分". The duration its source measured wins over the times on the steps.
 function took(result: LatestResult) {
@@ -59,37 +63,31 @@ function ResultMenu({ items }: { items: { icon: ReactNode; label: string; run: (
   </>;
 }
 
-// Level 1, above the result: the round is done (or stopped), what it was, when it ended and how long it took. A session with no terminal gives no onShowTerminal and no way to it.
-export function ResultStatus({ result, taskTitle, onShowTerminal, onError }: { result: LatestResult; taskTitle: string | undefined; onShowTerminal?: () => void; onError: (message: string) => void }) {
-  const failed = result.kind === 'failed', label = failed ? result.failure ? t('失败') : t('已中断') : t('已完成');
-  const selected = markdownTitle(taskTitle ?? '');
-  const title = selected && selected.toLowerCase() !== markdownTitle(result.request).toLowerCase() ? selected : t(FALLBACK_TITLES[result.kind]);
-  const copy = (text: string) => () => { void window.agentrix.copy(text).then(copied => { if (!copied.ok) onError(copied.error); }); };
-  const item = (icon: ReactNode, text: string, run: () => void) => ({ icon, label: text, run });
-  const items = {
-    picture: [result.picture?.prompt && item(<CopySimple size={16} />, t('复制提示词'), copy(result.picture.prompt)), item(<FileText size={16} />, t('复制图片路径'), copy(result.picture?.path ?? ''))],
-    code: [result.reply && item(<CopySimple size={16} />, t('复制回答'), copy(result.reply)), item(<FileText size={16} />, t('复制改动文件路径'), copy(result.written.join('\n')))],
-    text: [item(<CopySimple size={16} />, t('复制回答'), copy(result.reply))],
-    failed: [result.failure && item(<CopySimple size={16} />, t('复制错误信息'), copy(result.failure)), onShowTerminal && item(<TerminalWindow size={16} />, t('在终端中查看'), onShowTerminal)],
-  }[result.kind].flatMap(entry => entry ? [entry] : []);
-  const Icon = failed ? XCircle : CheckCircle;
-  const time = stepTime(result.endedAt);
-  const status = failed ? (result.failure ? t('{time} 失败', { time }) : t('{time} 中断', { time })) : t('{time} 完成', { time });
-  // What the round's source said about its end: the spend and the tokens go beside the duration, and the sentence for a round that did not complete under the line.
+// The task's own name for the round, when it has one that is neither the owner's words nor a slash command: the quote already shows what was asked.
+export function taskName(result: LatestResult, taskTitle: string | undefined) {
+  const named = markdownTitle(taskTitle ?? '');
+  return named && !commandOf(named) && named.toLowerCase() !== markdownTitle(result.request).toLowerCase() ? named : '';
+}
+
+// The latest round's end, in its speaker's name line: a mark whose shape tells it without colour (a check done, a cross failed, a square stopped), when it
+// ended and how long it took, with the spend and tokens its source gave. Its tooltip says when it began and the task's own name.
+export function ResultStatus({ result, taskTitle }: { result: LatestResult; taskTitle: string | undefined }) {
+  const failed = result.kind === 'failed', stopped = failed && !result.failure, label = !failed ? t('已完成') : stopped ? t('已中断') : t('失败');
+  const Icon = !failed ? CheckCircle : stopped ? Stop : XCircle, time = stepTime(result.endedAt);
+  const status = !failed ? t('{time} 完成', { time }) : stopped ? t('{time} 中断', { time }) : t('{time} 失败', { time });
   const duration = took(result);
   const extra = [duration && t('用时 {span}', { span: duration }), result.facts?.spend, result.facts?.tokens].filter(Boolean);
-  return <div className={`result-status${failed ? ' is-failed' : ''}`} role="status" aria-label={label}>
-    <Icon size={20} weight="fill" className="result-state" aria-hidden="true" />
-    <div className="result-heading">
-      <h3 className="result-title" title={failed ? `${title} · ${label}` : title}><span>{title}</span>{failed && <b>{` · ${label}`}</b>}</h3>
-      <p className="result-sub">
-        {status}
-        {extra.length > 0 && <span className="result-took">{` · ${extra.join(' · ')}`}</span>}
-      </p>
-      {result.facts?.message && <p className="result-sub">{result.facts.message}</p>}
-    </div>
-    <ResultMenu items={items} />
-  </div>;
+  const tip = [t('开始 {time}', { time: stepTime(result.startedAt) }), taskName(result, taskTitle)].filter(Boolean).join(' · ');
+  return <span className={`result-status${failed ? ' is-failed' : ''}${stopped ? ' is-stopped' : ''}`} role="status" aria-label={label} title={tip}>
+    <Icon size={16} weight="fill" className="result-state" aria-hidden="true" />
+    <span className="result-when">{status}{extra.length > 0 && <span className="result-took">{` · ${extra.join(' · ')}`}</span>}</span>
+  </span>;
+}
+
+// The latest round while it runs, in the same place: a dot, and when it began.
+export function RunningStatus({ at }: { at: number | null | undefined }) {
+  return <span className="result-status is-running"><span className="reading-step-state is-running" aria-hidden="true" />
+    <span className="result-when"><time dateTime={at ? new Date(at).toISOString() : undefined}>{stepTime(at)}</time>{` ${t('开始 · 进行中')}`}</span></span>;
 }
 
 // Level 2 of a round that wrote files: the checks the round actually ran.
@@ -113,9 +111,21 @@ const ACTIONS: Record<ResultAction, { icon: ReactNode; label: string }> = {
   retry: { icon: <ArrowCounterClockwise size={16} />, label: '重试' },
 };
 
-// Level 3, under the result: quiet secondary buttons, icon-only (with a tooltip) when the row is narrow.
-export function ResultActions({ result, projectId, canSend, onContinue, onRetry, onError }: {
-  result: LatestResult; projectId: string; canSend: boolean; onContinue: (prefill?: string) => void; onRetry: () => void; onError: (message: string) => void;
+// What the ··· menu copies out of a round, and the terminal for one that failed. A session with no terminal gives no onShowTerminal and no way to it.
+function menuItems(result: LatestResult, copied: (text: string) => void, onShowTerminal?: () => void) {
+  const item = (icon: ReactNode, label: string, run: () => void) => ({ icon, label, run }), copy = (text: string) => () => copied(text);
+  return {
+    picture: [result.picture?.prompt && item(<CopySimple size={16} />, t('复制提示词'), copy(result.picture.prompt)), item(<FileText size={16} />, t('复制图片路径'), copy(result.picture?.path ?? ''))],
+    code: [result.reply && item(<CopySimple size={16} />, t('复制回答'), copy(result.reply)), item(<FileText size={16} />, t('复制改动文件路径'), copy(result.written.join('\n')))],
+    text: [item(<CopySimple size={16} />, t('复制回答'), copy(result.reply))],
+    failed: [result.failure && item(<CopySimple size={16} />, t('复制错误信息'), copy(result.failure)), onShowTerminal && item(<TerminalWindow size={16} />, t('在终端中查看'), onShowTerminal)],
+  }[result.kind].flatMap(entry => entry ? [entry] : []);
+}
+
+// Level 3, under the result: quiet secondary buttons, icon-only (with a tooltip) when the row is narrow, and the ··· menu last, so what can be done with
+// the answer is in one place.
+export function ResultActions({ result, projectId, canSend, onContinue, onRetry, onShowTerminal, onError }: {
+  result: LatestResult; projectId: string; canSend: boolean; onContinue: (prefill?: string) => void; onRetry: () => void; onShowTerminal?: () => void; onError: (message: string) => void;
 }) {
   const copied = (text: string) => void window.agentrix.copy(text).then(done => { if (!done.ok) onError(done.error); });
   const run: Record<ResultAction, () => void> = {
@@ -130,7 +140,7 @@ export function ResultActions({ result, projectId, canSend, onContinue, onRetry,
   return <div className="result-actions" data-count={actions.length}>{actions.map(({ id, disabled }) => {
     const label = t(ACTIONS[id].label);
     return <button key={id} type="button" className="result-button" disabled={disabled} title={disabled ? why(id) || label : label} aria-label={label} onClick={run[id]}>{ACTIONS[id].icon}<span>{label}</span></button>;
-  })}</div>;
+  })}<ResultMenu items={menuItems(result, copied, onShowTerminal)} /></div>;
 }
 
 type ConversationEntryTool = NonNullable<ConversationEntry['tool']>;

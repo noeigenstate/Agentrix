@@ -13,6 +13,7 @@ import { waitFor } from './wait.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), require = createRequire(import.meta.url);
 const { isolatedEnvironment } = require('./native-approval-probe.cjs');
 const { minWidth, minHeight } = require('../electron/window-zoom.json');
+const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
 const packaged = process.argv.includes('--packaged');
 // The provider CLI the app starts: the shared question peer (tests/fixtures/question-codex-app-server.cjs) with this run's two files.
 function standin(trigger, answered) {
@@ -21,7 +22,7 @@ process.env.AGENTRIX_QUESTION_ANSWERED = ${JSON.stringify(answered)};
 require(${JSON.stringify(path.join(root, 'tests/fixtures/question-codex-app-server.cjs'))});
 `;
 }
-async function run(theme, output) {
+export async function runNativeQuestion(theme, output, inspectQuestion) {
   // Keep executable and profile paths below Windows' command-line loader limits in a deep worker worktree.
   const runtime = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-tui-'));
   const dir = path.join(output, theme), profile = path.join(runtime, 'profile'), project = path.join(runtime, 'project'), bin = path.join(runtime, 'fakebin');
@@ -30,6 +31,7 @@ async function run(theme, output) {
   const providers = await prepareProviders(runtime);
   await fs.mkdir(dir, { recursive: true });
   for (const folder of [profile, project]) await fs.mkdir(folder, { recursive: true });
+  initMemoryTestGit(project);
   await fs.writeFile(providers.cli, standin(trigger, answered));
   await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [{ id: 'questions', name: 'Native TUI fixture', path: project, restore: { terminal: false, codex: false } }],
     settings: { language: 'en', theme, terminalRenderer: 'dom', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false } }));
@@ -72,6 +74,7 @@ async function run(theme, output) {
     const rect = await question.boundingBox(), viewport = page.viewportSize() || await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     assert.ok(rect.x >= 0 && rect.x + rect.width <= viewport.width + 1, 'question fits the minimum window width');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await inspectQuestion?.({ app, page, question, composer, dir });
     await page.screenshot({ path: path.join(dir, 'question-validated.png') });
     checks.push('actual app-server request; minimum window; draft retained; validation requires every answer; composer Enter never answers');
     await submit.click();
@@ -108,8 +111,9 @@ async function run(theme, output) {
     } finally { stages.dispose(); }
   }
 }
-const output = await testRun('native-question');
-await withGuiLock('native-question', async () => { for (const theme of ['mono', 'light']) await run(theme, output); });
-console.log('PASS: app-server questions validate and submit exact answers, both themes. Evidence: ' + output);
-
-process.exit(0);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const output = await testRun('native-question');
+  await withGuiLock('native-question', async () => { for (const theme of ['mono', 'light']) await runNativeQuestion(theme, output); });
+  console.log('PASS: app-server questions validate and submit exact answers, both themes. Evidence: ' + output);
+  process.exit(0);
+}

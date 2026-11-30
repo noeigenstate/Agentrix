@@ -1,5 +1,8 @@
 const { createUsageHost, createCodexServices, createClaudeAccountService, createCliChecks, createModelProbes } = require('./features/agents/usage-host.cjs');
 const { registerApplicationIpc } = require('./app/application-ipc.cjs');
+const { createRoomHistory } = require('./app/room-history.cjs');
+const { createRoomHost } = require('./app/room-host.cjs');
+const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
 const { createPublicState } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
 const { createWindowHost, createTranslator } = require('./app/window-host.cjs');
@@ -22,7 +25,7 @@ const { ApprovalGuard, approvalStamp } = require('./features/terminal/approval-g
 const { registerNativeIpc } = require('./features/terminal/native-ipc.cjs');
 const { createSwitchHost } = require('./features/terminal/switch-host.cjs');
 const { createShellEvents } = require('./features/terminal-events/shell-events.cjs');
-const { createClaudeActivity } = require('./features/terminal-events/claude-activity.cjs');
+const { createClaudeActivity, createTerminalRoleNotices } = require('./features/terminal-events/claude-activity.cjs');
 const { writeBootstrap, removeBootstrap, updateBootstrapBackground, updateBootstrapLead, updateBootstrapMode, updateDispatchSeats, updateDispatchLaunchSeats } = require('./features/terminal-events/bootstrap-file.cjs');
 const { refreshRemoteRouting } = require('./features/ssh/routing.cjs');
 const { claudeBackgroundEnvironment } = require('./shared/claude-background.cjs');
@@ -151,9 +154,17 @@ let desktopGlassWindow = false, desktopGlassActive = false;
 const sessions = new Map();
 const readingHistory = new ReadingHistory(() => { if (window && store && !quitting) broadcast(); });
 const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
+const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, legacyAgent: legacyRestoreAgent,
+  readRoomRecords: (project, filter, cwd) => memory.openProjectMemory(project, 'room-records', filter, cwd),
+  findTerminal: id => store?.findTerminal(id), getSession: id => sessions.get(id), report });
 // Dispatched runs' facts and role sessions come from the project record (journal.jsonl is no longer read).
-const runFacts = createRunFacts({ memory, projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
+const runFacts = createRunFacts({ memory, userData: app.getPath('userData'), projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
 useWorkerSessions(runFacts.workerSessions);
+async function readRoleReceipt(cwd, id) {
+  const location = await host.loadTeamLocator().locateTeam(cwd, { details: true });
+  if (location.status !== 'found' && location.status !== 'outside_git') return;
+  return require(path.join(integrationDir, 'dispatch.cjs')).detachedRuns(cwd, false, location.team).read(id);
+}
 const { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, writeHandoff, refreshHandoff, recordMemoryRound,
   prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, sweepLeadHandoffs } =
   createProjectHandoff({ app, getStore: () => store, sessions, memory, report,
@@ -161,10 +172,7 @@ const { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, wr
       const latest = session.activityRawSnapshot || session.activitySnapshot;
       if (['complete', 'interrupted'].includes(latest?.state)) applyActivity(project, session, { ...latest, transcriptRead: true });
     },
-    async readRoleReceipt(cwd, id) {
-      const team = await host.loadTeamLocator().locateTeam(cwd);
-      return require(path.join(integrationDir, 'dispatch.cjs')).detachedRuns(cwd, false, team).read(id);
-    } });
+    readRoleReceipt, roleNoticeSender: (...args) => host.roleNoticeSender?.(...args) });
 const { setBranch, captureBranch: probeBranch, getBranch, forgetBranch, remoteBranch } = createGitRuntime({ getProjects: () => store.projects, execFile, broadcast });
 function captureBranch(project) { probeBranch(project); memory.sync(project); }
 const projectGit = new ProjectGit(id => remoteFor(id));
@@ -207,6 +215,7 @@ const { prepareReading, publishAction, publishConversation, readEvery, describeA
   createSessionPresentation({
     findProject, adapterOf, sessions, readingHistory, scheduleState, send, skillDescription, startupNote,
     READING_NOTE, handoffFile, writeFileAtomic, path, report, randomUUID, refreshRemoteRouting, updateDispatchSeats,
+    roleNoticeSender: (...args) => host.roleNoticeSender?.(...args),
     updateBootstrapMode, updateBootstrapLead, t,
     get store() { return store; }, get routing() { return routing; }, get nativeSessions() { return nativeSessions; },
     get tellMode() { return tellMode; }, get tellRemoteRouting() { return tellRemoteRouting; },
@@ -238,13 +247,13 @@ const { confirmTerminalClose, requestQuit, liveTerminalCount } = createCloseGuar
 // its scope, so its late values (the store, the event server, the native runtime) are current. Their functions join
 // it, which is how they reach each other.
 const host = {
-  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, randomUUID, send, broadcast, scheduleState, findProject,
+  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, randomUUID, send, broadcast, scheduleState, findProject, rooms,
   launchCommand, prepareReading, usageHistory, noteSettings, describeActions, notifyCompletion,
   noteClaudeFastMode: echo => {
     try { store.recordClaudeFastMode(echo); } catch (error) { report(error); }
   },
   refreshClaudeAccounts, localClaudeMeters, checkClaude, codexExecutable, memoryFolder, memoryDir, scrubProjectSkills, remember, roundsOf,
-  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync, prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts,
+  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync, prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts, readRoleReceipt,
   summarizeTask, promptText,
   isLocalAgentCommand, rememberClaudeSource, claudeConfigDir, findClaudeSession, TranscriptTail, claudeRecord,
   claudeConversation, monitorActivity, createTerminalEnvironment, withoutAppImage, writeBootstrap, startupNote, READING_NOTE,
@@ -303,7 +312,17 @@ const host = {
   createRemoteAgyProcess: (remote, options) => require('./features/ssh/codex-process.cjs').createRemoteAgyProcess(remote, options),
   roleResultServer: (runId, folder) => require(path.join(integrationDir, 'role-artifacts.cjs')).roleResultServer(path.join(integrationDir, 'dispatch.cjs'), runId, folder),
 };
+host.readLeadRoles = async (...args) => {
+  const roles = await readLeadRoles(...args);
+  const notices = await Promise.all(roles.map(async run => {
+    if (!run.ownerMessageId || run.needsDecision || host.roomHost?.needsLeadNotice(run.id)) return run;
+    try { return (await readRoleReceipt(run.cwd, run.id))?.needsDecision ? run : null; }
+    catch { return null; }
+  }));
+  return notices.filter(Boolean);
+};
 Object.assign(host, createClaudeActivity(host), createSwitchHost(host), createHostInputs(host), createDispatchIntake(host));
+Object.assign(host, createTerminalRoleNotices(host));
 Object.assign(host, createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host));
 const { initializeNativeSessions, registerUnavailableNative, tellMode, tellRemoteRouting, takeModeNote } = host;
 const { onEvent, callsOf, dispatchedOnly, resolveIntervention } = host;
@@ -366,6 +385,20 @@ const interventions = createInterventions({ resolve: resolveIntervention, facts:
   },
   pushControl: (runId, control) => dispatchControl?.pushControl(runId, control),
   sendDirect: async () => { throw new Error('该子代理没有直达控制通道。'); } });
+const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, send, report,
+  intervene: interventions.interveneRoom,
+  notify(room, messageId) {
+    const project = store.findTerminal(room.terminalId)?.project, eventId = `room:${messageId}`;
+    if (project !== room.project || project.seenEvents.includes(eventId)) return;
+    project.seenEvents = [...project.seenEvents, eventId].slice(-128);
+    project.unread += 1;
+    project.lastCompletedAt = Date.now();
+    store.save();
+    notifyCompletion(project);
+    broadcast();
+  },
+});
+host.roomHost = roomHost;
 // The agent chosen on a new project's card, typed at its terminal's first prompt (see agent:launch).
 const launchPlans = new Map();
 
@@ -414,7 +447,7 @@ if (!app.requestSingleInstanceLock()) {
           ? { projectId: session.projectId, sessionId: session.skillSessionId || spec?.sessionId || session.sessionId,
             appliedRouting: (session.remoteConnection || session.terminal)?.appliedRouting } : null;
       },
-      getProjects: () => store.projects, getAgents: () => agents.getState(),
+      getProjects: () => store.projects, getAgents: () => agents.getState(), getUsedSeats: runFacts.readUsedSeats,
       changed: (leadMoves, savedProjectId) => {
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         send('routing:changed');
@@ -436,11 +469,18 @@ if (!app.requestSingleInstanceLock()) {
       progress: value => filesIpc.setProgress(value),
     });
     runtimeDir = fs.mkdtempSync(path.join(app.getPath('userData'), 'runtime-'));
+    host.recoverTerminalRoles(store.projects);
     cleanStaleRuntimeFolders({ fs, path, retryFileOperation, report: error => console.error('Runtime cleanup:', error) }, app.getPath('userData'), runtimeDir);
     // A worker terminal's command hooks are its own, taken before any project terminal's (worker-terminals/BOUNDARY.md).
     eventServer = await startEventServer({ createEventServer, workerTerminals, onEvent });
     // Claude Code's HTTP hooks (C-2). Without the server, terminals keep command hooks and say why.
-    hookServer = await startHookServer({ createHookServer, createHookIngest, workerTerminals, sessions, claudeHook, takeModeNote });
+    hookServer = await startHookServer({ createHookServer, createHookIngest, workerTerminals, sessions, claudeHook,
+      takeModeNote(id) {
+        const s = sessions.get(id), project = store.findTerminal(id)?.project;
+        if (!project || s?.roleNoticeHookUntil > Date.now()) return takeModeNote(id);
+        return [takeModeNote(id), roomHost.takeNote(project.id, id)].filter(Boolean).join('\n\n') || null;
+      },
+    });
     await startNativeWithWarnings({
       store, start: initializeNativeSessions, report: error => console.error('Native session startup:', error),
       recover: () => recoveryWarnings(path.join(app.getPath('userData'), 'native-session'), true),
@@ -469,8 +509,8 @@ if (!app.requestSingleInstanceLock()) {
       projectAccounts, codexAccounts, clearDispatchAccount, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, Notification, path, root, showWindow, saveDialogOptions,
       saveTarget, launchPlans, adapterOf, folderHistory, launchCommand, registerTerminalIpc, nativeSpecs, claudeConfigDir, writeFileAtomic,
-      handoffFile, disposeTerminal, scheduleState, applyActivity, pollAfterSubmission,
-      registerMemoryIpc, openProjectMemory: memory.openProjectMemory, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
+      handoffFile, disposeTerminal, scheduleState, applyActivity, pollAfterSubmission, roleNoticeSender: host.roleNoticeSender,
+      rooms, roomHost, registerMemoryIpc, openProjectMemory: memory.openProjectMemory, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },
       get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
       set quitting(value) { quitting = value; }, set updatesIpc(value) { updatesIpc = value; }, set filesIpc(value) { filesIpc = value; },
@@ -519,7 +559,9 @@ registerQuit({
   app, platform: process.platform, showWindow, requestQuit, disposeDispatchInbox, projectAccounts, codexAccounts, claudeAccounts,
   report: error => { console.error('Shutdown cleanup:', error); report(error); },
   disposeClaudeAccounts, sessions, disposeTerminal, workerTerminals, cleanupAskpass, fs, path, retryFileOperation, dashboard,
+  checkpointTerminalRoles: host.checkpointTerminalRoles,
   flushRestore: () => store?.flushRestore(),
+  flushRooms: rooms.flush,
   flushMemory: memory.flush,
   get quitting() { return quitting; }, set quitting(value) { quitting = value; },
   get window() { return window; }, get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },

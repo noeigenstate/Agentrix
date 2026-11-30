@@ -28,6 +28,10 @@
     "id": "electron/app/platform-startup.cjs:49ddd8fb24835a8236eeaec1"
   },
   {
+    "text": "run(host.checkpointTerminalRoles ?? (() => {}))",
+    "id": "electron/app/process-lifecycle.cjs:91dc2524a4b250138658e944"
+  },
+  {
     "text": "run(disposeDispatchInbox)",
     "id": "electron/app/process-lifecycle.cjs:d87e24add8ea5f4ddcef95b6"
   },
@@ -88,6 +92,10 @@
     "id": "electron/app/process-lifecycle.cjs:c3b27de6bd6d6597297a0e9b"
   },
   {
+    "text": "run(() => nativeDrain ? nativeDrain.then(host.flushRooms) : host.flushRooms())",
+    "id": "electron/app/process-lifecycle.cjs:6c26bf4bd2e7bdcb25718a44"
+  },
+  {
     "text": "run(() => workerTerminals.closeAll())",
     "id": "electron/app/process-lifecycle.cjs:766773bad46b8aa7a8c05637"
   },
@@ -130,6 +138,22 @@
   {
     "text": "run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain, host.quitTimeout ?? QUIT_TIMEOUT))",
     "id": "electron/app/process-lifecycle.cjs:adf7c18754d69a0358656574"
+  },
+  {
+    "text": "run(room, row)",
+    "id": "electron/app/room-entries.cjs:8a988264d5bcfcf207cb4bb6"
+  },
+  {
+    "text": "feed.run(original, record)",
+    "id": "electron/app/room-host.cjs:eef09b0f9549858021dc1e7d"
+  },
+  {
+    "text": "launch(room, role, request)",
+    "id": "electron/app/room-send.cjs:daeda9534ce82231f08a478c"
+  },
+  {
+    "text": "launch(room, role, { ...request, previous: null, includeBackground: true })",
+    "id": "electron/app/room-send.cjs:f04c2ec9bf270b4fcdd1a508"
   },
   {
     "text": "routing.launch(project, remote, s.skillSessionId, { agent: s.agent, started })",
@@ -538,6 +562,10 @@
   {
     "text": "s.gate.input(data)",
     "id": "electron/features/terminal/ipc.cjs:6f6cb011c8493d7a7e324bee"
+  },
+  {
+    "text": "s.terminal.write(`\\x1b[200~${text}\\x1b[201~\\r`)",
+    "id": "electron/features/terminal-events/role-notices.cjs:6ddb97ec7db675718ec81340"
   },
   {
     "text": "adapter.terminal.launch(event.args === undefined && !event.command ? [] : event.args, routingOwned)",
@@ -980,6 +1008,10 @@
     "id": "src/features/reading/useNativePictures.ts:c13df2d9c1978783d3bcebf8"
   },
   {
+    "text": "run()",
+    "id": "src/features/room/room-loader.ts:5c24355bd061257885bd20db"
+  },
+  {
     "text": "run(() => bridge.setSettings(patch), () => setSettings(current => current && { ...current, ...patch }))",
     "id": "src/features/settings/AgentRuntimeSettings.tsx:19a2625c94dea6e086bdf25c"
   },
@@ -990,10 +1022,6 @@
   {
     "text": "run(() => bridge.keyClear(), () => void refreshKey())",
     "id": "src/features/settings/AgentRuntimeSettings.tsx:5a1ee8ae53a834a55f100eb6"
-  },
-  {
-    "text": "launch(id, what, resumeSession?.id ?? (read?.ok ? read.value[0]?.id : undefined))",
-    "id": "src/features/terminal/AgentLauncher.tsx:777940941fd84b0da57710a2"
   },
   {
     "text": "entry.terminal.write(data, () => {\n    if (entries.get(id) !== entry) return;\n    entry.pending--;\n    if (serial === entry.writes && approval && approval.sessionId === entry.sessionId) entry.approval = { ...approval };\n    publish(entry);\n  })",

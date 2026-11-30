@@ -117,7 +117,7 @@ class TurnQueue {
   async send(input, available) {
     const id = input?.clientMessageId, text = input?.text ?? '';
     if (typeof id !== 'string' || !id || typeof text !== 'string') throw errorWithCode('invalid_input');
-    const content = promptContent(text, input.images);
+    const content = promptContent(input.roomNote ? [text, input.roomNote].filter(Boolean).join('\n\n') : text, input.images);
     const previous = this.receipts.get(id), key = createHash('sha256').update(JSON.stringify(content)).digest('hex');
     if (previous) {
       if (previous.key !== key) throw errorWithCode('input_id_conflict');

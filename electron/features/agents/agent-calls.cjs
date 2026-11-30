@@ -87,11 +87,11 @@ class AgentCalls {
   }
   constructor({ terminalId = null, changed = () => {}, finished = () => {}, feedChanged = () => {}, local = true,
     codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => helperAlive(call.helperPid),
-    dispatchReplay = null, roles = () => null, facts } = {}) {
+    dispatchReplay = null, roles = () => null, facts, awaitingChanged = () => {} } = {}) {
     this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
     this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set(); this.awaitingEarly = new Map();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
-    this.dispatchReplay = dispatchReplay; this.roles = roles;
+    this.dispatchReplay = dispatchReplay; this.roles = roles; this.awaitingChanged = awaitingChanged;
     this.background = new BackgroundTasks(terminalId, { now });
     this.feeds = new SubagentFeeds({ changed: feedChanged, retired: () => this.changed(), local, codexHome, claudeHome, now, facts, terminalId,
       plannerOf: id => this.calls?.get(id)?.planner || null,
@@ -116,7 +116,7 @@ class AgentCalls {
   }
   // Only unexpired runs in this process hold completion; lapsed rows remain available for display and late receipts.
   openDispatch(now = this.now()) {
-    const open = [...this.calls.values()].filter(call => openRun(call, now));
+    const open = [...this.calls.values()].filter(call => !call.roomOwner && openRun(call, now));
     return { count: open.length, deadline: open.length ? Math.min(...open.map(call => call.startedAt ?? now)) + LOST_WORK_TIMEOUT : null };
   }
   watchDispatch() {
@@ -426,6 +426,7 @@ class AgentCalls {
       kind: taskKind(event),
       meeting: event.meeting ?? null, skipMeeting: event.skipMeeting ?? null, unconfirmed: event.unconfirmed === true,
       role: event.role, title: event.title, task: short(event.title), sessionId: event.sessionId, cwd: event.cwd, ...labels,
+      roomOwner: call?.roomOwner === true || event.roomOwner === true,
       artifacts: this.local ? { brief: event.brief && bindArtifact(event.brief, true),
         log: event.log && event.log === `${event.out}.log` ? bindArtifact(event.log, false) : null } : null,
       startedAt: time(event.startedAt), helperPid: Number.isSafeInteger(event.helperPid) && event.helperPid > 0 ? event.helperPid : null,
@@ -448,7 +449,7 @@ class AgentCalls {
         role: event.role, title: event.title, task: short(event.title), sessionId: null, cwd: event.cwd, worktree: event.worktree,
         declaredSpelling: event.seat, ...declaredSeat(event.seat, this.roles),
         expected: event.seat ? seatExpectation(event.expected) : null,
-        helperPid: event.helperPid, starting: true, unconfirmed: true, resumed: event.resumed === true, source: event.source,
+        helperPid: event.helperPid, starting: true, unconfirmed: true, resumed: event.resumed === true, source: event.source, roomOwner: event.roomOwner === true,
         startedAt: time(event.at), done: false, rate: null, meter: new TokenRates(event.agent) };
       this.takeAwaiting(next, event.id); this.calls.set(event.id, next); this.feeds.track(next);
       next.startNotice = setTimeout(() => {
@@ -520,7 +521,7 @@ class AgentCalls {
     }
     if (!call?.dispatch || call.done || (call.awaiting ?? null) === value) return false;
     if (value === 'owner') call.awaiting = value; else delete call.awaiting;
-    this.feeds.update(call); this.changed(); return true;
+    this.feeds.update(call); this.changed(); this.awaitingChanged(call); return true;
   }
   takeAwaiting(call, id) {
     if (this.awaitingEarly.get(id)) call.awaiting = this.awaitingEarly.get(id);

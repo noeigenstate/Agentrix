@@ -29,8 +29,14 @@ function takeOwnerSubmission(session, body, at, preview = false) {
 
 function mergeInputReceipt(entry, receipt) {
   if (!receipt || receipt.body !== entry.body || receipt.provider_session_id !== entry.provider_session_id) return entry;
-  // A system receipt already names the notice. Reuse that entry verbatim when its transcript arrives.
-  if (receipt.speaker_kind === 'system') return receipt;
+  if (receipt.speaker_kind === 'system') {
+    if (entry.speaker_kind === 'owner') return entry;
+    // Claude terminal restore needs the transcript ID recorded too, so another history read can find it.
+    if (entry.id.startsWith('terminal-in:claude:') && receipt.id.startsWith('input-receipt:claude-terminal:')) {
+      return { ...entry, ...inputFields('system'), provenance: receipt.provenance, provisional_id: receipt.id };
+    }
+    return receipt;
+  }
   if (entry.speaker_kind === 'system' && receipt.speaker_kind === 'owner') return entry;
   const source = receipt.speaker_kind === 'owner' ? receipt : entry;
   return { ...entry, ...inputFields(source.speaker_kind), provenance: source.provenance, provisional_id: receipt.id };

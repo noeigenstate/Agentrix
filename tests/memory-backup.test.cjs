@@ -183,12 +183,15 @@ test('reused recovery sequences move unresolved writes aside without losing them
   assert.equal(rebuilt.pendingFailed, 0);
   using restored = openMemoryDb(filename);
   assert.equal(restored.prepare('SELECT task_id FROM runs WHERE id=?').get(run.run_id).task_id, run.task_id);
-  assert.ok(restored.prepare('SELECT 1 FROM memory_writes WHERE id=?').get(id));
+  const receipt = restored.prepare('SELECT seq FROM memory_writes WHERE id=?').get(id);
+  assert.ok(receipt);
+  const archived = path.join(recovery, String(receipt.seq).padStart(16, '0') + '-' + path.basename(pending));
+  assert.equal(fs.existsSync(path.join(orphaned, stale)), false);
   await exportBackupJsonl(restored);
-  assert.equal(fs.existsSync(path.join(orphaned, stale)), true);
+  assert.deepEqual(fs.readFileSync(archived), evidence);
   timeline(createMemoryWriter(restored), 'three', 'One more distinct snapshot');
   await exportBackupJsonl(restored);
-  assert.equal(fs.existsSync(path.join(orphaned, stale)), false);
+  assert.equal(fs.existsSync(archived), false);
 });
 
 test('corrupt databases rebuild from the previous backup plus committed and pending writes', async t => {

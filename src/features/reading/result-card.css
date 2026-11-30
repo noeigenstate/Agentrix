@@ -1,19 +1,22 @@
 /* The latest finished round: a status row above its result and a row of quiet buttons under it. No card, no border: they start on the reply text's edge (--turn-pad)
    and end on the composer's right edge (--reading-inset), so the round's result reads as the focus by its size and its place, not by a frame. */
-.result-status, .result-evidence, .result-actions { box-sizing: border-box; padding-left: var(--turn-pad); padding-right: var(--reading-inset); }
-.reading-turn-item-body:has(> .result-status), .result-block { display: flex; flex-direction: column; gap: 12px; }
-.reading-turn-item-body:has(> .result-status) > time { padding-left: var(--turn-pad); }
+.result-sub, .result-evidence, .result-actions { box-sizing: border-box; padding-left: var(--turn-pad); padding-right: var(--reading-inset); }
+.reading-turn-item-body:has(> .reply-quote), .result-block { display: flex; flex-direction: column; gap: 12px; }
 
-/* Level 1: what was done. */
-.result-status { container-type: inline-size; display: grid; grid-template-columns: 20px minmax(0, 1fr) 32px; column-gap: 12px; align-items: start; }
-.result-state { margin-top: 2px; color: var(--success); }
+/* Level 1: how the round ended, in the speaker's name line in place of its time: one line, cut before it wraps, the duration the first to go (under 300px). */
+.reading-step-head:has(> .result-status) { container-type: inline-size; }
+.result-status { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; font: 400 calc(12px * var(--reading-text))/1.4 var(--font-ui);
+  color: var(--text-2); white-space: nowrap; }
+.result-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.result-state { flex: none; color: var(--success); }
 .result-status.is-failed .result-state { color: var(--danger); }
-.result-heading { min-width: 0; }
-.result-title { display: flex; min-width: 0; margin: 0; font: 600 calc(16px * var(--reading-text))/24px var(--font-ui); color: var(--text-1); white-space: nowrap; }
-.result-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.result-title > b { flex: none; font-weight: inherit; }
-.result-sub { margin: 2px 0 0; font: 400 calc(12px * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
-.result-more { position: relative; top: -4px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--text-2); cursor: pointer; }
+.result-status.is-stopped .result-state { color: var(--text-3); }
+.result-status.is-running > .reading-step-state { width: 16px; height: 16px; }
+.result-sub { margin: 0; font: 400 calc(12px * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
+/* The step a failed round ended on and why, in an error well where the answer would be (a well: the app colour, a divider edge, radius 12). */
+.result-failure { margin: 0 var(--reading-inset) 0 var(--turn-pad); padding: 8px 12px; border: 1px solid var(--divider); border-radius: 12px; background: var(--bg-app);
+  font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }
+.result-more { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--text-2); cursor: pointer; }
 .result-more:hover, .result-more[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-1); }
 @container (max-width: 300px) { .result-took { display: none; } }
 .result-menu { position: fixed; z-index: 500; width: 224px; }

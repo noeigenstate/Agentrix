@@ -9,8 +9,9 @@ function lastWhere<T>(items: readonly T[], test: (item: T) => unknown): T | unde
   for (let index = items.length - 1; index >= 0; index--) if (test(items[index])) return items[index];
 }
 // The last thing you asked: an answer you gave the agent's question and a message still queued do not start a round.
+const asked = (entry: ConversationEntry) => entry.role === 'user' && !entry.answer && !entry.queued;
 function startOf(entries: readonly ConversationEntry[]) {
-  for (let index = entries.length - 1; index >= 0; index--) if (entries[index].role === 'user' && !entries[index].answer && !entries[index].queued) return index;
+  for (let index = entries.length - 1; index >= 0; index--) if (asked(entries[index])) return index;
   return -1;
 }
 // A step whose end its source could not confirm (a native session's "unknown": a lost frame, a "!" command of uncertain result) is neither done nor failed.
@@ -37,17 +38,35 @@ export type RoundCheck = { id: string; phrase: string; target: string; done: boo
 // how long the round took in milliseconds, the spend and the tokens as text, and the sentence for a round that did not complete. A fact the source did
 // not give is absent, never zero.
 export type ResultFacts = { durationMs?: number | null; spend?: string; tokens?: string; message?: string };
+// A message the round answers, as its record has it: the owner's, Agentrix's notice or a planner's (sender), with its pictures. inserted: sent while the round ran.
+export type RoundAsk = { id: string; text: string; images?: string[]; imagesOmitted?: boolean; at: number; sender?: ConversationEntry['sender']; inserted: boolean };
+// The messages since the last answer in words, oldest first: a message sent while the agent still worked joins the round it went into. Without a turn end in
+// the records, an answer in words is taken as the end of the round before, so an earlier round's message is never quoted as this one's.
+function asksOf(entries: readonly ConversationEntry[], start: number): RoundAsk[] {
+  const found = [start];
+  for (let index = start - 1; index >= 0 && !(entries[index].role === 'assistant' && entries[index].text); index--) if (asked(entries[index])) found.unshift(index);
+  return found.map((index, order) => {
+    const { id, text = '', images, at, sender } = entries[index], omitted = (entries[index] as { imagesOmitted?: boolean }).imagesOmitted;
+    return { id, text, ...(images ? { images } : {}), ...(omitted ? { imagesOmitted: true } : {}), at, ...(sender ? { sender } : {}), inserted: order > 0 };
+  });
+}
 export type LatestResult = {
   kind: ResultKind;
   // The entry the status row stands over and the actions under: the picture, the last reply, or the step the round ended on.
   anchor: string;
   request: string; startedAt: number; endedAt: number;
+  asks: RoundAsk[];
   reply: string; written: string[]; checks: RoundCheck[];
   picture: { path: string; prompt: string } | null;
   // What stopped a failed round: the step's target.
   failure: string;
+  // The step a failed round ended on, with the first line it printed: the conversation shows no step, so the result says it.
+  failedStep?: { target: string; reason: string };
   facts?: ResultFacts;
 };
+
+// The first line a step printed, cut to one short sentence: why it failed.
+export const failureReason = (output: string) => { const line = output.split(/\r?\n/).find(row => row.trim())?.trim() || ''; return line.length > 140 ? `${line.slice(0, 139)}…` : line; };
 
 // The latest round, once it has ended: its kind and what it left. Null while the agent works or waits (nothing to hand
 // in yet), and for a round that left neither a reply, a picture nor files. Only this round carries the result card.
@@ -61,21 +80,19 @@ export function latestResult(entries: readonly ConversationEntry[], { idle, inte
   const tools = round.filter(entry => entry.tool);
   const reply = replyOf(round);
   const base = {
-    request: entries[start].text ?? '', startedAt: entries[start].at, endedAt: last.at, reply: reply?.text ?? '', written: writtenBy(round),
+    request: entries[start].text ?? '', startedAt: entries[start].at, endedAt: last.at, asks: asksOf(entries, start), reply: reply?.text ?? '', written: writtenBy(round),
     checks: tools.filter(entry => entry.tool!.kind === 'command' && entry.tool!.phrase && CHECKS.has(entry.tool!.phrase))
       .map(({ id, tool }) => ({ id, phrase: tool!.phrase!, target: tool!.target, done: tool!.done, failed: tool!.failed, ...(unconfirmed(tool) ? { unconfirmed: true } : {}) })),
     ...(facts ? { facts } : {}),
   };
-  const failure = stopped ? '' : last.tool?.failed ? last.tool.target : reported;
-  if (interrupted || failure) return { ...base, kind: 'failed', anchor: last.id, picture: null, failure };
+  const failedStep = !stopped && last.tool?.failed ? { target: last.tool.target, reason: failureReason(last.tool.output || '') } : null;
+  const failure = failedStep?.target ?? (stopped ? '' : reported);
+  if (interrupted || failure) return { ...base, kind: 'failed', anchor: last.id, picture: null, failure, ...(failedStep ? { failedStep } : {}) };
   const drawn = lastWhere(round, entry => entry.generated && entry.images?.[0]);
   if (drawn) return { ...base, kind: 'picture', anchor: drawn.id, picture: drawn.generated!, failure: '' };
   if (base.written.length) return { ...base, kind: 'code', anchor: last.id, picture: null, failure: '' };
   return reply ? { ...base, kind: 'text', anchor: reply.id, picture: null, failure: '' } : null;
 }
-
-// The status row's title when the task has none of its own: what the round did, never a copy of your message above it.
-export const FALLBACK_TITLES: Record<ResultKind, string> = { picture: '生成图片', code: '修改代码', text: '回答问题', failed: '执行任务' };
 
 export type ResultAction = 'enlarge' | 'save' | 'open' | 'continue' | 'ask' | 'copy' | 'retry';
 // The buttons under a result, in order, and which of them can act now. A picture an SSH agent drew is saved after it is

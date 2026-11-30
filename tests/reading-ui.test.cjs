@@ -35,6 +35,9 @@ const fakeChoice = () => ({
 });
 
 // Transpile only these UI modules. No Electron, DOM, terminal or production parser is started.
+// The project's team, for tests that drive the feed's hooks by hand: they replace the module whose hook reads it (src/shared/useSeatNames.ts).
+const noTeam = { './useSeatNames.ts': { useSeatNames: () => new Map(), useTeam: () => ({ names: new Map(), conductor: false, lead: null }) } };
+
 function loadUI(name, overrides = {}) {
   const filename = path.join(__dirname, '..', 'src', name);
   const mod = new Module(filename, module);
@@ -60,8 +63,8 @@ function loadUI(name, overrides = {}) {
     if (key === './PathText') return { PathText: ({ text }) => text };
     if (key === './useReadingPaths') return { useReadingPaths: () => ({ ref: (overrides.react || React).useRef(null) }) };
     if (key === './ReadingTerminalPopup') return { ReadingTerminalPopup: function ReadingTerminalPopup() { return null; } };
-    if (key === './ReadingSignIn') return { ReadingSignIn: () => null };
     if (key === './AgentCommandRun') return { AgentCommandRun: () => null };
+    if (key === './CliNotice') return loadUI('features/reading/CliNotice.tsx', overrides);
     if (key === './Markdown') return loadUI('features/reading/Markdown.tsx', overrides);
     if (key === './composer-hints') return loadUI('features/reading/composer-hints.ts', overrides);
     if (key === './ConversationFeed') return loadUI('features/reading/ConversationFeed.tsx', overrides);
@@ -80,6 +83,10 @@ function loadUI(name, overrides = {}) {
     if (key === './WaitingCard') return loadUI('features/reading/WaitingCard.tsx');
     if (key === './Timeline') return loadUI('features/reading/Timeline.tsx');
     if (key === './ResultCard') return loadUI('features/reading/ResultCard.tsx');
+    if (key === './ReplyQuote') return loadUI('features/reading/ReplyQuote.tsx', overrides);
+    if (key === './user-speaker.ts') return loadUI('features/reading/user-speaker.ts', overrides);
+    // No team unless a test gives one: the views here are driven by hand, and the team's own reads are tests/speaker-names.test.cjs's.
+    if (key === './useSeatNames.ts') return noTeam[key];
     if (key === './result-round') return require('../src/features/reading/result-round.ts');
     if (key === './typing') return require('../src/features/reading/typing.ts');
     if (key === './image-thumbnail') return require('../src/shared/image-thumbnail.ts');
@@ -180,7 +187,7 @@ test('only a focused project with the activity toggle off omits the header actio
     const nodes = h.render(), visible = !focused || activityOpen;
     const label = `${width}px, focused=${focused}, activityOpen=${activityOpen}`;
     assert.equal(nodes.some(node => node.props.className?.startsWith('status-badge')), visible, `status: ${label}`);
-    // The terminal / reading switch is in the title bar of the expanded project (ModeSwitch), never in a card header.
+    // There is no terminal / reading switch anywhere: a conversation pane always reads.
     assert.equal(nodes.some(node => node.props.label === '切换到终端' || node.props.label === '阅读视图：按文档排版显示对话'), false, `no mode toggle: ${label}`);
     assert.equal(nodes.some(node => node.props.className === 'panel-menu-anchor'), visible, `more menu: ${label}`);
     assert.equal(nodes.find(node => node.props.className === 'panel-name').props.children[0].props.children, 'Example');
@@ -895,6 +902,33 @@ for (const agent of ['claude', 'codex']) {
     assert.deepEqual(h.pasted.map(item => item.text), ['> earlier reply\n\n@src/main.ts please fix']);
   });
 
+  test(agent + ': @ a member goes to main’s room at once while the lead works, never to the terminal; a refusal brings back the words, the mark and the quote', async t => {
+    let mention, answer = { ok: true, value: { messageId: 'm1', deliveries: [{ target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' }] } };
+    const h = workingComposerHarness(t, agent, { './useMentions': { useMentions: options => { mention = options; return { open: false, keys: () => false }; } },
+      './PendingPromptEntries': { withRoomSent: (inserts, messages) => [...inserts, ...messages.map(message => ({ key: message.id, at: message.at }))] } });
+    const talks = [], errors = [], backend = { seat: 'backend', name: '后端', model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription' };
+    // Its own terminal: the bubbles sent from a terminal's box outlive the view, and no other test's view is to show them.
+    h.props.onError = message => errors.push(message); h.props.terminal.id = 'room-talk-' + agent; h.render();
+    window.agentrix.room = { send: async (...args) => { talks.push(args); return answer; } };
+    const marks = () => mention.targets.map(target => target.seat), bubbles = () => elements(h.tree()).find(element => element.props.inserts).props.inserts;
+    mention.onTargets([backend]); h.render();
+    assert.deepEqual(marks(), ['backend']); assert.deepEqual(elements(h.tree()).find(element => element.props.onRemove && element.props.targets)?.props.targets, [backend]);
+    h.edit('check the API'); h.press('Enter'); await h.tick(0);
+    assert.deepEqual(talks, [['project', h.props.terminal.id, { text: 'check the API', images: undefined, targets: [{ seat: 'backend' }] }]], 'sent at once while the lead works');
+    assert.deepEqual([h.pasted, h.written, h.node.value, marks()], [[], [], '', []], 'nothing is typed into the lead’s terminal');
+    assert.equal(bubbles().filter(insert => insert.key.startsWith('room-')).length, 1, 'the bubble joins the conversation by time');
+
+    answer = { ok: false, error: 'room closed' };
+    mention.onTargets([backend]); h.render();
+    elements(h.tree()).find(element => element.props.value?.quote).props.value.quote.pick(agent, 'earlier reply'); h.render();
+    h.edit('again'); h.press('Enter'); await h.tick(0);
+    assert.equal(talks.at(-1)[2].text, '> earlier reply\n\nagain');
+    assert.deepEqual([h.node.value, marks(), errors], ['again', ['backend'], ['room closed']]);
+    assert.equal(elements(h.tree()).find(element => element.type?.name === 'QuoteChip').props.quote.excerpt, 'earlier reply');
+    mention.onTargets([]); h.render(); h.edit('/status'); h.edit('to the lead'); h.press('Enter'); await h.tick(0);
+    assert.deepEqual([talks.length, h.pasted.map(item => item.text)], [2, ['> earlier reply\n\nto the lead']], 'without a mark it goes to the lead as before');
+  });
+
   for (const retain of [false, true]) test(`${agent}: a queued message with ${retain ? 'retained' : 'cleared'} CLI input never retries automatically and survives the next idle send`, async t => {
     const h = workingComposerHarness(t, agent); h.view.retain = retain;
     const errors = []; h.props.onError = error => errors.push(error);
@@ -1287,7 +1321,8 @@ test('the outbox says why it waits', async t => {
     const pending = elements(h.tree()).find(node => node.props.queued);
     const { PendingPromptEntries } = loadUI('features/reading/PendingPromptEntries.tsx', { dompurify: { default: () => ({ sanitize: html => html }) } });
     const html = renderToStaticMarkup(React.createElement(PendingPromptEntries, pending.props));
-    assert.match(html, /Claude Code has queued this message and will read it after the current work\./);
+    assert.match(html, /Delivered: it reads this after the current work\./);
+    assert.doesNotMatch(html, /Claude Code/, 'the conversation names no CLI');
   });
   await t.test('receipt_missing', async t => {
     const h = workingComposerHarness(t, 'claude');
@@ -1445,6 +1480,22 @@ test('dictation inserts at the end and focuses the box when it had no focus', as
   await h.tick(2000); assert.deepEqual(h.pasted, []);
 });
 
+// The room's history (src/features/room): drawn once, first in the scroll and before the conversation, loaded apart, and held while the view's own
+// earlier pages are still to come.
+test('the reading view draws the room once at the top of its scroll, before its own conversation', t => {
+  const h = dictationHarness(t), all = elements(h.tree());
+  const scroll = all.find(node => node.props?.className === 'reading-scroll'), [first] = React.Children.toArray(scroll.props.children);
+  const rooms = all.filter(node => node.props?.scroller);
+  assert.equal(rooms.length, 1, 'one room per pane');
+  assert.equal(first.type, React.Suspense, 'loaded apart: the new session is never kept waiting');
+  assert.equal(first.props.children, rooms[0]);
+  assert.deepEqual([rooms[0].props.scroller, rooms[0].props.terminalId], [scroll.props.ref, h.props.terminal.id]);
+  assert.ok(Object.hasOwn(rooms[0].props, 'held'), 'the view’s own earlier pages hold the room back');
+  const live = all.filter(node => node.props?.onInserts);
+  assert.equal(live.length, 1, 'the room’s live items come from one source, loaded apart');
+  assert.equal(all.find(node => node.props?.inserts !== undefined && node.props.entries).props.inserts.length, 0, 'the conversation takes them as its inserts');
+});
+
 test('reading routing commands show a notice and never enter the PTY or outbox', async t => {
   const h = workingComposerHarness(t, 'claude'), requests = [], info = { roles: [] };
   window.agentrix.routingSeats = async () => info;
@@ -1495,7 +1546,7 @@ function readingMode(overrides = {}) {
   return loadUI('features/reading/reading-mode.ts', { react: { useSyncExternalStore: (_subscribe, snapshot) => snapshot() }, ...overrides });
 }
 const terminal = (id, needsInput = 'Allow command?') => ({ id, sessionId: 'session', cliActive: true, needsInput });
-const isReading = (mode, value) => mode.readingShown(value, mode.useTerminalChoice());
+const isReading = (mode, value) => mode.readingShown(value, mode.useRawTerminals());
 
 test('terminal screen callbacks return an automatic raw handoff immediately without another host update', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1506,7 +1557,7 @@ test('terminal screen callbacks return an automatic raw handoff immediately with
   rows = composerRows('codex'); notify();
   assert.equal(isReading(mode, value), true);
   assert.equal(value.needsInput, 'Allow command?', 'the stale host notice did not need to change');
-  mode.setReading(value.id, false); notify(); assert.equal(isReading(mode, value), false, 'manual raw selection remains the owner choice');
+  assert.equal(mode.setReading, undefined, 'there is no manual choice of view');
 });
 
 test('removed terminals release reading monitors and handoff timers without a final exit event', t => {
@@ -1572,23 +1623,33 @@ test('permission notice clearing or agent exit cancels its timeout', t => {
   assert.equal(isReading(mode, value), true);
 });
 
-test('one automatic handoff per notice and manual toggles cancel automatic return', t => {
+test('one automatic handoff per notice, and the reading view returns by itself when it ends or the agent exits', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const mode = readingMode(), value = terminal('manual');
+  const mode = readingMode(), value = terminal('automatic');
   mode.syncReading(value); t.mock.timers.tick(1500); assert.equal(isReading(mode, value), false);
-  mode.setReading(value.id, true); mode.syncReading(value); t.mock.timers.tick(1500);
-  assert.equal(isReading(mode, value), true);
-  mode.syncReading(terminal(value.id, null)); mode.syncReading(value); t.mock.timers.tick(1500);
-  mode.setReading(value.id, false); mode.syncReading(terminal(value.id, null));
-  assert.equal(isReading(mode, value), false);
+  mode.syncReading(value); t.mock.timers.tick(1500); assert.equal(isReading(mode, value), false, 'the same notice hands off once');
+  mode.syncReading(terminal(value.id, null)); assert.equal(isReading(mode, value), true, 'the notice ended: back without a click');
+  mode.syncReading(value); t.mock.timers.tick(1500); assert.equal(isReading(mode, value), false, 'a new notice gets its own handoff');
   mode.agentExited({ ...value, cliActive: false }); assert.equal(isReading(mode, value), true);
 });
 
-test('manual choice during the delay cancels the pending handoff', t => {
+test('the owner’s own terminal never reads and never hands off, whatever its CLI waits on', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const mode = readingMode(), value = terminal('manual-delay');
-  mode.syncReading(value); mode.setReading(value.id, false); mode.setReading(value.id, true); t.mock.timers.tick(1500);
-  assert.equal(isReading(mode, value), true);
+  const mode = readingMode(), value = { ...terminal('owner-shell'), agent: 'claude', ownerShell: true };
+  assert.equal(isReading(mode, value), false);
+  mode.syncReading(value); t.mock.timers.tick(5000);
+  assert.deepEqual(mode.useRawTerminals(), [], 'nothing to hand off: it shows its terminal already');
+  assert.equal(isReading(mode, { ...value, readingHistory: { key: 'k', agent: 'claude', threadId: 't' } }), false);
+});
+
+test('the decision page asks a terminal’s reading view for its terminal popup by terminal id', t => {
+  const before = global.window, seen = [];
+  global.window = { dispatchEvent: event => seen.push([event.type, event.detail]) };
+  global.CustomEvent ??= class extends Event { constructor(type, init) { super(type); this.detail = init?.detail; } };
+  t.after(() => { global.window = before; });
+  const mode = readingMode();
+  mode.showTerminal('decision-terminal');
+  assert.deepEqual(seen, [[mode.SHOW_TERMINAL_EVENT, { terminalId: 'decision-terminal' }]]);
 });
 
 test('choice visibility and handoff timers are isolated per terminal', t => {
@@ -1604,12 +1665,10 @@ test('reading view requires an active agent and a live terminal session', () => 
   assert.equal(mode.readingShown({ ...value, sessionId: null }, []), false);
 });
 
-test('an identity-checked restored history may show before the CLI, respects raw choice and disappears when unbound', () => {
+test('an identity-checked restored history may show before the CLI and disappears when unbound', () => {
   const mode = readingMode(), value = { ...terminal('restored-preview', null), sessionId: null, cliActive: false,
     readingHistory: { key: 'checked-session', agent: 'claude', threadId: 'restored' } };
   assert.equal(isReading(mode, value), true);
-  mode.setReading(value.id, false); assert.equal(isReading(mode, value), false);
-  mode.setReading(value.id, true); assert.equal(isReading(mode, value), true);
   assert.equal(isReading(mode, { ...value, readingHistory: null }), false);
 });
 
@@ -1706,7 +1765,7 @@ for (const type of ['input', 'textarea', 'select', 'contenteditable']) test('a d
   assert.deepEqual(h.writes, []); assert.deepEqual(h.pastes, []);
 });
 
-test('the terminal surface follows reading intent even before the reading subtree exists, and respects raw choice', () => {
+test('the terminal surface follows reading intent even before the reading subtree exists, and the owner’s terminal stays a terminal', () => {
   const mode = readingMode(), value = { ...terminal('surface', null), title: 'Terminal', status: 'shell' };
   const { ProjectTerminals } = loadUI('features/terminal/ProjectTerminals.tsx', {
     './reading-mode': mode,
@@ -1714,7 +1773,7 @@ test('the terminal surface follows reading intent even before the reading subtre
     './native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} },
     './ReadingView': { ReadingView: () => null },
     './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: props => React.createElement('div', { className: 'terminal-host', 'data-focused': props.focused }) },
-    './AgentLauncher': { AgentLauncher: () => null }, './VoiceButton': { VoiceButton: () => null },
+    './LeadStart': { LeadStart: () => null }, './VoiceButton': { VoiceButton: () => null },
     './useProjectReorder': { useReorder: () => ({}) },
   });
   const render = terminal => renderToStaticMarkup(React.createElement(ProjectTerminals, {
@@ -1724,8 +1783,7 @@ test('the terminal surface follows reading intent even before the reading subtre
   assert.match(starting, /data-reading="true"/); assert.match(starting, /data-focused="false"/);
   const reading = render(value);
   assert.match(reading, /data-reading="true"/); assert.doesNotMatch(reading, /class="reading-view"/);
-  mode.setReading(value.id, false);
-  const raw = render(value);
+  const raw = render({ ...value, ownerShell: true });
   assert.match(raw, /data-reading="false"/); assert.match(raw, /data-focused="true"/);
   assert.match(render({ ...value, cliActive: false }), /data-reading="false"/, 'ordinary shells remain visible');
 });
@@ -1737,7 +1795,7 @@ test('the terminal grid forwards project visibility to the reader without focusi
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
     './native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} },
     './ReadingView': { ReadingView: props => { seen.push(props); return null; } }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: () => null },
-    './AgentLauncher': { AgentLauncher: () => null }, './useProjectReorder': { useReorder: () => ({}) },
+    './LeadStart': { LeadStart: () => null }, './useProjectReorder': { useReorder: () => ({}) },
   });
   for (const visible of [false, true]) {
     renderToStaticMarkup(React.createElement(ProjectTerminals, { project: { id: 'project', name: 'Project', terminals: [value] },
@@ -1751,7 +1809,7 @@ test('a restored preview and live splits keep the same order and fallback select
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
     './native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} },
     './reading-mode': mode, './ReadingView': { ReadingView: () => null }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: () => null },
-    './AgentLauncher': { AgentLauncher: () => null }, './useProjectReorder': { useReorder: () => ({}) },
+    './LeadStart': { LeadStart: () => null }, './useProjectReorder': { useReorder: () => ({}) },
   });
   const first = { ...terminal('preview', null), title: 'Preview', cliActive: false, sessionId: null, readingHistory: { key: 'preview-key', agent: 'codex', threadId: 'saved' } };
   const second = { ...terminal('live', null), title: 'Live' };
@@ -1938,7 +1996,7 @@ const timelineSections = html => html.split(/(?=<div class="reading-step is-)/).
 const readingEntry = (id, role, minute, extra = {}) => ({ id, role, at: new Date(2026, 9, 17, 16, minute).getTime(), ...extra });
 const readingTool = (id, minute, extra = {}) => readingEntry(id, 'tool', minute, { tool: { kind: 'command', tool: 'shell', target: id, done: true, failed: false, ...extra } });
 
-test('Claude and Codex render user and agent parents with ordered child replies, leading tools and tools-only turns', t => {
+test('the main conversation is the agents’ words and what they made: no tool step, group or time of a step, and the files they wrote stay', t => {
   const { state, render } = readingHarness(t, [
     readingEntry('u1', 'user', 10, { text: 'first prompt' }), readingTool('skill', 11, { kind: 'skill' }),
     readingEntry('a1', 'assistant', 12, { text: 'first reply' }), readingEntry('a2', 'assistant', 13, { text: 'second reply' }),
@@ -1954,24 +2012,27 @@ test('Claude and Codex render user and agent parents with ordered child replies,
     assert.match(html, /class="reading-content conversation-feed"[^>]*><div class="reading-step is-user/, 'the feed preserves direct rail children');
     assert.deepEqual(sections.map(section => section.match(/reading-step is-(\w+)/)[1]), ['user', 'agent', 'user', 'agent']);
     assert.equal((html.match(/class="reading-node"/g) || []).length, 4);
-    assert.equal((html.match(/class="reading-turn-tools/g) || []).length, 3);
+    assert.doesNotMatch(html, /reading-tools|reading-turn-tools/, 'no group of steps and nothing to unfold');
     assert.equal((html.match(/class="reading-assistant /g) || []).length, 3);
     assert.equal((html.match(new RegExp(`<b class="reading-step-label">${agent === 'claude' ? 'Claude Code' : 'Codex'}</b>`, 'g')) || []).length, 2);
-    assert.deepEqual([...sections[1].matchAll(/class="reading-turn-(tools|message)/g)].map(match => match[1]), ['tools', 'message', 'message', 'tools', 'message']);
+    assert.deepEqual([...sections[1].matchAll(/class="reading-turn-(tools|message)/g)].map(match => match[1]), ['message', 'message', 'message']);
     assert.match(sections[1], /first reply[\s\S]*second reply[\s\S]*third reply/);
-    for (const minute of [10, 11, 12, 13, 14, 15, 16, 17]) {
-      assert.ok(html.includes(`dateTime="${new Date(2026, 9, 17, 16, minute).toISOString()}"`));
-    }
-    assert.match(sections[3], /is-running/); assert.match(sections[3], /has-failed/);
-    assert.match(sections[3], /aria-expanded="true"/); assert.match(sections[3], /reading-tools-tree/);
-    assert.match(sections[3], /failed command/); assert.match(sections[3], /still processing/);
-    assert.match(sections[3], /class="file-cards">report.md/);
+    for (const minute of [10, 12, 13, 15, 16]) assert.ok(html.includes(`dateTime="${new Date(2026, 9, 17, 16, minute).toISOString()}"`));
+    for (const minute of [11, 14]) assert.ok(!html.includes(`dateTime="${new Date(2026, 9, 17, 16, minute).toISOString()}"`), 'a step has no time of its own, nor gives one to the name line');
+    assert.match(sections[3], /<span class="result-status[^"]*" role="status"[^>]*title="Started 16:16"/, 'the latest round’s name line tells its end; when it was asked is the tooltip');
+    assert.doesNotMatch(sections[3], /failed command|still processing|skill|cmd/, 'what a step did is the agent’s work, not the conversation');
+    assert.match(sections[3], /class="reading-produced"><div class="file-cards">report.md/, 'a document the round wrote is part of its answer');
+    assert.ok(sections[3].indexOf('report.md') < sections[3].indexOf('class="result-actions"'));
   }
 });
 
 test('a sub-agent step names its role on one line with an ellipsis and the whole role in its title, never broken letter by letter', t => {
-  const { render } = readingHarness(t, [readingEntry('u1', 'user', 10, { text: 'go' }), readingTool('检查现有测试覆盖', 11, { kind: 'agent', tool: 'Task', done: false, detail: 'general-purpose' })]);
-  const html = render();
+  readingHarness(t);
+  const { ConversationFeed } = loadUI('features/reading/ConversationFeed.tsx', { './action-text': { stepVerb: step => step.kind }, './Markdown': { Markdown: ({ text }) => text },
+    './FileCards': { FileCards: () => null, previewable: () => false } });
+  const entries = [readingEntry('u1', 'user', 10, { text: 'go' }), readingTool('检查现有测试覆盖', 11, { kind: 'agent', tool: 'Task', done: false, detail: 'general-purpose' })];
+  // A split: a feed with no reader around it keeps the steps.
+  const html = renderToStaticMarkup(React.createElement(ConversationFeed, { entries, agent: 'claude', projectId: 'p', live: true, onError: assert.fail }));
   assert.match(html, /<li class="[^"]*reading-tool-agent"[^>]*>[\s\S]*<small title="general-purpose">general-purpose<\/small>/);
   const flow = readCss('src/features/reading/reading-flow.css');
   assertRule(flow, '.reading-tools-tree li.reading-tool-agent > small', { overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' });
@@ -1981,8 +2042,9 @@ test('live thinking and confirmation stay inside the latest agent, including a t
   const { state, render } = readingHarness(t, [readingTool('leading', 11)]);
   state.terminal.codexActivity = 'working';
   let sections = timelineSections(render());
-  assert.equal(sections.length, 1); assert.match(sections[0], /reading-turn-tools[\s\S]*role="status"/);
-  assert.match(sections[0], /Codex is thinking/);
+  assert.equal(sections.length, 1); assert.match(sections[0], /role="status"/); assert.doesNotMatch(sections[0], /reading-tools|leading/, 'only the line that says what it does');
+  assert.match(sections[0], /<b class="reading-step-label">[^<]*<\/b>[\s\S]*Thinking…/);
+  assert.doesNotMatch(sections[0], /Codex is thinking/, 'the line says what happens; its head says who');
   state.terminal.needsInput = 'confirm this command';
   sections = timelineSections(render());
   assert.equal(sections.length, 1); assert.match(sections[0], /confirm this command/);
@@ -1991,10 +2053,12 @@ test('live thinking and confirmation stay inside the latest agent, including a t
   assert.deepEqual(sections.map(section => section.match(/reading-step is-(\w+)/)[1]), ['user', 'agent']);
   state.entries = [readingTool('failed only', 13, { failed: true })];
   state.terminal.codexActivity = 'idle'; state.terminal.needsInput = null;
+  assert.deepEqual(timelineSections(render()), [], 'steps alone, with no round they end, leave nothing to read');
+  state.entries = [readingEntry('ask', 'user', 12, { text: 'run it' }), readingTool('failed only', 13, { failed: true })];
   sections = timelineSections(render());
-  assert.equal(sections.length, 1); assert.match(sections[0], /class="reading-step is-agent is-codex is-failed is-latest"/);
-  assert.match(sections[0], /reading-turn-tools is-failed/); assert.match(sections[0], /aria-expanded="false"/);
-  assert.doesNotMatch(sections[0], /reading-tools-tree|role="status"/);
+  assert.equal(sections.length, 2); assert.match(sections[1], /class="reading-step is-agent is-codex is-failed is-latest"/);
+  assert.doesNotMatch(sections[1], /reading-tools/);
+  assert.match(sections[1], /<p class="result-failure" role="note">failed only failed<\/p>/, 'the step that stopped the round is its failure, said where the answer would be');
 });
 
 test('pending users retain their cards and a new sending prompt separates live agent turns; queued users wait after the active agent', t => {
@@ -2036,7 +2100,7 @@ test('Claude assistant text renders between tool calls as transcript blocks arri
     const arrived = blocks.slice(0, index + 1);
     assert.deepEqual(state.entries.map(entry => entry.role), arrived.map(item => item.type === 'text' ? 'assistant' : 'tool'));
     assert.deepEqual(html.match(/(?:FIRST|MIDDLE|FINAL)_VISIBLE_REPLY/g), arrived.filter(item => item.type === 'text').map(item => item.text));
-    if (block.type === 'tool_use') assert.ok(html.includes(block.input.file_path));
+    if (block.type === 'tool_use') assert.ok(!html.includes(block.input.file_path), 'a step between the words is not drawn');
   }
 });
 
@@ -2194,12 +2258,13 @@ test('a queue receipt removes the stale card and keeps message order, while a wi
   state.terminal.agent = 'claude'; state.terminal.codexActivity = 'idle'; state.terminal.taskTitle = 'A task';
   const html = render();
   assert.doesNotMatch(html, /is-queued|WITHDRAWN_SEND/);
-  assert.equal((html.match(/TAKEN_UP_WITHOUT_REMOVE/g) || []).length, 1);
+  assert.equal((html.match(/TAKEN_UP_WITHOUT_REMOVE/g) || []).length, 2, 'once in its bubble, once quoted above the answer');
+  assert.match(html, /class="reply-quote-text"[^>]*><span>TAKEN_UP_WITHOUT_REMOVE<\/span>/);
   assert.ok(html.indexOf('active reply') < html.indexOf('TAKEN_UP_WITHOUT_REMOVE'));
   assert.ok(html.indexOf('TAKEN_UP_WITHOUT_REMOVE') < html.indexOf('worked on it'));
 });
 
-test('an expanded visible tool group keeps its component state through rolling eviction and snapshot refreshes', t => {
+test('an expanded "!" card keeps its component state through rolling eviction and snapshot refreshes', t => {
   const { applyConversationPacket } = require('../src/features/reading/conversation-buffer.ts');
   // Retain hook state at React's keyed ancestry, so a changed parent or child key resets ToolGroup's open state.
   const instances = new Map(); let slots, cursor, decorations = null;
@@ -2209,10 +2274,11 @@ test('an expanded visible tool group keeps its component state through rolling e
     useMemo(make) { return make(); }, useContext() { return decorations; }, useEffect() {}, useLayoutEffect() {},
   };
   const run = (key, component, props) => { if (!instances.has(key)) instances.set(key, []); slots = instances.get(key); cursor = 0; return component(props); };
-  const initial = Array.from({ length: 400 }, (_, index) => index === 398 ? readingTool('visible-tool', 10) : readingEntry('a' + index, 'assistant', 9, { text: 'reply' }));
+  const initial = Array.from({ length: 400 }, (_, index) => index === 398 ? readingTool('shell:visible-tool', 10) : readingEntry('a' + index, 'assistant', 9, { text: 'reply' }));
   const tail = require('../src/features/reading/useVisibleTail.ts');
   let count = 40;
-  const { state, ReadingView } = readingHarness(t, applyConversationPacket([], { list: initial }), { react: hooks, './useVisibleTail': { ...tail, useVisibleTail: grouped => tail.visibleTail(grouped, count) } });
+  const { state, ReadingView } = readingHarness(t, applyConversationPacket([], { list: initial }), { react: hooks, ...noTeam,
+    './useVisibleTail': { ...tail, useVisibleTail: grouped => tail.visibleTail(grouped, count) } });
   const props = { projectId: 'project', terminal: state.terminal, autoFocus: false, onShowTerminal() {}, onError() {}, onOpenLink() {} };
   const group = () => {
     const root = run('root', ReadingView, props); let found;
@@ -2221,7 +2287,7 @@ test('an expanded visible tool group keeps its component state through rolling e
       if (Array.isArray(node)) { node.forEach(child => visit(child, path)); return; }
       const key = path + '/' + String(node.key ?? (typeof node.type === 'function' ? node.type.name : node.type));
       if (node.type?.name === 'ToolGroup') found = { key, node: run(key, node.type, node.props) };
-      else if (node.type?.name === 'ConversationFeed') visit(run(key, node.type, node.props), key);
+      else if (['ConversationFeed', 'StepsBlock'].includes(node.type?.name)) visit(run(key, node.type, node.props), key);
       else if (node.props?.value && 'start' in node.props.value) { const previous = decorations; decorations = node.props.value; visit(node.props.children, key); decorations = previous; }
       else visit(node.props?.children, key);
     };
@@ -2453,9 +2519,11 @@ test('an older live CLI directs the reader to the terminal and disables its comp
     './agent-screen': { parseAgentScreen },
   });
   h.props.terminal.agent = 'codex';
+  h.props.onNewTerminal = () => {};
   assert.equal(h.render().props.disabled, true);
-  const fallback = elements(h.tree()).find(element => element.type === 'button' && element.props.children === 'Continue in the terminal.');
-  assert.equal(fallback.props.onClick, h.props.onShowTerminal);
+  const notice = elements(h.tree()).find(element => element.type?.name === 'CliNotice');
+  assert.match(notice.props.text, /cannot read the screen of this Codex version/, 'one plain sentence says why the box is off');
+  assert.equal(typeof notice.props.onOpenTerminal, 'function'); assert.equal(notice.props.onNewTerminal, h.props.onNewTerminal);
 });
 
 // Exercise the smoke's real fixture builder and console frames without compiling or launching the Windows program.
@@ -3230,7 +3298,7 @@ test('a generated picture shows its prompt as a two-line summary and a toggle ap
   assert.equal(en['展开提示词'], 'Show prompt'); assert.equal(en['收起'], 'Collapse');
 });
 
-const { latestResult, resultActions, FALLBACK_TITLES, elapsed, lastRound } = require('../src/features/reading/result-round.ts');
+const { latestResult, resultActions, elapsed, lastRound } = require('../src/features/reading/result-round.ts');
 const roundPicture = (id, minute) => readingEntry(id, 'assistant', minute, { text: 'drawn', images: ['data:image/png;base64,AA'], generated: { path: '/home/.codex/generated_images/t/one.png', prompt: 'a prompt' } });
 const roundEdit = (id, minute, written = ['/p/a.ts']) => readingTool(id, minute, { kind: 'edit', tool: 'apply_patch', written });
 const idle = { idle: true, interrupted: false };
@@ -3261,6 +3329,21 @@ test('only your last message starts the round: an answer to a question and a que
   assert.equal(lastRound(entries).goal, 'build it');
 });
 
+test('a result carries the messages it answers: one sent mid-turn joins the round, one an answer in words came after does not', () => {
+  const pictures = ['data:image/png;base64,AA'], owner = { kind: 'owner' }, system = { kind: 'system' };
+  const entries = [readingEntry('u1', 'user', 1, { text: 'first' }), readingEntry('a1', 'assistant', 2, { text: 'old reply' }),
+    readingEntry('u2', 'user', 3, { text: '[Image #25] build it', images: pictures, sender: owner }), roundEdit('e', 4),
+    readingEntry('q', 'user', 4, { text: 'yes', answer: true }), readingEntry('u3', 'user', 5, { text: 'also this', sender: system }), roundEdit('f', 6),
+    readingEntry('z', 'assistant', 7, { text: 'built' }), readingEntry('w', 'user', 8, { text: 'later', queued: true })];
+  const { asks } = latestResult(entries, idle);
+  assert.deepEqual(asks.map(({ id, inserted }) => [id, inserted]), [['u2', false], ['u3', true]], 'the answer to a question and the queued message are not asked');
+  assert.deepEqual(asks[0], { id: 'u2', text: '[Image #25] build it', images: pictures, at: entries[2].at, sender: owner, inserted: false });
+  assert.deepEqual(asks[1].sender, system);
+  assert.deepEqual(latestResult(entries.slice(0, 2), idle).asks.map(ask => ask.id), ['u1'], 'a round with one message asks one');
+  const omitted = latestResult([{ ...entries[2], imagesOmitted: true }, entries[7]], idle).asks[0];
+  assert.equal(omitted.imagesOmitted, true, 'pictures the record could not keep are said to be gone');
+});
+
 test('the buttons under a result depend on its kind and whether the agent can be sent to; a remote picture can be saved too', () => {
   const ask = readingEntry('u', 'user', 1, { text: 'draw' });
   const ids = (result, options) => resultActions(result, options).map(action => `${action.id}${action.disabled ? '!' : ''}`);
@@ -3273,35 +3356,45 @@ test('the buttons under a result depend on its kind and whether the agent can be
   assert.deepEqual(ids(failed, { canSend: false }), ['retry!', 'continue'], 'a retry waits for the agent to sit at its input');
 });
 
-test('the title and the duration of a round come from data it already has', () => {
-  assert.deepEqual(Object.keys(FALLBACK_TITLES), ['picture', 'code', 'text', 'failed'], 'a task without a title of its own is named by what the round did');
-  for (const title of Object.values(FALLBACK_TITLES)) assert.ok(title in en, `${title} has an English translation`);
+test('the duration of a round comes from data it already has', () => {
   assert.deepEqual(elapsed(0, 190000), { hours: 0, minutes: 3, seconds: 10 }); assert.deepEqual(elapsed(0, 3900000), { hours: 1, minutes: 5, seconds: 0 });
 });
 
-const { ResultStatus } = loadUI('features/reading/ResultCard.tsx');
-function assertResultHeading(result, taskTitle, expected, label = '') {
-  const html = renderToStaticMarkup(ResultStatus({ result, taskTitle, onShowTerminal() {}, onError() {} }));
-  const heading = html.match(/<h3 class="result-title"[\s\S]*?<\/h3>/)[0], title = label ? `${expected} · ${label}` : expected;
-  assert.equal(heading.replace(/<[^>]*>/g, '').replace(/\u00a0/g, ' '), title, 'the full visible title is plain text');
-  assert.equal(heading.match(/title="([^"]*)"/)[1], title, 'the native HTML title uses the same complete title');
-  assert.ok(html.includes(`role="status" aria-label="${label || 'Done'}"`), 'the status announces the translated result label');
+const { ResultStatus, taskName } = loadUI('features/reading/ResultCard.tsx');
+const { ResultLead } = loadUI('features/reading/ReplyQuote.tsx', noTeam);
+// The status in the name line: its announced label, and its tooltip, which says when the round began and the task's own name when it has one.
+function assertResultStatus(result, taskTitle, expected, label = 'Done') {
+  const html = renderToStaticMarkup(ResultStatus({ result, taskTitle }));
+  assert.equal(taskName(result, taskTitle), expected);
+  assert.ok(html.includes(`role="status" aria-label="${label}"`), 'the status announces the translated result label');
+  assert.equal(html.match(/title="([^"]*)"/)[1], ['Started 16:01', expected].filter(Boolean).join(' · '), 'the tooltip names the task, never in a line of its own');
+  assert.doesNotMatch(html, /<h3|result-title/, 'no heading: the quote says what was asked');
 }
 
-test('completed text, code and picture headings omit the completion suffix and keep completion accessible', () => {
+test('a round’s status is one line in the name row: done, failed and stopped have their own shape, and the end time it says', () => {
   const ask = readingEntry('u', 'user', 1, { text: 'Finish the task.' });
   for (const entry of [readingEntry('a', 'assistant', 2, { text: 'Done.' }), roundEdit('e', 2), roundPicture('g', 2)]) {
     const result = latestResult([ask, entry], idle);
-    assertResultHeading(result, '**Finished** the task. More details.', 'Finished the task.');
+    assertResultStatus(result, '**Finished** the task. More details.', 'Finished the task.');
+    assert.match(renderToStaticMarkup(ResultStatus({ result })), /^<span class="result-status" role="status"[^>]*><svg class="result-state"><\/svg><span class="result-when">16:02 done/);
   }
+  const failed = latestResult([ask, readingTool('npm test', 3, { failed: true })], idle);
+  assert.match(renderToStaticMarkup(ResultStatus({ result: failed })), /class="result-status is-failed" role="status" aria-label="Failed"[^>]*>.*16:03 failed/);
+  const stopped = renderToStaticMarkup(ResultStatus({ result: { ...failed, failure: '' } }));
+  assert.match(stopped, /class="result-status is-failed is-stopped" role="status" aria-label="Interrupted"[^>]*>.*16:03 interrupted/);
+  const css = readCss('src/features/reading/result-card.css');
+  assertRule(css, '.result-status', { display: 'inline-flex', 'white-space': 'nowrap', 'min-width': '0' });
+  assertRule(css, '.result-status.is-stopped .result-state', { color: 'var(--text-3)' }, 'a stopped round is a grey square, told apart from a failure without colour');
+  assertRule(css, '.reading-step-head:has(> .result-status)', { 'container-type': 'inline-size' }, 'the duration goes first in a narrow name line');
 });
 
 test('a round’s facts from its source (a native session) change only the row’s duration, spend, tokens and sentence; a terminal round draws exactly as before', () => {
   const ask = readingEntry('u', 'user', 1, { text: 'Finish the task.' }), reply = readingEntry('a', 'assistant', 3, { text: 'Done.' });
-  const plain = latestResult([ask, reply], idle), row = result => renderToStaticMarkup(ResultStatus({ result, taskTitle: undefined, onError() {} }));
+  const plain = latestResult([ask, reply], idle), status = result => renderToStaticMarkup(ResultStatus({ result, taskTitle: undefined }));
+  const row = result => status(result) + renderToStaticMarkup(React.createElement(ResultLead, { result, projectId: 'p' }));
   assert.equal('facts' in plain, false, 'no facts, no field');
   assert.ok(row(plain).includes('<span class="result-took"> · took 2 min 0 s</span>'), 'the time between the steps, as ever');
-  assert.equal(row(plain).split('result-sub').length, 2, 'and no second line');
+  assert.doesNotMatch(row(plain), /result-sub/, 'and no line of its own');
   const facts = { durationMs: 83000, spend: '约 $0.12', tokens: '输入 52,000 · 输出 300' }, told = latestResult([ask, reply], { ...idle, facts });
   assert.ok(row(told).includes('<span class="result-took"> · took 1 min 23 s · 约 $0.12 · 输入 52,000 · 输出 300</span>'), 'the duration the source measured wins');
   const failed = (options) => latestResult([ask, readingTool('npm test', 3, { failed: true })], { ...idle, ...options });
@@ -3310,12 +3403,39 @@ test('a round’s facts from its source (a native session) change only the row�
   const stopped = failed({ interrupted: true, stopped: true, facts: { message: 'Stopped at the turn limit.' } });
   assert.match(row(stopped), /aria-label="Interrupted"/); assert.ok(row(stopped).includes('<p class="result-sub">Stopped at the turn limit.</p>'));
   assert.doesNotMatch(row(failed({ facts: { durationMs: 1000 } })), /result-sub">Stopped/);
+  assert.ok(row(failed({})).includes('<p class="result-failure" role="note">npm test failed</p>'), 'the step that failed is told where the answer would be');
+  const said = latestResult([ask, readingTool('npm test', 3, { failed: true, output: '\n  3 tests failed in reading-ui\nstack' })], idle);
+  assert.ok(row(said).includes('<p class="result-failure" role="note">npm test failed: 3 tests failed in reading-ui</p>'), 'with the first line it printed');
+  assert.doesNotMatch(row(failed({ interrupted: true, stopped: true })), /result-failure/, 'a stopped round failed at nothing');
+  assert.doesNotMatch(row(latestResult([ask, reply], { ...idle, failure: 'max_turns reached' })), /result-failure/, 'a failure its source told is its own sentence, not a step');
 });
 
-test('failed and interrupted headings retain their visible labels and native tooltips', () => {
+test('a slash command never names its round: a real request in the round does, and a round of only the command says it ran', () => {
+  const { ConversationLog, claudeConversation } = require('../electron/conversation.cjs');
+  const stamp = minute => new Date(2026, 9, 17, 16, minute).toISOString();
+  const log = new ConversationLog();
+  // Claude Code's records of a command it ran, then the reply of the turn an unseen scheduled check started.
+  for (const [content, extra] of [
+    ['<local-command-caveat>The command below was run directly in Claude Code.</local-command-caveat>', { isMeta: true }],
+    ['<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args>high</command-args>', {}],
+    ['<local-command-stdout>Set effort level to high (this session only)</local-command-stdout>', {}],
+    ['Synthetic scheduled self-check.', { isMeta: true, promptSource: 'system', turnOrigin: 'scheduled' }],
+  ]) claudeConversation(log, { type: 'user', uuid: `u${log.list.length}-${content.length}`, timestamp: stamp(1), message: { content }, ...extra });
+  claudeConversation(log, { type: 'assistant', uuid: 'reply', timestamp: stamp(15), message: { content: [{ type: 'text', text: 'Checked.' }] } });
+  const ran = latestResult(log.list, idle);
+  assert.equal(ran.request, '/effort');
+  assert.equal(taskName(ran, '/effort high'), '', 'the command is the request the quote shows, so it is no name of its own');
+  assert.equal(taskName(ran, undefined), '');
+  assert.equal(taskName(ran, 'Fix the parser'), 'Fix the parser');
+  // The command was Agentrix's own routing switch, kept out of the round: the request is the owner's, so the command is no name.
+  const asked = latestResult([readingEntry('u', 'user', 1, { text: 'Explain the parser.' }), readingEntry('a', 'assistant', 2, { text: 'It reads tokens.' })], idle);
+  assertResultStatus(asked, '/effort high', '');
+});
+
+test('failed and interrupted statuses retain their labels and tooltips', () => {
   const result = latestResult([readingEntry('u', 'user', 1, { text: 'Run checks.' }), readingTool('npm test', 2, { failed: true })], idle);
   for (const [failure, label] of [['npm test', 'Failed'], ['', 'Interrupted']]) {
-    assertResultHeading({ ...result, failure }, 'Run the checks', 'Run the checks', label);
+    assertResultStatus({ ...result, failure }, 'Run the checks', 'Run the checks', label);
   }
 });
 
@@ -3347,13 +3467,13 @@ test('a reply stored as the task title contributes only its opening sentence to 
   const entries = [readingEntry('u', 'user', 1, { text: request }), readingEntry('a', 'assistant', 2, { text: reply })];
   const result = latestResult(entries, idle), expected = 'The update check worked but the download failed.';
   assert.equal(result.reply, reply, 'the reply itself remains complete');
-  assertResultHeading(result, queue.task.title, expected);
+  assertResultStatus(result, queue.task.title, expected);
   const { state, render } = readingHarness(t, entries);
   state.terminal.taskTitle = queue.task.title;
-  const html = render(), heading = html.match(/<h3 class="result-title"[\s\S]*?<\/h3>/)[0];
-  assert.equal(heading, `<h3 class="result-title" title="${expected}"><span>${expected}</span></h3>`);
-  assert.doesNotMatch(heading, /Your copy|How the update works|api\.github\.com|\*\*|\| Host|\|---/);
-  assert.ok(html.includes('Your copy is **0.8.0**'), 'the reply body is still shown below the heading');
+  const html = render(), tip = html.match(/class="result-status" role="status" aria-label="Done" title="([^"]*)"/)[1];
+  assert.equal(tip, `Started 16:01 · ${expected}`);
+  assert.doesNotMatch(tip, /Your copy|How the update works|api\.github\.com|\*\*|\| Host|\|---/);
+  assert.ok(html.includes('Your copy is **0.8.0**'), 'the reply body is still shown below the quote');
 });
 
 test('result titles remove inline Markdown and block markers before selecting the first sentence or line', () => {
@@ -3369,47 +3489,99 @@ test('result titles remove inline Markdown and block markers before selecting th
     ['**部署完成**。后面是详细说明。', '部署完成。'],
     ['**Ready**? More details.', 'Ready?'],
     ['**Done**! More details.', 'Done!'],
-  ]) assertResultHeading(result, source, expected);
+  ]) assertResultStatus(result, source, expected);
 });
 
 test('a long result title stays complete in the visible text and native tooltip', () => {
   const expected = `Updated ${Array.from({ length: 60 }, (_, index) => `component ${index}`).join(', ')} successfully.`;
   const result = latestResult([readingEntry('u', 'user', 1, { text: 'Update the components.' }), readingEntry('a', 'assistant', 2, { text: 'Done.' })], idle);
   assert.ok(expected.length > 600);
-  assertResultHeading(result, `**${expected}** The rest of the reply stays out of the title.\n| Host | Without proxy |`, expected);
+  assertResultStatus(result, `**${expected}** The rest of the reply stays out of the title.\n| Host | Without proxy |`, expected);
 });
 
-test('missing, empty Markdown and copied request titles use the round kind fallback', () => {
+test('missing, empty Markdown and copied request titles give the round no name of its own', () => {
   const { PromptQueue } = require('../electron/prompt-queue.cjs');
   const request = 'Fix the updater. Then check the download.', reply = '**Done.** This reply has no delivery block.';
   const queue = new PromptQueue();
   queue.start(request, 1000); queue.reply({ at: 1500, text: reply }); queue.finish(2000);
   assert.equal(queue.task.title, request, 'without a delivery summary, the upstream title is still the user message');
   const result = latestResult([readingEntry('u', 'user', 1, { text: request }), readingEntry('a', 'assistant', 2, { text: reply })], idle);
-  for (const kind of Object.keys(FALLBACK_TITLES)) for (const source of [undefined, '', ' \r\n ', '***', queue.task.title, '# **FIX THE UPDATER.**\nOther details.']) {
-    assertResultHeading({ ...result, kind }, source, en[FALLBACK_TITLES[kind]], kind === 'failed' ? 'Interrupted' : '');
+  for (const kind of ['picture', 'code', 'text', 'failed']) for (const source of [undefined, '', ' \r\n ', '***', queue.task.title, '# **FIX THE UPDATER.**\nOther details.']) {
+    assertResultStatus({ ...result, kind }, source, '', kind === 'failed' ? 'Interrupted' : 'Done');
   }
-  assertResultHeading({ ...result, kind: 'failed', failure: 'download failed' }, undefined, en[FALLBACK_TITLES.failed], 'Failed');
+  assertResultStatus({ ...result, kind: 'failed', failure: 'download failed' }, undefined, '', 'Failed');
 });
 
-test('the latest round alone carries the status row and the actions, and the composer invites the next step', t => {
+test('the latest round alone carries the quote, its status in the name line and the actions, and the composer invites the next step', t => {
   const entries = [readingEntry('u1', 'user', 1, { text: 'first' }), roundPicture('g1', 2), readingEntry('u2', 'user', 5, { text: 'build it' }), roundEdit('e', 6), readingEntry('z', 'assistant', 7, { text: 'built it' })];
   const { state, render } = readingHarness(t, entries);
   state.terminal.taskTitle = 'Built the app';
   let html = render();
-  assert.equal((html.match(/class="result-status/g) || []).length, 1, 'one status row, for the latest round only');
-  assert.match(html, /Built the app<\/span><\/h3>/); assert.match(html, /placeholder="Keep editing, or describe the next step…"/);
+  assert.equal((html.match(/class="result-status/g) || []).length, 1, 'one status, for the latest round only');
+  assert.equal((html.match(/class="reply-quote[ "]/g) || []).length, 1, 'one quote, for the latest round only');
+  assert.match(html, /<div class="reading-step-head"><b class="reading-step-label">Codex<\/b><span class="result-status" role="status" aria-label="Done" title="Started 16:05 · Built the app">/,
+    'the status takes the place of the time in the name line, and the task’s own name is its tooltip');
+  assert.match(html, /placeholder="Keep editing, or describe the next step…"/);
   assert.equal((html.match(/class="result-actions"/g) || []).length, 1);
-  assert.match(html, /<div class="reading-turn-item-body"><div class="result-status/, 'the result entry has no time stamp of its own: the status row says when it ended');
-  assert.match(html, /aria-label="Open file"[^>]*>[\s\S]*aria-label="Keep editing"/);
+  assert.match(html, /<div class="reading-turn-item-body"><div class="reply-quote"/, 'the result entry has no time stamp of its own: the name line says when it ended');
+  assert.match(html, /Reply to You · 16:05/);
+  assert.match(html, /aria-label="Open file"[^>]*>[\s\S]*aria-label="Keep editing"[\s\S]*class="result-more"/, 'the ··· menu ends the row of buttons');
   assert.equal((html.match(/is-latest/g) || []).length, 2, 'the last user step and the last agent step are the latest');
-  assert.ok(html.indexOf('result-status') < html.indexOf('built it') && html.indexOf('built it') < html.indexOf('result-actions'), 'the reply sits between them, never repeated');
+  const quote = html.indexOf('class="reply-quote"');
+  assert.ok(quote < html.indexOf('built it') && html.indexOf('built it') < html.indexOf('result-actions'), 'the quote, then the reply, then the actions, never repeated');
+  assert.ok(html.indexOf('build it') < html.indexOf('reading-step is-agent is-codex is-latest'), 'the owner’s own bubble stays where it was');
   state.terminal.codexActivity = 'working';
   html = render();
-  assert.doesNotMatch(html, /result-status|result-actions/, 'no card while the agent works');
+  assert.doesNotMatch(html, /reply-quote|result-actions|role="status" aria-label="Done"/, 'no quote or result while the agent works');
   assert.doesNotMatch(html, /placeholder="Keep editing/);
   state.terminal.codexActivity = 'idle'; state.pending = [{ id: 'p', text: 'next', at: 99, sending: false }];
-  assert.doesNotMatch(render(), /result-status/, 'nor once the next message is sent');
+  assert.doesNotMatch(render(), /result-status|reply-quote/, 'nor once the next message is sent');
+});
+
+test('the quote shows a message’s pictures where its [Image #N] words stood, says whose it is, and goes back to it', () => {
+  const { ReplyQuote } = loadUI('features/reading/ReplyQuote.tsx', noTeam);
+  const { omitted } = require('../electron/picture-values.json');
+  const ask = (id, text, extra = {}) => ({ id, text, at: new Date(2026, 9, 17, 23, 57).getTime(), inserted: false, ...extra });
+  const quote = asks => renderToStaticMarkup(React.createElement(ReplyQuote, { asks, projectId: 'p' }));
+  const one = quote([ask('u', '[Image #25]这种好像是没有正确渲染', { images: ['data:image/png;base64,AA'] })]);
+  assert.match(one, /^<div class="reply-quote"><div class="reply-quote-head"><svg><\/svg><span>Reply to You · 23:57<\/span><\/div>/, 'a quote of the owner, never a heading');
+  assert.match(one, /<button type="button" class="reply-quote-thumb" title="Click to enlarge" aria-label="Enlarge Attached image 1"><img src="data:image\/png;base64,AA"/);
+  assert.match(one, /<button type="button" class="reply-quote-text" title="Go to the original message"><span>这种好像是没有正确渲染<\/span><\/button>/);
+  assert.doesNotMatch(one, /\[Image #25\]/, 'the placeholder is the picture now');
+  const pictures = quote([ask('u', '[Image #29]', { images: ['data:image/png;base64,AA'] })]);
+  assert.match(pictures, /<span class="is-quiet">1 pictures<\/span>/, 'only pictures: their count, never an empty line');
+  const many = quote([ask('u', '[Image #26][Image #27][Image #28][Image #29] 间距', { images: ['a', 'b', omitted] })]);
+  assert.match(many, /class="reply-quote-row is-many"/);
+  assert.equal((many.match(/class="reply-quote-thumb"/g) || []).length, 2, 'the pictures that can be shown are buttons');
+  assert.match(many, /class="reply-quote-thumb is-gone" role="img" title="This image is too large to display here"/);
+  assert.match(many, /class="reply-quote-thumb is-gone" role="img" title="Picture not kept"/, 'a placeholder with no picture recorded has a cell of its own');
+  assert.doesNotMatch(many, /is-more/, 'four cells fit');
+  const six = quote([ask('u', `${[1, 2, 3, 4, 5, 6].map(n => `[Image #${n}]`).join('')} six`, { images: ['a', 'b', 'c', 'd', 'e', 'f'] })]);
+  assert.equal((six.match(/class="reply-quote-thumb"/g) || []).length, 3);
+  assert.match(six, /<span class="reply-quote-thumb is-more">\+3<\/span>/, 'four cells at most, the last counting the rest');
+  const notice = quote([ask('n', '角色「执行」已结束', { sender: { kind: 'system' } })]);
+  assert.match(notice, /^<div class="reply-quote is-system">/); assert.match(notice, /Reply to Agentrix notice · 23:57/); assert.doesNotMatch(notice, /You/);
+  const two = quote([ask('a', 'make it a menu', { sender: { kind: 'owner' } }), ask('b', 'shorter text too', { inserted: true })]);
+  assert.match(two, /Reply to 2 messages from You/);
+  assert.match(two, /<div class="reply-quote-item is-multi" data-ask="b"><span class="reply-quote-meta">23:57<em>Added mid-turn<\/em><\/span>/);
+  assert.equal(quote([ask('e', '  ')]), '', 'nothing to quote, no quote');
+  const css = readCss('src/features/reading/reading-quote.css');
+  assertRule(css, '.reply-quote', { 'border-left': '2px solid var(--border)', 'font-size': 'calc(12px * var(--reading-text))', color: 'var(--text-2)' }, 'the look a sent message’s quote has');
+  assertRule(css, '.reply-quote.is-system', { 'border-left-style': 'dashed' });
+  assertRule(css, '.reply-quote-thumb', { width: '48px', height: '48px', 'border-radius': '8px' });
+  assertRule(css, '.reply-quote-text > span', { '-webkit-line-clamp': '2' });
+  for (const words of ['回复 {who}', '回复 {who} 的 {count} 条消息', '回复 {count} 条消息', '中途补充', '{count} 张图片', 'Agentrix 通知', '跳到原消息', '图片未保留', '开始 {time}', '开始 · 进行中']) {
+    assert.ok(words in en, `${words} has an English translation`);
+  }
+});
+
+test('the owner’s bubble drops the [Image #N] words of a picture shown under it and keeps those of one that is not', () => {
+  const { UserMessage } = loadUI('features/reading/PendingPromptEntries.tsx', { './Markdown': { Markdown: ({ text }) => text } });
+  const { unavailable } = require('../electron/picture-values.json');
+  const bubble = (text, images) => renderToStaticMarkup(React.createElement(UserMessage, { text, images }));
+  assert.match(bubble('[Image #25]这种好像是没有正确渲染', ['data:image/png;base64,AA']), /<p class="is-folded">这种好像是没有正确渲染<\/p>/);
+  assert.match(bubble('[Image #25] look', [unavailable]), /<p class="is-folded">\[Image #25\] look<\/p>/, 'a picture that cannot be shown keeps its words');
+  assert.match(bubble('[Image #25] look', []), /\[Image #25\] look/, 'no picture recorded: the words say there was one');
 });
 
 test('a picture result shows the picture first, then its sentence and its prompt, and the earlier pictures keep their order', t => {
@@ -3438,7 +3610,7 @@ test('the reading view keeps two vertical lines: the avatars and the reply text 
   assertRule(flow, '.reading-step-body > .reading-status', { 'margin-left': 'calc(var(--reading-inset) - var(--step-lead))' });
   assertRule(css, '.reading-composer', { margin: '4px var(--reading-edge-right) 16px var(--reading-edge-left)' });
   assertRule(css, '.reading-attachments', { display: 'flex', 'align-items': 'center', gap: '8px', margin: '0 var(--reading-edge-right) 8px var(--reading-edge-left)' });
-  assertRule(card, '.result-status, .result-evidence, .result-actions', { 'box-sizing': 'border-box', 'padding-left': 'var(--turn-pad)', 'padding-right': 'var(--reading-inset)' });
+  assertRule(card, '.result-sub, .result-evidence, .result-actions', { 'box-sizing': 'border-box', 'padding-left': 'var(--turn-pad)', 'padding-right': 'var(--reading-inset)' });
   assertRule(css, '.reading-content', { gap: '16px' }, 'rounds are told apart by space');
   assertRule(css, '.reading-step.is-user:not(:first-child)', { 'margin-top': '16px' });
 });
@@ -3505,22 +3677,22 @@ test('list markers take the running agent\'s colour: Claude orange for Claude Co
   assert.equal(dark['--agent-claude'], '#d97757');
 });
 
-test('ConversationFeed shows a step’s output by default; hideToolOutput (the native view’s) keeps the row, one reason for a failed step, and the output of a "!" card, a diff and the plan', t => {
+test('a split keeps every step and what it printed; the main conversation keeps of them only the card of a "!" line the owner ran', t => {
   readingHarness(t);
   const common = { './action-text': { stepVerb: step => step.kind }, './Markdown': { Markdown: ({ text }) => React.createElement('p', null, text) }, './FileCards': { FileCards: () => null, previewable: () => false } };
-  const { ConversationFeed } = loadUI('features/reading/ConversationFeed.tsx', common);
+  const { ConversationFeed, ConversationDecorations } = loadUI('features/reading/ConversationFeed.tsx', common);
   const entries = [readingTool('ran-ok', 2, { output: 'LONG_OUTPUT_OK', done: false }), readingTool('ran-bad', 3, { output: '\nboom: first line\nsecond line', failed: true, detail: '退出码 1' }),
-    readingTool('shell:s1', 4, { output: 'BANG_OUTPUT' }), readingTool('f1', 5, { kind: 'edit', output: '+DIFF_LINE' }), readingTool('native:plan', 6, { kind: 'other', output: 'PLAN_WORDS' })];
-  const draw = hide => renderToStaticMarkup(React.createElement(ConversationFeed, { entries, agent: 'claude', projectId: 'fixture', live: true, ...(hide ? { hideToolOutput: true } : {}), onError: assert.fail }));
-  const terminal = draw(false);
-  for (const word of ['LONG_OUTPUT_OK', 'boom: first line', 'second line', 'BANG_OUTPUT', 'DIFF_LINE', 'PLAN_WORDS']) assert.match(terminal, new RegExp(word), `the terminal reading view keeps ${word}`);
-  assert.doesNotMatch(terminal, /reading-tool-reason/);
-  const native = draw(true);
-  assert.doesNotMatch(native, /LONG_OUTPUT_OK|second line/, 'no output box for a running or a finished step');
-  assert.match(native, /<code title="ran-ok">/); assert.match(native, /<code title="ran-bad">/, 'the rows stay');
-  assert.match(native, /<small class="reading-tool-reason" title="boom: first line">boom: first line<\/small>/, 'a failed step says why in one line');
-  assert.equal((native.match(/reading-tool-reason/g) || []).length, 1, 'only the failed step has a reason line');
-  for (const word of ['BANG_OUTPUT', 'DIFF_LINE', 'PLAN_WORDS']) assert.match(native, new RegExp(word), `${word} stays`);
+    readingTool('shell:s1', 4, { output: 'BANG_OUTPUT', done: false }), readingTool('f1', 5, { kind: 'edit', output: '+DIFF_LINE' }),
+    readingTool('native:plan', 6, { kind: 'other', output: 'PLAN_WORDS' })];
+  const feed = React.createElement(ConversationFeed, { entries, agent: 'claude', projectId: 'fixture', live: true, onError: assert.fail });
+  const split = renderToStaticMarkup(feed);
+  for (const word of ['LONG_OUTPUT_OK', 'boom: first line', 'second line', 'BANG_OUTPUT', 'DIFF_LINE', 'PLAN_WORDS']) assert.match(split, new RegExp(word), `the split keeps ${word}`);
+  assert.doesNotMatch(split, /reading-tool-reason/);
+  const reader = { start: 0, status: null, running: true, beforeResult: null, afterResult: null };
+  const main = renderToStaticMarkup(React.createElement(ConversationDecorations.Provider, { value: reader }, feed));
+  for (const word of ['ran-ok', 'ran-bad', 'LONG_OUTPUT_OK', 'boom', 'DIFF_LINE', 'PLAN_WORDS']) assert.doesNotMatch(main, new RegExp(word), `the conversation has no ${word}`);
+  assert.equal((main.match(/class="reading-tools[ "]/g) || []).length, 1, 'one card: the owner’s own command');
+  assert.match(main, /<code title="shell:s1">/); assert.match(main, /BANG_OUTPUT/, 'what the owner’s command printed is its answer');
 });
 
 test('ConversationFeed works without a terminal or composer and forwards project links', t => {
@@ -3532,7 +3704,7 @@ test('ConversationFeed works without a terminal or composer and forwards project
   assert.match(html, /conversation-feed/); assert.equal((html.match(/class="reading-step is-/g) || []).length, 2);
   assert.match(html, /Inspect the fixture/); assert.match(html, /reading-tools/); assert.doesNotMatch(html, /textarea|reading-composer|reading-choice-option/);
   const links = [], hooks = { useMemo: make => make(), useRef: value => ({ current: value }), useContext: () => null };
-  const component = loadUI('features/reading/ConversationFeed.tsx', { ...common, react: hooks }).ConversationFeed;
+  const component = loadUI('features/reading/ConversationFeed.tsx', { ...common, ...noTeam, react: hooks }).ConversationFeed;
   const root = component({ entries: [], agent: 'codex', projectId: 'fixture', live: false, onError: assert.fail, onOpenLink: target => links.push(target) });
   let prevented = false;
   root.props.onClick({ target: { closest: selector => selector === '.reading-markdown a' ? { getAttribute: () => 'https://example.invalid/fixture' } : null }, preventDefault() { prevented = true; } });
@@ -4462,4 +4634,39 @@ test('Antigravity replies use the Antigravity mark', () => {
   const { AgentMark } = loadUI('features/reading/Timeline.tsx');
   const markup = renderToStaticMarkup(React.createElement(AgentMark, { agent: 'agy' }));
   assert.match(markup, /agent-brand-agy/);
+});
+
+test('the terminal buttons open the terminal popup, and what only the command line can settle is said in one sentence with 新建终端', t => {
+  const { CliNotice, cliNoticeText } = loadUI('features/reading/CliNotice.tsx');
+  const facts = { live: true, unsupported: false, signingIn: false, atShell: false };
+  assert.equal(cliNoticeText('Claude Code', facts), null, 'nothing to say while the reading view can do the work');
+  for (const [fact, live] of [['unsupported', true], ['signingIn', true], ['atShell', false]]) {
+    const text = cliNoticeText('Claude Code', { ...facts, live, [fact]: true });
+    assert.match(text, /Claude Code/); assert.doesNotMatch(text, /[一-鿿]/, `${fact}: the sentence has its English words`);
+  }
+  const calls = [];
+  const buttons = elements(CliNotice({ text: 'x', onOpenTerminal: () => calls.push('popup'), onNewTerminal: () => calls.push('new') })).filter(node => node.type === 'button');
+  buttons.forEach(button => button.props.onClick());
+  assert.deepEqual(calls, ['popup', 'new'], 'one button opens the popup, the other a terminal of the owner’s own');
+  assert.equal(elements(CliNotice({ text: 'x' })).filter(node => node.type === 'button').length, 0, 'no way offered that the pane cannot give');
+
+  const h = popupHarness(t, 'claude'), created = [];
+  h.props.onNewTerminal = () => created.push('new');
+  h.view.frame = { agentVersion: '0.0.1' }; h.render();
+  const notice = () => elements(h.tree()).find(node => node.type?.name === 'CliNotice');
+  assert.equal(JSON.parse(notice().props.text).unsupported, true, 'a version whose screen cannot be read is said');
+  assert.equal(h.popup(), undefined);
+  notice().props.onOpenTerminal(); h.render();
+  assert.equal(h.popup().props.command, '', 'the live terminal opens in the popup'); assert.deepEqual(h.writes, [], 'and nothing is typed');
+  notice().props.onNewTerminal(); assert.deepEqual(created, ['new']);
+  // The decision page asks for the popup by terminal id: only this terminal's view answers.
+  // The harness's reading-mode stand-in has no event name: the view's request listener is the one added under it.
+  const listeners = [];
+  window.addEventListener = (type, listener) => { if (type === undefined) listeners.push(listener); }; window.removeEventListener = () => {};
+  h.props.terminal = { ...h.props.terminal, id: h.props.terminal.id + '-asked' }; h.render();
+  assert.equal(h.popup(), undefined, 'another terminal starts without a popup');
+  listeners.at(-1)({ detail: { terminalId: 'someone-else' } }); h.render(); assert.equal(h.popup(), undefined);
+  listeners.at(-1)({ detail: { terminalId: h.props.terminal.id } }); h.render(); assert.ok(h.popup());
+  h.view.frame = {}; h.props.terminal = { ...h.props.terminal, cliActive: false, shellReady: true, readingHistory: { key: 'k', agent: 'claude', threadId: 't' } }; h.render();
+  assert.equal(JSON.parse(notice().props.text).atShell, true, 'a CLI back at its shell is said');
 });

@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { updateBootstrapMode } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 const { modeNote, launchNote } = require('../electron/features/routing/mode-notes.cjs');
+const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 
 test('writing a session mode reports a switch only when it replaces the other mode', t => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-mode-'));
@@ -25,6 +26,9 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
   assert.match(conductor, /owner has just switched this conversation's mode/);
   assert.match(conductor, /in conductor mode/);
   assert.match(conductor, /read and follow C:\/routing\/model-routing\.md; start roles with the start_role tool\./);
+  assert.match(conductor, /After your start_role calls, tell the owner what you launched in one or two sentences and end the turn immediately\./);
+  assert.match(conductor, /Agentrix notifies you when a role finishes or waits for input\./);
+  assert.doesNotMatch(modeNote(true, '/remote/guide.md', true), /local Claude Code terminal/);
   assert.match(native, /in native mode/);
   assert.doesNotMatch(native, /model-routing|start_role/);
   assert.doesNotMatch(modeNote(true, undefined), /read and follow/);
@@ -37,7 +41,7 @@ test('conductor startup and mode switching both give the lead the role escalatio
     assert.match(text, /Ask the owner only about irreversible or outward-facing actions.+or product decisions they have not delegated/);
     assert.match(text, /Ask once with options and a recommendation/);
     assert.match(text, /Claude roles can run commands and tests.*never commit, push, or run git reset --hard.*Read-only roles must leave project files untouched/);
-    assert.match(text, /Let the role decide whether to run tests and which task-related tests to run/);
+    assert.match(text, /Ask implementation roles for simple functional checks only\. Assign comprehensive testing separately to a testing role/);
     assert.match(text, /For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved/);
   }
   for (const text of [startup(false), modeNote(false)]) assert.doesNotMatch(text, /needsDecision|needsApproval/);
@@ -50,6 +54,15 @@ test('SSH conductor notes describe the tool connection and the lack of interacti
   assert.match(change, /reopen it to connect the role tools/);
   assert.doesNotMatch(change, /read and follow/);
   assert.doesNotMatch(modeNote(false, null, true), /reopen/);
+});
+
+test('an automatic terminal role notice leaves the mode note for the next owner prompt', () => {
+  const session = { modeNote: 'Conductor mode is on.', roleNoticeHookUntil: Date.now() + 30000 };
+  const host = createNativeHost({ sessions: new Map([['pane', session]]) });
+  assert.equal(host.takeModeNote('pane'), null);
+  session.roleNoticeHookUntil = 0;
+  assert.equal(host.takeModeNote('pane'), 'Conductor mode is on.');
+  assert.equal(host.takeModeNote('pane'), null);
 });
 
 test('a running conductor is told a changed seat table once; native mode and an unchanged table tell nothing', t => {

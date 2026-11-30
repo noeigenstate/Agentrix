@@ -1,4 +1,8 @@
 const { projectSvgForTheme } = require('../project-svg.cjs');
+const { adapterOf } = require('../features/cli-adapters/registry.cjs');
+
+// A slash command the CLI recorded is shown as the command line it ran, never as the record's tags.
+const typedInput = (s, text) => adapterOf(s.agent)?.transcript?.commandLine?.(text) || text;
 
 // A role or record call keeps the short arguments its step names (agent-actions.cjs roleCall), so the working line can say it.
 function briefAction(action) {
@@ -34,6 +38,7 @@ function createPublicState(host) {
           return { id, title: t('终端 {n}', { n: opened.indexOf(id) + 1 }),
           shell: s?.shellKind || (p.kind === 'ssh' ? 'bash' : localShell().kind), sessionId: s?.nativeStructured ? null : s?.sessionId || null,
           status: s?.status || 'stopped', cliActive: s?.cliActive || false, agent: s?.cliActive ? s.agent || 'codex' : null,
+            ...(p.terminals?.find(item => item.id === id)?.ownerShell === true ? { ownerShell: true } : {}),
             ...(reading ? { readingHistory: reading } : {}),
             agentStarting: !!s?.agentStarting && !s.cliActive && s.status !== 'exited' && !s.error,
             agentStartedAt: s?.cliActive ? s.activitySince : null,
@@ -53,9 +58,9 @@ function createPublicState(host) {
             action: s?.cliActive && s.codexActivity === 'working' ? briefAction(s.actions.current()) : null,
             // What the round was asked to do, in a few words, for the activity overview.
             task: s?.cliActive ? s.promptQueue.task?.summary || s.lastTaskSummary || s.lastTask || '' : '',
-            taskTitle: s?.cliActive ? s.promptQueue.task?.title || s.lastTaskTitle || '' : '',
+            taskTitle: s?.cliActive ? typedInput(s, s.promptQueue.task?.title || s.lastTaskTitle || '') : '',
             // The prompts sent and not finished yet: the ones being worked on, then the ones waiting.
-            prompts: s?.cliActive ? s.promptQueue.list() : [] };
+            prompts: s?.cliActive ? s.promptQueue.list().map(item => ({ ...item, text: typedInput(s, item.text) })) : [] };
         });
         const first = terminals[0];
         const activeCodex = terminals.filter(item => item.cliActive);

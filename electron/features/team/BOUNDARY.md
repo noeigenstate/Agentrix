@@ -10,7 +10,7 @@ Inbox records add v1 in 1.6.4. The intervention type starts in 1.6.5 to keep old
 - `electron/features/team/team-locate.cjs`
 
 ## Interface
-- `projectTeam` (`electron/features/team/team.cjs`) — opens repository coordination state. `register` publishes a live entry, `context` supplies live peers and repository status, and `finish` appends findings to an explicitly supplied ledger.
+- `projectTeam` (`electron/features/team/team.cjs`) — opens repository coordination state. `register` publishes a live entry, `context` supplies live peers and repository status, and `finish` appends findings to an explicitly supplied ledger. The module also hosts authenticated room tools for a single run.
 - `RunInbox` (`electron/features/team/inbox.cjs`) — handles incremental reads and atomic final closure. `queueControl` and `recordControl` await the recording callback before delivery and use it again for withdrawals after a refused admission.
 - `readRows` (`electron/features/team/inbox.cjs`) — reads historical entries and counts skipped rows.
 - `locateTeam` (`electron/features/team/team-locate.cjs`) — main's team lookup for a working directory without blocking: Git runs off the event loop, Git's common directory is remembered 30 s by the directory's real path and a failed lookup or a Git that takes over 10 s (null) is never kept, and whether the team folder exists is checked on every lookup; `createTeamLocator({ execFile, now })` lets a test delay or fail Git — covered by `tests/team-locate.test.cjs`; the helper keeps the synchronous `projectTeam`
@@ -28,6 +28,7 @@ Inbox records add v1 in 1.6.4. The intervention type starts in 1.6.5 to keep old
 - Inbox updates and explicit ledger writes retain the exclusive lock with its 15 s deadline and stale-lock recovery — test: `tests/dispatch-team.test.cjs` › "dead board entries and stale locks are removed while a live lock is respected"
 - A control waits for the recording attempt. A failed write leaves the control deliverable. A refused admission records the withdrawal and leaves the inbox usable — test: `tests/team-wire.test.cjs` › "delivery waits for recording, then a rejected write still admits the control" — test: `tests/team-wire.test.cjs` › "failed planner admission records a withdrawal and leaves the inbox available"
 - Local dispatch leaves the live board and inbox without creating historical journal or memory files. An explicit ledger receives findings once — test: `tests/dispatch-team.test.cjs` › "local dispatch leaves the team board and inbox without creating legacy records" — test: `tests/dispatch-team.test.cjs` › "dispatch appends findings once to an explicit ledger"
+- Board publication retries transient sharing failures with bounded jitter — test: `tests/dispatch-team.test.cjs` › "twenty concurrent board registrations retry repeated Windows sharing failures without leaving temporary files"
 
 ## Not ours
 - Launching workers, checking their working-tree changes and authenticating their events — Dispatch

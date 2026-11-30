@@ -132,6 +132,7 @@
 .reading-choice:focus-visible { outline: 1px solid var(--choice-accent); outline-offset: -1px; }
 .reading-choice-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .reading-choice-head strong { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--choice-accent); font-size: calc(14px * var(--reading-text)); font-weight: 600; }
+.reading-choice-who { flex: none; color: var(--text-3); font-size: calc(12px * var(--reading-text)); }
 .reading-choice-head button { display: flex; flex: none; align-items: center; font-size: calc(12px * var(--reading-text)); }
 /* The text actions of a card (open the terminal, cancel, chat about it) keep their look on a 32px hit area; the head's keep their text on the card's edge. */
 :is(.reading-choice-head, .reading-question-head, .reading-question-actions) .text-button { justify-content: center; gap: 4px; min-width: 32px; min-height: 32px; padding: 0 8px; }
@@ -246,8 +247,12 @@
 .reading-outbox li > span:not(.reading-notice-text) { color: var(--text-3); }
 .reading-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .reading-notice-actions .button { max-width: 100%; font-weight: 400; }
-/* The reading view's small buttons (notices, the sign-in card, the ended-session bar) keep the 12px/32px they had before small buttons became 14/28 everywhere else: the reading layout is the owner's and does not change. */
-.reading-view .button.small, .reading-cli-overlay .button.small { height: 32px; font-size: 12px; }
+/* The reading view's small buttons (notices, the ended-session bar) keep the 12px/32px they had before small buttons became 14/28 everywhere else: the reading layout is the owner's and does not change. */
+.reading-view .button.small { height: 32px; font-size: 12px; }
+/* What only the command line can settle, over the conversation: the outbox's box, its sentence in the main text, its buttons on a row of their own. */
+.reading-cli-notice { display: flex; flex-direction: column; gap: 8px; margin: 12px var(--reading-edge-right) 4px var(--reading-edge-left); padding: 12px 16px; border: 1px solid var(--divider); border-radius: 12px;
+  font-size: calc(13px * var(--reading-text)); line-height: 20px; color: var(--text-1); overflow-wrap: anywhere; }
+.reading-cli-notice .button { display: inline-flex; align-items: center; gap: 6px; }
 .reading-notice-actions .button:not(:disabled) { color: var(--text-2); }
 .reading-notice-actions .button:hover:not(:disabled) { color: var(--text-1); }
 .reading-leftover .reading-notice-actions .button:first-child { font-weight: 600; }

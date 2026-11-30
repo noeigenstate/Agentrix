@@ -8,13 +8,14 @@ The structured migration uses the shared wire fields for shell and command-hook 
 Lead seat and mode sidecars use key=value. The 1.6.4 writer also retains the legacy sidecars.
 An unsupported seat sidecar version produces one diagnostic and allows the shell to launch without applying that seat.
 The cross-language file format and the reader baseline are checked by `tests/wire-format.test.cjs` and `tests/self-format-guard.test.cjs`.
+The local HTTP hook can carry the current pane's room summary on the owner's next prompt. Command-hook fallback has no room summary channel.
 
 ## Owns
 - `electron/features/terminal-events/**`
 
 ## Interface
 - `createShellEvents` (`electron/features/terminal-events/shell-events.cjs`) — authenticate and route shell events and apply structured session events to terminal records
-- `createClaudeActivity` (`electron/features/terminal-events/claude-activity.cjs`) — followClaude, followClaudeSession, publishCliState, applyActivity, replayCompletion, claudeActivity and claudeHook over the app shell's deps, read on every call; main hands it every agent-activity event and every turn snapshot, and the hook server's ingest hands claudeHook every HTTP hook event
+- `createClaudeActivity` (`electron/features/terminal-events/claude-activity.cjs`) — followClaude, followClaudeSession, publishCliState, applyActivity, replayCompletion, claudeActivity and claudeHook over the app shell's deps, read on every call; main hands it every agent-activity event and turn snapshot, and the hook server sends claudeHook every HTTP hook event. Also exports `createTerminalRoleNotices` for durable role notices at a clear local Claude Code prompt.
 - `createSessionMachine` (`electron/features/terminal-events/session-machine.cjs`) — a Claude terminal's session machine (C-4): `reduce(state, signal) → { state, effects }`, pure, over hooks, transcript records, screen facts and the settled read after a Stop; phases starting, ready, working, stopping, exited; effects `subagent` (C-15, handed to the run board as hook-only: lifecycle hooks also come from Claude Code's internal helpers, and the board holds a call no tool call names) and `completion`; `cliFields` is its part of the published CliState (phase, turn, queue, background, open)
 - `writeBootstrap` (`electron/features/terminal-events/bootstrap-file.cjs`) — writes the private session bootstrap and returns the optional bounded seat JSON. `readBootstrap` reads either the versioned or the legacy format.
 - `updateBootstrapBackground` (`electron/features/terminal-events/bootstrap-file.cjs`) — refresh launch policy without replacing its private startup hook; busy renames retry with bounded backoff, and a separate policy file is re-read by launchers even after refresh fails
@@ -36,6 +37,8 @@ The cross-language file format and the reader baseline are checked by `tests/wir
 - `electron/features/agents/call-seat.cjs` (shared worker seat byte limit)
 - `electron/features/cli-adapters/registry.cjs` (the terminal's message-note delivery)
 - `electron/features/agents/dispatch-events.cjs` (session bootstrap and shell event formats)
+- `electron/features/agents/lead-runs.cjs` (authenticated role list and shared end notice)
+- `electron/features/team/inbox.cjs` (role run identity)
 
 ## Invariants
 - A failed optional seat write keeps the bootstrap usable — test: `tests/seat-auto.test.cjs` › "a failed dispatch seat snapshot write leaves the required bootstrap usable"

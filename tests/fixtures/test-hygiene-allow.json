@@ -86,7 +86,6 @@
     { "file": "tests/team-locate.test.cjs", "rule": "setImmediate", "count": 3 },
     { "file": "tests/terminal-cleanup.test.cjs", "rule": "setImmediate", "count": 3 },
     { "file": "tests/terminal-theme.test.cjs", "rule": "fixed-sleep", "count": 1 },
-    { "file": "tests/terminal-visibility.test.cjs", "rule": "setImmediate", "count": 3 },
     { "file": "tests/token-rate.test.cjs", "rule": "elapsed-bound", "count": 1 },
     { "file": "tests/undeclared-names.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/updates.test.cjs", "rule": "setImmediate", "count": 2 },

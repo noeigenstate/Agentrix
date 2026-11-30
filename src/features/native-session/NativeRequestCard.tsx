@@ -66,7 +66,8 @@ function QuestionForm({ request, drafts, onDraft, busy, onAnswer }: { request: N
   </>;
 }
 
-export function NativeRequestCard({ request, terminalId, sessionId, mark }: { request: NativeRequest; terminalId: string; sessionId: string; mark?: ReactNode }) {
+// who and mark: the speaker that asks, as the conversation names it (the lead's role and the model's mark).
+export function NativeRequestCard({ request, terminalId, sessionId, who, mark }: { request: NativeRequest; terminalId: string; sessionId: string; who?: string; mark?: ReactNode }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [drafts, setDrafts] = useState<Drafts>({});
   // A sent answer keeps the card shut until the main process resolves the request; a refused one opens it again with the reason.
   const answer = async (value: NativeAnswer) => {
@@ -79,7 +80,7 @@ export function NativeRequestCard({ request, terminalId, sessionId, mark }: { re
   // A question has its own words and its options; the tool's name and its raw input are no part of it.
   const asking = request.questions.length > 0, title = asking ? t(KIND_WORDS.question) : t(request.title || KIND_WORDS[request.kind] || '它在等你的回答');
   return <section className={`reading-choice native-request${asking ? ' is-question' : ''}`} role="group" aria-label={title} aria-busy={busy}>
-    <div className="reading-choice-head">{mark}<strong>{title}</strong></div>
+    <div className="reading-choice-head">{mark}{who && <span className="reading-choice-who">{who}</span>}<strong>{title}</strong></div>
     {request.preview && !asking && <pre className="reading-choice-context native-preview">{request.preview}</pre>}
     {asking
       ? <QuestionForm request={request} drafts={drafts} onDraft={(key, draft) => setDrafts(current => ({ ...current, [key]: draft }))} busy={busy} onAnswer={value => void answer(value)} />

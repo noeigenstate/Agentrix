@@ -4,6 +4,7 @@ const { stat } = require('node:fs/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
 const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
+const roomReads = new Set(['room-timeline', 'room-records', 'room-handback']);
 
 const QUIT_LIMIT = 1500;
 const CONTROL_WRITE_LIMIT = 1500;
@@ -133,7 +134,7 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
     const scope = memoryScope(project, cwd, folder);
     if (closing) return Promise.resolve(requestAfterClose(userData, scope, op, data));
     const result = request(op, data, scope);
-    return Object.hasOwn(readRunOps, op) ? result.catch(() => unavailable(op)) : result;
+    return Object.hasOwn(readRunOps, op) || roomReads.has(op) ? result.catch(() => unavailable(op)) : result;
   }
   async function close(capMs) {
     if (!worker) return;
@@ -205,8 +206,14 @@ function createMemoryRecovery({ rebuildFromBackup, legacySources, backups, repor
 }
 
 function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report }) {
-  const locations = new Map(), verified = new Map(), active = new Map(), unreadable = new Set();
-  const warnReplay = spoolDir => report(replayWarning(path.join(spoolDir, 'pending-writes'), storage.quarantinedWrites(spoolDir)));
+  const locations = new Map(), verified = new Map(), active = new Map(), warned = new Map();
+  function warnReplay(spoolDir, source = path.join(spoolDir, 'pending-writes'), reasons = ['recovery']) {
+    if (!warned.has(spoolDir)) warned.set(spoolDir, new Set());
+    const known = warned.get(spoolDir), next = [...reasons].filter(reason => !known.has(reason));
+    if (!next.length) return;
+    for (const reason of next) known.add(reason);
+    report(replayWarning(source, storage.quarantinedWrites(spoolDir)));
+  }
   const recovery = createMemoryRecovery({ rebuildFromBackup, legacySources, backups, report, warnReplay });
   function locate(scope) {
     const key = scope.remote ? scope.folder : scope.cwd;
@@ -256,16 +263,15 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     const result = storage.drainSpool(db, spoolDir, applySpoolOperation.bind(null, db));
     if (result.applied) backups.markDirty(db.dbPath);
     if (result.corrupt || result.replaced) Object.assign(db, { available: false, reason: result.corrupt ? 'memory_db_corrupt' : 'memory_db_replaced' });
-    if (!result.unreadable) unreadable.delete(db.dbPath);
-    if (result.quarantined || result.unreadable && !unreadable.has(db.dbPath)) warnReplay(spoolDir);
-    if (result.unreadable) unreadable.add(db.dbPath);
+    const reasons = [...(result.quarantineReasons ?? []), ...(result.unreadable ? ['unreadable'] : [])];
+    if (reasons.length) warnReplay(spoolDir, result.orphanedFailed ? storage.recoveryOrphans(spoolDir) : undefined, reasons);
     return result;
   }
 
   function sweep(onOpen) {
     for (const { scope, location, spoolDir, busy, recovering } of active.values()) {
       if (recovery.waiting(location.dbPath)) continue;
-      const queued = storage.hasPending(spoolDir);
+      const queued = storage.hasQueuedWrites(spoolDir);
       if (!queued && !busy && !recovering && dbs.get(location.dbPath)?.available !== false) continue;
       try {
         const opened = open(scope, location);
@@ -296,11 +302,12 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
     return { available: false, reason: db.reason, spooled: true, ...counts };
   }
   try {
+    // Pending work may add the referenced run. With no queued work, record the input without the link.
+    const settleMissing = data.entries?.some(entry => entry.run_id != null || entry.runId != null) && !storage.hasQueuedWrites(spoolDir);
     storage.runInTx(db, () => {
       for (const { op, payload } of batch) {
-        if (op === 'appendTimeline') payload.args[0] = timelineLink(storage, db, spoolDir, payload.args[0]);
+        applySpoolOperation(db, op, settleMissing && op === 'appendTimeline' ? { ...payload, [storage.allowMissingTimelineRun]: true } : payload);
       }
-      for (const { op, payload } of batch) applySpoolOperation(db, op, payload);
       // Keep the same recovery receipts as the single-entry writer. One SQLite commit accepts the whole turn.
       spool();
       for (const action of batch) action.seq = storage.rememberWrite(db, action.payload.id);
@@ -314,12 +321,6 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
   }
   for (const { file, seq } of batch) storage.archiveWrite(spoolDir, file, seq);
   return { available: true, ...counts };
-}
-
-function timelineLink(storage, db, spoolDir, entry) {
-  if (!entry.run_id || db.prepare('SELECT 1 FROM runs WHERE id = ?').get(entry.run_id)) return entry;
-  if (storage.hasPending(spoolDir)) throw storage.memoryError('memory.run_link_pending', 'A queued write may create the referenced run');
-  return { ...entry, run_id: null };
 }
 
 function createLegacyImports(userData, { importLegacyProject, listLegacyFiles, listDetachedFiles, cleanupLegacyFiles }, backups) {
@@ -412,13 +413,26 @@ function createMemoryOperations(userData, modules, report) {
       finally { backups.dispose(); }
       return true;
     }
+    if (roomReads.has(op)) {
+      const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
+      if (!location) return unavailable(op);
+      const db = storage.openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
+      try {
+        if (db.reason === 'memory_db_missing') return { available: true, rows: [], matches: [] };
+        if (!db.available) return unavailable(op);
+        if (op === 'room-timeline') return require('./room-timeline.cjs').readRoomTimeline(db, data);
+        const { readRoomRecords, readRoomHandback } = require('./room-records.cjs');
+        return op === 'room-records' ? readRoomRecords(db, data) : readRoomHandback(db, data);
+      } finally { db.close(); }
+    }
     const waits = waitingWrites.has(op);
     const opened = open(scope, undefined, waits);
     if (!opened) return unavailable(op);
     const { db, location, spoolDir, fresh } = opened;
     const readRun = Object.hasOwn(readRunOps, op) && readRunOps[op];
     const opening = fresh || op === 'handoff' || op === 'git';
-    if (db.available && (opening || readRun || waits || op === 'write') && op !== 'control-fact' && storage.hasPending(spoolDir)) {
+    const hasQueued = opening ? storage.hasQueuedWrites : storage.hasPending;
+    if (db.available && (opening || readRun || waits || op === 'write') && op !== 'control-fact' && hasQueued(spoolDir)) {
       if (waits) storage.waitForMemoryWrite(db, () => replay(opened));
       else replay(opened);
     }

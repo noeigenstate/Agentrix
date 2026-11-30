@@ -1,0 +1,8 @@
+/* A pane before its session: one quiet line (or why nothing started) centred where the conversation will be. */
+.lead-start { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 8px; height: 100%; padding: 16px; overflow: auto; outline: none; cursor: pointer; }
+.lead-start-line { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--text-2); }
+.lead-start-notice { max-width: 520px; margin: 0; font-size: 12px; line-height: 20px; font-weight: 600; color: var(--text-1); white-space: pre-wrap; text-align: center; overflow-wrap: anywhere; }
+.lead-start-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; }
+.lead-start-actions .text-button { display: inline-flex; align-items: center; gap: 4px; }
+.lead-start-actions .text-button, .lead-start-running { font-size: 12px; }
+.lead-start-running { color: var(--text-2); }

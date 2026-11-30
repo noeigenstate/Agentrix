@@ -4,6 +4,7 @@ import type { Decision, DecisionKind } from './decisions';
 import { snooze } from './decisions';
 import { t } from '../../shared/i18n';
 import { screenLabel } from '../cli-screens/index';
+import { isTypedCommand } from '../reading/pending-prompts';
 import { ReviewCard } from './ReviewCard';
 
 const KINDS: Record<DecisionKind, string> = { approval: '需要审批', question: '需要回答', choice: '需要选择', signin: '需要登录', attention: '需要你处理', review: '交付审查' };
@@ -26,7 +27,11 @@ function approvalTitle(decision: Decision) {
 }
 export function decisionTitle(decision: Decision) {
   if (decision.kind === 'approval') return approvalTitle(decision);
-  if (decision.kind === 'review') return decision.title ? t('交付：{task}', { task: decision.title }) : t('{project} 交付了这一轮的工作', { project: decision.projectName });
+  if (decision.kind === 'review') {
+    const task = decision.title.trim();
+    if (isTypedCommand(task) && task.startsWith('/')) return t('执行了 {command}', { command: task.split(/\s/, 1)[0] });
+    return task ? t('交付：{task}', { task }) : t('{project} 交付了这一轮的工作', { project: decision.projectName });
+  }
   if (decision.kind === 'signin') return t('登录 {agent}', { agent: screenLabel(decision.agent) });
   if (decision.kind === 'attention') return decision.message || t('{agent} 在等你', { agent: screenLabel(decision.agent) });
   if (trustsFolder(decision)) return t('要信任这个文件夹吗？');

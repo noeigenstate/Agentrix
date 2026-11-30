@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
 import { waitFor } from './wait.mjs';
+import { startOwnerTerminal } from './mode-switch.mjs';
 
 const require = createRequire(import.meta.url);
 const { createSSHFixture } = require('../tests/helpers/ssh-fixture.cjs');
@@ -43,21 +44,21 @@ try {
   await launch();
   assert.equal((await state()).settings.theme, 'mono');
   const first = page.locator(`[data-project-id="${projects[0].id}"]`);
-  await first.getByRole('button', { name: '只打开终端', exact: true }).click();
-  await waitFor(async () => (await state()).projects[0].shellReady, 'shell ready');
+  const terminalId = await startOwnerTerminal(page, projects[0].id);
+  const split = first.locator(`[data-terminal-id="${terminalId}"]`);
+  const terminalState = async () => (await state()).projects[0].terminals.find(terminal => terminal.id === terminalId);
+  await waitFor(async () => (await terminalState())?.shellReady, 'shell ready');
+  assert.equal((await terminalState()).ownerShell, true);
   // Keep a visible agent terminal on the overview while its PowerShell fixture prints ANSI output.
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), projects[0].id);
-  await waitFor(async () => (await state()).projects[0].cliActive, 'appearance fixture agent active');
-  await page.locator('.titlebar-tools').getByRole('button', { name: '切换到终端', exact: true }).click();
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
-  const sessionId = (await state()).projects[0].sessionId;
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Host (([string][char]27) + '[31mRED ' + ([string][char]27) + '[32mGREEN ' + ([string][char]27) + '[34mBLUE' + ([string][char]27) + '[0m')\r"), projects[0].id);
-  await waitFor(async () => first.locator('.xterm-rows > div').evaluateAll(rows => rows.some(row => row.textContent.trim() === 'RED GREEN BLUE')), 'ANSI colors');
-  const colors = () => first.locator('.xterm-rows > div').evaluateAll(rows => [...rows.find(row => row.textContent.trim() === 'RED GREEN BLUE').querySelectorAll('span')].map(span => getComputedStyle(span).color));
+  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), terminalId);
+  await waitFor(async () => (await terminalState()).cliActive, 'appearance fixture agent active');
+  const sessionId = (await terminalState()).sessionId;
+  await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Host (([string][char]27) + '[31mRED ' + ([string][char]27) + '[32mGREEN ' + ([string][char]27) + '[34mBLUE' + ([string][char]27) + '[0m')\r"), terminalId);
+  await waitFor(async () => split.locator('.xterm-rows > div').evaluateAll(rows => rows.some(row => row.textContent.trim() === 'RED GREEN BLUE')), 'ANSI colors');
+  const colors = () => split.locator('.xterm-rows > div').evaluateAll(rows => [...rows.find(row => row.textContent.trim() === 'RED GREEN BLUE').querySelectorAll('span')].map(span => getComputedStyle(span).color));
   assert.deepEqual(await colors(), ansiColors);
-  await first.locator('.terminal-host').evaluate(node => { globalThis.originalThemeTerminal = node; });
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'PENDING_APPEARANCE_DRAFT'"), projects[0].id);
+  await split.locator('.terminal-host').evaluate(node => { globalThis.originalThemeTerminal = node; });
+  await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'PENDING_APPEARANCE_DRAFT'"), terminalId);
   await page.context().setOffline(true);
   // The grey design has no wallpaper: the window is the one #181818 canvas, offline or not.
   const wallpaper = await page.evaluate(() => ({
@@ -65,8 +66,8 @@ try {
   }));
   assert.equal(wallpaper.online, false); assert.equal(wallpaper.image, 'none'); assert.equal(wallpaper.ground, 'rgb(24, 24, 24)');
   wallpaperChecks.push(wallpaper);
-  assert.equal((await state()).projects[0].sessionId, sessionId);
-  assert.ok(await first.locator('.terminal-host').evaluate(node => node === globalThis.originalThemeTerminal));
+  assert.equal((await terminalState()).sessionId, sessionId);
+  assert.ok(await split.locator('.terminal-host').evaluate(node => node === globalThis.originalThemeTerminal));
   assert.deepEqual(await colors(), ansiColors);
   // A finished round not yet seen has the white glow, a soft inset vignette with no hard line, until it is viewed.
   const signal = await page.locator(`[data-project-id="${projects[1].id}"] .panel-signal`).evaluate(node => getComputedStyle(node).boxShadow);
@@ -74,7 +75,7 @@ try {
   await page.screenshot({ path: path.join(output, 'catalina-overview.png') });
   await fs.writeFile(path.join(output, 'wallpapers.json'), JSON.stringify(wallpaperChecks, null, 2));
   await page.context().setOffline(false);
-  assert.ok((await page.evaluate(id => window.agentrix.attachTerminal(id), projects[0].id)).value.data.includes('PENDING_APPEARANCE_DRAFT'));
+  assert.ok((await page.evaluate(id => window.agentrix.attachTerminal(id), terminalId)).value.data.includes('PENDING_APPEARANCE_DRAFT'));
   await first.getByRole('button', { name: `进入 ${projects[0].name}`, exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();

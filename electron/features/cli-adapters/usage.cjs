@@ -6,6 +6,7 @@ const { readAgyAccount, agyAccountLimits, isUsageGroup, QUOTA_INTERVAL } = requi
 const { localModel } = require('./registry.mjs');
 
 const claude = {
+  roomBilling: session => session?.usage?.provider?.kind === 'api' ? 'api' : 'subscription',
   accountReader: readClaudeAccount,
   applyRecord: (meter, record) => meter.applyClaude(record),
   observeCachedAccount: (meter, account, direct) => meter.observeClaudeAccount(account, direct),

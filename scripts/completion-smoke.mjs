@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { _electron as electron } from 'playwright-core';
 import { waitFor } from './wait.mjs';
 import { terminalBootstrap, sendClaudeHook } from '../tests/helpers/desktop-task-fixture.mjs';
+import { showLiveTerminal, closeLiveTerminal } from './mode-switch.mjs';
 const require = createRequire(import.meta.url), exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { parseAgentScreen } = require('../src/features/agents/agent-screen.ts');
@@ -186,7 +187,8 @@ async function launch() {
   await input('claude\r');
   await waitFor(async () => (await state()).cliActive && (await state()).agent === 'claude', 'offline Claude Code fixture');
   await hook('session', { source: 'startup' });
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  const back = page.getByRole('button', { name: '返回总览', exact: true });
+  if (await back.isVisible()) await back.click();
   await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
 }
 try {
@@ -258,17 +260,16 @@ try {
   assert.equal(await overview.locator('li.is-working .activity-call-role').innerText(), '处理中');
   assert.equal(await mainTop(), before, 'a second prompt leaves the main model group where it was');
   await page.waitForFunction(() => !document.querySelector('[data-focus-motion]')); await page.screenshot({ path: path.join(output, 'activity-pane.png') });
-  // While the agent runs, its conversation shows as a document by default; the title-bar switch shows the terminal.
+  // While the agent runs, its conversation shows as a document by default; its live terminal opens in the reading view's popup.
   const reading = page.locator('.project-panel .reading-view');
   assert.ok(await reading.isVisible(), 'the reading view is the default while the agent runs');
   // Hidden xterm renderers may pause; inspect the visible terminal before returning to the composer.
-  await page.getByRole('button', { name: '切换到终端', exact: true }).click();
-  await waitFor(async () => !await reading.count(), 'show the terminal for fixture readiness');
+  await showLiveTerminal(page, project.id);
   await waitFor(async () => {
-    const rows = await page.locator('.project-panel .xterm-rows > div').allTextContents();
+    const rows = await page.locator('.project-panel .reading-terminal-popup .xterm-rows > div').allTextContents();
     return hasCliInput('claude', rows, parseAgentScreen('claude', rows));
   }, 'the stand-in Claude Code draws its live input before image paste');
-  await page.getByRole('button', { name: '阅读视图：按文档排版显示对话', exact: true }).click(); await reading.waitFor();
+  await closeLiveTerminal(page, project.id);
   const receivedKeys = async () => { try { return (await fs.readFile(path.join(project.path, 'key-receipt.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return []; } };
   // Claude Code on Windows takes a picture from the clipboard on Alt+V.
   const pasteKeys = async () => (await receivedKeys()).filter(key => key.key === 'V' && key.modifiers === 'Alt').length;
@@ -282,9 +283,8 @@ try {
   await reading.locator('.reading-attachments').waitFor();
   assert.ok((await reading.locator('.reading-attachments').innerText()).includes('已附加 1 张图片'));
   await waitFor(async () => await pasteKeys() > pasteKeysBefore, 'the stand-in Claude Code receives the image paste key');
-  await page.getByRole('button', { name: '切换到终端', exact: true }).click();
-  await waitFor(async () => !await reading.count(), 'the toggle shows the terminal');
-  await page.getByRole('button', { name: '阅读视图：按文档排版显示对话', exact: true }).click(); await reading.waitFor();
+  await showLiveTerminal(page, project.id);
+  await closeLiveTerminal(page, project.id); assert.ok(await reading.isVisible(), 'the conversation stays under the popup');
   // Each count Claude Code writes updates the figures.
   await fs.appendFile(transcript, replied([{ type: 'text', text: '再看验证码。' }], used(10000, 70000, 800)));
   await waitFor(async () => (await text('.api-agent .activity-tokens[title] > small')).join() === '输入 400k · 缓存命中 90% · 输出 5k', 'a later count updates the tokens');

@@ -84,7 +84,8 @@ async function startSource(page, projectId, paneId) {
     const result = await window.agentrix.nativeSession.setSettings({ claudePath: 'terminal-only' });
     if (!result.ok) throw new Error(result.error);
   }, { projectId, paneId });
-  await page.locator('.agent-launcher-agent.is-claude').click();
+  // The small card starts the orchestrator seat's CLI (Claude Code, saved above) at the owner's first click.
+  await page.locator('.lead-start').click({ position: { x: 8, y: 8 } });
   return runningClaude(page, paneId);
 }
 
@@ -205,8 +206,6 @@ async function verifySignedOut(page, card, output, id) {
 
 async function verifyHandoff(profile, output, card, id, roleId) {
   await card.locator('.reading-view[data-native-session]').waitFor({ timeout: 25000 * timeoutScale });
-  await card.locator('.native-path-note').getByText(/已切换到 Antigravity · gemini-4-neon，之前的对话可从历史恢复/).waitFor();
-  await card.getByRole('button', { name: '打开原对话', exact: true }).waitFor();
   const target = await pane(card.page());
   assert.equal(target.id, id);
   assert.equal(target.agent, 'agy');
@@ -216,9 +215,11 @@ async function verifyHandoff(profile, output, card, id, roleId) {
   const handoff = await fs.readFile(path.join(folder, name), 'utf8');
   await fs.writeFile(path.join(output, 'handoff.md'), handoff);
   for (const message of ownerMessages) assert.ok(handoff.includes('> ' + message) && handoff.includes('> Fixture reply to ' + message), message);
-  for (const text of ['gemini-4-neon', 'Previous', 'Branch', 'node:sqlite']) {
+  for (const text of ['gemini-4-neon', 'Previous', 'node:sqlite']) {
     assert.ok(handoff.toLowerCase().includes(text.toLowerCase()), text);
   }
+  if (path.basename(output) === 'fresh') assert.match(handoff, /^- Branch: \S/m);
+  else assert.match(handoff, /^(?:- Branch: \S|- Omitted: Repository \(Git state unavailable\); find it with git status\.)/m);
   if (roleId) {
     assert.ok(handoff.includes(roleId) && handoff.includes('Independent Codex fixture'));
     assert.ok(!(await trace(output, 'codex-trace.jsonl')).some(event => event.finished === roleId));
@@ -230,14 +231,15 @@ async function verifyHandoff(profile, output, card, id, roleId) {
   assert.ok(!agy.some(event => event.method === 'session/prompt'), 'the new lead received no owner message');
 }
 
-async function verifyOpenPrevious(page, card, output, id) {
-  const initial = (await trace(output, 'claude-trace.jsonl')).find(value => value.resume === null);
+async function verifyPreviousHistory(page, card, output, id) {
   const before = (await trace(output, 'claude-trace.jsonl')).length;
-  await card.getByRole('button', { name: '打开原对话', exact: true }).click();
-  await waitFor(async () => (await trace(output, 'claude-trace.jsonl')).slice(before).some(value => value.resume === initial.sessionId), 'the exact old conversation resumes');
-  const { terminals } = await workspace(page);
-  assert.equal(terminals.find(terminal => terminal.id === id).agent, 'agy');
-  assert.ok(terminals.length > 1);
+  const history = card.locator('.room-history');
+  await card.locator('.reading-scroll').evaluate(node => { node.scrollTop = 0; });
+  await history.locator('.room-seam').filter({ hasText: /Antigravity|Gemini/i }).waitFor();
+  for (const message of ownerMessages) await history.getByText('Fixture reply to ' + message, { exact: true }).waitFor();
+  assert.equal((await pane(page)).id, id);
+  assert.equal((await pane(page)).agent, 'agy');
+  assert.equal((await trace(output, 'claude-trace.jsonl')).length, before, 'reading history starts no Claude session');
 }
 
 async function verifyPictureHandoff(page, card, output, profile, projectId, id) {
@@ -291,7 +293,7 @@ async function exerciseSwitch(name, { page, card, evidence, profile, projectId, 
     assert.equal(await view.locator('textarea').inputValue(), draftText);
   }
   await page.screenshot({ path: path.join(evidence, 'switched.png') });
-  if (name === 'restored') await stages.run(name + ': reopen the exact source in another split', () => verifyOpenPrevious(page, card, evidence, id));
+  if (name === 'restored') await stages.run(name + ': read the original conversation in the same pane', () => verifyPreviousHistory(page, card, evidence, id));
   if (name === 'picture') await stages.run(name + ': carry a pasted native picture into the terminal composer',
     () => verifyPictureHandoff(page, card, evidence, profile, projectId, id));
 }
@@ -328,7 +330,22 @@ async function scenario(runtime, searchPath, output, name) {
           return records.some(record => record.role);
         }, 'fixture Claude started the independent role');
         await waitFor(async () => (roleId = (await trace(evidence, 'codex-trace.jsonl')).find(event => event.running)?.running), 'fake Codex has a running turn');
+        const roleSetup = (await trace(evidence, 'codex-trace.jsonl')).find(event => event.roleSandbox);
+        assert.equal(roleSetup?.roleSandbox, 'read-only');
+        assert.equal(roleSetup?.approvalPolicy, 'never');
         await waitFor(async () => (await pane(page)).cliState?.state === 'idle', 'Claude was ready while the role ran');
+      });
+      await stages.run(name + ': ask the running fake role', async () => {
+        const text = 'Is the independent role still working?';
+        const sent = await page.evaluate(({ projectId, paneId, roleId, text }) =>
+          window.agentrix.room.send(projectId, paneId, { text, images: [], targets: [{ runId: roleId }] }), { projectId, paneId, roleId, text });
+        assert.ok(sent.ok, JSON.stringify(sent));
+        assert.ok(['queued', 'delivered'].includes(sent.value.deliveries[0]?.status), JSON.stringify(sent.value.deliveries));
+        await waitFor(async () => {
+          const history = await page.evaluate(({ projectId, paneId }) => window.agentrix.room.entries(projectId, paneId), { projectId, paneId });
+          return history.value?.some(entry => entry.replyTo?.entryId === sent.value.messageId
+            && entry.replyTo.excerpt === text && entry.blocks.some(block => block.text === 'Fixture role answered while working.'));
+        }, 'the role reply quotes the owner message in the same pane');
       });
     }
     if (name === 'restored' || name === 'signed-out') {

@@ -1,19 +1,44 @@
-import { File, Folder } from '@phosphor-icons/react';
+import { File, Folder, X } from '@phosphor-icons/react';
 import { mentionHighlights } from './mention-tokens';
-import type { useMentions } from './useMentions';
+import type { MentionItem, useMentions } from './useMentions';
+import type { RoomMember } from '../../shared/room-types.ts';
+import { MAX_TARGETS } from './room-mentions.ts';
+import { AgentMark } from './Timeline';
 import { t } from '../../shared/i18n';
+import './room-mentions.css';
 
+// The team first (each member marked and named the way it speaks in the conversation, a dot while it runs), the project's files after.
 export function MentionPalette({ mentions }: { mentions: ReturnType<typeof useMentions> }) {
   if (!mentions.open) return null;
-  return <div className="dropdown reading-commands" id={mentions.listId} role="listbox" aria-label={t('提及文件')}>
-    {mentions.files.map((file, index) => {
-      const matched = new Set(mentionHighlights(file.path, mentions.query));
-      const Icon = file.kind === 'dir' ? Folder : File;
-      let offset = 0;
-      return <div key={file.path} id={mentions.optionId(index)} role="option" aria-selected={mentions.selection === index} className="reading-command" onMouseDown={event => event.preventDefault()} onClick={() => mentions.complete(file)}>
-        <Icon size={15} aria-hidden="true" /><span title={file.path}>{Array.from(file.path, letter => { const at = offset; offset += letter.length; return matched.has(at) ? <b key={at}>{letter}</b> : letter; })}{file.kind === 'dir' ? '/' : ''}</span>
-      </div>;
-    })}
-    {!mentions.files.length && <div className="reading-command" role="status"><span>{mentions.loading ? t('正在搜索文件…') : t('没有匹配的文件')}</span></div>}
+  return <div className="dropdown reading-commands" id={mentions.listId} role="listbox" aria-label={t('提及团队成员或文件')}>
+    {mentions.items.map((item, index) => <MentionOption key={item.kind === 'file' ? item.file.path : `@${item.member.seat}`} item={item} index={index} mentions={mentions} />)}
+    {!mentions.files.length && <div className="reading-command reading-file" role="status"><span>{mentions.loading ? t('正在搜索文件…') : t('没有匹配的文件')}</span></div>}
   </div>;
+}
+
+function MentionOption({ item, index, mentions }: { item: MentionItem; index: number; mentions: ReturnType<typeof useMentions> }) {
+  const option = { id: mentions.optionId(index), role: 'option', 'aria-selected': mentions.selection === index,
+    onMouseDown: (event: { preventDefault(): void }) => event.preventDefault(), onClick: () => mentions.complete(item) };
+  if (item.kind === 'member') {
+    const { member } = item, full = !item.lead && mentions.full;
+    return <div {...option} className="reading-command reading-member" aria-disabled={full || undefined} title={full ? t('一条消息最多 @ {count} 个角色', { count: MAX_TARGETS }) : undefined}>
+      <AgentMark agent={member.agent} model={member.model} /><span>{member.name}</span>
+      {member.running.length > 0 && <i className="reading-member-running" role="img" aria-label={t('正在运行')} title={t('正在运行')} />}
+    </div>;
+  }
+  const { file } = item, matched = new Set(mentionHighlights(file.path, mentions.query)), Icon = file.kind === 'dir' ? Folder : File;
+  let offset = 0;
+  const letters = Array.from(file.path, letter => { const at = offset; offset += letter.length; return matched.has(at) ? <b key={at}>{letter}</b> : letter; });
+  return <div {...option} className="reading-command reading-file">
+    <Icon size={15} aria-hidden="true" /><span title={file.path}>{letters}{file.kind === 'dir' ? '/' : ''}</span>
+  </div>;
+}
+
+// The members a message will go to, as marks at the start of the box: each one's mark and name, and a button that takes it away.
+export function MentionTargets({ targets, onRemove }: { targets: readonly RoomMember[]; onRemove: (seat: string) => void }) {
+  return <span className="reading-mention-targets" role="group" aria-label={t('发给')}>{targets.map(member => <span key={member.seat} className="reading-mention-target">
+    <AgentMark agent={member.agent} model={member.model} /><span>@{member.name}</span>
+    <button type="button" title={t('不发给 {name}', { name: member.name })} aria-label={t('不发给 {name}', { name: member.name })}
+      onMouseDown={event => event.preventDefault()} onClick={() => onRemove(member.seat)}><X size={10} weight="bold" /></button>
+  </span>)}</span>;
 }

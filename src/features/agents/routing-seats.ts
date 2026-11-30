@@ -98,19 +98,30 @@ function shippedDraft(info: SeatsInfo, config: RoutingConfig): TeamRole[] {
     return role && role.source !== 'custom' ? [role] : [];
   });
   const overrides = Object.keys(config.roles).sort().map(id => [id, config.roles[id]] as const);
-  return shipped.flatMap(role => {
+  const roles = shipped.flatMap(role => {
     const values = config.roles[role.id];
     const defaultEnabled = role.defaultEnabled === true, defaultFresh = role.defaultFresh === true;
     const base = { ...role, defaultEnabled, defaultFresh, enabled: role.locked.includes('enabled') ? defaultEnabled : values?.enabled ?? defaultEnabled,
       fresh: role.locked.includes('fresh') ? defaultFresh : values?.fresh ?? defaultFresh };
-    const copies = overrides.filter(([, value]) => value.from === role.id).map(([id, value]): TeamRole => ({
-      ...base, id, source: 'custom', from: role.id, name: value.name ?? '', duty: value.duty ?? '', detail: '',
-      outputs: value.outputs ?? '', defaultEnabled: true, defaultFresh: base.fresh, inherits: role.id, defaultSeat: undefined,
-      enabled: value.enabled ?? true, fresh: role.locked.includes('fresh') ? base.fresh : value.fresh ?? base.fresh,
-      locked: roleLocks(role.kind, 'custom'),
-    }));
+    const copies = overrides.filter(([, value]) => value.from === role.id).map(([id, value]) => customRole(id, value, base));
     return [base, ...copies];
   });
+  // A role made without copying names no parent: it follows the shipped roles and runs the Developer's model until it picks one.
+  const developer = shipped.find(role => role.id === 'developer');
+  const orphans = overrides.filter(([id, value]) => !value.from && value.definition && !shipped.some(role => role.id === id));
+  return [...roles, ...(developer ? orphans.map(([id, value]) => customRole(id, value, { ...developer, defaultFresh: false, fresh: false })) : [])];
+}
+
+// A custom role keeps its parent's place and seat; with a definition its kind follows the file permission, not the parent.
+function customRole(id: SeatId, value: RoleConfig, parent: TeamRole): TeamRole {
+  const definition = value.definition ?? parent.definition;
+  const kind = value.definition ? value.definition.tools.write === 'scoped' ? 'author' : 'member' : parent.kind;
+  return {
+    ...parent, id, kind, source: 'custom', from: value.from, name: value.name ?? '', duty: value.definition?.objective ?? value.duty ?? '', detail: '',
+    outputs: value.definition ? '' : value.outputs ?? '', defaultEnabled: true, defaultFresh: parent.fresh, inherits: parent.id, defaultSeat: undefined,
+    enabled: value.enabled ?? true, fresh: parent.locked.includes('fresh') ? parent.fresh : value.fresh ?? parent.fresh,
+    locked: roleLocks(parent.kind, 'custom'), ...(definition && { definition }),
+  };
 }
 
 export const draftRoles = (info: SeatsInfo, config: RoutingConfig): TeamRole[] => orderRoles(shippedDraft(info, config), config.order, role => role);
@@ -174,7 +185,7 @@ export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfi
     return Object.keys(value).length ? [[role.id, value] as const] : [];
   });
   const order = compactOrder(roles, config.order);
-  return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }) };
+  return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }), ...(config.preset && { preset: config.preset }) };
 }
 
 function fitSeat(seat: Seat, row: SeatModel, ultracode = seat.ultracode): Seat {

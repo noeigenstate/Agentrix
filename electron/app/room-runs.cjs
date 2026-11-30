@@ -1,0 +1,77 @@
+const { agentOfModel } = require('../features/routing/seat-rules.mjs');
+const { adapterOf } = require('../features/cli-adapters/registry.cjs');
+const { readLeadRoles, readLeadRolesSync } = require('../features/agents/lead-runs.cjs');
+
+const modelObserved = model => typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
+
+function teamFor(room, routing) {
+  const info = routing?.seatsInfo(room.project.id, room.terminalId), session = room.session;
+  const leadSeat = info?.lead ?? 'orchestrator';
+  const configured = info?.roles?.filter(role => role.enabled) ?? [];
+  const seats = info?.current ?? info?.effective;
+  const roles = configured.flatMap(role => {
+    const lead = role.id === leadSeat;
+    const model = (lead && room.lead?.model) || seats?.[role.id]?.model || null;
+    const agent = (lead && (session?.agent ?? room.lead?.agent)) || (model && agentOfModel(model));
+    return agent ? [{ id: role.id, name: role.name, model, agent }] : [];
+  });
+  if (!roles.some(role => role.id === leadSeat) && room.lead?.agent) {
+    roles.unshift({ id: leadSeat, name: room.lead.seatName || '总指挥', model: room.lead.model, agent: room.lead.agent });
+  }
+  for (const role of roles) role.billing = adapterOf(role.agent)?.usage?.roomBilling?.(role.id === leadSeat ? session : null) ?? role.agent;
+  return { leadSeat, roles, conductor: info?.conductor === true };
+}
+
+function callRun(room, call, binding = {}) {
+  const seat = call.seat ?? call.declaredSpelling ?? binding.seat ?? null;
+  const model = modelObserved(call.model) ? call.model : null;
+  return { id: call.key, seat, title: call.title, startedAt: call.startedAt, endedAt: call.finishedAt ?? null,
+    state: call.done ? call.failure?.reason === 'killed' ? 'stopped' : call.failure ? 'failed' : 'done'
+      : call.awaiting ? 'waiting' : call.starting ? 'starting' : 'running',
+    readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
+    agent: call.sourceAgent, cwd: call.cwd, session: call.sessionId ?? null, segmentId: binding.segmentId ?? room.segmentId,
+    speaker: { kind: 'agent', role: 'role', seatId: seat, seatName: call.seatName ?? room.roles?.find(role => role.id === seat)?.name ?? null,
+      agent: call.sourceAgent ?? null, model, modelVerified: !!model, runId: call.key } };
+}
+
+async function registeredRuns(room) {
+  const { session, terminalId } = room;
+  return session?.bootstrapFile ? readLeadRoles(session.bootstrapFile, { terminalId, sessionKey: session.sessionKey }) : [];
+}
+
+function ownerRunBinding(session, id) {
+  if (!session?.bootstrapFile) return null;
+  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && run.ownerMessageId) ?? null; }
+  catch { return null; }
+}
+
+function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
+  const trusted = new Map(registered.map(run => [run.id, run]));
+  const runs = new Map(records.map(run => [run.id, run]));
+  const since = room.session?.roomStartedAt ?? room.session?.activitySince ?? 0;
+  for (const call of room.session?.calls?.calls?.values() ?? []) {
+    if (!call.dispatch || !trusted.has(call.key) && !runs.has(call.key) && !ownerRuns.has(call.key) && call.startedAt < since) continue;
+    runs.set(call.key, callRun(room, call, trusted.get(call.key) ?? ownerRuns.get(call.key) ?? runs.get(call.key)));
+  }
+  for (const run of registered) {
+    if (runs.has(run.id)) continue;
+    const saved = savedRuns.find(item => item.id === run.id);
+    const state = run.end || saved?.endedAt ? saved?.reason === 'killed' ? 'stopped' : saved?.exitCode ? 'failed' : 'done'
+      : run.ownerWait ? 'waiting' : 'running';
+    runs.set(run.id, { ...run, ...saved, seat: run.seat, startedAt: saved?.startedAt ?? run.startedAt ?? run.calledAt, state, session: saved?.session ?? null });
+  }
+  return [...runs.values()];
+}
+
+function handback(result, event) {
+  const run = result?.run;
+  let decisions;
+  try { decisions = JSON.parse(run?.needs_decision_json ?? 'null'); } catch { decisions = null; }
+  const count = status => result?.checks?.find(check => check.status === status)?.count ?? 0;
+  return { summary: run?.answer_text ?? '', changedFiles: Math.max(result?.files ?? 0, event?.filesChangedCount ?? 0),
+    checks: { passed: event?.checks?.passed ?? count('pass'), failed: event?.checks?.failed ?? (count('fail') + count('error')) },
+    ...(decisions?.[0]?.question && { decisionText: decisions[0].question.slice(0, 600) }),
+    needsDecision: decisions?.length ?? (event?.needsDecision || run?.answer_source === 'legacy-heading' ? 1 : 0) };
+}
+
+module.exports = { teamFor, callRun, registeredRuns, rosterRuns, handback, ownerRunBinding };

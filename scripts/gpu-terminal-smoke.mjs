@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
+import { startOwnerTerminal } from './mode-switch.mjs';
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = await testRun('gpu-terminal'), dataDir = path.join(output, 'profile');
@@ -28,20 +29,18 @@ try {
   // A machine without WebGL (some build servers) draws terminals with the DOM renderer by design.
   if (!await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'))) { console.log('SKIP: WebGL 2 is not available here; terminals use the compatible renderer.'); process.exitCode = 0; }
   else {
-  await page.getByRole('button', { name: '只打开终端', exact: true }).click();
-  const state = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0];
+  const terminalId = await startOwnerTerminal(page, project.id);
+  const state = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals.find(terminal => terminal.id === terminalId);
   await waitFor(async () => (await state()).shellReady, 'shell ready');
+  assert.equal((await state()).ownerShell, true);
   // Ordinary shell prompts clear agent state; this fixture keeps its agent visible while commands run.
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), project.id);
+  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), terminalId);
   await waitFor(async () => (await state()).cliActive, 'GPU fixture agent active');
-  await page.getByRole('button', { name: '切换到终端', exact: true }).click();
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await terminalsSettled(page);
   const host = page.locator('.terminal-split[data-codex-active="true"]:visible .terminal-host');
   await host.waitFor();
   assert.equal(await page.locator('.focus-mode').count(), 0, 'GPU interaction starts on a small agent card');
-  const screen = () => page.evaluate(id => window.agentrix.attachTerminal(id).then(result => result.value.data), project.id);
+  const screen = () => page.evaluate(id => window.agentrix.attachTerminal(id).then(result => result.value.data), terminalId);
 
   // Drawn on the GPU: a WebGL canvas and no rows of HTML.
   await waitFor(async () => (await host.locator('.xterm-screen canvas').count()) > 0, 'terminal draws on a canvas');

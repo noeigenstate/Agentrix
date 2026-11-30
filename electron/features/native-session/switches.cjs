@@ -297,6 +297,7 @@ function createSwitches({
         try { if (entry.projectHandoff.write?.() === false) throw sourceBusy(); }
         catch (error) { throw error.code === 'switch_source_busy' ? error : missingHandoff(); }
         if (!readableHandoff(transition.handoffFile)) throw missingHandoff();
+        transition.roomRunIds = entry.projectHandoff.roomRunIds;
       };
       transition.beginCommit = () => {
         validate();

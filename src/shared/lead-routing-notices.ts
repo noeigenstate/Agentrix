@@ -89,7 +89,7 @@ export function trackLeadRouting(scope: string) {
 }
 
 function isReceipt(entry: ConversationEntry, { command, at, until }: Submission) {
-  if (entry.role !== 'user' || entry.queued || entry.cancelled || entry.answer || entry.images?.length || entry.sender?.kind === 'planner'
+  if (entry.role !== 'user' || entry.queued || entry.cancelled || entry.answer || entry.images?.length || entry.sender?.kind === 'planner' || entry.sender?.kind === 'system'
     || entry.at < at || entry.at > until) return false;
   const original = entry.original?.trim();
   if (original === command) return entry.text === command || entry.text === command.split(' ', 1)[0];

@@ -6,6 +6,7 @@ import { choiceIdentity, parseAgentScreen } from '../agents/agent-screen';
 import { screenAgent, signInScreen } from '../cli-screens/index.ts';
 import { hasCliInput } from '../reading/cli-panel';
 import { bindApproval, subscribeScreen } from '../terminal/terminal-screen';
+import { autoTrusted } from '../terminal/folder-trust.ts';
 import { reviewHistory } from './review-history';
 
 // Something one of the agents waits on you for, across every project: a permission to grant, a question to answer, a
@@ -84,6 +85,9 @@ export function useDecisions(projects: readonly Project[]) {
         if (!firstSeen.has(id)) { firstSeen.set(id, Date.now()); if (firstSeen.size > 500) firstSeen.delete(firstSeen.keys().next().value!); }
         found.push({ ...base, ...decision, id, since: firstSeen.get(id)! });
       };
+      // The CLI asking to trust the project folder is answered by the terminal itself (folder-trust.ts): nothing to decide. In a terminal the owner
+      // opened nothing is answered for them, so there the question waits on the owner like any other.
+      if (!terminal.ownerShell && screen?.choice && autoTrusted(agent, screen.choice, project.path)) continue;
       if (screen?.choice) {
         const choice = screen.choice, identity = choiceIdentity(choice);
         const kind: DecisionKind = choice.kind === 'permission' ? 'approval' : choice.kind === 'question' ? 'question' : 'choice';

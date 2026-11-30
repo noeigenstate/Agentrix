@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { writeFileAtomic } = require('../atomic-write.cjs');
 const { ensureHandoff, handoffText, writeHandoff, boundedContext, CONTEXT_LIMIT,
   buildHandoffText, SWITCH_LIMIT } = require('../features/agents/handoff.cjs');
-const { leadRunSnapshot } = require('../features/agents/lead-runs.cjs');
+const { leadRunSnapshot, readLeadRoles } = require('../features/agents/lead-runs.cjs');
 const { remember, roundsOf, forAgents } = require('../features/agents/project-memory.cjs');
 const { scrubSkills } = require('../features/agents/skill-privacy.cjs');
 const { ConversationLog, claudeConversation, codexConversation } = require('../conversation.cjs');
@@ -88,7 +88,7 @@ function leadRounds(stored, observed) {
   return { rounds: [...pairs.values()].sort((a, b) => b.at - a.at), roundTotal: total };
 }
 
-function createProjectHandoff({ app, getStore, sessions, memory, report, flushTerminal, readRoleReceipt, execGit,
+function createProjectHandoff({ app, getStore, sessions, memory, report, flushTerminal, readRoleReceipt, execGit, roleNoticeSender,
   leadReadMs = LEAD_READ_MS }) {
   const handoffFile = terminalId => path.join(app.getPath('userData'), 'handoff', `${terminalId}.md`);
   const leadFolder = () => path.join(app.getPath('userData'), 'handoff', 'lead-switch');
@@ -130,7 +130,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, flushTe
     ensureHandoff(file, true);
     const current = () => pending.get(file)?.task === task;
     const task = Promise.resolve().then(() => writeHandoff(file, cwd, {
-      ...options, memoryDir: memoryDir(), readContext: data => readContext(project, cwd, data),
+      ...options, memoryDir: memoryDir(), readContext: data => readContext(project, cwd, data), roleNoticeSender,
       current,
     })).finally(() => { if (current()) pending.delete(file); });
     pending.set(file, { cwd, task });
@@ -209,12 +209,14 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, flushTe
     const { project, host } = source;
     const deadline = performance.now() + leadReadMs;
     const read = fn => performance.now() >= deadline ? { timedOut: true } : boundedRead(fn, Math.ceil(deadline - performance.now()));
-    const [stored, repo, context, runs] = await Promise.all([
+    const binding = { terminalId, sessionKey: host.sessionKey };
+    const [stored, repo, context, runs, roomRoles] = await Promise.all([
       readOwnerActivity(session, source, current, read),
       repositoryState(cwd, execGit, read),
       read(() => memory?.openProjectMemory(project, 'handoff',
         { folderLabel: cwd, structured: true, leadSwitch: true }, cwd, folderName(project, cwd))),
-      read(() => leadRunSnapshot(host.bootstrapFile, { terminalId, sessionKey: host.sessionKey, calls: host.calls?.calls, readReceipt: readRoleReceipt })),
+      read(() => leadRunSnapshot(host.bootstrapFile, { ...binding, calls: host.calls?.calls, readReceipt: readRoleReceipt })),
+      read(() => readLeadRoles(host.bootstrapFile, binding)),
     ]);
     if (!current()) return null;
     const isCurrent = () => current() && ownerActivityRevision(session, host) === stored?.revision;
@@ -244,7 +246,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, flushTe
       try { save({ ...written, activeRuns }); }
       catch (error) { report?.(error); }
     };
-    return { handoffFile, isCurrent, write, mergeRoleEnds };
+    return { handoffFile, isCurrent, write, mergeRoleEnds, roomRunIds: () => Array.isArray(roomRoles) ? roomRoles.map(run => run.id) : [] };
   }
   // Skills the agents write into a project are committed and pushed: whatever personal data got into them (this
   // computer's home folder and user name, the SSH hosts, addresses, keys, contacts) is replaced as soon as a round ends.

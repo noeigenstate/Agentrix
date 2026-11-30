@@ -13,7 +13,7 @@ import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
 import { pick, picked } from './select-helper.mjs';
 import { chooseFromAppMenu, openSettings } from './app-menu-helper.mjs';
-import { setMode } from './mode-switch.mjs';
+import { closeLiveTerminal, showLiveTerminal } from './mode-switch.mjs';
 const require = createRequire(import.meta.url), exec = promisify(execFile);
 const { fileClipboard } = require('../electron/file-clipboard.cjs');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -114,7 +114,7 @@ try {
   // From Settings the tutorial runs in the window itself: a bubble at the place to act, the rest blocked.
   const tour = page.locator('.tour-bubble'); await tour.waitFor();
   await tour.getByRole('heading', { name: '启动编码助手', exact: true }).waitFor();
-  await tour.getByText('在方框里选择 Claude Code 或 Codex：有开发记录时可以接着上次继续，也可以开始新开发。').waitFor();
+  await tour.getByText('点一下方框，模型路由里的总指挥就会启动；有开发记录时接着上次继续。').waitFor();
   assert.equal(await page.locator('.tour-shade').count(), 4, 'everything but the step\'s target is shaded');
   await page.screenshot({ path: path.join(output, 'guide-step.png') });
   const brand = await page.locator('.titlebar-brand').boundingBox();
@@ -169,38 +169,32 @@ try {
   assert.equal((await projectState()).terminals[0].sessionId, shellSession, 'plain-launch reuses the existing shell and expands');
   assert.equal((await projectState()).terminals.length, 1);
   await grid();
-  // Product Codex launch uses the native protocol; terminal interactions below use an explicitly typed command.
-  const launcher = panel.locator('.agent-launcher');
-  const hasAntigravity = await page.evaluate(async () => (await window.agentrix.getAgents()).value?.agy?.installed === true);
-  await waitFor(async () => await launcher.locator('.agent-launcher-agent').count() === (hasAntigravity ? 3 : 2), 'launcher shows the available entries');
-  await launcher.getByRole('button', { name: /^Codex/ }).click();
-  await waitFor(async () => (await projectState()).terminals.some(item => item.nativeMode === 'codex-app-server' && item.cliActive), 'launcher starts Codex through app-server');
-  const nativeTerminal = (await projectState()).terminals.find(item => item.nativeMode === 'codex-app-server');
-  await waitFor(async () => (await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), nativeTerminal.id)).value?.state === 'idle', 'native Codex is ready');
-  const nativeSnapshot = await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), nativeTerminal.id);
-  assert.equal(nativeSnapshot.ok, true); assert.ok(nativeSnapshot.value.events.some(event => event.type === 'session.state' && event.payload.state === 'idle'));
-  await page.evaluate(p => window.agentrix.nativeSession.stop(p.id, p.runtime), { id: nativeTerminal.id, runtime: nativeSnapshot.value.runtimeSessionId });
-  await page.evaluate(id => window.agentrix.closeTerminal(id), nativeTerminal.id);
-  await waitFor(async () => (await projectState()).terminals.length === 1, 'native test terminal closed without restarting the shell');
-  await panel.getByRole('button', { name: /^Claude/ }).click();
-  await waitFor(async () => (await projectState()).terminals.some(terminal => terminal.cliActive), 'launcher starts the fixture agent in a new dedicated terminal');
+  // A card with only a shell starts nothing by itself; the owner's first click in it starts the orchestrator seat's CLI
+  // (the fixture Claude Code) in a new terminal of its own, and the card stays small.
+  const start = panel.locator('.lead-start');
+  await start.waitFor();
+  assert.equal((await projectState()).terminals.length, 1, 'opening the card starts no CLI');
+  await start.click({ position: { x: 8, y: 8 } });
+  await waitFor(async () => (await projectState()).terminals.some(terminal => terminal.cliActive), 'the lead starts the fixture agent in a new dedicated terminal');
+  assert.equal(await page.locator('.focus-mode').count(), 0, 'starting from a small card never expands it');
   const agentId = (await projectState()).terminals.find(terminal => terminal.cliActive).id;
   const agent = panel.locator(`[data-terminal-id="${agentId}"]`);
   assert.equal((await projectState()).terminals[0].sessionId, shellSession, 'starting an agent never restarts the existing shell');
   assert.equal(await panel.locator('.terminal-split:visible').count(), 1);
   assert.equal(await shell.isVisible(), false); assert.equal(await agent.isVisible(), true);
   assert.equal(await panel.locator('.terminal-grid.has-splits').count(), 0, 'the only visible agent fills the card');
-  assert.equal(await panel.locator('.agent-launcher:visible').count(), 0);
-  await setMode(page, project.name, 'terminal', { terminalId: agentId });
-  await waitFor(async () => (await agent.locator('.xterm-rows').innerText()).includes('RESTORE_FIXTURE_READY'), 'fixture CLI is rendered');
-  const agentHost = await agent.locator('.terminal-host .xterm').elementHandle();
-  await agent.locator('.terminal-split-body').click({ position: { x: 30, y: 40 } });
+  assert.equal(await panel.locator('.lead-start:visible').count(), 0);
+  const terminalPopup = await showLiveTerminal(page, agentId);
+  await waitFor(async () => (await terminalPopup.locator('.xterm-rows').innerText()).includes('RESTORE_FIXTURE_READY'), 'fixture CLI is rendered');
+  const agentHost = await terminalPopup.locator('.terminal-host .xterm').elementHandle();
+  await terminalPopup.locator('.terminal-host').click({ position: { x: 30, y: 40 } });
   await page.keyboard.type('x');
   await backupClipboard();
   await page.keyboard.press('Control+Shift+a'); await page.keyboard.press('Control+Shift+c');
   await waitFor(async () => (await application.evaluate(({ clipboard }) => clipboard.readText())).includes('RESTORE_FIXTURE_READY'), 'grid terminal selection copies its real buffer');
   await ownClipboard(); await restoreClipboard();
   assert.equal(await page.locator('.focus-mode').count(), 0, 'typing, selecting and copying leave the project small');
+  await closeLiveTerminal(page, agentId);
   await page.keyboard.press('Control+Shift+ArrowRight');
   assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-terminal-id]')?.dataset.terminalId), agentId, 'grid navigation skips the hidden plain terminal');
   assert.equal(await shell.evaluate(node => node.classList.contains('is-active-terminal')), false);
@@ -241,7 +235,7 @@ try {
   await page.evaluate(() => window.agentrix.settings({ fontSize: 12 })); await terminalsSettled(page);
   assert.equal((await projectState()).terminals[0].sessionId, shellSession);
   console.log('PASS: grid shows only live agents; shell DOM, session, xterm buffer and size survive hiding and refit on expansion');
-  console.log('PASS: shell-only launcher, running-count expansion, safe agent allocation, plain-launch expansion, typed detection, agent exit and grid copy/navigation');
+  console.log('PASS: shell-only lead start, running-count expansion, safe agent allocation, plain-launch expansion, typed detection, agent exit and grid copy/navigation');
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'source.txt', exact: true }).waitFor();
   if (process.argv.includes('--slow-copy')) {
@@ -376,15 +370,15 @@ try {
   await entry.click();
   await page.locator('dialog.project-dialog').waitFor({ state: 'detached' });
   await waitFor(async () => { const state = (await page.evaluate(() => window.agentrix.getState())).value; return state.projects.length === 1 && state.projects[0].name === project.name; }, 'recent project is added again');
-  // A project added again waits for an agent to be chosen; no terminal starts by itself.
-  await page.locator('.agent-launcher').waitFor();
-  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals[0].sessionId, null, 'no terminal before an agent is chosen');
+  // A project added again waits on its small card for the owner's touch; no terminal starts by itself.
+  await page.locator('.lead-start').waitFor();
+  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals[0].sessionId, null, 'no terminal before the owner touches the card');
   await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press('Control+Shift+N');
   await page.locator('dialog.project-dialog').waitFor();
   assert.deepEqual((await page.evaluate(() => window.agentrix.getRecentProjects())).value, [], 'an open project is not listed as recent');
   assert.equal(await recent.count(), 0);
   await page.keyboard.press('Escape');
-  console.log('PASS: a removed project is listed under recent projects and one click adds it back, ready to pick an agent');
+  console.log('PASS: a removed project is listed under recent projects and one click adds it back, ready to start');
   // Shortcuts are the user's to change: record a new key for search in settings, use it, then restore defaults.
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press('Control+,');
@@ -421,7 +415,7 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
   assert.equal(await page.locator('.status-badge').first().innerText(), 'Not started');
-  assert.equal(await page.locator('.agent-launcher-title').innerText(), 'Pick an agent and start');
+  await waitFor(async () => /^Click here to start with /.test(await page.locator('.lead-start-line').innerText()), 'the lead start line is in English');
   await chooseFromAppMenu(page, 'Settings');
   await page.getByRole('heading', { name: 'Workspace settings', exact: true }).waitFor();
   assert.equal(await picked(page.getByRole('combobox', { name: 'Language', exact: true })), 'en');

@@ -1,25 +1,28 @@
 import type { ReactNode } from 'react';
 import type { AgentProvider } from '../../shared/agent-events';
-import { brandIconOf, ClaudeLogo } from '../agents/AgentBrandIcon.ts';
+import { ClaudeLogo, speakerIconOf } from '../agents/AgentBrandIcon.ts';
 
 // Main rail nodes belong to user and agent turns. An agent's messages and tools live inside its body.
 // Named heads always show their time; child items show it when the minute changes.
 export const stepTime = (at: number | null | undefined) => at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 
-export function TimelineStep({ at, kind, mark, who, showTime = true, state, agent, latest = true, children }: {
+export function TimelineStep({ at, kind, mark, who, detail, status, showTime = true, state, agent, latest = true, children }: {
   at: number | null | undefined; kind: 'user' | 'agent'; mark: ReactNode;
-  who?: string; showTime?: boolean;
+  // detail: the speaker's model beside its role, quieter and the first to give way on a narrow card (its full words on hover).
+  // status: the latest round's state, in place of the time (it says its own).
+  who?: string; detail?: string | null; status?: ReactNode; showTime?: boolean;
   // A node whose steps still run turns; one that failed is marked. agent: whose answer it is, which tints its node.
   state?: 'running' | 'failed' | null; agent?: AgentProvider | null;
   // The newest round's step; earlier rounds' steps speak more quietly.
   latest?: boolean; children: ReactNode;
 }) {
   const time = who || showTime ? stepTime(at) : '';
-  const stamp = time ? <time dateTime={at ? new Date(at).toISOString() : undefined}>{time}</time> : null;
+  const stamp = status ?? (time ? <time dateTime={at ? new Date(at).toISOString() : undefined}>{time}</time> : null);
   return <div className={`reading-step is-${kind}${agent ? ` is-${agent}` : ''}${state ? ` is-${state}` : ''}${latest ? ' is-latest' : ''}`}>
     <span className="reading-node" aria-hidden="true">{mark}</span>
     <div className="reading-step-body">
-      {(who || stamp) && <div className="reading-step-head">{who && <b className="reading-step-label">{who}</b>}{stamp}</div>}
+      {(who || stamp) && <div className="reading-step-head">{who && <b className="reading-step-label">{who}</b>}
+        {detail && <span className="reading-step-model" title={detail}>{detail}</span>}{stamp}</div>}
       {children}
     </div>
   </div>;
@@ -42,8 +45,8 @@ export function AgentTurnItem({ at, kind, showTime, state, children }: {
 // Compatibility for existing conversation imports; the mark is the official Claude vector.
 export const ClaudeSpark = ClaudeLogo;
 
-// The agent's mark on its replies' nodes.
-export function AgentMark({ agent }: { agent: AgentProvider }) {
-  const Logo = brandIconOf(agent);
+// The speaker's mark on its nodes: the maker of the model that spoke, else the CLI's own.
+export function AgentMark({ agent, model }: { agent: AgentProvider; model?: string | null }) {
+  const Logo = speakerIconOf(model, agent);
   return <Logo />;
 }

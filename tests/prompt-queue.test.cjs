@@ -1,12 +1,50 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PromptQueue } = require('../electron/prompt-queue.cjs');
+const { CompletionWork } = require('../electron/completion-work.cjs');
+const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { SubmissionTracker } = require('../electron/terminal-input.cjs');
 const { commandPhrase, PHRASES } = require('../electron/agent-actions.cjs');
 const { en } = require('../electron/i18n.cjs');
 
 const queue = () => { let now = 1000; const q = new PromptQueue(() => {}, { now: () => now, grace: 5000 }); return { q, at: value => { now = value; } }; };
 const view = q => q.list().map(item => `${item.state}:${item.text}`);
+
+test('an input receipt moves only its own prompt from queued through delivered to working', () => {
+  const { q, at } = queue();
+  q.enqueue('Same text', 1000, 'first');
+  q.enqueue('Same text', 1001, 'second');
+  q.deliver('second'); q.deliver('second'); q.deliver('unknown');
+  q.finish(2000); at(30000);
+  assert.deepEqual(view(q), ['queued:Same text', 'delivered:Same text']);
+  q.start('Same text', 30100, 'second');
+  q.deliver('second');
+  assert.deepEqual(view(q), ['working:Same text', 'queued:Same text']);
+  q.finish(30200); q.cancel('Same text', 30200, 'first');
+  assert.deepEqual(view(q), []);
+});
+
+test('a native receipt can show delivery before the CLI echoes the owner message', () => {
+  const { q } = queue(), completionWork = new CompletionWork();
+  const s = { nativeStructured: true, nativeRuntimeSessionId: 'runtime', nativeMessages: new Map(),
+    nativeUsage: { apply() {} }, promptQueue: q, completionWork };
+  const project = { id: 'project' }, spec = { owner: 'gui', agent: 'codex' };
+  const host = createShellEvents({ sessions: new Map([['pane', s]]), nativeSpecs: new Map([['pane', spec]]),
+    store: { findTerminal: () => ({ project }) }, scheduleState() {}, now: () => 1000 });
+  const clientMessageId = 'message', text = 'Second request';
+  const event = (type, payload) => host.structuredEvent('pane', { runtimeSessionId: 'runtime', receivedAtMs: 1200, type, payload });
+  const receipt = status => event('input.receipt', { clientMessageId, status });
+  host.rememberNativeInput({ ...spec, terminalId: 'pane', runtimeSessionId: 'runtime' }, { clientMessageId, text }, 'owner');
+  receipt('queued');
+  assert.deepEqual(view(q), ['queued:Second request']);
+  receipt('delivered');
+  assert.deepEqual(view(q), ['delivered:Second request']);
+  assert.equal(completionWork.state({ state: 'complete' }), 'working');
+  event('item.upsert', { kind: 'user-message', content: { clientMessageId, text } });
+  receipt('consumed');
+  assert.deepEqual(view(q), ['working:Second request']);
+  assert.equal(completionWork.state({ state: 'complete' }), 'complete');
+});
 
 test('prompts sent while the agent works wait, are taken up in order and leave when their round ends', () => {
   const { q } = queue();

@@ -2,6 +2,7 @@
 
 Shows the selected project's accepted team settings and its running Orchestrator. Saves edits to the selected scope.
 The dialog uses `src/features/agents/seats-dialog.css` for its layout and controls.
+The team chart offers the scope's team preset (普通软件 / 游戏开发, saved with the config; main builds the team) and marks a role Agentrix no longer ships as 已下线, with the role that took its work over and one click to stop it.
 
 ## Owns
 - `src/features/agents/SeatsDialog.tsx`
@@ -9,6 +10,9 @@ The dialog uses `src/features/agents/seats-dialog.css` for its layout and contro
 - `src/features/agents/SeatsHost.tsx`
 - `src/features/agents/RoutingKeyCard.tsx`
 - `src/features/agents/RoleEditor.tsx`
+- `src/features/agents/role-definition.ts` (the editor's checks and preview of a role's definition)
+- `src/features/agents/role-template.ts` (the Markdown template and its reader for 复制模板 / 粘贴角色)
+- `src/features/agents/RoleTemplateBar.tsx` (the two buttons and the paste box)
 - `src/features/agents/RoutingReview.tsx`
 - `src/features/agents/role-rules.d.ts`
 - `src/shared/routing-role-icons.ts` (each role's mark, also drawn on the Agent tab's role groups)
@@ -22,16 +26,13 @@ The dialog uses `src/features/agents/seats-dialog.css` for its layout and contro
 ## May import
 
 - `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/capabilities.mjs` (registered providers, model ownership and capabilities)
-- `src/shared/agent-events.ts` (provider ID type)
-- `src/shared/agent-label.ts` (provider short names)
+- `src/shared/agent-events.ts`, `src/shared/agent-label.ts`, `src/shared/i18n.ts`, `src/shared/types.ts` and `src/shared/Select.tsx` (provider IDs and short names, words, types and the shared dropdown)
 - `src/features/cli-screens/index.ts` and `src/features/terminal/terminal-screen.ts` (the running CLI's screen)
 - `src/features/native-session/native-bridge.ts` (remote model catalog)
 - `electron/features/routing/seat-rules.mjs` (shared seat validation and model rules)
 - `electron/features/routing/role-rules.mjs` (shared role validation, locks and ID generation)
 - `src/features/agents/AgentBrandIcon.ts` (provider marks) and `src/features/agents/subagent-splits.ts` (the `CallRow` type)
-- `src/shared/i18n.ts`
 - `src/shared/*routing*.ts` (routing commands and automatic lead-switch notices)
-- `src/shared/types.ts`
 - `src/features/workspace/useProjectReorder.ts` (the shared drag-to-reorder hook)
 
 ## Invariants
@@ -42,6 +43,7 @@ The dialog uses `src/features/agents/seats-dialog.css` for its layout and contro
 - Confirmation shows full project text and main’s allowed actions — test: `tests/routing-review-ui.test.cjs` › "routing review shows every change, flag and custom text as plain text"
 - Cards after the lead reorder by drag and by the role menu; the order is saved — test: `tests/seats-ui.test.cjs` › "team cards reorder by drag and by the role menu, and the order is saved"
 - The key follows accepted roles and shows the lead the conversation runs now — test: `tests/seats-ui.test.cjs` › "the routing key refreshes accepted roles and shows the lead the conversation runs now"
+- The role editor reads in the owner's template order (mission and position, strict boundaries, workflow, output contract, then tools and exit) and so does its preview; a role pasted from the template fills the form and keeps only this team's members as peers; main validates again on save — the owner reads one shape everywhere — test: `tests/role-definition-ui.test.cjs` › "a new role shows the owner’s template sections in order, a how-to line on every field, then model and switches, the hidden ID and the preview"; test: `tests/role-definition-ui.test.cjs` › "a role pasted from the template fills the form, keeps only members of this team as peers, and a built-in role offers no paste"
 
 ## Not ours
 - Validating seat choices and role rules — Model routing backend.

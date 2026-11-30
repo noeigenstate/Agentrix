@@ -3,6 +3,7 @@ const { validEvent } = require('./validate.cjs');
 const { createEventStream } = require('./events.cjs');
 const { nextPath } = require('./usage.cjs');
 const { createSwitches, withinDeadline } = require('./switches.cjs');
+const { captureRoomSnapshot, modelOf, rememberRoomInput, SNAPSHOT_ENTRIES } = require('./room-snapshot.cjs');
 const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
 const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
@@ -34,6 +35,7 @@ function createRouter({
   terminalSessions = () => [], observeTerminal = () => ({ state: 'unknown' }), prepareTerminal, activateNative = () => {},
   prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
+  rooms, roomRoles = () => [], roomTerminal = () => null, roomError = () => {}, claimRoomNote = () => null,
   retireTerminal = () => {}, switchOptions = {}, ...providers
 }) {
   const nativeAdapterOf = bindNativeAdapters(providers);
@@ -92,7 +94,7 @@ function createRouter({
   }
   function makeRecord(spec, staged = false, restoreFactory, onStageLost) {
     const { native, nativePolicy } = nativeAdapterOf(spec.agent);
-    const record = { spec, nativePolicy, runtime: null, lock: null, inputs: new Map(), staged, buffered: [] };
+    const record = { spec, nativePolicy, runtime: null, lock: null, inputs: new Map(), staged, buffered: [], roomStartedAt: now() };
     record.stream = eventStream(spec);
     const receive = (event, memoryOnly = false) => {
       if (record.staged) {
@@ -120,6 +122,25 @@ function createRouter({
   function rememberRuntimeInput(spec, message, source) {
     try { rememberNativeInput?.(spec, message, source); } catch {}
   }
+  function observeRoom(record) {
+    if (!rooms || !record.roomReady || record.spec.owner !== 'gui') return;
+    const { spec, roomModel, roomStartedAt } = record;
+    const providerSessionId = record.providerSessionId ?? spec.providerSessionId ?? record.roomProviderSessionId ?? null;
+    if (record.roomBinding?.id === providerSessionId && record.roomBinding.model === roomModel) return;
+    record.roomBinding = { id: providerSessionId, model: roomModel };
+    try { rooms.observe({ ...spec, providerSessionId }, roomStartedAt, { model: roomModel, roles: roomRoles(spec) }); }
+    catch (error) { roomError(error); }
+  }
+  function roomEvent(record, event) {
+    if (!rooms || record.spec.owner !== 'gui') return;
+    if (!event.replay && event.type === 'routing.updated') record.roomModel = modelOf(event) ?? record.roomModel;
+    if (record.roomModel && event.itemId && !event.replay && ['item.upsert', 'item.delta'].includes(event.type)) {
+      const models = record.roomModels ||= new Map();
+      models.set(event.itemId, record.roomModel);
+      if (models.size > SNAPSHOT_ENTRIES) models.delete(models.keys().next().value);
+    }
+    observeRoom(record);
+  }
   function forward(record, event, memoryOnly = false) {
     const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
     const active = sessions.get(id) === record;
@@ -134,6 +155,7 @@ function createRouter({
     if (event.providerSessionId) record.providerSessionId = event.providerSessionId;
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
     if (!active) return;
+    if (event.provider === agent) roomEvent(record, event);
     const deferHistory = remoteNative(spec) && !nativePolicy.rememberModelOptions;
     // SSH has no local rollout check. A thread/start reply alone does not establish history.
     if (deferHistory && event.type === 'turn.started' && !event.replay) rememberSession(record, event.providerSessionId);
@@ -266,6 +288,9 @@ function createRouter({
       let startup;
       try { startup = await runtime[resume ? 'resume' : 'start'](spec); }
       catch (error) { return await failStart(id, record, error, resume); }
+      record.roomReady = true;
+      record.roomProviderSessionId = startup?.providerSessionId;
+      observeRoom(record);
       if (remoteNative(spec) && resume) rememberSession(record, startup?.providerSessionId);
       const reason = startup?.reason || decision.wire;
       record.stream.publish('path.changed', { previous: null, selected: wirePath(decision.path), reason });
@@ -379,6 +404,29 @@ function createRouter({
     listener = host.terminal.onExit(() => { dispose(); resolve(); });
     return { promise, dispose };
   }
+  function captureRoom(session, transition) {
+    if (!rooms || session.spec.owner !== 'gui' || !transition.crossProvider && !transition.newConversation) return null;
+    const providerSessionId = session.record?.providerSessionId ?? session.spec.providerSessionId ?? session.record?.roomProviderSessionId ?? null;
+    const spec = { ...session.spec, providerSessionId };
+    const source = { ...session, spec }, at = now();
+    let snapshot, sourceRoles;
+    try {
+      const loaded = !session.record && rooms.readingEntries(session.identity, spec) || [];
+      snapshot = transition.recovering ? null : captureRoomSnapshot(source, session.record?.stream, loaded);
+      sourceRoles = roomRoles(spec, session.identity);
+    } catch (error) { roomError(error); }
+    return { source, at, snapshot, sourceRoles };
+  }
+  function commitRoom(captured, spec, transition, record, host) {
+    if (!captured) return;
+    const { source, at, snapshot, sourceRoles } = captured;
+    try {
+      const routing = record?.buffered.findLast(([event]) => !event.replay && event.type === 'routing.updated')?.[0];
+      rooms.commit(source, spec, at, { snapshot, sourceRoles, targetRoles: roomRoles(spec, host), targetHost: host,
+        targetModel: routing ? modelOf(routing) : null, recovering: transition.recovering,
+        runIds: transition.roomRunIds?.(), newConversation: transition.newConversation });
+    } catch (error) { roomError(error); }
+  }
   async function stageTerminal({ session, target, spec, handoff, currentChange, transition, previousStream }) {
     if (!prepareTerminal) throw new Error('terminal_preparation_unavailable');
     const id = spec.terminalId, old = session.record;
@@ -393,7 +441,9 @@ function createRouter({
       if (prepared.ready?.() === false) throw switchStartupError(failure(), spec);
       if (transition.crossProvider && !transition.recovering) session.restoreFactory = old?.rollbackFactory || old?.runtime.checkpoint?.();
       commit.beginCommit();
+      const captured = captureRoom(session, commit);
       await prepared.commit(commit);
+      commitRoom(captured, spec, commit, null, prepared.session.identity);
       sessions.delete(id);
       const stream = eventStream(spec);
       stream.provider(spec.providerSessionId); terminalStreams.set(id, stream);
@@ -457,19 +507,23 @@ function createRouter({
       if (!ready()) throw failure();
       if (crossProvider && !restoring) session.restoreFactory = old?.rollbackFactory || old?.runtime.checkpoint?.();
       commit.beginCommit();
+      const captured = captureRoom(session, commit);
       const terminalExit = crossProvider && !restoring ? terminalExitFor(session) : null;
       try { await activateNative(spec, handoff, commit); }
       catch (error) { terminalExit?.dispose(); throw error; }
       saveSession(id, { agent: spec.agent, providerSessionId: spec.providerSessionId, cwd: spec.cwd, ...(crossProvider && { interrupted: false }) });
       record.persisted = !!spec.providerSessionId;
       sessions.set(id, record); terminalStreams.delete(id);
+      commitRoom(captured, spec, commit, record);
       finishPreparation?.(true);
       if (spec.providerSessionId) { record.lock = `${spec.agent}:${spec.providerSessionId}`; occupied.add(record.lock); }
       record.handoff = handoff;
       record.staged = false;
+      record.roomReady = true;
       keepCrossSwitchInput(old, handoff, transition);
       if (previousStream) carryHistory(previousStream, record.stream, record.inputs);
       for (const [event, memoryOnly] of record.buffered) forward(record, event, memoryOnly);
+      observeRoom(record);
       record.buffered = [];
       record.runtime.bindHost?.();
       delete spec.switchStaged;
@@ -657,14 +711,19 @@ function createRouter({
         const started = await next.runtime.start();
         if (newConversationIdentity) spec.providerSessionId = newConversationIdentity(started);
         current(id, runtimeSessionId);
+        const transition = { newConversation: true };
+        const captured = captureRoom({ spec: previous.spec, record: previous }, transition);
         await activateNative(spec, null, { newConversation: true });
         sessions.set(id, next); switches.forget(id);
+        commitRoom(captured, spec, transition, next);
         if (!remoteNative(spec) || next.nativePolicy.rememberModelOptions) {
           saveSession(id, { agent: spec.agent, providerSessionId: newConversationIdentity ? spec.providerSessionId : null });
           next.persisted = !!newConversationIdentity;
         }
         next.staged = false;
+        next.roomReady = true;
         for (const [event, memoryOnly] of next.buffered) forward(next, event, memoryOnly);
+        observeRoom(next);
         next.runtime.bindHost?.();
         next.buffered = [];
         const selected = wirePath(path);
@@ -717,8 +776,11 @@ function createRouter({
       else if (!observation) { switches.input(id, runtimeSessionId); record.ownerStopped = false; }
       if (ownerMessage) record.ownerSends = (record.ownerSends || 0) + 1;
       try {
+        if (rooms && ownerMessage) rememberRoomInput(record, message);
         if (!observation) rememberRuntimeInput(record.spec, message, source);
-        const receipt = await record.runtime.send(message);
+        const note = ownerMessage && !/^\s*[!/]/.test(message.text) && claimRoomNote(record.spec.projectId, id);
+        const receipt = await record.runtime.send(note ? { ...message, roomNote: note.text } : message);
+        if (receipt.status === 'rejected') note?.restore();
         if (ownerMessage && ['delivered', 'consumed'].includes(receipt.status)) {
           record.confirmedInputAt = Math.max(now(), (record.confirmedInputAt || 0) + 1);
         }
@@ -798,6 +860,12 @@ function createRouter({
     reconcileRestored(id, pending, threadId) { restoredPanes.set(id, { ...pending, threadId }); return markRestoredLead(id); },
     observe(id) {
       if (restoredPanes.has(id)) markRestoredLead(id);
+      if (rooms && !sessions.has(id)) {
+        try {
+          const session = roomTerminal(id);
+          if (session) rooms.observe(session.spec, session.identity.activitySince, { host: session.identity, roles: roomRoles(session.spec, session.identity) });
+        } catch (error) { roomError(error); }
+      }
       switches.observe(id);
     },
     observeTerminalBackground: switches.observeTerminalBackground,

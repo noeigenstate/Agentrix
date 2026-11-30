@@ -65,8 +65,8 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
   const showHeaderActions = !focused || activityOpen;
   const hasTerminal = !!first?.sessionId;
   const stopped = first?.status === 'stopped' || first?.status === 'exited';
-  const addTerminal = async (start: boolean) => {
-    const id = await onAction(api.addTerminal(project.id, start));
+  const addTerminal = async () => {
+    const id = await onAction(api.addTerminal(project.id, true));
     if (id) { setActiveTerminal(project.id, id); if (!focused) onFocus(project.id); }
   };
   const completionAge = project.lastCompletedAt === null ? Infinity : Date.now() - project.lastCompletedAt;
@@ -123,8 +123,7 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
           {!focused && <button role="menuitem" onClick={() => action(() => onFocus(project.id))}><ArrowRight size={16} />{t('进入会话')}</button>}
           {/* While it records, the microphone over the card shows it; choosing this again inserts what was said. */}
           {currentTerminal && <button role="menuitem" onClick={() => action(() => void toggleDictation(currentTerminal.id, currentTerminal.sessionId, onError, project.name))}><Microphone size={16} />{recording ? t('结束录音并插入') : t('语音输入')}<span className="menu-shortcut" aria-hidden="true">{shortcut('voice')}</span></button>}
-          {project.kind === 'local' && <button role="menuitem" onClick={() => action(() => void addTerminal(false))}><Plus size={16} />{t('选择助手，开始开发')}</button>}
-          <button role="menuitem" onClick={() => action(() => void addTerminal(true))}><Plus size={16} />{t('新建终端并分屏')}<span className="menu-shortcut" aria-hidden="true">{shortcut('newTerminal')}</span></button>
+          <button role="menuitem" onClick={() => action(() => void addTerminal())}><Plus size={16} />{t('新建终端并分屏')}<span className="menu-shortcut" aria-hidden="true">{shortcut('newTerminal')}</span></button>
           <button role="menuitem" onClick={() => action(() => onRevealProject(project.id))}><FolderOpen size={16} />{t('打开项目目录')}</button>
           <button role="menuitem" onClick={() => action(() => setImageOpen(true))}><ImageSquare size={16} />{t('项目图片…')}</button>
           {currentTerminal && currentTerminal.nativeMode !== 'agy-acp' && <button role="menuitem" onClick={() => action(() => { onAction(api.restartTerminal(currentTerminal.id)); })}><ArrowCounterClockwise size={16} />{project.kind === 'ssh' ? t('重新连接 SSH') : t('重启当前终端')}</button>}

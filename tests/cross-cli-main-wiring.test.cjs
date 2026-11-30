@@ -18,7 +18,8 @@ const { WorkspaceStore } = require('../electron/state.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createClaudeActivity } = require('../electron/features/terminal-events/claude-activity.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
-const { resolveDbPath } = require('../electron/features/memory/db.cjs');
+const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
+const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { DatabaseSync } = require('node:sqlite');
 const { RoutingStore } = require('../electron/features/routing/store.cjs');
 const { writeBootstrap, removeBootstrap, updateDispatchSeats, updateDispatchLaunchSeats, updateBootstrapLead, updateBootstrapMode } =
@@ -62,6 +63,13 @@ function fakeProvider(fixture) {
       api.publish('turn.completed', { status: 'completed', durationMs: 1, tokens: null });
     }
     Object.assign(record, {
+      toolAndImage(image) {
+        api.publish('item.upsert', { kind: 'command', status: 'completed', content: { command: 'git status', output: 'clean' } }, { itemId: 'tool' });
+        api.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '', images: [image] } }, { itemId: 'picture' });
+      },
+      observeModel(model) {
+        api.publish('routing.updated', { observed: { model }, effective: {}, declared: {} });
+      },
       finish(text) { reply(text); state('idle'); },
       async start() {
         state('starting');
@@ -73,6 +81,7 @@ function fakeProvider(fixture) {
         return { providerSessionId: provider };
       },
       resume() { return this.start(); },
+      prepareResume: async () => ({ providerSessionId: provider }),
       activity: () => ({ known: true, count: 0 }), snapshot: api.snapshot,
       send(message) {
         sent.push(message);
@@ -162,6 +171,7 @@ function setupHost(f, project, root, runtimeDir, memory) {
       }));
     },
   };
+  host.rooms = roomReader(f, host, memory);
   Object.assign(host, createProjectHandoff({ app: { getPath: () => root }, getStore: () => store, sessions, memory,
     readRoleReceipt: (_cwd, id) => f.roleReceipts?.get(id),
     execGit: async args => {
@@ -173,6 +183,11 @@ function setupHost(f, project, root, runtimeDir, memory) {
   }));
   Object.assign(host, createSwitchHost(host), createHostInputs(host), createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host));
   return host;
+}
+
+function roomReader(f, host, memory) {
+  return require('../electron/app/room-history.cjs').createRoomHistory({ userData: f.root, memory,
+    findTerminal: id => host.store.findTerminal(id), getSession: id => host.sessions.get(id), report: assert.fail });
 }
 
 async function fixture(t, { kind = 'local', conductor = true, claudePath = 'api-only', terminalSource = false, initialSeat, restore } = {}) {
@@ -203,6 +218,7 @@ async function fixture(t, { kind = 'local', conductor = true, claudePath = 'api-
   t.after(async () => {
     routing.close();
     await router?.close();
+    await host.rooms.flush();
     for (const session of host.sessions.values()) session.activityMonitor?.stop();
     await memory.flush();
     assert.equal(path.dirname(root), fs.realpathSync(parent));
@@ -291,6 +307,138 @@ if (process.argv[2] === 'lead-role-peer') {
     process.send({ error: error.message }, () => process.disconnect());
   });
 } else {
+  test('room history keeps the committed snapshot, steps and images without republishing completion', limits, async t => {
+    const f = await fixture(t);
+    const image = 'data:image/png;base64,aW1hZ2U=';
+    const owner = 'An owner prompt with a picture';
+    await f.router.send('pane', f.runtimeSessionId, { clientMessageId: 'pictured', text: owner, images: [image] }, 'owner');
+    f.source.toolAndImage(image);
+    await f.switchToAgy();
+    const before = [f.events.length, f.completionArms, f.completionCalls];
+    const page = await f.host.rooms.history('project', 'pane');
+    assert.equal(page.activeSegment.agent, 'agy');
+    assert.equal(page.segments.length, 1);
+    const [{ segment, entries, switchAfter }] = page.segments;
+    assert.equal(segment.providerSessionId, f.source.provider);
+    assert.equal(segment.speaker.seatId, 'orchestrator');
+    assert.equal(segment.speaker.seatName, f.host.routing.seatsInfo('project').roles.find(role => role.id === 'orchestrator').name);
+    assert.equal(segment.speaker.modelVerified, false);
+    assert.ok(segment.startedAt <= segment.endedAt);
+    assert.equal(switchAfter.blocks[0].from.agent, 'codex');
+    assert.equal(switchAfter.blocks[0].to.agent, 'agy');
+    assert.ok(entries.some(entry => entry.speaker.kind === 'owner' && entry.blocks.some(block => block.text === owner)));
+    assert.ok(entries.some(entry => entry.blocks.some(block => block.kind === 'tool-group' && block.entries.some(step => step.label === 'git status'))));
+    assert.ok(entries.some(entry => entry.blocks.some(block => block.kind === 'images' && block.items.some(item => item.src === image))));
+    assert.deepEqual([f.events.length, f.completionArms, f.completionCalls], before);
+  });
+
+  test('room history records three consecutive switch commits in order and excludes the active thread', limits, async t => {
+    const f = await fixture(t);
+    await f.switchToAgy();
+    assert.equal(f.active().agent, 'agy');
+    f.save(CLAUDE); await f.settle();
+    assert.equal(f.active().agent, 'claude', JSON.stringify(f.router.switchState('pane')));
+    f.save(CODEX); await f.settle();
+    assert.equal(f.active().agent, 'codex', JSON.stringify(f.router.switchState('pane')));
+    await f.router.send('pane', f.active().nativeRuntimeSessionId, { clientMessageId: 'live', text: 'Active room input' });
+    const page = await f.host.rooms.history('project', 'pane');
+    assert.deepEqual(page.segments.map(group => group.segment.agent), ['codex', 'agy', 'claude']);
+    assert.deepEqual(page.segments.map(group => group.switchAfter.blocks[0].to.agent), ['agy', 'claude', 'codex']);
+    assert.ok(page.segments.every(group => group.segment.providerSessionId !== page.activeSegment.providerSessionId));
+    assert.ok(!JSON.stringify(page).includes('Active room input'));
+  });
+
+  test('room history reopens from disk, pages durable entries, and keeps unconfirmed input distinct', limits, async t => {
+    const f = await fixture(t);
+    f.source.observeModel('gpt-5.5-fixture');
+    for (let i = 0; i < 3; i++) {
+      await f.router.send('pane', f.runtimeSessionId, { clientMessageId: `history-${i}`, text: `Owner prompt ${i}` }, 'owner');
+    }
+    const write = await f.memory.openProjectMemory(f.project, 'write', { entries: [{ id: 'unproved', kind: 'session_input', speaker_kind: 'unknown',
+      provenance: 'transcript_backfill', speaker_agent: 'codex', provider_session_id: f.source.provider, occurred_at: Date.now(),
+      body: 'Possible injected input', metadata: { terminalId: 'pane' } }, { id: 'other-pane', kind: 'owner_ask', speaker_kind: 'owner',
+      provenance: 'ipc_send', speaker_agent: 'codex', provider_session_id: f.source.provider, occurred_at: Date.now(),
+      body: 'Other pane must stay private', metadata: { terminalId: 'other' } }] });
+    assert.equal(write.available, true);
+    await f.switchToAgy();
+    await f.host.rooms.flush();
+    await f.memory.flush();
+    const restartedMemory = createMainMemory({ userData: f.root, report: assert.fail });
+    t.after(() => restartedMemory.flush());
+    const reopened = roomReader(f, { ...f.host, sessions: new Map() }, restartedMemory);
+    const entries = [], seams = [];
+    let cursor = null;
+    do {
+      const page = await reopened.history('project', 'pane', cursor, 2);
+      assert.equal(page.timelineAvailable, true);
+      assert.equal(page.activeSegment.agent, 'agy');
+      assert.ok(page.segments.flatMap(group => group.entries).length <= 2);
+      entries.unshift(...page.segments.flatMap(group => group.entries));
+      seams.push(...page.segments.map(group => group.switchAfter).filter(Boolean));
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.equal(seams.length, 1);
+    assert.equal(new Set(entries.map(entry => entry.id)).size, entries.length);
+    assert.deepEqual(entries.filter(entry => entry.speaker.kind === 'owner').map(entry => entry.blocks[0].text), ['Owner prompt 0', 'Owner prompt 1', 'Owner prompt 2']);
+    assert.equal(entries.find(entry => entry.blocks[0].text === 'Possible injected input').speaker.kind, 'unconfirmed_input');
+    assert.ok(entries.some(entry => entry.speaker.kind === 'agent' && entry.speaker.modelVerified && entry.speaker.model === 'gpt-5.5-fixture'));
+    assert.ok(entries.some(entry => entry.blocks[0].text.includes('Parser work is complete.')));
+    assert.ok(!JSON.stringify(entries).includes('Other pane must stay private'));
+  });
+
+  test('room history includes findings only for roles proven to belong to that pane', limits, async t => {
+    const f = await fixture(t), role = await startRole(f);
+    const location = resolveDbPath(f.project.path, { userData: f.root, create: false });
+    using db = openMemoryDb(location.dbPath);
+    const writer = createMemoryWriter(db);
+    for (const [id, finding] of [[role.id, 'Verified room role finding'], [randomUUID(), 'An unrelated role finding']]) {
+      writer.createRun({ run_id: id, title: 'Test the room', seat: 'developer', agent: 'claude', observed_model: 'claude-test' });
+      writer.finalizeRun({ run_id: id, answer_source: 'finish-role', reason: 'exit', findings: [finding] });
+    }
+    await f.switchToAgy();
+    const page = await f.host.rooms.history('project', 'pane');
+    const roles = page.segments.flatMap(group => group.entries).filter(entry => entry.speaker.role === 'role');
+    assert.equal(roles.length, 1);
+    assert.equal(roles[0].blocks[0].text, 'Verified room role finding');
+    assert.equal(roles[0].speaker.seatId, 'developer');
+    assert.equal(roles[0].speaker.model, 'claude-test');
+    assert.equal(roles[0].speaker.modelVerified, true);
+  });
+
+  test('room history preserves the older segment when the immediate replacement rolls back', limits, async t => {
+    const f = await fixture(t);
+    f.source.toolAndImage('data:image/png;base64,aW1hZ2U=');
+    await f.switchToAgy();
+    f.save(CLAUDE); await f.settle();
+    f.runtimes.at(-1).state('disconnected');
+    await f.settle();
+    const page = await f.host.rooms.history('project', 'pane');
+    assert.equal(page.activeSegment.agent, 'agy');
+    assert.deepEqual(page.segments.map(group => group.segment.agent), ['codex']);
+    assert.equal(page.segments[0].switchAfter.blocks[0].to.agent, 'agy');
+    assert.ok(page.segments[0].entries.some(entry => entry.blocks.some(block => block.kind === 'tool-group')));
+  });
+
+  test('room history preserves already loaded terminal pages when leaving the terminal', limits, async t => {
+    const f = await fixture(t, { terminalSource: true });
+    const image = 'data:image/png;base64,b2xkZXI=';
+    const scope = { agent: 'claude', threadId: f.oldTerminal.claudeSessionId, key: 'loaded' };
+    f.host.rooms.rememberReadingPage('pane', scope, [{ id: 'earlier-picture', role: 'user', at: Date.now() - 2000, text: 'An earlier image', images: [image] }]);
+    await f.switchToAgy();
+    const page = await f.host.rooms.history('project', 'pane');
+    assert.ok(page.segments[0].entries.some(entry => entry.speaker.kind === 'unconfirmed_input'
+      && entry.blocks.some(block => block.kind === 'images' && block.items[0]?.src === image)));
+  });
+
+  test('room history is empty before a switch and checks the project and pane binding', limits, async t => {
+    const f = await fixture(t);
+    const page = await f.host.rooms.history('project', 'pane');
+    assert.deepEqual(page.segments, []);
+    assert.equal(page.nextCursor, null);
+    await assert.rejects(async () => f.host.rooms.history('other', 'pane'));
+    await assert.rejects(async () => f.host.rooms.history('project', 'other'));
+  });
+
   test('saving a cross-CLI seat waits for the current turn and commits in the same pane', limits, async t => {
     const f = await fixture(t);
     f.source.state('running');

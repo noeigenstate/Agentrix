@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
 import { chooseFromAppMenu } from './app-menu-helper.mjs';
-import { setMode } from './mode-switch.mjs';
+import { closeLiveTerminal, showLiveTerminal, startOwnerTerminal } from './mode-switch.mjs';
+import { desktopEnvironment, prepareProviders } from './native-session-smoke.mjs';
 
 const require = createRequire(import.meta.url), root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { createSSHFixture } = require('../tests/helpers/ssh-fixture.cjs');
@@ -28,7 +29,13 @@ await fs.writeFile(path.join(ssh.project, 'README.md'), '# 远程文件\n\n[查�
 // A regular shell at the end proves startup restoration actually ran after any legacy entries.
 // These checks read the terminal's rows as HTML, so the compatible (DOM) renderer draws them; gpu-terminal-smoke covers the GPU one.
 await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [legacy, closed, remote, local], settings: { language: 'zh', terminalRenderer: 'dom', autoSave: false, notifications: false, restoreSessions: true, closeToTray: false } }));
-const env = { ...process.env, AGENTRIX_DATA_DIR: profile, AGENTRIX_TEST_SSH_CONFIG: ssh.configFile, AGENTRIX_TEST_RESTORE: '1', CODEX_HOME: path.join(output, 'codex-home'), CLAUDE_CONFIG_DIR: path.join(output, 'claude-home') }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
+const providers = await prepareProviders(output);
+const accountEnvironment = /^(?:AGENTRIX_|ANTHROPIC_|OPENAI_|CLAUDE_|CODEX_|GEMINI_|GOOGLE_APPLICATION_CREDENTIALS$|SSH_AUTH_SOCK$|ELECTRON_RUN_AS_NODE$)/i;
+const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !accountEnvironment.test(name)));
+const env = { ...inherited, ...desktopEnvironment(profile, inherited), AGENTRIX_DATA_DIR: profile, AGENTRIX_TEST_SSH_CONFIG: ssh.configFile, AGENTRIX_TEST_RESTORE: '1',
+  AGENTRIX_FAKE_NODE: process.execPath, AGENTRIX_FAKE_CLI: providers.cli, AGENTRIX_FAKE_OUTPUT: output };
+const pathKey = Object.keys(env).find(name => name.toLowerCase() === 'path') ?? 'PATH';
+env[pathKey] = [providers.bin, env[pathKey]].filter(Boolean).join(path.delimiter);
 const packaged = process.argv.includes('--packaged'); let app, page;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
 const settled = focused => page.waitForFunction(focused => !!document.querySelector('.focus-mode') === focused && !document.querySelector('[data-focus-motion]'), focused);
@@ -37,7 +44,7 @@ try {
   app = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
   page = await app.firstWindow(); page.on('pageerror', error => errors.push(error.message));
   await app.evaluate(({ app, shell, dialog }) => {
-    globalThis.navigationOpened = []; globalThis.editorCloseReply = 2;
+    globalThis.navigationOpened = []; globalThis.editorCloseReply = 2; globalThis.navigationSSH = new Map();
     shell.openPath = async target => { globalThis.navigationOpened.push(target); return ''; };
     shell.openExternal = async target => { globalThis.navigationOpened.push(target); };
     dialog.showMessageBox = async (_window, options) => ({ response: options.title === '未保存的修改' ? globalThis.editorCloseReply : 1 });
@@ -47,7 +54,7 @@ try {
     const receive = RemoteConnection.prototype.receive;
     RemoteConnection.prototype.receive = function(message) {
       receive.call(this, message);
-      if (message.type === 'event' && message.event?.type === 'shell-prompt') globalThis.navigationSSH = { connection: this, event: message.event };
+      if (message.type === 'event' && message.event?.type === 'shell-prompt') globalThis.navigationSSH.set(this.project.id, { connection: this, event: message.event });
     };
   });
   await page.waitForSelector('.project-panel');
@@ -57,12 +64,17 @@ try {
   assert.ok(migrated.terminals.every(terminal => !terminal.sessionId && terminal.status === 'stopped'));
   assert.deepEqual((await state()).projects.find(project => project.id === closed.id).terminals.map(terminal => terminal.id), [closed.terminals[0].id], 'previously closed primary does not reappear');
   const legacyPanel = page.locator(`[data-project-id="${legacy.id}"]`);
-  await legacyPanel.getByRole('button', { name: `进入 ${legacy.name}`, exact: true }).click(); await settled(true);
-  await page.screenshot({ path: path.join(output, 'legacy-stopped-splits.png') });
-  await legacyPanel.locator(`[data-terminal-id="${legacy.id}"]`).getByRole('button', { name: '只打开终端', exact: true }).click();
+  assert.equal((await page.evaluate(id => window.agentrix.startTerminal(id), legacy.id)).ok, true);
   await waitFor(async () => (await state()).projects.find(project => project.id === legacy.id).terminals[0].shellReady, 'migrated primary can start manually');
+  await legacyPanel.getByRole('button', { name: `进入 ${legacy.name}`, exact: true }).click(); await settled(true);
+  await page.screenshot({ path: path.join(output, 'legacy-manual-start.png') });
   const started = (await state()).projects.find(project => project.id === legacy.id);
   assert.equal(started.terminals.length, 2); assert.equal(started.terminals[0].cliActive, false); assert.equal(started.terminals[1].sessionId, null);
+  // Closing the primary selects its remaining split. Keep that split on the shell fixture.
+  const legacySpare = started.terminals[1].id;
+  assert.equal((await page.evaluate(id => window.agentrix.startTerminal(id), legacySpare)).ok, true);
+  await waitFor(async () => (await state()).projects.find(project => project.id === legacy.id).terminals.find(terminal => terminal.id === legacySpare)?.shellReady,
+    'the remaining split has a plain shell before closing the primary');
   assert.deepEqual(await page.evaluate(id => window.agentrix.closeTerminal(id), legacy.id), { ok: true, value: true });
   await waitFor(async () => (await state()).projects.find(project => project.id === legacy.id).terminals.length === 1, 'explicitly closing a primary still removes its pane');
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
@@ -90,28 +102,35 @@ try {
   assert.equal(await page.getByRole('button', { name: /VS Code|标记开发完成/ }).count(), 0);
   await page.screenshot({ path: path.join(output, 'unsupported.png') });
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
-  await second.getByRole('button', { name: '只打开终端', exact: true }).click();
-  await waitFor(async () => (await state()).projects.find(project => project.id === remote.id).shellReady, 'real SSH transport ready');
-  const sessionId = (await state()).projects.find(project => project.id === remote.id).sessionId;
-  await app.evaluate(() => {
-    const { connection, event } = globalThis.navigationSSH;
+  const owners = new Map();
+  const fixtureTerminal = async (project, id) => (await state()).projects.find(item => item.id === project.id).terminals.find(terminal => terminal.id === id);
+  const remoteId = await startOwnerTerminal(page, remote.id);
+  await waitFor(async () => (await fixtureTerminal(remote, remoteId))?.shellReady, 'real SSH transport ready');
+  assert.equal((await fixtureTerminal(remote, remoteId)).ownerShell, true);
+  const sessionId = (await fixtureTerminal(remote, remoteId)).sessionId;
+  await app.evaluate((_, id) => {
+    const { connection, event } = globalThis.navigationSSH.get(id);
     connection.receive({ type: 'event', event: { ...event, type: 'agent-started', sequence: event.sequence + 1, agent: 'claude', cwd: connection.project.path } });
-  });
-  await waitFor(async () => (await state()).projects.find(project => project.id === remote.id).cliActive, 'visible SSH fixture agent');
-  await page.locator('.titlebar-tools').getByRole('button', { name: '切换到终端', exact: true }).click();
-  await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+  }, remoteId);
+  await waitFor(async () => (await fixtureTerminal(remote, remoteId))?.cliActive, 'visible SSH fixture agent');
   // Cycle all four cards, including a live reading view whose hidden xterm cannot take focus.
   for (const project of [legacy, closed]) {
-    const terminalId = (await state()).projects.find(item => item.id === project.id).terminals[0].id;
-    await page.evaluate(id => window.agentrix.startTerminal(id), terminalId);
-    await waitFor(async () => (await state()).projects.find(item => item.id === project.id).shellReady, 'navigation shell ready');
+    const terminalId = await startOwnerTerminal(page, project.id);
+    owners.set(project.id, terminalId);
+    await waitFor(async () => (await fixtureTerminal(project, terminalId))?.shellReady, 'navigation shell ready');
     await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), terminalId);
-    await waitFor(async () => (await state()).projects.find(item => item.id === project.id).cliActive, 'visible navigation fixture agent');
-    await setMode(page, project.name, 'terminal');
+    await waitFor(async () => (await fixtureTerminal(project, terminalId))?.cliActive, 'visible navigation fixture agent');
+    assert.equal((await fixtureTerminal(project, terminalId)).ownerShell, true);
   }
   const hiddenShell = (await state()).projects.find(project => project.id === local.id).terminals[0].id;
-  const agentId = (await page.evaluate(id => window.agentrix.addTerminal(id), local.id)).value;
-  await waitFor(async () => (await state()).projects.find(project => project.id === local.id).terminals.find(terminal => terminal.id === agentId)?.shellReady, 'navigation agent shell ready');
+  const agentId = (await page.evaluate(async id => {
+    const result = await window.agentrix.addTerminal(id, false);
+    if (!result.ok) throw new Error(result.error);
+    const terminal = await window.agentrix.startTerminal(result.value);
+    if (!terminal.ok) throw new Error(terminal.error);
+    return result.value;
+  }, local.id));
+  await waitFor(async () => (await fixtureTerminal(local, agentId))?.shellReady, 'navigation agent shell ready');
   // Agent lifecycle alone no longer enables the composer: draw the CLI's positive idle-input evidence too.
   // The agent a terminal runs is Claude Code (Codex opens in native mode), so the frame is Claude Code's input box.
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Send-AgentrixEvent 'agent-started' -Agent 'claude'; Clear-Host; Write-Host '────'; Write-Host '❯ '; Write-Host '────'; Write-Host '  ⏸ manual mode on'; Start-Sleep 3600\r"), agentId);
@@ -121,9 +140,10 @@ try {
   await page.waitForFunction(id => document.querySelector(`[data-terminal-id="${id}"] .reading-composer textarea`)?.disabled === false, agentId);
   assert.equal(await first.locator(`[data-terminal-id="${hiddenShell}"]`).isVisible(), false, 'the ordinary shell stays hidden beside the visible reading agent');
   assert.equal(await first.locator('.terminal-split:visible').count(), 1);
-  await setMode(page, local.name, 'terminal', { terminalId: agentId });
-  await waitFor(async () => !await agent.locator('.reading-view').count(), 'the title-bar switch toggles the picked visible agent rather than the hidden shell');
-  await setMode(page, local.name, 'reading', { terminalId: agentId });
+  const popup = await showLiveTerminal(page, agentId);
+  assert.equal(await popup.locator('.terminal-host').isVisible(), true, 'the popup uses the picked agent terminal');
+  assert.equal(await agent.locator('.reading-view').count(), 1, 'the reading view remains mounted under the terminal');
+  await closeLiveTerminal(page, agentId);
   await agent.locator('.reading-composer textarea').waitFor();
   const order = [legacy, closed, remote, local], hud = page.locator('.project-switch-hud');
   assert.equal(await hud.getAttribute('aria-live'), 'polite');
@@ -147,7 +167,8 @@ try {
     else assert.equal(await panel.isVisible(), true);
   };
   // An empty xterm can give its helper textarea zero width; visibility belongs to its terminal host.
-  const remoteInput = second.locator('.terminal-host:visible .xterm-helper-textarea');
+  const remoteSplit = second.locator(`[data-terminal-id="${remoteId}"]`);
+  const remoteInput = remoteSplit.locator('.terminal-host .xterm-helper-textarea');
   await remoteInput.focus();
   for (const project of [local, legacy, closed, remote]) { await page.keyboard.press('Control+Shift+ArrowRight'); await assertSwitch(project); }
   for (const project of [closed, legacy, local, remote]) { await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(project); }
@@ -160,9 +181,9 @@ try {
   await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(local);
   await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(remote);
   // Stopped cards fall back to the card itself. Even a failed card focus must advance the cursor.
-  const closedTerminal = (await state()).projects.find(project => project.id === closed.id).terminals[0].id;
+  const closedTerminal = owners.get(closed.id);
   assert.deepEqual(await page.evaluate(id => window.agentrix.closeTerminal(id), closedTerminal), { ok: true, value: true });
-  await page.locator(`[data-project-id="${closed.id}"] .xterm-helper-textarea`).waitFor({ state: 'detached' });
+  await page.locator(`[data-terminal-id="${closedTerminal}"]`).waitFor({ state: 'detached' });
   await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(closed, true, null);
   await remoteInput.focus();
   await page.evaluate(id => { document.querySelector(`[data-project-id="${id}"]`).focus = () => {}; }, closed.id);
@@ -195,11 +216,11 @@ try {
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
   for (const target of ['/srv/fixture/docs/nested', '/srv/fixture/docs-alias']) {
     // The SSH fixture echoes through the real transport, including this OSC-8 link.
-    await page.evaluate(({ id, target }) => window.agentrix.writeTerminal(id, `\x1b[2J\x1b[H\x1b]8;;${target}\x07REMOTE_DOCS_LINK\x1b]8;;\x07\r\n`), { id: remote.id, target });
-    const link = second.locator('.xterm-rows').getByText('REMOTE_DOCS_LINK', { exact: true });
+    await page.evaluate(({ id, target }) => window.agentrix.writeTerminal(id, `\x1b[2J\x1b[H\x1b]8;;${target}\x07REMOTE_DOCS_LINK\x1b]8;;\x07\r\n`), { id: remoteId, target });
+    const link = remoteSplit.locator('.xterm-rows').getByText('REMOTE_DOCS_LINK', { exact: true });
     await link.waitFor();
     await terminalsSettled(page);
-    const screen = second.locator('.xterm-screen');
+    const screen = remoteSplit.locator('.xterm-screen');
     // Fitting can clear the DOM rows before xterm's next render; even a resolved locator can lose its span.
     // Re-resolve both boxes until two polls agree, rather than measuring a transient row just once.
     let measured, previous;
@@ -215,7 +236,7 @@ try {
     const position = { x: box.x - screenBox.x + 20, y: box.y - screenBox.y + box.height / 2 };
     await screen.hover({ position: { x: position.x + 30, y: position.y + 25 } });
     await screen.hover({ position });
-    await waitFor(async () => second.locator('.terminal-host').getAttribute('title').then(title => title?.includes(target)), 'terminal link hover ready');
+    await waitFor(async () => remoteSplit.locator('.terminal-host').getAttribute('title').then(title => title?.includes(target)), 'terminal link hover ready');
     await screen.click({ position, modifiers: ['Control'] });
     // The folder opens in a popup over the overview: only a project's header or a shortcut opens its page.
     const popup = page.locator('.file-popup');
@@ -237,7 +258,7 @@ try {
   await page.getByRole('link', { name: '查看文档目录', exact: true }).click();
   await page.locator('.file-preview').waitFor({ state: 'detached' });
   await page.getByRole('treeitem', { name: 'note.txt', exact: true }).waitFor();
-  assert.equal((await state()).projects.find(project => project.id === remote.id).sessionId, sessionId);
+  assert.equal((await fixtureTerminal(remote, remoteId)).sessionId, sessionId);
   assert.deepEqual(await app.evaluate(() => globalThis.navigationOpened), [local.path], 'remote navigation never opens an external app');
   const rejected = await page.evaluate(id => window.agentrix.openLink(id, 'vscode://file/example'), remote.id); assert.equal(rejected.ok, false);
   await page.evaluate(id => window.agentrix.openLink(id, 'https://example.com/docs'), local.id);

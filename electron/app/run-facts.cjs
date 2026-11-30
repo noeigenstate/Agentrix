@@ -1,3 +1,5 @@
+const { resolveDbPath, openMemoryDb } = require('../features/memory/db.cjs');
+
 // Dispatched runs' facts (dispatch-input, control-receipt, intervention, stop, withdrawn) for the split view's readers.
 // What this process recorded is shown at once; the project record supplies the rest after a restart. A record that is
 // unavailable or slow gives only the remembered facts, never an error or a wait longer than `wait`.
@@ -5,8 +7,9 @@ const keyOf = fact => JSON.stringify([fact.type, fact.id, fact.messageId ?? fact
 const validFact = fact => fact && typeof fact === 'object' && typeof fact.type === 'string' && typeof fact.id === 'string';
 const scopeOf = (project, terminalId) => JSON.stringify(project ? [project.kind, project.id, project.path, project.ssh?.host] : [terminalId]);
 
-function createRunFacts({ memory, projectOf, wait = 1500, limit = 4096 }) {
+function createRunFacts({ memory, projectOf, userData, wait = 1500, limit = 4096 }) {
   const recent = [];
+  const usedSeats = new WeakMap();
   async function bounded(request) {
     let timer;
     const late = new Promise(resolve => { timer = setTimeout(resolve, wait, null); timer.unref?.(); });
@@ -53,7 +56,23 @@ function createRunFacts({ memory, projectOf, wait = 1500, limit = 4096 }) {
     const result = await bounded(() => memory.openProjectMemory({ kind: 'local', path: cwd }, 'worker-sessions', { agent: 'claude' }, cwd));
     return result?.available && Array.isArray(result.sessions) ? result.sessions : [];
   }
-  return { record, recordControl, read, workerSessions };
+  function readUsedSeats(project) {
+    if (usedSeats.has(project)) return usedSeats.get(project);
+    try {
+      const sshFolder = project.kind === 'ssh' ? `ssh://${project.ssh?.host}${project.path}` : undefined;
+      const location = resolveDbPath(project.path, { userData, sshFolder });
+      if (!location) return [];
+      const db = openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
+      try {
+        if (!db.available && db.reason !== 'memory_db_missing') return [];
+        const seats = db.available ? db.prepare('SELECT DISTINCT seat FROM runs WHERE seat IS NOT NULL AND started_at IS NOT NULL ORDER BY seat')
+          .all().map(row => row.seat) : [];
+        usedSeats.set(project, seats);
+        return seats;
+      } finally { db.close(); }
+    } catch { return []; }
+  }
+  return { record, recordControl, read, workerSessions, readUsedSeats };
 }
 
 module.exports = { createRunFacts };

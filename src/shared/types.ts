@@ -2,6 +2,7 @@ import type { ThemeId } from './themes';
 import type { CodexPermissions } from './codex-permissions.ts';
 import type { AgyPermissions } from './agy-permissions.ts';
 import type { RoleCall } from './role-steps';
+import type { RoomHistoryApi } from './room-types';
 import type { AgentEvent, AgentProvider, NativeAnswer, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 // A delivery the owner passed or sent back (the review card). submission counts from 1; note is the sent-back text.
@@ -67,7 +68,11 @@ export type CliState = { sessionId: string; revision: number; updatedAt: number;
   phase?: 'starting' | 'ready' | 'working' | 'stopping' | 'exited'; turn?: number; queue?: number; background?: boolean; open?: { permission?: true; question?: true; menu?: true } };
 // What the renderer reads off a Claude terminal's screen, as booleans only; main drops a sessionId that is not the live PTY's.
 export type ScreenFacts = { sessionId: string; revision: number; inputPresent: boolean; busy: boolean; dialog: boolean; menu: boolean; queueShown: boolean; draft: boolean };
+export type ComposerFacts = { sessionId: string; composerBlocked: boolean };
 export type ProjectTerminal = {
+  // A terminal the owner opened with 新建终端并分屏 (saved with its record, so it outlives a restart): it always shows
+  // its terminal, a CLI started in it included, and Agentrix never turns it into a conversation of its own.
+  ownerShell?: boolean;
   switchState?: SwitchState | null;
   cliState?: CliState | null;
   readingHistory?: ReadingHistoryScope | null;
@@ -172,7 +177,8 @@ type AgentActionKind = 'edit' | 'command' | 'read' | 'search' | 'web' | 'skill' 
 export type AgentActionBrief = { kind: AgentActionKind; tool: string; target: string; detail: string; done: boolean; failed?: boolean; output?: string;
   phrase?: string; object?: string; written?: string[]; role?: RoleCall };
 export type MainAgentTurn = { state: Project['codexActivity']; updatedAt: number; background: { text: string; summary: string; count: number; at: number } | null };
-export type PendingPrompt = { id: string; text: string; summary: string; state: 'queued' | 'working'; at: number };
+// state: delivered — the CLI has it and reads it at its next pause; queued — Agentrix still holds it, so it goes when the turn ends.
+export type PendingPrompt = { id: string; text: string; summary: string; state: 'queued' | 'delivered' | 'working'; at: number };
 export type AgentAction = AgentActionBrief & { id: string; at: number; description: string; failed: boolean; server?: string; files?: { path: string; change: 'add' | 'update' | 'delete' | 'write' }[] };
 // One message or tool call of an agent's conversation, for the reading view.
 // queued: a message Claude Code holds in its queue until it takes it up, never shown as a message itself.
@@ -180,7 +186,7 @@ export type AgentAction = AgentActionBrief & { id: string; at: number; descripti
 // receivedAt: a queued message's confirmed handoff, separate from the time it was sent.
 // clientMessageId: a child feed's main-confirmed owner control identity, never a text match.
 // Main-owned channel provenance for child messages. Missing planner identity stays unknown; text never identifies a sender.
-export type ConversationSender = { kind: 'owner' } | { kind: 'planner'; agent: AgentProvider | null; model: string | null };
+export type ConversationSender = { kind: 'owner' | 'system' } | { kind: 'planner'; agent: AgentProvider | null; model: string | null };
 // A picture Codex generated: where it was saved, its prompt, and its copy in the project (copied, a path from the project's
 // folder) or a line on that copy (copyNote: being made, or why it could not be). deferred: not read back yet; the reader
 // asks for it (an older picture of a resumed SSH conversation).
@@ -190,6 +196,8 @@ export type ConversationEntry = {
   id: string; at: number; receivedAt?: number; role: 'user' | 'assistant' | 'tool'; text?: string; original?: string;
   answer?: boolean; queued?: boolean; cancelled?: boolean; undeliveredAt?: number; undeliveredReplaced?: boolean; omitted?: boolean; images?: string[];
   generated?: GeneratedPicture; tool?: AgentActionBrief & { failed: boolean };
+  // The model an agent's reply or step was spoken by, as its record names it; absent when the record names none.
+  model?: string;
 };
 export type ConversationPacket = { id: string; sessionId?: string; historyKey?: string; list?: ConversationEntry[]; changes?: ConversationEntry[] };
 export type ReadingHistoryScope = { key: string; agent: AgentProvider; threadId: string };
@@ -230,12 +238,24 @@ export type Seat = {
 export type SeatMap = Record<string, Seat>;
 export type SeatRole = { id: SeatId; name: string; duty: string; detail: string; outputs: string };
 export type RoleKind = 'lead' | 'reviewer' | 'author' | 'member';
+// A role's five modules (.test-output/plans/role-definition-contract.md): its one objective and neighbours, its red lines,
+// what it trusts, its steps and output format, its tools, and when it is done or must stop. upstream/downstream: seat ids or 'owner'.
+export type RoleTools = { write: 'none' | 'scoped'; commands: boolean };
+export type RoleDefinition = {
+  objective: string; upstream: string[]; downstream: string[]; doNot: string[]; inputs: string[];
+  workflow: string[]; output: string; tools: RoleTools; doneWhen: string; escalateWhen: string[];
+};
 export type TeamRole = SeatRole & {
   kind: RoleKind; source: 'builtin' | 'library' | 'custom'; from?: SeatId;
   enabled: boolean; fresh: boolean; locked: ('enabled' | 'fresh' | 'text' | 'copy')[];
-  defaultEnabled?: boolean; defaultFresh?: boolean; inherits?: SeatId; defaultSeat?: Seat;
+  defaultEnabled?: boolean; defaultFresh?: boolean; inherits?: SeatId; defaultSeat?: Seat; definition?: RoleDefinition;
+  // A role Agentrix no longer ships, kept for a project that still uses it: the shipped role that took its work over.
+  deprecated?: { replacement: SeatId };
 };
-export type RoleConfig = Partial<Seat> & { enabled?: boolean; fresh?: boolean; from?: SeatId; name?: string; duty?: string; outputs?: string };
+// duty and outputs are the pre-definition text, still read from older files.
+export type RoleConfig = Partial<Seat> & {
+  enabled?: boolean; fresh?: boolean; from?: SeatId; name?: string; duty?: string; outputs?: string; definition?: RoleDefinition;
+};
 export type SeatModel = {
   model: string; label: string; family: AgentProvider; efforts: string[]; defaultEffort?: string;
   fast: boolean; fastReason?: 'unsupported' | 'unknown' | 'agent-tool'; rank: 1 | 2 | 3; available: boolean; reason?: string;
@@ -244,7 +264,9 @@ export type SeatModel = {
 // A saved seat main ran differently: the slot, why, and what it ran instead.
 export type SeatIssue = { slot: string; code: 'model-unlisted' | 'effort-unsupported' | 'fast-unsupported'; substitute: string };
 // order: the team cards after the lead as the owner arranged them; roles it does not list follow in shipped order.
-export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[] };
+// preset: which shipped team a project starts from (main's routing file, `software` when absent).
+export type RoutingPreset = 'software' | 'game';
+export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[]; preset?: RoutingPreset };
 export type RoutingAction = 'apply' | 'keep' | 'overwrite';
 export type RoleRuleCode = 'invalid-role' | 'role-text' | 'role-limit' | 'lead-locked';
 export type RoutingFlag = {
@@ -278,6 +300,8 @@ export type RoutingSource = {
 };
 export type SeatsInfo = {
   conductor: boolean;
+  // The shipped team the selected scope starts from; absent from an older main.
+  preset?: RoutingPreset;
   claudeFastRefusal?: string;
   seats: SeatId[];
   // roles follow the active order; shippedOrder lists the built-in and library roles in their shipped order.
@@ -392,6 +416,8 @@ type ConnectedUsage = Omit<NativeUsage, 'agents'> & { apiRecords: boolean; agent
   connection: BillingConnection; next: { path: 'api' | 'native' | 'terminal' | null; reason: string | null };
 }> };
 type Bridge = {
+  // The pane's earlier conversations, before the segment that runs now (src/features/room).
+  room: RoomHistoryApi;
   nativeSession: {
     start(terminalId: string, options: { agent: AgentProvider; resume?: boolean }): Promise<Result<{ runtimeSessionId: string }>>;
     resume(terminalId: string, options: { agent: AgentProvider; sessionId?: string }): Promise<Result<{ runtimeSessionId: string }>>;
@@ -503,7 +529,7 @@ type Bridge = {
   closeTerminal(id: string): Promise<Result<boolean>>;
   restartTerminal(id: string): Promise<Result<boolean>>;
   attachTerminal(id: string): Promise<Result<TerminalSnapshot>>;
-  screenFacts(terminalId: string, facts: ScreenFacts): void;
+  screenFacts(terminalId: string, facts: ScreenFacts | ComposerFacts): void;
   terminalCommands(id: string): Promise<Result<AgentCommand[]>>;
   // projectId: where a relative name starts and, for an SSH project, the computer the picture is read back from.
   agentImage(file: string, projectId?: string): Promise<Result<{ url: string; width: number; height: number }>>;

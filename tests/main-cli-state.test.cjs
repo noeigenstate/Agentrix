@@ -111,6 +111,26 @@ test('local command completion clears attention, while progress and repeated Sto
   assert.equal(h.notifications(), 1); assert.equal(h.beginnings(), 1); assert.equal(h.s.cliState.state, 'idle');
 });
 
+test('a proved role notice runs as system input without rearming the owner completion', () => {
+  const h = fixture(), entries = [];
+  h.project.kind = 'local';
+  const text = '[Agentrix] Role run fixture has ended (exit, exit 0). Read it with role_result and report to the owner.';
+  h.context.terminalRolePrompt = (_s, _id, prompt, at, channel, id) => prompt === text && channel === 'hook' && id === 'system-prompt' && { id: 'role-delivery', at };
+  h.context.recordMemoryRound = (_project, _cwd, round) => entries.push(...round.entries);
+  h.hook('working', { prompt: 'Owner work', hookEvent: 'UserPromptSubmit', promptId: 'owner-prompt' });
+  h.advance(); h.hook('complete', { promptId: 'owner-prompt' });
+  assert.equal(h.notifications(), 1);
+  h.advance(); h.hook('working', { prompt: text, hookEvent: 'UserPromptSubmit', promptId: 'system-prompt' });
+  assert.equal(h.s.cliState.state, 'working');
+  h.advance(); h.hook('complete', { promptId: 'system-prompt' });
+  assert.equal(h.s.cliState.state, 'idle');
+  assert.equal(h.notifications(), 1);
+  assert.equal(entries.find(entry => entry.body === text)?.speaker_kind, 'system');
+  h.advance(); h.hook('working', { prompt: text, hookEvent: 'UserPromptSubmit', promptId: 'owner-quote' });
+  h.advance(); h.hook('complete', { promptId: 'owner-quote' });
+  assert.equal(h.notifications(), 2, 'quoting the notice still starts an owner round');
+});
+
 test('a previous Codex turn cannot end a newer turn even when its callback arrives later', () => {
   const h = fixture('codex');
   h.record('working', 'one'); h.advance(); h.record('working', 'two');

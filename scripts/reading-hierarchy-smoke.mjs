@@ -33,7 +33,7 @@ const entries = [
   tool('c1', 'command', 'git status --short'), tool('c2', 'command', 'git log -6 --oneline'),
   message('a2', 'assistant', '已确认发布状态，接下来检查当前改动。', 120000),
   tool('c3', 'command', 'npm run build', true, false, 120000),
-  message('a3', 'assistant', '**核对完成。** 技能和运行命令现在都属于这轮机器人回复。', 180000),
+  message('a3', 'assistant', '**核对完成。** 发布状态已确认。', 180000),
 ];
 // A shell prompt is now an unknown CLI screen and must open the terminal. These timeline fixtures draw real idle
 // evidence: the input box of Claude Code, the agent a terminal runs (Codex opens in native mode).
@@ -58,52 +58,26 @@ try {
   await waitFor(async () => (await state()).cliActive && (await state()).agent === 'claude', 'fixture agent active');
   if (!await page.locator('.focus-mode').count()) await card.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
-  if (!await card.locator('.reading-view').count()) await page.locator('.titlebar-tools').getByRole('button', { name: '阅读视图：按文档排版显示对话', exact: true }).click();
-  await card.locator('.reading-tools-head').first().waitFor();
+  await card.locator('.reading-view').waitFor();
   await page.waitForFunction(() => document.querySelector('.reading-composer textarea')?.disabled === false);
   const reader = card.locator('.reading-scroll');
-  const geometry = async () => reader.evaluate(node => {
-    const tools = [...node.querySelectorAll('.reading-tools')];
-    return {
-      parents: tools.every(tool => !!tool.closest('.reading-step.is-agent')),
-      peerTools: node.querySelectorAll('.reading-content > .reading-step.is-tools').length,
-      agentCount: node.querySelectorAll('.reading-content > .reading-step.is-agent').length,
-      inset: tools.map(tool => Math.round(tool.getBoundingClientRect().left - tool.closest('.reading-step.is-agent').querySelector('.reading-node').getBoundingClientRect().right)),
-      overflow: node.scrollWidth - node.clientWidth,
-    };
-  });
   const checkGeometry = async label => {
-    const result = await geometry();
-    assert.equal(result.parents, true, `${label}: tools belong to the agent`);
-    assert.equal(result.peerTools, 0, `${label}: no tools on the main rail`);
-    assert.equal(result.agentCount, 1, `${label}: one parent agent per turn`);
-    assert.ok(result.inset.every(value => value >= 10), `${label}: tool groups are visibly inset`);
-    assert.ok(result.overflow <= 1, `${label}: no horizontal overflow`);
-    console.log(label, JSON.stringify(result));
+    await reader.getByText('核对完成。', { exact: true }).waitFor();
+    assert.equal(await reader.locator('.reading-content > .reading-step.is-agent').count(), 1, label + ': one assistant turn');
+    assert.equal(await reader.locator('.reading-tools, .reading-tool-command').count(), 0, label + ': tool calls stay out of the conversation');
+    assert.ok(await reader.evaluate(node => node.scrollWidth <= node.clientWidth + 1), label + ': no horizontal overflow');
   };
-  await checkGeometry('catalina focused');
-  await reader.evaluate(node => { node.scrollTop = 0; });
-  await page.mouse.move(5, 5);
-  await reader.screenshot({ path: path.join(output, 'catalina-focused.png') });
-  const command = card.locator('.reading-tools-head').filter({ hasText: '运行 2 条命令' });
-  await command.click();
-  assert.equal(await command.getAttribute('aria-expanded'), 'true');
-  await card.locator('.reading-tools-tree').getByText('git status --short', { exact: true }).waitFor();
-  await reader.screenshot({ path: path.join(output, 'catalina-expanded.png') });
-  await command.click(); assert.equal(await command.getAttribute('aria-expanded'), 'false');
-  // Refreshing a stream must preserve the expanded tool component and its parent.
-  await command.click();
   const publish = async next => app.evaluate(({ BrowserWindow }, { id, entries }) => {
     globalThis.hierarchyEntries = entries;
     BrowserWindow.getAllWindows()[0].webContents.send('terminal:conversation', { id, list: entries });
   }, { id: project.id, entries: next });
-  await publish([...entries, tool('running', 'command', 'npm test', false)]);
-  await card.locator('.reading-tool-command.is-running').waitFor();
-  assert.equal(await command.getAttribute('aria-expanded'), 'true', 'a stream update preserves expanded commands');
+  await checkGeometry('focused');
+  await reader.screenshot({ path: path.join(output, 'catalina-focused.png') });
+  await publish([...entries, tool('running', 'command', 'npm test', false),
+    message('a4', 'assistant', '流式更新后仍可看到回答。', 190000)]);
+  await reader.getByText('流式更新后仍可看到回答。', { exact: true }).waitFor();
   await checkGeometry('streaming');
   await publish(entries);
-  await waitFor(async () => await card.locator('.reading-tool-command.is-running').count() === 0, 'running fixture removed');
-  await command.click();
   await page.keyboard.press('Control+Shift+g');
   await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(650, 800));
@@ -127,33 +101,20 @@ try {
   await reader.locator('.reading-content > .reading-step.is-agent.is-claude').waitFor();
   await checkGeometry('Claude');
   await reader.screenshot({ path: path.join(output, 'claude-compact.png') });
-  // A fresh turn starts a fresh parent, including a turn containing tools only.
-  await publish([...entries, message('u2', 'user', '再运行一次检查。', 240000), tool('only', 'command', 'npm test')]);
-  await waitFor(async () => await reader.locator('.reading-content > .reading-step.is-agent').count() === 2, 'tool-only turn has its own parent');
-  await reader.locator('.reading-content > .reading-step.is-agent').last().locator('.reading-tools').waitFor();
+  await publish([...entries, message('u2', 'user', '再运行一次检查。', 240000), tool('only', 'command', 'hidden-tool-marker')]);
+  await reader.getByText('再运行一次检查。', { exact: true }).waitFor();
+  assert.equal(await reader.getByText('hidden-tool-marker').count(), 0, 'a tools-only turn shows no tool text');
   assert.equal(await reader.locator('.reading-content > .reading-step.is-user').count(), 2);
-  const longTurn = [message('long-user', 'user', '验证长回合的展开状态。'), ...Array.from({ length: 399 }, (_, index) => index === 380
-    ? tool('long-tool', 'command', 'keep-open-marker')
-    : message(`long-${index}`, 'assistant', `步骤 ${index}`))];
+  const longTurn = [message('long-user', 'user', '验证长回合的连续显示。'), ...Array.from({ length: 399 }, (_, index) => index === 380
+    ? tool('long-tool', 'command', 'hidden-tool-marker')
+    : message('long-' + index, 'assistant', '步骤 ' + index))];
   await publish(longTurn);
   await reader.getByText('步骤 398', { exact: true }).waitFor();
-  const held = reader.locator('.reading-tools-head');
-  await held.waitFor();
-  assert.equal(await held.count(), 1, 'the rolling fixture has one tool group');
-  // Establish expansion before capturing identity: click toggles React state, and a locator re-resolves.
-  if (await held.getAttribute('aria-expanded') !== 'true') await held.click();
-  await waitFor(async () => await held.getAttribute('aria-expanded') === 'true', 'rolling fixture commands expanded');
-  assert.equal(await held.getAttribute('aria-expanded'), 'true');
-  await reader.locator('.reading-tools-tree').getByText('keep-open-marker', { exact: true }).waitFor();
-  const headingTime = await reader.locator('.reading-step.is-agent > .reading-step-body > .reading-step-head time').innerText();
-  await held.evaluate(node => { globalThis.hierarchyHeldButton = node; });
   for (let index = 399; index < 403; index++) {
-    longTurn.push(message(`long-${index}`, 'assistant', `步骤 ${index}`));
+    longTurn.push(message('long-' + index, 'assistant', '步骤 ' + index));
     await publish(longTurn.slice(-400));
-    await reader.getByText(`步骤 ${index}`, { exact: true }).waitFor();
-    assert.equal(await held.getAttribute('aria-expanded'), 'true', 'rolling eviction preserves tool expansion');
-    assert.equal(await reader.evaluate(node => globalThis.hierarchyHeldButton === node.querySelector('.reading-tools-head')), true, 'the expanded tool DOM survives rolling snapshots');
-    assert.equal(await reader.locator('.reading-step.is-agent > .reading-step-body > .reading-step-head time').innerText(), headingTime, 'turn timestamp survives eviction');
+    await reader.getByText('步骤 ' + index, { exact: true }).waitFor();
+    assert.equal(await reader.getByText('hidden-tool-marker').count(), 0, 'the rolling feed still hides tool calls');
   }
   const queuedPrompt = { ...message('queued-from-cli', 'user', '终端排队消息可见。', 300000), queued: true };
   await publish([...entries, queuedPrompt]);
@@ -161,7 +122,7 @@ try {
   assert.equal(await reader.getByText(queuedPrompt.text, { exact: true }).count(), 1, 'transcript-only queue is visible once');
   await publish([...entries, { ...queuedPrompt, queued: false }, message('queue-answer', 'assistant', '已接收排队消息。', 360000)]);
   await reader.getByText('已接收排队消息。', { exact: true }).waitFor();
-  assert.equal(await reader.getByText(queuedPrompt.text, { exact: true }).count(), 1, 'accepted queue has one user card');
+  assert.equal(await reader.locator('.reading-step.is-user').getByText(queuedPrompt.text, { exact: true }).count(), 1, 'accepted queue has one user card');
   await publish([...entries, message('file-link', 'assistant', '[打开大文件](large.txt)', 360000)]);
   await reader.getByRole('link', { name: '打开大文件', exact: true }).click();
   const popup = page.getByRole('dialog', { name: 'large.txt', exact: true });
@@ -203,7 +164,7 @@ try {
   assert.equal(await editor.inputValue(), 'edit B during a slow save');
   await page.locator('.file-preview').screenshot({ path: path.join(output, 'autosave-latest.png') });
   assert.deepEqual(errors, []);
-  console.log(`PASS reading hierarchy and file regressions: leading skills, command branches, expansion across 400-entry eviction, queued transcript messages, popup pagination, latest autosave, an agent started again in the same terminal, Catalina and compact cards. Screenshots: ${output}`);
+  console.log(`PASS reading hierarchy and file regressions: tool calls stay hidden across streaming and 400-entry eviction, queued transcript messages, popup pagination, latest autosave, an agent started again in the same terminal, Catalina and compact cards. Screenshots: ${output}`);
 } catch (error) {
   if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
   throw error;

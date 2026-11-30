@@ -283,7 +283,7 @@ try {
 `, { mode: 0o600 });
     fs.writeFileSync(settings, workerHookSettings(w.hooks, w.spec.fast, workerShellHook(guard, platform)), { mode: 0o600 });
     const roleConfig = w.spec.roleServer && path.join(w.folder, 'role-mcp.json');
-    const { args: toolArgs, mode, mcpConfig } = workerPolicy(readOnly, platform, roleConfig, w.spec.roleServer);
+    const { args: toolArgs, mode, mcpConfig } = workerPolicy(readOnly, platform, roleConfig, w.spec.roleServer, w.spec.commands);
     if (mcpConfig) fs.writeFileSync(roleConfig, JSON.stringify(mcpConfig), { mode: 0o600 });
     const args = [...toolArgs, ...(w.resume ? ['--resume', w.resume] : []), '--settings', settings, '--add-dir', w.briefs,
       '--permission-mode', mode,
@@ -596,7 +596,8 @@ try {
       start: async () => {}, resume: async () => { w.resume = spec.providerSessionId; },
       get pid() { return w.pty?.pid ?? null; },
       answerRole: input => w.menu.answer(input, w.seq),
-      async send({ clientMessageId, text }) {
+      async send({ clientMessageId, text, images }) {
+        if (images?.length) return { status: 'rejected', reason: 'worker_attachments_unavailable' };
         if (w.closed || w.exited || w.failed) return { status: 'rejected', reason: 'worker_ended' };
         if (!w.pty) {
           try { launch(w, text, clientMessageId); }

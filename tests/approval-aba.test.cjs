@@ -226,17 +226,19 @@ test('observation guard still rejects stale epochs, competing transactions and c
   }
 });
 
-test('Decide Open terminal switches the source terminal after accepted navigation, without sending input', async () => {
+test('Decide Open terminal opens the bound popup after accepted navigation, without sending input', async () => {
   const { openDecisionTerminal } = require('../src/open-decision.ts');
   const calls = [], frames = [];
   let accepted = true;
   const open = decision => openDecisionTerminal(decision,
     async id => { calls.push(['project', id]); return accepted; },
-    (...args) => calls.push(['reading', ...args]), id => calls.push(['focus', id]), fn => frames.push(fn));
+    id => calls.push(['popup', id]), id => calls.push(['focus', id]), fn => frames.push(fn));
   const decision = { kind: 'approval', projectId: 'project', terminalId: 'source-split' };
   open(decision); await Promise.resolve();
-  assert.deepEqual(calls, [['project', 'project'], ['reading', 'source-split', false]]);
-  assert.equal(frames.length, 1); frames.shift()(); assert.deepEqual(calls.at(-1), ['focus', 'source-split']);
+  assert.deepEqual(calls, [['project', 'project']]);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.deepEqual(calls, [['project', 'project'], ['popup', 'source-split'], ['focus', 'source-split']]);
   calls.length = 0; accepted = false; open(decision); await Promise.resolve();
   assert.deepEqual(calls, [['project', 'project']]); assert.deepEqual(frames, []);
   calls.length = 0; accepted = true; open({ ...decision, kind: 'signin' }); await Promise.resolve();

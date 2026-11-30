@@ -13,6 +13,9 @@ automatic owner message. SSH keeps its current conversation and uses the saved C
 Only conversations running on their launch's configured lead CLI are eligible when the saved conductor seat moves.
 An application restart resumes a pending switch only when the saved source conversation and current target still match.
 See `tests/cross-cli-main-wiring.test.cjs` for manual launch and pending-switch restart coverage.
+The room snapshot keeps bounded recent messages and loaded images from the old conversation when a switch commits.
+See `tests/room-snapshot.test.cjs` for retention limits and application shutdown coverage.
+The next owner prompt carries the pane's pending room note to the provider. The owner input record retains its original text.
 
 ## Owns
 - `electron/features/native-session/**`

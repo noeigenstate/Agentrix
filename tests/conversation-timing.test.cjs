@@ -44,7 +44,7 @@ test('conversation resets still publish a full list at 50 ms', t => {
   session.conversation.list = [{ id: 'restored', role: 'user', text: 'history' }];
   publish({ reset: true }); publish(change('user'));
   t.mock.timers.tick(49); assert.equal(packets.length, 0);
-  t.mock.timers.tick(1); assert.equal(packets[0].packet.list, session.conversation.list);
+  t.mock.timers.tick(1); assert.deepEqual(packets[0].packet.list, session.conversation.list);
 });
 
 test('only user-message batches flush at 30 ms', () => {

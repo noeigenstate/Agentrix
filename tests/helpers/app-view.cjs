@@ -29,7 +29,7 @@ function appView(t, { project = { id: 'p', name: 'Fixture', terminals: [] }, bri
     './i18n': { t: text => text, applyLanguage: noop }, './platform': {}, './shortcuts': { applyShortcuts: noop, shortcut: noop },
     './grid-navigation': { gridColumns: () => 1 }, './voice-input': {}, './UsageGuide': {}, './GuideTour': {},
     './AppMenu': { AppMenu: noop }, './native-style': { useNativeTitlebarStyle: noop }, './IconButton': { IconButton: noop },
-    './ModeSwitch': { ModeSwitch: noop }, './file-popup': { usePopup: noop }, './ProjectPanel': { ProjectPanel: noop },
+    './file-popup': { usePopup: noop }, './ProjectPanel': { ProjectPanel: noop },
     './SettingsDialog': { SettingsDialog }, './DecisionHome': {}, './decisions': { useDecisions: () => ({ decisions: [], snoozed: 0 }) },
     './app-commands': {}, './open-decision': {}, './DecisionCard': {}, ...overrides,
   });

@@ -11,7 +11,7 @@ const { codesOf } = require('../electron/shared/reason.cjs');
 const root = path.join(__dirname, '..');
 const of = (name, code, fields) => fact(name, code, { source: 'test', observedAt: 1, ...fields });
 test('CLI roles at both access levels allow shells and deny three Git operations on each shell', () => {
-  const denied = 'Edit,Write,MultiEdit,NotebookEdit,EnterPlanMode,ExitPlanMode,AskUserQuestion,mcp__*';
+  const denied = 'Edit,Write,MultiEdit,NotebookEdit,EnterPlanMode,Agent,Task,ExitPlanMode,AskUserQuestion,mcp__*';
   const bash = 'Bash(git commit *),Bash(git push *),Bash(git reset *--hard*)';
   const powershell = 'PowerShell(git commit *),PowerShell(git push *),PowerShell(git reset *--hard*)';
   assert.deepEqual(workerToolArgs(true, 'win32'), ['--tools', 'Read,Glob,Grep,LS,Bash,PowerShell',
@@ -19,8 +19,8 @@ test('CLI roles at both access levels allow shells and deny three Git operations
   assert.deepEqual(workerToolArgs(true, 'linux'), ['--tools', 'Read,Glob,Grep,LS,Bash',
     '--allowedTools', 'Bash', '--disallowedTools', [denied, bash].join(',')]);
   assert.deepEqual(workerToolArgs(false, 'win32'), ['--allowedTools', 'Bash,PowerShell',
-    '--disallowedTools', ['EnterPlanMode', bash, powershell].join(',')]);
-  assert.deepEqual(workerToolArgs(false, 'linux'), ['--allowedTools', 'Bash', '--disallowedTools', ['EnterPlanMode', bash].join(',')]);
+    '--disallowedTools', ['EnterPlanMode,Agent,Task', bash, powershell].join(',')]);
+  assert.deepEqual(workerToolArgs(false, 'linux'), ['--allowedTools', 'Bash', '--disallowedTools', ['EnterPlanMode,Agent,Task', bash].join(',')]);
 });
 
 test('PowerShell defaults on for Windows CLI workers when the environment has no preference', () => {

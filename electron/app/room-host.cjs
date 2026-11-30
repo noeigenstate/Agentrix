@@ -1,0 +1,241 @@
+const { createRoomEntries } = require('./room-entries.cjs');
+const { createRoomSend } = require('./room-send.cjs');
+const { createRoomLaunch } = require('./room-launch.cjs');
+const { teamFor, callRun, registeredRuns, rosterRuns, handback, ownerRunBinding } = require('./room-runs.cjs');
+const { roomRecord, roomTargetRecord, deferredRoomReply, roomRunRecord } = require('../features/memory/room-records.cjs');
+
+const accepted = result => result?.available === true || result?.spooled === true;
+const label = speaker => speaker.kind === 'owner' ? '主人' : speaker.seatName ?? speaker.seatId ?? '未知角色';
+const bounded = (map, key, value, limit) => {
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value);
+};
+
+function createRoomNotices(history, notify) {
+  const conversations = new Map(), messages = new Map();
+  function say(room, message) {
+    let recentNotes = conversations.get(room.terminalId);
+    const thread = room.segmentIds[0];
+    if (recentNotes?.thread !== thread) {
+      recentNotes = { thread, messages: new Map(), omitted: 0 };
+      bounded(conversations, room.terminalId, recentNotes, 128);
+    }
+    if (recentNotes.messages.has(message.id)) return;
+    if (recentNotes.messages.size >= 8) { recentNotes.omitted++; return; }
+    recentNotes.messages.set(message.id, message);
+  }
+  function finish(message) {
+    if (!message.expected?.size || ![...message.expected].every(runId => message.answers.has(runId))) return;
+    if (message.completed) return;
+    message.completed = true;
+    notify(message.room, message.id);
+  }
+  function deliveries(room, id, results) {
+    const message = messages.get(id);
+    if (!message) return;
+    const delivered = results.filter(item => item.status !== 'failed');
+    message.expected = new Set(delivered.map(item => item.runId));
+    if (delivered.length) say(room, { id, at: message.at, from: { kind: 'owner' },
+      to: { seatName: [...new Set(delivered.map(({ target, runId }) => {
+        const seat = target.seat ?? room.runs.find(run => run.id === runId)?.seat;
+        return room.roles.find(role => role.id === seat)?.name ?? seat ?? '角色';
+      }))].join('、') }, text: message.text });
+    finish(message);
+  }
+  return { messages, say, deliveries,
+    answered(room, messageId, runId) {
+      const message = messages.get(messageId);
+      if (message?.room.terminalId !== room.terminalId) return;
+      message.answers.add(runId);
+      finish(message);
+    },
+    claimNote(projectId, terminalId) {
+      const pending = conversations.get(terminalId);
+      if (!pending) return null;
+      conversations.delete(terminalId);
+      if (history.context(projectId, terminalId).segmentIds[0] !== pending.thread) return null;
+      const lines = [...pending.messages.values()].sort((a, b) => a.at - b.at)
+        .map(({ from, to, text }) => `${label(from)} 对 ${label(to)}：${text.replace(/\s+/g, ' ').trim().slice(0, 150)}`);
+      if (pending.omitted) lines.push(`另有 ${pending.omitted} 条，请查项目记录。`);
+      return { text: `你不在场时的对话\n${lines.join('\n')}`, restore() {
+        const next = conversations.get(terminalId);
+        if (!next) bounded(conversations, terminalId, pending, 128);
+        else if (next.thread === pending.thread) {
+          const combined = new Map([...pending.messages, ...next.messages]);
+          next.messages = new Map([...combined].slice(0, 8));
+          next.omitted += pending.omitted + Math.max(0, combined.size - 8);
+        }
+      } };
+    },
+  };
+}
+
+function createRoomStorage(memory, send, { say, answered }) {
+  const recent = new Map(), deferred = new Map();
+  const read = (room, op, data) => memory.openProjectMemory(room.project, op, { terminalId: room.terminalId, ...data }, room.cwd);
+  const write = async (room, row) => accepted(await memory.openProjectMemory(room.project, 'write', { entries: [row] }, room.cwd));
+  const feed = createRoomEntries({
+    async save(room, entry, source) {
+      const exists = source?.recorded || source?.kind && (await read(room, 'room-records', { sourceId: source.id }))?.exists;
+      const row = roomRecord(room.terminalId, entry, exists ? { ...source, projectionOnly: true } : source);
+      if (recent.get(entry.id)?.recordId === row.id) return { accepted: true, changed: false };
+      if (!await write(room, row)) return false;
+      bounded(recent, entry.id, { recordId: row.id, entry }, 768);
+      return { accepted: true, changed: true };
+    },
+    async load(room, { key }) {
+      const local = [...recent.values()].findLast(({ entry }) => entry.roomId === room.terminalId && (entry.id === key || entry.id.endsWith(`:room:${key}`)));
+      if (local) return [local.entry];
+      return (await read(room, 'room-records', { key }))?.entries ?? [];
+    },
+    publish: packet => send('room:entries', packet), said: say, answered,
+    async deferReply(room, reply) {
+      if (!await write(room, deferredRoomReply(room.terminalId, reply))) throw new Error('暂时无法保存提前到达的角色回答。');
+      bounded(deferred, reply.event.id, { terminalId: room.terminalId, reply }, 256);
+      return true;
+    },
+    async deferredReplies(room, id) {
+      const stored = (await read(room, 'room-records', { deferredAsk: id }))?.replies ?? [];
+      const replies = new Map(stored.map(reply => [reply.event.id, reply]));
+      for (const [key, { terminalId, reply }] of deferred) {
+        if (room.terminalId === terminalId && reply.event.replyTo === id) { replies.set(key, reply); deferred.delete(key); }
+      }
+      return [...replies.values()];
+    },
+  });
+  async function entries(room) {
+    if (!room.segmentId) return [];
+    const stored = await read(room, 'room-records', { segmentId: room.segmentId });
+    const entries = new Map(stored?.rows?.map(row => [row.entry.id, row.entry]) ?? []);
+    for (const { entry } of recent.values()) if (entry.roomId === room.terminalId && entry.segmentId === room.segmentId) entries.set(entry.id, entry);
+    return [...entries.values()].sort((a, b) => a.at - b.at);
+  }
+  return { feed, read, write, entries };
+}
+
+function createRoomHost({ history, memory, routing, integrationDir, send, intervene, notify, report }) {
+  const ownerRuns = new Map(), notices = createRoomNotices(history, notify), { messages } = notices;
+  const { feed, read, write, entries } = createRoomStorage(memory, send, notices);
+  const context = (projectId, terminalId) => {
+    const room = history.context(projectId, terminalId);
+    return { ...room, ...teamFor(room, routing()), provesTarget: async (messageId, runId, entry) => {
+      if (!room.segmentIds.includes(entry.segmentId)) return false;
+      const saved = messages.get(messageId);
+      if (saved?.room.terminalId === terminalId && saved.targets.has(runId)) return true;
+      const proof = await read(room, 'room-records', { segmentId: entry.segmentId, target: { messageId, runId } });
+      return proof?.proved === true;
+    } };
+  };
+  const current = room => {
+    const latest = history.context(room.project.id, room.terminalId);
+    return latest.session === room.session && latest.segmentId === room.segmentId;
+  };
+
+  async function authorize(room, messageId, runId) {
+    const message = messages.get(messageId);
+    if (!message || !current(room) || !await write(room, roomTargetRecord(room.terminalId, room.segmentId, messageId, runId, message.at)) || !current(room)) return false;
+    message.targets.add(runId);
+    return true;
+  }
+  const launch = createRoomLaunch({ integrationDir, report,
+    current,
+    async admit(room, run) {
+      if (!await authorize(room, run.ownerMessageId, run.id)) return false;
+      bounded(ownerRuns, run.id, { ...run, segmentId: room.segmentId, terminalId: room.terminalId }, 512);
+      return true;
+    },
+  });
+  const api = createRoomSend({
+    async scope(projectId, terminalId) {
+      const room = context(projectId, terminalId);
+      const registered = await registeredRuns(room);
+      const stored = await read(room, 'room-records', { runSegments: room.segmentIds, registeredIds: registered.map(run => run.id) });
+      return { ...room, runs: rosterRuns(room, stored?.runs ?? [], registered, ownerRuns, stored?.registered) };
+    },
+    async record(room, entry) {
+      if (!room.segmentId) throw new Error('请先打开这个窗格的会话。');
+      if (!await feed.put(room, entry)) return false;
+      const id = entry.id;
+      bounded(messages, id, { id, room, at: entry.at, text: entry.blocks[0].text, targets: new Set(), answers: new Set() }, 512);
+      return true;
+    },
+    intervene, authorize, launch,
+    completeTargets: notices.deliveries,
+  });
+  const ownerRun = (id, session) => ownerRuns.get(id) ?? ownerRunBinding(session, id);
+  return { ...api, ...createRoomObservations({ context, read, write, feed, ownerRun, messages, report }),
+    entries: (projectId, terminalId) => entries(context(projectId, terminalId)), claimNote: notices.claimNote,
+    takeNote: (...args) => notices.claimNote(...args)?.text ?? null,
+    isOwnerRun: (id, session) => !!ownerRun(id, session),
+  };
+}
+
+function createRoomObservations({ context, read, write, feed, ownerRun, messages, report }) {
+  const observations = new Map();
+  async function observe(project, session, call, event) {
+    if (!call?.dispatch) return;
+    const room = context(project.id, session.terminalId);
+    if (!room.segmentId || room.session !== session) return;
+    let known = observations.get(call.key);
+    if (known && !room.segmentIds.includes(known.segmentId)) return;
+    const direct = ownerRun(call.key, session);
+    const row = callRun(room, call, { ...direct, segmentId: known?.segmentId ?? direct?.segmentId });
+    const previous = known?.rows ?? Promise.resolve();
+    if (known?.state === row.state && known.session === row.session && !event?.menu) return;
+    known = { ...row, revision: (known?.revision ?? 0) + 1 };
+    const original = { ...room, segmentId: row.segmentId, lead: observations.get(call.key)?.lead ?? room.lead };
+    known.lead = original.lead;
+    known.rows = previous.catch(report).then(async () => {
+      if (row.state === 'waiting') {
+        let receipt;
+        try { receipt = await event?.readReceipt?.(); } catch { /* The wait itself is already authenticated. */ }
+        known.question = { id: receipt?.menu?.id ?? known.revision, at: Date.now(), text: receipt?.menu?.title ?? receipt?.ownerWait ?? '角色正在等主人确认。', awaiting: 'owner' };
+      }
+      if (row.endedAt) {
+        const saved = await read(room, 'room-handback', { runId: row.id });
+        known.handback = handback(saved, event);
+        if (known.handback.needsDecision) {
+          known.question = { id: 'lead', at: row.endedAt, text: known.handback.decisionText || '角色有待总指挥决定的事项。', awaiting: 'lead' };
+          delete known.handback.decisionText;
+        }
+        const answer = saved?.run?.answer_text?.trim().slice(0, 3800);
+        const replyTo = direct?.ownerMessageId;
+        if (answer && row.state === 'done' && replyTo && !messages.get(replyTo)?.answers.has(row.id)) {
+          await feed.message(room, { id: row.id, at: row.endedAt, kind: 'owner-reply', replyTo, text: answer,
+            runId: row.id, from: { runId: row.id, seat: row.seat } }, row.speaker, { kind: 'owner' });
+          if (!known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
+        }
+      }
+      const { rows: _rows, lead: _lead, ...record } = known;
+      if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
+      await feed.run(original, record);
+    });
+    bounded(observations, call.key, known, 1024);
+    return known.rows;
+  }
+
+  async function message(project, session, event) {
+    const room = context(project.id, session.terminalId);
+    if (!room.segmentId || room.session !== session) return false;
+    const calls = session.calls?.calls;
+    const speaker = (runId, seat) => {
+      const call = calls?.get(runId), previous = observations.get(runId);
+      if (!call?.dispatch || previous && !room.segmentIds.includes(previous.segmentId)) return null;
+      const row = callRun(room, call);
+      return row.seat === seat || call.declaredSpelling === seat ? row.speaker : null;
+    };
+    const from = speaker(event.from.runId, event.from.seat);
+    const to = event.to.kind === 'owner' ? event.to : speaker(event.to.runId, event.to.seat);
+    if (!from || !to) return false;
+    return feed.message(room, { ...event, agent: from.agent, model: from.model }, from, to);
+  }
+
+  return { observe, message,
+    needsLeadNotice(id) {
+      const result = observations.get(id)?.handback;
+      return !!(result?.needsDecision || result?.changedFiles);
+    },
+  };
+}
+
+module.exports = { createRoomHost };

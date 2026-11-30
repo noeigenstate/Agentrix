@@ -359,6 +359,7 @@ function bindTerminalEvents(deps, s, project, env) {
   s.flush = flush;
   terminal.onData(data => {
     if (deps.sessions.get(id) !== s) return;
+    s.roleNoticeOutputAt = Date.now();
     // Before the 16 ms transport batch and the renderer's 100 ms publication: even coalesced A/B/A output
     // invalidates old tickets. Identical bytes can be a new request; terminal mode provides no native request ID.
     s.approval.invalidate();
@@ -405,6 +406,7 @@ function bindTerminalEvents(deps, s, project, env) {
     deps.routing.endSession(project.id, sessionId);
     deps.stopUsageAccount(s);
     s.status = 'exited'; s.ready = false; s.cliActive = false;
+    deps.stopTerminalRoleWatch?.(s);
     deps.readingHistory.close(id);
     s.activityMonitor?.stop(); s.activityMonitor = null; s.codexActivity = 'unknown';
     if (s.completionWork.reset()) deps.store.expectCompletion(project.id, false);
@@ -479,11 +481,13 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (!preserveNative && !preserveSwitch) void deps.nativeSessions?.forget(id).catch(deps.report);
   if (!preserveSwitch && !preserveCalls) {
     deps.discardRoleEnds?.(id);
+    deps.discardTerminalRoleNotices?.(id);
     if (!preserveNative && !deps.quitting) deps.removeLeadHandoffs?.(id);
     deps.disposeDispatchInbox(id);
     (s?.calls || s?.switchPreviousHost?.calls || deps.AgentCalls.forTerminal(deps.sessions, id))?.dispose();
   }
   if (!s) return;
+  deps.stopTerminalRoleWatch?.(s);
   if (!preserveSwitch) {
     deps.endSkillSession(s); deps.routing.endSession(s.projectId, s.sessionId);
   }

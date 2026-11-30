@@ -164,7 +164,7 @@ function mount(t, file, name, props, stubs) {
 }
 const inlineComponents = new Set([
   'RoutingTabs', 'MenuHeader',
-  'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'ModelPalette', 'DialogMenu',
+  'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'PresetChoice', 'RetiredTag', 'ModelPalette', 'DialogMenu',
   'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel',
   'ProviderMark', 'PathText',
 ]);
@@ -260,7 +260,7 @@ test('the dialog saves the chosen scope and the edited map; the keyboard 更换 
 });
 
 test('the scope select sends the project id, and 恢复默认 saves an empty map that clears the scope', async t => {
-  const info = seatsInfo({ global: { researcher: { model: 'sonnet', effort: 'low' } } });
+  const info = seatsInfo({ global: { qa: { model: 'sonnet', effort: 'low' } } });
   const h = dialogHarness(t, info);
   let tree = h.render();
   assert.equal(byAttr(tree, 'data-reset').props.disabled, false, 'a saved choice can be reset');
@@ -273,11 +273,11 @@ test('the scope select sends the project id, and 恢复默认 saves an empty map
   const project = dialogHarness(t, seatsInfo());
   tree = project.render();
   byAttr(tree, 'data-scope', 'project').props.onClick();
-  byAttr(project.render(), 'data-pick', 'researcher').props.onClick(pickButton('researcher'));
+  byAttr(project.render(), 'data-pick', 'qa').props.onClick(pickButton('qa'));
   byAttr(find(project.render(), node => node.props.role === 'menu'), 'data-assign', 'haiku').props.onClick();
   byAttr(project.render(), 'data-save').props.onClick();
   await settle();
-  assert.deepEqual(project.calls, [['project', 'p1', { roles: { researcher: { model: 'haiku', effort: 'high' } } }, 'at-open']]);
+  assert.deepEqual(project.calls, [['project', 'p1', { roles: { qa: { model: 'haiku', effort: 'high' } } }, 'at-open']]);
 });
 
 test('unavailable models are greyed with their reason, cannot be picked, and this conversation’s seats are shown read-only', t => {
@@ -368,15 +368,15 @@ test('the chart places connector drops at the columns and moves the palette into
 test('the project and template retain independent unsaved drafts', async t => {
   const h = dialogHarness(t, seatsInfo({ project: { designer: { model: 'haiku', effort: 'low' } } }));
   assert.equal(byAttr(h.render(), 'data-scope', 'project').props['aria-pressed'], true);
-  byAttr(openMenu(h, 'researcher'), 'data-assign', 'haiku').props.onClick();
+  byAttr(openMenu(h, 'qa'), 'data-assign', 'haiku').props.onClick();
   byAttr(h.render(), 'data-scope', 'template').props.onClick();
   assert.equal(byAttr(h.render(), 'data-save').props.disabled, true);
-  byAttr(openMenu(h, 'researcher'), 'data-assign', 'opus').props.onClick();
+  byAttr(openMenu(h, 'qa'), 'data-assign', 'opus').props.onClick();
   byAttr(h.render(), 'data-save').props.onClick();
   await settle();
-  assert.deepEqual(h.calls, [['template', null, { roles: { researcher: { model: 'opus', effort: 'high' } } }, null]]);
+  assert.deepEqual(h.calls, [['template', null, { roles: { qa: { model: 'opus', effort: 'high' } } }, null]]);
   byAttr(h.render(), 'data-scope', 'project').props.onClick();
-  assert.match(textOf(byAttr(h.render(), 'data-pick', 'researcher')), /Haiku/);
+  assert.match(textOf(byAttr(h.render(), 'data-pick', 'qa')), /Haiku/);
 });
 
 test('the template scope says new projects start from it', t => {
@@ -391,7 +391,7 @@ test('the template scope says new projects start from it', t => {
 test('closing with an unsaved draft asks once, inline, before discarding', t => {
   const h = dialogHarness(t, seatsInfo());
   let tree = h.render();
-  byAttr(tree, 'data-pick', 'researcher').props.onClick(pickButton('researcher'));
+  byAttr(tree, 'data-pick', 'qa').props.onClick(pickButton('qa'));
   byAttr(find(h.render(), node => node.props.role === 'menu'), 'data-assign', 'haiku').props.onClick();
   byAttr(h.render(), 'aria-label', 'Close').props.onClick();
   assert.deepEqual(h.closed, [], 'the first close only asks');
@@ -434,7 +434,7 @@ for (const dismissal of ['Escape', 'Keep editing']) test(`${dismissal} preserves
   const previous = control(), first = control(), keep = control();
   const attached = new Set([previous, first, keep]);
   const panelNode = { contains: item => attached.has(item), querySelector: () => first };
-  openMenu(h, 'researcher');
+  openMenu(h, 'qa');
   byAttr(h.render(), 'data-assign', 'haiku').props.onClick();
   const before = h.render();
   panel(before).props.ref.current = panelNode;
@@ -492,7 +492,7 @@ test('team cards reorder by drag and by the role menu, and the order is saved', 
   Object.assign(globalThis, { requestAnimationFrame: fn => frames.push(fn), cancelAnimationFrame() {}, getComputedStyle: () => ({ transform: 'none' }) });
   t.after(() => Object.assign(globalThis, { requestAnimationFrame: restore.raf, cancelAnimationFrame: restore.caf, getComputedStyle: restore.style }));
   const grid = teamGrid(h);
-  const shipped = ['product', 'architect', 'designer', 'developer', 'reviewer', 'qa', 'researcher', 'devops', 'security'];
+  const shipped = ['product', 'architect', 'designer', 'developer', 'reviewer', 'qa'];
   assert.deepEqual(grid.ids(), shipped, 'the lead is not a slot; the rest start in shipped order');
   // The role menu: 前移 is off for the first card, 后移 moves it one place and says where it went.
   byAttr(h.render(), 'data-role-more', 'product').props.onClick(pickButton('product'));
@@ -500,10 +500,10 @@ test('team cards reorder by drag and by the role menu, and the order is saved', 
   byAttr(liveMenu(h), 'data-move-role', '1').props.onClick();
   assert.deepEqual(grid.ids().slice(0, 3), ['architect', 'product', 'designer']);
   assert.match(textOf(byAttr(h.render(), 'className', 'seats-notice')), /Product moved to position 2/);
-  byAttr(h.render(), 'data-role-more', 'security').props.onClick(pickButton('security'));
+  byAttr(h.render(), 'data-role-more', 'qa').props.onClick(pickButton('qa'));
   assert.equal(byAttr(liveMenu(h), 'data-move-role', '1').props.disabled, true, '后移 is off for the last card');
   byAttr(liveMenu(h), 'data-move-role', '-1').props.onClick();
-  assert.deepEqual(grid.ids().slice(-2), ['security', 'devops']);
+  assert.deepEqual(grid.ids().slice(-2), ['qa', 'reviewer']);
   // A press on a card's button never lifts the card; a press that travels under 6 px and Escape mid-drag leave it in place.
   const before = grid.ids();
   grid.press('architect', { control: {} });
@@ -526,7 +526,7 @@ test('team cards reorder by drag and by the role menu, and the order is saved', 
   assert.deepEqual(grid.ids().slice(0, 4), ['product', 'designer', 'developer', 'architect']);
   byAttr(h.render(), 'data-save').props.onClick();
   await settle();
-  const order = ['product', 'designer', 'developer', 'architect', 'reviewer', 'qa', 'researcher', 'security', 'devops'];
+  const order = ['product', 'designer', 'developer', 'architect', 'qa', 'reviewer'];
   assert.deepEqual(h.calls, [['project', 'p1', { roles: {}, order, conductor: true }, 'at-open']]);
   // The saved order comes back from main in the role list and the config, and a drag back to the shipped order drops it.
   h.deliver({ ...info, config: { roles: {}, conductor: true, order }, roles: order.map(id => info.roles.find(role => role.id === id)).concat(info.roles[0]),
@@ -583,7 +583,7 @@ test('the 更换 menu lists the row’s own efforts, switches fast only where th
   assert.equal(byAttr(menu, 'data-fast', 'designer').props.disabled, true, 'Sonnet has no fast');
   assert.match(textOf(byAttr(menu, 'data-fast-note')), /does not support fast mode/);
   const agentTool = dialogHarness(t, seatsInfo({ catalog: catalog({ sonnet: { fastReason: 'agent-tool' } }) }));
-  assert.match(textOf(byAttr(openMenu(agentTool, 'researcher'), 'data-fast-note')), /through the Agent tool/);
+  assert.match(textOf(byAttr(openMenu(agentTool, 'qa'), 'data-fast-note')), /through the Agent tool/);
   const unknown = dialogHarness(t, seatsInfo({ catalog: catalog({ sonnet: { fastReason: 'unknown' } }) }));
   assert.match(textOf(byAttr(openMenu(unknown, 'designer'), 'data-fast-note')), /not known yet/);
 });
@@ -1057,11 +1057,11 @@ test('dragging a model from the 模型盘 onto a seat assigns it, and a model th
   let tree = h.render();
   const sonnet = byAttr(tree, 'data-chip', 'claude-sonnet-5');
   sonnet.props.onPointerDown({ button: 0, clientX: 0, clientY: 0 });
-  target = 'researcher';
+  target = 'qa';
   listeners.pointermove({ clientX: 60, clientY: 60 });
   listeners.pointerup({ clientX: 60, clientY: 60 });
   tree = h.render();
-  assert.equal(textOf(find(byAttr(tree, 'data-slot', 'researcher'), node => node.props.className?.startsWith('seats-gem-name'))), 'Sonnet 5');
+  assert.equal(textOf(find(byAttr(tree, 'data-slot', 'qa'), node => node.props.className?.startsWith('seats-gem-name'))), 'Sonnet 5');
   const off = byAttr(tree, 'data-chip', 'gpt-6.2-sol');
   assert.match(off.props.className, /is-off/);
   assert.match(off.props.title, /Codex is not installed/);
@@ -1254,8 +1254,8 @@ test('the activity key is one button with a row for each role and opens the scop
   const heading = byAttr(tree, 'className', 'activity-card-title activity-routing-title');
   assert.match(textOf(heading), /Model routing/i);
   assert.deepEqual(findAll(tree, node => node.props['data-seat']).map(node => node.props['data-seat']), SEATS);
-  assert.equal(findAll(tree, node => /^activity-routing-row( |$)/.test(node.props.className)).length, 10);
-  assert.equal(findAll(tree, node => node.props.className === 'activity-routing-row is-unavailable').length, 10, 'native mode greys every role, the lead too');
+  assert.equal(findAll(tree, node => /^activity-routing-row( |$)/.test(node.props.className)).length, SEATS.length);
+  assert.equal(findAll(tree, node => node.props.className === 'activity-routing-row is-unavailable').length, SEATS.length, 'native mode greys every role, the lead too');
   const developer = byAttr(tree, 'data-seat', 'developer');
   assert.deepEqual(developer.props.children.slice(0, 3).map(textOf), ['Developer', 'GPT-6.2-Sol', 'high · Fast']);
   tree.props.onClick();
@@ -1439,59 +1439,6 @@ test('a dirty first project draft still creates a file and SSH explains its loca
   assert.match(textOf(byAttr(remote.render(), 'data-scope', 'project')), /SSH \(local settings\)/);
 });
 
-test('the role editor validates text, regenerates a new ID and clears the seat when the source changes', t => {
-  const roles = team.roles.map(role => shipped(role)), saves = [];
-  const initial = { from: 'developer', name: 'Role', duty: 'Implement feature', model: 'opus', effort: 'max' };
-  const handle = mount(t, 'RoleEditor.tsx', 'RoleEditor', {
-    id: 'x-developer-1', initial, roles, catalog: catalog(), models: DEFAULTS, taken: ['x-reviewer-1'],
-    save: (...args) => saves.push(args), close: () => {}, copy: () => {},
-  }, {});
-  const change = (node, value) => node.props.onChange({ target: { value } });
-  let tree = handle.render();
-  assert.equal(byAttr(tree, 'data-save-role').props.disabled, false);
-  change(byAttr(tree, 'data-role-text', 'duty'), 'bad | text');
-  assert.equal(byAttr(handle.render(), 'data-save-role').props.disabled, true);
-  assert.match(textOf(handle.render()), /Character \| is not allowed/);
-  change(find(tree, node => node.type === 'select' && node.props.required), 'reviewer');
-  tree = handle.render();
-  assert.ok(find(tree, node => node.type === 'input' && node.props.value === 'x-reviewer-2'));
-  const fresh = find(tree, node => node.type === 'input' && node.props.type === 'checkbox' && !node.props.disabled && node.props.checked && node !== find(tree, item => item.type === 'input' && item.props.type === 'checkbox'));
-  assert.ok(fresh, 'a reviewer copy starts as a fresh instance and the choice stays editable');
-  change(byAttr(tree, 'data-role-text', 'duty'), 'Review code');
-  tree = handle.render();
-  assert.equal(byAttr(tree, 'data-save-role').props.disabled, false);
-  byAttr(tree, 'data-save-role').props.onClick();
-  assert.equal(saves[0][0], 'x-reviewer-2');
-  assert.equal(saves[0][1].from, 'reviewer');
-  assert.equal(saves[0][1].model, undefined);
-});
-
-test('the role editor scrim confirms discarding typed changes and keeps the draft on Escape', t => {
-  let closed = 0;
-  dialogHarness(t, seatsInfo());
-  const roles = team.roles.map(role => shipped(role));
-  const editor = mount(t, 'RoleEditor.tsx', 'RoleEditor', {
-    id: 'x-developer-1', initial: { from: 'developer', name: 'Role', duty: 'Build' },
-    roles, catalog: catalog(), models: DEFAULTS, taken: [],
-    save: () => assert.fail('scrim saved a role'), close: () => { closed++; }, copy: () => {},
-  });
-  const scrim = tree => tree.props.onMouseDown({ target: document.body, currentTarget: document.body, preventDefault() {} });
-  let tree = editor.render();
-  byAttr(tree, 'data-role-text', 'duty').props.onChange({ target: { value: 'Build the app' } });
-  scrim(editor.render());
-  tree = editor.render();
-  assert.equal(closed, 0);
-  assert.equal(byAttr(tree, 'role', 'alertdialog').props['aria-label'], 'Discard unsaved changes?');
-  byAttr(tree, 'aria-labelledby', 'role-editor-title').props.onKeyDown(keyEvent('Escape'));
-  tree = editor.render();
-  assert.equal(byAttr(tree, 'role', 'alertdialog'), undefined);
-  assert.equal(byAttr(tree, 'data-role-text', 'duty').props.value, 'Build the app');
-  scrim(tree);
-  const prompt = byAttr(editor.render(), 'role', 'alertdialog');
-  find(prompt, node => node.type === 'button' && textOf(node) === en['放弃修改']).props.onClick();
-  assert.equal(closed, 1);
-});
-
 test('the routing key refreshes accepted roles and shows the lead the conversation runs now', async t => {
   const lead = shipped(team.roles.find(role => role.id === 'orchestrator'));
   const roles = [lead, ...Array.from({ length: 15 }, (_, index) => ({
@@ -1580,6 +1527,25 @@ test('English counts one specialty and multiple specialties with the right infle
   }
 });
 
+test('the team preset is a draft choice saved with the config, and a retired role says what replaced it and stops in one click', async t => {
+  const retired = { ...shipped({ id: 'researcher', name: '研究', duty: '技术研究', detail: '', outputs: '' }, 'library'), enabled: true, deprecated: { replacement: 'architect' } };
+  const info = seatsInfo({ preset: 'software', roles: [...team.roles.map(role => shipped(role)), retired],
+    template: { roles: {}, conductor: true }, config: { roles: { researcher: { enabled: true } }, conductor: true } });
+  const h = dialogHarness(t, info);
+  let tree = h.render();
+  assert.equal(byAttr(tree, 'data-preset-choice', 'software').props['aria-pressed'], true);
+  assert.match(textOf(byAttr(tree, 'data-role-retired', 'researcher')), /Retired; use "Architect" instead/);
+  byAttr(tree, 'data-preset-choice', 'game').props.onClick();
+  byAttr(h.render(), 'data-retire-role', 'researcher').props.onClick();
+  tree = h.render();
+  assert.match(textOf(byAttr(tree, 'data-preset')), /After saving, the default team of "Game development" is used/);
+  assert.equal(byAttr(tree, 'data-role-retired', 'researcher'), undefined, 'a stopped role leaves the team');
+  byAttr(tree, 'data-save').props.onClick();
+  await settle();
+  assert.deepEqual(h.calls, [['project', 'p1', { roles: {}, conductor: true, preset: 'game' }, 'at-open']]);
+  assert.equal(byAttr(dialogHarness(t, seatsInfo()).render(), 'data-preset'), undefined, 'a main that tells no preset offers none');
+});
+
 test('English localizes every shipped role library field and the copy suffix', () => {
   const { guideMetadata } = require('../electron/features/routing/guide-format.cjs');
   const guide = fs.readFileSync(path.join(__dirname, '../resources/routing/model-routing.md'), 'utf8');
@@ -1593,11 +1559,14 @@ test('English localizes every shipped role library field and the copy suffix', (
 });
 
 test('the library displays both limits and the orchestrator lock beside their controls', t => {
+  // The shipped team, every project role and one library role fill the sixteen places.
   const custom = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [
-    'x-dev-' + i, { from: 'developer', name: 'Extra ' + i, duty: 'Develop', enabled: i < 6 },
+    'x-dev-' + i, { from: 'developer', name: 'Extra ' + i, duty: 'Develop', enabled: true },
   ]));
+  const joined = Array.from({ length: 16 - 8 - SEATS.length }, (_, i) => shipped({ id: 'lib-' + i, name: 'Lib ' + i, duty: '', detail: '', outputs: '' }, 'library'));
+  for (const role of joined) custom[role.id] = { enabled: true };
   const libraryRole = shipped({ id: 'a11y', name: '无障碍', duty: '无障碍验证', detail: '', outputs: '' }, 'library');
-  const info = seatsInfo({ roles: [...team.roles.map(role => shipped(role)), libraryRole], config: { roles: custom } });
+  const info = seatsInfo({ roles: [...team.roles.map(role => shipped(role)), ...joined, libraryRole], config: { roles: custom } });
   const h = dialogHarness(t, info, { language: 'zh' });
   const teamChart = h.render();
   assert.equal(byAttr(openMenu(h, 'reviewer'), 'data-role-lock', 'fresh'), undefined);
@@ -1622,32 +1591,6 @@ test('the library displays both limits and the orchestrator lock beside their co
     assert.match(textOf(byAttr(card, 'data-role-lock', 'membership')), reason);
   }
   assert.match(textOf(byAttr(library, 'data-library-role', 'x-dev-0')), /项目角色/);
-});
-
-test('role editor errors name the invalid field, limit, character or conflicting role', t => {
-  const roles = team.roles.map(role => shipped(role));
-  const handle = mount(t, 'RoleEditor.tsx', 'RoleEditor', {
-    id: 'x-editor-1', initial: { from: 'developer', name: 'Role', duty: 'Implement' },
-    roles, catalog: catalog(), models: DEFAULTS, taken: [],
-    save: () => assert.fail('invalid role saved'), close: () => {}, copy: () => {},
-  }, { language: 'zh' });
-  const change = (field, value, message) => {
-    const input = byAttr(handle.render(), 'data-role-text', field);
-    input.props.onChange({ target: { value } });
-    const tree = handle.render(), error = byAttr(tree, 'data-role-error', field);
-    assert.match(textOf(error), message);
-    const invalid = byAttr(tree, 'data-role-text', field);
-    assert.equal(invalid.props['aria-invalid'], true);
-    assert.equal(invalid.props['aria-describedby'], error.props.id);
-    assert.equal(byAttr(tree, 'data-save-role').props.disabled, true);
-  };
-  change('name', '', /请输入名称/);
-  change('name', 'A'.repeat(13), /名称最多可填 12 个字符，当前为 13 个/);
-  change('name', '开发', /名称与角色「开发」重复/);
-  change('name', 'a|b', /不允许字符 \|/);
-  change('duty', '', /请输入职责/);
-  change('duty', 'A'.repeat(161), /职责最多可填 160 个字符/);
-  change('outputs', 'A'.repeat(61), /产出最多可填 60 个字符/);
 });
 
 test('drafts use the main process role defaults and preserve its library order', t => {

@@ -1,5 +1,5 @@
-/* The main rail follows user and agent turns. Your message and the tool groups are cards, the agent's words are plain text, and code, errors and attachments
-   are wells (the app colour, a divider edge, radius 12); tools have a small branch mark, and their pills still open into the detailed tree. */
+/* The main rail follows user and agent turns. Your message and a split's tool groups are cards, the agent's words are plain text, and code, errors and attachments
+   are wells (the app colour, a divider edge, radius 12); a split's tool pills open into the detailed tree. The main conversation shows no tool group. */
 :is(.reading-view, .conversation-feed) {
   /* A card is one step above the surface the view is on: the input colour on a grid card (the card colour), the card colour in a project in focus (the app colour). */
   --flow-card: var(--bg-input); --flow-line: var(--border); --flow-inset: var(--bg-hover);
@@ -44,7 +44,11 @@
 .reading-step-body > .reading-turn { margin-left: calc(var(--reading-inset) - var(--step-lead) - var(--turn-pad)); }
 .reading-step.is-agent .reading-step-head { padding-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); }
 .reading-step-body { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.reading-step-label { font-size: calc(13.5px * var(--reading-text)); font-weight: 600; color: var(--flow-ink); }
+.reading-step-label { font-size: calc(13.5px * var(--reading-text)); font-weight: 600; color: var(--flow-ink);
+  flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The speaker's model beside its role: quieter, and on a narrow card it is cut short first so the head stays one line with its time. */
+.reading-step-model { flex: 0 100 auto; min-width: 0; font: 400 calc(12px * var(--reading-text))/1.4 var(--font-ui); color: var(--text-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Earlier rounds keep their words but speak more quietly: only the newest round's speakers keep the primary ink. */
 .reading-step:not(.is-latest) .reading-step-label { color: var(--flow-muted); }
 /* Child content shares the reply's width; only tool groups take a modest inset, never another avatar column. */
@@ -81,6 +85,9 @@
 .reading-assistant { padding: 0 16px 0 var(--turn-pad); color: var(--flow-ink); }
 .reading-assistant .reading-markdown > :first-child { margin-top: 0; }
 .reading-assistant > :not(:first-child) { margin-top: 12px; }
+/* What a turn's steps wrote (documents, pages, videos), on the answer's edge: part of the answer in the main conversation, which shows no step. */
+.reading-produced { padding: 0 16px 0 var(--turn-pad); }
+.reading-produced > .file-cards { margin: 0; }
 
 /* A group of steps: a card pill; opened, a card holding the pill and the steps. A step that failed is an error well in it; its red cross is the only colour. */
 .reading-tools { align-self: flex-start; max-width: 100%; display: flex; flex-direction: column; border-radius: 12px; }
@@ -110,7 +117,7 @@
 .reading-tools-tree li.is-role > b { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .reading-tools-tree li > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); color: var(--flow-muted); }
 .reading-tools-tree li > small { grid-column: 3; font-size: calc(11.5px * var(--reading-text)); color: var(--flow-faint); overflow-wrap: anywhere; }
-/* What a step printed, under its line, in a well: the steps of a session that keeps their output (the native view). */
+/* What a step printed, under its line, in a well: a split's steps, and the card of a "!" line the owner ran. */
 .reading-tools-tree li > .reading-tool-output { grid-column: 1 / -1; margin: 4px 0 0; padding: 8px 12px; max-height: 240px; overflow: auto; border-radius: 8px; background: var(--bg-app); color: var(--flow-ink); font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A sub-agent's role ("general-purpose") is one word: one line with an ellipsis, never broken letter by letter; its title says it whole. */
 .reading-tools-tree li.reading-tool-agent > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

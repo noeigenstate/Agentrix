@@ -322,7 +322,7 @@ test('subagent items keep every role and full description newest first, includin
   calls.apply(result('role-0'));
   assert.deepEqual(calls.snapshot()[0].items, roles.map(([, role], i) => ({ id: `agent:role-${i}`, state: i ? 'running' : 'reviewing', role,
     title: 'Inspect ' + 'the parser '.repeat(30).trim(), startedAt: null, endedAt: null, viewable: false, hidden: false,
-    seat: ['researcher', 'architect'][i] || 'developer', seatSource: 'inferred', expected: null })).reverse());
+    seat: i < 2 ? 'architect' : 'developer', seatSource: 'inferred', expected: null })).reverse());
   assert.equal(calls.snapshot()[0].tasks.length, 1, 'hover tasks still deduplicate while rows keep each call');
   assert.equal(calls.snapshot()[0].tasks[0].length, 240, 'existing hover task length stays bounded');
   calls.apply(stop());
@@ -341,8 +341,8 @@ test('a seat prefix survives hook-first delivery, and unlabeled calls use the ev
     ['执行', 'review', 'haiku', undefined, 'reviewer'],
     ['调查', 'test', 'haiku', undefined, 'qa'],
     ['执行', 'ui-check', 'sonnet', undefined, 'qa'],
-    ['执行', 'investigate', 'sonnet', undefined, 'researcher'],
-    ['调查', 'small', 'sonnet', undefined, 'researcher'],
+    ['执行', 'investigate', 'sonnet', undefined, 'architect'],
+    ['调查', 'small', 'sonnet', undefined, 'architect'],
     ['圆桌', 'roundtable', 'sonnet', undefined, 'developer'],
     ['圆桌', 'roundtable', 'sonnet', 'developer/frontend', 'developer'],
   ];
@@ -353,10 +353,10 @@ test('a seat prefix survives hook-first delivery, and unlabeled calls use the ev
   const rows = new Map(calls.snapshot().flatMap(group => group.items.map(item => [item.id, item])));
   const { title, seat, seatSource, worktree } = rows.get('agent:tool');
   assert.deepEqual({ title, seat, seatSource, worktree }, { title: 'Sketch the team view', seat: 'designer', seatSource: 'declared', worktree: '/work' });
-  assert.equal(rows.get('agent:haiku').seat, 'researcher');
+  assert.equal(rows.get('agent:haiku').seat, 'architect');
   const unknown = rows.get('agent:unknown');
   assert.equal(unknown.title, '[new-role/api] Look up the CLI');
-  assert.equal(unknown.seat, 'researcher'); assert.equal(unknown.seatSource, 'inferred'); assert.equal(unknown.specialty, undefined);
+  assert.equal(unknown.seat, 'architect'); assert.equal(unknown.seatSource, 'inferred'); assert.equal(unknown.specialty, undefined);
   for (const [index, [,,, declared, inferred]] of expected.entries()) {
     const row = rows.get(`dispatch:${index}`);
     assert.equal(row.seat, inferred); assert.equal(row.seatSource, declared ? 'declared' : 'inferred'); assert.equal(row.worktree, '/worktree');

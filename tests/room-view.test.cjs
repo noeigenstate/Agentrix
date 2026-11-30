@@ -1,0 +1,215 @@
+const { test, before } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const React = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
+const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
+
+// The room: after the orchestrator moves to another CLI, the conversations before the switch stay above the current one in the same pane,
+// read-only, with one quiet switch line between them. Words and pictures only: no tool step, result card, action or notice.
+globalThis.document ??= { documentElement: { dataset: {}, lang: '' }, getElementById: () => null };
+const icons = new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
+let team = { names: new Map(), conductor: false, lead: null };
+let room = null;
+const load = rendererLoader({
+  '@phosphor-icons/react': icons, './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
+  './useSeatNames.ts': { useSeatNames: () => team.names, useTeam: () => team },
+  './useRoomHistory': { useRoomHistory: () => room, ROOM_PAGE: 20 },
+}, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
+const i18n = load('src/shared/i18n.ts');
+const entries = load('src/features/room/room-entries.ts');
+const { createRoomLoader, RETRY_MS } = load('src/features/room/room-loader.ts');
+const { RoomGroups } = load('src/features/room/RoomHistory.tsx');
+const root = path.join(__dirname, '..');
+const source = file => fs.readFileSync(path.join(root, file), 'utf8');
+
+before(() => i18n.applyLanguage('zh'));
+
+const lead = { names: new Map([['lead', { name: '总指挥', custom: false }], ['frontend', { name: '前端', custom: false }]]), conductor: true, lead: 'lead' };
+const at = minute => new Date(2026, 10, 30, 23, minute).getTime();
+const agentSpeaker = (agent, model, patch = {}) => ({ kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent, model, modelVerified: !!model, runId: null, ...patch });
+const segment = (id, agent, model) => ({ id, agent, providerSessionId: `${id}-thread`, startedAt: at(0), endedAt: at(57), speaker: agentSpeaker(agent, model) });
+const record = (id, minute, speaker, blocks) => ({ id, roomId: 'pane', segmentId: 's', turnId: null, at: at(minute), speaker, provenance: 'memory', blocks });
+const text = words => ({ kind: 'text', text: words });
+const owner = { kind: 'owner' }, unconfirmed = { kind: 'unconfirmed_input' };
+const seam = (from, to, reason = 'lead-switch') => record(`switch:${to.model ?? to.agent}`, 57, { kind: 'system', source: 'switch' }, [{ kind: 'seam', reason, from, to }]);
+const fable = agentSpeaker('claude', 'claude-fable-5-2'), neon = agentSpeaker('agy', 'gemini-4-neon');
+const group = (entriesOf, switchAfter = seam(fable, neon), of = segment('s1', 'claude', 'claude-fable-5-2')) => ({ segment: of, entries: entriesOf, switchAfter });
+
+test('a record becomes a conversation entry with its words and pictures only; a record of tool steps alone is left out', () => {
+  const tools = { kind: 'tool-group', entries: [{ kind: 'command', label: 'Bash', status: 'done', detail: '', output: 'secret output' }] };
+  assert.equal(entries.historyEntry(record('r0', 1, fable, [tools])), null);
+  const reply = entries.historyEntry(record('r1', 2, fable, [text('first'), tools, text('second'),
+    { kind: 'images', items: [{ status: 'ready', src: 'data:image/png;base64,AA', generated: { path: '/p/a.png', prompt: 'a cat' } }] }]));
+  assert.deepEqual(reply, { id: 'r1', at: at(2), role: 'assistant', text: 'first\n\nsecond', images: ['data:image/png;base64,AA'],
+    generated: { path: '/p/a.png', prompt: 'a cat' }, model: 'claude-fable-5-2' });
+  const asked = entries.historyEntry(record('r2', 3, owner, [text('please'), { kind: 'images', items: [], omitted: true }]));
+  assert.deepEqual(asked, { id: 'r2', at: at(3), role: 'user', text: 'please', sender: { kind: 'owner' }, imagesOmitted: true });
+  assert.equal(entries.historyEntry(record('r3', 4, agentSpeaker('codex', null), [text('x')])).model, undefined, 'a model main did not verify is not named');
+});
+
+test('a segment reads as feeds by speaker: the owner joins the feed, an input of unknown origin stands alone, a role speaks in its own feed, and the switch line ends it', () => {
+  const role = agentSpeaker('codex', 'gpt-6.2-sol', { role: 'role', seatId: 'frontend', seatName: '前端' });
+  const parts = entries.segmentParts(group([
+    record('u1', 1, owner, [text('ask')]), record('a1', 2, fable, [text('answer')]),
+    record('x1', 3, unconfirmed, [text('typed somewhere')]),
+    record('a2', 4, agentSpeaker('claude', null), [text('again')]), record('f1', 5, role, [text('role result')]),
+    record('t1', 6, fable, [{ kind: 'tool-group', entries: [] }]),
+  ]));
+  assert.deepEqual(parts.map(part => [part.kind, part.kind === 'feed' ? part.entries.map(entry => entry.id) : part.kind === 'unconfirmed' ? part.entry.id : part.seam.reason]),
+    [['feed', ['u1', 'a1']], ['unconfirmed', 'x1'], ['feed', ['a2']], ['feed', ['f1']], ['seam', 'lead-switch']]);
+  assert.deepEqual(parts.map(part => part.kind === 'feed' ? [part.agent, part.role, part.model] : null).filter(Boolean),
+    [['claude', 'lead', 'claude-fable-5-2'], ['claude', 'lead', 'claude-fable-5-2'], ['codex', 'role', 'gpt-6.2-sol']],
+    'the lead without a model of its own speaks with the segment’s verified one');
+  const unverified = entries.segmentParts(group([record('a1', 2, agentSpeaker('agy', null), [text('hi')])], null, segment('s2', 'agy', null)));
+  assert.equal(unverified[0].model, null);
+  assert.equal(unverified.length, 1, 'no switch line when main gave none');
+});
+
+test('an older page goes before what is shown, and a segment cut between pages is one group with the newer page’s switch line', () => {
+  const newer = [group([record('b', 5, fable, [text('b')])])], older = [group([record('o', 1, neon, [text('o')])], null, segment('s0', 'agy', 'gemini-4-neon')),
+    { segment: segment('s1', 'claude', 'claude-fable-5-2'), entries: [record('a', 2, fable, [text('a')])], switchAfter: null }];
+  const merged = entries.prependPage(older, newer);
+  assert.deepEqual(merged.map(item => [item.segment.id, item.entries.map(entry => entry.id), !!item.switchAfter]), [['s0', ['o'], false], ['s1', ['a', 'b'], true]]);
+  assert.deepEqual(entries.prependPage([], newer), newer);
+});
+
+test('the switch line names the lead, the models main verified or only the CLI, and the time', () => {
+  const part = (from, to, reason) => entries.segmentParts(group([], seam(from, to, reason))).at(-1);
+  const t = i18n.t;
+  assert.equal(entries.seamWords(part(fable, neon), '总指挥', t), '总指挥由 Fable 5.2 换为 gemini-4-neon · 23:57');
+  assert.equal(entries.seamWords(part(fable, agentSpeaker('codex', null)), '总指挥', t), '总指挥由 Fable 5.2 换为 Codex · 23:57', 'an unverified model is never named');
+  assert.equal(entries.seamWords(part(fable, fable, 'new-conversation'), '总指挥', t), '开始了新的对话 · 23:57');
+});
+
+const page = (segments, nextCursor = null, timelineAvailable = true) => ({ ok: true, value: { activeSegment: null, segments, nextCursor, timelineAvailable } });
+const fakeTimers = () => { const queue = []; return { queue, set: (run, ms) => { const timer = { run, ms }; queue.push(timer); return timer; }, clear: timer => queue.splice(queue.indexOf(timer), 1) }; };
+
+test('pages load only when asked, older pages go first, and the last page ends the asking', async () => {
+  const calls = [], answers = [page([group([record('b', 5, fable, [text('b')])])], 'c1'), page([group([record('a', 1, fable, [text('a')])], seam(neon, fable), segment('s0', 'agy', 'gemini-4-neon'))])];
+  const states = [], loader = createRoomLoader(async (cursor, limit) => { calls.push([cursor, limit]); return answers.shift(); }, 20, state => states.push(state), fakeTimers());
+  assert.deepEqual(calls, [], 'nothing is asked before the view asks');
+  const first = loader.more(); await loader.more();
+  await first;
+  assert.deepEqual(calls, [[null, 20]], 'one request at a time');
+  await loader.more();
+  assert.deepEqual(calls, [[null, 20], ['c1', 20]]);
+  assert.deepEqual(loader.state.groups.map(item => item.segment.id), ['s0', 's1']);
+  assert.equal(loader.state.done, true);
+  await loader.more();
+  assert.equal(calls.length, 2);
+});
+
+test('an unreadable record and a failed request are retried quietly; a stale cursor starts again; nothing is an error', async () => {
+  const timers = fakeTimers(), calls = [];
+  const answers = [page([], null, false), { ok: false, error: '房间历史已变化，请刷新后重试。' }, page([group([record('a', 1, fable, [text('a')])])], 'c1'),
+    { ok: false, error: '房间历史已变化，请刷新后重试。' }, page([group([record('b', 2, fable, [text('b')])])])];
+  const loader = createRoomLoader(async cursor => { calls.push(cursor); return answers.shift(); }, 20, () => {}, timers);
+  await loader.more();
+  assert.equal(loader.state.groups.length, 0);
+  assert.equal(loader.state.loading, true, 'still asking, quietly');
+  assert.equal(timers.queue[0].ms, RETRY_MS[0]);
+  await timers.queue.shift().run();
+  await timers.queue.shift().run();
+  assert.deepEqual(loader.state.groups.map(item => item.entries[0].id), ['a']);
+  assert.equal(loader.state.loading, false);
+  await loader.more();
+  await timers.queue.shift().run();
+  assert.deepEqual(calls, [null, null, null, 'c1', null], 'a cursor main no longer knows starts again from the newest page');
+  assert.deepEqual(loader.state.groups.map(item => item.entries[0].id), ['b']);
+  assert.equal(Object.keys(loader.state).includes('error'), false);
+});
+
+test('a record that stays unreadable shows what came once the retries are spent, and stop cancels a pending retry', async () => {
+  const timers = fakeTimers();
+  const loader = createRoomLoader(async () => page([group([record('a', 1, fable, [text('a')])])], null, false), 20, () => {}, timers);
+  await loader.more();
+  for (let round = 0; round < RETRY_MS.length; round++) { await timers.queue.shift().run(); }
+  assert.deepEqual(loader.state.groups.map(item => item.entries[0].id), ['a']);
+  assert.equal(loader.state.done, true);
+  const failing = createRoomLoader(async () => ({ ok: false, error: 'x' }), 20, () => {}, timers);
+  await failing.more();
+  assert.equal(timers.queue.length, 1);
+  failing.stop();
+  assert.equal(timers.queue.length, 0);
+});
+
+// The speakers' heads in order (as tests/speaker-names.test.cjs reads them).
+const heads = html => [...html.matchAll(/<span class="reading-node"[^>]*>(.*?)<\/span><div class="reading-step-body"><div class="reading-step-head">(.*?)<\/div>/g)]
+  .map(([, node, head]) => ({ mark: /agent-brand-(?!icon)(\w+)/.exec(node)?.[1] ?? /data-icon="(\w+)"/.exec(node)?.[1] ?? null,
+    name: /reading-step-label"[^>]*>([^<]*)</.exec(head)?.[1], model: /reading-step-model"[^>]*>([^<]*)</.exec(head)?.[1] ?? null }));
+const groups = (props = {}) => renderToStaticMarkup(React.createElement(RoomGroups, { projectId: 'p', onError() {}, ...props }));
+
+test('the history speaks as the live conversation does: the lead by role and model mark, a role by its name, the owner as 你 and an unproven input never as 你', () => {
+  team = lead;
+  const role = agentSpeaker('codex', 'gpt-6.2-sol', { role: 'role', seatId: 'frontend', seatName: 'frontend' });
+  const html = groups({ groups: [group([record('u1', 1, owner, [text('ask')]), record('a1', 2, fable, [text('answer')]), record('x1', 3, unconfirmed, [text('who typed this')]),
+    record('f1', 4, role, [text('done')]), record('t1', 5, fable, [{ kind: 'tool-group', entries: [{ kind: 'command', label: 'Bash', status: 'done', detail: '', output: 'tool output' }] }])])] });
+  assert.deepEqual(heads(html), [
+    { mark: 'User', name: '你', model: null },
+    { mark: 'claude', name: '总指挥', model: 'Fable 5.2' },
+    { mark: 'Question', name: '来源未确认的输入', model: null },
+    { mark: 'codex', name: '前端', model: 'GPT-6.2-Sol' },
+  ]);
+  assert.match(html, /<p class="room-seam" role="separator">总指挥由 Fable 5\.2 换为 gemini-4-neon · 23:57<\/p>/);
+  assert.doesNotMatch(html, /reading-tools|tool output|Bash/, 'no tool step');
+  assert.doesNotMatch(html, /result-block|<button/, 'no result card and no action');
+});
+
+test('a reply with a picture keeps it, and an owner’s left-out picture says so', () => {
+  team = lead;
+  const html = groups({ groups: [group([record('u1', 1, owner, [text('draw'), { kind: 'images', items: [], omitted: true }]),
+    record('a1', 2, fable, [text('here'), { kind: 'images', items: [{ status: 'ready', src: 'data:image/png;base64,AA', generated: { path: '/p/cat.png', prompt: 'a cat' } }] }])])] });
+  assert.match(html, /<img src="data:image\/png;base64,AA" alt="a cat"/);
+  assert.match(html, /图片已省略/);
+});
+
+test('the room asks for a page only when the view lets it: not while the conversation below has earlier pages, nor while one is on its way', () => {
+  const asked = [], told = [], harness = hookHarness('src/features/room/RoomHistory.tsx', {
+    '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room }, './room.css': {},
+    './ConversationFeed': { ConversationDecorations: React.createContext(null), ConversationFeed: () => null },
+    './feed-parts': { TimelineStep: () => null, UserImages: () => null }, './room-entries': entries,
+    './useSeatNames.ts': { useTeam: () => team }, './i18n': i18n, './role-steps.ts': load('src/shared/role-steps.ts'),
+    './room-shown': { showInHistory: (...args) => told.push(args) },
+  });
+  const show = (state, props = {}) => { room = { groups: [], loading: false, done: false, pages: 0, more: () => asked.push(state), ...state };
+    harness.render('RoomHistory', { projectId: 'p', terminalId: 't', session: 's', scroller: { current: null }, onError() {}, ...props }); };
+  try {
+    show({ pages: 0 }, { held: true });
+    assert.deepEqual(asked, []);
+    show({ pages: 0, loading: true });
+    assert.deepEqual(asked, []);
+    show({ pages: 0 });
+    assert.equal(asked.length, 1);
+    show({ pages: 1, done: true, groups: [group([record('u1', 1, owner, [text('ask')]), record('d1', 2, fable, [{ kind: 'dispatch', runId: 'r', seat: 'frontend', title: 'x',
+      state: 'done', readOnly: false, startedAt: 1, endedAt: 2 }])])] });
+    assert.equal(asked.length, 1);
+    assert.deepEqual(told.at(-1), ['p', 't', ['u1']], 'the history tells the live items what it draws, and only that: a dispatch line stays theirs');
+  } finally { harness.dispose(); room = null; }
+});
+
+test('a page landing above moves the scroll by its height, also when the view’s scroll was not known yet as the history mounted', () => {
+  const { keepPlace } = load('src/features/room/RoomHistory.tsx'), observers = [], previous = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(run) { this.run = run; observers.push(this); } observe() {} disconnect() { this.gone = true; } };
+  try {
+    const node = { offsetHeight: 0 }, scroller = { current: null }, area = { scrollTop: 120 };
+    const stop = keepPlace(node, scroller);
+    scroller.current = area;
+    node.offsetHeight = 485; observers[0].run();
+    assert.equal(area.scrollTop, 605, 'the first page');
+    node.offsetHeight = 714; observers[0].run();
+    assert.equal(area.scrollTop, 834, 'the second page');
+    observers[0].run();
+    assert.equal(area.scrollTop, 834, 'no change, no move');
+    stop();
+    assert.equal(observers[0].gone, true);
+  } finally { globalThis.ResizeObserver = previous; }
+});
+
+test('the room writes to no terminal, expands nothing, raises no notice and keeps nothing in the browser', () => {
+  const forbidden = /writeTerminal|pasteTerminal|terminalFocus|onExpand|expandProject|notify|Notification|completion|localStorage|sessionStorage|console\./;
+  for (const name of fs.readdirSync(path.join(root, 'src/features/room')).filter(name => /\.tsx?$/.test(name))) {
+    assert.doesNotMatch(source(`src/features/room/${name}`), forbidden, name);
+  }
+});

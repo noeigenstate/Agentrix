@@ -406,6 +406,19 @@ function readEcho(step: LeadStep, line: string) {
   return settings && { settings };
 }
 
+// Claude Code's folder check before its input exists (2.1.296, tests/fixtures/screens/claude-investigation-trust.txt):
+// "Accessing workspace:", the folder on the next row, then exactly "No, exit" and "Yes, I trust this folder".
+// The folder stands alone: after it, past the blank row the parser drops, comes the recorded "Quick safety check:" sentence,
+// so a long path the terminal folded onto a second row (C:\proj, then -evil) is never taken for its first part.
+const TRUST_OPTIONS = ['No, exit', 'Yes, I trust this folder'];
+function folderTrust(choice: ScreenChoice) {
+  const labels = choice.options.map(option => option.label);
+  if (choice.kind !== 'menu' || choice.title !== 'Accessing workspace:' || choice.hint !== 'Enter to confirm · Esc to cancel'
+    || labels.length !== TRUST_OPTIONS.length || !TRUST_OPTIONS.every(label => labels.includes(label)) || !choice.context[0]
+    || !choice.context[1]?.startsWith('Quick safety check:')) return null;
+  return { folder: choice.context[0], accept: choice.options.find(option => option.label === TRUST_OPTIONS[1])!.number };
+}
+
 const commandControls: Readonly<Partial<Record<string, LiveControl>>> = {
   '/model': 'liveModel', '/effort': 'liveEffort', '/fast': 'fast', '/ultracode': 'ultracode',
 };
@@ -425,6 +438,7 @@ export const claude: CliScreen = {
   otherDialog: rows => closingKeyHint(rows) || (!input(rows) && rows.some(row => row.trim() === 'Sign in to Claude Code')
     && rows.some(row => /^Paste the authorization code below:/.test(row.trim()))),
   workerPlan: choice => choice.kind === 'permission' && choice.title === 'Exit plan mode?',
+  folderTrust,
   removeImage: (text, index, rows) => imageRemoval(false, text, index, rows),
   pasteSummary: text => /^\[Pasted text #\d+[^\]]*\]$/.test(text),
   input, working, atPrompt: rows => !!cliInputArea(rows),

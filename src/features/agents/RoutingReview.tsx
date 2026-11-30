@@ -27,6 +27,13 @@ const errors: Record<string, string> = {
   'file-changed': '文件已在磁盘上更改，请重新查看。',
   'file-unwritable': '无法写入路由文件。',
   'action-unavailable': '此操作已不可用。',
+  'invalid-preset': '这个团队预设不可用。',
+};
+// Main names the part of a role's definition it refused (`definition.<field>`); the owner reads the field's own name.
+const definitionFields: Record<string, string> = {
+  definition: '角色定义', objective: '唯一目标', upstream: '上游', downstream: '下游', doNot: '严禁事项', inputs: '只信任的输入',
+  workflow: '执行步骤', output: '输出格式', doneWhen: '完工标准', escalateWhen: '必须停下来上报', tools: '工具权限',
+  'tools.write': '可以修改文件（限派发时给的范围）', 'tools.commands': '可以执行命令',
 };
 const flagLabels: Record<RoutingFlag['code'], string> = {
   'expensive-model': '较高成本的模型',
@@ -40,7 +47,13 @@ function valueText(value: string | boolean | undefined) {
   return typeof value === 'boolean' ? t(value ? '是' : '否') : value;
 }
 export const routingLayer = (source: RoutingSource) => t(layers[source.layer]);
-export const routingError = (error: { code: string; message?: string }) => t(Object.hasOwn(errors, error.code) ? errors[error.code] : error.message ?? error.code);
+export function routingError(error: { code: string; message?: string; field?: string }) {
+  if (error.code === 'role-definition') {
+    const field = (error.field ?? '').replace(/^definition\.?/, '') || 'definition';
+    return t('角色定义里“{field}”不符合要求，请打开这个角色修改。', { field: t(definitionFields[field] ?? definitionFields.definition) });
+  }
+  return t(Object.hasOwn(errors, error.code) ? errors[error.code] : error.message ?? error.code);
+}
 
 export function escapeRoutingText(value: string) {
   return value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char => {

@@ -2,7 +2,7 @@ const { frontMatter } = require('../../shared/front-matter.cjs');
 const { validRoleId } = require('./role-rules.mjs');
 
 const KEYS = ['name', 'description', 'trigger', 'when', 'requires', 'title', 'summary'];
-const ROLE_KEYS = ['seats', 'library', 'authors', 'fresh', 'duties'];
+const ROLE_KEYS = ['seats', 'gameSeats', 'library', 'authors', 'fresh', 'duties'];
 const SECTIONS = ['When this applies', 'What to do', 'Rules', 'Done when'];
 const TRIGGERS = ['always', 'auto'];
 const REQUIRES = ['none', 'any-agent', 'codex', 'claude', 'both'];
@@ -48,7 +48,7 @@ function seatRoles(value, seats, fail) {
 }
 
 function readRoleMetadata(fields, fail) {
-  for (const key of ['seats', 'library', 'authors', 'fresh']) {
+  for (const key of ['seats', 'gameSeats', 'library', 'authors', 'fresh']) {
     if (!Object.hasOwn(fields, key)) continue;
     const ids = fields[key].split(',').map(id => id.trim());
     if (ids.some(id => !validRoleId(id) || id.startsWith('x-')) || new Set(ids).size !== ids.length) fail('invalid ' + key);
@@ -57,6 +57,7 @@ function readRoleMetadata(fields, fail) {
   const seats = fields.seats ?? [], library = fields.library ?? [];
   if (fields.library && (!seats.length || !fields.duties || library.some(id => seats.includes(id)))) fail('invalid library');
   const known = [...seats, ...library];
+  if (fields.gameSeats && (fields.gameSeats[0] !== seats[0] || fields.gameSeats.some(id => !known.includes(id)))) fail('invalid gameSeats');
   for (const key of ['authors', 'fresh']) if (fields[key]?.some(id => !known.includes(id))) fail('invalid ' + key);
   if (fields.duties) {
     fields.roles = seatRoles(fields.duties, known, fail);
@@ -71,10 +72,11 @@ function checkLibraryRegion(visible, library, fail) {
   if (!bounds) fail('expected one agentrix:library region outside fences');
   const rows = visible.slice(bounds.start + 1, bounds.end).filter(line => line.trim()).map(tableCells);
   const [header, separator, ...entries] = rows;
-  if (header?.join('|') !== 'Seat|Role|Duty|Outputs' || separator?.length !== 4 || !separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
+  if (header?.join('|') !== 'Seat|Role|Objective|Upstream|Downstream|Tool permissions'
+    || separator?.length !== 6 || !separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
     fail('invalid library table header');
   }
-  if (entries.length !== library.length || entries.some((row, index) => row?.length !== 4 || row[0] !== library[index] || row.some(cell => !cell))) {
+  if (entries.length !== library.length || entries.some((row, index) => row?.length !== 6 || row[0] !== library[index] || row.some(cell => !cell))) {
     fail('library table must describe every library role in order');
   }
 }
@@ -86,7 +88,7 @@ function guideMetadata(text, name) {
   if (!front) fail('expected front matter followed by a body');
   const lines = front.raw.split(/\r?\n/), fields = {};
   const keys = [...KEYS, ...ROLE_KEYS.filter(key => Object.hasOwn(front.fields, key))];
-  if (lines.length !== keys.length) fail('expected seven required front matter keys and optional seats/library/authors/fresh/duties');
+  if (lines.length !== keys.length) fail('expected seven required front matter keys and optional seats/gameSeats/library/authors/fresh/duties');
   for (const [index, key] of keys.entries()) {
     const match = new RegExp(`^${key}: (\\S(?:.*\\S)?)$`).exec(lines[index]);
     if (!match) fail(`expected a single-line ${key} at position ${index + 1}`);

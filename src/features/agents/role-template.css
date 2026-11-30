@@ -1,0 +1,13 @@
+.role-template { display: grid; gap: 8px; }
+.role-template-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.role-template-paste > .role-template-actions { justify-content: flex-end; }
+.role-template-hint { flex: 1 1 160px; min-width: 0; color: var(--text-2); font-size: 13px; line-height: 18px; }
+.role-template-paste { display: grid; gap: 8px; }
+.role-template-paste textarea {
+  width: 100%; min-height: 128px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; resize: vertical;
+  background: var(--bg-input); color: var(--text-1); font: 13px/18px var(--font-mono, ui-monospace, monospace);
+}
+.role-template-report { margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text-1); font-size: 13px; line-height: 18px; }
+.role-template-report p { margin: 0; }
+.role-template-report ul { margin: 4px 0 0; padding-left: 18px; color: var(--text-2); }
+.role-template-report.is-bad { border-color: var(--danger); }

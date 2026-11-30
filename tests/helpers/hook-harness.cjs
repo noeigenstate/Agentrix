@@ -24,7 +24,7 @@ function rendererLoader(overrides = {}, shared, esModuleInterop = true) {
 }
 
 // Exercise real hook effects and event handlers without starting Electron or a native GUI.
-function hookHarness(filename, overrides = {}, hookOverrides = {}) {
+function hookHarness(filename, overrides = {}, hookOverrides = {}, onStateChange) {
   const slots = []; let cursor = 0, dirty = false, effects = [];
   const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
   const memo = (factory, deps) => {
@@ -45,7 +45,9 @@ function hookHarness(filename, overrides = {}, hookOverrides = {}) {
       if (!slots[index]) slots[index] = { value: typeof initial === 'function' ? initial() : initial };
       return [slots[index].value, value => {
         const next = typeof value === 'function' ? value(slots[index].value) : value;
-        if (!Object.is(next, slots[index].value)) { slots[index].value = next; dirty = true; }
+        if (!Object.is(next, slots[index].value)) {
+          slots[index].value = next; dirty = true; onStateChange?.();
+        }
       }];
     },
     useRef: initial => memo(() => ({ current: initial }), []),

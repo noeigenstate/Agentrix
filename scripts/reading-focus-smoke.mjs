@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { _electron as electron } from 'playwright-core';
 import { testRun } from './test-output.mjs';
 import { waitFor } from './wait.mjs';
-import { setMode } from './mode-switch.mjs';
+import { startOwnerTerminal } from './mode-switch.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url))), require = createRequire(import.meta.url);
 const recordOnly = process.argv.includes('--record');
@@ -48,12 +48,12 @@ async function grid() {
   }
   await page.keyboard.press('Control+Shift+G');
 }
-async function agent(id, kind) {
+async function agent(id, kind, { raw = false } = {}) {
   await waitFor(async () => (await state()).projects.flatMap(project => project.terminals).find(item => item.id === id)?.shellReady, `${kind} shell ready`);
   const fixture = path.join(root, 'scripts/reading-smoke-fixture.ps1').replace(/'/g, "''");
   await write(id, `. '${fixture}'; Clear-Host; Write-Host 'RAW TERMINAL MUST NOT FLASH'; Write-Host ([char]27 + '[48;2;255;0;255m' + (' ' * 24) + [char]27 + '[0m'); Show-ReadingFixtureInput; Send-AgentrixEvent 'agent-started' -Agent '${kind}'\r`);
-  await terminal(id).locator('.reading-view').waitFor();
-  await terminal(id).locator('.reading-step.is-user').waitFor();
+  if (raw) await terminal(id).locator('.terminal-host').waitFor();
+  else await terminal(id).locator('.reading-step.is-user').waitFor();
   await waitFor(async () => (await state()).projects.flatMap(project => project.terminals).find(item => item.id === id)?.cliActive, `${kind} active`);
   await page.waitForTimeout(300);
 }
@@ -163,10 +163,10 @@ try {
     });
   });
   await page.waitForSelector('.project-panel');
-  for (const [index, kind] of ['codex', 'claude'].entries()) {
+  for (const index of [0, 1]) {
     await grid();
     await panel(index).getByRole('button', { name: '只打开终端', exact: true }).click();
-    await agent(projects[index].id, kind);
+    await agent(projects[index].id, 'claude');
   }
   await grid();
   for (const index of [0, 1]) assert.equal(await terminal(projects[index].id).locator('.reading-view').isVisible(), true, 'the agent document is visible in its overview card');
@@ -200,7 +200,7 @@ try {
   await panel(0).locator('.reading-composer textarea').click();
   await sample('keyboard-overview-next', [projects[1].id], () => page.keyboard.press('Control+Shift+ArrowRight'));
   assert.equal(await page.locator('.focus-mode').count(), 0, 'keyboard navigation in overview does not expand a card');
-  const added = await page.evaluate(id => window.agentrix.addTerminal(id), projects[0].id);
+  const added = await page.evaluate(id => window.agentrix.addTerminal(id, false), projects[0].id);
   assert.ok(added.ok); const splitId = added.value;
   const splitState = (await state()).projects[0].terminals.find(item => item.id === splitId);
   if (!splitState?.sessionId) await page.evaluate(id => window.agentrix.startTerminal(id), splitId);
@@ -215,15 +215,15 @@ try {
   await sample('split-focus-codex', [projects[0].id, splitId], () => terminal(projects[0].id).dispatchEvent('pointerdown'));
   await sample('split-focus-claude', [projects[0].id, splitId], () => terminal(splitId).dispatchEvent('pointerdown'));
   await grid();
-  await terminal(projects[0].id).locator('.reading-composer textarea').click();
-  await setMode(page, projects[0].name, 'terminal');
-  const rawFrames = await sample('raw-positive-control', [projects[0].id], () => panel(0).locator('.panel-name').click(), { raw: true });
+  const ownerId = await startOwnerTerminal(page, projects[0].id);
+  await agent(ownerId, 'claude', { raw: true });
+  const rawFrames = await sample('raw-positive-control', [ownerId], () => panel(0).locator('.panel-name').click(), { raw: true });
   assert.ok(rawFrames.some(frame => frame.splits.some(split => split.xtermVisible)), 'the detector sees a raw terminal');
   assert.ok(results.at(-1).terminalPixelFrames > 0, 'the compositor detector sees the magenta terminal marker');
-  assert.equal(await terminal(projects[0].id).locator('.reading-view').count(), 0, 'manual raw choice survives focus');
+  assert.equal(await terminal(ownerId).locator('.reading-view').count(), 0, 'an owner terminal stays raw when focused');
   const showActivity = page.getByRole('button', { name: '显示活动栏：它正在做什么', exact: true });
   if (await showActivity.count()) await showActivity.click();
-  await setMode(page, projects[0].name, 'reading');
+  assert.ok(await terminal(projects[0].id).locator('.reading-view').isVisible());
   for (const [mode, reduced] of [['off', 'no-preference'], ['system', 'reduce'], ['system', 'no-preference'], ['smooth', 'reduce']]) {
     await grid();
     await page.evaluate(mode => window.agentrix.settings({ focusAnimation: mode }), mode);
@@ -234,7 +234,10 @@ try {
   }
   if (process.argv.includes('--startup')) for (const [offset, kind] of ['codex', 'claude'].entries()) {
     await grid(); const index = offset + 2, id = projects[index].id;
-    const frames = await sample(`startup-${kind}`, [id], () => panel(index).getByRole('button', { name: new RegExp(`^${kind === 'codex' ? 'Codex' : 'Claude Code'}`) }).click());
+    const frames = await sample(`startup-${kind}`, [id], async () => {
+      const result = await page.evaluate(({ id, kind }) => window.agentrix.agentLaunch(id, kind, 'new'), { id, kind });
+      assert.equal(result.ok, true);
+    });
     assert.ok(frames.some(frame => frame.splits.some(split => split.readingShown && split.readingVisible)), `${kind} startup captures the visible agent document`);
     await waitFor(async () => (await state()).projects[index].terminals[0].cliActive, `${kind} fake CLI starts`);
   }

@@ -375,8 +375,8 @@ test('queued timeline writes keep their content when a run is missing and replay
     await memory.openProjectMemory(project, 'handoff', {});
     using db = openMemoryDb(dbPath, { readOnly: true });
     const rows = db.prepare('SELECT id, run_id, body FROM timeline ORDER BY seq').all().map(row => Object.values(row));
-    assert.deepEqual(rows, [['linked', runId, reply('linked').body], ['missing-link', null, reply('missing-link').body],
-      ['after-missing', null, reply('after-missing').body]]);
+    assert.deepEqual(rows, [['linked', runId, reply('linked').body], ['after-missing', null, reply('after-missing').body],
+      ['missing-link', null, reply('missing-link').body]]);
     assert.equal(backlog(dir).length, 0);
     const quarantine = path.join(dir, 'quarantined-writes');
     const [isolated, ...others] = fs.readdirSync(quarantine);

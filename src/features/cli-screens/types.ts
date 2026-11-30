@@ -118,6 +118,9 @@ export type CliScreen = {
   inputMatches?(rows: string[], text: string): boolean;
   otherDialog?(rows: string[]): boolean;
   workerPlan?(choice: ScreenChoice): boolean;
+  // The CLI's own question whether to trust the folder it starts in, exactly as recorded: the folder it names and the
+  // number of the option that trusts it. null for every other choice.
+  folderTrust?(choice: ScreenChoice): { folder: string; accept: number } | null;
   pasteSummary?(text: string): boolean;
   removeImage?(text: string, index: number, rows: number): { keys: string; labels: string[] } | null;
   signIn?(rows: string[], width?: number): SignInScreen | null;

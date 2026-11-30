@@ -1,6 +1,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const {
-  FULL_COMMIT_ID, allowMissingTimelineRun, archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
+  FULL_COMMIT_ID, allowMissingTimelineRun, replayingTimeline, replayingHandback,
+  archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
   normalizeTimelineKind, prefixBytes,
   projectPath, rememberWrite, resolveCommitId, rowStatement, runInTx, spoolWrite, timelineId, updateRow,
 } = require('./db.cjs');
@@ -529,6 +530,49 @@ function detachedFinishWithoutHandback(db, run) {
         AND written.evidence_kind IN ('finish_role','worker_exit','scope_violation','permission_refusal','worker_error','stop_signal'))`).get(run.id);
 }
 
+function handbackChecks(db, context, row, run, changeId) {
+  const reports = array(row.checks ?? row.verification?.ran);
+  return recordChecks(db, context, reports.map((check, index) => {
+    const value = shape(check);
+    return { ...value, id: value.id ?? value.check_id ?? 'run-check:' + run.id + ':' + index, run_id: run.id, change_id: value.change_id ?? changeId };
+  }));
+}
+
+function handbackFindings(db, context, run, task, findings, start = 0) {
+  for (const [index, finding] of findings.entries()) {
+    if (index < start) continue;
+    appendTimeline(db, context, {
+      id: 'finding:' + run.id + ':' + index, kind: 'role_finding', speaker_kind: 'role', speaker_seat: run.seat, speaker_agent: run.agent,
+      speaker_model: run.observed_model, task_id: task.id, run_id: run.id, title: task.title,
+      body: typeof finding === 'string' ? finding : JSON.stringify(finding), provenance: 'finish_role',
+    });
+  }
+}
+
+function handbackChange(db, context, row, run) {
+  const source = shape(row.change), files = array(source.files ?? row.files ?? row.changed_files ?? row.changed);
+  return files.length || row.change ? recordChange(db, context, {
+    ...source, run_id: run.id, files, id: source.id ?? source.change_id ?? 'run-change:' + run.id,
+    attribution_confidence: source.attribution_confidence ?? row.attribution_confidence ?? 'unknown',
+  }) : null;
+}
+
+function replayHandback(db, context, row, run, task, changeId) {
+  const at = { ...context, at: run.ended_at };
+  const stored = array(run.findings_json), incoming = array(row.findings_json ?? row.findings);
+  for (let index = 0; index < Math.min(stored.length, incoming.length); index++) {
+    if (JSON.stringify(stored[index]) !== JSON.stringify(incoming[index])) fail('conflicting_record', 'Role findings disagree');
+  }
+  if (incoming.length > stored.length) {
+    handbackFindings(db, at, run, task, incoming, stored.length);
+    updateRow(db, 'runs', run.id, { findings_json: JSON.stringify(incoming) });
+  }
+  changeId = handbackChange(db, at, row, run)?.change_id ?? changeId;
+  const checks_written = handbackChecks(db, at, row, run, changeId);
+  if (checks_written) recordTaskRegression(db, at.at, run);
+  return { change_id: changeId ?? null, checks_written };
+}
+
 function finalizeRun(db, context, input) {
   const row = shape(input), recorded = hadRecord(db, 'runs', row.run_id ?? row.id), task = hadRecord(db, 'tasks', recorded.task_id);
   if (row.task_id != null && row.task_id !== task.id) fail('conflicting_record', 'Run and task do not match');
@@ -539,6 +583,7 @@ function finalizeRun(db, context, input) {
       fail('run_already_finalized', 'A finalized run needs a new record to correct its evidence');
     }
     const prior = db.prepare("SELECT id FROM changes WHERE run_id=? AND change_kind='worker_diff' ORDER BY recorded_at DESC LIMIT 1").get(recorded.id);
+    if (context[replayingHandback]) return replayHandback(db, context, row, recorded, task, prior?.id);
     return { change_id: prior?.id ?? null, checks_written: 0 };
   }
   const ended = stamp(row.ended_at ?? row.at, context.at), at = { ...context, at: ended };
@@ -555,28 +600,15 @@ function finalizeRun(db, context, input) {
   const observed = Object.fromEntries(Object.entries(finalRoute).filter(([, value]) => value != null));
   const run = { ...recorded, ...observed };
   updateRow(db, 'runs', run.id, observed);
-  const source = shape(row.change);
-  const files = array(source.files ?? row.files ?? row.changed_files ?? row.changed);
-  const result = files.length || row.change ? recordChange(db, at, {
-    ...source, run_id: run.id, files, id: source.id ?? source.change_id ?? 'run-change:' + run.id,
-    attribution_confidence: source.attribution_confidence ?? row.attribution_confidence ?? 'unknown',
-  }) : null;
-  const reports = array(row.checks ?? row.verification?.ran);
-  const checksWritten = recordChecks(db, at, reports.map((check, index) => {
-    const value = shape(check);
-    return { ...value, id: value.id ?? value.check_id ?? 'run-check:' + run.id + ':' + index, run_id: run.id, change_id: value.change_id ?? result?.change_id };
-  }));
+  const result = handbackChange(db, at, row, run);
+  const checksWritten = handbackChecks(db, at, row, run, result?.change_id);
   updateRow(db, 'runs', run.id, {
     ...pick(row, END_COLUMNS), ended_at: ended, end_reason: reason, answer_text: answer, answer_source: answerSource,
     findings_json: JSON.stringify(findings), needs_decision_json: decision == null ? null : JSON.stringify(decision),
     needs_approval_json: listJson(row.needs_approval_json ?? row.needs_approval), refused_json: listJson(row.refused_json ?? row.refused),
     unverified_json: listJson(row.unverified_json ?? row.unverified ?? row.verification?.unverified),
   });
-  for (const [index, finding] of findings.entries()) appendTimeline(db, at, {
-    id: 'finding:' + run.id + ':' + index, kind: 'role_finding', speaker_kind: 'role', speaker_seat: run.seat, speaker_agent: run.agent,
-    speaker_model: run.observed_model, task_id: task.id, run_id: run.id, title: task.title, body: typeof finding === 'string' ? finding : JSON.stringify(finding),
-    provenance: 'finish_role',
-  });
+  handbackFindings(db, at, run, task, findings);
   const status = reason === 'exit' && waiting ? 'waiting' : FINAL_STATES[reason] ?? 'failed';
   const evidence = {
     scope: 'scope_violation', permission: 'permission_refusal', killed: 'stop_signal', exit: answerSource === 'finish-role' ? 'finish_role' : 'worker_exit',
@@ -961,7 +993,8 @@ function sameClaudeQueueInput(enqueue, delivery) {
   if (ids.length) return ids.every(key => enqueue[key] === delivery[key]);
   if (enqueue.row.kind !== 'session_input' || delivery.row.kind !== 'session_input') return false;
   const gap = enqueue.at - delivery.at;
-  return (enqueue.legacy || delivery.legacy ? gap > 0 : true) && Math.abs(gap) <= 100;
+  if (enqueue.legacy || delivery.legacy) return gap > 0 && gap <= 100;
+  return Math.abs(gap) <= 200;
 }
 
 function reconcileClaudeBackfills(db, observed) {
@@ -1006,7 +1039,28 @@ function repairTimelineOnce(db, key, repair) {
 }
 
 function repairClaudeBackfills(db) {
-  return repairTimelineOnce(db, 'memory.claude_queue_backfill_repaired', reconcileClaudeBackfills);
+  return repairTimelineOnce(db, 'memory.claude_queue_backfill_repaired_v2', () => reconcileClaudeBackfills(db) + repairClaudeContinuations(db));
+}
+
+function repairClaudeContinuations(db) {
+  // Older restarts could save the automatic continuation under both its hook and transcript IDs.
+  const rows = db.prepare(`SELECT * FROM timeline WHERE speaker_agent='claude' AND provenance='transcript_backfill' AND body=?
+    AND provider_session_id IS NOT NULL AND run_id IS NULL AND task_id IS NULL AND supersedes_id IS NULL
+    AND json_extract(metadata_json,'$.claudeQueue') IS NULL AND kind IN ('system_notice','session_input')`).all('\u7ee7\u7eed');
+  const receipts = rows.filter(row => row.kind === 'system_notice' && row.turn_id == null && row.id.startsWith(
+    'input-receipt:claude-terminal:' + createHash('sha256').update(row.provider_session_id).digest('hex') + ':'));
+  const transcripts = rows.filter(row => row.kind === 'session_input' && row.id.startsWith(terminalInputPrefix(row)));
+  const same = (receipt, input) => receipt.provider_session_id === input.provider_session_id && Number.isSafeInteger(receipt.occurred_at)
+    && Number.isSafeInteger(input.occurred_at) && Math.abs(receipt.occurred_at - input.occurred_at) <= 200
+    && roundMetadata(receipt).terminalId && roundMetadata(receipt).terminalId === roundMetadata(input).terminalId;
+  let repaired = 0;
+  for (const receipt of receipts) {
+    const matches = transcripts.filter(input => same(receipt, input));
+    if (matches.length !== 1 || receipts.filter(row => same(row, matches[0])).length !== 1) continue;
+    const kept = matches[0], patch = inputPatch(kept, receipt, { alias: true });
+    if (patch) { repairTimelineRow(db, kept, patch, receipt.id); repaired++; }
+  }
+  return repaired;
 }
 
 const transcriptReplyRows = "kind='orchestrator_reply' AND provenance='transcript_backfill' AND speaker_kind IN ('orchestrator','unknown')"
@@ -1049,22 +1103,32 @@ function repairTranscriptReplies(db) {
   });
 }
 
-function replyPatch(stored, previous, next) {
+function queuedReplyExtension(stored, next) {
+  return replyObservation(stored) && replyObservation(next) && next.provider_session_id && next.turn_id
+    && stored.id === next.id && stored.provider_session_id === next.provider_session_id && stored.turn_id === next.turn_id
+    && sameTimelineScope(stored, next) && stored.body && next.body.length > stored.body.length && next.body.startsWith(stored.body);
+}
+
+function replyPatch(stored, previous, next, replaying) {
+  const extension = replaying && queuedReplyExtension(stored, next);
+  if (extension) previous = stored;
   if (!replyObservation(previous) || !replyObservation(next) || !sameTimelineScope(previous, next)) return;
   if (![previous.speaker_kind, next.speaker_kind].every(kind => kind === 'orchestrator' || kind === 'unknown')) return;
-  const partial = roundMetadata(previous).possiblyIncomplete === true, incoming = roundMetadata(next).possiblyIncomplete === true;
-  if (partial === incoming) return;
+  const partial = extension || roundMetadata(previous).possiblyIncomplete === true, incoming = roundMetadata(next).possiblyIncomplete === true;
+  if (!extension && partial === incoming) return;
   const complete = partial ? next : previous, incomplete = partial ? previous : next;
   if (!complete.body.includes(incomplete.body)) return;
   if (!partial) return {};
-  const metadata = roundMetadata(complete), { archivedReplies } = roundMetadata(stored);
+  const metadata = roundMetadata(complete), { archivedReplies, roundCapture } = roundMetadata(stored);
   const files = JSON.stringify([...new Set([...JSON.parse(stored.files_json), ...JSON.parse(complete.files_json)])]);
-  const fields = Object.entries(pick(complete, 'speaker_agent speaker_model speaker_seat turn_id provider_session_id task_id run_id'));
+  const scopeFields = 'speaker_agent speaker_model speaker_seat turn_id provider_session_id task_id run_id';
+  const fields = Object.entries(pick(complete, scopeFields));
   const retained = Object.fromEntries(fields.filter(([, value]) => value != null));
   const capture = Object.fromEntries(fields.filter(([key, value]) => value == null && stored[key] != null));
   const speaker = complete.speaker_kind === 'unknown' ? previous.speaker_kind : complete.speaker_kind;
   if (speaker !== complete.speaker_kind) capture.speaker_kind = complete.speaker_kind;
   if (files !== complete.files_json) capture.files_json = complete.files_json;
+  if (extension) Object.assign(capture, pick(stored, 'body occurred_at provenance speaker_kind metadata_json files_json ' + scopeFields), roundCapture);
   if (archivedReplies) metadata.archivedReplies = archivedReplies;
   if (archivedReplies || Object.keys(capture).length) metadata.roundCapture = capture;
   return {
@@ -1073,16 +1137,18 @@ function replyPatch(stored, previous, next) {
   };
 }
 
-function replayTimeline(db, prior, entry, hasTime) {
+function replayTimeline(db, prior, entry, hasTime, replaying) {
   const { roundCapture, archivedReplies, ...meta } = roundMetadata(prior);
-  const original = roundCapture ? { ...prior, ...roundCapture, metadata_json: JSON.stringify(meta) } : prior;
+  const original = roundCapture ? { ...prior, metadata_json: JSON.stringify(meta), ...roundCapture } : prior;
   const alias = prior.id !== entry.id;
+  if (!alias && roundCapture?.metadata_json && Object.entries(entry).every(([key, value]) => key === 'recorded_at'
+    || !hasTime && key === 'occurred_at' || (key === 'metadata_json' ? JSON.stringify(meta) : prior[key]) === value)) return prior;
   if (alias && hasTime && sameBackfilledReply(prior, entry)) return prior;
   const terminalReplay = !alias && providerAgent(entry.speaker_agent) && entry.provider_session_id && entry.id.startsWith(terminalInputPrefix(entry));
   // A tail read can begin mid-turn, and the restored terminal has its own ID. The transcript ID still names the same input.
   const observation = terminalReplay && prior.turn_id != null ? { ...entry, turn_id: prior.turn_id } : entry;
   const patch = inputPatch(original, observation, { alias: terminalReplay || alias && !missingTerminalAgent.test(entry.id) })
-    ?? replyPatch(prior, original, entry);
+    ?? replyPatch(prior, original, entry, replaying);
   if (patch) {
     return Object.entries(patch).some(([key, value]) => prior[key] !== value) ? repairTimelineRow(db, prior, patch) : prior;
   }
@@ -1102,7 +1168,8 @@ function provisionalInput(db, entry, id, canonicalId) {
 
 function appendTimeline(db, context, input) {
   const row = shape(input), id = row.id ?? context.id;
-  const run = linkedRun(db, row, context[allowMissingTimelineRun]);
+  const run = linkedRun(db, row, true);
+  if (row.run_id != null && !run && !context[allowMissingTimelineRun]) fail('run_link_pending', 'The referenced run has not arrived yet');
   const speaker = row.speaker_kind ?? 'unknown', kind = normalizeTimelineKind(row.kind, speaker, row.provenance);
   if (kind === 'session_input' && speaker !== 'unknown') fail('invalid_input', 'A session input requires an unconfirmed speaker');
   const entry = {
@@ -1118,7 +1185,7 @@ function appendTimeline(db, context, input) {
   const receiptId = row.provisional_id == null ? null : text(row.provisional_id, 'Receipt ID');
   const receipt = receiptId ? provisionalInput(db, entry, receiptId, canonicalId) : null;
   let stored = getRow(db, 'timeline', canonicalId);
-  if (stored) stored = replayTimeline(db, stored, entry, at != null);
+  if (stored) stored = replayTimeline(db, stored, entry, at != null, context[replayingTimeline]);
   if (receipt && receipt.id !== stored?.id) {
     const final = stored ?? entry, patch = inputPatch(receipt, final, { alias: true, final });
     if (!patch) fail('conflicting_record', 'The receipt does not match this transcript input');
@@ -1274,7 +1341,7 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
         if (file) archiveWrite(spoolDir, file, seq);
         return result;
       } catch (error) {
-        if (!file && !isStorageError(error)) throw error;
+        if (!file && !isStorageError(error) && !(spoolDir && error.code === 'memory.run_link_pending')) throw error;
         if (isCorruption(error)) Object.assign(db, { available: false, reason: 'memory_db_corrupt', error });
         if (error.code === 'memory.db_replaced') Object.assign(db, { available: false, reason: 'memory_db_replaced', error });
         return buffered(spoolDir, op, payload, db, file, error, onWarning);

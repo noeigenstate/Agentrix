@@ -423,7 +423,7 @@ test("billing follows the lead's mode and no client identity is set", async t =>
   const config = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'));
   assert.deepEqual(Object.keys(config.mcpServers), ['agentrix_role']);
   assert.deepEqual(config.mcpServers.agentrix_role.args.slice(1, 3), ['mcp-role', f.id]);
-  assert.equal(args[args.indexOf('--disallowedTools') + 1], ['EnterPlanMode',
+  assert.equal(args[args.indexOf('--disallowedTools') + 1], ['EnterPlanMode', 'Agent', 'Task',
     ...shells.flatMap(shell => [`${shell}(git commit *)`, `${shell}(git push *)`, `${shell}(git reset *--hard*)`])].join(','));
   assert.ok(!args.includes('--tools'));
   if (process.platform === 'win32') assert.equal(env.CLAUDE_CODE_USE_POWERSHELL_TOOL, '1');

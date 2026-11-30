@@ -17,11 +17,14 @@ const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electro
 const { launchSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { workerOf, agentOfModel } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
-const { runId } = require(path.join(runtime, 'features/team/inbox.cjs'));
+const { runId, validText } = require(path.join(runtime, 'features/team/inbox.cjs'));
+const { createRoomRoleHandler: roomHandler, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
 const REVIEWING = /^(reviewer|qa|security|a11y)(\/|$)/;
 const PROTOCOL = '2025-06-18';
 const RECENT_END_MS = 10 * 60 * 1000;
 const RECENT_END_LIMIT = 10;
+const LOCAL_WAIT_LIMIT = 15;
+const END_TURN_ADVICE = 'End your turn now; Agentrix will wake you when a role finishes or waits.';
 const SUMMARY_TITLE_LIMIT = 64;
 const exec = promisify(execFile);
 const timestamp = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : undefined;
@@ -36,6 +39,33 @@ const kinds = oneOf('task', 'run', 'change', 'check', 'bug', 'timeline', 'rule')
 const definition = (name, description, properties, required = [], readOnly = false) => ({ name, description,
   ...(readOnly && { annotations: { readOnlyHint: true } }),
   inputSchema: { type: 'object', properties, required, additionalProperties: false } });
+const ROOM_TEXT = { ...str, maxLength: 3800 };
+const ROOM_REPLY = { message_id: str, text: ROOM_TEXT };
+const ROOM_TOOLS = [
+  definition('reply_owner', 'Reply using the message_id in the owner @ marker, then continue your current work.',
+    ROOM_REPLY, ['message_id', 'text']),
+  definition('ask_role', 'Ask a running colleague in this pane by seat or run ID. Continue without waiting. For not_running, take the question to the lead.',
+    { to: { ...str, maxLength: 64 }, question: ROOM_TEXT }, ['to', 'question']),
+  definition('reply_role', 'Reply using the message_id in the colleague question marker, then continue your current work.',
+    ROOM_REPLY, ['message_id', 'text']),
+];
+
+function roomArguments(name, args) {
+  const schema = ROOM_TOOLS.find(tool => tool.name === name)?.inputSchema;
+  if (!schema || !validInput(args, schema) || !validText(args.question ?? args.text) || (args.message_id !== undefined && !runId(args.message_id))) {
+    throw new Error('Invalid room tool arguments');
+  }
+}
+
+const createRoomRoleHandler = options => roomHandler(options, roomArguments);
+
+function createRoomRoleTools(invoke) {
+  return { list: () => ROOM_TOOLS, tools: Object.fromEntries(ROOM_TOOLS.map(({ name }) => [name, args => {
+    roomArguments(name, args);
+    return invoke(name, args);
+  }])) };
+}
+
 const MEMORY_READS = [
   definition('memory_search', 'Search project tasks, decisions, changes and checks. Use offset to continue.',
     { query: str, kinds: { ...strings, items: kinds }, seat: str, file: str, status: str, since_ms: integer(0), limit: integer(1, 30), offset: integer(0) }, ['query'], true),
@@ -50,7 +80,7 @@ const MEMORY_READS = [
     { command: str }, ['command'], true),
 ];
 const ROLE_MEMORY = [...MEMORY_READS,
-  definition('my_task', 'Read the task bound to this role, including upstream status.', {}, [], true),
+  definition('my_task', 'Read the task and upstream status. Answer a marked owner @ message using reply_owner, then continue the task.', {}, [], true),
   definition('update_my_task', 'Record progress on this role’s own running task.',
     { status: oneOf('running', 'waiting', 'blocked'), note: { ...str, maxLength: 500 }, blocked_by: str }, ['status', 'note']),
 ];
@@ -104,7 +134,7 @@ const TOOLS = [
     annotations: { readOnlyHint: true },
     inputSchema: { type: 'object', properties: {
       ids: { type: 'array', items: { type: 'string' }, description: 'Run ids; defaults to all running roles in this conversation' },
-      seconds: { type: 'integer', minimum: 0, maximum: 540, default: 240 },
+      seconds: { type: 'integer', minimum: 0, maximum: 540, description: 'Local: defaults to 0 and waits at most 15 seconds. SSH: defaults to 240.' },
     } } },
   { name: 'answer_role', description: 'Answer a hidden Claude role’s question or plan menu using the wait id and a listed option.',
     inputSchema: { type: 'object', required: ['id', 'wait', 'choice'], properties: {
@@ -472,6 +502,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     ? require(path.join(runtime, 'features/agents/lead-runs.cjs')).leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now, readRoleBinding)
     : null;
   let lastRoleCwd;
+  let lastRoleStatus;
   let nextSweep = 0, sweeping = false;
   function sweep() {
     if (!cleanup || sweeping || now() < nextSweep) return;
@@ -582,7 +613,15 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
       const seats = liveSeatMap(env.AGENTRIX_BOOTSTRAP) ?? {}, id = launchSeat(seat, Object.keys(seats));
       if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
-      if (worktree !== undefined && readOnly) throw new Error('A read-only role cannot create a worktree.');
+      const choice = seats[id], forcedReadOnly = choice.tools?.write === 'none';
+      const permissionNotice = forcedReadOnly ? 'The role definition permits read-only access. Any editable scope was ignored.' : undefined;
+      if (forcedReadOnly) {
+        readOnly = true;
+        allow = [];
+      }
+      if (worktree !== undefined && readOnly) {
+        throw new Error(forcedReadOnly ? 'The role definition forces read-only access, so it cannot create a worktree.' : 'A read-only role cannot create a worktree.');
+      }
       if (from !== undefined && (worktree === undefined || typeof from !== 'string' || !from.trim())) {
         throw new Error('from must be a non-empty branch or commit and requires worktree.');
       }
@@ -592,7 +631,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (typeof brief !== 'string' || !brief.trim()) throw new Error('A role needs a non-empty brief.');
       if (typeof title !== 'string' || !title.trim()) throw new Error('A role needs a non-empty title.');
       const taskFlags = taskArguments(taskId, parentTaskId, dependsOn);
-      const agent = agentOfModel(seats[id].model);
+      const agent = agentOfModel(choice.model);
       const checkout = worktree === undefined ? undefined : await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
       let waitingId;
       try {
@@ -601,7 +640,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const artifacts = await createRoleArtifacts(tempRoot);
         const briefFile = path.join(artifacts.folder, 'brief.md'), out = path.join(artifacts.folder, 'answer.md');
         fs.writeFileSync(briefFile, brief, { mode: 0o600 });
-        const role = readOnly ? REVIEWING.test(seat) ? 'review' : 'investigate' : 'exec';
+        const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
         const { events, timing } = await call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
           ...(small ? ['--small'] : []), ...taskFlags,
           ...workerOf(agent).roleArgs(readOnly),
@@ -631,6 +670,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         await registry?.save([run]);
         lastRoleCwd = work;
         return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }),
+          ...(permissionNotice && { readOnly, permissionNotice }),
           ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
       } catch (error) {
         if (waitingId) {
@@ -648,18 +688,29 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const running = [...runs.values()].filter(run => !run.end);
       const recent = [...runs.values()].reverse().filter(run => run.end && run.observedEndAt >= cutoff)
         .sort((a, b) => (b.endedAt ?? b.observedEndAt) - (a.endedAt ?? a.observedEndAt) || b.observedEndAt - a.observedEndAt);
-      return { roles: [...running.map(describe), ...recent.slice(0, RECENT_END_LIMIT).map(summarize)],
+      const status = { roles: [...running.map(describe), ...recent.slice(0, RECENT_END_LIMIT).map(summarize)],
         earlierEnded: runs.size - running.length - recent.length, omittedRecentEnded: Math.max(0, recent.length - RECENT_END_LIMIT) };
+      if (!ssh) {
+        const snapshot = JSON.stringify([status.roles.map(({ seconds, activity, ...role }) => role),
+          status.earlierEnded, status.omittedRecentEnded, running.map(run => run.ownerWaitSequence)]);
+        if (snapshot === lastRoleStatus) status.advice = END_TURN_ADVICE;
+        lastRoleStatus = snapshot;
+      }
+      return status;
     },
-    async wait_roles({ ids, seconds = 240 } = {}, signal) {
+    async wait_roles({ ids, seconds = ssh ? 240 : 0 } = {}, signal) {
       if (!Number.isInteger(seconds) || seconds < 0 || seconds > 540) throw new Error('seconds must be an integer between 0 and 540.');
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) throw new Error('ids must be an array of run ids.');
       if (registry) await registry.load();
       const selected = ids === undefined ? [...runs.values()].filter(run => !run.end) : [...new Set(ids)].map(own);
       const waitState = run => [run.end, run.ownerWait, run.ownerWaitSequence, seenOwnerWaits.get(run.id)];
       const before = selected.map(waitState);
-      await refresh(selected, selected.some(run => run.end) ? 0 : seconds, true, signal);
-      return selected.map((run, index) => waitState(run).some((value, field) => value !== before[index][field]) ? describe(run) : summarize(run));
+      const timeout = ssh ? seconds : Math.min(seconds, LOCAL_WAIT_LIMIT);
+      await refresh(selected, selected.some(run => run.end) ? 0 : timeout, true, signal);
+      const roles = selected.map((run, index) => waitState(run).some((value, field) => value !== before[index][field]) ? describe(run) : summarize(run));
+      const unchanged = roles.length && roles.every(role => role.state === 'running' && !role.waiting && !('startSeconds' in role));
+      if (!ssh && (seconds > LOCAL_WAIT_LIMIT || unchanged)) roles.advice = END_TURN_ADVICE;
+      return roles;
     },
     async answer_role({ id, wait, choice }) {
       if (ssh) throw new Error('SSH roles have no interactive menu to answer.');
@@ -736,8 +787,8 @@ function formatRoleRows(roles, indent) {
 function toolResultText(name, result, args) {
   if (name === 'wait_roles') return formatRoleRows(result, 2);
   if (name === 'roles_status') {
-    const { roles, ...counts } = result;
-    const fields = [`"roles": ${formatRoleRows(roles, 4)}`, ...Object.entries(counts).map(([key, value]) => `${JSON.stringify(key)}: ${value}`)];
+    const { roles, ...details } = result;
+    const fields = [`"roles": ${formatRoleRows(roles, 4)}`, ...Object.entries(details).map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`)];
     return `{\n  ${fields.join(',\n  ')}\n}`;
   }
   if (Object.hasOwn(readOps, name) || name === 'my_task' || name === 'check_result') return memoryResultText(name, result, args.offset);
@@ -804,7 +855,9 @@ async function serve({ roles, name = 'agentrix', input = process.stdin, output =
       if (roles.available?.() === false) throw new Error('Conductor mode is off: the team roles are unavailable.');
       const args = params.arguments || {};
       const result = await roles.tools[params.name](args, controller.signal);
-      reply(id, { result: { content: [{ type: 'text', text: toolResultText(params.name, result, args) }] } });
+      const content = [{ type: 'text', text: toolResultText(params.name, result, args) }];
+      if (params.name === 'wait_roles' && result.advice) content.push({ type: 'text', text: JSON.stringify({ advice: result.advice }) });
+      reply(id, { result: { content } });
     }
     catch (error) { reply(id, { result: { content: [{ type: 'text', text: String(error?.message || error) }], isError: true } }); }
   };
@@ -832,4 +885,4 @@ async function serve({ roles, name = 'agentrix', input = process.stdin, output =
   }
 }
 
-module.exports = { createRoleTools, createRoleMemoryTools, serve, TOOLS };
+module.exports = { createRoleTools, createRoleMemoryTools, serve, TOOLS, createRoomRoleTools, createRoomRoleHandler, openRoomRoleServer, callRoomRole };

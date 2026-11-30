@@ -437,7 +437,7 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closed || stopping) throw new Error('会话已停止。');
     return { clientMessageId, status: 'consumed', local: JSON.parse(clean(JSON.stringify(local))) };
   }
-  async function send({ clientMessageId, text, images = [] }, shellContent) {
+  async function send({ clientMessageId, text, images = [], roomNote }, shellContent) {
     const blockedKey = '无法确认后台任务已经停止，暂时无法使用新密钥。';
     if (!shellContent && spec.owner !== 'dispatch' && routingText(text)) throw routingOwned();
     const command = !shellContent && spec.owner !== 'dispatch' && typeof text === 'string' ? panelCommand(text) : null;
@@ -452,11 +452,12 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     if (!canContinue()) return { status: 'rejected' };
     if (/^\/(?:clear|reset|new)(?:\s|$)/.test(text)) throw new Error('原生会话不支持此命令。');
-    let content = images.length ? [...(text.trim() ? [{ type: 'text', text }] : []), ...images.map(image => {
+    const prompt = roomNote ? [text, roomNote].filter(Boolean).join('\n\n') : text;
+    let content = images.length ? [...(prompt.trim() ? [{ type: 'text', text: prompt }] : []), ...images.map(image => {
       const [, media_type, data] = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(image) || [];
       if (!data) throw new Error('无效的图片。');
       return { type: 'image', source: { type: 'base64', media_type, data } };
-    })] : text;
+    })] : prompt;
     if (active?.closing) await active.task;
     if (active && active.keyVersion !== dependencies.credentialVersion?.()) {
       if (active.busy) return { status: 'rejected' };
@@ -468,7 +469,7 @@ function createClaudeSession(spec, emit, dependencies) {
     // No input has been queued yet; a key replaced during initialization must initialize again before delivery.
     if (active.keyVersion !== dependencies.credentialVersion?.()) {
       if (!await renewCredentials(active)) return { status: 'rejected', reason: blockedKey };
-      return send({ clientMessageId, text, images }, shellContent);
+      return send({ clientMessageId, text, images, roomNote }, shellContent);
     }
     if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };
     if (sent.size >= 2000) {

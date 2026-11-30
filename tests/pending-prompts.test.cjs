@@ -54,12 +54,27 @@ test('pending messages use the user style and translated sending note, and escap
   assert.doesNotMatch(html, /<script>/);
 });
 
-test("a message in the agent's queue says it arrived and waits, and is never offered for sending again", () => {
+test("a message in the agent's queue says it is on its way, never queued, and is never offered for sending again", () => {
   const state = add(createPendingPrompts('session'), 'p', 'queued message');
   const html = pendingMarkup(state.prompts, { queued: () => true, undelivered: () => false });
   assert.match(html, /reading-user reading-pending is-queued/);
-  assert.doesNotMatch(html, /is-sending|Sending/);
-  assert.match(html, /role="status">Delivered and queued/);
+  assert.doesNotMatch(html, /is-sending|Sending|queued:|Resend|Stop the current reply/);
+  assert.match(html, /role="status">Delivering: it reads this once the current step is done/);
+});
+
+test('only the waiting message the view names offers to stop the reply in hand, and the click is the only stop', () => {
+  let state = add(createPendingPrompts('session'), 'first', 'first'); state = add(state, 'second', 'second', 1001);
+  const stopped = [], Entries = loadEntries().PendingPromptEntries;
+  const tree = Entries({ prompts: state.prompts, queued: () => true, queuedNote: 'Sends after this turn', sendNow: prompt => prompt.id === 'first', onSendNow: prompt => stopped.push(prompt.id) });
+  const html = renderToStaticMarkup(React.createElement(React.Fragment, null, tree));
+  assert.equal(html.match(/Stop the current reply and send now/g)?.length, 1, 'one button, on the message that goes next');
+  assert.ok(html.indexOf('Stop the current reply') < html.indexOf('>second<'), 'the button sits on the first message');
+  assert.equal(html.match(/role="status">Sends after this turn/g)?.length, 2);
+  assert.deepEqual(stopped, [], 'drawing it stops nothing');
+  const button = viewElements(tree).find(node => node.type === 'button');
+  button.props.onClick(); assert.deepEqual(stopped, ['first']);
+  const none = pendingMarkup(state.prompts, { queued: () => true, sendNow: () => true });
+  assert.doesNotMatch(none, /Stop the current reply/, 'without a handler there is no button');
 });
 
 test('an expired echo still renders its text without a sending note', () => {
@@ -315,7 +330,7 @@ test("a message a model wrote is laid out as Markdown like a reply; yours with t
   assert.match(owner, /<p class="is-folded"># Project memory/);
 });
 
-test('the feed marks only a planner sender as rendered', t => {
+test('the feed names system input as Agentrix and marks only planner text as rendered', t => {
   const UserMessage = () => null, TimelineStep = () => null, UserAvatar = () => null;
   const view = conversationView({
     './UserAvatar': { UserAvatar }, './useReadingPaths': { useReadingPaths: () => ({}) },
@@ -324,7 +339,15 @@ test('the feed marks only a planner sender as rendered', t => {
     './useVisibleTail': { blocks: entries => entries, conversationTurns: entries => entries.map(entry => ({ kind: 'user', entry })) },
   }, { useContext: () => null });
   t.after(() => view.dispose());
-  const entries = [undefined, { kind: 'owner' }, { kind: 'planner' }].map((sender, id) => ({ id, sender, text: String(id) }));
+  const entries = [undefined, { kind: 'owner' }, { kind: 'planner' }, { kind: 'system' }].map((sender, id) => ({ id, sender, text: String(id) }));
   const tree = view.render('ConversationFeed', { entries, agent: 'codex', projectId: 'p', live: false }).result;
-  assert.deepEqual(viewElements(tree).filter(node => node.type === UserMessage).map(node => node.props.rendered), [false, false, true]);
+  assert.deepEqual(viewElements(tree).filter(node => node.type === UserMessage).map(node => node.props.rendered), [false, false, true, false]);
+  assert.deepEqual(viewElements(tree).filter(node => node.type === TimelineStep).map(node => node.props.who), ['你', '你', '主模型', 'Agentrix']);
+});
+
+test('a system notice cannot acknowledge an owner echo with the same words', () => {
+  const text = '[Agentrix] Role run example has ended.';
+  const state = add(createPendingPrompts('session'), 'pending', text);
+  assert.equal(sync(state, [{ ...user('notice', text), sender: { kind: 'system' } }]).prompts.length, 1);
+  assert.equal(sync(state, [user('owner', text)]).prompts.length, 0);
 });

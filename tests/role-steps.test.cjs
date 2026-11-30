@@ -14,7 +14,7 @@ const names = team(['product', '产品'], ['frontend', '前端'], ['qa', '测试
 const icons = new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
 const load = rendererLoader({
   '@phosphor-icons/react': icons, './Markdown': { Markdown: ({ text }) => React.createElement('div', null, text) },
-  './useSeatNames.ts': { useSeatNames: () => names },
+  './useSeatNames.ts': { useSeatNames: () => names, useTeam: () => ({ names, conductor: false, lead: null }) },
 }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
 const i18n = load('src/shared/i18n.ts');
 const { roleCallOf, roleLines, roleOf, roleRuns, roleToolOf, seatNames } = load('src/shared/role-steps.ts');
@@ -198,7 +198,7 @@ test('the feed draws a role step as its sentence, never the JSON it returned, an
   const entry = (id, tool) => ({ id, at: 1, role: 'tool', tool });
   const user = { id: 'u', at: 0, role: 'user', text: '开始' };
   const roleOnly = [user, entry('s', step('start_role', { seat: 'product', title: '整理需求' }, { id: 'r1', seat: 'product' })), entry('w', step('wait_roles', { ids: ['r1'] }, undefined, { done: false }))];
-  const html = renderToStaticMarkup(React.createElement(ConversationFeed, { entries: roleOnly, agent: 'claude', projectId: 'p', live: true, hideToolOutput: false, onError() {} }));
+  const html = renderToStaticMarkup(React.createElement(ConversationFeed, { entries: roleOnly, agent: 'claude', projectId: 'p', live: true, onError() {} }));
   assert.match(html, />产品 已开始：整理需求<\/b>/); assert.match(html, />等待 产品 完成<\/b>/);
   assert.match(html, /角色进展 2 条/); assert.doesNotMatch(html, /MCP|start_role|&quot;seat&quot;|reading-tool-output/);
   const mixed = [entry('x', { kind: 'command', tool: 'Bash', target: 'npm test', detail: '', done: true, failed: false }), roleOnly[1], entry('m', { kind: 'mcp', tool: 'mcp__github__x', target: 'github · x', detail: '', done: true, failed: false })];

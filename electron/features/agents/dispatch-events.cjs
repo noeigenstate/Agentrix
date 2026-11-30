@@ -25,6 +25,11 @@ function signedBytes(frame) {
 }
 function dispatchFrame(event, { projectId, sessionKey, seq }) {
   const { mac, sessionKey: ignored, ...body } = event;
+  // A signed frame belongs to a run's sequence. The room entry keeps its own ID.
+  if (body.type === 'room-message' && body.messageId === undefined) {
+    body.messageId = body.id;
+    body.id = body.runId;
+  }
   const frame = { ...body, projectId, version: 1, seq, keyId: dispatchKeyId(sessionKey) };
   frame.mac = createHmac('sha256', sessionKey).update(signedBytes(frame)).digest('hex');
   return frame;
@@ -34,6 +39,21 @@ function verifyDispatchFrame(frame, key) {
     || frame.keyId !== dispatchKeyId(key) || typeof frame.mac !== 'string' || !/^[a-f\d]{64}$/.test(frame.mac)
     || Buffer.byteLength(JSON.stringify(frame)) > 16384) return false;
   return timingSafeEqual(Buffer.from(frame.mac, 'hex'), createHmac('sha256', key).update(signedBytes(frame)).digest());
+}
+
+const roomPeer = peer => uuid(peer?.runId) && validSeat(peer.seat);
+function roomMessageOf(event) {
+  if (event?.type !== 'room-message') return null;
+  const { type, id: wireId, messageId, runId, at, kind, from, to, replyTo, text } = event;
+  const id = messageId ?? wireId;
+  if (!uuid(id) || (messageId !== undefined && wireId !== runId) || !roomPeer(from) || from.runId !== runId
+    || !Number.isSafeInteger(at) || at < 0 || typeof text !== 'string' || !text.trim() || text.length > 3800
+    || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return null;
+  const owner = kind === 'owner-reply';
+  if (!(owner ? to?.kind === 'owner' && uuid(replyTo)
+    : roomPeer(to) && to.runId !== runId && (kind === 'role-ask' ? replyTo === null : kind === 'role-reply' && uuid(replyTo)))) return null;
+  return { type, id, runId, at, kind, from: { runId, seat: from.seat }, to: owner ? { kind: 'owner' } : { runId: to.runId, seat: to.seat },
+    replyTo, text, ...(event.recorded === true && { recorded: true }) };
 }
 
 // A quota window as the worker's app-server merged it (mergeLimits); undefined when it is not one.
@@ -93,6 +113,7 @@ const isDispatchAgent = agent => !!workerOf(agent);
 
 function validDispatch(event) {
   if (!envelope(event)) return false;
+  if (event.type === 'room-message') return event.id === event.runId && uuid(event.messageId) && !!roomMessageOf(event);
   if (event.type === 'dispatch-declared') return isDispatchAgent(event.agent) && ['执行', '调查', '审查', '圆桌'].includes(event.role)
     && line(event.title, 1024) && line(event.cwd, 4096) && line(event.worktree, 4096) && routing(event.requested)
     && (event.expected == null || routing(event.expected) && event.expected.effort !== null && typeof event.expected.fast === 'boolean')
@@ -124,6 +145,7 @@ function validDispatch(event) {
     (event.meeting == null || typeof event.meeting === 'string' && /^[\w.-]{1,64}$/.test(event.meeting)) &&
     (event.skipMeeting == null || line(event.skipMeeting, 1024));
   return event.type === 'dispatch-end' && ['exit', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission'].includes(event.reason) &&
+    (event.needsDecision === undefined || typeof event.needsDecision === 'boolean') &&
     (event.refused === undefined || validRefusals(event.refused)) && (event.checks === undefined || validChecks(event.checks)) &&
     (event.treeStopFailure === undefined || event.reason === 'killed' && line(event.treeStopFailure, 160)) &&
     (event.outOfScope === undefined || Array.isArray(event.outOfScope) && event.outOfScope.length <= 50 && event.outOfScope.every(file => line(file, 4096))) &&
@@ -215,7 +237,7 @@ const WIRE_FIELDS = Object.freeze({
   }),
   inbox: Object.freeze({
     // In 1.6.4 the intervention row has no type; 1.6.5 writes the explicit type.
-    intervention: fields('v id at text', 'type'),
+    intervention: fields('v id at text', 'type room'),
     stop: fields('v type id at', 'reason noResume'),
     withdrawn: fields('v type id at'),
   }),
@@ -229,7 +251,7 @@ const WIRE_FIELDS = Object.freeze({
     'agentrix.background-policy': fileFields('claudeBackgroundTasks'),
     'agentrix.seat-map': fileFields('seats'),
     'agentrix.terminal-wire': fileFields('words claude'),
-    'agentrix.board': fileFields('id pid title role agent model cwd allow startedAt', 'session controls closing'),
+    'agentrix.board': fileFields('id pid title role agent model cwd allow startedAt', 'session controls closing room seat'),
     'agentrix.role-result': fileFields('runId source answer needsDecision needsApproval findings calls at', 'verification warnings'),
     'agentrix.lead-seat': fileFields('model effort fast ultracode seats'),
     'agentrix.session-mode': fileFields('mode'),
@@ -338,5 +360,5 @@ function readLeadSeat(text) {
 
 module.exports = {
   REFUSAL_LIMIT, validRefusal, validRefusals, acceptDispatch, validDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
-  WIRE_FIELDS, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent,
+  WIRE_FIELDS, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
 };

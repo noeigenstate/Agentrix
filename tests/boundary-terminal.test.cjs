@@ -151,13 +151,13 @@ test("typing, selecting or copying in a small card's terminal never expands the 
   const expanded = [], selected = [];
   const harness = hookHarness('src/features/terminal/ProjectTerminals.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }),
-    './AgentLauncher': { AgentLauncher: () => null }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: () => null },
+    './LeadStart': { LeadStart: () => null }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: () => null },
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
     './native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} }, './draft-handoff.ts': { useHandoff: () => ({}) },
     './ReadingView': { ReadingView: () => null },
     './SubagentPane': { SubagentPane: () => null },
     './subagent-splits.ts': { closeSplit: noop, splitsOf: () => [], useSplits: () => [] },
-    './reading-mode': { useTerminalChoice: () => [], syncReading: noop, setReading: noop, readingShown: () => false },
+    './reading-mode': { useRawTerminals: () => [], syncReading: noop, readingShown: () => false },
     './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) }, './i18n': { t: text => text },
   });
   t.after(() => { harness.dispose(); restore(); });

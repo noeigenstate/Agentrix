@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { ArrowDown, Image as ImageIcon, Info, PaperPlaneRight, Stop } from '@phosphor-icons/react';
 import type { AgentCommand, ProjectTerminal } from '../../shared/types';
 import { leadRoutingFailure, leadRoutingNotices, leadRoutingPending, leadRoutingScope, leadRoutingSnapshot, pendingRoutingWords,
@@ -7,7 +7,8 @@ import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { beginScreenPaste, bindApproval, readScreen, useScreen } from '../terminal/terminal-screen';
 import { parseAgentScreen, waitingTitle } from '../agents/agent-screen';
-import { hasImageLabel, isPasteSummary, screenAgent, screenLabel, screenOf, unverifiedScreenCommand } from '../cli-screens/index.ts';
+import { hasImageLabel, isPasteSummary, screenAgent, screenLabel, screenOf, signInScreen, unverifiedScreenCommand } from '../cli-screens/index.ts';
+import { autoTrusted } from '../terminal/folder-trust.ts';
 import { cliDialogShown, cliInputAvailable, cliInputDraft, isAtPrompt, isCliWorking } from './cli-panel';
 import { readingState, nextCliState, type CliState } from './reading-state.ts';
 import { cliReady, dismissDialog, endDialog, observeDialog, rearmDialog, rememberReady, startDialog } from './reading-ready';
@@ -20,7 +21,8 @@ import { useNativePictures } from './useNativePictures';
 import { rememberPicture } from './pasted-pictures';
 import { useWelcomeStarting } from './reading-welcome';
 import { ReadingTerminalPopup } from './ReadingTerminalPopup';
-import { setChoiceVisible } from './reading-mode';
+import { setChoiceVisible, SHOW_TERMINAL_EVENT } from './reading-mode';
+import { CliNotice, cliNoticeText } from './CliNotice';
 import { hasEditingFocus, isTyping, markTyping } from './typing';
 import { useHeldTrue } from './useHeldTrue';
 import { useStickToBottom } from './useStickToBottom';
@@ -34,24 +36,31 @@ import { termWords } from '../../shared/reason-words/term.ts';
 import { composerHints } from './composer-hints';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { useMentions } from './useMentions';
-import { MentionPalette } from './MentionPalette';
+import { MentionPalette, MentionTargets } from './MentionPalette';
+import { roomSent, sendToRoom, watchRoomSent } from './room-mentions.ts';
+import type { RoomMember } from '../../shared/room-types.ts';
 import { useComposerHistory } from './useComposerHistory';
 import { useCommandPalette } from './useCommandPalette';
 import { commandList, composerAria } from './CommandList';
 import { isTypedCommand, matchesPrompt, normalizePrompt, pendingPromptCards, reconcileOutbox, sameMessage as matchesDraft,
   type PendingPrompt, type WaitingAttempt, type WaitingMessage } from './pending-prompts';
 import { usePendingPrompts } from './usePendingPrompts';
-import { PendingPromptEntries, UserImages } from './PendingPromptEntries';
-import { AgentMark, TimelineStep } from './Timeline';
+import { PendingPromptEntries, UserImages, withRoomSent } from './PendingPromptEntries';
+import { TimelineStep } from './Timeline';
 import { ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
+import { ResultLead } from './ReplyQuote';
 import { latestResult } from './result-round';
 import { AgentCommandRun } from './AgentCommandRun';
 import { QuoteChip } from './ReadingQuote';
 import { quoteExcerpt, withQuote, type MessageQuote } from './message-quote';
 
-import { ConversationDecorations, ConversationFeed, StepLabel } from './ConversationFeed';
+import { ConversationDecorations, ConversationFeed, StepLabel, latestModel, useLeadSpeaker, type FeedInsert } from './ConversationFeed';
 export { Markdown } from './Markdown';
 export { groupSummary } from './ResultCard';
+
+// The room's earlier conversations load as a chunk of their own, so the history never stands between a new session and its message box.
+const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: module.RoomHistory })));
+const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ default: module.RoomLiveSource })));
 
 // The draft's way across a run-mode switch, bound to this terminal by the grid (this view never reaches the bridge): `offer` states the draft as it
 // is now, `incoming` is a draft the previous session left for this one and `take` hands it over once, `locked` is main holding the draft while
@@ -91,9 +100,14 @@ const awaitsReceipt = (message?: WaitingMessage) => message?.uncertain
   && message.attempt?.phase !== 'ready' && message.attempt?.phase !== 'rejected' && message.attempt?.paste?.status !== 'refused';
 // The agent's conversation laid out for reading: your prompts, its answers as Markdown with copyable code,
 // and its tool calls folded between them. The real terminal stays underneath; what is written here goes to
-// it, and the toggle in the card header switches back to it at any time. autoFocus: the card is expanded and
+// it, and its live screen opens in the terminal popup here. autoFocus: the card is expanded and
 // this is its terminal in use, so the message box takes the keyboard (never a small card's).
-export function ReadingView({ projectId, terminal, remote = false, autoFocus, active = true, visible = true, handoff, onShowTerminal, onError, onOpenLink }: { projectId: string; terminal: ProjectTerminal; remote?: boolean; autoFocus: boolean; active?: boolean; visible?: boolean; handoff?: ReadingHandoff; onShowTerminal: () => void; onError: (message: string) => void; onOpenLink: (target: string) => void }) {
+// projectPath: the folder the owner added; the CLI's question whether to trust it is answered by the terminal (folder-trust.ts), never shown here.
+// onNewTerminal: a terminal of the owner's own beside this one, for what only the command line can do.
+export function ReadingView({ projectId, terminal, remote = false, autoFocus, active = true, visible = true, handoff, projectPath, onNewTerminal, onError, onOpenLink }: {
+  projectId: string; terminal: ProjectTerminal; remote?: boolean; autoFocus: boolean; active?: boolean; visible?: boolean; handoff?: ReadingHandoff;
+  projectPath?: string; onNewTerminal?: () => void; onError: (message: string) => void; onOpenLink: (target: string) => void;
+}) {
   const readingView = useRef<HTMLDivElement>(null);
   const kind = screenAgent(terminal.agent ?? terminal.readingHistory?.agent);
   const sameMessage = (text: string, draft: string) => matchesDraft(text, draft, kind);
@@ -144,19 +158,22 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     const current = latestMessages.current.cards;
     return current.prompts.some(prompt => current.queuedIds.has(prompt.id) && sameMessage(prompt.text, text));
   };
-  const receivedInput = (text: string) => latestMessages.current.entries.some(entry => entry.role === 'user' && !entry.queued && !entry.cancelled && sameMessage(entry.text ?? '', text));
+  const receivedInput = (text: string) => latestMessages.current.entries.some(entry => entry.role === 'user' && entry.sender?.kind !== 'system'
+    && !entry.queued && !entry.cancelled && sameMessage(entry.text ?? '', text));
   const cancelledInput = (text: string) => latestMessages.current.entries.filter(entry =>
     entry.role === 'user' && entry.undeliveredAt === undefined && exactInput(entry.text ?? '', text)).at(-1)?.cancelled === true;
   const ownInput = (text: string) => latestMessages.current.cards.prompts.some(prompt => !prompt.undelivered && sameMessage(prompt.text, text))
-    || latestMessages.current.entries.some(entry => entry.role === 'user' && entry.undeliveredAt === undefined
+    || latestMessages.current.entries.some(entry => entry.role === 'user' && entry.sender?.kind !== 'system' && entry.undeliveredAt === undefined
       && (sameMessage(entry.text ?? '', text) || sameMessage(entry.original ?? '', text)))
     || ownHistory.texts.some(message => sameMessage(message, text));
   const sendCounter = useRef(0);
   const visibleScreen = useScreen(terminal.id, terminal.sessionId);
   const parsedScreen = useMemo(() => {
     const parsed = parseAgentScreen(kind, visibleScreen?.rows ?? [], visibleScreen?.agentVersion);
-    return { ...parsed, choice: bindApproval(parsed.choice, kind, visibleScreen), inputHint: visibleScreen?.inputHint };
-  }, [kind, visibleScreen]);
+    // The folder question answered by the terminal itself is no choice here: no card, no popup, nothing waits on the owner.
+    const trusting = autoTrusted(kind, parsed.choice, projectPath);
+    return { ...parsed, choice: trusting ? null : bindApproval(parsed.choice, kind, visibleScreen), ...(trusting ? { waiting: null } : {}), inputHint: visibleScreen?.inputHint, trusting };
+  }, [kind, visibleScreen, projectPath]);
   // Readiness outlives this component: a dialog with no input box must still show after a trip to the raw terminal.
   // Rendering only reads it; the effect remembers it.
   const inputShown = cliInputAvailable(kind, visibleScreen?.rows ?? [], visibleScreen?.agentVersion);
@@ -171,13 +188,15 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const idleInput = state.idle;
   const live = terminal.cliActive && !!terminal.sessionId && terminal.status !== 'exited';
   const working = live && state.working;
-  const hasChoice = live && state.waiting;
+  const hasChoice = live && state.waiting && !parsedScreen.trusting;
   const waitingShown = hasChoice;
   const welcomeIsStarting = useWelcomeStarting(terminal.agentStartedAt, screen);
   const choiceVisible = useRef(hasChoice), mounted = useRef(true);
   const choiceHost = useRef<HTMLDivElement>(null), restoreComposer = useRef(false), wasChoice = useRef(false), editingAtChoice = useRef(false);
   const [draft, setDraft] = useState('');
   const [routingNotice, setRoutingNotice] = useState<{ text: string } | null>(null);
+  // What the room's roles say, which the conversation takes between its turns by time (src/features/room).
+  const [roomInserts, setRoomInserts] = useState<readonly FeedInsert[]>([]);
   const routingRequest = useRef(0);
   // Model routing owns /model, /effort and /fast only in conductor mode; until the mode is read it is assumed to.
   const routingOwned = useRef(true);
@@ -264,6 +283,21 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (terminalPopup?.prompt) (implicit ? rearmDialog : dismissDialog)(terminal.id, terminalPopup.prompt);
     cancelSend(); focusAfterPopup.current = restoreFocus; setTerminalPopup(null);
   };
+  // The terminal popup on the owner's word (a button here, or the decision page's): over a waiting prompt it is that
+  // prompt's popup, the way the waiting card opens it; otherwise the live terminal as it is.
+  const openTerminal = () => {
+    if (!terminal.sessionId) return;
+    cancelSend();
+    if (hasChoice && dialogInstance.current) { startDialog(terminal.id, dialogInstance.current, true); setTerminalPopup({ command: '', prompt: dialogInstance.current }); }
+    else setTerminalPopup({ command: '' });
+  };
+  const openRequested = useRef(openTerminal); openRequested.current = openTerminal;
+  useEffect(() => {
+    if (typeof window.addEventListener !== 'function') return;
+    const requested = (event: Event) => { if ((event as CustomEvent<{ terminalId?: string }>).detail?.terminalId === terminal.id) openRequested.current(); };
+    window.addEventListener(SHOW_TERMINAL_EVENT, requested);
+    return () => window.removeEventListener(SHOW_TERMINAL_EVENT, requested);
+  }, [terminal.id]);
   useEffect(() => {
     if (hasChoice || !state.canDeliver || !terminalPopup) return;
     if (terminalPopup.prompt || terminalPopup.untilInputClears && !cliInputDraft(kind, visibleScreen?.rows ?? [], parsedScreen)) closePopup(false, true);
@@ -381,7 +415,9 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const complete = (command: AgentCommand) => {
     caret.current = command.name.length + 1; edit(command.name + ' '); input.current?.focus();
   };
-  const mentions = useMentions({ projectId, draft, input, disabled: inputBlocked || /^\/[^\s]*$/.test(draft), edit, onError });
+  // The members the next message goes to (none: the lead), and the messages sent to members from this terminal's box.
+  const [targets, setTargets] = useState<RoomMember[]>([]), sentSnapshot = () => roomSent(terminal.id), toRoom = useSyncExternalStore(watchRoomSent, sentSnapshot, sentSnapshot);
+  const mentions = useMentions({ projectId, terminalId: terminal.id, draft, input, disabled: inputBlocked || /^\/[^\s]*$/.test(draft), edit, onError, targets, onTargets: setTargets });
   useEffect(() => {
     if (!autoFocus || hasEditingFocus(readingView.current)) return;
     if (choiceVisible.current) { restoreComposer.current = true; (choiceHost.current?.firstElementChild as HTMLElement | null)?.focus(); }
@@ -415,6 +451,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   };
   const send = async (text = draft.trim(), own = true, automatic = false, attempt?: WaitingAttempt, retryId?: string) => {
     if (inputBlocked || !text && !images.length && !serverPictures.current.length) return false;
+    // A message to members never waits on the lead: no outbox, no terminal. A command keeps the marks for the next message.
+    if (own && targets.length && !isTypedCommand(text)) return talk(text);
     const unavailable = blockedCommand(text);
     if (unavailable) { onError(unavailable); return false; }
     if (routeCommand(text, own)) return true;
@@ -436,6 +474,19 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     } catch (error) { if (ownsSend(owner)) onError(String(error)); } finally {
       if (ownsSend(owner)) { sending.current = false; sendingDraft.current = null; directPaste.current = null; setOutbox(messages => [...messages]); }
     }
+  };
+  // Main's room takes a message to members; what it did not take comes back to the box with its marks and quote. Pictures here are already
+  // pasted into the CLI's input, so they can only go to the lead.
+  const talk = async (text: string) => {
+    if (images.length || serverPictures.current.length) { onError(t('图片已贴进终端的输入框，只能随发给总指挥的消息发送。请先移除图片，或去掉 @。')); return false; }
+    const to = targets, quoted = quoteRef.current;
+    edit(''); setTargets([]); holdQuote(null); toBottom();
+    const sent = await sendToRoom({ projectId, terminalId: terminal.id, text: withQuote(quoted?.excerpt, text), targets: to });
+    if (sent.error) onError(sent.error);
+    if (sent.delivered || !mounted.current) return sent.delivered;
+    setDraft(current => current || text); setTargets(current => current.length ? current : to);
+    if (!quoteRef.current) holdQuote(quoted);
+    return false;
   };
   // The message waits in its conversation's outbox, in the order its send began, with the quote it was sent with. The
   // composer and the quote chip let go of it only while they still show it: what the owner wrote or picked since stays.
@@ -816,7 +867,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       const attempt = head.attempt;
       // Absence from history alone proves nothing. Require this attempt's same PTY and a completed, newer parse.
       if (!attempt || native.parsing() || input.epoch !== attempt.epoch || (input.parse ?? 0) <= (attempt.parse ?? 0)) return;
-      const receipt = latestMessages.current.entries.some(entry => entry.role === 'user' && !entry.cancelled && !head.seen?.includes(entry.id)
+      const receipt = latestMessages.current.entries.some(entry => entry.role === 'user' && entry.sender?.kind !== 'system' && !entry.cancelled && !head.seen?.includes(entry.id)
         && Number.isFinite(entry.receivedAt ?? entry.at) && matchesPrompt(head, entry));
       const exact = receiptOnScreen ? !!held && inputMatches(input.rows, head.text) : sameMessage(head.text, held);
       resume = attempt.phase === 'pasted' && attempt.paste?.status === 'accepted' && exact && !receipt;
@@ -974,6 +1025,15 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const handoffImages = [...images.map(image => image.original || image.src), ...serverPictures.current.map(picture => picture.src)].filter(Boolean);
   const awaitingOutbox = outbox.some(message => !message.uncertain);
   const offering = JSON.stringify([draft, handoffImages, unwritten, awaitingOutbox]);
+  // Only a CLI whose screen tells main its facts takes role notices typed into it (src/features/cli-screens: the facet's facts).
+  const roleNoticeSession = !remote && !!screenOf(kind)?.facts && terminal.sessionId;
+  const composerBlocked = !!(draft || quote || attachedCount || leftImages.length || outbox.length || unwritten.length || pending.some(message => message.sending));
+  useLayoutEffect(() => {
+    if (roleNoticeSession) window.agentrix.screenFacts?.(terminal.id, { sessionId: roleNoticeSession, composerBlocked });
+  }, [terminal.id, roleNoticeSession, composerBlocked]);
+  useLayoutEffect(() => {
+    if (roleNoticeSession) return () => window.agentrix.screenFacts?.(terminal.id, { sessionId: roleNoticeSession, composerBlocked: false });
+  }, [terminal.id, roleNoticeSession]);
   useEffect(() => {
     handoff?.offer({ text: draft, images: handoffImages, undelivered: unwritten, ...(awaitingOutbox && { queuedInput: true }) });
   }, [offering, handoff?.offer]);
@@ -1006,13 +1066,15 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // The line and what a round settles into (its result card, the hint after it, the feed's liveness) are display: they follow the
   // held shownWorking, so a half-drawn redraw does not blink them, and a round's result waits out the hold. Notifications and
   // confirmations are the main process's and never read this.
+  // The line speaks as the conversation's turns do: the lead's role and the model's mark, the model of its latest reply (else the one it was started with).
+  const speaker = useLeadSpeaker(projectId, kind, latestModel(entries) ?? terminal.agentSettings?.model ?? null);
   const status = hasChoice && screen.choice?.kind === 'question' ? <div className="reading-status is-waiting" role="status">{t('等待你回答问题')}</div>
     // Without a choice to answer here (one the reading view cannot lay out), the terminal is a click away.
     : hasChoice && state.message != null ? <div className="reading-status is-waiting" role="status"><span>{t('等待你确认：{message}', { message: state.message })}</span>
-      {!screen.choice && <button type="button" className="text-button" onClick={onShowTerminal}>{t('切换到终端')}</button>}</div>
+      {!screen.choice && <button type="button" className="text-button" onClick={openTerminal}>{t('打开终端小窗')}</button>}</div>
     // A role call names its role and task here as in the feed (a wait or stop names only the run, which earlier calls told).
     : shownWorking ? <WorkingLine key={terminal.sessionId} agent={kind}
-      label={terminal.action ? <StepLabel tool={terminal.action} projectId={projectId} steps={steps} /> : t('{agent} 正在思考', { agent })} />
+      label={terminal.action ? <StepLabel tool={terminal.action} projectId={projectId} steps={steps} /> : t('正在思考')} />
     : null;
   // The latest round once it has ended gets its status above the result and its actions under it; nothing while the agent
   // works or waits, and nothing for earlier rounds.
@@ -1027,10 +1089,11 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (prefill && !draft.trim()) { caret.current = prefill.length; edit(prefill); }
     input.current?.focus();
   };
-  const resultStatus = result && <ResultStatus result={result} taskTitle={terminal.taskTitle} onShowTerminal={onShowTerminal} onError={onError} />;
+  const resultStatus = result && <ResultStatus result={result} taskTitle={terminal.taskTitle} />;
   const resultActions = result && <>
     {result.kind === 'code' && <ResultChecks result={result} />}
-    <ResultActions result={result} projectId={projectId} canSend={!inputBlocked && !!terminal.sessionId} onContinue={continueWith} onRetry={() => void send(result.request, false)} onError={onError} />
+    <ResultActions result={result} projectId={projectId} canSend={!inputBlocked && !!terminal.sessionId} onContinue={continueWith} onRetry={() => void send(result.request, false)}
+      onShowTerminal={openTerminal} onError={onError} />
   </>;
   const lastEntry = roundEntries.at(-1);
   const statusInTurn = !!lastEntry && lastEntry.role !== 'user' && pending.every(queued);
@@ -1038,21 +1101,22 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const routeWait = pendingRoute && !failedRoute && <p className="reading-status reading-routing-notice" role="status">{pendingRoutingWords(pendingRoute, t)}</p>;
   const shownPrompts = cards.prompts.filter(prompt => !prompt.undelivered || !undeliveredDismissed(prompt.id) && !outbox.some(message => message.retryOf === prompt.id));
   const showWelcome = !terminal.agentCommand && !entries.length && !shownPrompts.length;
-  const afterFeed = <><PendingPromptEntries prompts={shownPrompts} queued={queued} queuedNote={reasonWords('term.queued_behind_turn')}
+  const afterFeed = <><PendingPromptEntries prompts={shownPrompts} queued={queued} queuedNote={t('已送达，它会在当前工作结束后读到')}
     unconfirmedNote={receiptOnScreen ? reasonWords('term.receipt_missing') : undefined} undelivered={undelivered}
     resendBlocked={inputBlocked || !terminal.sessionId} onResend={resend} onDiscard={discard} />
     {unplacedRoute && <p className="reading-status reading-routing-notice" role="status">{formatRoutingNotice(failedRoute.notice, t)}</p>}
     {!showWelcome && routeWait}
-    {status && !statusInTurn && <TimelineStep at={pending.at(-1)?.at ?? entries.at(-1)?.at} kind="agent" who={agent} state={shownWorking ? 'running' : null} agent={kind} mark={<AgentMark agent={kind} />}>{status}</TimelineStep>}</>;
-  const beforeFeed = terminal.agentCommand ? <AgentCommandRun agent={kind} command={terminal.agentCommand} rows={visibleScreen?.rows ?? []} onShowTerminal={onShowTerminal} />
+    {status && !statusInTurn && <TimelineStep at={pending.at(-1)?.at ?? entries.at(-1)?.at} kind="agent" who={speaker.name} detail={speaker.detail} state={shownWorking ? 'running' : null} agent={kind} mark={speaker.mark}>{status}</TimelineStep>}</>;
+  const beforeFeed = terminal.agentCommand ? <AgentCommandRun agent={kind} command={terminal.agentCommand} rows={visibleScreen?.rows ?? []} onShowTerminal={openTerminal} />
     : showWelcome ? <><ReadingWelcome agent={kind} commands={commands} complete={complete} disabled={inputBlocked} screen={screen} starting={welcomeIsStarting} />{routeWait}</> : <>
     {tail.hasEarlier && <button type="button" className="text-button reading-earlier" disabled={historyPage.loading} onClick={() => void tail.showEarlier()}>{historyPage.paged ? t('显示更早的对话') : t('显示更早的对话（{count}）', { count: tail.earlier })}</button>}
     {historyPage.error && <p role="status">{t(historyPage.error)}</p>}</>;
+  const inserts = useMemo(() => toRoom.length ? withRoomSent(roomInserts, toRoom) : roomInserts, [roomInserts, toRoom]);
   const body = <ConversationDecorations.Provider value={{ start: tail.earlier, status: statusInTurn ? status : null, running: shownWorking, anchor: result?.anchor,
-    beforeResult: resultStatus, afterResult: resultActions, notices,
+    ended: resultStatus, beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions, notices,
     quote: { disabled: inputBlocked ? t('输入框暂时不可用，等它可用后再引用') : null, pick: quoteMessage },
     frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: beforeFeed } }}>
-      <ConversationFeed entries={terminal.agentCommand ? [] : entries} agent={kind} projectId={projectId} live={!settled} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
+      <ConversationFeed entries={terminal.agentCommand ? [] : entries} agent={kind} projectId={projectId} live={!settled} inserts={inserts} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
     </ConversationDecorations.Provider>;
   // The hint, longest first: the box shows the first that fits its width, so a narrow composer gets a short hint instead of a cut-off one.
   // The first is the full hint: when the box shows a shorter one (or none), it is the box's tooltip and accessible description.
@@ -1070,10 +1134,19 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     : hasChoice && !cliDialogShown(kind, visibleScreen?.rows ?? [], parsedScreen) ? 'term.reported_waiting'
     : hasChoice ? 'term.menu_open' : terminalPopup !== null ? 'term.popup_open'
     : leftoverShown || cliInputDraft(kind, visibleScreen?.rows ?? [], parsedScreen) ? 'term.input_has_draft' : 'term.cli_not_ready';
+  const rows = visibleScreen?.rows ?? [];
+  const noticeText = cliNoticeText(agent, { live, unsupported: !!parsedScreen.unsupported,
+    signingIn: live && !inputShown && !hasChoice && !!signInScreen(kind, rows, visibleScreen?.agentVersion, visibleScreen?.columns),
+    atShell: !!terminal.sessionId && !terminal.cliActive && terminal.shellReady && !terminal.agentStarting });
   return <div className="reading-view" data-agent={kind} ref={readingView}>
-    {live && parsedScreen.unsupported && <button type="button" className="text-button" onClick={onShowTerminal}>{t('请到终端里操作')}</button>}
+    {noticeText && <CliNotice text={noticeText} onOpenTerminal={terminal.sessionId ? openTerminal : undefined} onNewTerminal={onNewTerminal} />}
     <div className="reading-scroll-area">
-      <div className="reading-scroll" ref={scroller} tabIndex={0}>{body}</div>
+      <div className="reading-scroll" ref={scroller} tabIndex={0}>
+        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminal.id} session={thread ?? readingSession ?? null} scroller={scroller} held={tail.hasEarlier}
+          onError={onError} onOpenLink={onOpenLink} /></Suspense>
+        {body}
+        <Suspense fallback={null}><RoomLiveSource projectId={projectId} terminalId={terminal.id} onError={onError} onInserts={setRoomInserts} /></Suspense>
+      </div>
       {!stuck && <div className="reading-latest">
         {unseen > 0 && <span className="reading-unseen" role="status">{t('{count} 条新消息', { count: unseen })}</span>}
         <button type="button" className="icon-button reading-jump" title={t('跳到最新消息')} aria-label={t('跳到最新消息')} onClick={() => toBottom('smooth')}><ArrowDown size={18} /></button>
@@ -1111,6 +1184,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     {commandReason && !reasonInPalette && <p className="reading-notice" role="status">{commandReason}</p>}
     <div ref={composer} tabIndex={-1} className="reading-composer" style={terminal.agentCommand ? { display: 'none' } : undefined}>
       <MentionPalette mentions={mentions} />
+      {targets.length > 0 && <MentionTargets targets={targets} onRemove={seat => { setTargets(list => list.filter(member => member.seat !== seat)); input.current?.focus(); }} />}
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{hints[0]}</span>}
       <textarea ref={input} rows={1} disabled={inputBlocked} onPaste={pasteImage} onSelect={mentions.trackCaret} aria-label={t('给 {agent} 的消息', { agent })} {...composerAria(palette, mentions)} placeholder={hint} {...fullHint} value={draft} onChange={event => edit(event.target.value)} onKeyDown={keys}
         onFocus={() => window.agentrix.terminalFocus(terminal.id, false)} />

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { readEnvelope, WIRE_FIELDS } = require('../agents/dispatch-events.cjs');
+const { readEnvelope, validSeat, WIRE_FIELDS } = require('../agents/dispatch-events.cjs');
 
 const MAX_INBOX = 4 * 1024 * 1024;
 const BOARD_FORMAT = 'agentrix.board';
@@ -37,7 +37,16 @@ function controlOf(input, { withdrawal = false } = {}) {
     return { id: value.id, type: 'stop', at: value.at, ...(value.reason ? { reason: value.reason } : {}), ...(value.noResume ? { noResume: true } : {}) };
   }
   if (value.type !== undefined && !(value.type === 'intervention' && !legacy) || !validText(value.text)) throw new Error('插话须为 1 至 4000 个字符。');
-  return { id: value.id, text: value.text, at: value.at };
+  const { room } = value;
+  if (runId(room?.ownerMessageId)) {
+    const { ownerMessageId, images } = room;
+    if (images !== undefined && (!Array.isArray(images) || images.length > 8
+      || images.some(image => typeof image !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(image))
+      || images.reduce((sum, image) => sum + image.length, 0) > MAX_INBOX / 2)) throw new Error('invalid_room_images');
+    return { id: value.id, text: value.text, at: value.at, room: { ownerMessageId, ...(images?.length && { images }) } };
+  }
+  if (room !== undefined && !(runId(room?.runId) && validSeat(room.seat) && typeof room.question === 'boolean')) throw new Error('invalid_room_control');
+  return { id: value.id, text: value.text, at: value.at, ...(room && { room: { runId: room.runId, seat: room.seat, question: room.question } }) };
 }
 
 const boardEntry = entry => ({ ...entry, format: BOARD_FORMAT, version: boardFields.version });
@@ -69,16 +78,37 @@ function inboxFile(team, id, create = false) {
   return file;
 }
 
+const boardSharing = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const boardWait = new Int32Array(new SharedArrayBuffer(4));
+function retryBoardFile(operation) {
+  for (let attempt = 0; ; attempt++) {
+    try { return operation(); }
+    catch (error) {
+      if (attempt >= 10 || !boardSharing.has(error.code)) throw error;
+      const ceiling = Math.min(500, 10 * 2 ** attempt);
+      Atomics.wait(boardWait, 0, 0, ceiling / 2 + Math.random() * ceiling / 2);
+    }
+  }
+}
+
+function writeBoard(board, id, entry) {
+  const temporary = path.join(board, id + '.tmp');
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try { fs.writeFileSync(fd, JSON.stringify(boardEntry(entry)) + '\n'); } finally { fs.closeSync(fd); }
+    retryBoardFile(() => fs.renameSync(temporary, path.join(board, id + '.json')));
+  } catch (error) {
+    retryBoardFile(() => fs.rmSync(temporary, { force: true }));
+    throw error;
+  }
+}
+
 function updateWorker(team, id, patch) {
   const root = fs.realpathSync(team.directory), board = fs.realpathSync(team.board), file = path.join(board, id + '.json');
   if (!inside(root, board) || fs.lstatSync(team.board).isSymbolicLink() || !fs.lstatSync(file).isFile() || !inside(board, fs.realpathSync(file))) throw new Error('工作者收件箱不可用。');
-  const entry = readBoard(fs.readFileSync(file, 'utf8')), temporary = path.join(board, id + '.tmp');
+  const entry = readBoard(fs.readFileSync(file, 'utf8'));
   if (!entry) throw new Error('工作者收件箱不可用。');
-  const fd = fs.openSync(temporary, 'wx', 0o600);
-  try {
-    try { fs.writeFileSync(fd, JSON.stringify(boardEntry({ ...entry, ...patch })) + '\n'); } finally { fs.closeSync(fd); }
-    fs.renameSync(temporary, file);
-  } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+  writeBoard(board, id, { ...entry, ...patch });
 }
 
 // Both producers and the final empty check hold the process-owned lock, including while notify is pending.
@@ -92,13 +122,15 @@ async function queueControl(team, id, input, notify, record) {
     const bytes = Buffer.byteLength(inboxLine(control)), rollbackBytes = Buffer.byteLength(inboxLine(withdrawalOf(control))) + 1;
     if (size + bytes + rollbackBytes > MAX_INBOX) throw new Error('工作者收件箱已满，请稍后再试。');
     if (control.noResume) updateWorker(team, id, { closing: true });
-    try { return await recordControl(id, control, notify, record, file); }
+    const admit = control.room && notify ? () => notify(worker) : notify;
+    try { return await recordControl(id, control, admit, record, file); }
     catch (error) { if (control.noResume) updateWorker(team, id, { closing: false }); throw error; }
   });
 }
 
 async function recordControl(id, control, notify, record, inbox) {
   const { id: messageId, at, type: kind = 'intervention', ...details } = control;
+  if (details.room?.images) delete details.room;
   const save = async fact => {
     try { await record?.(fact); } catch { /* The sender reports a failed audit write and can proceed. */ }
   };
@@ -171,9 +203,12 @@ class RunInbox {
       return accepted;
     });
   }
+  async readyRoom(room, seat) {
+    await this.team.locked(() => updateWorker(this.team, this.id, { room, seat }));
+  }
   async close() {
     await this.team.locked(() => updateWorker(this.team, this.id, { closing: true }));
   }
 }
 
-module.exports = { RunInbox, queueControl, recordControl, controlOf, readBoard, boardEntry, validText, runId, MAX_INBOX, readRows };
+module.exports = { RunInbox, queueControl, recordControl, controlOf, readBoard, boardEntry, writeBoard, validText, runId, MAX_INBOX, readRows };
