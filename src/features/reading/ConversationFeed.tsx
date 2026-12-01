@@ -17,7 +17,7 @@ import { PathText } from './PathText';
 import { useReadingPaths } from './useReadingPaths';
 import { generatedCopies, openReplyLink, replyLinkPath } from './reply-links.ts';
 import { pathTooltip } from './reading-paths';
-import { RoomTo, UserMessage, type MessageEntry } from './PendingPromptEntries';
+import { UserMessage, type MessageEntry } from './PendingPromptEntries';
 import { leadName, userSpeaker } from './user-speaker.ts';
 import { MessageCard } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
@@ -226,14 +226,15 @@ function turnModels(turns: ReturnType<typeof conversationTurns>, known: string |
 }
 
 // Something said outside this conversation that goes into it by time (the room's roles, src/features/room): before the first turn that began after it,
-// else after the last turn; a turn is never split. One older than the shown part waits with the earlier pages. It is no turn, so the latest round stays.
-export type FeedInsert = { key: string; at: number | null; node: ReactNode };
+// else after the last turn; a turn is never split. One older than the shown part waits with the earlier pages, unless the view keeps it (a message not
+// in the conversation yet). It is no turn, so the latest round stays.
+export type FeedInsert = { key: string; at: number | null; node: ReactNode; keep?: boolean };
 function placeInserts(turns: ReturnType<typeof conversationTurns>, inserts: readonly FeedInsert[], earlier: boolean) {
   const times = turns.map(turn => turn.kind === 'user' ? turn.entry.at : turn.kind === 'agent' ? turn.at : null), first = times.find(at => at != null);
   const before = new Map<number, FeedInsert[]>(), after: FeedInsert[] = [];
   for (const insert of [...inserts].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity))) {
     const at = insert.at, index = at == null ? -1 : times.findIndex(time => time != null && time > at);
-    if (earlier && at != null && first != null && at < first) continue;
+    if (earlier && !insert.keep && at != null && first != null && at < first) continue;
     if (index < 0) after.push(insert); else before.set(index, [...before.get(index) ?? [], insert]);
   }
   const drawn = (list: readonly FeedInsert[] = []) => list.map(insert => <Fragment key={`insert:${insert.key}`}>{insert.node}</Fragment>);
@@ -241,10 +242,11 @@ function placeInserts(turns: ReturnType<typeof conversationTurns>, inserts: read
 }
 
 // Who speaks for the main conversation on a line a view draws after the feed (the working line, a native request card): the lead's role and the model's
-// mark as the feed's own turns name it, never the CLI unless no model is known.
+// mark as the feed's own turns name it, never the CLI unless no model is known. lead: the lead's role name (null without a team), whose mark a message
+// to it may begin with.
 export function useLeadSpeaker(projectId: string, agent: AgentProvider, model: string | null) {
-  const speaker = speakerOf(leadName(useTeam(projectId), t), model, adapterOf(agent)!.manifest.label);
-  return { ...speaker, mark: <AgentMark agent={agent} model={model} /> };
+  const lead = leadName(useTeam(projectId), t), speaker = speakerOf(lead, model, adapterOf(agent)!.manifest.label);
+  return { ...speaker, lead, mark: <AgentMark agent={agent} model={model} /> };
 }
 // The model the latest entry that names one spoke with.
 export const latestModel = (entries: readonly ConversationEntry[]) => [...entries].reverse().find(entry => entry.model)?.model ?? null;
@@ -293,7 +295,8 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
           return <TimelineStep key={turn.entry.id} at={turn.entry.at} kind="user" who={who} detail={speaker.detail} latest={index === latestUser} mark={mark}>
             <Message entry={turn.entry} who={who} className={`reading-user${turn.entry.answer ? ' is-answer' : ''}`} onError={onError}>
               {turn.entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
-              {(turn.entry as MessageEntry).to && <RoomTo names={(turn.entry as MessageEntry).to!} />}<UserMessage text={turn.entry.text || ''} images={turn.entry.images} imagesOmitted={(turn.entry as MessageEntry).imagesOmitted} rendered={planner} /></Message>
+              <UserMessage text={turn.entry.text || ''} images={turn.entry.images} imagesOmitted={(turn.entry as MessageEntry).imagesOmitted} rendered={planner}
+                to={(turn.entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} /></Message>
           </TimelineStep>;
         }
         const liveStatus = index === latestAgent ? decorations?.status : null;

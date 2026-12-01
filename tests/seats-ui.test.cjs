@@ -961,7 +961,7 @@ test('agy is grouped with an icon and its models can be assigned to the orchestr
   assert.equal(byAttr(controls, 'data-ultracode', 'architect'), undefined);
 });
 
-test('an agy session is set from the routing key as Codex is: it shows the running lead and opens model routing, whose lead takes agy models and efforts', async t => {
+test('an agy session is set in model routing as Codex is: the lead takes agy models and efforts and the routing key shows the running lead', async t => {
   const installed = { claude: true, agy: true, codex: true }, model = 'gemini-4-neon';
   const models = seatModels.catalog(installed, [...catalog(), ...agyOptions.map(({ value, name }) => ({
     model: workerModelKey(value, 'agy'), label: name, efforts: ['low', 'high'], fast: false,
@@ -972,16 +972,13 @@ test('an agy session is set from the routing key as Codex is: it shows the runni
   byAttr(openMenu(h, 'orchestrator'), 'data-assign', model).props.onClick();
   const lead = openMenu(h, 'orchestrator');
   assert.deepEqual(['low', 'high'].map(effort => !!byAttr(lead, 'data-pop-effort', effort)), [true, true], 'the lead offers the agy model’s own efforts');
-  const opened = [];
-  // The dialog's window stays in place, with the open request recorded, so both mounts tear down on the globals they started with.
-  globalThis.window = { ...globalThis.window, dispatchEvent: event => opened.push(event.detail) };
   const key = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1', sessionId: 's1' }, {});
   key.render();
   await settle();
   const tree = key.render();
   assert.match(textOf(byAttr(tree, 'data-seat', 'orchestrator')), /gemini-4-neonhigh/i, 'the key shows the agy lead the session runs');
-  tree.props.onClick();
-  assert.deepEqual(opened, [{ projectId: 'p1', terminalId: 't1' }], 'the key opens model routing for this terminal');
+  assert.equal(tree.type, 'section', 'the key is a read-only summary');
+  assert.equal(tree.props.onClick, undefined, 'model routing opens from the bottom-left team entry, not the key');
 });
 
 test('an agy orchestration mode saved for a seat is shown as unlisted and keeps its ID', t => {
@@ -1240,17 +1237,19 @@ test('the app seats host opens only when main supplies routing info', async t =>
   assert.deepEqual([dialog.props.projectId, dialog.props.terminalId], ['p1', 't1']);
 });
 
-test('the activity key is one button with a row for each role and opens the scoped dialog', async t => {
-  const window = new EventTarget(), events = [];
+test('the activity key is a read-only summary with a row for each role, its model and setting', async t => {
+  const window = new EventTarget();
   window.agentrix = { routingSeats: async () => seatsInfo() };
-  window.addEventListener('agentrix:open-seats', event => events.push(event.detail));
   globalThis.window = window;
   const props = { projectId: 'p1', terminalId: 't1', sessionId: 's1' };
   const h = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', props);
   assert.equal(h.render(), null);
   await settle();
   const tree = h.render();
-  assert.equal(findAll(tree, node => node.type === 'button').length, 1);
+  assert.equal(tree.type, 'section');
+  assert.equal(tree.props.onClick, undefined, 'the team settings open from the bottom-left entry');
+  assert.equal(findAll(tree, node => node.type === 'button').length, 0);
+  assert.match(tree.props['aria-label'], /Model routing/i);
   const heading = byAttr(tree, 'className', 'activity-card-title activity-routing-title');
   assert.match(textOf(heading), /Model routing/i);
   assert.deepEqual(findAll(tree, node => node.props['data-seat']).map(node => node.props['data-seat']), SEATS);
@@ -1258,8 +1257,6 @@ test('the activity key is one button with a row for each role and opens the scop
   assert.equal(findAll(tree, node => node.props.className === 'activity-routing-row is-unavailable').length, SEATS.length, 'native mode greys every role, the lead too');
   const developer = byAttr(tree, 'data-seat', 'developer');
   assert.deepEqual(developer.props.children.slice(0, 3).map(textOf), ['Developer', 'GPT-6.2-Sol', 'high · Fast']);
-  tree.props.onClick();
-  assert.deepEqual(events, [{ projectId: 'p1', terminalId: 't1' }]);
 });
 
 test('routing rows reduce height before using two columns and expand as usage shrinks', async t => {

@@ -22,7 +22,7 @@ function MentionOption({ item, index, mentions }: { item: MentionItem; index: nu
   const option = { id: mentions.optionId(index), role: 'option', 'aria-selected': mentions.selection === index,
     onMouseDown: (event: { preventDefault(): void }) => event.preventDefault(), onClick: () => mentions.complete(item) };
   if (item.kind === 'member') {
-    const { member } = item, full = !item.lead && mentions.full;
+    const { member } = item, { full } = mentions;
     return <div {...option} className="reading-command reading-member" aria-disabled={full || undefined} title={full ? t('一条消息最多 @ {count} 个角色', { count: MAX_TARGETS }) : undefined}>
       <AgentMark agent={member.agent} model={member.model} /><span>{member.name}</span>
       {member.running.length > 0 && <i className="reading-member-running" role="img" aria-label={t('正在运行')} title={t('正在运行')} />}

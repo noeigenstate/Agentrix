@@ -127,9 +127,30 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   const back = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, long)]);
   const card = html(React.createElement(view.RoomLiveItem, { item: back[0], projectId: 'p', terminalId: 't', onError() {} }));
   assert.match(card, /改动 3 个文件<i[^>]*>·<\/i><span class="has-failed">检查通过 5 失败 1<\/span>/, 'only the failed checks are red');
-  assert.match(card, /room-handback-summary"/, 'folded to a few lines');
+  assert.match(card, /room-handback-summary is-folded"/, 'folded to a few lines');
   assert.match(card, /展开/);
   assert.match(card, /打开分屏/);
+});
+
+test('a handback, a question and the roles’ talk are laid out as Markdown, never as one plain paragraph; a long handback folds and opens whole', () => {
+  const summary = ['## 前端改动摘要', '- 改了 `<section>`', '- 第二条', '- 第三条'].join('\n'), ask = ['## 选哪种？', '- `<section>`'].join('\n');
+  const md = text => `<div class="md">${text.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>`;
+  const draw = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
+  const back = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, summary)])[0]);
+  assert.ok(back.includes(`<div class="room-handback-summary is-folded">${md(summary)}</div>`), 'the summary goes to Markdown whole, folded');
+  assert.doesNotMatch(back, /<p[^>]*>## 前端改动摘要/, 'no raw heading in a paragraph');
+  const short = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '**已完成**')])[0]);
+  assert.ok(short.includes(`<div class="room-handback-summary">${md('**已完成**')}</div>`), 'a short summary is not folded');
+  const asked = { ...question('run-f', 'frontend', 3), blocks: [{ kind: 'role-question', runId: 'run-f', text: ask, awaiting: 'owner' }] };
+  const card = draw(live.liveItems([dispatch('run-f', 'frontend', 'waiting'), asked])[0]);
+  assert.ok(card.includes(`<div class="room-question-body">${md(ask)}</div>`), 'the question goes to Markdown');
+  assert.doesNotMatch(card, /<p>## 选哪种/, 'no raw question in a paragraph');
+  const css = readCss('src/features/room/room-live.css');
+  assertRule(css, '.room-handback-summary.is-folded', { 'max-height': '4.8em', overflow: 'hidden' });
+  assertRule(css, '.room-talk-line', { display: 'flex' });
+  const tsx = source('src/features/room/RoomLive.tsx');
+  assert.match(tsx, /<b>\{t\('问'\)\}<\/b><Markdown text=\{talk\.question\} \/>/, 'the talk’s question goes to Markdown');
+  assert.match(tsx, /talk\.answer === null \? <p className="is-quiet">\{t\('还没有回答'\)\}<\/p> : <Markdown text=\{talk\.answer\} \/>/, 'an answer goes to Markdown');
 });
 
 test('the talk line reads "前端 问 后端 · 2 条", and an owner-reply quotes the owner above its words', () => {
@@ -155,7 +176,9 @@ test('the owner’s message to a role says whom it went to (→ 前端), and the
   assert.deepEqual(say.map(item => [item.key, item.to, item.imagesOmitted]), [['s:room:m1', ['frontend', 'backend', null], true], ['s:room:m2', ['backend'], true]],
     'a run is named by its seat; pictures alone still say something');
   const bubble = html(React.createElement(view.RoomLiveItem, { item: say[0], projectId: 'p', terminalId: 't', onError() {} }));
-  assert.match(bubble, /reading-room-to">→ 前端、后端、角色<\/small>.*reading-user-quote.*上一句.*按钮用什么颜色？/s);
+  const marks = names => names.map(name => `<span class="reading-room-mark">@${name}</span>`).join(' ');
+  assert.match(bubble, new RegExp(`reading-user-quote.*上一句.*<p class="is-folded"><span class="reading-room-to">${marks(['前端', '后端', '角色'])}</span> 按钮用什么颜色？</p>`, 's'),
+    'the quote above, then "@前端 @后端 @角色" before the words in one paragraph');
   assert.match(bubble, /图片已省略，文字仍然保留。/);
   const keys = sent => live.withoutSent(items, sent).map(item => item.key);
   assert.deepEqual(keys([{ messageId: 'm1', text: 'x' }]).filter(key => key.startsWith('s:room:m')), ['s:room:m2'], 'main’s record id is the message’s');
@@ -188,6 +211,34 @@ test('the conversation takes the room’s items between its turns by time, befor
     React.createElement(ConversationFeed, { entries: feedEntries, agent: 'claude', projectId: 'p', live: false, onError() {}, inserts: [marker('older', 2), marker('newer', 7)] })));
   assert.doesNotMatch(earlier, />older</, 'an item older than the shown part waits with the earlier pages');
   assert.match(earlier, />newer</);
+});
+
+// A message sent to the lead while it worked waits in its queue (17:33); the owner then @-mentions 测试 (17:34) and 测试 answers (17:35). The waiting
+// message is placed by when it was sent, as the room's items are, so it stays above what was said after it; the working line stays last.
+test('a message queued while the lead works stays above what came after it: 17:33 before 17:34 @测试 and its answer, the working line last', () => {
+  const { PendingPromptEntries, withRoomSent } = load('src/features/reading/PendingPromptEntries.tsx');
+  const clock = minute => new Date(2026, 10, 30, 17, minute).getTime();
+  const entries = [{ id: 'u1', at: clock(30), role: 'user', text: '先做登录页', sender: { kind: 'owner' } },
+    { id: 'a1', at: clock(31), role: 'assistant', text: '正在做登录页。', model: 'claude-opus-5-5' }];
+  const waiting = at => ({ id: `q${at}`, role: 'user', text: '@总指挥 顺便加个记住我', at: clock(at), sending: false });
+  // As both views make them: one insert per waiting message, kept out of the earlier pages.
+  const pending = prompt => ({ key: `pending:${prompt.id}`, at: prompt.at, keep: true,
+    node: React.createElement(PendingPromptEntries, { prompts: [prompt], queued: () => true, lead: '总指挥' }) });
+  const answer = live.liveItems([{ ...entry('s:room:reply:t1', 0, role('tester', 'run-t'), { kind: 'text', text: '登录测试全部通过。' }), at: clock(35) }]);
+  const room = withRoomSent(answer.map(item => ({ key: item.key, at: item.at, node: React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }) })),
+    [{ id: 'r1', messageId: 'm1', at: clock(34), text: '跑一下登录测试', to: ['测试'], state: 'answered', deliveries: [{ name: '测试', status: 'delivered' }] }]);
+  const drawn = (inserts, start = 0) => renderToStaticMarkup(React.createElement(ConversationDecorations.Provider, { value: { ...decorations, start, anchor: undefined, running: true } },
+    React.createElement(ConversationFeed, { entries, agent: 'claude', projectId: 'p', live: true, onError() {}, inserts }, React.createElement('p', { className: 'after-feed' }, '正在思考'))));
+  // The view hands the room's items first and the waiting messages after them; the time alone decides.
+  const html = drawn([...room, pending(waiting(33))]);
+  const order = [...html.matchAll(/先做登录页|正在做登录页|顺便加个记住我|跑一下登录测试|登录测试全部通过|正在思考/g)].map(match => match[0]);
+  assert.deepEqual(order, ['先做登录页', '正在做登录页', '顺便加个记住我', '跑一下登录测试', '登录测试全部通过', '正在思考']);
+  assert.match(html, /reading-pending is-queued"><p class="is-folded"><span class="reading-room-to"><span class="reading-room-mark">@总指挥<\/span><\/span> 顺便加个记住我<\/p>/,
+    'the lead’s mark the box showed is drawn as a mark before the words');
+  assert.match(html, /<span class="reading-room-mark">@测试<\/span><\/span> 跑一下登录测试/);
+  // With earlier pages not shown, a waiting message older than the shown part is still drawn: it may need the owner. A room item that old waits with them.
+  const paged = drawn([{ ...marker('older-room', 0), at: clock(29) }, pending(waiting(29))], 1);
+  assert.match(paged, /顺便加个记住我/); assert.doesNotMatch(paged, />older-room</);
 });
 
 test('an entry the history above the switch line draws is left to it: the live items never draw it a second time', () => {

@@ -3,6 +3,7 @@
 // and the message box's own helpers: the memory of what was sent (↑ ↓), the command list (/) and the @ list (team members and files), with the
 // marks of the members a message goes to and its bubble.
 export { AgentMark, TimelineStep } from './Timeline';
+export { Markdown } from './Markdown';
 export { PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type MessageEntry } from './PendingPromptEntries';
 export { pastedPicture } from './image-input';
 export { ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
@@ -17,4 +18,4 @@ export { isCommandDraft, useCommandPalette } from './useCommandPalette';
 export { commandList, composerAria } from './CommandList';
 export { useMentions } from './useMentions';
 export { MentionPalette, MentionTargets } from './MentionPalette';
-export { roomSent, sendToRoom, watchRoomSent, type RoomSent } from './room-mentions.ts';
+export { leadMarked, roomSent, sendToRoom, watchRoomSent, type MentionTarget, type RoomSent } from './room-mentions.ts';

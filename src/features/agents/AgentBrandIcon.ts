@@ -1,10 +1,10 @@
-import { createElement, useSyncExternalStore } from 'react';
+import { createElement, useId, useSyncExternalStore } from 'react';
 import { currentTheme, subscribeTheme } from '../../shared/themes.ts';
 import marks from '../../../assets/brands/official-marks.json' with { type: 'json' };
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { modelBrand } from '../../shared/speaker.ts';
 
-// Official SVG paths, copied without redrawing. OpenAI and Claude source attribution lives with the assets.
+// Official SVG paths, copied without redrawing. OpenAI, Claude and Antigravity source attribution lives with the assets.
 // Keep this JSX-free so the source-only reading UI tests can import it through Node's TypeScript support.
 type BrandIconProps = { size?: number };
 
@@ -26,19 +26,27 @@ export function ClaudeLogo({ size = 16 }: BrandIconProps = {}) {
   }, createElement('path', { d: marks.claude.path, fill: marks.claude.fill }));
 }
 
-// Google Antigravity Press Assets: the One Color and White icons share this path.
-// Google Antigravity and its logo are trademarks of Google.
-const antigravityPath = 'M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125'
-  + 'C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062'
-  + 'C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z';
+// Google Antigravity: the official colour icon (antigravity.google favicon), the same in every theme. Its outline is the
+// press-asset path at 112/180 scale. Google Antigravity and its logo are trademarks of Google.
+const agy = marks.antigravity;
+// Each colour layer: an ellipse or path with its official attributes, blurred inside its official filter region.
+const agyLayers: { shape: string; region: number[]; blur: number; [attribute: string]: unknown }[] = agy.layers;
 
 export function AntigravityLogo({ size = 16 }: BrandIconProps = {}) {
-  const theme = useSyncExternalStore(subscribeTheme, currentTheme, currentTheme);
+  // Ids per icon: with one shared id, the other icons' colours vanish when the icon that defines it unmounts or hides.
+  const id = `agy${useId().replace(/[^\w-]/g, '')}`, mask = `${id}-mask`, [x, y, width, height] = agy.mask;
   return createElement('svg', {
     className: 'agent-brand-icon agent-brand-agy', width: size, height: size,
-    viewBox: '0 0 180 180', preserveAspectRatio: 'xMidYMid meet',
-    fill: theme === 'light' ? '#202124' : '#ffffff', 'aria-hidden': true, focusable: false,
-  }, createElement('path', { d: antigravityPath }));
+    viewBox: agy.viewBox, preserveAspectRatio: 'xMidYMid meet', fill: 'none', 'aria-hidden': true, focusable: false,
+  },
+  createElement('path', { d: agy.path, fill: agy.fill }),
+  createElement('mask', { id: mask, style: { maskType: 'alpha' }, maskUnits: 'userSpaceOnUse', x, y, width, height },
+    createElement('path', { d: agy.path, fill: 'black' })),
+  createElement('g', { mask: `url(#${mask})` }, agyLayers.map(({ shape, region: _region, blur: _blur, ...shapeProps }, index) =>
+    createElement('g', { key: index, filter: `url(#${id}-blur${index})` }, createElement(shape, shapeProps)))),
+  createElement('defs', null, agyLayers.map(({ region: [x, y, width, height], blur }, index) => createElement('filter', {
+    key: index, id: `${id}-blur${index}`, x, y, width, height, filterUnits: 'userSpaceOnUse', colorInterpolationFilters: 'sRGB',
+  }, createElement('feGaussianBlur', { stdDeviation: blur })))));
 }
 
 export const roleBrandIcons: Partial<Record<string, typeof AntigravityLogo>> = { agy: AntigravityLogo };

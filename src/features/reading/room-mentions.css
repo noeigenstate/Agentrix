@@ -15,5 +15,5 @@
 .reading-mention-target > button:hover { background: var(--bg-hover); color: var(--text-1); }
 .reading-mention-target > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
-/* Whom your message went to, small above its words. */
-.reading-room-to { display: block; margin-bottom: 4px; font-size: calc(11px * var(--reading-text)); color: var(--text-3); }
+/* Whom your message went to, "@后端 @前端" at the start of its words as the box showed them: the same size, a light accent, one paragraph. */
+.reading-room-mark { color: var(--accent); font-weight: 500; }

@@ -15,7 +15,7 @@ import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { openSplit } from '../agents/subagent-splits';
 import { AssistantReply, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, ReplyQuote, RoomTo, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
+import { AgentMark, Markdown, ReplyQuote, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
 import { withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type TalkItem } from './room-live';
 import { historyShown, subscribeShown } from './room-shown';
 import { useRoomLive } from './useRoomLive';
@@ -60,18 +60,18 @@ function RunLine({ item, name, terminalId }: { item: RunItem; name: string; term
 function Question({ item, terminalId }: { item: RunItem; terminalId: string }) {
   const { text, awaiting } = item.question!.block;
   return <div className={`room-question is-${awaiting}`} role="note">
-    <p>{text}</p>
+    <div className="room-question-body"><Markdown text={text} /></div>
     {awaiting === 'owner' ? <button type="button" className="button small" onClick={() => openRun(terminalId, item.runId)}>{t('去回答')}</button>
       : <span className="room-question-wait">{t('等总指挥回答')}</span>}
   </div>;
 }
 
-// A handback folds to its first lines until 展开 (the summary is main's opening of the answer, 600 characters at most); its whole work is in its split.
+// A handback (Markdown) folds to its first lines until 展开 (the summary is main's opening of the answer, 600 characters at most); its whole work is in its split.
 function Handback({ item, terminalId }: { item: RunItem; terminalId: string }) {
   const { summary, changedFiles, checks, needsDecision } = item.handback!.block, [open, setOpen] = useState(false);
   const long = summary.split('\n').length > 3 || summary.length > 180;
   return <div className="room-handback">
-    {summary && <p className={`room-handback-summary${open ? ' is-open' : ''}`}>{summary}</p>}
+    {summary && <div className={`room-handback-summary${long && !open ? ' is-folded' : ''}`}><Markdown text={summary} /></div>}
     <p className="room-handback-facts">{t('改动 {files} 个文件', { files: changedFiles })}<Dot />
       <span className={checks.failed ? 'has-failed' : undefined}>{t('检查通过 {passed} 失败 {failed}', checks)}</span>
       {needsDecision > 0 && <><Dot />{t('{count} 件事待总指挥决定', { count: needsDecision })}</>}</p>
@@ -102,20 +102,20 @@ function TalkEntry({ item, projectId }: { item: TalkItem; projectId: string }) {
     <button type="button" className="room-talk-head" aria-expanded={open} onClick={() => setOpen(!open)}>
       <span>{words}</span>{open ? <CaretUp size={12} aria-hidden="true" /> : <CaretDown size={12} aria-hidden="true" />}</button>
     {open && <ul className="room-talk-list">{item.talks.map(talk => <li key={talk.askId}>
-      <p><b>{t('问')}</b>{talk.question}</p><p className={talk.answer === null ? 'is-quiet' : undefined}><b>{t('答')}</b>{talk.answer ?? t('还没有回答')}</p>
+      <div className="room-talk-line"><b>{t('问')}</b><Markdown text={talk.question} /></div>
+      <div className="room-talk-line"><b>{t('答')}</b>{talk.answer === null ? <p className="is-quiet">{t('还没有回答')}</p> : <Markdown text={talk.answer} />}</div>
     </li>)}</ul>}
   </TimelineStep>;
 }
 
-// The owner's words to a role (whom they went to above them, then its quote, words and pictures as a sent bubble shows them), and a role's words in the
+// The owner's words to a role (its quote, then whom they went to as @marks before its words, and pictures, as a sent bubble shows them), and a role's words in the
 // room: its answer to the owner under the quote of what it answers.
 function SayEntry({ item, projectId, onError }: { item: SayItem; projectId: string; onError: (message: string) => void }) {
   const team = useTeam(projectId), speaker = item.speaker;
   const owner = speaker.kind === 'owner';
   if (speaker.kind !== 'agent') return <TimelineStep at={item.at} kind="user" who={t(owner ? '你' : '来源未确认的输入')} mark={owner ? <UserAvatar /> : <Robot size={18} />}>
     <div className="reading-user room-said" data-reading-entry={item.key}>
-      <RoomTo names={item.to.map(seat => nameOf(team, seat))} />
-      <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} />
+      <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} to={item.to.map(seat => nameOf(team, seat))} />
     </div>
   </TimelineStep>;
   const name = nameOf(team, speaker.seatId, speaker), model = verified(speaker), agent: AgentProvider = speaker.agent ?? 'claude';

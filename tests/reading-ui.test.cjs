@@ -347,10 +347,18 @@ test('welcome without a banner settles to the agent name and parsed status witho
   assert.match(withModel, /Opus 5\.5/); assert.match(withModel, /high/); assert.doesNotMatch(withModel, /Starting…|loading-spinner/);
 });
 
+// The messages not in the conversation yet are the feed's inserts, one card each, placed by time (ReadingView): the tests read them as one card holding
+// every one of them, after the feed, and as an empty card when there is none.
+function pendingCard(feed) {
+  const cards = (feed.props.inserts ?? []).filter(insert => insert.key.startsWith('pending:')).map(insert => insert.node);
+  if (!cards.length) return React.createElement(function PendingPromptEntries() { return null; }, { prompts: [], queued: () => false, undelivered: () => false });
+  return React.createElement(cards[0].type, { ...cards[0].props, prompts: cards.flatMap(card => card.props.prompts) });
+}
 function elements(node) {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!React.isValidElement(node)) return [];
-  return [node, ...elements(node.props.children)];
+  const own = [node, ...elements(node.props.children)];
+  return node.props.inserts ? [...own, pendingCard(node)] : own;
 }
 
 const composerRows = (agent, activity = 'idle', draft = '') => [
@@ -928,6 +936,29 @@ for (const agent of ['claude', 'codex']) {
     assert.equal(elements(h.tree()).find(element => element.type?.name === 'QuoteChip').props.quote.excerpt, 'earlier reply');
     mention.onTargets([]); h.render(); h.edit('/status'); h.edit('to the lead'); h.press('Enter'); await h.tick(0);
     assert.deepEqual([talks.length, h.pasted.map(item => item.text)], [2, ['> earlier reply\n\nto the lead']], 'without a mark it goes to the lead as before');
+  });
+
+  test(agent + ': @总指挥 goes the lead’s own way and never to main’s room; with a role it goes both ways at once', async t => {
+    let mention, answer = { ok: true, value: { messageId: 'm2', deliveries: [{ target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' }] } };
+    const h = workingComposerHarness(t, agent, { './useMentions': { useMentions: options => { mention = options; return { open: false, keys: () => false }; } } });
+    const talks = [], errors = [], person = (seat, name, extra) => ({ seat, name, model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription', ...extra });
+    const lead = person('lead', '总指挥', { lead: true }), backend = person('backend', '后端');
+    h.props.onError = message => errors.push(message); h.props.terminal.id = 'room-lead-' + agent; h.render();
+    window.agentrix.room = { send: async (...args) => { talks.push(args); return answer; } };
+    const marks = () => mention.targets.map(target => target.seat);
+    mention.onTargets([lead]); h.render();
+    assert.deepEqual(elements(h.tree()).find(element => element.props.onRemove && element.props.targets)?.props.targets, [lead], 'the lead’s mark is drawn');
+    h.edit('to you'); h.press('Enter'); await h.tick(0);
+    assert.deepEqual([talks, h.pasted.map(item => item.text), h.node.value, marks()], [[], ['@总指挥 to you'], '', []],
+      'only the lead: typed into its terminal with its mark before the words, as the box showed it; the mark gone');
+
+    answer = { ok: false, error: 'room closed' };
+    mention.onTargets([lead, backend]); h.render();
+    h.edit('both of you'); h.press('Enter'); await h.tick(0); await h.tick(1000);
+    assert.deepEqual(talks.map(args => args[2]), [{ text: 'both of you', images: undefined, targets: [{ seat: 'backend' }] }], 'the room gets the role, never the lead');
+    // Typed into the terminal, or waiting in its outbox (Claude's keeps it there until the CLI shows it received).
+    assert.deepEqual([[...new Set([...h.pasted.map(item => item.text), ...outboxTexts(h)])], h.node.value, marks(), errors],
+      [['@总指挥 to you', '@总指挥 both of you'], '', [], ['room closed']], 'the lead took it, so nothing comes back to the box; the refusal is said');
   });
 
   for (const retain of [false, true]) test(`${agent}: a queued message with ${retain ? 'retained' : 'cleared'} CLI input never retries automatically and survives the next idle send`, async t => {
@@ -2108,7 +2139,8 @@ test('Claude assistant text renders between tool calls as transcript blocks arri
 test('real Claude queue records render without an echo and promote once in producer order', t => {
   const { ConversationLog, claudeConversation } = require('../electron/conversation.cjs');
   const log = new ConversationLog(), timestamp = '2026-10-17T01:00:00Z';
-  log.put(readingEntry('active', 'assistant', 0, { text: 'active reply' }));
+  // The reply in hand began before the message queued behind it: the conversation places a waiting message by when it was sent.
+  log.put({ ...readingEntry('active', 'assistant', 0, { text: 'active reply' }), at: Date.parse(timestamp) - 60_000 });
   claudeConversation(log, { type: 'queue-operation', operation: 'enqueue', timestamp, content: 'QUEUED_FROM_TERMINAL' });
   const { state, render } = readingHarness(t, log.list);
   state.terminal.agent = 'claude'; state.terminal.codexActivity = 'working';

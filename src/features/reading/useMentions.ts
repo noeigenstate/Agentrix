@@ -3,7 +3,7 @@ import type { MentionFile } from '../../shared/types';
 import type { RoomMember } from '../../shared/room-types.ts';
 import { t } from '../../shared/i18n';
 import { insertMention, mentionToken } from './mention-tokens';
-import { MAX_TARGETS, memberMatches, requestedTargets, ROOM_MENTION_EVENT, roomTalk, withoutMention, type MentionRequest } from './room-mentions.ts';
+import { MAX_TARGETS, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention, type MentionRequest, type MentionTarget } from './room-mentions.ts';
 
 export type MentionItem = { kind: 'member'; member: RoomMember; lead: boolean } | { kind: 'file'; file: MentionFile };
 type Report = { readonly current: (message: string) => void };
@@ -55,8 +55,8 @@ function useFileSearch(key: string, search: boolean, projectId: string, query: s
 // newest message, add and toggle read the team and change one mark (three at most, refused in the list's own words). The words in the
 // box stay as they are, nothing is sent, and the box takes the focus.
 function useMentionRequests({ projectId, terminalId, input, targets, onTargets, onError, reveal }: {
-  projectId: string; terminalId: string; input: RefObject<HTMLTextAreaElement | null>; targets: readonly RoomMember[];
-  onTargets: (targets: RoomMember[]) => void; onError: (message: string) => void; reveal?: () => void;
+  projectId: string; terminalId: string; input: RefObject<HTMLTextAreaElement | null>; targets: readonly MentionTarget[];
+  onTargets: (targets: MentionTarget[]) => void; onError: (message: string) => void; reveal?: () => void;
 }) {
   const latest = useRef({ targets, onTargets, onError, reveal });
   latest.current = { targets, onTargets, onError, reveal };
@@ -88,7 +88,7 @@ function useMentionRequests({ projectId, terminalId, input, targets, onTargets, 
 // Where the project has a team, "@" lists only its members and searches no file; reveal shows the newest message.
 export function useMentions({ projectId, terminalId, draft, input, disabled, edit, onError, targets, onTargets, reveal }: {
   projectId: string; terminalId: string; draft: string; input: RefObject<HTMLTextAreaElement | null>; disabled: boolean;
-  edit: (draft: string) => void; onError: (message: string) => void; targets: readonly RoomMember[]; onTargets: (targets: RoomMember[]) => void;
+  edit: (draft: string) => void; onError: (message: string) => void; targets: readonly MentionTarget[]; onTargets: (targets: MentionTarget[]) => void;
   reveal?: () => void;
 }) {
   const [position, setPosition] = useState({ start: 0, end: 0 });
@@ -131,13 +131,13 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
   const listId = `reading-mentions-${instance}`;
   const optionId = (index: number) => `${listId}-${index}`;
   useEffect(() => { if (open) input.current?.parentElement?.querySelector(`[id="${optionId(selection)}"]`)?.scrollIntoView({ block: 'nearest' }); }, [open, selection, items]);
-  // A member leaves the "@…" word out of the words and becomes a mark; the lead is no mark (@ the lead is @ nobody), and a fourth is none.
+  // A member, the lead included, leaves the "@…" word out of the words and becomes a mark; a fourth is none.
   const complete = (item: MentionItem) => {
     if (!token) return;
-    if (item.kind === 'member' && !item.lead && full) return;
+    if (item.kind === 'member' && full) return;
     const next = item.kind === 'file' ? insertMention(draft, token, item.file) : withoutMention(draft, token);
     setFolder(item.kind === 'file' && item.file.kind === 'dir' ? { projectId, start: token.start, prefix: item.file.path + '/' } : null);
-    if (item.kind === 'member' && !item.lead) onTargets([...targets, item.member]);
+    if (item.kind === 'member') onTargets([...targets, mentionTarget(item)]);
     pendingCaret.current = next.caret; setDismissed(null); edit(next.draft); input.current?.focus();
   };
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -158,5 +158,6 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
     }
     return false;
   };
-  return { open, items, files, full, loading, searchesFiles, query, selection, listId, optionId, complete, keys, trackCaret };
+  // addressed: whether the lead is marked, and the marked roles main's room takes (it refuses the lead's seat).
+  return { open, items, files, full, loading, searchesFiles, query, selection, listId, optionId, complete, keys, trackCaret, addressed: splitTargets(targets) };
 }

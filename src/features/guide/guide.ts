@@ -3,12 +3,16 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "群成员目录", text: "展开项目后的左边栏改成聊天软件式的群成员目录：顶部置顶项目群聊，下方常驻总指挥和全部团队成员，一眼看清谁在等你确认、谁在干活、谁待命可聊。", group: "new", highlight: true },
-  { title: "顶栏精简", text: "去掉闲置的决策页，顶栏改为「总览 / 工作台」，左栏去掉多余的返回和收起栏，直接以「Project: 项目名」加文件夹按钮开头；本地直开文件管理器，SSH 弹出类 SFTP 远程浏览与下载窗口。", group: "new" },
-  { title: "干净对话", text: "屏蔽内部自查和系统唤醒消息不再冒充你发言，@ 角色气泡稳定保留目标标记，@ 下拉框只列群成员，回复引用精简为「我：原话」，子角色生图也能在房间直接显示。", group: "new" },
-  { title: "后台盯 CI", text: "盯远端 GitHub CI 改为后台静默守望，跑完后只唤醒总指挥汇报一次，不再每隔几分钟自查刷屏。", group: "new" },
-  { title: "界面去噪", text: "去掉输入框上方的长回合提示、右上角切换成功提示以及 Antigravity 的本轮和本次对话用量行，只保留真正需要关注的信息。", group: "new" },
-  { title: "稳定修复", text: "修好 Antigravity 写角色编辑已有文件被误拒的问题，补齐旧版占位任务交回并按真实原因提示记录保存状态。", group: "new" },
+  { title: "对话更自然", text: "支持直接 @总指挥（单发或与其他角色同发），气泡按输入原样内联显示「@角色 内容」，不再另起「→ 角色」一行；角色的交回摘要、提问和角色之间的问答按 Markdown 排版显示标题、列表和代码。", group: "new", highlight: true },
+  { title: "严格按时序", text: "总指挥忙碌时排队的发送消息按实际发出时间留在原位，不再被挤到后来 @ 角色的对话下方。", group: "new" },
+  { title: "官方彩标", text: "Antigravity 图标恢复官方彩色渐变版本，深浅主题一致清晰。", group: "new" },
+  { title: "右栏精简", text: "右侧活动栏的「模型路由」改为纯状态一览，去掉多余箭头与重复入口，配置统一在左下角「团队与模型」打开。", group: "new" },
+  { title: "群成员目录", text: "展开项目后的左边栏改成聊天软件式的群成员目录：顶部置顶项目群聊，下方常驻总指挥和全部团队成员，一眼看清谁在等你确认、谁在干活、谁待命可聊。" },
+  { title: "顶栏精简", text: "去掉闲置的决策页，顶栏改为「总览 / 工作台」，左栏去掉多余的返回和收起栏，直接以「Project: 项目名」加文件夹按钮开头；本地直开文件管理器，SSH 弹出类 SFTP 远程浏览与下载窗口。" },
+  { title: "干净对话", text: "屏蔽内部自查和系统唤醒消息不再冒充你发言，@ 角色气泡稳定保留目标标记，@ 下拉框只列群成员，回复引用精简为「我：原话」，子角色生图也能在房间直接显示。" },
+  { title: "后台盯 CI", text: "盯远端 GitHub CI 改为后台静默守望，跑完后只唤醒总指挥汇报一次，不再每隔几分钟自查刷屏。" },
+  { title: "界面去噪", text: "去掉输入框上方的长回合提示、右上角切换成功提示以及 Antigravity 的本轮和本次对话用量行，只保留真正需要关注的信息。" },
+  { title: "稳定修复", text: "修好 Antigravity 写角色编辑已有文件被误拒的问题，补齐旧版占位任务交回并按真实原因提示记录保存状态。" },
   { title: "一个房间", text: "对话界面只有一个：总指挥和各个角色都在里面发言，换了总指挥的 CLI，之前的对话仍留在上方。" },
   { title: "@ 角色", text: "在输入框里输入 @ 选一个角色直接对它说话，它边干活边回答你，总指挥正在回复时也能发。" },
   { title: "角色发言", text: "总指挥的派发、角色的提问、交回的结论和角色之间的问答出现在对话里，发言者显示角色名和模型标志。" },

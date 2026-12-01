@@ -19,7 +19,7 @@ The team chart offers the scope's team preset (普通软件 / 游戏开发, save
 
 ## Interface
 - `SeatsHost` (`src/features/agents/SeatsHost.tsx`) — handles scoped routing requests and opens the dialog. App mounts it through ActivityPane's re-export.
-- `RoutingKeyCard` (`src/features/agents/RoutingKeyCard.tsx`) — shows the current routing summary and opens the scoped dialog from ActivityPane.
+- `RoutingKeyCard` (`src/features/agents/RoutingKeyCard.tsx`) — a read-only summary in ActivityPane of each role's model and setting; the dialog opens from the Team and models entry at the bottom left, not from this card.
 - `roleGroups` (`src/features/agents/routing-seats.ts`) — `callSeatRole`, `modelRow`, `roleGroups`, `routeVerdict` and `shortLabel` support the Agent tab's role groups and labels.
 - `roleIconOf` (`src/shared/routing-role-icons.ts`) — a role's mark by its id, the person for a custom role; the Agent tab draws it before each role group's name.
 

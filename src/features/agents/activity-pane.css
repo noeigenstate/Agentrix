@@ -225,15 +225,11 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .subagent-background-tail { flex: 1; min-height: 0; margin: 0; padding: 16px; overflow: auto; color: var(--text-1); font: 12px/18px var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--border-hover) transparent; }
 .subagent-background-tail:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 
-/* The section lines up with the usage heading and shares the pane's row hover. */
-.activity-routing-key {
-  flex: none; display: grid; gap: 8px; min-width: 0; min-height: 32px;
-  padding: 4px 8px; margin: 4px -8px 0; border: 0; border-radius: 8px;
-  background: none; color: var(--flow-ink); font: inherit; text-align: start; cursor: pointer;
+/* A read-only card like the usage card above it; its 8px title gap overrides the pane's 4px card gap. */
+.activity-card.activity-routing-key {
+  display: grid; gap: 8px; min-height: 32px; padding: 4px 0 4px; margin-top: 4px; color: var(--flow-ink);
 }
-.activity-routing-key:is(:hover, :active) { background: var(--bg-hover); }
-.activity-routing-key:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.activity-routing-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.activity-routing-title { display: flex; align-items: center; gap: 8px; }
 .activity-routing-title [data-routing-pending] { margin-inline-start: auto; color: var(--warning); font-size: 14px; }
 .activity-routing-rows {
   --routing-label-width: 88px; --routing-row-height: 28px;

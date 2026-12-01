@@ -4222,5 +4222,13 @@
   "界面去噪": "Less noise",
   "去掉输入框上方的长回合提示、右上角切换成功提示以及 Antigravity 的本轮和本次对话用量行，只保留真正需要关注的信息。": "The long-turn hint above the input box, the switch-succeeded notice in the top right and Antigravity’s “This round” and “This conversation” usage rows are gone, leaving only what needs your attention.",
   "稳定修复": "Stability fixes",
-  "修好 Antigravity 写角色编辑已有文件被误拒的问题，补齐旧版占位任务交回并按真实原因提示记录保存状态。": "Antigravity roles that write files are no longer wrongly refused when editing existing files, placeholder tasks from older versions are handed back properly, and the record-saving status now names the real cause."
+  "修好 Antigravity 写角色编辑已有文件被误拒的问题，补齐旧版占位任务交回并按真实原因提示记录保存状态。": "Antigravity roles that write files are no longer wrongly refused when editing existing files, placeholder tasks from older versions are handed back properly, and the record-saving status now names the real cause.",
+  "对话更自然": "More natural conversation",
+  "支持直接 @总指挥（单发或与其他角色同发），气泡按输入原样内联显示「@角色 内容」，不再另起「→ 角色」一行；角色的交回摘要、提问和角色之间的问答按 Markdown 排版显示标题、列表和代码。": "You can now @ the Orchestrator Agent directly, on its own or together with other roles, and a bubble shows “@role message” inline just as you typed it, instead of a separate “→ role” line; a role’s handback summary, its questions and the talk between roles are laid out as Markdown, with headings, lists and code.",
+  "严格按时序": "Strict time order",
+  "总指挥忙碌时排队的发送消息按实际发出时间留在原位，不再被挤到后来 @ 角色的对话下方。": "Messages queued while the Orchestrator Agent is busy stay where they were sent, by their actual send time, instead of being pushed below conversations with roles you @-mentioned later.",
+  "官方彩标": "Official color logo",
+  "Antigravity 图标恢复官方彩色渐变版本，深浅主题一致清晰。": "The Antigravity icon is back to its official color gradient, equally clear in the light and dark themes.",
+  "右栏精简": "Leaner right panel",
+  "右侧活动栏的「模型路由」改为纯状态一览，去掉多余箭头与重复入口，配置统一在左下角「团队与模型」打开。": "Model routing in the right activity panel is now a status overview only, without the extra arrows and duplicate entry points; set it up from “Team & models” in the bottom-left corner."
 }

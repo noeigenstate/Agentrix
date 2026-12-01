@@ -107,6 +107,12 @@ function taskList(member: Member, now: number, open: ReturnType<typeof useSplits
 
 type Actions = { mention: (member: Member, action: 'add' | 'toggle') => void; menu: (member: Member, event: MouseEvent | KeyboardEvent) => void };
 
+// The hover @: marks the member in the room's composer, or takes its mark away.
+function MentionButton({ member, act }: { member: Member; act: Actions }) {
+  const label = t('在房间里 @ {role}', { role: member.name });
+  return <button type="button" className="icon-button" aria-label={label} title={label} onClick={() => act.mention(member, 'toggle')}><At size={14} /></button>;
+}
+
 // A team member's card and what a click does: parallel work unfolds its list (opening the one call that waits for the owner), a single call in
 // progress or a fresh reply opens its split, and an idle member gets an @ in the composer.
 function MemberCard({ member, info, now, open, labels, unfolded, onUnfold, act, projectId }: {
@@ -125,8 +131,7 @@ function MemberCard({ member, info, now, open, labels, unfolded, onUnfold, act, 
   };
   const preview = memberPreview(member, info), word = t(STATUS_WORDS[member.status]);
   const actions = <>
-    {!member.temporary && <button type="button" className="icon-button" aria-label={t('在房间里 @ {role}', { role: member.name })}
-      title={t('在房间里 @ {role}', { role: member.name })} onClick={() => act.mention(member, 'toggle')}><At size={14} /></button>}
+    {!member.temporary && <MentionButton member={member} act={act} />}
     {split && <button type="button" className="icon-button" aria-pressed={opened} aria-label={t('打开 {role} 的工作分屏', { role: member.name })}
       title={t('打开工作分屏')} onClick={() => { markSeen(projectId, member); toggleSplit(split.terminalId, split.item.id); }}><SquareSplitHorizontal size={14} /></button>}
   </>;
@@ -140,8 +145,11 @@ function MemberCard({ member, info, now, open, labels, unfolded, onUnfold, act, 
   </Card>;
 }
 
-// The Orchestrator's card, always first: the only part of the tab that follows the terminal's screen, so a frame redraws it alone.
-function LeadCard({ terminal, now, onOpen }: { terminal: ProjectTerminal | undefined; now: number; onOpen: () => void }) {
+// The Orchestrator's card, always first: the only part of the tab that follows the terminal's screen, so a frame redraws it alone. Once the team's
+// lead seat is known it has the hover @ and the menu, like any member.
+function LeadCard({ terminal, now, onOpen, seat, act }: {
+  terminal: ProjectTerminal | undefined; now: number; onOpen: () => void; seat: Member | null; act: Actions;
+}) {
   const turn = useMainTurn(terminal);
   const usage = terminal?.agentUsage, settings = terminal?.agentSettings, model = usage?.model || settings?.model || null;
   const name = model ? modelName(model) : null;
@@ -159,7 +167,8 @@ function LeadCard({ terminal, now, onOpen }: { terminal: ProjectTerminal | undef
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t('点击回到项目群聊')].filter(Boolean).join('\n');
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
   return <Card avatar={<Mark size={20} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
-    label={[t('总指挥'), t(STATUS_WORDS[status]), preview].join('，')} onOpen={onOpen} />;
+    label={[t('总指挥'), t(STATUS_WORDS[status]), preview].join('，')} onOpen={onOpen}
+    onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && <MentionButton member={seat} act={act} />} />;
 }
 
 // The group chat: the room's newest news (a question, a handback, a failure), else what the Orchestrator does.
@@ -252,6 +261,9 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
       setMenu({ seat: member.seat, ...point, opener: target.querySelector('button') ?? target });
     },
   };
+  // The Orchestrator as the @ and the menu know it: its seat and name, and no split of its own.
+  const leadSeat: Member | null = info?.lead
+    ? { seat: info.lead, name: t('总指挥'), temporary: false, status: 'idle', unread: false, active: [], finished: null, order: -1 } : null;
   const closeMenu = (refocus: boolean) => { if (refocus) menu?.opener?.focus(); setMenu(null); };
   const unfold = (seat: string) => setUnfolded(current => { const next = new Set(current); if (!next.delete(seat)) next.add(seat); return next; });
   const news = latestNews(members, t) ?? leadNews(lead), projectKey = sources[0]?.id ?? projectId, recentOpen = isFinishedOpen(projectKey);
@@ -260,7 +272,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
       <h3 id={`team-members-${projectId}`}>{t('团队成员 ({count})', { count: members.filter(member => !member.temporary).length + 1 })}</h3>
       <ul className="team-directory-list">
-        <LeadCard terminal={lead} now={now} onOpen={() => void toRoom()} />
+        <LeadCard terminal={lead} now={now} onOpen={() => void toRoom()} seat={leadSeat} act={act} />
         {members.map(member => <MemberCard key={member.seat} member={member} info={info} now={now} open={open} labels={labels} projectId={projectId}
           unfolded={unfolded.has(member.seat)} onUnfold={() => unfold(member.seat)} act={act} />)}
       </ul>
@@ -272,6 +284,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
         {recent.map(entry => entry.call ? callItem({ row: entry.call, open, now, label: labels }) : backgroundItem({ row: entry.background!, open, now, label: labels }))}</Fold>}
       <TeamButton projectId={projectId} terminalId={lead?.id} info={info} />
     </div>
-    {menu && <MemberMenu menu={menu} member={members.find(member => member.seat === menu.seat)} onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
+    {menu && <MemberMenu menu={menu} member={menu.seat === leadSeat?.seat ? leadSeat : members.find(member => member.seat === menu.seat)}
+      onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
   </div>;
 }

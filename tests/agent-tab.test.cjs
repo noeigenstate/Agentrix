@@ -200,6 +200,15 @@ test('working members open their split, idle members ask for an @, and the group
   assert.deepEqual(mentions(), [{ projectId: 'click', action: 'add', seat: 'product' }], 'an idle member asks for an @; nothing is sent');
   view.button('在房间里 @ 产品').props.onClick(); await settled();
   assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'toggle', seat: 'product' }, 'the hover @ toggles it');
+  view.button('在房间里 @ 总指挥').props.onClick(); await settled();
+  assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'toggle', seat: 'lead' }, 'the Orchestrator’s hover @ toggles its mark by the lead seat');
+  const leadCard = view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith('总指挥'));
+  leadCard.props.onContextMenu({ preventDefault() {}, clientX: 4, clientY: 4, currentTarget: { getBoundingClientRect: () => ({}), querySelector: () => null } });
+  const items = view.nodes().filter(node => node.props?.role === 'menuitem');
+  assert.deepEqual(items.map(node => node.props.disabled), [false, true, undefined], 'its menu: @ it, no split of its own, configure its model');
+  items[0].props.onClick(); await settled();
+  assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'add', seat: 'lead' }, '在房间里 @ 它 marks the Orchestrator');
+  assert.equal(view.nodes().some(node => node.props?.role === 'menuitem'), false, 'the menu closes');
   assert.equal(view.state.shown, 0, 'no preview open: the room is not asked for');
   view.room().props.onClick(); await settled();
   assert.deepEqual([splits.getSplits(), mentions().at(-1), view.state.shown], [[], { projectId: 'click', action: 'clear' }, 1],

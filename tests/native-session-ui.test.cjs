@@ -700,7 +700,7 @@ test('events become the reading view’s entries: your message and pictures, the
     ev('item.upsert', { kind: 'command', status: 'completed', content: { command: 'npm test', exitCode: 1, durationMs: 1500, output: 'boom' } }, { itemId: 'k2' }),
     ev('item.upsert', { kind: 'file-change', status: 'completed', content: { name: 'Edit', input: '{"file_path":"src/b.ts"}' } }, { itemId: 'f2' }),
   ]).model;
-  const entries = nativeEntries(model, { c1: ['data:image/png;base64,AAAA'] });
+  const entries = nativeEntries(model, [{ id: 'c1', text: '', images: ['data:image/png;base64,AAAA'], at: 0 }]);
   assert.deepEqual(entries.map(entry => [entry.role, entry.id]), [['user', 'u1'], ['tool', 'k1'], ['tool', 'f1'], ['assistant', 'm1'], ['tool', 't1'], ['tool', 't2'], ['tool', 'k2'], ['tool', 'f2']],
     'a thinking summary, the plan and the round’s diff are not part of the reading view’s conversation');
   const by = id => entries.find(entry => entry.id === id);
@@ -791,7 +791,7 @@ test('a drawn picture, the owner’s pictures and the note for omitted ones beco
     ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '', generated: { path: '/p/generated_images/a.png', prompt: 'a red fox' }, images: ['data:image/jpeg;base64,BBBB'] } }, { itemId: 'g1', occurredAtMs: 444 }),
     ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '', generated: { path: '/p/generated_images/b.png', prompt: 'no thumbnail' }, images: [] } }, { itemId: 'g2' }),
   ]).model;
-  const entries = nativeEntries(model, { u2: ['data:image/png;base64,CCCC'] }), by = id => entries.find(entry => entry.id === id);
+  const entries = nativeEntries(model, [{ id: 'u2', text: 'and this one', images: ['data:image/png;base64,CCCC'], at: 0 }]), by = id => entries.find(entry => entry.id === id);
   assert.deepEqual(entries.map(entry => [entry.id, entry.at]), [['u1', 111], ['u2', 222], ['u3', 333], ['g1', 444]], 'the record’s own time, the time heard when it gave none; a drawing with no picture to show is no entry');
   assert.deepEqual([by('u1').images, by('u1').imagesOmitted], [['data:image/png;base64,AAAA'], undefined]);
   assert.deepEqual([by('u2').images, by('u2').imagesOmitted], [['data:image/png;base64,CCCC'], undefined], 'the pictures this window still holds are shown, and then nothing was omitted');
@@ -974,7 +974,10 @@ function sessionView(events, bridge, base = {}) {
     // The result window the view shows (props: state, onClose, onRefresh) and the note after a setting was changed.
     panel: () => find(node => node.type === NativePanel)?.props, toasts: () => elements(tree()).filter(node => node.type === NativeToast).map(node => node.props.text),
     voice: () => { tree(); return voice; }, voiceButton: () => find(node => node.type === VoiceButton)?.props,
-    prompts: () => find(node => node.type === parts.PendingPromptEntries).props, decorations: () => find(node => node.props?.value?.frame).props.value, feed: () => find(node => node.type === feed.ConversationFeed).props,
+    prompts: () => {
+      const shown = (find(node => node.type === feed.ConversationFeed).props.inserts ?? []).map(insert => insert.node).filter(node => node?.type === parts.PendingPromptEntries);
+      return shown.length ? { ...shown[0].props, prompts: shown.flatMap(node => node.props.prompts) } : { prompts: [] };
+    }, decorations: () => find(node => node.props?.value?.frame).props.value, feed: () => find(node => node.type === feed.ConversationFeed).props,
     type: value => box().props.onChange({ target: { value } }),
     press: (init = {}) => { const prevented = []; box().props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault: () => prevented.push(true), stopPropagation() {}, ...init }); return prevented.length; },
     done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; },
@@ -1087,7 +1090,23 @@ test('Enter sends the trimmed message at once and shows it as sending until the 
     assert.deepEqual(view.feed().entries.map(entry => [entry.role, entry.text]), [['user', 'hello']]);
     view.show(echo('queued'));
     assert.deepEqual([view.prompts().prompts.length, view.prompts().queued(view.prompts().prompts[0]), view.feed().entries.length], [1, true, 0], 'held in the runtime’s queue it waits, as a queued message does in the reading view');
+    const [waiting] = view.feed().inserts, [prompt] = view.prompts().prompts;
+    assert.deepEqual([waiting.key, waiting.at, waiting.keep], [`pending:${id}`, prompt.at, true], 'it is an insert of the feed, placed by when it was sent, never after what came later');
   } finally { view.done(); }
+});
+
+// A message the runtime held in its queue is delivered later, its record perhaps stamped then: the time it left this box decides its place, pending
+// and once in the conversation, so a message sent at 17:33 never drops below a 17:34 @ to a role.
+test('a message the runtime queued keeps the time it was sent from here, pending and once delivered; a message sent elsewhere keeps its record’s time', () => {
+  const { nativeEntries, nativePending } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
+  const user = status => [ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'later', clientMessageId: 'c1' } }, { itemId: 'c1', occurredAtMs: 5000 }),
+    ev('input.receipt', { clientMessageId: 'c1', status })];
+  const sent = [{ id: 'c1', text: 'later', at: 1000 }];
+  assert.equal(nativePending(applyEvents(emptyModel(), user('queued')).model, sent).prompts[0].at, 1000, 'waiting, it stands where it was sent');
+  const delivered = applyEvents(emptyModel(), user('consumed')).model;
+  assert.deepEqual(nativeEntries(delivered, sent).map(entry => [entry.id, entry.at]), [['c1', 1000]], 'delivered, it stays there');
+  assert.deepEqual(nativeEntries(delivered).map(entry => entry.at), [5000], 'one not sent from here keeps its record’s time');
+  assert.equal(nativeEntries(delivered, [{ ...sent[0], at: 9000 }])[0].at, 5000, 'the earlier of the two');
 });
 
 test('a picture pasted or dropped joins the next message, and pictures alone can be sent; what the runtime would refuse is refused first, with the reason', async () => {
@@ -1433,6 +1452,37 @@ test('@ a member in the native box: the mark goes with the words to main’s roo
   } finally { view.done(); }
 });
 
+test('@总指挥 in the native box: alone it goes the lead’s way and never to main’s room; with a role it goes both ways; when neither takes it all comes back', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sends = [], talks = [];
+  let answer = delivered('backend'), took = { ok: true, value: {} };
+  const view = sessionView(ev => [ev('session.state', { state: 'running', reason: null })], { send: async (...args) => { sends.push(args); return took; } },
+    { room: { members: async () => ({ ok: true, value: TEAM }), send: async (...args) => { talks.push(args); return answer; } } });
+  globalThis.window.agentrix.findFiles = async () => ({ ok: true, value: [] });
+  const marks = () => view.find(node => node.type === view.parts.MentionTargets)?.props.targets.map(target => target.seat);
+  const pick = async name => {
+    view.box().props.ref.current = caretAt(name.length + 1); view.type(`@${name}`); view.tree();
+    t.mock.timers.tick(100); await settle(); keyIn(view, 'Enter'); view.tree();
+  };
+  try {
+    await pick('总');
+    assert.deepEqual([marks(), view.box().props.value], [['lead'], ''], 'the lead is a mark, not words');
+    view.type('to you'); view.press(); await settle(); view.tree();
+    assert.deepEqual([talks, sends.map(args => args[3]), marks(), view.box().props.value], [[], ['@总指挥 to you'], undefined, ''],
+      'only the lead: its own way with its mark before the words, as the box showed it; the mark gone from the box');
+    await pick('总'); await pick('后');
+    assert.deepEqual(marks(), ['lead', 'backend']);
+    view.type('both of you'); view.press(); await settle(); view.tree();
+    assert.deepEqual(talks.map(args => args[2]), [{ text: 'both of you', images: undefined, targets: [{ seat: 'backend' }] }], 'the room gets the role, never the lead');
+    assert.deepEqual([sends.map(args => args[3]), marks(), view.box().props.value], [['@总指挥 to you', '@总指挥 both of you'], undefined, ''],
+      'the lead’s words carry its mark only; the room’s carry none');
+
+    answer = { ok: false, error: '房间暂时不可用' }; took = { ok: false, error: '会话不可用' };
+    await pick('总'); await pick('后'); view.type('lost'); view.press(); await settle(); view.tree();
+    assert.deepEqual([talks.length, sends.length, view.box().props.value, marks()], [2, 3, 'lost', ['lead', 'backend']], 'neither took it: the words and both marks come back');
+  } finally { view.done(); }
+});
+
 // The team list beside the conversation (agentrix:room-mention) marks members in its own project's box only; the words stay and nothing is sent.
 test('the team list marks a member in the native box of its own project: add, toggle, three at most, clear shows the newest; the words stay', async () => {
   const sends = [], talks = [], team = [...TEAM, member('review', '审查'), member('test', '测试')];
@@ -1448,8 +1498,11 @@ test('the team list marks a member in the native box of its own project: add, to
     await ask({ projectId: 'p1', action: 'add', seat: 'backend' });
     assert.deepEqual([marks(), view.box().props.value, focused], [['backend'], 'half a thought', 2], 'added once, the words kept, the box focused');
     await ask({ projectId: 'other', action: 'add', seat: 'frontend' });
+    assert.deepEqual(marks(), ['backend'], 'another project’s request changes nothing');
     await ask({ projectId: 'p1', action: 'toggle', seat: 'lead' });
-    assert.deepEqual(marks(), ['backend'], 'another project’s request and the lead change nothing');
+    assert.deepEqual(marks(), ['backend', 'lead'], 'the lead is marked like any member');
+    await ask({ projectId: 'p1', action: 'toggle', seat: 'lead' });
+    assert.deepEqual(marks(), ['backend'], 'and toggled away');
     for (const seat of ['frontend', 'review']) await ask({ projectId: 'p1', action: 'toggle', seat });
     await ask({ projectId: 'p1', action: 'add', seat: 'test' });
     assert.deepEqual(marks(), ['backend', 'frontend', 'review'], 'three at most');

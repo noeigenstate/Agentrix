@@ -88,19 +88,56 @@ test('Codex follows the selected theme while keeping its official geometry', t =
   assert.match(renderToStaticMarkup(React.createElement(CodexLogo)), /color="#ffffff"/);
 });
 
-test('Antigravity uses the same official monochrome path in both themes', t => {
+// The press-asset One Color / White icon path in its 0 0 180 180 box (the mark Agentrix drew before the colour icon).
+const pressAssetPath = 'M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125'
+  + 'C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062'
+  + 'C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z';
+const numbers = text => text.match(/-?\d+(?:\.\d+)?/g).map(Number);
+
+test('Antigravity keeps the official colour favicon geometry and the press-asset outline', () => {
+  const agy = marks.antigravity, svg = asset('antigravity-color.svg');
+  assert.equal(crypto.createHash('sha256').update(svg).digest('hex'), agy.svgSha256);
+  assert.equal(crypto.createHash('sha256').update(pressAssetPath).digest('hex'), 'cbc9e89e57b6ec9d4a155a53e84b722edc8f4ffcf9e33f6765bbd04cbca77422');
+  const text = svg.toString();
+  assert.ok(text.includes(`<path d="${agy.path}" fill="${agy.fill}"/>`));
+  for (const { shape, region, blur, ...props } of agy.layers) {
+    assert.ok(text.includes(`<${shape} ${Object.entries(props).map(([key, value]) => `${key}="${value}"`).join(' ')}/>`), props.fill);
+    assert.ok(text.includes(`x="${region[0]}" y="${region[1]}" width="${region[2]}" height="${region[3]}"`));
+    assert.ok(text.includes(`stdDeviation="${blur}"`));
+  }
+  assert.equal(agy.source, 'https://antigravity.google/favicon.svg');
+  assert.match(agy.attribution, /trademarks/);
+  // Same outline: the favicon path is the press-asset path scaled by 112/180, and the viewBox frames the same square.
+  const [left, top, side] = numbers(agy.viewBox), scale = side / 180, from = numbers(pressAssetPath), to = numbers(agy.path);
+  assert.equal(to.length, from.length);
+  to.forEach((value, at) => assert.ok(Math.abs(value - (at % 2 ? top : left) - from[at] * scale) < 0.01, `point ${at}`));
+});
+
+test('Antigravity renders in colour with ids no other icon shares, in every theme', t => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
   t.after(() => { if (descriptor) Object.defineProperty(globalThis, 'document', descriptor); else delete globalThis.document; });
   globalThis.document = { documentElement: { dataset: {} } };
   assert.equal(brandIconOf('agy'), AntigravityLogo);
-  for (const [theme, ink] of [['light', '#202124'], ['mono', '#ffffff']]) {
+  for (const theme of ['light', 'mono']) {
     document.documentElement.dataset.theme = theme;
-    const html = renderToStaticMarkup(React.createElement(AntigravityLogo));
-    const mark = geometry(html);
-    assert.equal(mark.viewBox, '0 0 180 180');
-    assert.equal(crypto.createHash('sha256').update(mark.path).digest('hex'), 'cbc9e89e57b6ec9d4a155a53e84b722edc8f4ffcf9e33f6765bbd04cbca77422');
-    assert.match(html, new RegExp(`fill="${ink}"`));
-    assert.doesNotMatch(html, /<(?:image|script|foreignObject)|(?:href|src)=/);
+    const one = React.createElement(AntigravityLogo, { size: 22 });
+    const html = renderToStaticMarkup(React.createElement(React.Fragment, null, one, React.createElement(AntigravityLogo), one));
+    const icons = html.split('</svg>').filter(Boolean);
+    assert.equal(icons.length, 3);
+    for (const icon of icons) {
+      assert.deepEqual(geometry(icon), { viewBox: marks.antigravity.viewBox, path: marks.antigravity.path });
+      for (const colour of ['#3186FF', '#FC413D', '#FFE432', '#00B95C', '#FBBC04']) assert.ok(icon.includes(`fill="${colour}"`), colour);
+      assert.doesNotMatch(icon, /fill="#(?:202124|ffffff|000000)"/i);
+      assert.match(icon, /style="mask-type:alpha"/);
+      assert.doesNotMatch(icon, /<(?:image|script|foreignObject)|(?:href|src)=/);
+      // Every url(#…) points at an id defined inside the same icon.
+      const ids = [...icon.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
+      assert.equal(ids.length, 1 + marks.antigravity.layers.length);
+      assert.deepEqual([...new Set([...icon.matchAll(/url\(#([^)]+)\)/g)].map(match => match[1]))].sort(), [...ids].sort());
+      for (const id of ids) assert.match(id, /^[\w-]+$/);
+    }
+    const all = [...html.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
+    assert.equal(new Set(all).size, all.length, 'ids repeat across icons');
   }
 });
 

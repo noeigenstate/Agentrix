@@ -14,9 +14,9 @@ import { roleOf, roleRuns } from '../../shared/role-steps.ts';
 import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
-import { commandList, composerAria, isCommandDraft, latestResult, MentionPalette, MentionTargets, pastedPicture, PendingPromptEntries, QuoteChip, quoteExcerpt,
+import { commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, MentionTargets, pastedPicture, PendingPromptEntries, QuoteChip, quoteExcerpt,
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, TimelineStep, useCommandPalette, useComposerHistory, useMentions,
-  useStickToBottom, UserImages, withQuote, WorkingLine, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
+  useStickToBottom, UserImages, withQuote, WorkingLine, type MentionTarget, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
 import type { RoomMember } from '../../shared/room-types.ts';
 import { nativeBridge, type NativePendingInput, type SwitchState } from './native-bridge.ts';
 import type { Handoff } from './draft-handoff.ts';
@@ -68,7 +68,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: () => edit(''), restore: words => setText(current => current || words), onError: setError });
   const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, over = isOver(model);
   const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
-  const entries = useMemo(() => nativeEntries(model, Object.fromEntries(sent.flatMap(message => message.images?.length ? [[message.id, message.images]] : []))), [model, sent]);
+  const entries = useMemo(() => nativeEntries(model, sent), [model, sent]);
   const pending = useMemo(() => nativePending(model, sent, discarded), [model, sent, discarded]);
   const shownHints = open ? hints() : [locked ? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : t('会话已结束，不能再发消息')];
   const hint = useFittingHint(box, shownHints) || shownHints.at(-1)!, hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
@@ -87,7 +87,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); box.current?.focus(); }, send: () => void send(), close: actions.close });
   const edit = (value: string) => { setText(value); palette.dismiss(false); recall.forget(); actions.forget(); };
   // The members the next message goes to (none: the lead), and the messages sent to members from this terminal's box.
-  const [targets, setTargets] = useState<RoomMember[]>([]);
+  const [targets, setTargets] = useState<MentionTarget[]>([]);
   const mentions = useMentions({ projectId, terminalId, draft: text, input: box, disabled: !open || isCommandDraft(text), edit, onError: setError, targets, onTargets: setTargets,
     reveal: () => toBottom() });
 
@@ -124,25 +124,26 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (!result.ok) { setSent(list => list.filter(message => message.id !== id)); setError(result.error); }
     return result.ok;
   };
-  // The box empties at once and takes the words back if the main process refuses them, unless something new was typed meanwhile. Pictures alone are a message too.
+  // The box empties at once. The lead gets the message when nobody or @总指挥 is marked (then with "@总指挥 " before the words, as the box showed them),
+  // and the marked roles get it through main's room at once, even while the lead works; each way goes on its own. When neither took it, the words,
+  // pictures, quote and marks come back, unless something new was put there meanwhile. Pictures alone are a message too.
   const send = async () => {
     const value = text.trim(), pictures = carried, quoted = quote;
     if (!(value || pictures.length) || !open) return;
     const action = composerAction(value, kind);
     if (action) { void actions.run(action, value); return; }
-    edit(''); setCarried([]); setQuote(null);
-    if (targets.length) { void talk(value, pictures, quoted); return; }
-    if (!await post(withQuote(quoted?.excerpt, value), pictures)) { setText(current => current || value); setCarried(current => current.length ? current : pictures); setQuote(current => current ?? quoted); }
-  };
-  // A message to members goes to main's room at once, even while the lead works; what main did not take comes back to the box.
-  const talk = async (value: string, pictures: string[], quoted: MessageQuote | null) => {
-    const to = targets;
-    setTargets([]);
-    const sent = await sendToRoom({ projectId, terminalId, text: withQuote(quoted?.excerpt, value), images: pictures, targets: to });
-    setError(sent.error);
-    if (sent.delivered) return;
+    const to = targets, { lead, roles } = mentions.addressed, words = withQuote(quoted?.excerpt, value);
+    const marked = withQuote(quoted?.excerpt, leadMarked(to.find(target => target.lead)?.name, value));
+    edit(''); setCarried([]); setQuote(null); setTargets([]); setError(null);
+    const [led, talked] = await Promise.all([lead || !roles.length ? post(marked, pictures) : false, roles.length ? talk(words, pictures, roles) : false]);
+    if (led || talked) return;
     setText(current => current || value); setCarried(current => current.length ? current : pictures); setQuote(current => current ?? quoted);
     setTargets(current => current.length ? current : to);
+  };
+  const talk = async (words: string, pictures: string[], roles: readonly RoomMember[]) => {
+    const sent = await sendToRoom({ projectId, terminalId, text: words, images: pictures, targets: roles });
+    if (sent.error) setError(sent.error);
+    return sent.delivered;
   };
   const voiceInput = useRef({ open, edit });
   voiceInput.current = { open, edit };
@@ -242,9 +243,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const lastUser = entries.map(entry => entry.role).lastIndexOf('user'), replies = entries.slice(lastUser + 1).flatMap(entry => entry.role === 'assistant' ? [entry.text] : []);
   const noticeText = notice && !noticeTold(model.limits?.notice, [why, ...replies]) ? notice.text : null, noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
+  // The messages not in the conversation yet go between its turns by the time they were sent, with the room's items; the working line and the tail stay last.
+  const inserts = [...roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, node: <PendingPromptEntries prompts={[message]}
+    queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} onResend={prompt => void resend(prompt)} onDiscard={discard}
+    queuedNote={queuedNote(identity.transport)} lead={speaker.lead} onSendNow={() => void stop()}
+    sendNow={prompt => oneMessagePerTurn(identity.transport) && working && open && prompt.id === nextQueued(pending)} /> }))];
   const afterFeed = <>
-    <PendingPromptEntries prompts={pending.prompts} queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} onResend={prompt => void resend(prompt)} onDiscard={discard}
-      queuedNote={queuedNote(identity.transport)} sendNow={prompt => oneMessagePerTurn(identity.transport) && working && open && prompt.id === nextQueued(pending)} onSendNow={() => void stop()} />
     {status && !statusInTurn && <TimelineStep at={pending.prompts.at(-1)?.at ?? last?.at} kind="agent" who={speaker.name} detail={speaker.detail} state={working ? 'running' : null} agent={kind} mark={speaker.mark}>{status}</TimelineStep>}
     {(switchLine(change) || errorLine || noticeLine || checkNotice || model.requests.length > 0 || asksChoice(change)) && <div className="native-tail">
       <SwitchLine state={change} />
@@ -264,7 +268,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
           beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions,
           quote: { disabled: open ? null : t('输入框暂时不可用，等它可用后再引用'), pick: quoteMessage },
           frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: null } }}>
-          <ConversationFeed entries={entries} agent={kind} projectId={projectId} live={!settled} inserts={roomInserts} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
+          <ConversationFeed entries={entries} agent={kind} projectId={projectId} live={!settled} inserts={inserts} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
         </ConversationDecorations.Provider>
         <Suspense fallback={null}><RoomLiveSource projectId={projectId} terminalId={terminalId} onError={onError} onInserts={setRoomInserts} /></Suspense>
       </div>

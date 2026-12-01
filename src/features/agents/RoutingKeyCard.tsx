@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { CaretRight, Hammer, Lightning } from '@phosphor-icons/react';
+import { Hammer, Lightning } from '@phosphor-icons/react';
 import type { SeatId, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
-import { modelLabel, openSeats, routingRoleName } from '../../shared/routing-command.ts';
+import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { displayedSeat } from './routing-seats';
 
 export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats, leadWorking }: {
@@ -56,10 +56,10 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   const working = t('正在工作');
   const fast = t('快速');
   const title = t('模型路由'), badge = pending ? t('路由文件待确认') : '';
-  return <button type="button" className="activity-routing-key" aria-label={badge ? `${title} · ${badge}` : title} aria-haspopup="dialog"
-    aria-description={workingRoles.length ? [working, ...workingRoles.map(titleOf)].join(' · ') : undefined}
-    onClick={() => openSeats({ projectId, terminalId })}>
-    <span className="activity-card-title activity-routing-title">{title}{badge && <span data-routing-pending>{badge}</span>}<CaretRight size={14} aria-hidden="true" /></span>
+  // Read-only summary: the team settings open from the Team and models entry at the bottom left.
+  return <section className="activity-card activity-routing-key" aria-label={badge ? `${title} · ${badge}` : title}
+    aria-description={workingRoles.length ? [working, ...workingRoles.map(titleOf)].join(' · ') : undefined}>
+    <span className="activity-card-title activity-routing-title">{title}{badge && <span data-routing-pending>{badge}</span>}</span>
     <span ref={rowsRef} className="activity-routing-rows">{roles.map(role => {
       const seat = displayedSeat(info, role.id);
       const name = titleOf(role), effort = seat?.effort ?? '—';
@@ -78,5 +78,5 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
         </span>
       </span>;
     })}</span>
-  </button>;
+  </section>;
 }

@@ -1,13 +1,30 @@
 // "@" in a message box names team members as well as files: the lead and the roles main lists come first, the files after. A member picked
-// becomes a mark beside the words; a message with marks goes to main's room (window.agentrix.room.send) at once, whatever the lead is doing,
-// and shows as the owner's bubble with whom it went to and main's receipt. A message without marks goes the box's own way to the lead.
-// Pure, without React, so both message boxes and their tests share it.
+// becomes a mark beside the words; the roles marked get the message through main's room (window.agentrix.room.send) at once, whatever the
+// lead is doing, and it shows as the owner's bubble with whom it went to and main's receipt. A message without marks, or with the lead's,
+// goes the box's own way to the lead as well. Pure, without React, so both message boxes and their tests share it.
 import type { RoomDeliveryStatus, RoomMember, RoomTalkApi, RoomTarget } from '../../shared/room-types.ts';
 
 export const MAX_TARGETS = 3;
 
-// The lead is the first member main lists; @ the lead is the same as @ nobody.
+// The lead is the first member main lists. Its mark carries lead, because main's room refuses the lead's seat: it goes the box's own way.
 export type MemberMatch = { member: RoomMember; lead: boolean };
+export type MentionTarget = RoomMember & { lead?: true };
+export const mentionTarget = ({ member, lead }: MemberMatch): MentionTarget => lead ? { ...member, lead } : member;
+
+// Whether the lead is marked, and the roles main's room takes.
+export function splitTargets(targets: readonly MentionTarget[]) {
+  return { lead: targets.some(target => target.lead), roles: targets.filter(target => !target.lead) };
+}
+
+// The words the lead gets when the owner marked it (lead: its name): "@总指挥 " before them, as the box showed them; unmarked, the words alone.
+export const leadMarked = (lead: string | null | undefined, words: string) => lead ? [`@${lead}`, words].filter(Boolean).join(' ') : words;
+// The lead's mark the owner's words begin with ("@总指挥 帮我看下"), drawn as a mark: its name and the words after it. Only the lead's own name
+// counts, so an "@file" word stays words.
+export function leadingMark(words: string, lead: string | null | undefined): { names: string[]; rest: string } {
+  const mark = lead ? `@${lead}` : '', next = words.charAt(mark.length);
+  if (!mark || !words.startsWith(mark) || next && !/\s/.test(next)) return { names: [], rest: words };
+  return { names: [lead!], rest: words.slice(mark.length).trimStart() };
+}
 
 // A query with a path's characters in it is a file; otherwise the members whose name or seat holds it, in main's order, those already
 // marked left out.
@@ -22,15 +39,15 @@ export function memberMatches(members: readonly RoomMember[], query: string, mar
 export const ROOM_MENTION_EVENT = 'agentrix:room-mention';
 export type MentionRequest = { projectId: string; action: 'toggle' | 'add' | 'clear'; seat?: string };
 
-// The marks after such a request: the lead and an unknown seat change nothing (@ the lead is @ nobody), and a fourth is refused (full).
-export function requestedTargets(targets: readonly RoomMember[], members: readonly RoomMember[], request: MentionRequest): { targets: readonly RoomMember[]; full: boolean } {
+// The marks after such a request: an unknown seat changes nothing, and a fourth is refused (full).
+export function requestedTargets(targets: readonly MentionTarget[], members: readonly RoomMember[], request: MentionRequest): { targets: readonly MentionTarget[]; full: boolean } {
   if (request.action === 'clear') return { targets: [], full: false };
   const at = members.findIndex(member => member.seat === request.seat);
-  if (at <= 0) return { targets, full: false };
+  if (at < 0) return { targets, full: false };
   if (targets.some(target => target.seat === request.seat)) {
     return { targets: request.action === 'toggle' ? targets.filter(target => target.seat !== request.seat) : targets, full: false };
   }
-  return targets.length >= MAX_TARGETS ? { targets, full: true } : { targets: [...targets, members[at]], full: false };
+  return targets.length >= MAX_TARGETS ? { targets, full: true } : { targets: [...targets, mentionTarget({ member: members[at], lead: at === 0 })], full: false };
 }
 
 // The draft without the "@…" word being typed, the caret where it began.

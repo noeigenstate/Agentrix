@@ -4,13 +4,14 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const tokens = require('../src/features/reading/mention-tokens.ts');
-const { MAX_TARGETS, memberMatches, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, withoutMention } = require('../src/features/reading/room-mentions.ts');
+const { leadingMark, leadMarked, MAX_TARGETS, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, splitTargets,
+  withoutMention } = require('../src/features/reading/room-mentions.ts');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
 const { findFiles } = require('../electron/project-files.cjs');
 
 // "@" in a message box names the team before the files: the lead and the roles main lists, each marked the way it speaks in the conversation,
-// a dot on a member that runs. A member picked becomes a mark beside the words (at most three; @ the lead is @ nobody), and a message with
-// marks goes to main's room at once. A stand-in room answers for main: no Electron and no CLI.
+// a dot on a member that runs. A member picked, the lead included, becomes a mark beside the words (at most three); the marked roles get the
+// message through main's room at once, and a marked lead gets it the box's own way. A stand-in room answers for main: no Electron and no CLI.
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match);
 const member = (seat, name, extra = {}) => ({ seat, name, model: 'claude-opus-5-5', agent: 'claude', running: [], lastRunId: null, billing: 'subscription', ...extra });
 const TEAM = [member('lead', '总指挥'), member('backend', '后端', { running: [{ runId: 'r-b', title: 'API' }] }), member('frontend', '前端', { agent: 'codex', model: 'gpt-6.1-sol' }),
@@ -89,17 +90,21 @@ test('without a team (one model, no room) @ searches the files as before', async
   } finally { box.done(); }
 });
 
-test('a member picked becomes a mark and leaves the words; @ the lead is @ nobody; three at most; Backspace at the start takes the last mark', async t => {
+test('a member picked, the lead included, becomes a mark and leaves the words; three at most, the lead counted; Backspace at the start takes the last mark', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const box = mentionBox({ members: async () => ({ ok: true, value: TEAM }), send: async () => ({ ok: true, value: {} }) });
+  const seats = () => box.state.targets.map(target => `${target.seat}${target.lead ? '*' : ''}`);
   try {
     box.type('please @后'); await searched(t);
     assert.equal(box.key('Enter'), true);
-    assert.deepEqual([box.state.draft, box.state.targets.map(target => target.seat)], ['please ', ['backend']]);
+    assert.deepEqual([box.state.draft, seats()], ['please ', ['backend']]);
     box.type('please @总'); await searched(t); box.key('Enter');
-    assert.deepEqual([box.state.draft, box.state.targets.map(target => target.seat)], ['please ', ['backend']], 'the lead is no mark');
-    for (const name of ['前', '审']) { box.type(`@${name}`); await searched(t); box.key('Tab'); }
-    assert.deepEqual(box.state.targets.map(target => target.seat), ['backend', 'frontend', 'review']);
+    assert.deepEqual([box.state.draft, seats()], ['please ', ['backend', 'lead*']], 'the lead is a mark too, known as the lead');
+    assert.deepEqual(box.render().addressed, { lead: true, roles: [TEAM[1]] }, 'the lead is told apart from the roles main’s room takes');
+    box.type('@'); await searched(t);
+    assert.deepEqual(listed(box.render()), ['@前端', '@审查', '@测试'], 'a marked lead is not listed again');
+    box.type('@前'); await searched(t); box.key('Tab');
+    assert.deepEqual(seats(), ['backend', 'lead*', 'frontend']);
     box.type('@测'); await searched(t);
     const mentions = box.render();
     assert.equal(mentions.full, true); box.key('Enter');
@@ -107,12 +112,36 @@ test('a member picked becomes a mark and leaves the words; @ the lead is @ nobod
     box.type('hi'); box.node.selectionStart = box.node.selectionEnd = 1;
     assert.equal(box.key('Backspace'), false, 'Backspace inside the words is the box’s own');
     box.node.selectionStart = box.node.selectionEnd = 0;
-    assert.equal(box.key('Backspace'), true); assert.deepEqual(box.state.targets.map(target => target.seat), ['backend', 'frontend']);
+    assert.equal(box.key('Backspace'), true); assert.deepEqual(seats(), ['backend', 'lead*']);
+    assert.equal(box.key('Backspace'), true); assert.deepEqual(seats(), ['backend'], 'the lead’s mark goes the same way');
   } finally { box.done(); }
 });
 
+test('the lead’s mark is told apart from the roles, so main’s room never gets the lead’s seat', () => {
+  const lead = mentionTarget({ member: TEAM[0], lead: true });
+  assert.deepEqual([lead.lead, mentionTarget({ member: TEAM[1], lead: false })], [true, TEAM[1]]);
+  assert.deepEqual(splitTargets([lead, TEAM[1], TEAM[2]]), { lead: true, roles: [TEAM[1], TEAM[2]] });
+  assert.deepEqual(splitTargets([lead]), { lead: true, roles: [] });
+  assert.deepEqual(splitTargets([TEAM[1]]), { lead: false, roles: [TEAM[1]] });
+  assert.deepEqual(splitTargets([]), { lead: false, roles: [] });
+});
+
+// What the box showed is what the conversation shows: the lead's words carry "@总指挥 ", and a bubble draws that word as the lead's mark.
+test('the lead’s words carry its mark as the box showed it, and a bubble reads it back as the mark; an @file word stays words', () => {
+  assert.equal(leadMarked('总指挥', '帮我看下'), '@总指挥 帮我看下');
+  assert.equal(leadMarked('总指挥', ''), '@总指挥', 'pictures alone carry the mark alone');
+  assert.equal(leadMarked(null, '帮我看下'), '帮我看下', 'unmarked, the words go as they are');
+  assert.deepEqual(leadingMark('@总指挥 帮我看下', '总指挥'), { names: ['总指挥'], rest: '帮我看下' });
+  assert.deepEqual(leadingMark('@总指挥', '总指挥'), { names: ['总指挥'], rest: '' });
+  assert.deepEqual(leadingMark('@总指挥\n第二行', '总指挥'), { names: ['总指挥'], rest: '第二行' });
+  for (const words of ['@总指挥们 好', '帮 @总指挥 看下', '@src/a.ts 看下']) {
+    assert.deepEqual(leadingMark(words, '总指挥'), { names: [], rest: words }, words);
+  }
+  assert.deepEqual(leadingMark('@总指挥 帮我看下', null), { names: [], rest: '@总指挥 帮我看下' }, 'no team, no mark');
+});
+
 // The team list beside the conversation asks the box of its project to mark a member (agentrix:room-mention).
-test('a request from the team list: add marks once, toggle marks or unmarks, the lead and an unknown seat change nothing, a fourth is refused, clear drops all', () => {
+test('a request from the team list: add marks once, toggle marks or unmarks, the lead as well, an unknown seat changes nothing, a fourth is refused, clear drops all', () => {
   const seats = result => [result.targets.map(target => target.seat), result.full];
   const ask = (targets, action, seat) => seats(requestedTargets(targets, TEAM, { projectId: 'p1', action, seat }));
   assert.equal(ROOM_MENTION_EVENT, 'agentrix:room-mention');
@@ -120,8 +149,14 @@ test('a request from the team list: add marks once, toggle marks or unmarks, the
   assert.deepEqual(ask([TEAM[1]], 'add', 'backend'), [['backend'], false]);
   assert.deepEqual(ask([TEAM[1]], 'toggle', 'backend'), [[], false]);
   assert.deepEqual(ask([TEAM[1]], 'toggle', 'frontend'), [['backend', 'frontend'], false]);
-  for (const seat of ['lead', 'ghost', undefined]) assert.deepEqual(ask([TEAM[1]], 'toggle', seat), [['backend'], false], String(seat));
+  for (const seat of ['ghost', undefined]) assert.deepEqual(ask([TEAM[1]], 'toggle', seat), [['backend'], false], String(seat));
+  const lead = requestedTargets([TEAM[1]], TEAM, { projectId: 'p1', action: 'toggle', seat: 'lead' }).targets;
+  assert.deepEqual(lead.map(target => [target.seat, !!target.lead]), [['backend', false], ['lead', true]], 'the lead is marked, as the lead');
+  assert.deepEqual(ask(lead, 'toggle', 'lead'), [['backend'], false], 'and toggled away');
+  assert.deepEqual(ask(lead, 'add', 'lead'), [['backend', 'lead'], false]);
   assert.deepEqual(ask(TEAM.slice(1, 4), 'add', 'test'), [['backend', 'frontend', 'review'], true]);
+  assert.deepEqual(ask([...lead, TEAM[2]], 'add', 'test'), [['backend', 'lead', 'frontend'], true], 'the lead counts toward the three');
+  assert.deepEqual(ask(TEAM.slice(1, 4), 'add', 'lead'), [['backend', 'frontend', 'review'], true]);
   assert.deepEqual(ask(TEAM.slice(1, 4), 'clear'), [[], false]);
 });
 
@@ -191,11 +226,16 @@ test('the list draws each member with its model’s mark and name, a dot while i
   assert.match(files({ loading: true }), /<span>正在搜索文件…<\/span>/); assert.match(files({}), /<span>没有匹配的文件<\/span>/);
   assert.equal(renderToStaticMarkup(React.createElement(MentionPalette, { mentions: { ...mentions(), open: false } })), '');
   const full = renderToStaticMarkup(React.createElement(MentionPalette, { mentions: mentions(true) }));
-  assert.deepEqual([...full.matchAll(/aria-disabled="true"/g)].length, 2, 'the roles are unavailable at three marks, the lead never');
+  assert.deepEqual([...full.matchAll(/aria-disabled="true"/g)].length, 3, 'every member is unavailable at three marks, the lead too');
   assert.match(full, /title="一条消息最多 @ 3 个角色"/);
   const removed = [], marks = MentionTargets({ targets: [TEAM[1]], onRemove: seat => removed.push(seat) });
   assert.match(renderToStaticMarkup(marks), /<span class="reading-mention-target"><i class="mark-claude"[^>]*><\/i><span>@后端<\/span><button type="button" title="不发给 后端"/);
   marks.props.children[0].props.children[2].props.onClick(); assert.deepEqual(removed, ['backend']);
+  const leadMark = MentionTargets({ targets: [mentionTarget({ member: TEAM[0], lead: true }), TEAM[1]], onRemove: seat => removed.push(seat) });
+  assert.match(renderToStaticMarkup(leadMark),
+    /^<span[^>]*><span class="reading-mention-target"><i class="mark-claude"[^>]*><\/i><span>@总指挥<\/span><button type="button" title="不发给 总指挥"/,
+    'the lead’s mark looks like any other, its model’s mark first');
+  leadMark.props.children[0].props.children[2].props.onClick(); assert.deepEqual(removed, ['backend', 'lead']);
 });
 
 test('a message to members is a bubble at once, takes main’s receipt per member, and a refusal takes the bubble away for the words to go back', async () => {
@@ -232,11 +272,17 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
   const html = messages => renderToStaticMarkup(React.createElement(React.Fragment, null, RoomSentEntries({ messages })));
   const base = { id: 'm', at: 1, text: 'check this', to: ['后端'], deliveries: [] };
   assert.match(html([{ ...base, state: 'sending' }]),
-    /class="reading-user reading-pending reading-room-sent is-sending"><small class="reading-room-to">→ 后端<\/small>.*<small role="status">发送中<\/small>/);
+    new RegExp('class="reading-user reading-pending reading-room-sent is-sending"><p class="is-folded"><span class="reading-room-to">'
+      + '<span class="reading-room-mark">@后端</span></span> check this</p><small role="status">发送中</small>'),
+    'whom it went to is "@后端" at the start of the words, one paragraph as the box showed it');
   assert.match(html([{ ...base, state: 'answered', deliveries: [{ name: '后端', status: 'started' }] }]), /<small role="status">已启动<\/small>/);
   const mixed = html([{ ...base, to: ['后端', '前端'], state: 'answered',
     deliveries: [{ name: '后端', status: 'resumed' }, { name: '前端', status: 'failed', reason: '会话无法恢复' }] }]);
-  assert.match(mixed, /→ 后端、前端/);
+  assert.match(mixed, /<span class="reading-room-to"><span class="reading-room-mark">@后端<\/span> <span class="reading-room-mark">@前端<\/span><\/span> check this/);
+  assert.doesNotMatch(mixed, /→/, 'no line of its own above the words');
+  const pictures = html([{ ...base, text: '', images: ['data:image/png;base64,AAAA'], state: 'sending' }]);
+  assert.match(pictures, /<p class="is-folded"><span class="reading-room-to"><span class="reading-room-mark">@后端<\/span><\/span><\/p><div class="reading-user-images">/,
+    'pictures alone: the marks on their own line, then the pictures');
   assert.match(mixed, /<small role="status">后端 已接着上次的会话<\/small><div class="reading-undelivered" role="alert"><small>前端 未送达：会话无法恢复<\/small>/);
   assert.doesNotMatch(mixed, /is-undelivered/, 'one member got it: the bubble is not marked lost');
   assert.match(html([{ ...base, state: 'answered', deliveries: [{ name: '后端', status: 'failed' }] }]), /reading-room-sent is-undelivered.*<small>未送达<\/small>/);
@@ -245,6 +291,6 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
   const sent = [{ ...base, id: 'a', messageId: 'm-above', at: 4 }, { ...base, id: 'b', messageId: 'm-new', at: 6 }, { ...base, id: 'c', messageId: null, at: 7 }];
   const inserts = withRoomSent(room, sent, new Set(['m-above']));
   assert.deepEqual(inserts.map(insert => [insert.key, insert.at]), [['run-1', 2], ['b', 6], ['c', 7]]);
-  assert.match(renderToStaticMarkup(inserts[1].node), /→ 后端/);
+  assert.match(renderToStaticMarkup(inserts[1].node), /<span class="reading-room-mark">@后端<\/span>/);
   assert.deepEqual(withRoomSent(room, sent).map(insert => insert.key), ['run-1', 'a', 'b', 'c'], 'with no history above, every bubble stays');
 });

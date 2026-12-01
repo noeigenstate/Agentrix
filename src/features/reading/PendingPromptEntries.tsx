@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { TimelineStep } from './Timeline';
 import type { PendingPrompt } from './pending-prompts';
 import { withPictures } from './pasted-pictures';
@@ -11,7 +11,7 @@ import { t } from '../../shared/i18n';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { Image as ImageIcon, X } from '@phosphor-icons/react';
 import type { ConversationEntry } from '../../shared/types';
-import type { RoomSent } from './room-mentions.ts';
+import { leadingMark, type RoomSent } from './room-mentions.ts';
 import type { FeedInsert } from './ConversationFeed';
 import './pending-prompts.css';
 import './room-mentions.css';
@@ -20,7 +20,8 @@ import './room-mentions.css';
 // all of it. Whether it runs longer is measured on the laid-out text, so a long line that wraps counts too.
 
 // rendered: a model wrote it (a lead's brief to a worker), so it is laid out as Markdown like an agent's reply; yours stays plain.
-export function UserText({ text, rendered = false }: { text: string; rendered?: boolean }) {
+// before: what opens the words on their own line (the marks of whom it went to).
+export function UserText({ text, rendered = false, before = null }: { text: string; rendered?: boolean; before?: ReactNode }) {
   const node = useRef<HTMLDivElement & HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false), [long, setLong] = useState(false);
   useLayoutEffect(() => {
@@ -31,8 +32,8 @@ export function UserText({ text, rendered = false }: { text: string; rendered?: 
     return () => observer.disconnect();
   }, [text, open]);
   return <>
-    {rendered ? <div ref={node} className={`reading-user-rendered${open ? '' : ' is-folded'}`}><Markdown text={text} /></div>
-      : <p ref={node} className={open ? undefined : 'is-folded'}>{text}</p>}
+    {rendered ? <div ref={node} className={`reading-user-rendered${open ? '' : ' is-folded'}`}>{before}<Markdown text={text} /></div>
+      : <p ref={node} className={open ? undefined : 'is-folded'}>{before}{text}</p>}
     {(long || open) && <button type="button" className="text-button reading-user-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t('收起') : t('展开全文')}</button>}
   </>;
 }
@@ -41,15 +42,22 @@ export function UserText({ text, rendered = false }: { text: string; rendered?: 
 // shows as that picture. Only the words fold: the quote is bounded when it is made.
 // imagesOmitted: the message had pictures the session's record could not keep; the words are all there is, and it says so.
 // A CLI's "[Image #N]" words go where their picture shows under them, and stay where it cannot, so the owner still sees there was one.
-// to: the team members a message to the room went to, by name (→ 后端).
+// to: the team members a message to the room went to, by name (@后端).
 export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[] };
-// Whom the owner's message went to, small above its words: "→ 后端、前端".
-export const RoomTo = ({ names }: { names: readonly string[] }) => names.length ? <small className="reading-room-to">{`→ ${names.join('、')}`}</small> : null;
+// Whom the owner's message went to, as the box showed it: "@后端 @前端" at the start of its words, each name lightly marked.
+export const RoomTo = ({ names }: { names: readonly string[] }) => names.length ? <span className="reading-room-to">
+  {names.map((name, index) => <Fragment key={index}>{index > 0 && ' '}<span className="reading-room-mark">@{name}</span></Fragment>)}</span> : null;
 const showable = (src: string) => !!src && src !== omittedPicture && src !== unavailablePicture;
-export function UserMessage({ text, images, imagesOmitted = false, rendered = false }: { text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean }) {
-  const { quote, rest } = splitQuote(text), shown = withPictures(rest, images), words = placePictures(shown.text, shown.images, showable).text;
+// to: whom a message to the room went to; lead: the lead's name, whose mark the owner's words to it begin with ("@总指挥 帮我看下"). Both are drawn
+// as marks at the start of the words, under the quote; a message of pictures alone shows its marks on a line of their own.
+export function UserMessage({ text, images, imagesOmitted = false, rendered = false, to = [], lead }: {
+  text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean; to?: readonly string[]; lead?: string | null;
+}) {
+  const { quote, rest } = splitQuote(text), shown = withPictures(rest, images), marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead);
+  const names = [...marked.names, ...to.filter(name => !marked.names.includes(name))], words = marked.rest;
+  const marks = names.length > 0 && <><RoomTo names={names} />{words && ' '}</>;
   return <>{quote && <blockquote className="reading-user-quote"><Markdown text={quote} /></blockquote>}
-    {words && <UserText text={words} rendered={rendered} />}{shown.images.length > 0 && <UserImages images={shown.images} />}
+    {(words || marks) && <UserText text={words} rendered={rendered} before={marks} />}{shown.images.length > 0 && <UserImages images={shown.images} />}
     {imagesOmitted && !shown.images.length && <small className="reading-user-note" role="note">{t('图片已省略，文字仍然保留。')}</small>}</>;
 }
 
@@ -69,16 +77,19 @@ export function UserImages({ images, numbers, onRemove }: { images: readonly str
 // step in hand to finish; one the agent never took, even after it was sent again, says so and offers to send it once
 // more or drop it. sendNow: the waiting message the owner may send at once by stopping the reply in hand (an agent that
 // cannot read a message mid-turn); the stop is only ever the owner's click.
+// lead: the lead's name, so a message the owner marked for it shows its mark as the box did.
+// A view draws each one as an insert of the conversation (key pending:<id>, keep: true): placed by the time it was sent among the room's items, so one sent
+// while the lead worked stays above what came after it, and never left with the earlier pages, since it may still need the owner.
 export function PendingPromptEntries({ prompts, queued = () => false, queuedNote, unconfirmedNote, undelivered = () => false,
-  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow }: {
-  prompts: readonly PendingPrompt[]; queued?: (prompt: PendingPrompt) => boolean; queuedNote?: string; unconfirmedNote?: string;
+  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, lead }: {
+  prompts: readonly PendingPrompt[]; queued?: (prompt: PendingPrompt) => boolean; queuedNote?: string; unconfirmedNote?: string; lead?: string | null;
   resendBlocked?: boolean; sendNow?: (prompt: PendingPrompt) => boolean; onSendNow?: (prompt: PendingPrompt) => void;
   undelivered?: (prompt: PendingPrompt) => boolean; onResend?: (prompt: PendingPrompt) => void; onDiscard?: (prompt: PendingPrompt) => void;
 }) {
   return prompts.map(prompt => {
     const lost = undelivered(prompt), waiting = queued(prompt);
     return <TimelineStep key={prompt.id} at={prompt.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className={`reading-user reading-pending${prompt.sending && !waiting ? ' is-sending' : ''}${waiting ? ' is-queued' : ''}${lost ? ' is-undelivered' : ''}`}>
-      <UserMessage text={prompt.text} images={prompt.images} />
+      <UserMessage text={prompt.text} images={prompt.images} lead={lead} />
       {waiting ? <small role="status">{queuedNote ?? t('正在送达，它会在当前这一步完成后读到')}</small> : prompt.sending && <small role="status">{t('发送中')}</small>}
       {waiting && onSendNow && sendNow(prompt) && <button type="button" className="text-button" onClick={() => onSendNow(prompt)}>{t('打断当前回复并立刻发')}</button>}
       {lost && <div className="reading-undelivered" role="alert"><small>{prompt.undelivered
@@ -97,7 +108,7 @@ const deliveryWords = ({ name, status, reason }: RoomSent['deliveries'][number],
   return named ? `${name} ${words}` : words;
 };
 
-// Your messages to team members, as your bubbles with whom they went to (→ 后端) and main's receipt for each, in the pending bubbles' own
+// Your messages to team members, as your bubbles with whom they went to (@后端 before the words) and main's receipt for each, in the pending bubbles' own
 // words and colours: sending, then delivered, started or resumed, and in the warning colour with its reason when one never arrived.
 export function RoomSentEntries({ messages }: { messages: readonly RoomSent[] }) {
   return messages.map(message => {
@@ -105,8 +116,7 @@ export function RoomSentEntries({ messages }: { messages: readonly RoomSent[] })
     const reached = message.deliveries.filter(delivery => delivery.status !== 'failed'), lost = message.state === 'answered' && !reached.length;
     return <TimelineStep key={message.id} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
       <div className={`reading-user reading-pending reading-room-sent${message.state === 'sending' ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
-        <RoomTo names={message.to} />
-        <UserMessage text={message.text} images={message.images} />
+        <UserMessage text={message.text} images={message.images} to={message.to} />
         {message.state === 'sending' && <small role="status">{t('发送中')}</small>}
         {reached.length > 0 && <small role="status">{reached.map(delivery => deliveryWords(delivery, named)).join('；')}</small>}
         {failed.length > 0 && <div className="reading-undelivered" role="alert"><small>{failed.map(delivery => deliveryWords(delivery, named)).join('；')}</small></div>}

@@ -80,17 +80,22 @@ function stepOf(item: NativeItem, settled: boolean): Step | null {
 const refused = (model: NativeModel, item: NativeItem) => item.content.unsent === true || model.receipts[idOf(item)] === 'rejected';
 const held = (model: NativeModel, item: NativeItem) => refused(model, item) || model.receipts[idOf(item)] === 'queued';
 
-// images: the pictures that went with a message the owner sent, by its id (a record that carries none has them here).
-export function nativeEntries(model: NativeModel, images: Readonly<Record<string, string[]>> = {}): ConversationEntry[] {
+// The earlier of a message's two times, one not known (0) left out: a message sent from here was sent when it left the box, however late the runtime
+// took it (one it held in its queue), so it stays above what was said after it.
+const earliest = (at: number, sentAt: number | undefined) => sentAt && sentAt > 0 && (!at || sentAt < at) ? sentAt : at;
+
+// sent: the messages sent from here, by id: the pictures that went with one (a record that carries none has them here) and when it was sent.
+export function nativeEntries(model: NativeModel, sent: readonly SentMessage[] = []): ConversationEntry[] {
   // A step with no result once its turn is over (the session ended, or is idle with no turn running) is cut off, not running.
   const settled = isOver(model) || model.session?.state === 'idle' && !model.turn.running;
-  const entries: MessageEntry[] = [];
+  const entries: MessageEntry[] = [], mine = new Map(sent.map(message => [message.id, message]));
   for (const id of model.order) {
     const item = model.items[id], at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
     if (item.content.discarded === true || internal(item)) continue;
     if (item.kind === 'user-message') {
-      const text = userText(item), pictures = picturesOf(item) ?? images[idOf(item)], omitted = item.content.imagesOmitted === true && !pictures;
-      if (!held(model, item) && (text || pictures || omitted)) entries.push({ id: item.id, at, role: 'user', text, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}) });
+      const own = mine.get(idOf(item)), text = userText(item), pictures = picturesOf(item) ?? (own?.images?.length ? own.images : undefined);
+      const omitted = item.content.imagesOmitted === true && !pictures, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
+      if (!held(model, item) && (text || pictures || omitted)) entries.push({ id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}) });
     } else if (item.kind === 'agent-message' || item.kind === 'plan') {
       const text = item.kind === 'plan' ? planText(item) : messageText(item), generated = generatedOf(item), pictures = picturesOf(item);
       // A drawn picture is drawn by the feed only with a picture to show; its words may be none. Its project copy's line
@@ -125,7 +130,7 @@ export function nativePending(model: NativeModel, sent: readonly SentMessage[], 
   const known = new Set(users.map(idOf));
   for (const message of sent) {
     const status = model.receipts[message.id], present = prompts.get(message.id);
-    if (present) { prompts.set(message.id, { ...present, images: present.images ?? message.images }); continue; }
+    if (present) { prompts.set(message.id, { ...present, at: earliest(present.at, message.at), images: present.images ?? message.images }); continue; }
     if (known.has(message.id)) continue;
     if (status === 'rejected') lost.add(message.id); else if (status === 'queued') queued.add(message.id);
     add(message.id, { text: message.text, at: message.at, sending: !status || status === 'unknown', images: message.images });
