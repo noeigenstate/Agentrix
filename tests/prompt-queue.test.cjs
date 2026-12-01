@@ -46,6 +46,33 @@ test('a native receipt can show delivery before the CLI echoes the owner message
   assert.equal(completionWork.state({ state: 'complete' }), 'complete');
 });
 
+test('native restore continuation arms completion once without queueing while internal wakeups stay quiet', () => {
+  const { q } = queue(), completionWork = new CompletionWork(), armed = [];
+  const s = { nativeStructured: true, nativeRuntimeSessionId: 'runtime', nativeMessages: new Map(),
+    nativeUsage: { apply() {} }, promptQueue: q, completionWork };
+  const project = { id: 'project' }, spec = { owner: 'gui', agent: 'codex', terminalId: 'pane', runtimeSessionId: 'runtime' };
+  const host = createShellEvents({ sessions: new Map([['pane', s]]), nativeSpecs: new Map([['pane', spec]]),
+    store: { findTerminal: () => ({ project }), expectCompletion: id => armed.push(id), setRestore() {} },
+    applyActivity() {}, scheduleState() {}, now: () => 1000 });
+  const send = (type, payload) => host.structuredEvent('pane', { runtimeSessionId: 'runtime', receivedAtMs: 1200, type, payload });
+  host.rememberNativeInput(spec, { clientMessageId: 'continue-1', text: '继续' }, 'system');
+  host.rememberNativeInput(spec, { clientMessageId: 'wake-1', text: '[Agentrix] 角色已完成工作。' }, 'system');
+  send('item.upsert', { kind: 'user-message', content: { clientMessageId: 'continue-1', text: '继续', internal: true } });
+  send('item.upsert', { kind: 'user-message', content: { clientMessageId: 'wake-1', text: '[Agentrix] 角色已完成工作。', internal: true } });
+  assert.deepEqual(view(q), []);
+  assert.equal(s.nativeMessages.size, 0);
+  send('turn.started', { origin: 'automatic', clientMessageId: 'wake-1' });
+  send('turn.started', { origin: 'automatic', clientMessageId: null });
+  assert.deepEqual(armed, []);
+  send('turn.started', { origin: 'automatic', clientMessageId: 'continue-1' });
+  send('turn.started', { origin: 'automatic', clientMessageId: 'continue-1' });
+  assert.deepEqual(armed, ['project']);
+  host.rememberNativeInput(spec, { clientMessageId: 'continue-rejected', text: '继续' }, 'system');
+  send('input.receipt', { clientMessageId: 'continue-rejected', status: 'rejected' });
+  send('turn.started', { origin: 'automatic', clientMessageId: 'continue-rejected' });
+  assert.deepEqual(armed, ['project']);
+});
+
 test('prompts sent while the agent works wait, are taken up in order and leave when their round ends', () => {
   const { q } = queue();
   q.submit('给登录页加验证码', false, 1000);

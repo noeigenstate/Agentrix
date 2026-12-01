@@ -48,12 +48,13 @@ export async function runNativeQuestion(theme, output, inspectQuestion) {
     app = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
     stages.attach(app);
     const page = await app.firstWindow(); page.on('pageerror', error => errors.push(error.message));
-    const workbench = page.getByRole('button', { name: 'Workbench', exact: true });
-    if (await workbench.isVisible()) await workbench.click();
     await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), [minWidth, minHeight]);
     const launched = await page.evaluate(() => window.agentrix.agentLaunch('questions', 'codex', 'new')); assert.equal(launched.ok, true, JSON.stringify(launched));
-    const card = page.locator('[data-project-id="questions"]');
-    await card.locator('.panel-name').click();
+    const card = page.locator('[data-project-id="questions"]'); await card.waitFor();
+    // Workbench expands the project, whose header then hides its name; a native title bar has no Workbench button, so the name opens it.
+    const workbench = page.getByRole('button', { name: 'Workbench', exact: true });
+    if (await workbench.isVisible()) await workbench.click(); else await card.locator('.panel-name').click();
+    await page.locator('.app-shell.focus-mode').waitFor();
     const composer = page.locator('.reading-composer textarea');
     await composer.waitFor(); await composer.fill('keep this draft');
     await fs.writeFile(trigger, 'ask');

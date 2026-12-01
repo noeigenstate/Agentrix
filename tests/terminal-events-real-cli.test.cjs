@@ -27,13 +27,16 @@ const answer = data => JSON.stringify(data.messages.at(-1)?.content).includes('H
   ? askingTool(data) : plainAnswer(data);
 const hookEvents = session => session.observer.timeline.filter(entry => entry.type === 'hook').map(entry => entry.event);
 
-test('UserPromptSubmit arrives before the screen shows working, PermissionRequest before the dialog, Stop before idle', { skip, timeout: 240000 }, async t => {
+test('UserPromptSubmit arrives before the model request, PermissionRequest before the dialog, Stop before idle', { skip, timeout: 240000 }, async t => {
   await hooked(t, 'http', { respond: answer, drive: async session => {
     const { observer } = session;
-    // A plain turn: the prompt is reported before the screen says the CLI is working, and the end of the turn before it is idle again.
+    // A plain turn: Claude draws "esc to interrupt" while awaiting UserPromptSubmit (so Esc can cancel a slow hook),
+    // so the causal contract is UserPromptSubmit before the model request, and Stop before the screen is idle again.
     const first = await submit(session, 'HOOK_PROMPT first');
-    const prompt = await observer.hook('UserPromptSubmit', first.n), working = await observer.screen('working', first.n);
-    assert.ok(prompt.n < working.n, 'UserPromptSubmit reaches Agentrix before the screen shows working');
+    const prompt = await observer.hook('UserPromptSubmit', first.n);
+    const model = await observer.when(entry => entry.type === 'api' && entry.tools, first.n, 'model request');
+    assert.ok(prompt.n < model.n, 'UserPromptSubmit reaches Agentrix before the model request runs');
+    const working = await observer.screen('working', first.n);
     const stop = await observer.hook('Stop', first.n), idle = await observer.screen('idle', working.n);
     assert.ok(stop.n < idle.n, 'Stop reaches Agentrix before the screen is idle again');
     // A turn that asks for permission: the request is reported before the dialog is on the screen. The owner answers it here, as the CLI asks.

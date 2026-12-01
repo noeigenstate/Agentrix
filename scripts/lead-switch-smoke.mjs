@@ -166,12 +166,30 @@ async function attachDraft(card) {
   await picture.waitFor();
   return picture.getAttribute('src');
 }
-async function saveTarget(page, projectId, paneId, beforeSave, model = 'gemini-4-neon') {
-  const project = page.locator('[data-project-id="' + projectId + '"]');
-  const routing = page.locator('.activity-routing-key');
-  if (!(await routing.isVisible())) await project.locator('.panel-name').click();
-  await routing.click();
+// The routing dialog opens from 团队与模型 at the bottom of the expanded project's Agent tab (the routing card beside the room
+// is read-only). Opened by keyboard: a key pressed at once on a slow machine goes where focus is when the dialog is attached.
+async function openRouting(page, projectId) {
+  if (!(await page.locator('.app-shell.focus-mode').count())) await page.locator('[data-project-id="' + projectId + '"] .panel-name').click();
+  const config = page.locator('.focus-sidebar .team-config');
+  await config.focus();
+  const focusAtOpen = await page.evaluateHandle(() => {
+    const record = { inside: null };
+    const watch = new MutationObserver(() => {
+      const dialog = document.querySelector('.seats-dialog');
+      if (dialog) { watch.disconnect(); record.inside = dialog.contains(document.activeElement); }
+    });
+    watch.observe(document.body, { childList: true });
+    return record;
+  });
+  await page.keyboard.press('Enter');
   const dialog = page.locator('.seats-dialog');
+  await dialog.waitFor();
+  assert.equal(await focusAtOpen.evaluate(record => record.inside), true, 'the routing dialog holds focus from the moment it is attached');
+  return dialog;
+}
+
+async function saveTarget(page, projectId, paneId, beforeSave, model = 'gemini-4-neon') {
+  const dialog = await openRouting(page, projectId);
   await dialog.locator('[data-scope="project"]').click();
   await dialog.locator('[data-pick="orchestrator"]').click();
   await dialog.locator('[data-assign="' + model + '"]').click();

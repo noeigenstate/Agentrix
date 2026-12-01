@@ -145,33 +145,23 @@ async function checkPaneWindowSizes(pane) {
   }
 }
 
+// The routing card is a read-only summary: the dialog opens from 团队与模型 in conductor mode (lead-switch-smoke opens it there).
 async function checkRoutingKey(page, key) {
   await page.mouse.move(0, 0);
   assert.deepEqual(await key.evaluate(node => {
     const style = getComputedStyle(node);
     return [style.backgroundColor, style.backgroundImage, style.borderTopWidth, style.boxShadow];
   }), ['rgba(0, 0, 0, 0)', 'none', '0px', 'none'], 'the routing section has a flat resting surface');
-  const seats = page.locator('.seats-dialog');
-  await key.click();
-  await seats.waitFor();
-  await page.keyboard.press('Escape'); await seats.waitFor({ state: 'detached' });
-  await page.keyboard.press('Tab');
-  await key.focus();
-  assert.ok(await key.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).outlineWidth === '2px'));
-  // Where focus is when the dialog is attached: a key pressed at once (this Escape on a slow machine) goes there.
-  const focusAtOpen = await page.evaluateHandle(() => {
-    const record = { inside: null };
-    const watch = new MutationObserver(() => {
-      const dialog = document.querySelector('.seats-dialog');
-      if (dialog) { watch.disconnect(); record.inside = dialog.contains(document.activeElement); }
-    });
-    watch.observe(document.body, { childList: true });
+  assert.deepEqual(await key.evaluate(node => [node.tagName, node.tabIndex, node.getAttribute('role'), node.querySelectorAll('button, [tabindex]').length]),
+    ['SECTION', -1, null, 0], 'the routing card takes no focus and holds no control');
+  const requests = await page.evaluateHandle(() => {
+    const record = { count: 0 };
+    window.addEventListener('agentrix:open-seats', () => { record.count++; });
     return record;
   });
-  await page.keyboard.press('Enter');
-  await seats.waitFor();
-  assert.equal(await focusAtOpen.evaluate(record => record.inside), true, 'the routing dialog holds focus from the moment it is attached');
-  await page.keyboard.press('Escape'); await seats.waitFor({ state: 'detached' });
+  await key.click();
+  assert.equal(await requests.evaluate(record => record.count), 0, 'a click on the routing card opens no dialog');
+  assert.equal(await page.locator('.seats-dialog').count(), 0);
 }
 
 async function launch() {

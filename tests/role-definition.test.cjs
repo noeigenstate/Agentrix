@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { cleanConfig, compactConfig, resolveTeam } = require('../electron/features/routing/team-roles.cjs');
 const { guideMetadata } = require('../electron/features/routing/guide-format.cjs');
-const { readFileSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } = require('node:fs');
+const { readFileSync, mkdtempSync, writeFileSync, mkdirSync, promises: { rm } } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -26,7 +26,7 @@ const definition = {
 const custom = overrides => ({ roles: { 'x-audit': { name: 'Code Audit', definition, ...overrides } } });
 function temporary(t) {
   const cwd = mkdtempSync(path.join(tmpdir(), 'agentrix-role-definition-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  t.after(() => rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return cwd;
 }
 

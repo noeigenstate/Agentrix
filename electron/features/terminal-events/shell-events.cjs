@@ -623,6 +623,7 @@ function finishNativeRound(deps, project, spec, model, turn, event) {
 }
 
 const deliveredInput = id => 'native-input:' + id;
+const continueKey = (terminalId, runtimeSessionId, clientMessageId) => `${terminalId}:${runtimeSessionId}:${clientMessageId}`;
 
 function rememberNativeMessage(s, id, text, at) {
   s.nativeMessages.set(id, text);
@@ -637,7 +638,7 @@ function trackNativeInput(deps, s, event) {
   const { type, payload, receivedAtMs, itemId } = event;
   if (type === 'item.upsert' && payload.kind === 'user-message' && payload.content.unsent !== true && payload.content.text) {
     const id = payload.content.clientMessageId || itemId;
-    if (deps.isRoleInput?.(s, id)) return;
+    if (payload.content.internal === true || deps.isRoleInput?.(s, id)) return;
     if (!s.nativeMessages.has(id)) rememberNativeMessage(s, id, payload.content.text, receivedAtMs);
     s.promptQueue.enqueue(s.nativeMessages.get(id), receivedAtMs, id);
   }
@@ -658,7 +659,7 @@ function trackNativeInput(deps, s, event) {
   }
 }
 
-function structuredEvent(deps, id, event) {
+function structuredEvent(deps, id, event, autoContinue) {
   if (event.replay || deps.quitting) return;
   if (event.type === 'switch.updated') {
     const host = deps.sessions.get(id), s = host?.switchPreviousHost || host;
@@ -696,9 +697,15 @@ function structuredEvent(deps, id, event) {
     if (typeof observed?.model === 'string') s.nativeObservedModel = observed.model;
     s.agentSettings = Object.fromEntries(['model', 'effort', 'fast', 'ultracode'].map(key => [key, observed?.[key] ?? effective?.[key] ?? s.agentSettings?.[key] ?? null]));
   }
+  if (event.type === 'input.receipt' && ['rejected', 'unknown'].includes(event.payload.status)) {
+    autoContinue?.delete(continueKey(id, event.runtimeSessionId, event.payload.clientMessageId));
+  }
   if (trackNativeInput(deps, s, event)) deps.replayCompletion?.(project, s);
   if (event.type === 'turn.started') {
-    if (event.payload.origin === 'user') { s.completionWork.begin(event.receivedAtMs); deps.store.expectCompletion(project.id); }
+    // Only the restore continuation's own automatic turn arms completion; wakeups and background turns never do.
+    const continued = event.payload.origin === 'automatic' && typeof event.payload.clientMessageId === 'string'
+      && autoContinue?.delete(continueKey(id, event.runtimeSessionId, event.payload.clientMessageId));
+    if (event.payload.origin === 'user' || continued) { s.completionWork.begin(event.receivedAtMs); deps.store.expectCompletion(project.id); }
     s.activityInputAt = event.receivedAtMs;
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId, state: 'working', updatedAt: event.receivedAtMs });
   }
@@ -713,6 +720,10 @@ function structuredEvent(deps, id, event) {
       for (const [clientId, text] of s.nativeMessages) {
         s.promptQueue.cancel(text, event.receivedAtMs, clientId);
         s.completionWork?.notifications.delete(deliveredInput(clientId));
+      }
+      if (autoContinue) {
+        const prefix = `${id}:${event.runtimeSessionId}:`;
+        for (const key of autoContinue) if (key.startsWith(prefix)) autoContinue.delete(key);
       }
       s.nativeMessages.clear();
       s.calls?.endSession();
@@ -734,7 +745,7 @@ function recordTranscriptCompleteness(writeRound, project, cwd, round) {
 }
 
 function createShellEvents(deps) {
-  const writeRound = deps.recordMemoryRound;
+  const writeRound = deps.recordMemoryRound, autoContinue = new Set();
   const nativeMemory = createNativeRoundMemory(deps, writeRound);
   const recordMemoryRound = writeRound && Object.assign((project, cwd, round) => Promise.resolve()
     .then(() => recordTranscriptCompleteness(writeRound, project, cwd, round)).catch(() => deps.report?.('memory_write_failed')),
@@ -745,7 +756,13 @@ function createShellEvents(deps) {
     ...nativeMemory,
     rememberNativeInput(spec, message, source) {
       nativeMemory.rememberNativeInput(spec, message, source);
-      if (source !== 'owner' || spec.owner !== 'gui' || !message.text) return;
+      if (spec.owner !== 'gui' || typeof message?.text !== 'string' || !message.text) return;
+      if (source === 'system' && message.text.trim() === '继续' && typeof message.clientMessageId === 'string') {
+        autoContinue.add(continueKey(spec.terminalId, spec.runtimeSessionId, message.clientMessageId));
+        if (autoContinue.size > MAX_NATIVE_MESSAGES) autoContinue.delete(autoContinue.values().next().value);
+        return;
+      }
+      if (source !== 'owner') return;
       const s = deps.sessions?.get(spec.terminalId);
       // Codex can acknowledge a send before its user item arrives.
       if (s?.nativeMessages && s.nativeRuntimeSessionId === spec.runtimeSessionId && !s.nativeMessages.has(message.clientMessageId)) {
@@ -753,7 +770,7 @@ function createShellEvents(deps) {
       }
     },
     onEvent: onEvent.bind(null, deps),
-    structuredEvent: structuredEvent.bind(null, deps),
+    structuredEvent: (id, event) => structuredEvent(deps, id, event, autoContinue),
     openCodexFromShell: openNativeFromShell.bind(null, deps),
     watchCodexActivity: watchCodexActivity.bind(null, deps),
   };
