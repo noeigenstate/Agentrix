@@ -189,7 +189,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let lockKey, active = false, threadResponse, permissionEvidence, accountGeneration = 0, limitsRead = null;
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome;
-      let accountRead = null;
+      let accountRead = null, historyCursor = null;
       let catalog = null, changingOptions = Promise.resolve(), manualCommand = null, settingsSeen = null;
       // One target probe for this process's CLI home and request. A changed request or a provider close invalidates it.
       let permissionProbe = null, probing = null, timedOutProbes = 0;
@@ -505,22 +505,44 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           setState('failed', typeof error.code === 'string' ? error.code : error.message); throw error;
         }
       }
-      async function replayHistory() {
-        const history = [], cursors = new Set();
-        let cursor = null, limit = 50, bytes = 0, turns = 0, pictures = 0;
-        while (history.length < 1000 && turns < 1000) {
-          let page;
+      const isVisiblePayload = payload => {
+        if (!payload) return false;
+        if (payload.kind === 'user-message') return payload.content?.internal !== true;
+        return payload.kind === 'agent-message' || payload.kind === 'plan';
+      };
+      async function requestTurnsPage(cursor, limit, maxPageLimit) {
+        let current = limit;
+        while (true) {
           try {
-            page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor, limit, sortDirection: 'desc', itemsView: 'full' });
+            const page = await rpc.request('thread/turns/list', {
+              threadId: events.binding.providerSessionId, cursor, limit: current, sortDirection: 'desc', itemsView: 'full',
+            });
+            if (!Array.isArray(page?.data)) throw new Error('invalid_history');
+            return { page, nextLimit: Math.min(maxPageLimit, current * 2), droppedBytes: null };
           } catch (error) {
             if (error.code !== 'history_frame_limit') throw error;
-            if (limit > 1) { limit = Math.max(1, Math.floor(limit / 2)); continue; }
+            if (current > 1) { current = Math.max(1, Math.floor(current / 2)); continue; }
             // A single enormous turn cannot fit the display budget. Advance using metadata, keeping the session usable.
-            page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
-            events.publish('item.dropped', { reason: 'too_large', bytes: error.bytes });
+            const page = await rpc.request('thread/turns/list', {
+              threadId: events.binding.providerSessionId, cursor, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+            });
+            if (!Array.isArray(page?.data)) throw new Error('invalid_history');
+            return { page, nextLimit: Math.min(maxPageLimit, 2), droppedBytes: error.bytes };
           }
-          if (!Array.isArray(page?.data)) throw new Error('invalid_history');
-          limit = Math.min(50, limit * 2);
+        }
+      }
+      async function replayHistory() {
+        const boundedInitial = Number.isSafeInteger(spec.initialReplayLimit) && spec.initialReplayLimit > 0;
+        const targetItems = boundedInitial ? Math.min(spec.initialReplayLimit, 1000) : 1000;
+        const maxPageLimit = boundedInitial ? Math.min(20, targetItems) : 50;
+        const history = [], cursors = new Set();
+        let cursor = null, limit = maxPageLimit, bytes = 0, turns = 0, pictures = 0;
+        historyCursor = null;
+        while (history.length < targetItems && turns < 1000) {
+          const { page, nextLimit, droppedBytes } = await requestTurnsPage(cursor, limit, maxPageLimit);
+          if (droppedBytes !== null) events.publish('item.dropped', { reason: 'too_large', bytes: droppedBytes }, { replay: true });
+          limit = nextLimit;
+          const nextCursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : null;
           for (const turn of page.data) {
             ++turns;
             for (const item of [...(turn.items || [])].reverse()) {
@@ -535,10 +557,48 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             }
             if (turns >= 1000) break;
           }
-          if (!page.nextCursor || cursors.has(page.nextCursor)) break;
-          cursors.add(page.nextCursor); cursor = page.nextCursor;
+          historyCursor = nextCursor;
+          if (!nextCursor) break;
+          cursors.add(nextCursor); cursor = nextCursor;
         }
         for (const item of history.reverse()) if (events.publish('item.upsert', item.payload, { itemId: item.itemId, turnId: item.turnId, replay: true }) && item.mode) events.settle(item.itemId, item.mode);
+      }
+      async function loadOlderHistory({ cursor: startCursor, limit: requested = 20 } = {}) {
+        if (closed || !rpc || !events.binding.providerSessionId) throw new Error('session_unavailable');
+        if (typeof startCursor !== 'string' || !startCursor) throw new Error('invalid_cursor');
+        const targetVisible = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, 100) : 20;
+        const maxRaw = targetVisible * 4, maxPageLimit = Math.min(20, targetVisible);
+        const collected = [], cursors = new Set([startCursor]);
+        let cursor = startCursor, limit = maxPageLimit, bytes = 0, visible = 0, nextCursor = null;
+        while (visible < targetVisible && collected.length < maxRaw && bytes < 4 * 1024 * 1024) {
+          const { page, nextLimit, droppedBytes } = await requestTurnsPage(cursor, limit, maxPageLimit);
+          if (closed) throw new Error('session_closed');
+          if (droppedBytes !== null) {
+            collected.push({ type: 'item.dropped', payload: { reason: 'too_large', bytes: droppedBytes }, itemId: null, turnId: null, occurredAtMs: null });
+            ++visible;
+          }
+          limit = nextLimit;
+          nextCursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : null;
+          for (const turn of page.data) {
+            for (const item of [...(turn.items || [])].reverse()) {
+              const picture = image => render(image, 'later');
+              const serialized = JSON.stringify({
+                type: 'item.upsert',
+                payload: settleReplayed(itemPayload(item, true, picture, translate), turn.status),
+                itemId: item.id, turnId: turn.id, occurredAtMs: null,
+              });
+              const size = Buffer.byteLength(serialized) + 1024;
+              if (collected.length >= 1000 || bytes + size > 4 * 1024 * 1024) { bytes = 4 * 1024 * 1024; break; }
+              const entry = JSON.parse(serialized);
+              collected.push(entry); bytes += size;
+              if (isVisiblePayload(entry.payload)) ++visible;
+            }
+            if (bytes >= 4 * 1024 * 1024) break;
+          }
+          if (!nextCursor) break;
+          cursors.add(nextCursor); cursor = nextCursor;
+        }
+        return { events: collected.reverse(), nextCursor };
       }
       function inputReceipt(id, status) {
         const entry = receipts.get(id);
@@ -865,6 +925,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         },
         readUsage: () => rpc.request('account/usage/read', {}),
         history: cursor => rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50, sortDirection: 'desc', itemsView: 'full' }),
+        historyCursor: () => historyCursor, loadOlderHistory,
         get pid() { return child?.pid; }, get threadResponse() { return threadResponse; },
       };
     },

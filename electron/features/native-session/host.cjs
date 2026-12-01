@@ -315,7 +315,7 @@ function registerUnavailableNative(deps, handle) {
     }));
     return { ...summary, switches: { waiting: 0 }, agents };
   });
-  for (const name of ['send', 'interrupt', 'stop', 'answer', 'commands', 'history', 'remote-models', 'settings-set', 'key-save', 'key-clear', 'key-status']) {
+  for (const name of ['send', 'interrupt', 'stop', 'answer', 'commands', 'history', 'history-page', 'remote-models', 'settings-set', 'key-save', 'key-clear', 'key-status']) {
     handle(`native:${name}`, () => { throw new Error('原生会话暂不可用，已保留终端模式。'); });
   }
   handle('native:test-connection', (...args) => {

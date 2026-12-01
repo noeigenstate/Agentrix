@@ -81,7 +81,7 @@ test('a sub-agent view opens only on the owner’s click on a row, reads the sub
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && splitControls.includes(node.expression.text)).length).sort();
   const callsPane = 'src/features/agents/AgentCalls.tsx', room = 'src/features/room/RoomLive.tsx', directory = 'src/features/agents/TeamDirectory.tsx';
   assert.deepEqual(callers, [callsPane, directory, 'src/features/agents/subagent-splits.ts', room]);
-  // The member directory opens a split only from a click: a click handler, a card's onOpen, or a menu item's run.
+  // The member directory opens a split only from a click: a click handler, a card's onOpen, or a menu item's pick.
   const clicked = node => {
     for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
       if (ts.isJsxAttribute(at)) return at.name.text === 'onClick';
@@ -99,7 +99,7 @@ test('a sub-agent view opens only on the owner’s click on a row, reads the sub
   const roomOpens = callsTo(room, 'openSplit');
   assert.equal(roomOpens.length, 1);
   assert.ok(ts.isArrowFunction(roomOpens[0].parent) && roomOpens[0].parent.parent.name?.text === 'openRun');
-  for (const [file, name, count] of [[callsPane, 'toggleSplit', 2], [room, 'openRun', 3]]) {
+  for (const [file, name, count] of [[callsPane, 'toggleSplit', 2], [room, 'openRun', 2]]) {
     const calls = callsTo(file, name);
     assert.equal(calls.length, count);
     assert.ok(calls.every(node => ts.isArrowFunction(node.parent) && ts.isJsxExpression(node.parent.parent)

@@ -94,14 +94,13 @@ function Order({ item, name, team }: { item: RunItem; name: string; team: Team }
 function RunEntry({ item, projectId, terminalId, onError }: { item: RunItem } & Props) {
   const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), state = item.dispatch?.state;
   const node = state && IN_PROGRESS.has(state) ? 'running' : state === 'failed' ? 'failed' : null, model = verified(item.speaker);
-  // Taking the task goes before its state; how a run ended with nothing handed back goes after it.
-  const words = !item.question && !item.handback && state ? ENDED[state] : undefined, taking = state === 'running';
-  const said = words && <p className="room-run-said">{t(words)}</p>;
+  // Taking the task shares one line with its state, the words first; how a run ended with nothing handed back goes under it.
+  const words = !item.question && !item.handback && state ? ENDED[state] : undefined, taking = !!words && state === 'running';
+  const said = words && <p className="room-run-said">{t(words)}</p>, clock = <RunClock item={item} terminalId={terminalId} />;
   return <>
     {item.dispatch && <Order item={item} name={name} team={team} />}
     <TimelineStep at={item.at} kind="agent" agent={item.speaker?.agent} who={name} detail={model && modelName(model)} state={node} mark={markOf(item.speaker, <Robot size={18} />)}>
-      {taking && said}
-      <RunClock item={item} terminalId={terminalId} />
+      {taking ? <div className="room-run-line">{said}{clock}</div> : clock}
       {item.question ? <Question item={item} terminalId={terminalId} /> : item.handback ? <Handback item={item} projectId={projectId} onError={onError} /> : !taking && said}
     </TimelineStep>
   </>;

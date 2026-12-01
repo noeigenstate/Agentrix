@@ -110,31 +110,57 @@ test('earlier-page layout compensates scroll height and anchors streamed arrival
   const container = { current: node }, list = blocks(entries(100));
   const render = (grouped, key = 'first', stuck = false) => harness.render('useVisibleTail', grouped, key, container, stuck, () => held++).result;
   const initial = render(list, 'first', true);
-  assert.equal(initial.visible.length, 40); initial.showEarlier(); node.scrollHeight = 1800;
+  assert.equal(initial.visible.length, 16); initial.showEarlier(); node.scrollHeight = 1800;
   const earlier = render(list);
-  assert.equal(held, 1); assert.equal(earlier.visible.length, 80); assert.equal(earlier.earlier, 20);
+  assert.equal(held, 1); assert.equal(earlier.visible.length, 28); assert.equal(earlier.earlier, 72);
   assert.equal(node.scrollTop, 1030);
   const streaming = render(blocks(entries(102)));
-  assert.equal(streaming.visible[0].entry.id, '20'); assert.equal(streaming.visible.length, 82);
+  assert.equal(streaming.visible[0].entry.id, '72'); assert.equal(streaming.visible.length, 30);
   assert.equal(node.scrollTop, 1030);
-  assert.equal(render(list, 'second', true).visible.length, 40, 'another session starts with one tail page');
+  assert.equal(render(list, 'second', true).visible.length, 16, 'another session starts with the opening window');
 });
 
 test('a paged prepend waits for its asynchronous entries and compensates once they commit', async t => {
   const harness = hookHarness('src/features/reading/useVisibleTail.ts'); t.after(() => harness.dispose());
-  let complete, held = 0;
+  let complete, held = 0, asked = 0;
   const node = { scrollTop: 150, scrollHeight: 1000, scrollTo(options) { this.scrollTop = options.top; } };
-  const container = { current: node }, list = blocks(entries(80));
-  const remote = { paged: true, hasEarlier: true, loading: false, loadEarlier: () => new Promise(resolve => { complete = resolve; }) };
+  const container = { current: node }, list = blocks(entries(10));
+  const remote = { hasEarlier: true, loading: false, loadEarlier: () => { asked++; return new Promise(resolve => { complete = resolve; }); } };
   const render = (grouped = list, options = remote) => harness.render('useVisibleTail', grouped, 'session', container, false, () => held++, options).result;
-  const initial = render(); assert.equal(initial.visible.length, 80); assert.equal(initial.earlier, 0); assert.equal(initial.hasEarlier, true);
+  const initial = render(); assert.equal(initial.visible.length, 10); assert.equal(initial.earlier, 0); assert.equal(initial.hasEarlier, true);
   const loading = initial.showEarlier(); render(list, { ...remote, loading: true });
-  assert.equal(node.scrollTop, 150);
+  assert.equal(node.scrollTop, 150); assert.equal(asked, 1);
   complete(true); await loading; node.scrollHeight = 1600;
-  const prepended = blocks([...Array.from({ length: 40 }, (_, n) => ({ id: `old${n}`, role: 'assistant', at: 0 })), ...entries(80)]);
-  assert.equal(render(prepended).visible.length, 120);
+  const prepended = blocks([...Array.from({ length: 40 }, (_, n) => ({ id: `old${n}`, role: 'assistant', at: 0 })), ...entries(10)]);
+  const shown = render(prepended);
+  assert.equal(shown.visible.length, 22, 'a page of the older entries joins the window'); assert.equal(shown.visible[0].entry.id, 'old28');
   assert.equal(node.scrollTop, 750); assert.equal(held, 1);
   render(prepended); assert.equal(node.scrollTop, 750);
+});
+
+test('back at the end, a window grown past 120 messages shrinks to the opening one', async t => {
+  const harness = hookHarness('src/features/reading/useVisibleTail.ts'); t.after(() => harness.dispose());
+  const node = { scrollTop: 150, scrollHeight: 1000, scrollTo(options) { this.scrollTop = options.top; } }, list = blocks(entries(300));
+  const render = stuck => harness.render('useVisibleTail', list, 'session', { current: node }, stuck, () => {}).result;
+  for (let page = 0; page < 9; page++) await render(false).showEarlier();
+  assert.equal(render(false).visible.length, 124);
+  assert.equal(render(true).visible.length, 16, 'at the end the long window goes');
+  for (let page = 0; page < 2; page++) await render(false).showEarlier();
+  assert.equal(render(true).visible.length, 40, 'a window under the limit stays as the owner left it');
+});
+
+test('the top of the window draws what is held here before it asks the remote source', async t => {
+  const harness = hookHarness('src/features/reading/useVisibleTail.ts'); t.after(() => harness.dispose());
+  let asked = 0;
+  const node = { scrollTop: 150, scrollHeight: 1000, scrollTo(options) { this.scrollTop = options.top; } };
+  const remote = { hasEarlier: true, loading: false, loadEarlier: async () => { asked++; return true; } };
+  const render = () => harness.render('useVisibleTail', blocks(entries(30)), 'session', { current: node }, false, () => {}, remote).result;
+  const first = render(); assert.equal(first.earlier, 14);
+  await first.showEarlier();
+  const second = render(); assert.deepEqual([second.earlier, second.visible.length, asked], [2, 28, 0], 'a page of the held entries first');
+  await second.showEarlier();
+  const third = render(); assert.deepEqual([third.earlier, asked], [0, 0], 'the last held entries');
+  await third.showEarlier(); assert.equal(asked, 1, 'then the remote source');
 });
 
 test('returning to the bottom releases the prepend ResizeObserver before later image or Markdown growth', t => {
@@ -227,8 +253,8 @@ test('a completed prepend releases both observers after the layout settles', t =
 test('a user gesture during an asynchronous prepend releases its pending anchor before the page commits', async t => {
   const h = prependHarness(t);
   let finish;
-  const remote = { paged: true, hasEarlier: true, loading: false, loadEarlier: () => new Promise(resolve => { finish = resolve; }) };
-  const loading = h.render(undefined, 'session', false, remote).showEarlier();
+  const remote = { hasEarlier: true, loading: false, loadEarlier: () => new Promise(resolve => { finish = resolve; }) };
+  const loading = h.render(blocks(entries(10)), 'session', false, remote).showEarlier();
   assert.ok(h.handlers.has('wheel'), 'input can release the anchor while IPC is pending');
   h.handlers.get('wheel')();
   h.node.scrollTop = 200; h.grow(600); finish(true); await loading;
@@ -238,10 +264,10 @@ test('a user gesture during an asynchronous prepend releases its pending anchor 
 
 test('a failed page releases only its own anchor after switching away and back', async t => {
   const h = prependHarness(t), pending = [];
-  const remote = { paged: true, hasEarlier: true, loading: false, loadEarlier: () => new Promise(resolve => pending.push(resolve)) };
-  const old = h.render(undefined, 'session', false, remote).showEarlier();
+  const remote = { hasEarlier: true, loading: false, loadEarlier: () => new Promise(resolve => pending.push(resolve)) };
+  const old = h.render(blocks(entries(10)), 'session', false, remote).showEarlier();
   h.render(undefined, 'other');
-  const latest = h.render(undefined, 'session', false, remote).showEarlier();
+  const latest = h.render(blocks(entries(10)), 'session', false, remote).showEarlier();
   const before = h.y(); pending[0](false); await old;
   assert.ok(h.handlers.has('wheel'), 'the new anchor keeps its own release listener');
   h.grow(600); pending[1](true); await latest; h.render(blocks(entries(140)), 'session', false, remote);

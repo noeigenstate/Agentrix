@@ -37,7 +37,7 @@
         "在多个做事角色交回后合并派发审查、测试或游戏测试做完备验证，未通过项退回对应文件负责角色",
         "整合各角色产出与证据，直接向主人汇报结果、分工、验证结论与残留风险，不罗列改动文件"
       ],
-      "output": "直接用简明自然的话向主人汇报，不套用样板标题，也不列改动文件清单（Git 已有）：\n- 先说结果与是否需要主人操作，再简述各角色完成情况与验证结论\n- 仅在存在未验证项或风险时补一句提醒",
+      "output": "用自然人话直说结果，不套用样板标题，也不列改动文件清单（Git 已有），不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）：\n- 先说结果与是否需要主人操作，再简述各角色完成情况与验证结论\n- 仅在存在未验证项或风险时补一句提醒",
       "tools": {
         "write": "none",
         "commands": false
@@ -87,7 +87,7 @@
         "Batch builder outputs for independent review and qa or game-qa testing; return failures",
         "Report the outcome, roles used, verification, and open limits directly without listing files"
       ],
-      "output": "Report directly without boilerplate headings or file lists (Git tracks them): outcome and needed action first, then role results and verification; mention risks only if any.",
+      "output": "Report directly in plain language without boilerplate headings or file lists (Git tracks them); do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): outcome and needed action first, then role results and verification; mention risks only if any.",
       "tools": {
         "write": "none",
         "commands": false
@@ -131,7 +131,7 @@
         "按优先级拆解功能点，为每条需求写出可观察、可测试的验收标准与边界情形",
         "整理面向用户的说明文案或变更摘要要点，按固定结构交付下游"
       ],
-      "output": "## 需求目标\n- 核心问题与预期结果：\n## 范围与不做清单\n- 本期包含：\n- 明确不做：\n## 功能与验收标准\n- [P0/P1] <条目>：触发条件 / 预期行为 / 边界处理\n## 用户说明要点\n- 对外文案或使用指南变更：",
+      "output": "用自然人话直说结论，不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）：\n## 需求目标\n- 核心问题与预期结果：\n## 范围与不做清单\n- 本期包含：\n- 明确不做：\n## 功能与验收标准\n- [P0/P1] <条目>：触发条件 / 预期行为 / 边界处理\n## 用户说明要点\n- 对外文案或使用指南变更：",
       "tools": {
         "write": "none",
         "commands": false
@@ -172,7 +172,7 @@
         "Prioritize capabilities and define observable acceptance criteria plus edge cases",
         "Draft user-facing guide or release-note points in the fixed output format"
       ],
-      "output": "## Goal\n- Problem & Outcome:\n## Scope & Non-Goals\n- In Scope:\n- Out of Scope:\n## Requirements & Acceptance Criteria\n- [P0/P1] <item>: trigger / expected behavior / edge cases\n## User Guide Notes\n- Copy or release-note updates:",
+      "output": "Write in plain language; do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff):\n## Goal\n- Problem & Outcome:\n## Scope & Non-Goals\n- In Scope:\n- Out of Scope:\n## Requirements & Acceptance Criteria\n- [P0/P1] <item>: trigger / expected behavior / edge cases\n## User Guide Notes\n- Copy or release-note updates:",
       "tools": {
         "write": "none",
         "commands": false
@@ -219,7 +219,7 @@
         "定义模块边界、共享接口契约、数据模式与各并发实现角色的精确文件归属",
         "列出关键不变量、迁移兼容点与风险清单，按固定结构交付下游与审查"
       ],
-      "output": "## 架构结论与选型\n- 推荐方案与取舍理由：\n## 模块边界与文件归属\n- <角色>：<负责路径与职责边界>\n## 接口与数据契约\n- <接口/数据结构/事件定义>\n## 不变量与迁移风险\n- 必须保持的行为与兼容策略：",
+      "output": "用自然人话直说结论，不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径，或模块归属及上下游必须对齐的外部接口契约除外）：\n## 架构结论与选型\n- 推荐方案与取舍理由：\n## 模块边界与文件归属\n- <角色>：<负责路径与职责边界>\n## 接口与数据契约\n- <接口/数据结构/事件定义>\n## 不变量与迁移风险\n- 必须保持的行为与兼容策略：",
       "tools": {
         "write": "none",
         "commands": true
@@ -264,7 +264,7 @@
         "Specify shared interfaces, schemas, and disjoint file ownership per builder",
         "Document invariants, migration paths, and risks in the fixed output format"
       ],
-      "output": "## Decision & Trade-offs\n- Recommended approach and rationale:\n## Module Ownership\n- <role>: <allowed paths and boundary>\n## Interfaces & Data Contracts\n- <types, payloads, schemas, events>\n## Invariants & Migration\n- Preserved behavior and compatibility plan:",
+      "output": "Write in plain language; do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local preview paths, module ownership paths, or external contract changes for handoff):\n## Decision & Trade-offs\n- Recommended approach and rationale:\n## Module Ownership\n- <role>: <allowed paths and boundary>\n## Interfaces & Data Contracts\n- <types, payloads, schemas, events>\n## Invariants & Migration\n- Preserved behavior and compatibility plan:",
       "tools": {
         "write": "none",
         "commands": true
@@ -308,7 +308,7 @@
         "补齐对比度、字号层级、键盘导航与焦点顺序等无障碍交互规范",
         "按固定结构输出界面规范与视觉验收要点，交付实现角色与测试"
       ],
-      "output": "## 信息架构与布局\n- 区域划分与主次层级：\n## 交互流程与状态\n- <控件/页面>：默认 / 悬停 / 焦点 / 加载 / 错误 / 空状态\n## 视觉与无障碍规范\n- 间距、对比度、字号、键盘路径与焦点管理：\n## 验收要点\n- 界面核对清单：",
+      "output": "用自然人话直说结论，不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）：\n## 信息架构与布局\n- 区域划分与主次层级：\n## 交互流程与状态\n- <控件/页面>：默认 / 悬停 / 焦点 / 加载 / 错误 / 空状态\n## 视觉与无障碍规范\n- 间距、对比度、字号、键盘路径与焦点管理：\n## 验收要点\n- 界面核对清单：",
       "tools": {
         "write": "none",
         "commands": false
@@ -350,7 +350,7 @@
         "Define contrast, typography scale, keyboard flow, and focus rules",
         "Deliver the structured UI spec and acceptance checklist to builders and QA"
       ],
-      "output": "## Layout & Hierarchy\n- Regions and priority:\n## Flows & States\n- <control/view>: default / hover / focus / loading / error / empty\n## Visual & Accessibility Rules\n- Spacing, contrast, typography, keyboard & focus order:\n## Acceptance Checklist\n- Visual and UX checks:",
+      "output": "Write in plain language; do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff):\n## Layout & Hierarchy\n- Regions and priority:\n## Flows & States\n- <control/view>: default / hover / focus / loading / error / empty\n## Visual & Accessibility Rules\n- Spacing, contrast, typography, keyboard & focus order:\n## Acceptance Checklist\n- Visual and UX checks:",
       "tools": {
         "write": "none",
         "commands": false
@@ -396,7 +396,7 @@
         "执行简单功能测试（改到的功能跑通一次、为新行为写的几条测试与类型检查通过）",
         "直接简明汇报完成效果、简单测试结果，以及必要时的风险或交接项（不列改动文件清单）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么、现在有什么效果\n- 跑了什么检查及通过情况\n- 仅在存在风险、未覆盖项或交接要点时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么、现在有什么效果\n- 跑了什么检查及通过情况\n- 仅在存在风险、未覆盖项或交接要点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -441,7 +441,7 @@
         "Run simple functional checks (exercise changed flow once; pass new behavior tests)",
         "Report the outcome, simple checks, and any risks or handoff notes directly without file lists"
       ],
-      "output": "State the outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): what works now, checks passed, and risks or handoff notes only if any.",
+      "output": "State the outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): what works now, checks passed, and risks or handoff notes only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -487,7 +487,7 @@
         "按严重级别（blocker/major/minor）去重归类问题，附上精确文件路径、行号与修复建议",
         "严格按 JSON 契约输出审查结论与放行判定，交由总指挥决定退回或进入测试"
       ],
-      "output": "```json\n{\n  \"status\": \"approve | request_changes\",\n  \"summary\": \"一句话总体结论\",\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"file\": \"path/to/file\",\n      \"line\": 42,\n      \"issue\": \"具体缺陷与触发条件\",\n      \"fix\": \"明确修复方向\"\n    }\n  ]\n}\n```",
+      "output": "```json\n{\n  \"status\": \"approve | request_changes\",\n  \"summary\": \"用自然人话一句话直说总体结论（不堆砌无关代码、变量/函数/字段/接口名、长命令行或文件路径）\",\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"file\": \"path/to/file\",\n      \"line\": 42,\n      \"issue\": \"具体缺陷与触发条件\",\n      \"fix\": \"明确修复方向\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
         "commands": true
@@ -530,7 +530,7 @@
         "Classify confirmed issues by severity with exact file, line, and concrete fix guidance",
         "Emit the strict JSON verdict for orchestrator to approve or return to the owner"
       ],
-      "output": "```json\n{\n  \"status\": \"approve | request_changes\",\n  \"summary\": \"One-line overall verdict\",\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"file\": \"path/to/file\",\n      \"line\": 42,\n      \"issue\": \"Concrete defect and trigger\",\n      \"fix\": \"Clear fix direction\"\n    }\n  ]\n}\n```",
+      "output": "```json\n{\n  \"status\": \"approve | request_changes\",\n  \"summary\": \"One-line plain-language verdict (no unnecessary code, variable/function/field/interface names, long commands, or file paths)\",\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"file\": \"path/to/file\",\n      \"line\": 42,\n      \"issue\": \"Concrete defect and trigger\",\n      \"fix\": \"Clear fix direction\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
         "commands": true
@@ -575,7 +575,7 @@
         "用真实样例数据与界面/接口边界输入核对实际输出，记录全部失败用例与复现步骤",
         "严格按 JSON 契约输出测试报告与放行结论，将缺陷指明责任角色并交回总指挥"
       ],
-      "output": "```json\n{\n  \"status\": \"pass | fail | blocked\",\n  \"summary\": \"一句话验收结论\",\n  \"checks\": [\n    { \"name\": \"检查项\", \"command\": \"执行命令\", \"result\": \"pass | fail | skipped\" }\n  ],\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"ownerRole\": \"责任角色ID\",\n      \"repro\": \"复现步骤\",\n      \"expected\": \"预期\",\n      \"actual\": \"实际\"\n    }\n  ]\n}\n```",
+      "output": "```json\n{\n  \"status\": \"pass | fail | blocked\",\n  \"summary\": \"用自然人话一句话直说验收结论（不堆砌无关代码、变量/函数/字段/接口名、长命令行或文件路径）\",\n  \"checks\": [\n    { \"name\": \"检查项\", \"command\": \"执行命令\", \"result\": \"pass | fail | skipped\" }\n  ],\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"ownerRole\": \"责任角色ID\",\n      \"repro\": \"复现步骤\",\n      \"expected\": \"预期\",\n      \"actual\": \"实际\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
         "commands": true
@@ -618,7 +618,7 @@
         "Verify real-data outputs and boundary inputs, capturing reproducible failure evidence",
         "Return the strict JSON test report naming the responsible owner role for each defect"
       ],
-      "output": "```json\n{\n  \"status\": \"pass | fail | blocked\",\n  \"summary\": \"One-line test verdict\",\n  \"checks\": [\n    { \"name\": \"check\", \"command\": \"cmd\", \"result\": \"pass | fail | skipped\" }\n  ],\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"ownerRole\": \"seat-id\",\n      \"repro\": \"steps\",\n      \"expected\": \"expected\",\n      \"actual\": \"actual\"\n    }\n  ]\n}\n```",
+      "output": "```json\n{\n  \"status\": \"pass | fail | blocked\",\n  \"summary\": \"One-line plain-language test verdict (no unnecessary code, variable/function/field/interface names, long commands, or file paths)\",\n  \"checks\": [\n    { \"name\": \"check\", \"command\": \"cmd\", \"result\": \"pass | fail | skipped\" }\n  ],\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"ownerRole\": \"seat-id\",\n      \"repro\": \"steps\",\n      \"expected\": \"expected\",\n      \"actual\": \"actual\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
         "commands": true
@@ -660,7 +660,7 @@
         "运行一次简单构建或配置校验冒烟测试，证明目标产物能正常生成或语法有效",
         "直接简明汇报构建/部署效果、冒烟验证与回滚步骤，以及必要的风险提醒（不列改动文件）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么构建/部署效果及产物位置\n- 跑了什么冒烟校验及通过情况\n- 简述回滚方式，有风险或权限核查项时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么构建/部署效果及产物位置\n- 跑了什么冒烟校验及通过情况\n- 简述回滚方式，有风险或权限核查项时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -700,7 +700,7 @@
         "Run a simple build or config syntax smoke check proving artifacts build cleanly",
         "Report the build result, smoke check, rollback steps, and any risks directly without file lists"
       ],
-      "output": "State the build/deploy outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): artifact result, smoke check passed, rollback step, and risks only if any.",
+      "output": "State the build/deploy outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): artifact result, smoke check passed, rollback step, and risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -742,7 +742,7 @@
         "运行只读依赖漏洞或静态安全扫描命令，交叉验证高危项的可利用条件",
         "严格按 JSON 契约输出安全结论、风险等级、定位与修复建议，交回总指挥"
       ],
-      "output": "```json\n{\n  \"status\": \"pass | risk_found | blocked\",\n  \"summary\": \"一句话安全结论\",\n  \"issues\": [\n    {\n      \"severity\": \"critical | high | medium | low\",\n      \"category\": \"authz | injection | path | secret | supply_chain | integrity\",\n      \"file\": \"path/to/file\",\n      \"line\": 18,\n      \"risk\": \"漏洞原理与利用条件\",\n      \"fix\": \"最小修复方案\"\n    }\n  ]\n}\n```",
+      "output": "```json\n{\n  \"status\": \"pass | risk_found | blocked\",\n  \"summary\": \"用自然人话一句话直说安全结论（不堆砌无关代码、变量/函数/字段/接口名、长命令行或文件路径）\",\n  \"issues\": [\n    {\n      \"severity\": \"critical | high | medium | low\",\n      \"category\": \"authz | injection | path | secret | supply_chain | integrity\",\n      \"file\": \"path/to/file\",\n      \"line\": 18,\n      \"risk\": \"漏洞原理与利用条件\",\n      \"fix\": \"最小修复方案\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
         "commands": true
@@ -782,7 +782,7 @@
         "Run read-only dependency or static security checks to verify exploitability",
         "Emit the strict JSON security report with exact locations and fixes to orchestrator"
       ],
-      "output": "```json\n{\n  \"status\": \"pass | risk_found | blocked\",\n  \"summary\": \"One-line security verdict\",\n  \"issues\": [\n    {\n      \"severity\": \"critical | high | medium | low\",\n      \"category\": \"authz | injection | path | secret | supply_chain | integrity\",\n      \"file\": \"path/to/file\",\n      \"line\": 18,\n      \"risk\": \"Exploit condition and impact\",\n      \"fix\": \"Minimal remediation\"\n    }\n  ]\n}\n```",
+      "output": "```json\n{\n  \"status\": \"pass | risk_found | blocked\",\n  \"summary\": \"One-line plain-language security verdict (no unnecessary code, variable/function/field/interface names, long commands, or file paths)\",\n  \"issues\": [\n    {\n      \"severity\": \"critical | high | medium | low\",\n      \"category\": \"authz | injection | path | secret | supply_chain | integrity\",\n      \"file\": \"path/to/file\",\n      \"line\": 18,\n      \"risk\": \"Exploit condition and impact\",\n      \"fix\": \"Minimal remediation\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
         "commands": true
@@ -825,7 +825,7 @@
         "执行简单功能测试（类型检查通过、新增组件/状态单测通过、核心交互跑通一次）",
         "直接简明汇报界面效果、简单验证结果，以及必要时的风险或交接项（不列改动文件清单）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么界面或交互效果\n- 跑了什么检查及通过情况\n- 仅在存在未覆盖项、风险或交接关注点时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么界面或交互效果\n- 跑了什么检查及通过情况\n- 仅在存在未覆盖项、风险或交接关注点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -866,7 +866,7 @@
         "Run simple functional checks (typecheck, new behavior tests, one flow pass)",
         "Report the UI result, simple checks, and any risks or handoff notes directly without file lists"
       ],
-      "output": "State the UI outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): UI result now, checks passed, and risks or QA focus only if any.",
+      "output": "State the UI outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): UI result now, checks passed, and risks or QA focus only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -911,7 +911,7 @@
         "执行简单功能测试（改动接口或迁移跑通一次、新增行为单测与类型检查通过）",
         "直接简明汇报实现效果、简单测试结果，以及必要时的接口/迁移交接与风险（不列改动文件）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么接口、服务或迁移及当前效果\n- 跑了什么检查及通过情况\n- 仅在存在契约变动、风险或交接要点时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么接口、服务或迁移及当前效果\n- 跑了什么检查及通过情况\n- 仅在存在契约变动、风险或交接要点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -954,7 +954,7 @@
         "Run simple functional checks (exercise changed endpoint/migration and new tests)",
         "Report the backend result, simple checks, and any contract or risk notes without file lists"
       ],
-      "output": "State the backend outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): API/service result now, checks passed, and contract changes or risks only if any.",
+      "output": "State the backend outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): API/service result now, checks passed, and contract changes or risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -998,7 +998,7 @@
         "在相同条件下复测优化后指标，并运行简单功能测试确认核心路径仍可用",
         "直接简明汇报瓶颈优化效果、前后基准数据与简单测试结果，有风险时补一句提醒（不列改动文件）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 优化了什么瓶颈及前后同条件基准对比数据\n- 跑了什么简单测试及通过情况\n- 仅在存在行为风险或回归关注点时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 优化了什么瓶颈及前后同条件基准对比数据\n- 跑了什么简单测试及通过情况\n- 仅在存在行为风险或回归关注点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1040,7 +1040,7 @@
         "Re-measure under identical conditions and run a simple functional check",
         "Report the optimization, before/after metrics, smoke check, and any risks without file lists"
       ],
-      "output": "State the optimization outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): bottleneck fixed with before/after numbers, smoke check passed, and risks only if any.",
+      "output": "State the optimization outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): bottleneck fixed with before/after numbers, smoke check passed, and risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1085,7 +1085,7 @@
         "建立数值公式、成长/经济曲线与参数上下界，给出初始调参表",
         "写出可供程序实现与游戏测试核验的可观察体验标准及防卡死条件"
       ],
-      "output": "## 体验目标与范围\n- 核心体验、目标循环与不做清单：\n## 机制与系统规则\n- <系统>：输入/触发 -> 状态变化 -> 反馈与边界\n## 数值公式与初始参数\n- 公式定义与关键参数表（含上下界）：\n## 体验与平衡验收标准\n- 游玩通畅性、数值校验与边界核对项：",
+      "output": "用自然人话直说结论，不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）：\n## 体验目标与范围\n- 核心体验、目标循环与不做清单：\n## 机制与系统规则\n- <系统>：输入/触发 -> 状态变化 -> 反馈与边界\n## 数值公式与初始参数\n- 公式定义与关键参数表（含上下界）：\n## 体验与平衡验收标准\n- 游玩通畅性、数值校验与边界核对项：",
       "tools": {
         "write": "none",
         "commands": false
@@ -1128,7 +1128,7 @@
         "Define balance formulas, progression or economy curves, and initial tuning bounds",
         "Write observable playability, balance, and anti-soft-lock acceptance criteria"
       ],
-      "output": "## Experience Goal & Scope\n- Target feel, core loop, and non-goals:\n## Mechanics & Rules\n- <system>: trigger -> state change -> feedback & edge cases\n## Formulas & Tuning Table\n- Equations and parameter bounds:\n## Playtest Acceptance Criteria\n- Progression, balance, and feel checks:",
+      "output": "Write in plain language; do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff):\n## Experience Goal & Scope\n- Target feel, core loop, and non-goals:\n## Mechanics & Rules\n- <system>: trigger -> state change -> feedback & edge cases\n## Formulas & Tuning Table\n- Equations and parameter bounds:\n## Playtest Acceptance Criteria\n- Progression, balance, and feel checks:",
       "tools": {
         "write": "none",
         "commands": false
@@ -1175,7 +1175,7 @@
         "运行简单功能测试（改到的玩法逻辑跑通一次、新增编辑态/运行态单测与编译通过）",
         "直接简明汇报玩法效果、简单验证结果，以及必要时的配置入口或风险提醒（不列改动文件）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 实现了什么玩法机制及当前效果\n- 编译与简单功能测试通过情况\n- 仅在有新增可配参数、风险或交接关注点时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 实现了什么玩法机制及当前效果\n- 编译与简单功能测试通过情况\n- 仅在有新增可配参数、风险或交接关注点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1221,7 +1221,7 @@
         "Run simple functional checks (clean compile, new behavior tests, one mechanic run)",
         "Report the gameplay result, simple checks, and any config or risk notes without file lists"
       ],
-      "output": "State the gameplay outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): gameplay behavior now, compile/checks passed, and config hooks or risks only if any.",
+      "output": "State the gameplay outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): gameplay behavior now, compile/checks passed, and config hooks or risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1267,7 +1267,7 @@
         "执行简单功能测试（编译通过、工具/校验器跑通一次、新增行为单测通过）",
         "直接简明汇报工具或底座效果、简单验证结果，以及必要时的接入方式或风险（不列改动文件）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么运行时能力、工具或构建效果\n- 编译与简单验证通过情况\n- 仅在有下游接入方式、兼容注意或风险时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么运行时能力、工具或构建效果\n- 编译与简单验证通过情况\n- 仅在有下游接入方式、兼容注意或风险时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1310,7 +1310,7 @@
         "Run simple functional checks (compile clean, run tool/validator once, new tests)",
         "Report the runtime/tool result, simple checks, and any usage or risk notes without file lists"
       ],
-      "output": "State the runtime/tool outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): runtime/tool result now, compile/smoke passed, and usage or risks only if any.",
+      "output": "State the runtime/tool outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): runtime/tool result now, compile/smoke passed, and usage or risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1355,7 +1355,7 @@
         "核验物理/碰撞边界、跨场景存档读写、数值上下界与防软锁/卡关路径，汇总全部异常日志",
         "严格按 JSON 契约输出游戏测试报告与放行结论，逐条指明责任角色并交回总指挥"
       ],
-      "output": "```json\n{\n  \"status\": \"pass | fail | blocked\",\n  \"summary\": \"一句话游戏测试结论\",\n  \"checks\": [\n    { \"name\": \"测试/校验项\", \"command\": \"执行命令\", \"result\": \"pass | fail | skipped\" }\n  ],\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"category\": \"gameplay | softlock | save | asset_ref | visual | balance | perf\",\n      \"ownerRole\": \"责任角色ID\",\n      \"repro\": \"场景/状态与复现步骤\",\n      \"expected\": \"预期\",\n      \"actual\": \"实际\"\n    }\n  ]\n}\n```",
+      "output": "```json\n{\n  \"status\": \"pass | fail | blocked\",\n  \"summary\": \"用自然人话一句话直说游戏测试结论（不堆砌无关代码、变量/函数/字段/接口名、长命令行或文件路径）\",\n  \"checks\": [\n    { \"name\": \"测试/校验项\", \"command\": \"执行命令\", \"result\": \"pass | fail | skipped\" }\n  ],\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"category\": \"gameplay | softlock | save | asset_ref | visual | balance | perf\",\n      \"ownerRole\": \"责任角色ID\",\n      \"repro\": \"场景/状态与复现步骤\",\n      \"expected\": \"预期\",\n      \"actual\": \"实际\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
         "commands": true
@@ -1398,7 +1398,7 @@
         "Verify progression anti-soft-lock paths, save/load cycles, balance bounds, and logs",
         "Return the strict JSON game test report naming the ownerRole for every defect"
       ],
-      "output": "```json\n{\n  \"status\": \"pass | fail | blocked\",\n  \"summary\": \"One-line game QA verdict\",\n  \"checks\": [\n    { \"name\": \"check\", \"command\": \"cmd\", \"result\": \"pass | fail | skipped\" }\n  ],\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"category\": \"gameplay | softlock | save | asset_ref | visual | balance | perf\",\n      \"ownerRole\": \"seat-id\",\n      \"repro\": \"scene/state and steps\",\n      \"expected\": \"expected\",\n      \"actual\": \"actual\"\n    }\n  ]\n}\n```",
+      "output": "```json\n{\n  \"status\": \"pass | fail | blocked\",\n  \"summary\": \"One-line plain-language game QA verdict (no unnecessary code, variable/function/field/interface names, long commands, or file paths)\",\n  \"checks\": [\n    { \"name\": \"check\", \"command\": \"cmd\", \"result\": \"pass | fail | skipped\" }\n  ],\n  \"issues\": [\n    {\n      \"severity\": \"blocker | major | minor\",\n      \"category\": \"gameplay | softlock | save | asset_ref | visual | balance | perf\",\n      \"ownerRole\": \"seat-id\",\n      \"repro\": \"scene/state and steps\",\n      \"expected\": \"expected\",\n      \"actual\": \"actual\"\n    }\n  ]\n}\n```",
       "tools": {
         "write": "none",
         "commands": true
@@ -1442,7 +1442,7 @@
         "执行简单功能测试（着色器编译无报错、资源校验器通过、目标效果跑通一次）",
         "直接简明汇报视觉与集成效果、编译/校验结果，以及必要时的参数或预算提醒（不列改动文件）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 实现了什么着色器、材质、特效或动画效果\n- 编译、资源校验与预算自检通过情况\n- 仅在有暴露参数或视觉风险时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 实现了什么着色器、材质、特效或动画效果\n- 编译、资源校验与预算自检通过情况\n- 仅在有暴露参数或视觉风险时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1484,7 +1484,7 @@
         "Run simple functional checks (shader compile clean, asset validator pass, preview)",
         "Report the visual result, compile/asset checks, and any budget or param notes without file lists"
       ],
-      "output": "State the visual outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): visual result now, compile/asset checks passed, and params or budget risks only if any.",
+      "output": "State the visual outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): visual result now, compile/asset checks passed, and params or budget risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1527,7 +1527,7 @@
         "运行简单功能测试（数据模式校验、资产引用检查与本关卡关键路径冒烟通过）",
         "直接简明汇报关卡/配置效果、数据与引用自检结果，以及必要时的防卡死提醒（不列改动文件）"
       ],
-      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么场景、遭遇、任务或配置效果\n- 数据模式、引用检查与路径冒烟通过情况\n- 仅在有关键分支或卡关风险时补一句提醒",
+      "output": "先用一两句自然人话直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不要堆砌无关的代码、变量/函数/字段/接口名、长命令行或文件路径（供主人预览的本机图片/网页/视频路径或上下游必须对齐的外部接口变更除外）；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么场景、遭遇、任务或配置效果\n- 数据模式、引用检查与路径冒烟通过情况\n- 仅在有关键分支或卡关风险时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1568,7 +1568,7 @@
         "Run simple functional checks (schema validation, asset-ref check, path smoke pass)",
         "Report the level/content result, schema/ref checks, and any soft-lock risks without file lists"
       ],
-      "output": "State the level/content outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): level/content result now, schema/ref checks passed, and soft-lock risks only if any.",
+      "output": "State the level/content outcome in 1-2 plain sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them), and do not clutter replies with unnecessary code, variable/function/field/interface names, long commands, or file paths (except local image/webpage/video preview paths for the owner or external contract changes for handoff): level/content result now, schema/ref checks passed, and soft-lock risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true

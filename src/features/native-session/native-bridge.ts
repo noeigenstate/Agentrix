@@ -3,7 +3,7 @@
 // into window. Every call returns a Result; a build or a test without the bridge reads as "no native sessions" (null).
 import type { AgentCommand, ConnectionTest, NativeRunOptions, NativeRunOptionsPatch, Result } from '../../shared/types';
 import type { AgentEvent, AgentProvider, LimitsPayload as SharedLimits, NativeAnswer, NativeSnapshot } from '../../shared/agent-events';
-export type { NativeAnswer, NativeSnapshot, NativeDraft, NativeHandoff, NativeHandoffReceipt, NativePendingInput, SwitchState } from '../../shared/agent-events';
+export type { NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSnapshot, NativeDraft, NativeHandoff, NativeHandoffReceipt, NativePendingInput, SwitchState } from '../../shared/agent-events';
 
 export type NativeAgent = AgentProvider;
 type SessionApi = Window['agentrix']['nativeSession'];
@@ -52,6 +52,8 @@ export interface NativeBridge {
   stop(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;
   answer(terminalId: string, runtimeSessionId: string, requestId: string, answer: NativeAnswer): Promise<Result<unknown>>;
   snapshot(terminalId: string): Promise<Result<NativeSnapshot | null>>;
+  // Earlier events of a session whose snapshot held only its tail (an older main has none: the window shows what it holds).
+  historyPage?: SessionApi['historyPage'];
   onEvent(listener: (event: AgentEvent) => void): () => void;
   // A project's allowance numbers changed in main (a dispatched worker reported its account); an older main never says it.
   onUsageChanged?(listener: (change: { projectId: string }) => void): () => void;

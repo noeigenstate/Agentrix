@@ -12,7 +12,7 @@
 // turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs).
 // usage.updated is not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
 // the provider's own notice that a limit was reached is kept, to be said in the conversation.
-import type { AgentEvent, AgentProvider, LimitsPayload, SwitchState, TokenCounts } from '../../shared/agent-events';
+import type { AgentEvent, AgentProvider, LimitsPayload, NativeHistoryPage, SwitchState, TokenCounts } from '../../shared/agent-events';
 
 export type Payload = Record<string, unknown>;
 export type NativeItem = {
@@ -42,12 +42,16 @@ export type NativeModel = {
   compacting: boolean;
   // The model routing last said speaks (null until it says), which the items begun after it keep.
   model: string | null;
+  // The session's earlier events main keeps out of the snapshot's tail: whether there are any, the cursor that asks for the page before, and that ask.
+  history: NativeHistory;
 };
+export type NativeHistory = { hasEarlier: boolean; cursor: string | null; loading: boolean; error: string | null };
+const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: false, error: null };
 
 export const emptyModel = (): NativeModel => ({
   identity: null, lastSequence: null, refused: [], session: null, turn: { running: false, status: null, error: null, end: null },
   order: [], items: {}, requests: [], receipts: {}, path: null, error: null,
-  limits: null, switchState: null, compacting: false, model: null,
+  limits: null, switchState: null, compacting: false, model: null, history: NO_HISTORY,
 });
 
 const SEND_STATES = new Set(['starting', 'idle', 'running', 'waiting']);
@@ -172,9 +176,35 @@ export function applyEvents(model: NativeModel, events: AgentEvent[], strict = t
   return { model: draft, resync };
 }
 
-export function fromSnapshot(snapshot: { lastSequence: number; events: AgentEvent[]; switchState?: SwitchState }): NativeModel {
-  const { model } = applyEvents(emptyModel(), snapshot.events, false);
-  return { ...model, switchState: snapshot.switchState ?? model.switchState, lastSequence: Math.max(model.lastSequence ?? snapshot.lastSequence, snapshot.lastSequence) };
+export function fromSnapshot(snapshot: { lastSequence: number; events: AgentEvent[]; switchState?: SwitchState; hasEarlier?: boolean; historyCursor?: string | null }): NativeModel {
+  const { model } = applyEvents(emptyModel(), snapshot.events, false), cursor = snapshot.historyCursor ?? null;
+  return { ...model, switchState: snapshot.switchState ?? model.switchState, lastSequence: Math.max(model.lastSequence ?? snapshot.lastSequence, snapshot.lastSequence),
+    history: { ...NO_HISTORY, hasEarlier: snapshot.hasEarlier === true && cursor !== null, cursor } };
+}
+
+// The items of `earlier` that `model` lacks, in their order and ahead of its own. Only the conversation grows: the sequence, the session, the turn,
+// requests and usage stay the model's, so an earlier page is never news.
+function withEarlier(model: NativeModel, earlier: Pick<NativeModel, 'order' | 'items'>, history: NativeHistory): NativeModel {
+  const fresh = earlier.order.filter(id => !model.items[id]);
+  return { ...model, order: [...fresh, ...model.order], items: { ...Object.fromEntries(fresh.map(id => [id, earlier.items[id]])), ...model.items }, history };
+}
+
+// An earlier page of the same session, folded on its own (its events may span connection epochs) and put before what the model holds.
+export function prependHistoryEvents(model: NativeModel, page: NativeHistoryPage): NativeModel {
+  const id = model.identity?.runtimeSessionId;
+  if (!id || page.runtimeSessionId !== id) return model;
+  const draft = emptyModel();
+  for (const event of [...page.events].sort((a, b) => a.sequence - b.sequence)) if (event.runtimeSessionId === id) handle(draft, event);
+  return withEarlier(model, draft, { hasEarlier: page.hasEarlier && page.historyCursor !== null, cursor: page.historyCursor, loading: false, error: null });
+}
+
+// A new snapshot of the same session holds only its tail: the earlier items the window already shows stay ahead of it, with the cursor that reached
+// them, so a resync never takes the pages the owner scrolled back to. Without an item in common the tail is newer than all of it and starts afresh.
+export function keepEarlier(known: NativeModel, fresh: NativeModel): NativeModel {
+  if (!known.identity || known.identity.runtimeSessionId !== fresh.identity?.runtimeSessionId) return fresh;
+  const shared = known.order.findIndex(id => !!fresh.items[id]);
+  if (shared <= 0) return fresh;
+  return withEarlier(fresh, { order: known.order.slice(0, shared), items: known.items }, known.history);
 }
 
 export const canSend = (model: NativeModel) => !!model.session && SEND_STATES.has(model.session.state);

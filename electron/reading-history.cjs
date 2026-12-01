@@ -6,7 +6,7 @@ const { ConversationLog } = require('./conversation.cjs');
 const { readTranscriptChunk } = require('./oversized-record.cjs');
 const { conversationBlocks } = require('./conversation-blocks.mjs');
 
-const INITIAL_BLOCKS = 80, PAGE_BLOCKS = 40, CHUNK = 256 * 1024, BYTE_LIMIT = 8 * 1024 * 1024;
+const INITIAL_BLOCKS = 32, PAGE_BLOCKS = 24, CHUNK = 256 * 1024, BYTE_LIMIT = 8 * 1024 * 1024;
 const changedHistory = () => new Error('对话历史已变化，请重新打开会话。');
 const identity = stat => `${stat.dev}:${stat.ino}`;
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);

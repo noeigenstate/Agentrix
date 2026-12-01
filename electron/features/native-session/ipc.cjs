@@ -1,4 +1,4 @@
-const { exact, id, text, assert, validImages, validSwitchAnswer, validHandoff } = require('./validate.cjs');
+const { exact, id, text, assert, validImages, validSwitchAnswer, validHandoff, validHistoryPageRequest } = require('./validate.cjs');
 const { CODEX_PERMISSIONS } = require('../../codex-permissions.cjs');
 const { routingOwned, routingPatch } = require('../agents/agent-command.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
@@ -44,6 +44,11 @@ function registerIpc({ handle, router, settings, claude, remoteModels }) {
     return router.answer(terminalId, runtimeSessionId, requestId, answer);
   });
   handle('native:snapshot', terminalId => { assert(id(terminalId)); return router.snapshot(terminalId); });
+  handle('native:history-page', (terminalId, runtimeSessionId, request) => {
+    binding(terminalId, runtimeSessionId);
+    assert(validHistoryPageRequest(request));
+    return router.historyPage(terminalId, runtimeSessionId, request);
+  });
   handle('native:commands', (...args) => { assert(args.length === 2); binding(...args); return router.commands(...args); });
   handle('native:run-options', (terminalId, runtimeSessionId, patch) => {
     binding(terminalId, runtimeSessionId);

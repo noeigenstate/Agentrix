@@ -63,4 +63,8 @@ function validHandoff(answer) {
     // Four 5 MiB images each grow by one third in base64.
     && JSON.stringify(answer).length <= 32 * 1024 * 1024;
 }
-module.exports = { exact, id, text, assert, validImages, validEvent, validSwitchAnswer, validHandoff };
+function validHistoryPageRequest(request) {
+  return exact(request, ['cursor', 'limit']) && id(request.cursor)
+    && (request.limit === undefined || Number.isSafeInteger(request.limit) && request.limit >= 1 && request.limit <= 100);
+}
+module.exports = { exact, id, text, assert, validImages, validEvent, validSwitchAnswer, validHandoff, validHistoryPageRequest };

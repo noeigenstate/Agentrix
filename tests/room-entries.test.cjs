@@ -18,7 +18,7 @@ function setup() {
   const entries = new Map(), pushed = [];
   const room = createRoomEntries({
     save: async (roomScope, entry) => { entries.set(entry.id, entry); return true; },
-    load: async () => [...entries.values()],
+    load: async (_room, { key } = {}) => [...entries.values()].filter(entry => !key || entry.id === key || entry.id.endsWith(`:room:${key}`)),
     publish: packet => pushed.push(packet),
   });
   return { room, entries, pushed };
@@ -36,6 +36,42 @@ test('dispatch updates keep their id and handback contains the actual reported c
   assert.ok([...entries.values()].some(entry => entry.blocks[0].kind === 'role-question'));
   assert.deepEqual([...entries.values()].find(entry => entry.blocks[0].kind === 'handback').blocks[0],
     { kind: 'handback', runId: 'run-a', summary: '结论', changedFiles: 2, checks: { passed: 3, failed: 1 }, needsDecision: 1 });
+});
+
+test('handback keeps summaries over 600 chars intact, safely caps extreme outputs, and keeps reply excerpts at 240 chars', async () => {
+  const { room, entries } = setup();
+  const baseRun = { seat: 'review', title: '检查', startedAt: 100, speaker: review };
+  const medium = `${'已完成完整检查，'.repeat(90)}结果含 \`keep_intact\` 结尾。`;
+  assert.ok(medium.length > 600 && medium.length < 16000);
+  await room.run(scope, { ...baseRun, id: 'run-medium', state: 'done', endedAt: 120, handback: { summary: medium } });
+  const mediumSummary = entries.get('segment:room:handback:run-medium').blocks[0].summary;
+  assert.equal(mediumSummary, medium);
+
+  const prefix = `${'line ok\n'.repeat(1998)}before `;
+  const backtickCrossing = `${prefix}\`crossing_identifier_token\` trailing words`;
+  assert.ok(prefix.length < 16000 && backtickCrossing.length > 16000);
+  await room.run(scope, { ...baseRun, id: 'run-tick', state: 'done', endedAt: 130, handback: { summary: backtickCrossing } });
+  const tickSummary = entries.get('segment:room:handback:run-tick').blocks[0].summary;
+  assert.ok(tickSummary.length <= 16000);
+  assert.equal((tickSummary.match(/`/g) ?? []).length % 2, 0);
+  assert.ok(!tickSummary.includes('crossing_identifier'));
+  assert.ok(tickSummary.endsWith('line ok'));
+
+  const wordLine = `${'word '.repeat(3198)}supercalifragilisticexpialidocious tail`;
+  assert.ok(wordLine.length > 16000);
+  await room.run(scope, { ...baseRun, id: 'run-word', state: 'done', endedAt: 140, handback: { summary: wordLine } });
+  const wordSummary = entries.get('segment:room:handback:run-word').blocks[0].summary;
+  assert.ok(wordSummary.length <= 16000);
+  assert.ok(wordSummary.endsWith('word'));
+  assert.ok(!wordSummary.includes('supercali'));
+
+  const ownerEntry = { id: 'segment:room:owner-1', roomId: 'pane', segmentId: 'segment', turnId: null, at: 150,
+    speaker: { kind: 'owner' }, blocks: [{ kind: 'text', text: '主'.repeat(300) }] };
+  await room.put(scope, ownerEntry);
+  const provedScope = { ...scope, provesTarget: async () => true };
+  assert.equal(await room.message(provedScope,
+    { id: 'reply-1', kind: 'owner-reply', at: 160, replyTo: 'segment:room:owner-1', text: '收到' }, review, { kind: 'owner' }), true);
+  assert.equal(entries.get('segment:room:reply:segment:room:owner-1:run-a').replyTo.excerpt.length, 240);
 });
 
 test('role messages join only through the proved sender, recipient and reply identity', async () => {

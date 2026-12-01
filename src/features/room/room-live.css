@@ -9,6 +9,9 @@
 /* The lead's message that sends a role: "@后端 任务标题", the @ marked as in the owner's bubbles. */
 .room-order { margin: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .room-run-said { margin: 0; color: var(--text-1); }
+/* Taking the task: "收到，开始处理。" and its state on one line, wrapping on a narrow card. */
+.room-run-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.room-run-line > .room-dispatch { align-self: center; }
 
 .room-dispatch { align-self: flex-start; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 28px; padding: 0 10px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); font: inherit; font-size: calc(12px * var(--reading-text, 1)); color: var(--text-2);

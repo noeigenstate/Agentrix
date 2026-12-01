@@ -242,10 +242,12 @@ try {
     assert.equal(await application.evaluate(() => globalThis.directoryPeakRequests), 1, 'automatic refresh must not overlap or discard a slow directory read');
     console.log('PASS: a directory read slower than the refresh interval still renders, with one request in flight');
   }
-  // The project name appears once, as the sidebar title, never again as a root row of the tree.
-  assert.equal(await page.locator('.explorer-title h2').innerText(), project.name);
+  // The project name appears once, as the sidebar title "Project: <name>", never again as a root row of the tree;
+  // the title's tooltip carries the full name and place (the separate path line is gone).
+  assert.equal(await page.locator('.explorer-title h2').innerText(), `Project: ${project.name}`);
   assert.equal(await page.getByRole('treeitem', { name: project.name, exact: true }).count(), 0);
-  assert.equal(await page.locator('.explorer-path').getAttribute('title'), project.path);
+  assert.equal(await page.locator('.explorer-path').count(), 0);
+  assert.equal(await page.locator('.explorer-title').getAttribute('title'), `${project.name}\n${project.path}`);
   await page.getByRole('button', { name: '新建文件', exact: true }).click();
   await page.getByLabel('文件或文件夹名称', { exact: true }).fill('新文件.txt'); await page.getByRole('button', { name: '创建', exact: true }).click();
   await page.getByRole('treeitem', { name: '新文件.txt', exact: true }).waitFor();

@@ -8,6 +8,9 @@ type ConversationBlock = { kind: 'message'; entry: ConversationEntry } | { kind:
 type AgentTurn = { kind: 'agent'; id: string; at: number; blocks: ConversationBlock[] };
 type ConversationTurn = { kind: 'user'; entry: ConversationEntry } | { kind: 'routing'; id: string; notice: LeadRoutingNotice } | AgentTurn;
 export const VISIBLE_TAIL_PAGE = 40;
+// The main conversation's window, in blocks it shows: about two screens when it opens, a page more each time the owner reaches its top, and back to
+// the opening window once the owner is at the end with more than this many drawn.
+export const INITIAL_VISIBLE = 16, PAGE_VISIBLE = 12, COMPACT_VISIBLE = 120;
 export const blockId = (block: ConversationBlock) => block.kind === 'message' ? block.entry.id : block.id;
 
 // What the main conversation leaves out: a message main sent the agent on its own (a wake-up or self-check, `internal`) and Agentrix's notice to it.
@@ -48,22 +51,33 @@ export function conversationTurns(grouped: readonly ConversationBlock[], start =
   return result;
 }
 
-export function visibleTail<T>(items: readonly T[], count = VISIBLE_TAIL_PAGE, anchor?: (item: T) => boolean) {
+// The main conversation draws a group of steps only for the answer cards it keeps (ConversationFeed), so a window counts its messages.
+export const shownBlock = (block: ConversationBlock) => block.kind === 'message';
+
+// counts: the items the window counts (all by default); the ones between them come along uncounted.
+export function visibleTail<T>(items: readonly T[], count = VISIBLE_TAIL_PAGE, anchor?: (item: T) => boolean, counts?: (item: T) => boolean) {
   const anchored = anchor ? items.findIndex(anchor) : -1;
-  const start = anchored >= 0 ? anchored : Math.max(0, items.length - count);
+  const start = anchored >= 0 ? anchored : counts ? countedStart(items, count, counts) : Math.max(0, items.length - count);
   return { visible: items.slice(start), earlier: start };
+}
+
+// Where a tail of `count` counted items begins (the start when there are fewer).
+function countedStart<T>(items: readonly T[], count: number, counts: (item: T) => boolean) {
+  let seen = 0;
+  for (let index = items.length - 1; index >= 0; index--) if (counts(items[index]) && ++seen === count) return index;
+  return 0;
 }
 
 export function prependScrollTop(top: number, beforeHeight: number, afterHeight: number) { return top + afterHeight - beforeHeight; }
 
 export function useVisibleTail(grouped: readonly ConversationBlock[], conversation: string, container: RefObject<HTMLElement | null>, stuck: boolean, holdPosition: () => void,
-  remote?: { paged: boolean; hasEarlier: boolean; loading: boolean; loadEarlier: () => Promise<boolean | void> }) {
-  const [page, setPage] = useState({ conversation, count: VISIBLE_TAIL_PAGE });
+  remote?: { hasEarlier: boolean; loading: boolean; loadEarlier: () => Promise<boolean | void> }) {
+  const [page, setPage] = useState({ conversation, count: INITIAL_VISIBLE });
   const previous = useRef<{ conversation: string; first: string | undefined }>({ conversation, first: undefined });
   const prepend = useRef<{ adjust: () => void; cancel: () => void } | null>(null);
-  const count = page.conversation === conversation ? page.count : VISIBLE_TAIL_PAGE;
+  const count = page.conversation === conversation ? page.count : INITIAL_VISIBLE;
   const first = !stuck && previous.current.conversation === conversation ? previous.current.first : undefined;
-  const tail = remote?.paged ? { visible: grouped, earlier: 0 } : visibleTail(grouped, count, first === undefined ? undefined : block => blockId(block) === first);
+  const tail = visibleTail(grouped, count, first === undefined ? undefined : block => blockId(block) === first, shownBlock);
   useLayoutEffect(() => {
     prepend.current?.cancel();
     return () => prepend.current?.cancel();
@@ -73,6 +87,8 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     else prepend.current?.adjust();
     previous.current = { conversation, first: tail.visible[0] ? blockId(tail.visible[0]) : undefined };
   });
+  // Back at the end with a long window drawn, it shrinks to the opening one; what leaves is a page away above.
+  useLayoutEffect(() => { if (stuck && count > COMPACT_VISIBLE) setPage({ conversation, count: INITIAL_VISIBLE }); }, [stuck, count, conversation]);
   const showEarlier = () => {
     const node = container.current;
     if (!node || remote?.loading || !tail.earlier && !remote?.hasEarlier) return Promise.resolve();
@@ -128,10 +144,15 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
       deadline = setTimeout(pending.cancel, 2000);
       settle();
     };
-    if (remote?.paged) return remote.loadEarlier().then(result => { if (result === false) pending.cancel(); else loaded(); });
-    setPage({ conversation, count: tail.visible.length + VISIBLE_TAIL_PAGE });
-    loaded();
-    return Promise.resolve();
+    // A page more of what is held here first; only once all of it is drawn does the remote source give older entries, which then join the window.
+    const more = () => setPage({ conversation, count: tail.visible.filter(shownBlock).length + PAGE_VISIBLE });
+    if (tail.earlier || !remote) { more(); loaded(); return Promise.resolve(); }
+    return remote.loadEarlier().then(result => {
+      if (prepend.current !== pending) return;
+      if (result === false) { pending.cancel(); return; }
+      previous.current = { conversation, first: undefined };
+      more(); loaded();
+    });
   };
   return { ...tail, hasEarlier: tail.earlier > 0 || !!remote?.hasEarlier, showEarlier };
 }

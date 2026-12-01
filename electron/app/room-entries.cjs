@@ -1,5 +1,42 @@
 const DONE = new Set(['done', 'failed', 'stopped']);
+const HANDBACK_SUMMARY_LIMIT = 16000;
 const excerpt = (text, limit) => String(text ?? '').trim().slice(0, limit);
+
+function safeBoundaryCut(value, limit) {
+  let open = null, lastNewline = -1, lastSpace = -1, rawNewline = -1, rawSpace = -1;
+  for (let i = 0; i < limit; i++) {
+    if (value[i] === '`') {
+      let end = i;
+      while (end < value.length && value[end] === '`') end++;
+      if (end > limit) { open ??= { len: end - i, index: i }; break; }
+      const len = end - i;
+      if (!open) open = { len, index: i };
+      else if (open.len >= 3 ? len >= open.len : len === open.len) open = null;
+      i = end - 1;
+      continue;
+    }
+    if (value[i] === '\n') { rawNewline = i; if (!open) lastNewline = i; }
+    if (/\s/.test(value[i])) { rawSpace = i; if (!open) lastSpace = i; }
+  }
+  if (!open && /\s/.test(value[limit] ?? '')) return limit;
+  const nearOpen = open && open.index >= Math.floor(limit * 0.5);
+  const nl = open && !nearOpen ? rawNewline : lastNewline;
+  const sp = open && !nearOpen ? rawSpace : lastSpace;
+  const floor = Math.floor((nearOpen ? open.index : limit) * 0.8);
+  if (nl >= floor) return nl;
+  if (sp > 0) return sp;
+  if (nearOpen && open.index > 0) return open.index;
+  return (value.charCodeAt(limit - 1) & 0xfc00) === 0xd800 ? limit - 1 : limit;
+}
+
+function handbackSummary(text, limit = HANDBACK_SUMMARY_LIMIT) {
+  const value = String(text ?? '').trim();
+  if (value.length <= limit) return value;
+  const trimmed = value.slice(0, safeBoundaryCut(value, limit)).trimEnd();
+  if (trimmed) return trimmed;
+  const safe = (value.charCodeAt(limit - 1) & 0xfc00) === 0xd800 ? limit - 1 : limit;
+  return value.slice(0, safe);
+}
 
 function entryFor(room, key, at, speaker, block) {
   return { id: `${room.segmentId}:room:${key}`, roomId: room.terminalId, segmentId: room.segmentId, turnId: null,
@@ -34,7 +71,7 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
       { kind: 'role-question', runId: id, text: question.text, awaiting: question.awaiting }));
     if (DONE.has(state) && handback) {
       await put(room, entryFor(room, `handback:${id}`, endedAt, speaker,
-        { kind: 'handback', runId: id, ...handback, summary: excerpt(handback.summary, 600) }), source);
+        { kind: 'handback', runId: id, ...handback, summary: handbackSummary(handback.summary) }), source);
     }
   }
 

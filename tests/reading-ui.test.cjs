@@ -1924,7 +1924,7 @@ test('reading combines registered Claude routing commands without replacing the 
   const confirmed = h.render();
   assert.equal((confirmed.match(/reading-routing-notice/g) ?? []).length, 1);
   assert.match(confirmed, /Model routing switched to Fable 5\.2 · high/);
-  assert.match(confirmed, /class="result-status" role="status" aria-label="Done"/);
+  assert.match(confirmed, /class="result-status is-done" role="status" aria-label="Done"/);
   assert.doesNotMatch(confirmed, /Set model to|>\/model<|>\/effort<|Queued/);
   h.state.entries = log.list;
   const owner = h.render();
@@ -2012,13 +2012,13 @@ test('Markdown can opt into soft line breaks without changing the reading view d
   assert.match(render(undefined), /<p>First line<br>continues here\.<\/p>/);
 });
 
-test('reading entry rendering parses only the last 40 blocks inside a turn and leaves the welcome branch intact', t => {
+test('reading entry rendering parses only the last two pages (16 blocks) inside a turn and leaves the welcome branch intact', t => {
   const { state, render, parsed } = readingHarness(t, Array.from({ length: 400 }, (_, index) => ({ id: String(index), at: 0, role: 'assistant', text: `answer-${index}` })));
   const html = render();
-  assert.equal(parsed.length, 40);
-  assert.equal(parsed[0], 'answer-360'); assert.equal(parsed.at(-1), 'answer-399');
-  assert.match(html, /Show earlier conversation \(360\)/);
-  assert.doesNotMatch(html, /answer-359/);
+  assert.equal(parsed.length, 16);
+  assert.equal(parsed[0], 'answer-384'); assert.equal(parsed.at(-1), 'answer-399');
+  assert.match(html, /Show earlier conversation \(384\)/);
+  assert.doesNotMatch(html, /answer-383/);
   assert.equal((html.match(/class="reading-step is-agent/g) || []).length, 1);
   state.entries = []; parsed.length = 0;
   assert.match(render(), /welcome preserved/); assert.equal(parsed.length, 0);
@@ -3421,12 +3421,13 @@ function assertResultStatus(result, taskTitle, expected, label = 'Done') {
   assert.doesNotMatch(html, /<h3|result-title/, 'no heading: the quote says what was asked');
 }
 
-test('a round’s status is one line in the name row: done, failed and stopped have their own shape, and the end time it says', () => {
+test('a round’s status is one line in the name row: done is only its end time, failed and stopped have their own shape and word', () => {
   const ask = readingEntry('u', 'user', 1, { text: 'Finish the task.' });
   for (const entry of [readingEntry('a', 'assistant', 2, { text: 'Done.' }), roundEdit('e', 2), roundPicture('g', 2)]) {
     const result = latestResult([ask, entry], idle);
     assertResultStatus(result, '**Finished** the task. More details.', 'Finished the task.');
-    assert.match(renderToStaticMarkup(ResultStatus({ result })), /^<span class="result-status" role="status"[^>]*><svg class="result-state"><\/svg><span class="result-when">16:02 done/);
+    assert.match(renderToStaticMarkup(ResultStatus({ result })), /^<span class="result-status is-done" role="status"[^>]*><time dateTime="[^"]+">16:02<\/time><\/span>$/,
+      'a finished round says only when it ended: no mark, no word, no duration, spend or tokens');
   }
   const failed = latestResult([ask, readingTool('npm test', 3, { failed: true })], idle);
   assert.match(renderToStaticMarkup(ResultStatus({ result: failed })), /class="result-status is-failed" role="status" aria-label="Failed"[^>]*>.*16:03 failed/);
@@ -3435,18 +3436,19 @@ test('a round’s status is one line in the name row: done, failed and stopped h
   const css = readCss('src/features/reading/result-card.css');
   assertRule(css, '.result-status', { display: 'inline-flex', 'white-space': 'nowrap', 'min-width': '0' });
   assertRule(css, '.result-status.is-stopped .result-state', { color: 'var(--text-3)' }, 'a stopped round is a grey square, told apart from a failure without colour');
-  assertRule(css, '.reading-step-head:has(> .result-status)', { 'container-type': 'inline-size' }, 'the duration goes first in a narrow name line');
+  assertRule(css, '.result-status.is-done', { color: 'var(--text-3)', 'font-variant-numeric': 'tabular-nums' }, 'the end time looks like every other message time');
 });
 
-test('a round’s facts from its source (a native session) change only the row’s duration, spend, tokens and sentence; a terminal round draws exactly as before', () => {
+test('a round’s facts from its source (a native session) change only the row’s sentence; duration, spend and tokens are never drawn', () => {
   const ask = readingEntry('u', 'user', 1, { text: 'Finish the task.' }), reply = readingEntry('a', 'assistant', 3, { text: 'Done.' });
   const plain = latestResult([ask, reply], idle), status = result => renderToStaticMarkup(ResultStatus({ result, taskTitle: undefined }));
   const row = result => status(result) + renderToStaticMarkup(React.createElement(ResultLead, { result, projectId: 'p' }));
   assert.equal('facts' in plain, false, 'no facts, no field');
-  assert.ok(row(plain).includes('<span class="result-took"> · took 2 min 0 s</span>'), 'the time between the steps, as ever');
-  assert.doesNotMatch(row(plain), /result-sub/, 'and no line of its own');
+  assert.doesNotMatch(row(plain), /result-took|took|result-sub/, 'no duration, and no line of its own');
   const facts = { durationMs: 83000, spend: '约 $0.12', tokens: '输入 52,000 · 输出 300' }, told = latestResult([ask, reply], { ...idle, facts });
-  assert.ok(row(told).includes('<span class="result-took"> · took 1 min 23 s · 约 $0.12 · 输入 52,000 · 输出 300</span>'), 'the duration the source measured wins');
+  assert.equal(status(told), status(plain), 'the measured duration, spend and tokens leave the finished row as it was');
+  assert.doesNotMatch(row(told), /took|\$0\.12|52,000/);
+  assert.doesNotMatch(status(latestResult([ask, readingTool('npm test', 3, { failed: true })], { ...idle, facts })), /took|\$0\.12|52,000/, 'nor a failed one');
   const failed = (options) => latestResult([ask, readingTool('npm test', 3, { failed: true })], { ...idle, ...options });
   assert.equal(failed({}).failure, 'npm test'); assert.equal(failed({ interrupted: true, stopped: true }).failure, '', 'a source that says the round was stopped makes it stopped even when its last step failed');
   assert.equal(failed({ interrupted: true }).failure, 'npm test', 'a terminal round keeps its earlier reading');
@@ -3520,7 +3522,7 @@ test('a reply stored as the task title contributes only its opening sentence to 
   assertResultStatus(result, queue.task.title, expected);
   const { state, render } = readingHarness(t, entries);
   state.terminal.taskTitle = queue.task.title;
-  const html = render(), tip = html.match(/class="result-status" role="status" aria-label="Done" title="([^"]*)"/)[1];
+  const html = render(), tip = html.match(/class="result-status is-done" role="status" aria-label="Done" title="([^"]*)"/)[1];
   assert.equal(tip, `Started 16:01 · ${expected}`);
   assert.doesNotMatch(tip, /Your copy|How the update works|api\.github\.com|\*\*|\| Host|\|---/);
   assert.ok(html.includes('Your copy is **0.8.0**'), 'the reply body is still shown below the quote');
@@ -3569,7 +3571,7 @@ test('the latest round alone carries the quote, its status in the name line and 
   let html = render();
   assert.equal((html.match(/class="result-status/g) || []).length, 1, 'one status, for the latest round only');
   assert.equal((html.match(/class="reply-quote[ "]/g) || []).length, 1, 'one quote, for the latest round only');
-  assert.match(html, /<div class="reading-step-head"><b class="reading-step-label">Codex<\/b><span class="result-status" role="status" aria-label="Done" title="Started 16:05 · Built the app">/,
+  assert.match(html, /<div class="reading-step-head"><b class="reading-step-label">Codex<\/b><span class="result-status is-done" role="status" aria-label="Done" title="Started 16:05 · Built the app">/,
     'the status takes the place of the time in the name line, and the task’s own name is its tooltip');
   assert.match(html, /placeholder="Keep editing, or describe the next step…"/);
   assert.equal((html.match(/class="result-actions"/g) || []).length, 1);
@@ -3700,7 +3702,7 @@ test('the save-as channel is registered in the main process, the preload and the
   const [result] = method.type.typeArguments;
   assert.equal(result.typeName.text, 'Result');
   assert.deepEqual(result.typeArguments[0].types.map(type => type.literal?.kind ?? type.kind), [ts.SyntaxKind.StringKeyword, ts.SyntaxKind.NullKeyword]);
-  for (const text of ['保存图片', '继续修改', '继续追问', '重试', '查看大图', '{time} 完成', '继续修改，或描述下一步…']) assert.ok(text in en, `${text} has an English translation`);
+  for (const text of ['保存图片', '继续修改', '继续追问', '重试', '查看大图', '{time} 失败', '继续修改，或描述下一步…']) assert.ok(text in en, `${text} has an English translation`);
 });
 
 test('list markers take the running agent\'s colour: Claude orange for Claude Code, the usage teal for Codex and anything else', t => {

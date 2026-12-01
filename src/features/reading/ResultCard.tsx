@@ -10,7 +10,7 @@ import './result-card.css';
 import { openLinkInPopup, showPopup } from '../files/file-popup';
 import { stepTime } from './Timeline';
 import { useNow } from '../../shared/useNow.ts';
-import { elapsed, resultActions, type LatestResult, type ResultAction } from './result-round';
+import { resultActions, type LatestResult, type ResultAction } from './result-round';
 import { PathText } from './PathText';
 import { markdownTitle } from './markdown-escape';
 import { isTypedCommand } from './pending-prompts.ts';
@@ -18,15 +18,6 @@ import { isTypedCommand } from './pending-prompts.ts';
 const MENU_WIDTH = 224, MENU_GAP = 4, EDGE = 8;
 // The slash command a line runs ("/effort" of "/effort high"), or '' for anything else.
 const commandOf = (text: string) => isTypedCommand(text.trim()) && text.trim().startsWith('/') ? text.trim().split(/\s/, 1)[0] : '';
-
-// How long the round took: "40 秒", "3 分 10 秒", "1 小时 5 分". The duration its source measured wins over the times on the steps.
-function took(result: LatestResult) {
-  const measured = result.facts?.durationMs;
-  if (measured === null) return null;
-  const { hours, minutes, seconds } = measured === undefined ? elapsed(result.startedAt, result.endedAt) : elapsed(0, measured);
-  if (hours) return t('{hours} 小时 {minutes} 分', { hours, minutes });
-  return minutes ? t('{minutes} 分 {seconds} 秒', { minutes, seconds }) : t('{seconds} 秒', { seconds });
-}
 
 // The ··· menu: what can be copied out of this round, and the terminal for one that failed. Never a way to mark the
 // round done: completion comes from the agent's own end of round.
@@ -69,18 +60,17 @@ export function taskName(result: LatestResult, taskTitle: string | undefined) {
   return named && !commandOf(named) && named.toLowerCase() !== markdownTitle(result.request).toLowerCase() ? named : '';
 }
 
-// The latest round's end, in its speaker's name line: a mark whose shape tells it without colour (a check done, a cross failed, a square stopped), when it
-// ended and how long it took, with the spend and tokens its source gave. Its tooltip says when it began and the task's own name.
+// The latest round's end, in its speaker's name line: a finished round shows only when it ended, as every other message does; a failed or stopped one
+// keeps a mark whose shape tells it without colour (a cross failed, a square stopped) and a word. Its tooltip says when it began and the task's own name.
 export function ResultStatus({ result, taskTitle }: { result: LatestResult; taskTitle: string | undefined }) {
   const failed = result.kind === 'failed', stopped = failed && !result.failure, label = !failed ? t('已完成') : stopped ? t('已中断') : t('失败');
-  const Icon = !failed ? CheckCircle : stopped ? Stop : XCircle, time = stepTime(result.endedAt);
-  const status = !failed ? t('{time} 完成', { time }) : stopped ? t('{time} 中断', { time }) : t('{time} 失败', { time });
-  const duration = took(result);
-  const extra = [duration && t('用时 {span}', { span: duration }), result.facts?.spend, result.facts?.tokens].filter(Boolean);
+  const time = stepTime(result.endedAt), at = result.endedAt ? new Date(result.endedAt).toISOString() : undefined;
   const tip = [t('开始 {time}', { time: stepTime(result.startedAt) }), taskName(result, taskTitle)].filter(Boolean).join(' · ');
-  return <span className={`result-status${failed ? ' is-failed' : ''}${stopped ? ' is-stopped' : ''}`} role="status" aria-label={label} title={tip}>
+  if (!failed) return <span className="result-status is-done" role="status" aria-label={label} title={tip}><time dateTime={at}>{time}</time></span>;
+  const Icon = stopped ? Stop : XCircle;
+  return <span className={`result-status is-failed${stopped ? ' is-stopped' : ''}`} role="status" aria-label={label} title={tip}>
     <Icon size={16} weight="fill" className="result-state" aria-hidden="true" />
-    <span className="result-when">{status}{extra.length > 0 && <span className="result-took">{` · ${extra.join(' · ')}`}</span>}</span>
+    <span className="result-when">{stopped ? t('{time} 中断', { time }) : t('{time} 失败', { time })}</span>
   </span>;
 }
 

@@ -188,11 +188,11 @@ try {
       assert.equal(await panel(index).getAttribute('class').then(value => value.includes('is-focused')), true);
       await sample(`${kind}-${entry}-return`, [id], () => page.keyboard.press('Control+Shift+Enter'));
     }
+    // The decision page is gone; the title bar's 工作台 reopens the project expanded last (this one).
     await grid();
-    await page.keyboard.press('Control+Shift+D');
-    await page.locator('.inbox-row').filter({ hasText: projects[index].name }).click();
-    await sample(`${kind}-decision`, [id], () => page.locator('.session-open').click());
+    await sample(`${kind}-workbench`, [id], () => page.locator('.titlebar .home-nav').getByRole('button', { name: '工作台', exact: true }).click());
     await settled();
+    assert.equal(await panel(index).getAttribute('class').then(value => value.includes('is-focused')), true, '工作台 reopens the last expanded project');
   }
   await sample('keyboard-focused-previous', [projects[0].id], () => page.keyboard.press('Control+Shift+ArrowLeft'));
   await sample('keyboard-focused-next', [projects[1].id], () => page.keyboard.press('Control+Shift+ArrowRight'));

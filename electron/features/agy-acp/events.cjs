@@ -51,15 +51,33 @@ function turnItems(events, turnId, replay = false) {
     items.set(itemId, item);
     events.publish('item.upsert', item, { itemId, replay });
   }
+  function remember(itemId, item) {
+    items.set(itemId, item);
+    if (items.size > 1000) items.delete(items.keys().next().value);
+  }
   function chunk(kind, text) {
+    if (replay) {
+      if (items.get(textKey)?.kind !== kind) {
+        textKey = `${turnId}:text:${++textIndex}`;
+        remember(textKey, { kind, status: 'completed', chunks: [], length: 0 });
+      }
+      const item = items.get(textKey);
+      item.chunks.push(text);
+      item.length += text.length;
+      if (item.length > 524288) {
+        const tail = bounded(item.chunks.join(''));
+        item.chunks = [tail];
+        item.length = tail.length;
+      }
+      return;
+    }
     if (items.get(textKey)?.kind !== kind) {
       textKey = `${turnId}:text:${++textIndex}`;
       put(textKey, kind, 'in-progress', { text: '' });
     }
     const item = items.get(textKey);
-    if (!replay && kind === 'agent-message') events.captureReply?.(turnId, textKey, { text });
+    if (kind === 'agent-message') events.captureReply?.(turnId, textKey, { text });
     item.content = { text: bounded(item.content.text + text) };
-    if (replay) return put(textKey, kind, 'completed', item.content);
     events.publish('item.delta', { channel: kind === 'reasoning-summary' ? 'reasoning-summary' : 'text', text: bounded(text) }, { itemId: textKey, replay });
   }
   function tool(update) {
@@ -74,8 +92,9 @@ function turnItems(events, turnId, replay = false) {
     const content = { ...previous?.content, ...(intent.tool && { tool: intent.tool }), ...(output !== null && { output: bounded(output) }) };
     if (kind === 'command' && command) Object.assign(content, { command, phrase: commandPhrase(command).phrase, cwd: intent.paths[0] ?? null, exitCode: null });
     if (kind === 'file-change' && intent.paths.length) content.changes = intent.paths.slice(0, 100).map(path => ({ path, kind: 'edit', diff: null }));
-    put(itemId, kind, STATUS.get(update.status) || previous?.status || 'in-progress', content);
-    if (items.size > 1000) items.delete(items.keys().next().value);
+    const nextStatus = STATUS.get(update.status) || previous?.status || 'in-progress';
+    if (replay) remember(itemId, { kind, status: nextStatus, content });
+    else { put(itemId, kind, nextStatus, content); if (items.size > 1000) items.delete(items.keys().next().value); }
   }
   return {
     update(value) {
@@ -84,10 +103,17 @@ function turnItems(events, turnId, replay = false) {
       else if (['tool_call', 'tool_call_update'].includes(value.sessionUpdate)) tool(value);
     },
     finish(status) {
-      for (const [itemId, { kind, status: itemStatus, content }] of items) {
-        if (!['in-progress', 'pending'].includes(itemStatus)) continue;
-        const text = Object.values(CHUNKS).includes(kind);
-        put(itemId, kind, status === 'completed' ? text ? 'completed' : 'unknown' : status, content);
+      for (const [itemId, entry] of items) {
+        const isText = Object.values(CHUNKS).includes(entry.kind);
+        if (replay) {
+          const content = entry.chunks ? { text: bounded(entry.chunks.join('')) } : entry.content;
+          const settled = ['in-progress', 'pending'].includes(entry.status)
+            ? (status === 'completed' ? (isText ? 'completed' : 'unknown') : status) : entry.status;
+          events.publish('item.upsert', { kind: entry.kind, status: settled, content }, { itemId, replay: true });
+          continue;
+        }
+        if (!['in-progress', 'pending'].includes(entry.status)) continue;
+        put(itemId, entry.kind, status === 'completed' ? isText ? 'completed' : 'unknown' : status, entry.content);
       }
     },
   };

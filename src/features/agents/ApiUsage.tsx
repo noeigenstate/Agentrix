@@ -181,8 +181,8 @@ function AgentSection({ agent, usage, terminal, projectId, models, update = null
   const grouped = !!display?.quotaGroup, useScreen = current && !grouped;
   const unavailable = state?.limits?.state === 'unavailable' ? state.limits.reason || display?.quotaUnavailable : undefined;
   const channel = channelOf(agent, state, terminal, current);
-  // Antigravity's round and conversation token counts are not shown; its quota, resets and notices stay.
-  const counted = current && agent !== 'agy';
+  // Round and conversation token counts show only for a CLI whose tokens are reliable enough to rate (not Antigravity); its quota, resets and notices stay.
+  const counted = current && !!manifest && support(manifest, 'tokenRate').ok;
   const rows = counted ? ([[t('本轮'), tokens?.round], [t('本次对话'), tokens?.total]] as const).filter(([, tally]) => tally) : [];
   // A session that reported plan windows of its own is on a plan even when main could not tell the connection (a terminal session): its bars show, and it is not 额度 未知.
   const plan = !unavailable && (kind === 'subscription' || (kind !== 'api' && (grouped

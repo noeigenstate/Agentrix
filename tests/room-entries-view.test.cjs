@@ -131,7 +131,8 @@ test('a dispatch reads as a group chat: 总指挥 says "@后端 任务", then �
   const [order, answer] = card.split('reading-step-label">后端');
   assert.doesNotMatch(order, /运行中|收到/, 'the lead’s message holds no state');
   assert.match(order, /<div class="reading-step is-agent is-claude is-latest">/, 'no running node on the lead');
-  assert.match(answer, /收到，开始处理。.*运行中 9:00.*可写/s);
+  assert.match(answer, /<div class="room-run-line"><p class="room-run-said">收到，开始处理。<\/p><button [^>]*class="room-dispatch"[^>]*>.*运行中 9:00.*可写.*<\/button><\/div>/s,
+    'the words and the state share one line, the words first');
   assert.match(card, /reading-step is-agent is-gemini is-running/, 'the running node is the role’s');
   const two = drawRun(live.liveItems([dispatch('run-b1', 'backend', 'running', 1, { speaker: sent }), dispatch('run-b2', 'backend', 'running', 2, { speaker: sent })])[0]);
   assert.match(two, /另有 1 个进行中/);
@@ -141,13 +142,14 @@ test('the role’s state, question and handback stay under its own name; a run t
   const sent = role('backend', 'run-b');
   const waiting = drawRun(live.liveItems([dispatch('run-b', 'backend', 'waiting', 1, { speaker: sent }), question('run-b', 'backend', 3)])[0]);
   assert.match(waiting.split('reading-step-label">后端')[1], /等回答 9:00.*用哪种颜色？.*去回答/s);
-  assert.doesNotMatch(waiting, /收到，开始处理。/);
+  assert.doesNotMatch(waiting, /收到，开始处理。|room-run-line/, 'a question takes the place of the words, the state alone on its line');
   const back = drawRun(live.liveItems([dispatch('run-b', 'backend', 'done', 1, { speaker: sent, endedAt: at(4) }), handback('run-b', 'backend', 4)])[0]);
   assert.deepEqual(steps(back).map(([who]) => who), ['总指挥', '后端']);
   assert.match(back.split('reading-step-label">后端')[1], /已交回 3:00.*可写.*已完成按钮。.*改动 3 个文件/s);
   for (const [state, said] of [['failed', '执行失败。'], ['stopped', '已停止。'], ['done', '已完成。']]) {
     const ended = drawRun(live.liveItems([dispatch('run-b', 'backend', state, 1, { speaker: sent, endedAt: at(2) })])[0]);
     assert.match(ended.split('reading-step-label">后端')[1], new RegExp(`room-dispatch-state is-${state}.*${said}`, 's'), state);
+    assert.doesNotMatch(ended, /room-run-line/, `${state}: how a run ended goes under its state`);
   }
   const old = drawRun(live.liveItems([dispatch('run-b', 'backend', 'running')])[0]);
   assert.deepEqual(steps(old), [['总指挥', 'Opus 5.5'], ['后端', null]], 'an older record without the role is named by its seat, with no model');

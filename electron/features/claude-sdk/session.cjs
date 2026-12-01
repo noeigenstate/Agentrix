@@ -48,6 +48,7 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   const rates = new TokenRates('claude'), tally = createTally();
   let rateUsage = { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null, contextWindow: null, costUsdMicros: null, costEstimated: null };
+  let replaying = false;
   const publish = (type, payload, extra) => {
     if (type === 'usage.updated') rateUsage = payload;
     const cleaned = JSON.parse(clean(JSON.stringify(payload)));
@@ -55,7 +56,7 @@ function createClaudeSession(spec, emit, dependencies) {
       && internalIds.has(cleaned.content.clientMessageId || extra?.itemId)) {
       cleaned.content = { ...cleaned.content, internal: true };
     }
-    return stream.publish(type, cleaned, extra);
+    return stream.publish(type, cleaned, replaying ? { ...extra, silent: true } : extra);
   };
   const setState = (next, reason = null) => { state = next; publish('session.state', { state, reason }); };
   const requests = createRequests({ publish, state: next => { if (!closed && !stopping) setState(next); } });
@@ -668,15 +669,19 @@ function createClaudeSession(spec, emit, dependencies) {
     },
     policyChanged() { if (!canContinue() && active && !active.busy && !active.background.size) cancelQuery(active, 'path_changed'); },
     activity: () => ({ known: true, count: active?.background.size || 0 }),
-    async prepareResume({ allowFresh = false } = {}) {
+    async prepareResume({ allowFresh = false, silent = spec.silentReplay === true } = {}) {
       if (!started || closed || !providerId && !allowFresh) throw new Error('resume_unavailable');
       // Read the actual persisted chain, then initialize a real resumed CLI with an empty input queue.
       const history = providerId ? await sessionHistory(sdk, spec, providerId) : [];
       if (!history || !history.length && !allowFresh || history.some(message => message.session_id !== providerId)) throw new Error('resume_history_unavailable');
       if (!history.length) { providerId = null; stream.provider(null); }
       await prepare(true);
-      for (const message of history.slice(-1000)) normalize({ ...message, isReplay: true });
-      normalize.settleReplay();
+      const previous = replaying;
+      replaying = silent === true;
+      try {
+        for (const message of history.slice(-1000)) normalize({ ...message, isReplay: true });
+        normalize.settleReplay();
+      } finally { replaying = previous; }
       return { providerSessionId: providerId };
     },
     connection,

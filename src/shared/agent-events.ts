@@ -79,6 +79,11 @@ export type AgentEvent = { [K in AgentEventType]: {
 export type NativeSettings = { claudePath: 'api-then-terminal' | 'api-only' | 'terminal-only'; codexAutoReset: boolean };
 export type NativeAnswer = { decision: 'allow' | 'deny' } | { answers: Record<string, string | string[]> }
   | { switch: { changeId: number; requestId: string; action: 'wait' | 'now' | 'retry' } } | { handoff: NativeHandoff };
-export type NativeSnapshot = { runtimeSessionId: string; lastSequence: number; events: AgentEvent[]; state: SessionState; switchState?: SwitchState; handoff?: NativeHandoff };
+// A snapshot may hold only the session's tail: hasEarlier says older events are archived, and historyCursor asks for the page before the tail.
+export type NativeSnapshot = { runtimeSessionId: string; lastSequence: number; events: AgentEvent[]; state: SessionState; switchState?: SwitchState; handoff?: NativeHandoff;
+  hasEarlier?: boolean; historyCursor?: string | null };
+// One page of a session's events from before what the window already holds, oldest first; its own cursor asks for the page before it.
+export type NativeHistoryPageRequest = { cursor: string; limit?: number };
+export type NativeHistoryPage = { runtimeSessionId: string; events: AgentEvent[]; historyCursor: string | null; hasEarlier: boolean };
 export type AgentPathState = { path: 'api' | 'native' | 'terminal' | null; reason: string | null; limits: LimitsPayload | null };
 export type NativeUsage = { month: string; todayUsdMicros: number | null; monthUsdMicros: number | null; estimated: true; agents: Record<AgentProvider, AgentPathState>; switches: { waiting: number } };

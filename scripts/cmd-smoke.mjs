@@ -93,7 +93,8 @@ try {
   });
   assert.ok(!text.includes('6973') && !text.includes('Agentrix;prompt'), 'the prompt marker stays invisible');
   await page.screenshot({ path: path.join(output, 'cmd-prompt.png') });
-  await page.locator('.focus-sidebar .explorer-back').click();
+  // The title bar's first page button is 总览 (the sidebar has no way back); this fixture does not pin a language.
+  await page.locator('.titlebar .home-nav button').first().click();
   await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await shell.waitFor({ state: 'hidden' });
   const returned = await terminal();

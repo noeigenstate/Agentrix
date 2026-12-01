@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const { validEvent } = require('./validate.cjs');
+const { validEvent, validHistoryPageRequest } = require('./validate.cjs');
 const { createEventStream } = require('./events.cjs');
 const { nextPath } = require('./usage.cjs');
 const { createSwitches, withinDeadline } = require('./switches.cjs');
@@ -7,6 +7,10 @@ const { captureRoomSnapshot, modelOf, rememberRoomInput, SNAPSHOT_ENTRIES } = re
 const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
 const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
+const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256;
+const UNFINISHED_STATUS = new Set(['running', 'in-progress', 'pending']);
+const initialReplayPatch = (spec, nativePolicy) => nativePolicy?.structuredHistory && spec.owner !== 'dispatch' && spec.initialReplayLimit === undefined
+  ? { initialReplayLimit: INITIAL_REPLAY_LIMIT } : {};
 const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, spec.kind);
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
@@ -26,6 +30,30 @@ const isInternalEnvelope = text => typeof text === 'string' && INTERNAL_ENVELOPE
 function boundMap(map, key, value) {
   map.set(key, value);
   while (map.size > SNAPSHOT_ENTRIES) map.delete(map.keys().next().value);
+}
+function registerExternalCursor(record, providerCursor) {
+  if (typeof providerCursor !== 'string' || !providerCursor) return null;
+  const byToken = record.historyCursors ||= new Map();
+  const byValue = record.historyCursorByValue ||= new Map();
+  const existing = byValue.get(providerCursor);
+  if (existing) return existing;
+  if (byToken.size >= MAX_HISTORY_CURSORS) {
+    const oldest = byToken.keys().next().value;
+    byValue.delete(byToken.get(oldest));
+    byToken.delete(oldest);
+  }
+  const token = `ext:${randomUUID()}`;
+  byToken.set(token, providerCursor);
+  byValue.set(providerCursor, token);
+  return token;
+}
+function providerHistoryCursor(record) {
+  const cursor = record.runtime?.historyCursor?.();
+  return typeof cursor === 'string' && cursor ? cursor : null;
+}
+function settleHistoryEvent(event) {
+  if (event.type !== 'item.upsert' || !UNFINISHED_STATUS.has(event.payload?.status)) return event;
+  return { ...event, payload: { ...event.payload, status: 'unknown' } };
 }
 // The messages Agentrix itself sent to this session, kept within the room snapshot's bound.
 function rememberInternal(record, { clientMessageId, text }) {
@@ -259,8 +287,8 @@ function createRouter({
       record.quotaCompletion = event; return;
     }
     record.stream.provider(event.providerSessionId); record.stream.turn(event.turnId);
-    record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: event.replay, occurredAtMs: event.occurredAtMs });
-    switches.observe(id);
+    record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: event.replay, occurredAtMs: event.occurredAtMs, silent: event.replay === true });
+    if (!event.replay) switches.observe(id);
   }
   function releaseLock(record) {
     if (record.lock) occupied.delete(record.lock);
@@ -306,7 +334,7 @@ function createRouter({
     try {
       const { native, nativePolicy } = nativeAdapterOf(agent);
       const config = settings.get(), resolved = resolveSpec(id, agent, resume, false, nativePolicy.launchOptions ? launch : null);
-      const spec = { ...resolved, agent, runtimeSessionId: randomUUID() };
+      const spec = { ...resolved, agent, runtimeSessionId: randomUUID(), ...(resume ? initialReplayPatch(resolved, nativePolicy) : {}) };
       if (sessionId && spec.providerSessionId !== sessionId) {
         const rows = await history(id, { agent, list: true });
         if (!rows.some(row => row.id === sessionId)) throw new Error(nativePolicy.missingResume);
@@ -378,7 +406,7 @@ function createRouter({
       if (!['item.upsert', 'input.receipt', 'usage.updated', 'plan.updated', 'turn.diff'].includes(event.type)) continue;
       if (event.type === 'input.receipt') inputs?.set(event.payload.clientMessageId, event.payload.status);
       target.turn(event.turnId);
-      target.publish(event.type, event.payload, { itemId: event.itemId, replay: true, occurredAtMs: event.occurredAtMs ?? event.receivedAtMs });
+      target.publish(event.type, event.payload, { itemId: event.itemId, replay: true, occurredAtMs: event.occurredAtMs ?? event.receivedAtMs, silent: true });
     }
     target.turn(null);
   }
@@ -411,7 +439,8 @@ function createRouter({
     const hasHistory = original.spec.hasHistory || [...(record?.inputs.values() || [])].some(status => ['delivered', 'consumed', 'unknown'].includes(status))
       || previousStream?.snapshot().events.some(event => event.type === 'item.upsert' && event.payload.content?.unsent !== true);
     if (!providerSessionId && hasHistory) throw new Error('missing_resume_identity');
-    return { ...original.spec, sessionId: session.spec.sessionId, providerSessionId, runtimeSessionId: randomUUID(), allowFreshResume: !hasHistory };
+    return { ...original.spec, sessionId: session.spec.sessionId, providerSessionId, runtimeSessionId: randomUUID(), allowFreshResume: !hasHistory,
+      ...initialReplayPatch(original.spec, adapterOf(original.spec.agent)?.nativePolicy) };
   }
   async function prepareSwitch(session, selected, handoff, currentChange, restoring, transition) {
     const target = typeof selected === 'string' ? { agent: session.spec.agent, path: selected } : selected;
@@ -528,12 +557,27 @@ function createRouter({
     signal?.throwIfAborted();
     if (initialized?.providerSessionId) spec.providerSessionId = initialized.providerSessionId;
     if (nativePolicy.prepareResume) {
-      const prepared = await nativePolicy.prepareResume(runtime, { allowFresh: spec.allowFreshResume === true });
+      const prepared = await nativePolicy.prepareResume(runtime, { allowFresh: spec.allowFreshResume === true, silent: spec.owner !== 'dispatch' });
       if (prepared && Object.hasOwn(prepared, 'providerSessionId')) spec.providerSessionId = prepared.providerSessionId;
+      record.preparedResume = true;
     }
     if (crossProvider) await nativePolicy.checkSwitchReady?.(runtime);
     const failure = nativeStageFailure(record);
     if (failure) throw failure;
+  }
+  function flushBuffered(record) {
+    const pending = record.buffered;
+    record.buffered = [];
+    if (!record.preparedResume) {
+      for (const [event, memoryOnly] of pending) forward(record, event, memoryOnly);
+      return;
+    }
+    const seen = new Set(pending.filter(([, memoryOnly]) => !memoryOnly).map(([event]) => event.sequence));
+    const archived = (record.runtime.snapshot().events || [])
+      .filter(event => !seen.has(event.sequence) && ['item.upsert', 'context.compacted', 'item.dropped'].includes(event.type));
+    const live = pending.filter(([, memoryOnly]) => !memoryOnly).map(([event]) => event);
+    for (const event of [...live, ...archived].sort((a, b) => a.sequence - b.sequence)) forward(record, event, false);
+    for (const [event, memoryOnly] of pending) if (memoryOnly) forward(record, event, true);
   }
   function nativeStageFailure(record) {
     const { state, reason } = record.runtime.snapshot();
@@ -588,9 +632,8 @@ function createRouter({
       record.roomReady = true;
       keepCrossSwitchInput(old, handoff, transition);
       if (previousStream) carryHistory(previousStream, record.stream, record.inputs);
-      for (const [event, memoryOnly] of record.buffered) forward(record, event, memoryOnly);
+      flushBuffered(record);
       observeRoom(record);
-      record.buffered = [];
       record.runtime.bindHost?.();
       delete spec.switchStaged;
       record.stream.publish('path.changed', { previous: wirePath(session.path), selected: wirePath(target.path), reason: null });
@@ -898,12 +941,47 @@ function createRouter({
     snapshot(id) {
       const record = sessions.get(id);
       if (!record) {
-        const snapshot = terminalStreams.get(id)?.snapshot() || null;
+        const snapshot = terminalStreams.get(id)?.snapshot({ tailVisible: TAIL_VISIBLE, tailRaw: TAIL_RAW }) || null;
         if (snapshot) { snapshot.switchState = switches.state(id); snapshot.handoff = switches.handoff(id); }
         if (snapshot) resolveSpec(id, snapshot.events[0]?.provider || defaultNativeAgent, false, true);
         return snapshot;
       }
-      current(id, record.spec.runtimeSessionId); return { ...record.stream.snapshot(), switchState: switches.state(id), handoff: switches.handoff(id) || record.handoff };
+      current(id, record.spec.runtimeSessionId);
+      const snap = record.stream.snapshot({ tailVisible: TAIL_VISIBLE, tailRaw: TAIL_RAW });
+      if (!snap.hasEarlier) {
+        const extCursor = providerHistoryCursor(record);
+        if (extCursor) { snap.hasEarlier = true; snap.historyCursor = registerExternalCursor(record, extCursor); }
+      }
+      return { ...snap, switchState: switches.state(id), handoff: switches.handoff(id) || record.handoff };
+    },
+    async historyPage(id, runtimeSessionId, request) {
+      if (!validHistoryPageRequest(request)) throw new Error('无效的原生会话请求。');
+      const record = current(id, runtimeSessionId);
+      const { cursor, limit = 20 } = request;
+      if (cursor.startsWith('mem:')) {
+        const page = record.stream.historyPage({ cursor, limit });
+        if (!page.hasEarlier) {
+          const extCursor = providerHistoryCursor(record);
+          if (extCursor) { page.hasEarlier = true; page.historyCursor = registerExternalCursor(record, extCursor); }
+        }
+        return page;
+      }
+      if (!cursor.startsWith('ext:')) throw new Error('无效的历史游标。');
+      const providerCursor = record.historyCursors?.get(cursor);
+      if (!providerCursor || typeof record.runtime?.loadOlderHistory !== 'function') throw new Error('无效的历史游标。');
+      const loaded = await record.runtime.loadOlderHistory({ cursor: providerCursor, limit });
+      if (current(id, runtimeSessionId) !== record || record.releasing) throw new Error('会话已变化，请刷新后重试。');
+      const providerId = record.providerSessionId ?? record.spec.providerSessionId ?? null;
+      const events = [];
+      for (const item of Array.isArray(loaded?.events) ? loaded.events : []) {
+        let event = record.stream.historyEvent(item.type, item.payload, {
+          itemId: item.itemId ?? null, turnId: item.turnId ?? null, providerSessionId: providerId, occurredAtMs: item.occurredAtMs ?? null,
+        });
+        event = settleHistoryEvent(markInternalItem(record, event));
+        if (validEvent(event)) events.push(event);
+      }
+      const nextToken = registerExternalCursor(record, loaded?.nextCursor);
+      return { runtimeSessionId, events, historyCursor: nextToken, hasEarlier: !!nextToken };
     },
     usage({ cli = {}, limits = {} } = {}, projectId) {
       const config = settings.get(), snapshot = structuredClone(agents);

@@ -229,3 +229,25 @@ test('agy permissions default to full and agree with renderer settings', async t
   assert.equal(new WorkspaceStore(file).settings.agyPermissions, 'ask');
 });
 
+test('agy replay buffers multi-chunk messages and publishes each item once on finish', () => {
+  const { createEvents, turnItems } = require('../electron/features/agy-acp/events.cjs');
+  const published = [];
+  const events = createEvents({ agent: 'agy', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => published.push(event), () => 100);
+  const replay = turnItems(events, 'turn-1', true);
+  for (const piece of ['[Agentrix] ', 'CI watch ', '2a8b84f']) replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: piece } });
+  for (const piece of ['Part 1 ', 'Part 2 ', 'Part 3']) replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: piece } });
+  replay.update({ sessionUpdate: 'tool_call', toolCallId: 'call-1', name: 'run_command', kind: 'execute', rawInput: { CommandLine: 'npm test' }, status: 'in_progress' });
+  replay.update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed', rawOutput: 'ok' });
+  replay.update({ sessionUpdate: 'tool_call', toolCallId: 'call-orphan', name: 'run_command', kind: 'execute', rawInput: { CommandLine: 'echo hi' }, status: 'in_progress' });
+  for (const piece of ['Done ', 'now']) replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: piece } });
+  assert.equal(published.length, 0, 'chunks and tool updates stay in memory until finish');
+  replay.finish('completed');
+  assert.deepEqual(published.map(event => [event.payload.kind, event.payload.status, event.payload.content.text ?? event.payload.content.output ?? null, event.replay]), [
+    ['user-message', 'completed', '[Agentrix] CI watch 2a8b84f', true],
+    ['agent-message', 'completed', 'Part 1 Part 2 Part 3', true],
+    ['command', 'completed', 'ok', true],
+    ['command', 'unknown', null, true],
+    ['agent-message', 'completed', 'Done now', true],
+  ]);
+});
+

@@ -8,11 +8,11 @@ const { createCodexRuntime } = require('../electron/features/codex-app-server/in
 const { createRpc, MAX_FRAME } = require('../electron/features/codex-app-server/codex-rpc.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 
-function runtimeFixture(t, mode, owner = 'gui') {
+function runtimeFixture(t, mode, owner = 'gui', extraSpec = {}) {
   const lifetime = resources(t), directory = fs.mkdtempSync(path.join(os.tmpdir(), 'synthetic-codex-long-'));
   const log = path.join(directory, 'rpc.jsonl'), emitted = [], spec = { owner, agent: 'codex', projectId: 'p', terminalId: 't',
     providerSessionId: 'same-thread', runtimeSessionId: path.basename(directory), cwd: directory,
-    env: { PATH: '', CODEX_HOME: directory, SYNTHETIC_CODEX_MODE: mode, SYNTHETIC_CODEX_LOG: log } };
+    env: { PATH: '', CODEX_HOME: directory, SYNTHETIC_CODEX_MODE: mode, SYNTHETIC_CODEX_LOG: log }, ...extraSpec };
   const stream = createEventStream(spec, event => emitted.push(event));
   const runtime = createCodexRuntime({ resolveExecutable: async () => 'synthetic-only', spawnProcess: (_file, _args, options) =>
     lifetime.child(spawn(process.execPath, [path.join(__dirname, 'fixtures/codex-app-server.cjs')], options)) }).create(spec, event => {
@@ -102,3 +102,44 @@ for (const envelope of ['{"id":"1","result":{"text":"', '{"id":"unknown","result
       assert.deepEqual(f.failures, []); assert.equal(f.notices.at(-1)[0], 'alive');
     } finally { f.rpc.close(); }
   });
+
+test('initialReplayLimit stops Codex resume after two recent pages and loadOlderHistory pages back to item-1', async t => {
+  const f = runtimeFixture(t, 'long-many', 'gui', { initialReplayLimit: 40 });
+  await f.runtime.resume();
+  assert.equal(f.runtime.snapshot().state, 'idle');
+  const initialCalls = f.calls().filter(call => call.method === 'thread/turns/list');
+  assert.equal(initialCalls.length, 2);
+  const initialItems = f.emitted.filter(event => event.type === 'item.upsert');
+  assert.equal(initialItems.length, 40);
+  assert.equal(initialItems[0].itemId, 'item-1161');
+  assert.equal(initialItems.at(-1).itemId, 'item-1200');
+  let cursor = f.runtime.historyCursor();
+  assert.ok(cursor);
+  const allIds = initialItems.map(event => event.itemId);
+  while (cursor) {
+    const page = await f.runtime.loadOlderHistory({ cursor, limit: 100 });
+    allIds.unshift(...page.events.map(event => event.itemId));
+    cursor = page.nextCursor;
+  }
+  assert.equal(allIds.length, 1200);
+  assert.equal(new Set(allIds).size, 1200);
+  assert.equal(allIds[0], 'item-1');
+  assert.equal(allIds.at(-1), 'item-1200');
+});
+
+test('initialReplayLimit with oversized turn drops the huge turn and loadOlderHistory reaches the start', async t => {
+  const f = runtimeFixture(t, 'long-mixed', 'gui', { initialReplayLimit: 40 });
+  await f.runtime.resume();
+  assert.equal(f.runtime.snapshot().state, 'idle');
+  assert.ok(f.emitted.some(event => event.type === 'item.dropped' && event.payload.reason === 'too_large' && event.replay));
+  let cursor = f.runtime.historyCursor();
+  assert.ok(cursor);
+  const seen = f.emitted.filter(event => event.type === 'item.upsert').map(event => event.itemId);
+  while (cursor) {
+    const page = await f.runtime.loadOlderHistory({ cursor, limit: 100 });
+    seen.unshift(...page.events.filter(event => event.type === 'item.upsert').map(event => event.itemId));
+    cursor = page.nextCursor;
+  }
+  assert.equal(seen.length, 599);
+  assert.equal(seen[0], 'item-1');
+});

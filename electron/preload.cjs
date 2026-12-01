@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('agentrix', {
     stop: (terminalId, runtimeSessionId) => ipcRenderer.invoke('native:stop', terminalId, runtimeSessionId),
     answer: (terminalId, runtimeSessionId, requestId, answer) => ipcRenderer.invoke('native:answer', terminalId, runtimeSessionId, requestId, answer),
     snapshot: terminalId => ipcRenderer.invoke('native:snapshot', terminalId),
+    historyPage: (terminalId, runtimeSessionId, request) => ipcRenderer.invoke('native:history-page', terminalId, runtimeSessionId, request),
     commands: (terminalId, runtimeSessionId) => ipcRenderer.invoke('native:commands', terminalId, runtimeSessionId),
     runOptions: (terminalId, runtimeSessionId, patch) => ipcRenderer.invoke('native:run-options', terminalId, runtimeSessionId, patch)
       .then(result => result.ok && result.value?.code === 'routing-owned' ? result.value : result),

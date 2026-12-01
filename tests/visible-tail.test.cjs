@@ -150,3 +150,14 @@ test('new user boundaries split retained turns, while reset and new-session snap
   const newBoundary = applyConversationPacket(oldBoundary, { list: [user('new-user'), tool('shared-tool')] });
   assert.notEqual(tailTurns(oldBoundary)[1].id, tailTurns(newBoundary)[1].id, 'reassigned content cannot reuse a different user boundary');
 });
+
+test('the main window counts the messages it shows: steps between them come along uncounted', () => {
+  const { shownBlock, INITIAL_VISIBLE } = require('../src/features/reading/useVisibleTail.ts');
+  const entries = Array.from({ length: 300 }, (_, index) => index % 3 === 2 ? tool('t' + index) : message(index));
+  const grouped = blocks(entries), tail = visibleTail(grouped, INITIAL_VISIBLE, undefined, shownBlock);
+  assert.equal(tail.visible.filter(shownBlock).length, 16, 'about two screens of messages');
+  assert.ok(tail.visible.length < 30, 'not the whole history');
+  assert.equal(blockId(tail.visible.at(-1)), 't299');
+  assert.deepEqual(visibleTail(blocks(messages(5)), INITIAL_VISIBLE, undefined, shownBlock), { visible: blocks(messages(5)), earlier: 0 }, 'a short history is whole');
+  assert.equal(visibleTail(grouped, 16, block => blockId(block) === '30', shownBlock).earlier, grouped.findIndex(block => blockId(block) === '30'), 'an anchor still wins');
+});

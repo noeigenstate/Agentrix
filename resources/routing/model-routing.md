@@ -108,8 +108,10 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
 - Both roles and the orchestrator report outcomes and verification directly in plain, concise language without
   boilerplate summary headings or a changed-files list (Git already tracks changed files). Focus on the direct outcome
   so teammates in the room can understand at a glance—skip thought process and internal implementation details (mention
-  the approach only briefly if helpful). State what was done and how it was verified; mention open issues, risks, or
-  next steps only when they exist.
+  the approach only briefly if helpful). Do not clutter replies with unnecessary code, variable/function/field/interface
+  names, long shell commands, or file paths—include them only for local image/webpage/video preview paths meant for the
+  owner or external contract changes that downstream roles must align on. State what was done and how it was verified;
+  mention open issues, risks, or next steps only when they exist.
 
 ### Run mode and billing
 

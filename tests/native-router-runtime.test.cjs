@@ -331,7 +331,8 @@ test('restarted router marks replayed Agentrix wake-up envelopes internal and ke
   assert.deepEqual(snapshotUsers.map(event => [event.itemId, event.payload.content.internal === true]), [
     ['r:1', true], ['r:2', true], ['r:3', true], ['r:4', true], ['r:5', true], ['r:6', false], ['r:7', false],
   ]);
-  assert.equal(emitted.findLast(event => event.itemId === 'r:1')?.payload.content.internal, true);
+  assert.equal(emitted.some(event => event.replay), false, 'replayed items are archived silently without per-item IPC');
+  assert.equal(emitted.some(event => event.type === 'session.state' && event.payload.state === 'idle' && !event.replay), true);
 });
 
 test('continueInterrupted marks only its own automatic input internal while Codex events backfill missing clientId', async t => {

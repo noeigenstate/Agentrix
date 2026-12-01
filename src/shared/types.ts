@@ -3,7 +3,7 @@ import type { CodexPermissions } from './codex-permissions.ts';
 import type { AgyPermissions } from './agy-permissions.ts';
 import type { RoleCall } from './role-steps';
 import type { RoomHistoryApi } from './room-types';
-import type { AgentEvent, AgentProvider, NativeAnswer, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
+import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 // A delivery the owner passed or sent back (the review card). submission counts from 1; note is the sent-back text.
 export type DeliveryGrade = { projectId: string; terminalId: string; outcome: 'passed' | 'sent-back'; submission: number; note?: string };
@@ -429,6 +429,8 @@ type Bridge = {
     stop(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;
     answer(terminalId: string, runtimeSessionId: string, requestId: string, answer: NativeAnswer): Promise<Result<unknown>>;
     snapshot(terminalId: string): Promise<Result<NativeSnapshot | null>>;
+    // Earlier events of a session whose snapshot held only its tail; an older main has none.
+    historyPage?(terminalId: string, runtimeSessionId: string, request: NativeHistoryPageRequest): Promise<Result<NativeHistoryPage>>;
     commands(terminalId: string, runtimeSessionId: string): Promise<Result<AgentCommand[]>>;
     runOptions(terminalId: string, runtimeSessionId: string, patch: Pick<NativeRunOptionsPatch, 'permissions'>): Promise<Result<NativeRunOptions> | { ok: false; code: 'routing-owned'; error: string }>;
     newConversation(terminalId: string, runtimeSessionId: string): Promise<Result<{ runtimeSessionId: string }>>;

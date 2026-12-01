@@ -1,10 +1,12 @@
 // The native sessions the window knows, one entry per terminal. Events are subscribed first and a snapshot asked for after (contract §1): the
 // events that arrive meanwhile wait and are folded on top of it, repeats drop by sequence, and a gap or an unknown session or connection
 // epoch asks for one new snapshot. Entries outlive the view, so a card collapsed or remounted loses nothing.
+// Streamed and replayed events are folded a frame at a time, so a burst of them renders once; an event that changes what the owner can do folds
+// at once, with what waited before it.
 import { useSyncExternalStore } from 'react';
 import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
 import { nativeBridge } from './native-bridge.ts';
-import { type NativeModel, applyEvents, emptyModel, fromSnapshot, isOver } from './native-model.ts';
+import { type NativeHistory, type NativeModel, applyEvents, emptyModel, fromSnapshot, isOver, keepEarlier, prependHistoryEvents } from './native-model.ts';
 
 export type NativeEntry = {
   model: NativeModel;
@@ -16,7 +18,9 @@ export type NativeEntry = {
   handoff: NativeHandoff | null;
 };
 
-const RESYNC_DELAY = 250;
+const RESYNC_DELAY = 250, BATCH_DELAY = 16;
+// The events that change what the owner can do or sees as the session's state: they never wait for the frame.
+const CONTROL_EVENTS = new Set(['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'switch.updated', 'input.receipt', 'path.changed', 'error']);
 // Events that mean the account's numbers may have changed, so the usage panel reads them again.
 // A switch moving changes how many sessions Settings says are waiting.
 const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed', 'turn.completed', 'switch.updated']);
@@ -24,6 +28,7 @@ const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed',
 let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, stopListening: (() => void) | null = null, stopUsageListening: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>(), takenHandoffs = new Map<string, number>();
 const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
+const batches = new Map<string, { events: AgentEvent[]; timer: ReturnType<typeof setTimeout> }>(), historyAsks = new Map<string, Promise<boolean>>();
 
 function publish(terminalId: string, entry: NativeEntry) {
   entries = new Map(entries).set(terminalId, entry);
@@ -48,15 +53,27 @@ function resync(terminalId: string) {
 const leadBindingChanged = (event: AgentEvent) => !event.replay && event.type === 'switch.updated' && !!event.payload.fromAgent
   && (event.payload.outcome === 'switched' || event.payload.outcome === 'restored');
 
+// The events still waiting for the frame, taken out of it.
+function takeBatch(terminalId: string) {
+  const batch = batches.get(terminalId);
+  if (!batch) return [];
+  clearTimeout(batch.timer); batches.delete(terminalId);
+  return batch.events;
+}
+
 async function load(terminalId: string) {
   const bridge = nativeBridge();
   if (!bridge || loading.has(terminalId)) return;
   loading.add(terminalId);
+  // What waited for the frame is newer than the model: it folds on top of the snapshot with what arrives meanwhile.
+  const early = takeBatch(terminalId);
+  if (early.length) waiting.set(terminalId, [...early, ...waiting.get(terminalId) ?? []]);
   const result = await bridge.snapshot(terminalId).catch(() => null);
   loading.delete(terminalId);
   const known = entries.get(terminalId), asked = waiting.get(terminalId) ?? [];
   waiting.delete(terminalId);
-  const base = result?.ok && result.value ? fromSnapshot(result.value) : known?.model ?? emptyModel();
+  const snapshot = result?.ok && result.value ? fromSnapshot(result.value) : null;
+  const base = snapshot ? known ? keepEarlier(known.model, snapshot) : snapshot : known?.model ?? emptyModel();
   const { model, resync: again } = applyEvents(base, asked);
   const same = !!known && known.model.identity?.runtimeSessionId === model.identity?.runtimeSessionId;
   publish(terminalId, { model, dismissed: known?.dismissed ?? null, noteDismissed: same && (known?.noteDismissed ?? false), handoff: newHandoff(terminalId, result?.ok ? result.value?.handoff : undefined) ?? known?.handoff ?? null });
@@ -80,10 +97,26 @@ function onEvent(event: AgentEvent) {
     void load(terminalId);
     return;
   }
-  const { model, resync: again } = applyEvents(known.model, [event]);
+  const batch = batches.get(terminalId);
+  if (batch) batch.events.push(event);
+  else batches.set(terminalId, { events: [event], timer: setTimeout(() => flush(terminalId), BATCH_DELAY) });
+  if (CONTROL_EVENTS.has(event.type)) flush(terminalId);
+}
+
+// Folds what waited for the frame in one go and tells the views once.
+function flush(terminalId: string) {
+  const events = takeBatch(terminalId), known = entries.get(terminalId);
+  if (!events.length || !known) return;
+  const { model, resync: again } = applyEvents(known.model, events);
   publish(terminalId, { ...known, model });
+  // A live state past a gap is main saying its quiet replay is over: the tail it left out is asked for at once, not after the pause.
+  if (again && events.some(event => !event.replay && event.type === 'session.state' && event.sequence > (model.lastSequence ?? -1))) {
+    clearTimeout(resyncing.get(terminalId)); resyncing.delete(terminalId);
+    void load(terminalId);
+    return;
+  }
   // A change that has settled may have left a draft in the snapshot for this session to take.
-  if (again || (!event.replay && event.type === 'switch.updated' && event.payload.phase === 'stable')) resync(terminalId);
+  if (again || events.some(event => !event.replay && event.type === 'switch.updated' && event.payload.phase === 'stable')) resync(terminalId);
 }
 
 function listen() {
@@ -133,8 +166,34 @@ export function noteTerminalSwitch(terminalId: string, reason: string) {
 // the terminal (then the terminal's own reading view takes the cell).
 export const nativeShown = (entry: NativeEntry | undefined): entry is NativeEntry => !!entry?.model.identity && entry.model.identity.runtimeSessionId !== entry.dismissed && entry.model.path?.selected !== 'terminal';
 
-// An item of the terminal's session as the window knows it right now (not as the last render saw it); undefined when there is none.
-export const nativeItem = (terminalId: string, itemId: string) => entries.get(terminalId)?.model.items[itemId];
+// An item of the terminal's session as the window knows it right now (not as the last render saw it, and with what waited for the frame); undefined when there is none.
+export const nativeItem = (terminalId: string, itemId: string) => { flush(terminalId); return entries.get(terminalId)?.model.items[itemId]; };
+
+const withHistory = (entry: NativeEntry, history: Partial<NativeHistory>): NativeEntry => ({ ...entry, model: { ...entry.model, history: { ...entry.model.history, ...history } } });
+const failed = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
+
+// Asks main for the page before the earliest event the terminal's session holds, one ask at a time. The answer is put before the conversation only
+// while the session and the cursor are still the ones asked about; any other is dropped without a word. True when a page was added.
+export function loadEarlierNativeHistory(terminalId: string): Promise<boolean> {
+  const running = historyAsks.get(terminalId);
+  if (running) return running;
+  const known = entries.get(terminalId), ask = nativeBridge()?.historyPage, sessionId = known?.model.identity?.runtimeSessionId, cursor = known?.model.history.cursor;
+  if (!known || !ask || !sessionId || !cursor || !known.model.history.hasEarlier) return Promise.resolve(false);
+  publish(terminalId, withHistory(known, { loading: true, error: null }));
+  const asking = ask(terminalId, sessionId, { cursor }).catch(failed).then(result => {
+    historyAsks.delete(terminalId);
+    const now = entries.get(terminalId);
+    if (!now || now.model.identity?.runtimeSessionId !== sessionId || now.model.history.cursor !== cursor) return false;
+    if (!result.ok || result.value.runtimeSessionId !== sessionId) {
+      publish(terminalId, withHistory(now, { loading: false, error: result.ok ? null : result.error }));
+      return false;
+    }
+    publish(terminalId, { ...now, model: prependHistoryEvents(now.model, result.value) });
+    return true;
+  });
+  historyAsks.set(terminalId, asking);
+  return asking;
+}
 
 // Whether the terminal's native view already tells this sentence (the reason its session ended with, or its error), so a bar elsewhere need not say it again.
 export const nativeTells = (entry: NativeEntry | undefined, text: string) => nativeShown(entry) && [entry.model.session?.reason, entry.model.error?.message].some(told => told === text);
@@ -180,5 +239,7 @@ export function takeHandoff(terminalId: string): NativeDraft | null {
 export function disposeNativeStore() {
   stopListening?.(); stopListening = null; stopUsageListening?.(); stopUsageListening = null;
   for (const timer of resyncing.values()) clearTimeout(timer);
+  for (const batch of batches.values()) clearTimeout(batch.timer);
+  batches.clear(); historyAsks.clear();
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); takenHandoffs.clear(); projectRevisions.clear(); listeners.clear();
 }

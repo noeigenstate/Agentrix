@@ -878,7 +878,7 @@ test('a finished session says why and offers a new conversation; a Codex session
   const round = (ev, completed) => [ev('session.state', { state: 'idle', reason: null }), ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'hi', clientMessageId: 'c1' } }, { itemId: 'u1' }),
     ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'hello' } }, { itemId: 'a1' }), ev('turn.completed', completed)];
   const codex = await viewHtml(ev => round(ev, { status: 'completed', error: null }), { provider: 'codex', transport: 'codex-app-server' });
-  assert.match(codex, /data-agent="codex"/); assert.match(codex, /<b class="reading-step-label">Codex<\/b>/); assert.match(codex, /class="result-status"/, 'a finished round has the reading view’s result row'); assert.doesNotMatch(codex, /中断（Esc）/);
+  assert.match(codex, /data-agent="codex"/); assert.match(codex, /<b class="reading-step-label">Codex<\/b>/); assert.match(codex, /class="result-status is-done"/, 'a finished round has the reading view’s result row'); assert.doesNotMatch(codex, /中断（Esc）/);
   assert.doesNotMatch(codex, /<textarea[^>]*disabled/); assert.doesNotMatch(codex, /本轮已完成|空闲|Codex · 原生/);
   const failed = await viewHtml(ev => round(ev, { status: 'failed', error: 'max_turns reached' }));
   assert.match(failed, /result-status is-failed/); assert.match(failed, /失败/, 'a turn that failed is not 已完成, whatever else the result says');
@@ -908,7 +908,7 @@ test('Antigravity has its own reading identity, approval and usage, without a Cl
   assert.match(html, /reading-step-label">Antigravity/);
   assert.match(html, /^<div class="reading-view" data-agent="agy" data-native-session="[^"]+"><div class="reading-scroll-area">/, 'the conversation starts at the top, as in Codex');
   assert.doesNotMatch(html, /native-model|native-context|select-trigger|上下文/, 'no model, effort or context bar of its own: those are in the Agent panel');
-  assert.match(html, /输入 35 · 输出 8/);
+  assert.doesNotMatch(html, /输入 35|输出 8/, 'the finished round’s header is its end time alone');
   const { composerAction } = load('features/native-session/native-composer.ts');
   for (const command of ['/usage', '/status', '/cost', '/context', '/permissions', '/fast']) assert.equal(composerAction(command, 'agy'), null);
   assert.equal(readPanel('agy', statusLocal()), null);
@@ -945,6 +945,7 @@ function sessionView(events, bridge, base = {}) {
   });
   // The marks of the members a message goes to are stood in; the room's sending is the real one, and the room's live source draws its bubble.
   Object.assign(parts, { MentionTargets: function MentionTargets() {}, ...require('../src/features/reading/room-mentions.ts') });
+  Object.defineProperties(parts, { blocks: { get: () => readingFile('useVisibleTail.ts').blocks }, useVisibleTail: { get: () => readingFile('useVisibleTail.ts').useVisibleTail } });
   // The lead's speaker as the feed names it (role and model mark); its rule is the feed's own and tests/speaker-names.test.cjs reads it.
   const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, RoleStepLabel() {},
     latestModel: entries => [...entries].reverse().find(entry => entry.model)?.model ?? null,
@@ -2583,16 +2584,16 @@ const endedRound = (completed, { reply = true, extra = [], provider = {} } = {})
   ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'go', clientMessageId: 'c1' } }, { itemId: 'u1' }), ...extra.map(make => make(ev)),
   ...(reply ? [ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'here is the answer' } }, { itemId: 'a1' })] : []), ev('turn.completed', completed)], provider);
 // The round's status in the name line, and the sentence for a round that did not complete, under the quote.
-const resultRow = html => (html.match(/<span class="result-status[^"]*"[\s\S]*?<\/span><\/span>/) ?? [''])[0] + (html.match(/<p class="result-sub">[^<]*<\/p>/) ?? [''])[0];
+const resultRow = html => (html.match(/<span class="result-status[^"]*"[\s\S]*?<\/(?:time|span)><\/span>/) ?? [''])[0] + (html.match(/<p class="result-sub">[^<]*<\/p>/) ?? [''])[0];
 
-test('a resumed Codex result shows completion time without an invented duration', async () => {
+test('a resumed Codex result shows only its completion time', async () => {
   const row = resultRow(await viewHtml(ev => [
     ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'old question' } }, { itemId: 'u', replay: true }),
     ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'old answer' } }, { itemId: 'a', replay: true }),
     ev('session.state', { state: 'idle', reason: null }),
   ], { provider: 'codex' }));
-  assert.match(row, /完成<\/span>/);
-  assert.doesNotMatch(row, /用时/);
+  assert.match(row, /<time dateTime="[^"]+">\d\d:\d\d<\/time><\/span>$/);
+  assert.doesNotMatch(row, /用时|\d 完成/);
 });
 
 test('the model keeps how a turn ended as the provider gave it and the provider’s notice, and a field nobody gave stays null', () => {
@@ -2632,21 +2633,22 @@ test('turn facts: the duration main measured, this turn’s spend as an estimate
   assert.equal(noticeWords(notice({ resetsAtMs: at - 1 }), at), null, 'a notice whose recovery has passed is over'); assert.equal(noticeWords(null), null);
 });
 
-test('the result row draws what the provider said: completed with duration, spend and tokens; deferred, out of turns, stopped and API errors are never drawn as done', async () => {
+test('the result row draws what the provider said: completed as its end time alone, never duration, spend or tokens; deferred, out of turns, stopped and API errors are never drawn as done', async () => {
   const claudeDone = resultRow(await endedRound({ status: 'completed', error: null, terminalReason: 'completed', message: mainWords.completed, durationMs: 83000, costUsdMicros: 120000, costEstimated: true,
     tokens: { input: 1200, cachedInput: 50000, cacheWrite: 800, output: 300, reasoning: null } }));
-  assert.match(claudeDone, /class="result-status" role="status" aria-label="已完成"/); assert.match(claudeDone, /<span class="result-took"> · 用时 1 分 23 秒 · 约 \$0\.12 · 输入 52,000 · 输出 300<\/span>/);
+  assert.match(claudeDone, /^<span class="result-status is-done" role="status" aria-label="已完成"[^>]*><time dateTime="[^"]+">\d\d:\d\d<\/time><\/span>$/);
+  assert.doesNotMatch(claudeDone, /result-took|用时|约|\$|输入|输出/, 'the header is a time stamp, as every other message');
   assert.doesNotMatch(claudeDone, /本轮已完成/, 'the completed message is not said again'); assert.doesNotMatch(claudeDone, /\{|undefined|null/);
   const codexDone = resultRow(await endedRound({ status: 'completed', error: null, terminalReason: null, message: null, durationMs: 5000, costUsdMicros: null, costEstimated: null, tokens: { input: 1000, cachedInput: 400, cacheWrite: null, output: 50, reasoning: 20 } },
     { provider: { provider: 'codex', transport: 'codex-app-server' } }));
-  assert.match(codexDone, /<span class="result-took"> · 用时 5 秒 · 输入 1,000 · 输出 50<\/span>/); assert.doesNotMatch(codexDone, /约|\$/, 'Codex has no spend');
+  assert.match(codexDone, /aria-label="已完成"/); assert.doesNotMatch(codexDone, /用时|输入|输出/);
   const bare = resultRow(await endedRound({ status: 'completed', error: null }));
   assert.match(bare, /aria-label="已完成"/); assert.doesNotMatch(bare, /约|\$|输入|输出/, 'a result with no facts writes none');
   const cases = [['tool_deferred', 'interrupted', '已中断'], ['max_turns', 'interrupted', '已中断'], ['owner', 'interrupted', '已中断'], ['api_error', 'failed', '失败']];
   for (const [reason, status, label] of cases) {
     const html = await endedRound({ status, error: mainWords[reason], terminalReason: reason === 'owner' ? null : reason, message: mainWords[reason], durationMs: 2000, costUsdMicros: null, costEstimated: true, tokens: null }), row = resultRow(html);
     assert.match(row, new RegExp(`class="result-status is-failed(?: is-stopped)?" role="status" aria-label="${label}"`), reason); assert.doesNotMatch(row, /aria-label="已完成"|[0-9:]+ 完成/, `${reason} is never drawn as done`);
-    assert.match(row, new RegExp(`<p class="result-sub">${mainWords[reason]}</p>`), `${reason}: main’s sentence is the line under the row`); assert.match(row, /用时 2 秒/);
+    assert.match(row, new RegExp(`<p class="result-sub">${mainWords[reason]}</p>`), `${reason}: main’s sentence is the line under the row`); assert.doesNotMatch(row, /用时/);
   }
   // A stopped round whose last step failed is still stopped; a round that failed says failed.
   const stopped = resultRow(await endedRound({ status: 'interrupted', error: mainWords.owner, message: mainWords.owner }, { extra: [ev => ev('item.upsert', { kind: 'command', status: 'failed', content: { command: 'npm test', exitCode: 1 } }, { itemId: 'k1' })], reply: false }));

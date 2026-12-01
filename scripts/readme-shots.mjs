@@ -221,20 +221,8 @@ background:radial-gradient(circle at 20% 15%,#ff7ab6 0,transparent 42%),radial-g
       return style.display !== 'none' && style.boxShadow.includes('inset') && Number(style.opacity) >= .9;
     }), 'the real awaiting-review glow is visible');
     await shot('overview.jpg');
-
-    // The decision page: the cleanup waiting for approval, the finished round to review, every session beside them.
-    await page.keyboard.press('Control+Shift+D');
-    const inbox = page.getByRole('listbox', { name: '待决定的事', exact: true });
-    await waitFor(async () => await inbox.getByRole('option').count() === projects.length, 'all fixture sessions reach the decision inbox');
-    await inbox.getByRole('option').filter({ hasText: projects[5].name }).click();
-    const approval = page.locator('.decision-card.is-approval[data-approval-mode="terminal-only"]');
-    await approval.getByRole('heading', { name: '运行命令：./cleanup-archive.ps1 -Days 30', exact: true }).waitFor();
-    await approval.locator('.decision-options-readonly li').nth(2).waitFor();
-    await approval.locator('[data-approval-open-terminal]').waitFor();
-    assert.equal(await inbox.locator('.inbox-tag.is-review').count(), 2, 'both unread completions remain available for review');
-    await shot('decisions.jpg');
-    await page.keyboard.press('Control+Shift+G');
-    await page.locator('.project-panel').first().waitFor();
+    // The title bar has only 总览 and 工作台: the decision page and its shot are gone.
+    assert.deepEqual(await page.locator('.titlebar .home-nav button').allInnerTexts(), ['总览', '工作台']);
 
     // The storefront, expanded: reading view with the activity pane.
     await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 1040));

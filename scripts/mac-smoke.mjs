@@ -52,7 +52,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.platform), 'darwin');
   assert.equal(await page.locator('.window-actions').isVisible(), false, 'no page-drawn window buttons');
   assert.equal(await page.locator('.titlebar-brand').count(), 0, 'the app menu lives in the system menu bar, not the window');
-  // The addon's native 决策 / 工作台 buttons sit after the traffic lights, so the page draws none of its own.
+  // The addon's native 总览 / 工作台 buttons sit after the traffic lights, so the page draws none of its own.
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.nativeTitlebar, true, 'the native title-bar buttons are attached');
   assert.equal(await page.locator('.home-nav').count(), 0, 'the page draws no copies of them');
   assert.deepEqual(await application.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map(item => item.label)), ['Agentrix'], 'the menu bar');

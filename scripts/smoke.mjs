@@ -345,7 +345,10 @@ try {
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'src', exact: true }).waitFor();
   assert.equal(await page.locator('.focus-toolbar').count(), 0, 'old top toolbar removed');
-  assert.equal(await page.locator('.focus-sidebar').getByRole('button', { name: '返回总览', exact: true }).count(), 1);
+  // The sidebar opens on "Project: <name>" with its folder button; the way back is the title bar's 总览, not the sidebar.
+  assert.equal(await page.locator('.focus-sidebar .explorer-title h2').innerText(), `Project: ${projects[0].name}`);
+  assert.equal(await page.locator('.focus-sidebar').getByRole('button', { name: '返回总览', exact: true }).count(), 0);
+  assert.equal(await page.locator('.titlebar').getByRole('button', { name: '返回总览', exact: true }).count(), 1);
   await page.getByRole('treeitem', { name: 'src', exact: true }).click();
   await page.getByRole('treeitem', { name: 'components', exact: true }).click();
   await page.getByRole('treeitem', { name: 'panel.tsx', exact: true }).waitFor();
@@ -453,8 +456,11 @@ try {
 
   await page.evaluate(id => window.agentrix.writeTerminal(id, 'node ./alt-screen.cjs\r'), projects[0].id);
   await waitFor(async () => panel.locator('.xterm-rows > div').evaluateAll(rows => rows.some(row => row.textContent.includes('CONPTY_ALT_SCREEN_OK') && !row.textContent.includes('node '))), 'interactive alternate-screen terminal');
-  await page.getByRole('button', { name: '收起目录栏', exact: true }).click();
-  await page.locator('.explorer-rail').getByRole('button', { name: '资源管理器', exact: true }).click();
+  // The sidebar no longer collapses: narrowing and restoring the window resizes the running alternate-screen app instead.
+  const contentSize = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize());
+  await application.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width - 240, height), contentSize);
+  await terminalsSettled(page);
+  await application.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), contentSize);
   // The resizes reach ConPTY while the app still runs: on a slow runner the last refit could otherwise land after it
   // exits, in the middle of the next output, where ConPTY and xterm reflow the half-drawn lines differently.
   await terminalsSettled(page);
@@ -546,14 +552,11 @@ try {
   console.log('PASS: Codex-style parenthesized relative HTML and PNG links complete from the project root');
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].sessionId, sessionBefore);
   console.log('PASS: Ctrl-click local files and wrapped web URLs, with ordinary clicks and terminal sessions preserved');
-  const fullWidth = (await panel.boundingBox()).width;
-  await page.getByRole('button', { name: '收起目录栏', exact: true }).click();
-  await waitFor(async () => (await panel.boundingBox()).width > fullWidth + 100, 'collapsed sidebar frees terminal width');
-  await page.screenshot({ path: path.join(output, 'collapsed-sidebar.png') });
-  assert.equal(await page.getByRole('button', { name: '返回总览', exact: true }).count(), 0, 'the collapsed rail has no back button');
+  // The sidebar has no collapse control or rail any more; manual-finish and VS Code actions stay removed.
+  assert.equal(await page.locator('.focus-sidebar.is-collapsed, .explorer-rail, .sidebar-toggle').count(), 0, 'the sidebar never collapses');
+  assert.equal(await page.getByRole('button', { name: '收起目录栏', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: /标记开发完成|在 VS Code 打开/ }).count(), 0);
   assert.ok(await page.locator('.focus-sidebar').getByRole('button', { name: 'Git 历史', exact: true }).isVisible());
-  await page.keyboard.press('Control+b');
   await page.getByRole('treeitem', { name: 'panel.tsx', exact: true }).waitFor();
   await page.getByRole('button', { name: '更多文件操作', exact: true }).click(); await page.getByRole('menuitem', { name: '折叠所有文件夹', exact: true }).click();
   await waitFor(async () => await page.getByRole('treeitem', { name: 'src', exact: true }).getAttribute('aria-expanded') === 'false', 'collapse nested folders');
@@ -564,7 +567,7 @@ try {
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
   await page.getByRole('treeitem', { name: 'auto-refresh.txt', exact: true }).waitFor({ timeout: 7000 });
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].sessionId, sessionBefore);
-  console.log('PASS: focused explorer, nested folders, safe file preview, refresh, collapse and Ctrl+B preserve the terminal session');
+  console.log('PASS: focused explorer, nested folders, safe file preview, refresh and a sidebar without collapse preserve the terminal session');
   await page.screenshot({ path: path.join(output, 'fullscreen.png') });
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
   await waitFor(async () => !await page.locator('.focus-mode').count(), 'back to grid');

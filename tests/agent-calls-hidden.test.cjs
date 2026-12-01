@@ -26,6 +26,7 @@ function load(filename) {
   mod.require = name => {
     if (name === 'react') return hooks;
     if (name.endsWith('.css')) return {};
+    if (name.endsWith('.json')) return original(name);
     if (name === '@phosphor-icons/react') return new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
     return name.startsWith('.') ? load(resolve(filename, name)) : original(name);
   };

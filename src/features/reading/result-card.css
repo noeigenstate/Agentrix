@@ -3,13 +3,13 @@
 .result-sub, .result-evidence, .result-actions { box-sizing: border-box; padding-left: var(--turn-pad); padding-right: var(--reading-inset); }
 .reading-turn-item-body:has(> .reply-quote), .result-block { display: flex; flex-direction: column; gap: 12px; }
 
-/* Level 1: how the round ended, in the speaker's name line in place of its time: one line, cut before it wraps, the duration the first to go (under 300px). */
-.reading-step-head:has(> .result-status) { container-type: inline-size; }
+/* Level 1: how the round ended, in the speaker's name line in place of its time: one line, cut before it wraps. A finished round is only its end time,
+   drawn as every other message's time in a name line (11px, the quietest text, even digits). */
 .result-status { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; font: 400 calc(12px * var(--reading-text))/1.4 var(--font-ui);
   color: var(--text-2); white-space: nowrap; }
+.result-status.is-done { font-size: calc(11px * var(--reading-text)); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .result-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.result-state { flex: none; color: var(--success); }
-.result-status.is-failed .result-state { color: var(--danger); }
+.result-state { flex: none; color: var(--danger); }
 .result-status.is-stopped .result-state { color: var(--text-3); }
 .result-status.is-running > .reading-step-state { width: 16px; height: 16px; }
 .result-sub { margin: 0; font: 400 calc(12px * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
@@ -18,7 +18,6 @@
   font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }
 .result-more { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--text-2); cursor: pointer; }
 .result-more:hover, .result-more[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-1); }
-@container (max-width: 300px) { .result-took { display: none; } }
 .result-menu { position: fixed; z-index: 500; width: 224px; }
 .result-menu button { white-space: nowrap; }
 

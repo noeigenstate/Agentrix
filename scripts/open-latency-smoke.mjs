@@ -136,7 +136,7 @@ require(path.join(root,'electron/main.cjs'));`);
       await page.locator('.reading-composer textarea').fill('offline probe'); await page.locator('.reading-composer textarea').fill('');
       if (mode === 'startup') { await page.evaluate(() => window.__openLatency.arm('first-open')); await page.locator('.panel-header').first().click({ force: true }); await wait(() => seen('first-open'), 'first open'); }
       for (let n = 1; n <= 2; n++) {
-        await page.locator('.focus-sidebar').getByRole('button', { name: /overview/i }).first().click();
+        await page.locator('.titlebar').getByRole('button', { name: /overview/i }).first().click();
         await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
         const label = `warm-${n}`; await page.evaluate(label => window.__openLatency.arm(label), label);
         await page.locator('.panel-header').first().click({ force: true }); await wait(() => seen(label), label);

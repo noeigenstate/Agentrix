@@ -14,9 +14,9 @@ import { roleOf, roleRuns } from '../../shared/role-steps.ts';
 import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
-import { commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, MentionTargets, pastedPicture, PendingPromptEntries, QuoteChip, quoteExcerpt,
+import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, MentionTargets, pastedPicture, PendingPromptEntries, QuoteChip, quoteExcerpt,
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, TimelineStep, useCommandPalette, useComposerHistory, useMentions,
-  useStickToBottom, UserImages, withQuote, WorkingLine, type MentionTarget, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
+  useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type MentionTarget, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
 import type { RoomMember } from '../../shared/room-types.ts';
 import { nativeBridge, type NativePendingInput, type SwitchState } from './native-bridge.ts';
 import type { Handoff } from './draft-handoff.ts';
@@ -25,7 +25,7 @@ import { composerAction, type ListLine } from './native-composer.ts';
 import { isNotice } from './native-notices.ts';
 import { canSend, isOver, isWorking } from './native-model.ts';
 import { MAX_PICTURES, readPictures } from './native-pictures.ts';
-import { dismissNative, nativeShown, resolveSwitch, useNativeEntries, type NativeEntry } from './native-store.ts';
+import { dismissNative, loadEarlierNativeHistory, nativeShown, resolveSwitch, useNativeEntries, type NativeEntry } from './native-store.ts';
 import { BillingLink } from './native-billing-link.ts';
 import { NativeRequestCard } from './NativeRequestCard';
 import { NativePanel } from './NativePanel';
@@ -93,7 +93,18 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
 
   // New steps keep the end in view while the owner is at the end; scrolling up pauses that until they come back. A new request waits at the end of the
   // conversation, so it pulls the view down to it.
-  const { stuck, unseen, toBottom, ready } = useStickToBottom(scroller, content, entries, sessionId);
+  const { stuck, unseen, toBottom, ready, holdPosition } = useStickToBottom(scroller, content, entries, sessionId);
+  // The conversation opens on its last two screens. Reaching the top while scrolled up draws a page more of what the window holds, then main's earlier
+  // pages (an older main has none: the window shows what it holds), and only then the room's history above.
+  const grouped = useMemo(() => blocks(entries, true), [entries]), pages = model.history;
+  const tail = useVisibleTail(grouped, sessionId, scroller, stuck, holdPosition, { hasEarlier: pages.hasEarlier && !!nativeBridge()?.historyPage,
+    loading: pages.loading, loadEarlier: () => loadEarlierNativeHistory(terminalId) });
+  useEffect(() => {
+    const node = scroller.current, sentinel = node?.querySelector('.reading-earlier');
+    if (!node || !sentinel || !tail.hasEarlier || pages.loading || stuck || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) void tail.showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
+    observer.observe(sentinel); return () => observer.disconnect();
+  }, [sessionId, tail.showEarlier, tail.hasEarlier, tail.earlier, pages.loading, stuck]);
   const asked = model.requests.length + (asksChoice(change) ? 1 : 0), askedBefore = useRef(0);
   useLayoutEffect(() => { if (asked > askedBefore.current) toBottom(); askedBefore.current = asked; }, [asked]);
   useEffect(() => { if (autoFocus && open) box.current?.focus(); }, [autoFocus, sessionId, open]);
@@ -263,11 +274,13 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   return <div className={`reading-view${dropping ? ' is-dropping' : ''}`} data-agent={kind} data-native-session={sessionId} onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}>
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
-        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={sessionId} scroller={scroller} onError={onError} onOpenLink={onOpenLink} /></Suspense>
-        <ConversationDecorations.Provider value={{ start: 0, status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
+        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={sessionId} scroller={scroller} held={tail.hasEarlier} onError={onError} onOpenLink={onOpenLink} /></Suspense>
+        <ConversationDecorations.Provider value={{ start: tail.earlier, status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
           beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions,
           quote: { disabled: open ? null : t('输入框暂时不可用，等它可用后再引用'), pick: quoteMessage },
-          frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: null } }}>
+          frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: <>
+            {tail.hasEarlier && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={() => void tail.showEarlier()}>{t('显示更早的对话')}</button>}
+            {pages.error && <p role="status">{pages.error}</p>}</> } }}>
           <ConversationFeed entries={entries} agent={kind} projectId={projectId} live={!settled} inserts={inserts} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
         </ConversationDecorations.Provider>
         <Suspense fallback={null}><RoomLiveSource projectId={projectId} terminalId={terminalId} onError={onError} onInserts={setRoomInserts} /></Suspense>

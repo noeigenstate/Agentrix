@@ -33,13 +33,13 @@ async function fixture(t, agent = 'codex', turns = 150) {
 }
 
 for (const agent of ['codex', 'claude']) {
-  test(`${agent}: first 80 blocks and older pages of 40 reach the start without gaps or duplicate IDs`, async t => {
+  test(`${agent}: first 32 blocks and older pages of 24 reach the start without gaps or duplicate IDs`, async t => {
     const { history, key } = await fixture(t, agent);
     let page = await history.page('terminal', key), seen = [...page.entries];
-    assert.equal(page.entries.length, 80); assert.equal(page.entries.at(-1).text, 'answer 149');
+    assert.equal(page.entries.length, 32); assert.equal(page.entries.at(-1).text, 'answer 149');
     while (page.beforeCursor) {
       page = await history.page('terminal', key, page.beforeCursor);
-      assert.ok(page.entries.length <= 40);
+      assert.ok(page.entries.length <= 24);
       seen = [...page.entries, ...seen];
     }
     assert.equal(seen.length, 300); assert.equal(new Set(seen.map(entry => entry.id)).size, 300);
@@ -58,7 +58,7 @@ for (const agent of ['codex', 'claude']) {
   test(`${agent}: live growth preserves a cursor, rotation and truncation invalidate it`, async t => {
     const f = await fixture(t, agent), page = await f.history.page('terminal', f.key);
     await fs.appendFile(f.filename, JSON.stringify({ type: 'system', padding: 'growth' }) + '\n');
-    assert.equal((await f.history.page('terminal', f.key, page.beforeCursor)).entries.length, 40);
+    assert.equal((await f.history.page('terminal', f.key, page.beforeCursor)).entries.length, 24);
     await fs.rename(f.filename, f.filename + '.old'); await fs.writeFile(f.filename, f.text);
     await assert.rejects(f.history.page('terminal', f.key, page.beforeCursor));
     await f.history.bind('terminal', f.source); const key = f.history.summary('terminal').key;
@@ -199,8 +199,8 @@ test('queue IDs agree between a full live log and a page that omits earlier enqu
   for (const record of records) claudeConversation(live, record, f.source.cwd);
   await fs.appendFile(f.filename, records.map(record => JSON.stringify(record)).join('\n') + '\n');
   const page = await f.history.page('terminal', f.key), older = await f.history.page('terminal', f.key, page.beforeCursor);
-  assert.deepEqual(page.entries.map(entry => entry.id), live.list.slice(-80).map(entry => entry.id));
-  assert.equal(new Set([...older.entries, ...page.entries].map(entry => entry.id)).size, 120);
+  assert.deepEqual(page.entries.map(entry => entry.id), live.list.slice(-32).map(entry => entry.id));
+  assert.equal(new Set([...older.entries, ...page.entries].map(entry => entry.id)).size, 56);
 });
 
 test('all main-process binding requests derive the same launched cwd and account home', async () => {

@@ -132,12 +132,8 @@ try {
   await waitFor(async () => !(await git(project.path, 'diff', '--cached', '--name-only')).includes('src/app.ts'), 'unstaged hunk returns to the working tree');
   await changes.getByRole('button', { name: '返回终端', exact: true }).first().click();
   await waitFor(async () => !await changes.count(), 'changes view closed');
-  await page.getByRole('button', { name: '收起目录栏', exact: true }).click();
-  await page.waitForSelector('.focus-sidebar.is-collapsed');
-  const count = await app.evaluate(() => globalThis.gitReads.status);
-  await new Promise(resolve => setTimeout(resolve, 3400));
-  assert.equal(await app.evaluate(() => globalThis.gitReads.status), count, 'collapsed sidebar stops Git polling');
-  await page.getByRole('button', { name: 'Git 历史', exact: true }).click(); await panel.waitFor();
+  // The sidebar no longer collapses: switching tabs keeps the tree, and the overview (no sidebar) pauses polling below.
+  assert.equal(await page.getByRole('button', { name: '收起目录栏', exact: true }).count(), 0, 'the sidebar has no collapse control');
   await page.getByRole('button', { name: '资源管理器', exact: true }).click();
   assert.ok(await appFile.isVisible(), 'returning to files preserves expanded folders');
   await page.getByRole('button', { name: 'Git 历史', exact: true }).click();
@@ -154,6 +150,9 @@ try {
   assert.ok((await page.evaluate(id => window.agentrix.attachTerminal(id), project.id)).value.data.includes('GIT_DRAFT_STAYS'));
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  const count = await app.evaluate(() => globalThis.gitReads.status);
+  await new Promise(resolve => setTimeout(resolve, 3400));
+  assert.equal(await app.evaluate(() => globalThis.gitReads.status), count, 'the overview, with no sidebar, stops Git polling');
   const remoteId = (await page.evaluate(() => window.agentrix.addSSHProject({ host: 'fixture', path: '/srv/fixture', name: 'SSH Git' }))).value;
   await waitFor(async () => (await state()).projects.find(item => item.id === remoteId).shellReady, 'SSH ready');
   await openGit('SSH Git');

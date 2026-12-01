@@ -222,12 +222,12 @@ function MemberMenu({ menu, member, onClose, act, projectId, terminalId }: {
     if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); onClose(true); }
     else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
   };
-  const run = (action: () => void) => () => { onClose(false); action(); };
+  const pick = (action: () => void) => () => { onClose(false); action(); };
   return <div ref={box} className="dropdown team-menu" role="menu" aria-label={member.name} style={{ left: menu.x, top: menu.y }} onKeyDown={keys}>
-    <button type="button" role="menuitem" disabled={member.temporary} onClick={run(() => act.mention(member, 'add'))}><At size={16} />{t('在房间里 @ 它')}</button>
-    <button type="button" role="menuitem" disabled={!split} onClick={run(() => { markSeen(projectId, member); if (split) openSplit(split.terminalId, split.item.id); })}>
+    <button type="button" role="menuitem" disabled={member.temporary} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在房间里 @ 它')}</button>
+    <button type="button" role="menuitem" disabled={!split} onClick={pick(() => { markSeen(projectId, member); if (split) openSplit(split.terminalId, split.item.id); })}>
       <SquareSplitHorizontal size={16} />{t('打开工作分屏')}</button>
-    <button type="button" role="menuitem" onClick={run(() => openSeats({ projectId, terminalId }))}><GearSix size={16} />{t('配置它的模型')}</button>
+    <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId }))}><GearSix size={16} />{t('配置它的模型')}</button>
   </div>;
 }
 

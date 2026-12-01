@@ -44,6 +44,8 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.doesNotMatch(rendered, /the files changed/i);
     assert.match(rendered, /without\s+boilerplate summary headings or a changed-files list/i);
     assert.match(rendered, /Focus on the direct outcome\s+so teammates in the room can understand at a glance—skip thought process and internal implementation details/i);
+    assert.match(rendered, /Do not clutter replies with unnecessary code, variable\/function\/field\/interface\s+names, long shell commands, or file paths/i);
+    assert.match(rendered, /local image\/webpage\/video preview paths meant for the\s+owner or external contract changes/i);
     assert.match(rendered, /without listing changed files/i);
   }
   for (const { global, project, cells } of Object.values(fixtures)) {

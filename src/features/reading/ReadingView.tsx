@@ -427,13 +427,14 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const reasonWords = (code: string) => code === 'term.paste_rejected'
     ? t('这条消息未能粘贴到终端，重试也未成功。请取回消息后重新发送。') : t(termWords[code], { agent });
   const grouped = useMemo(() => blocks(entries, true), [entries]);
-  const tail = useVisibleTail(grouped, conversation, scroller, stuck, holdPosition, historyPage);
+  const tail = useVisibleTail(grouped, conversation, scroller, stuck, holdPosition, historyPage.paged ? historyPage : undefined);
+  // Reaching the top while scrolled up draws a page more, whichever way the history is held; never at the end, where a short conversation shows its top too.
   useEffect(() => {
     const node = scroller.current, sentinel = node?.querySelector('.reading-earlier');
-    if (!node || !sentinel || !historyPage.paged || !tail.hasEarlier || historyPage.loading || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting && !stuck) void tail.showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
+    if (!node || !sentinel || !tail.hasEarlier || historyPage.loading || stuck || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void tail.showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
     observer.observe(sentinel); return () => observer.disconnect();
-  }, [conversation, tail.showEarlier, tail.hasEarlier, historyPage.loading, historyPage.paged, stuck]);
+  }, [conversation, tail.showEarlier, tail.hasEarlier, tail.earlier, historyPage.loading, stuck]);
   // Returning from session A to B to A must not revive an earlier send's delayed keys.
   const ownsSend = (owner: number) => mounted.current && sendCounter.current === owner;
   const ownsPicture = (generation: number) => mounted.current && pictureGeneration.current === generation;

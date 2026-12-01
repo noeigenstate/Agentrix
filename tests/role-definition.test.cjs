@@ -185,4 +185,18 @@ test('orchestrator and builder role defaults report outcomes directly without fi
   for (const id of ['reviewer', 'qa', 'security', 'game-qa']) for (const lang of ['zh', 'en']) {
     assert.match(factory[id][lang].output, /^```json\n[\s\S]+\n```$/, `${id}.${lang} keeps its JSON report contract`);
   }
+  const jsonRoles = new Set(['reviewer', 'qa', 'security', 'game-qa']);
+  for (const [id, locales] of Object.entries(factory)) for (const lang of ['zh', 'en']) {
+    const output = locales[lang].output;
+    if (lang === 'zh') {
+      assert.match(output, /自然人话/, `${id}.zh output must require plain language`);
+      assert.match(output, /变量\/函数\/字段\/接口名.*长命令行或文件路径/, `${id}.zh output must forbid code/identifier/command/path clutter`);
+      if (!jsonRoles.has(id)) assert.match(output, /预览.*本机图片\/网页\/视频路径|外部接口/, `${id}.zh output must note preview/contract exceptions`);
+    } else {
+      assert.match(output, /plain(?: language| sentences|-language )/i, `${id}.en output must require plain language`);
+      assert.match(output, /variable\/function\/field\/interface names, long commands, or file paths/i,
+        `${id}.en output must forbid code/identifier/command/path clutter`);
+      if (!jsonRoles.has(id)) assert.match(output, /preview paths|external contract/i, `${id}.en output must note preview/contract exceptions`);
+    }
+  }
 });

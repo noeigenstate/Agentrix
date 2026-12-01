@@ -86,17 +86,18 @@ try {
   assert.deepEqual(await app.evaluate(() => globalThis.navigationOpened), [local.path]);
   await first.getByRole('button', { name: `进入 ${local.name}`, exact: true }).click(); await settled(true);
   const sidebar = page.getByRole('complementary', { name: '项目侧边栏' });
-  // The project is the sidebar title; files and Git share one switch, with no separate settings entry.
-  assert.equal(await sidebar.getByRole('heading', { name: local.name, exact: true }).count(), 1);
+  // The sidebar opens on "Project: <name>" and its folder button; files and Git share one switch, with no separate settings entry.
+  assert.equal(await sidebar.getByRole('heading', { name: `Project: ${local.name}`, exact: true }).count(), 1);
+  assert.equal(await sidebar.getByRole('button', { name: '在文件管理器中打开项目目录', exact: true }).count(), 1);
+  assert.equal(await sidebar.getByRole('button', { name: '返回总览', exact: true }).count(), 0, 'the way back is the title bar, not the sidebar');
   assert.deepEqual(await sidebar.locator('.explorer-tabs button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))), ['Agent', '资源管理器', 'Git 历史']);
   assert.equal(await sidebar.locator('.explorer-tabs button[aria-pressed="true"]').getAttribute('aria-label'), 'Agent', 'a project opens on its Agent tab');
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   assert.equal(await sidebar.getByRole('treeitem', { name: local.name, exact: true }).count(), 0, 'the project root is the title, not a tree row');
   await page.screenshot({ path: path.join(output, 'sidebar.png') });
-  await page.keyboard.press('Control+b'); await page.waitForSelector('.focus-sidebar.is-collapsed'); assert.equal(await sidebar.locator('.sidebar-toggle').count(), 0, 'a collapsed sidebar shows no collapse control, only its three tabs');
-  assert.deepEqual(await sidebar.locator('.explorer-rail button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))), ['Agent', '资源管理器', 'Git 历史']);
-  await page.screenshot({ path: path.join(output, 'sidebar-collapsed.png') });
-  await page.keyboard.press('Control+b');
+  // The sidebar has no collapse control, rail or path line any more.
+  assert.equal(await sidebar.locator('.sidebar-toggle, .explorer-rail, .explorer-path, .explorer-back').count(), 0, 'no collapse, rail, path or back line');
+  assert.equal(await page.locator('.focus-sidebar.is-collapsed').count(), 0);
   await page.getByRole('treeitem', { name: 'unsupported.txt', exact: true }).click();
   await page.getByText('暂不支持此文件的文本编码。', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: /VS Code|标记开发完成/ }).count(), 0);
