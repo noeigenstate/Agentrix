@@ -153,3 +153,36 @@ test('reading a legacy routing file preserves its bytes and a save stores the no
   assert.equal(writeRouting(cwd, config, before.digest, [entry, [], defaults], () => () => {}).ok, true);
   assert.deepEqual(readRouting(cwd, entry, [], defaults).config, config);
 });
+
+test('orchestrator and builder role defaults report outcomes directly without file lists or boilerplate headings', () => {
+  const factory = require('../electron/features/routing/role-defaults.json');
+  const directRoles = [
+    'orchestrator', 'developer', 'frontend', 'backend', 'devops',
+    'performance', 'gameplay', 'engine-tools', 'tech-art', 'level-content',
+  ];
+  const forbidden = new RegExp([
+    '## 改动文件', '## Changed Files', '改动文件：', 'Changed Files:', '<路径>：', '<path>:',
+    '## 前端改动摘要', '## 后端改动摘要', '## 实现摘要', '## 玩法实现摘要',
+    '## 引擎与工具变更', '## 技术美术改动摘要', '## 关卡与内容改动', '- 实现组件与交互行为：',
+  ].join('|'));
+  for (const id of directRoles) for (const lang of ['zh', 'en']) {
+    const def = factory[id][lang];
+    const combined = [...def.workflow, def.output, def.doneWhen].join('\n');
+    assert.doesNotMatch(combined, forbidden, `${id}.${lang} must not require file lists or boilerplate headings`);
+    assert.doesNotMatch(def.output, /^## /m, `${id}.${lang} output should report directly without markdown headings`);
+    assert.match(def.output, /不列改动文件|without .*file lists/i, `${id}.${lang} output must omit changed-file lists`);
+    if (id !== 'orchestrator') {
+      assert.match(def.output, /不展开思考过程.*代码\/样式实现细节|skip thought process and code\/style implementation details/i,
+        `${id}.${lang} output must skip thought process and implementation details`);
+      assert.match(def.output, /做法最多简短带过|mention the approach briefly/i,
+        `${id}.${lang} output must keep approach mentions brief`);
+    }
+  }
+  assert.match(factory.orchestrator.zh.workflow[1], /在群里直接 @角色 简短交代任务/);
+  assert.doesNotMatch(factory.orchestrator.zh.workflow[1], /先用一两句话向主人说明分工/);
+  assert.match(factory.orchestrator.en.workflow[1], /@role briefly in the room/i);
+  assert.doesNotMatch(factory.orchestrator.en.workflow[1], /Brief the owner briefly/i);
+  for (const id of ['reviewer', 'qa', 'security', 'game-qa']) for (const lang of ['zh', 'en']) {
+    assert.match(factory[id][lang].output, /^```json\n[\s\S]+\n```$/, `${id}.${lang} keeps its JSON report contract`);
+  }
+});

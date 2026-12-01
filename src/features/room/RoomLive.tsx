@@ -67,9 +67,10 @@ function Question({ item, terminalId }: { item: RunItem; terminalId: string }) {
   </div>;
 }
 
-// A handback (Markdown) is shown whole (the summary is main's opening of the answer, 600 characters at most); its whole work is in its split.
-// The pictures, pages and videos it names show as cards under the summary, so a role's picture is seen without opening a link.
-function Handback({ item, projectId, terminalId, onError }: { item: RunItem } & Props) {
+// A handback (Markdown) is shown whole (the summary is main's opening of the answer, 600 characters at most); its whole work is in its split,
+// opened from the role's state above it. The pictures, pages and videos it names show as cards under the summary, so a role's picture is seen
+// without opening a link.
+function Handback({ item, projectId, onError }: { item: RunItem } & Omit<Props, 'terminalId'>) {
   const { summary, changedFiles, checks, needsDecision } = item.handback!.block, named = useMemo(() => replyFiles(summary), [summary]);
   return <div className="room-handback">
     {summary && <div className="room-handback-summary"><Markdown text={summary} /></div>}
@@ -77,9 +78,6 @@ function Handback({ item, projectId, terminalId, onError }: { item: RunItem } & 
     <p className="room-handback-facts">{t('改动 {files} 个文件', { files: changedFiles })}<Dot />
       <span className={checks.failed ? 'has-failed' : undefined}>{t('检查通过 {passed} 失败 {failed}', checks)}</span>
       {needsDecision > 0 && <><Dot />{t('{count} 件事待总指挥决定', { count: needsDecision })}</>}</p>
-    <div className="room-handback-actions">
-      <button type="button" className="text-button" onClick={() => openRun(terminalId, item.runId)}>{t('打开分屏')}</button>
-    </div>
   </div>;
 }
 
@@ -104,7 +102,7 @@ function RunEntry({ item, projectId, terminalId, onError }: { item: RunItem } & 
     <TimelineStep at={item.at} kind="agent" agent={item.speaker?.agent} who={name} detail={model && modelName(model)} state={node} mark={markOf(item.speaker, <Robot size={18} />)}>
       {taking && said}
       <RunClock item={item} terminalId={terminalId} />
-      {item.question ? <Question item={item} terminalId={terminalId} /> : item.handback ? <Handback item={item} projectId={projectId} terminalId={terminalId} onError={onError} /> : !taking && said}
+      {item.question ? <Question item={item} terminalId={terminalId} /> : item.handback ? <Handback item={item} projectId={projectId} onError={onError} /> : !taking && said}
     </TimelineStep>
   </>;
 }

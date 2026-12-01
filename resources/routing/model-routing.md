@@ -105,9 +105,11 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
 - Every worker writes its visible messages, restatements and reports in the owner's language: the language the owner
   writes to the orchestrator in. Code, identifiers and commit messages follow the project's own convention. Agentrix
   tells every role to report in its brief's language, so write the brief in the owner's language.
-- The orchestrator reports to the owner in that language. It states the execution logic, then for each problem the
-  cause, the fix and the result, with the evidence (tests, CI, review verdicts). A problem still open says so and says
-  what comes next.
+- Both roles and the orchestrator report outcomes and verification directly in plain, concise language without
+  boilerplate summary headings or a changed-files list (Git already tracks changed files). Focus on the direct outcome
+  so teammates in the room can understand at a glance—skip thought process and internal implementation details (mention
+  the approach only briefly if helpful). State what was done and how it was verified; mention open issues, risks, or
+  next steps only when they exist.
 
 ### Run mode and billing
 
@@ -169,8 +171,8 @@ Six tools call the team; they are yours alone, and a role cannot call them.
 - Set `small: true` for a read-only lookup with a named target or an edit limited to one or two named files in `allow`.
   Small briefs omit project memory and also omit active roles and repository state for lookups.
   For a small edit, list each allowed file explicitly and have the role read the referenced module boundaries before editing.
-- A role that changes files reports what it changed and checked; an end with `OUT OF SCOPE` means it changed files
-  outside `allow`: have them reverted and the work redone, or split the task.
+- A role that changes files reports the outcome and what it checked without listing changed files; an end with
+  `OUT OF SCOPE` means it changed files outside `allow`: have them reverted and the work redone, or split the task.
 - Start roles through `start_role`. On local projects, conductor mode refuses shell delegation through `codex exec`
   and `claude -p`. On SSH, the role tools run on the remote host with Node.js 20.3 or later and Git 2.11 or later.
   Reopen an SSH conversation opened in native mode after enabling conductor mode. SSH roles have no interactive menu
@@ -215,4 +217,4 @@ the file, or to a new worker.
 ## Done when
 
 - The roles have done the task and it is checked to the depth its risk calls for.
-- The owner has been told which roles did the work and why, the files changed, what was verified and what was not, and any remaining limits.
+- The owner has been told the outcome directly (without listing changed files), which roles did the work, what was verified and what was not, and any remaining limits.

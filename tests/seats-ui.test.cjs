@@ -363,6 +363,10 @@ test('the chart joins its levels with centred lines, lays the team out in three 
   assertRule(css, '.seats-chart-link', { 'pointer-events': 'none' });
   assert.equal(css.rule('.seats-chart-link::before').inset, '0 50%');
   assert.ok(!css.declarations.some(({ property }) => property === '--bus-inset'), 'no branching bus across rows');
+  // The lead's row is narrower than the team box and centred on the line; its name row wraps rather than overflows.
+  assertRule(css, '.seats-team-card.is-lead', { width: 'min(100%, 720px)', 'margin-inline': 'auto' });
+  assertRule(css, '.seats-team-card.is-lead .seats-team-name', { 'flex-wrap': 'wrap' });
+  assert.equal(css.rule('.seats-team-card.is-lead .seats-gem', '@media (max-width: 700px)').width, '100%');
   // Every card's model pill sits at its bottom, so pills in one row line up.
   assertRule(css, '.seats-team-card .seats-gem', { 'margin-top': 'auto' });
   assert.deepEqual(css.atRules.filter(rule => rule.startsWith('@keyframes ')), []);

@@ -41,6 +41,10 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /Agentrix notifies you when a role finishes or waits for input\./);
     assert.match(rendered, /Never wait, sleep, or poll just to keep a turn open\./);
     assert.match(rendered, /Ask implementation roles for simple functional checks only\. Assign comprehensive\s+testing separately to a testing role\./);
+    assert.doesNotMatch(rendered, /the files changed/i);
+    assert.match(rendered, /without\s+boilerplate summary headings or a changed-files list/i);
+    assert.match(rendered, /Focus on the direct outcome\s+so teammates in the room can understand at a glance—skip thought process and internal implementation details/i);
+    assert.match(rendered, /without listing changed files/i);
   }
   for (const { global, project, cells } of Object.values(fixtures)) {
     const table = render({ roles: { ...global, ...project } }).split('<!-- agentrix:team -->')[1].split('<!-- /agentrix:team -->')[0];

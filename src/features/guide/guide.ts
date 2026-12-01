@@ -3,12 +3,17 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "群聊直派", text: "总指挥派活时在群聊里直接 @角色 交代任务，被指派角色以自身身份回复承接并实时显示运行状态。", group: "new", highlight: true },
-  { title: "任意位置 @", text: "输入框内任意位置输入 @ 都能弹出候选列表（不再要求前置空格），选中后的角色标签仅展示模型图标与名称。", group: "new" },
-  { title: "交回直显", text: "角色交回摘要默认完整展开不再收起，摘要中提到的本机生成图片直接显示预览卡片，点击可放大。", group: "new" },
-  { title: "路由树焕新", text: "移除「团队预设」把团队阵容选择完全交给用户，「团队与模型」改用三层竖向连线、分组外框与三列等高角色卡布局。", group: "new" },
-  { title: "目录精简", text: "删掉左侧团队目录底部的「最近完成」折叠栏，交回状态与工作分屏入口继续保留在各成员卡片上。", group: "new" },
-  { title: "唤醒防错归", text: "原生会话实时与重启回放时彻底过滤系统唤醒提示，避免后台通知再被误显示成你发的消息。", group: "new" },
+  { title: "终端支持发图", text: "在群里 @ 走 Claude 终端订阅模式的角色并附截图现在能直接送达（运行中带图追问同样支持），不再报错启动失败。", group: "new", highlight: true },
+  { title: "汇报直给结果", text: "精简角色交回汇报规则，去掉样板标题、思考过程与改动文件清单，直接简洁说出结果与验证情况。", group: "new" },
+  { title: "间距更舒展", text: "拉大群聊消息及派活与承接条之间的垂直间距，头像不再紧贴，并移除交回卡片底部多余的「打开分屏」按钮。", group: "new" },
+  { title: "总指挥卡收窄", text: "收窄「团队与模型」树状图中的总指挥横条并居中对齐，让三层树状结构比例更协调。", group: "new" },
+  { title: "侧栏左对齐", text: "对齐左侧栏顶部「Project: 项目名」与下方「Agent / 文件 / Git」页签的文字左边缘。", group: "new" },
+  { title: "群聊直派", text: "总指挥派活时在群聊里直接 @角色 交代任务，被指派角色以自身身份回复承接并实时显示运行状态。" },
+  { title: "任意位置 @", text: "输入框内任意位置输入 @ 都能弹出候选列表（不再要求前置空格），选中后的角色标签仅展示模型图标与名称。" },
+  { title: "交回直显", text: "角色交回摘要默认完整展开不再收起，摘要中提到的本机生成图片直接显示预览卡片，点击可放大。" },
+  { title: "路由树焕新", text: "移除「团队预设」把团队阵容选择完全交给用户，「团队与模型」改用三层竖向连线、分组外框与三列等高角色卡布局。" },
+  { title: "目录精简", text: "删掉左侧团队目录底部的「最近完成」折叠栏，交回状态与工作分屏入口继续保留在各成员卡片上。" },
+  { title: "唤醒防错归", text: "原生会话实时与重启回放时彻底过滤系统唤醒提示，避免后台通知再被误显示成你发的消息。" },
   { title: "对话更自然", text: "支持直接 @总指挥（单发或与其他角色同发），气泡按输入原样内联显示「@角色 内容」，不再另起「→ 角色」一行；角色的交回摘要、提问和角色之间的问答按 Markdown 排版显示标题、列表和代码。" },
   { title: "严格按时序", text: "总指挥忙碌时排队的发送消息按实际发出时间留在原位，不再被挤到后来 @ 角色的对话下方。" },
   { title: "官方彩标", text: "Antigravity 图标恢复官方彩色渐变版本，深浅主题一致清晰。" },

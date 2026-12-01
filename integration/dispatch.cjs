@@ -334,10 +334,23 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
 
 function commandOf(options, lab = false) {
   const command = workerOf(options.agent)?.command(options) ?? 'native';
-  if (command !== 'native') return command;
+  if (command !== 'native') return Array.isArray(command) && options.inputFormat ? [...command, '--input-format', options.inputFormat] : command;
   // The Lab links the account file into a private home without keyring access.
   return [...(lab ? ['-c', 'cli_auth_credentials_store="file"'] : []),
     ...(options.roleCard ? ['-c', 'features.multi_agent=false'] : []), 'app-server', '--listen', 'stdio://'];
+}
+
+function claudeStreamInput(brief, images) {
+  const text = Buffer.isBuffer(brief) ? brief.toString('utf8') : String(brief);
+  const content = [
+    ...(text.trim() ? [{ type: 'text', text }] : []),
+    ...images.map(image => {
+      const [, media_type, data] = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(image) || [];
+      if (!data) throw new Error('Invalid room attachments');
+      return { type: 'image', source: { type: 'base64', media_type, data } };
+    }),
+  ];
+  return JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } }) + '\n';
 }
 
 function reportChangedFiles(event, changed) {
@@ -1355,9 +1368,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     detached?.refusals?.(refused);
   }
   const controlInputs = new Map(), retriedControls = new Set(), unreadControls = new Set();
-  const roomControls = new Set(), imageControls = new Set(), earlyRoomInputs = [];
+  const roomControls = new Set(), controlImages = new Map(), earlyRoomInputs = [];
   const deferredControlIds = [];
-  let resumeControlIds = [], resumeInputId;
+  let resumeControlIds = [], resumeInputId, resumeImages;
+  const queuedImages = () => deferredControlIds.reduce((sum, id) => sum + (controlImages.get(id)?.length || 0), 0);
   const inputFacts = new Map();
   function recordInput(entryId, inputId, origin, ownerMessageIds = []) {
     if (!output.sessionId || typeof entryId !== 'string' || entryId.length > 200 || inputFacts.size >= 2000) return;
@@ -1391,7 +1405,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   function queueUnreadControls() {
     for (const [messageId, text] of controlInputs) {
       if (!unreadControls.has(messageId) || deferredControlIds.includes(messageId)) continue;
-      if (imageControls.has(messageId)) { recordReceipt(messageId, 'rejected', 'worker_attachments_unavailable'); continue; }
+      const images = controlImages.get(messageId);
+      if (images?.length && (sshRuntime || queuedImages() + images.length > 8)) {
+        recordReceipt(messageId, 'rejected', 'worker_attachments_unavailable'); continue;
+      }
       if (retriedControls.has(messageId)) { recordReceipt(messageId, 'rejected', 'worker_ended_before_read'); continue; }
       messages.push(text); deferredControlIds.push(messageId);
     }
@@ -1654,19 +1671,20 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           roomRole?.observe(control);
           controlInputs.set(control.id, control.text);
           const images = control.room?.images;
-          if (images) imageControls.add(control.id);
-          if (images && (!activeRuntime || activeRuntime === finishingCodex)) {
-            recordReceipt(control.id, 'rejected', 'worker_attachments_unavailable');
-          } else if (activeRuntime && activeRuntime !== finishingCodex) {
+          if (images?.length) controlImages.set(control.id, images);
+          const canQueueImages = !images?.length || !sshRuntime && queuedImages() + images.length <= 8;
+          if (activeRuntime && activeRuntime !== finishingCodex) {
             controlReceipts.set(control.id, null);
             let receipt;
             try { receipt = await activeRuntime.send({ clientMessageId: control.id, text: control.text, images }); }
             catch (error) { receipt = { status: error.message === 'control_unavailable' ? 'rejected' : 'unknown', reason: error.message }; }
-            if (!images && receipt?.status === 'rejected' && ['worker_ended', 'control_unavailable'].includes(receipt.reason)) {
+            if (canQueueImages && receipt?.status === 'rejected' && ['worker_ended', 'control_unavailable'].includes(receipt.reason)) {
               messages.push(control.text); deferredControlIds.push(control.id); receipt.status = 'queued';
               if (!control.room) notice('intervened', control.text);
             }
             recordReceipt(control.id, receipt?.status, receipt?.reason);
+          } else if (!canQueueImages) {
+            recordReceipt(control.id, 'rejected', 'worker_attachments_unavailable');
           } else {
             messages.push(control.text); deferredControlIds.push(control.id);
             if (!control.room) notice('intervened', control.text);
@@ -2098,7 +2116,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       ? await loadDispatchMemory().roomImages(roleFolder) : undefined;
     let result;
     for (;;) {
-      const effective = resumeSession ? { ...options, resume: resumeSession } : options;
+      const effective = { ...options, ...(resumeSession && { resume: resumeSession }) };
       if (resumeSession) {
         const nextOutput = workerOutput();
         const nextRollout = new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), nextOutput);
@@ -2107,6 +2125,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         if (noResume || killed || spawnError) break;
         completedUsage = usage(); output = nextOutput; rollout = nextRollout;
         resumeControlIds = deferredControlIds.splice(0); resumeInputId = null;
+        const pendingImages = resumeControlIds.flatMap(id => controlImages.get(id) || []);
+        resumeImages = pendingImages.length ? pendingImages : undefined;
         for (const id of resumeControlIds) retriedControls.add(id);
         segmentConfirmed = false; segmentStopped = false; exited = false;
         drained = new Promise(resolve => { drain = resolve; });
@@ -2165,7 +2185,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           pendingLimits = read;
           pollTimer = setInterval(() => { void rollout.read(); }, POLL_INTERVAL);
           const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
-            images: resumeSession ? options.images : roomImages ?? options.images });
+            images: resumeSession ? (resumeImages ?? options.images) : roomImages ?? options.images });
           if (receipt.status !== 'delivered') throw new Error('native_input_' + receipt.status);
           result = await completion;
         } else if (sshRuntime) {
@@ -2199,10 +2219,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           // Main's broker owns this process. It supplies execution evidence in the streamed events.
           child = { pid: 'broker', exitCode: null };
           if (!started) workerStartedAt = Date.now();
+          const segmentImages = resumeSession ? resumeImages : roomImages;
           const remote = controlClient.request(worker.brokerMethod, { prompt: brief.toString('utf8'), model: options.model, effort: options.effort,
             fast: options.fast, resume: effective.resume || null, out: options.out, permission: options.permission,
             ...(options.commands === false && { commands: false }),
-            ...(!resumeSession && roomImages && { images: roomImages }),
+            ...(segmentImages?.length && { images: segmentImages }),
             ...(roleFolder && { roleResultFolder: roleFolder }) }).then(value => {
             nativeRunning = false;
             const result = value?.status ? { code: value.status === 'completed' ? 0 : 1, killedBy: value.status === 'interrupted' ? 'SIGTERM' : null } : undefined;
@@ -2275,7 +2296,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         }
         break;
       }
-      if (roomImages) throw new Error('The terminal role channel cannot deliver attachments.');
+      const segmentImages = resumeSession ? resumeImages : roomImages;
+      const stdinPayload = segmentImages?.length ? claudeStreamInput(brief, segmentImages) : brief;
+      if (segmentImages?.length) effective.inputFormat = 'stream-json';
       if (!resumeSession && !transportFallback) signal('transport', { path: 'claude-cli', reason: `Agentrix control unavailable (${controlFailure || 'control/disconnected'})` });
       const claudeFile = resolveExecutable === executable ? await findClaude(env) : null;
       if (resolveExecutable === executable && !claudeFile) throw Object.assign(new Error('Claude Code was not found outside the Agentrix shim folder'), { code: 'ENOENT' });
@@ -2312,7 +2335,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       });
       const flushOutput = readWorkerOutput(child, log, output);
       child.stdin.on('error', error => { if (error.code !== 'EPIPE') spawnError = error; });
-      child.stdin.end(brief);
+      child.stdin.end(stdinPayload);
       child.once('error', error => { spawnError = error; });
       result = await waitForWorkerClose(child);
       flushOutput();
@@ -2393,7 +2416,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
 }
 
-module.exports = { PLAIN_REPLIES, argumentsOf, commandOf, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput, runtimeFiles, dispatchCompanions,
+module.exports = { PLAIN_REPLIES, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput, runtimeFiles, dispatchCompanions,
   dispatchEvent, detachedEnd, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
   openDispatchMemory, readCodeFingerprint, startMemoryRun };

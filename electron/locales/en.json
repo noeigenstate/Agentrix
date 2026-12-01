@@ -4241,5 +4241,15 @@
   "目录精简": "Leaner directory",
   "删掉左侧团队目录底部的「最近完成」折叠栏，交回状态与工作分屏入口继续保留在各成员卡片上。": "The collapsible “Recently finished” bar at the bottom of the left team directory is gone; handback states and the split work view stay on each member’s card.",
   "唤醒防错归": "Wake-up prompts stay hidden",
-  "原生会话实时与重启回放时彻底过滤系统唤醒提示，避免后台通知再被误显示成你发的消息。": "Native sessions now filter out system wake-up prompts both live and when replaying after a restart, so background notices no longer show up as messages you sent."
+  "原生会话实时与重启回放时彻底过滤系统唤醒提示，避免后台通知再被误显示成你发的消息。": "Native sessions now filter out system wake-up prompts both live and when replaying after a restart, so background notices no longer show up as messages you sent.",
+  "终端支持发图": "Images reach terminal roles",
+  "在群里 @ 走 Claude 终端订阅模式的角色并附截图现在能直接送达（运行中带图追问同样支持），不再报错启动失败。": "When you @ a role that runs Claude in the terminal on your subscription and attach a screenshot, it now arrives directly (follow-ups with images while the role is running work too) instead of failing to start.",
+  "汇报直给结果": "Handbacks get to the result",
+  "精简角色交回汇报规则，去掉样板标题、思考过程与改动文件清单，直接简洁说出结果与验证情况。": "Roles’ handback rules are trimmed: no boilerplate headings, reasoning or list of changed files, just a short statement of the result and how it was checked.",
+  "间距更舒展": "More breathing room",
+  "拉大群聊消息及派活与承接条之间的垂直间距，头像不再紧贴，并移除交回卡片底部多余的「打开分屏」按钮。": "Group-chat messages and the dispatch and acceptance bars have more vertical space between them so avatars no longer touch, and the extra “Open split” button at the bottom of handback cards is gone.",
+  "总指挥卡收窄": "Narrower orchestrator card",
+  "收窄「团队与模型」树状图中的总指挥横条并居中对齐，让三层树状结构比例更协调。": "The orchestrator bar in the “Team & models” tree is narrower and centred, so the three-level tree looks better balanced.",
+  "侧栏左对齐": "Sidebar text aligned",
+  "对齐左侧栏顶部「Project: 项目名」与下方「Agent / 文件 / Git」页签的文字左边缘。": "The “Project: name” line at the top of the left sidebar now lines up on the left with the text of the Agent / Files / Git tabs below it."
 }

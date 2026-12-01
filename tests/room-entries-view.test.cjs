@@ -171,7 +171,8 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   assert.match(card, /<div class="room-handback-summary">/, 'a long handback is not folded');
   assert.match(card, /第 8 行结论/, 'its last line is shown');
   assert.doesNotMatch(card, /is-folded|展开|收起|aria-expanded/, 'no fold and no button to open or close it');
-  assert.match(card, /打开分屏/);
+  assert.doesNotMatch(card, />打开分屏</, 'the handback has no button of its own to open the split');
+  assert.match(card, /<button type="button" class="room-dispatch" title="[^"]*打开分屏"/, 'the role’s state above it opens the split');
 });
 
 test('a handback, a question and the roles’ talk are laid out as Markdown, never as one plain paragraph; a handback is shown whole', () => {

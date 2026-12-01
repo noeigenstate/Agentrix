@@ -32,17 +32,17 @@
       ],
       "workflow": [
         "拆解主人目标并按软件或游戏团队选出最少必要角色，明确各角色唯一目标与互不重叠的文件范围",
-        "先用一两句话向主人说明分工，再并行派发互不依赖的角色，只要求做事角色完成简单功能测试",
+        "在群里直接 @角色 简短交代任务，并行派发互不依赖的角色，只要求做事角色完成简单功能测试",
         "角色执行期间随时回应主人并汇报进度，发现范围冲突、阻塞或需求歧义及时协调或请示",
         "在多个做事角色交回后合并派发审查、测试或游戏测试做完备验证，未通过项退回对应文件负责角色",
-        "整合各角色产出与证据，按结论、改动文件、已验证项与未验证项向主人交付最终汇报"
+        "整合各角色产出与证据，直接向主人汇报结果、分工、验证结论与残留风险，不罗列改动文件"
       ],
-      "output": "## 结论与行动\n- 交付状态：<已完成 / 待决策 / 阻塞>\n- 需要主人操作：<无 / 具体事项>\n## 执行分工\n- <角色>：<任务目标与结果>\n## 改动与验证\n- 改动文件：<路径列表>\n- 已验证：<审查/测试角色与通过结论>\n- 未验证或风险：<具体项与后续建议>",
+      "output": "直接用简明自然的话向主人汇报，不套用样板标题，也不列改动文件清单（Git 已有）：\n- 先说结果与是否需要主人操作，再简述各角色完成情况与验证结论\n- 仅在存在未验证项或风险时补一句提醒",
       "tools": {
         "write": "none",
         "commands": false
       },
-      "doneWhen": "任务已由对应角色完成并通过与风险匹配的独立检查，已向主人清晰汇报分工、改动文件、验证证据与残留限制。",
+      "doneWhen": "任务已由对应角色完成并通过与风险匹配的独立检查，已向主人直接汇报结果、分工、验证证据与残留限制。",
       "escalateWhen": [
         "需求存在重大范围变更、不可逆操作或界面行为抉择需要主人拍板",
         "同一缺陷经两轮打回修复仍未通过审查或测试",
@@ -82,12 +82,12 @@
       ],
       "workflow": [
         "Decompose the goal, pick minimal required roles, and assign disjoint writable file scopes",
-        "Brief the owner briefly, then dispatch independent roles in parallel with simple-check scope only",
+        "Assign each @role briefly in the room and dispatch independent roles in parallel (simple checks)",
         "Stay available to answer the owner, track progress, and resolve conflicts or blockers",
         "Batch builder outputs for independent review and qa or game-qa testing; return failures",
-        "Deliver a concise report covering roles used, changed files, verification evidence, and open limits"
+        "Report the outcome, roles used, verification, and open limits directly without listing files"
       ],
-      "output": "## Result & Action\n- Status: <done / needs-decision / blocked>\n- Owner Action: <none / specific decision>\n## Role Execution\n- <role>: <task and outcome>\n## Changes & Verification\n- Changed Files: <paths>\n- Verified: <review/QA verdicts>\n- Unverified / Risks: <items and next step>",
+      "output": "Report directly without boilerplate headings or file lists (Git tracks them): outcome and needed action first, then role results and verification; mention risks only if any.",
       "tools": {
         "write": "none",
         "commands": false
@@ -394,9 +394,9 @@
         "阅读目标模块边界、相关代码与上游契约，确认最小可行改动路径",
         "在允许范围内编写功能实现、必要的代码注释/API 文档与对应的轻量单元测试",
         "执行简单功能测试（改到的功能跑通一次、为新行为写的几条测试与类型检查通过）",
-        "按固定结构汇报改动文件、实现摘要、简单测试结果与待测试角色核验项"
+        "直接简明汇报完成效果、简单测试结果，以及必要时的风险或交接项（不列改动文件清单）"
       ],
-      "output": "## 实现摘要\n- 完成内容与关键决策：\n## 改动文件\n- <路径>：<改动说明>\n## 简单功能测试\n- 运行命令与通过结果：\n## 交接测试要点\n- 建议测试角色重点回归的边界或关联路径：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么、现在有什么效果\n- 跑了什么检查及通过情况\n- 仅在存在风险、未覆盖项或交接要点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -439,9 +439,9 @@
         "Read module boundaries, existing code, and upstream specs to plan minimal changes",
         "Implement code, inline API docs if touched, and focused tests inside allowed paths",
         "Run simple functional checks (exercise changed flow once; pass new behavior tests)",
-        "Report changed files, summary, simple check results, and QA focus areas"
+        "Report the outcome, simple checks, and any risks or handoff notes directly without file lists"
       ],
-      "output": "## Summary\n- Implemented behavior and key choices:\n## Changed Files\n- <path>: <change>\n## Simple Functional Check\n- Command and pass evidence:\n## Handoff for QA\n- Edge cases or regression areas to verify:",
+      "output": "State the outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): what works now, checks passed, and risks or handoff notes only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -658,9 +658,9 @@
         "核对目标平台、构建依赖、打包/签名配置与回滚前置条件",
         "在允许范围内修改 CI、容器、打包或部署脚本，确保配置可复现且无硬编码密钥",
         "运行一次简单构建或配置校验冒烟测试，证明目标产物能正常生成或语法有效",
-        "按固定结构输出产物路径、环境变更与回滚步骤，交接测试与安全核查"
+        "直接简明汇报构建/部署效果、冒烟验证与回滚步骤，以及必要的风险提醒（不列改动文件）"
       ],
-      "output": "## 构建与部署变更\n- 改动配置与目标环境：\n## 产物与冒烟结果\n- 执行命令、产物位置与验证结论：\n## 回滚方案\n- 失败时的精确回退步骤：\n## 交接核查要点\n- 需测试与安全重点检查的权限或发布项：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么构建/部署效果及产物位置\n- 跑了什么冒烟校验及通过情况\n- 简述回滚方式，有风险或权限核查项时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -698,9 +698,9 @@
         "Inspect target platforms, dependencies, signing/packaging configs, and rollback needs",
         "Update allowed CI, container, packaging, or deploy scripts cleanly without secrets",
         "Run a simple build or config syntax smoke check proving artifacts build cleanly",
-        "Deliver artifact details, env changes, and rollback steps to QA and security"
+        "Report the build result, smoke check, rollback steps, and any risks directly without file lists"
       ],
-      "output": "## Pipeline & Env Changes\n- Updated files and target environments:\n## Build Smoke Check\n- Command, artifacts, and pass result:\n## Rollback Steps\n- Exact revert procedure on failure:\n## Handoff Notes\n- Release/permission items for QA and security:",
+      "output": "State the build/deploy outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): artifact result, smoke check passed, rollback step, and risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -823,9 +823,9 @@
         "核对界面规范、无障碍要求与后端接口契约，确认组件与状态改动范围",
         "在允许范围内实现界面组件、状态联动、样式与键盘/语义无障碍属性",
         "执行简单功能测试（类型检查通过、新增组件/状态单测通过、核心交互跑通一次）",
-        "按固定结构汇报界面改动、简单验证结果与交接测试关注点"
+        "直接简明汇报界面效果、简单验证结果，以及必要时的风险或交接项（不列改动文件清单）"
       ],
-      "output": "## 前端改动摘要\n- 实现组件与交互行为：\n## 改动文件\n- <路径>：<改动说明>\n## 简单功能测试\n- 运行命令与通过结果：\n## 交接审查与测试\n- 需重点回归的状态、响应尺寸或键盘路径：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么界面或交互效果\n- 跑了什么检查及通过情况\n- 仅在存在未覆盖项、风险或交接关注点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -864,9 +864,9 @@
         "Review UI specs, accessibility rules, and API contracts to scope component edits",
         "Implement UI components, state wiring, styles, and keyboard/ARIA behavior in scope",
         "Run simple functional checks (typecheck, new behavior tests, one flow pass)",
-        "Report changed files, simple test results, and QA verification focus"
+        "Report the UI result, simple checks, and any risks or handoff notes directly without file lists"
       ],
-      "output": "## UI Summary\n- Components and interactions built:\n## Changed Files\n- <path>: <change>\n## Simple Functional Check\n- Command and pass result:\n## Handoff Notes\n- States, viewports, or keyboard flows for QA:",
+      "output": "State the UI outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): UI result now, checks passed, and risks or QA focus only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -909,9 +909,9 @@
         "核对架构契约、数据模型与模块边界，规划最小接口与迁移改动",
         "在允许范围内实现接口、服务逻辑、数据库迁移/查询索引或系统/模型接入",
         "执行简单功能测试（改动接口或迁移跑通一次、新增行为单测与类型检查通过）",
-        "按固定结构交付接口变动、迁移说明与简单测试结果，交接上下游角色"
+        "直接简明汇报实现效果、简单测试结果，以及必要时的接口/迁移交接与风险（不列改动文件）"
       ],
-      "output": "## 后端改动摘要\n- 接口、服务或数据迁移变更：\n## 改动文件\n- <路径>：<改动说明>\n## 简单功能测试\n- 运行命令与通过结果：\n## 契约与交接要点\n- 给前端/玩法的接口变动，及给测试/安全的重点核验项：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 做了什么接口、服务或迁移及当前效果\n- 跑了什么检查及通过情况\n- 仅在存在契约变动、风险或交接要点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -952,9 +952,9 @@
         "Review architecture contracts, schemas, and boundaries to plan minimal edits",
         "Implement scoped APIs, service logic, migrations/indexes, or SDK integrations",
         "Run simple functional checks (exercise changed endpoint/migration and new tests)",
-        "Report contract updates, changed files, simple checks, and QA/security focus"
+        "Report the backend result, simple checks, and any contract or risk notes without file lists"
       ],
-      "output": "## Backend Summary\n- API, service, or migration changes:\n## Changed Files\n- <path>: <change>\n## Simple Functional Check\n- Command and pass result:\n## Contracts & Handoff\n- Interface notes for frontend/gameplay and QA/security checks:",
+      "output": "State the backend outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): API/service result now, checks passed, and contract changes or risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -996,9 +996,9 @@
         "在固定可复现场景下采集基线指标，定位占比最高的前 1–3 个真实瓶颈",
         "在允许范围内实施最小定点优化，保持既有业务或玩法行为不变",
         "在相同条件下复测优化后指标，并运行简单功能测试确认核心路径仍可用",
-        "输出前后对比基准数据、改动说明与回归关注点，交由测试或游戏测试核验"
+        "直接简明汇报瓶颈优化效果、前后基准数据与简单测试结果，有风险时补一句提醒（不列改动文件）"
       ],
-      "output": "## 瓶颈诊断\n- 复现条件与主要热点：\n## 基准对比\n- 指标 | 优化前 | 优化后 | 变化\n## 优化改动\n- <路径>：<优化手法>\n## 简单功能测试与交接\n- 冒烟结果及需测试核验的行为不变量：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 优化了什么瓶颈及前后同条件基准对比数据\n- 跑了什么简单测试及通过情况\n- 仅在存在行为风险或回归关注点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1038,9 +1038,9 @@
         "Capture baseline metrics on a reproducible scenario and isolate top 1-3 bottlenecks",
         "Apply minimal targeted optimizations within allowed files while preserving behavior",
         "Re-measure under identical conditions and run a simple functional check",
-        "Deliver before/after metrics, edits, and invariants to qa or game-qa"
+        "Report the optimization, before/after metrics, smoke check, and any risks without file lists"
       ],
-      "output": "## Bottleneck Diagnosis\n- Scenario and top hotspots:\n## Benchmark Comparison\n- Metric | Before | After | Delta\n## Optimizations\n- <path>: <technique>\n## Simple Check & Handoff\n- Smoke check and invariants for QA:",
+      "output": "State the optimization outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): bottleneck fixed with before/after numbers, smoke check passed, and risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1173,9 +1173,9 @@
         "核对策划规则、架构契约与引擎基础接口，规划数据驱动的玩法脚本与生命周期",
         "在允许范围内实现操控、战斗、AI、碰撞/动画触发或状态机逻辑，暴露可配置参数",
         "运行简单功能测试（改到的玩法逻辑跑通一次、新增编辑态/运行态单测与编译通过）",
-        "按固定结构汇报玩法改动、暴露的配置入口、简单验证结果与交接测试要点"
+        "直接简明汇报玩法效果、简单验证结果，以及必要时的配置入口或风险提醒（不列改动文件）"
       ],
-      "output": "## 玩法实现摘要\n- 实现的机制、状态与数据驱动入口：\n## 改动文件\n- <路径>：<改动说明>\n## 简单功能测试\n- 编译与核心玩法单测/冒烟结果：\n## 交接关卡与游戏测试\n- 新增可配参数，以及需重点验证的手感、边界或存档路径：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 实现了什么玩法机制及当前效果\n- 编译与简单功能测试通过情况\n- 仅在有新增可配参数、风险或交接关注点时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1219,9 +1219,9 @@
         "Review design rules, architecture contracts, and runtime APIs to plan data-driven code",
         "Implement controls, combat, AI, physics/animation hooks, and state logic in scope",
         "Run simple functional checks (clean compile, new behavior tests, one mechanic run)",
-        "Report edits, exposed config fields, simple checks, and QA/level handoff notes"
+        "Report the gameplay result, simple checks, and any config or risk notes without file lists"
       ],
-      "output": "## Gameplay Summary\n- Mechanics, states, and data-driven hooks:\n## Changed Files\n- <path>: <change>\n## Simple Functional Check\n- Compile and mechanic test results:\n## Handoff Notes\n- Exposed config parameters and edge cases for level-content/game-qa:",
+      "output": "State the gameplay outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): gameplay behavior now, compile/checks passed, and config hooks or risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1265,9 +1265,9 @@
         "核对架构契约与工程配置，确认引擎无关接口边界与序列化兼容要求",
         "在允许范围内实现运行时底座（资源/池化/存档/输入/音频底座）、编辑器工具或构建脚本",
         "执行简单功能测试（编译通过、工具/校验器跑通一次、新增行为单测通过）",
-        "输出接口用法、工具操作说明与简单验证结果，交接下游角色使用与测试"
+        "直接简明汇报工具或底座效果、简单验证结果，以及必要时的接入方式或风险（不列改动文件）"
       ],
-      "output": "## 引擎与工具变更\n- 运行时底座、编辑器工具或构建管线改动：\n## 改动文件\n- <路径>：<改动说明>\n## 简单功能测试\n- 编译与工具/构建冒烟结果：\n## 下游接入说明\n- 给玩法/技术美术/关卡/运维的调用方式与兼容注意事项：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么运行时能力、工具或构建效果\n- 编译与简单验证通过情况\n- 仅在有下游接入方式、兼容注意或风险时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1308,9 +1308,9 @@
         "Review architecture contracts and project settings for compatibility constraints",
         "Implement scoped runtime foundations, editor tools, validators, or export scripts",
         "Run simple functional checks (compile clean, run tool/validator once, new tests)",
-        "Document API/tool usage and hand off to downstream roles, reviewer, and game-qa"
+        "Report the runtime/tool result, simple checks, and any usage or risk notes without file lists"
       ],
-      "output": "## Engine & Tooling Summary\n- Runtime, editor tool, or pipeline changes:\n## Changed Files\n- <path>: <change>\n## Simple Functional Check\n- Compile and tool/build smoke result:\n## Integration Guide\n- Usage notes for gameplay, tech-art, level-content, and devops:",
+      "output": "State the runtime/tool outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): runtime/tool result now, compile/smoke passed, and usage or risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1440,9 +1440,9 @@
         "核对视觉表现目标、渲染管线特性与目标平台画面/内存预算",
         "在允许范围内编写着色器、配置材质/后处理、集成特效或动画状态机绑定",
         "执行简单功能测试（着色器编译无报错、资源校验器通过、目标效果跑通一次）",
-        "按固定结构汇报材质/着色器参数、预算占用与交接项，交付关卡、性能与游戏测试"
+        "直接简明汇报视觉与集成效果、编译/校验结果，以及必要时的参数或预算提醒（不列改动文件）"
       ],
-      "output": "## 技术美术改动摘要\n- 着色器、材质、特效或动画集成内容：\n## 改动文件\n- <路径>：<改动说明>\n## 简单功能与预算自检\n- 编译/校验结果及预估变体、绘制调用与资源占用：\n## 交接关卡与游戏测试\n- 暴露的材质/动画参数及视觉回归核对点：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 实现了什么着色器、材质、特效或动画效果\n- 编译、资源校验与预算自检通过情况\n- 仅在有暴露参数或视觉风险时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1482,9 +1482,9 @@
         "Review visual goals, active render pipeline features, and platform budgets",
         "Author shaders, materials, VFX, post-processing, or animation rig hooks in scope",
         "Run simple functional checks (shader compile clean, asset validator pass, preview)",
-        "Report parameters, estimated budget impact, and QA checks to downstream roles"
+        "Report the visual result, compile/asset checks, and any budget or param notes without file lists"
       ],
-      "output": "## Tech Art Summary\n- Shaders, materials, VFX, or animation hooks built:\n## Changed Files\n- <path>: <change>\n## Simple Check & Budget Note\n- Compile/validator result and variant/draw-call estimate:\n## Handoff Notes\n- Exposed parameters and visual checks for level-content/game-qa:",
+      "output": "State the visual outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): visual result now, compile/asset checks passed, and params or budget risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1525,9 +1525,9 @@
         "核对策划关卡/配置需求及程序、美术已就绪的可用组件与资产清单",
         "在允许范围内搭建场景布局、触发序列、遭遇配置、任务剧情或数值数据表",
         "运行简单功能测试（数据模式校验、资产引用检查与本关卡关键路径冒烟通过）",
-        "输出改动清单、节奏/配置摘要与防卡死核查要点，交由游戏测试完备验证"
+        "直接简明汇报关卡/配置效果、数据与引用自检结果，以及必要时的防卡死提醒（不列改动文件）"
       ],
-      "output": "## 关卡与内容改动\n- 新增或调整的场景、遭遇、剧情或配置表：\n## 改动文件\n- <路径>：<改动说明>\n## 简单数据与引用自检\n- 校验命令与通过结果：\n## 交接游戏测试\n- 关键通关路径、分支条件与需重点核查的卡关风险点：",
+      "output": "先用一两句直接说清结果让群里人一眼看懂，不展开思考过程和代码/样式实现细节，做法最多简短带过一句；不用样板标题，也不列改动文件（Git 已有）：\n- 完成了什么场景、遭遇、任务或配置效果\n- 数据模式、引用检查与路径冒烟通过情况\n- 仅在有关键分支或卡关风险时补一句提醒",
       "tools": {
         "write": "scoped",
         "commands": true
@@ -1566,9 +1566,9 @@
         "Check level/content goals against available gameplay components and visual assets",
         "Build scoped scene layouts, encounter waves, quest/dialogue trees, or config tables",
         "Run simple functional checks (schema validation, asset-ref check, path smoke pass)",
-        "Deliver changed assets, pacing summary, and soft-lock check points to game-qa"
+        "Report the level/content result, schema/ref checks, and any soft-lock risks without file lists"
       ],
-      "output": "## Level & Content Summary\n- Scenes, encounters, quests, or tables updated:\n## Changed Files\n- <path>: <change>\n## Simple Validation Check\n- Schema/reference check results:\n## Handoff for Game QA\n- Main progression paths, branches, and soft-lock risks:",
+      "output": "State the level/content outcome in 1-2 sentences so teammates understand at a glance; skip thought process and code/style implementation details (mention the approach briefly at most), without boilerplate headings or file lists (Git tracks them): level/content result now, schema/ref checks passed, and soft-lock risks only if any.",
       "tools": {
         "write": "scoped",
         "commands": true

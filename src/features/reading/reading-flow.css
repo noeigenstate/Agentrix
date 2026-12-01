@@ -6,6 +6,8 @@
   --flow-ink: var(--text-1); --flow-muted: var(--text-2); --flow-faint: var(--text-3);
   --flow-ok: var(--success); --flow-fail: var(--danger); --flow-work: var(--running); --flow-rail: var(--border); --flow-step: var(--text-2);
   --step-node: 28px; --step-gap: 10px; --step-lead: calc(var(--step-node) + var(--step-gap));
+  /* The space between two messages, so their avatars never touch: 16px in a card, 20px in a project in focus. */
+  --step-space: 16px;
   /* The height of a tool pill (2 × 4px padding and one 20px line). */
   --pill-h: 28px;
   /* Two vertical lines: the avatars' (their left edge, and the axis the step rails sit on) and the content edge, which is the reply text's left edge
@@ -13,15 +15,17 @@
      left to reach it (the 44px reply inset less the node, 0 in a card narrower than 480px, where the content edge is the avatars'). */
   --turn-pad: 16px;
 }
-.focus-mode :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-card); --flow-inset: var(--bg-input); }
+.focus-mode :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-card); --flow-inset: var(--bg-input); --step-space: 20px; }
 
 /* A step: its node on the line, then what it is, under a head line with the speaker and the time. The line runs from each node's foot to the next one's head
-   (the steps stand 10px apart), never through the glass. */
+   (the steps stand --step-space apart), never through the glass. */
 .reading-scroll { container-type: inline-size; }
 .reading-step { position: relative; display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); align-items: start; }
-.reading-step::before { content: ''; position: absolute; left: calc(var(--step-node) / 2 - 1px); top: var(--step-node); bottom: -10px; width: 2px;
+.reading-step::before { content: ''; position: absolute; left: calc(var(--step-node) / 2 - 1px); top: var(--step-node); bottom: calc(-1 * var(--step-space)); width: 2px;
   border-radius: 1px; background: var(--flow-rail); }
 .reading-step:not(:has(~ .reading-step))::before { display: none; }
+/* A room item in the rail holds two messages (the lead's order and the role's answer): they stand as far apart as any two messages. */
+.room-live { gap: var(--step-space); }
 /* The head line stands level with the node (28px): the speaker in the label style, the time small and muted beside it. */
 .reading-step-head { display: flex; align-items: center; gap: 8px; min-height: var(--step-node); }
 .reading-step-head > time, .reading-turn-item-body > time { font: 400 calc(11px * var(--reading-text))/1.4 var(--font-ui); color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }

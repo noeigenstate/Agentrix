@@ -810,7 +810,7 @@ function TeamChart({ state }: DialogPart) {
   const shown = order ? order.flatMap(id => team.find(role => role.id === id) ?? []) : team;
   const changed = changedSeats(enabled.map(role => role.id), working, baseline);
   const conductor = !!state.draft.config.conductor, unavailable = conductor ? '' : ' is-unavailable';
-  // Three levels joined by straight centred lines: the owner, the lead's full-width row, then one box around the team, so no line crosses rows.
+  // Three levels joined by straight centred lines: the owner, the lead's narrower centred row, then one box around the team, so no line crosses rows.
   return <div className="seats-chart" id="seats-team-panel" role="tabpanel" aria-labelledby="seats-team-tab">
     <div className="seats-owner" data-owner>
       <span className="seats-role-icon"><User size={18} aria-hidden="true" /></span>

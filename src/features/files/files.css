@@ -3,8 +3,9 @@
 .focus-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 284px; width: 284px; min-height: 0; border-right: 1px solid var(--divider); background: var(--bg-sidebar); }
 @media (max-width: 1100px) { .focus-sidebar { width: 248px; flex-basis: 248px; } }
 .explorer-content { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-/* The sidebar's first line: "Project: name" (cut with an ellipsis; the full name and place are the tooltip) and the folder button. */
-.explorer-title { display: flex; align-items: center; gap: 4px; min-width: 0; margin: 8px; padding: 4px 4px 4px 12px; border-radius: 8px; background: var(--bg-card); }
+/* The sidebar's first line: "Project: name" (cut with an ellipsis; the full name and place are the tooltip) and the folder button.
+   Its 8px margin and 8px left padding match the tab row's margin and tab padding, so the card and the pills, and their words, start on one line. */
+.explorer-title { display: flex; align-items: center; gap: 4px; min-width: 0; margin: 8px; padding: 4px 4px 4px 8px; border-radius: 8px; background: var(--bg-card); }
 .explorer-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--text-1); }
 .explorer-folder { flex-shrink: 0; width: 28px; height: 28px; }
 /* Three tabs and the file actions share a row; where they do not fit (a narrow bar with counts) the actions wrap under the tabs. */
