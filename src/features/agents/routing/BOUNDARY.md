@@ -2,7 +2,7 @@
 
 Shows the selected project's accepted team settings and its running Orchestrator. Saves edits to the selected scope.
 The dialog uses `src/features/agents/seats-dialog.css` for its layout and controls.
-The team chart offers the scope's team preset (普通软件 / 游戏开发, saved with the config; main builds the team) and marks a role Agentrix no longer ships as 已下线, with the role that took its work over and one click to stop it.
+The team chart marks a role Agentrix no longer ships as 已下线, with the role that took its work over and one click to stop it.
 
 ## Owns
 - `src/features/agents/SeatsDialog.tsx`

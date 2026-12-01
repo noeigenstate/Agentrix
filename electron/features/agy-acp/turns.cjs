@@ -105,11 +105,12 @@ class TurnQueue {
     this.events.turn(turnId);
     if (this.owner) this.events.beginRound();
     this.onModel(null);
-    this.events.publish('turn.started', { origin: 'user', clientMessageId: entry.id });
+    this.events.publish('turn.started', { origin: entry.internal ? 'automatic' : 'user', clientMessageId: entry.id });
     if (this.active !== turn) return;
     this.setState('running');
     if (this.active !== turn) return;
-    this.events.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: entry.text, clientMessageId: entry.id } },
+    this.events.publish('item.upsert', { kind: 'user-message', status: 'completed',
+      content: { text: entry.text, clientMessageId: entry.id, ...(entry.internal && { internal: true }) } },
       { itemId: `${turnId}:input` });
     void this.run(turn);
   }
@@ -124,7 +125,7 @@ class TurnQueue {
       return { clientMessageId: id, status: previous.status };
     }
     if (!available || this.stopped || this.queue.length >= MAX_QUEUE) return { clientMessageId: id, status: 'rejected' };
-    const entry = { id, content, text, key };
+    const entry = { id, content, text, key, internal: input.internal === true };
     this.receipts.set(id, entry);
     if (this.receipts.size > MAX_RECEIPTS) this.receipts.delete(this.receipts.keys().next().value);
     this.queue.push(entry);

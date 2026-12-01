@@ -7,7 +7,9 @@ import type { RoomAgentSpeaker, RoomBlock, RoomEntry, RoomSpeaker } from '../../
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 // The blocks the room adds to a record (the contract in .test-output/plans/room-contract.md), read here until src/shared/room-types.ts carries them.
 export type LiveBlock =
-  | { kind: 'dispatch'; runId: string; seat: string; title: string; state: RunState; readOnly: boolean; startedAt: number; endedAt: number | null }
+  // speaker: the role sent (older records have none; the view then names it by its seat).
+  | { kind: 'dispatch'; runId: string; seat: string; title: string; state: RunState; readOnly: boolean; startedAt: number; endedAt: number | null;
+      speaker?: RoomAgentSpeaker | null }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number }
   | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null };
@@ -59,7 +61,8 @@ function runItems(entries: readonly LiveEntry[]): RunItem[] {
     if (!block || block.kind === 'role-talk') continue;
     const run = runOf(block.runId);
     run.at = latest(run.at, entry.at);
-    if (block.kind === 'dispatch') { run.dispatch = block; run.lead = speaker; run.seat = block.seat; continue; }
+    // The role sent answers from the start in its own name; its own question or handback, when it speaks, names it after that.
+    if (block.kind === 'dispatch') { run.dispatch = block; run.lead = speaker; run.seat = block.seat; run.speaker ??= block.speaker ?? null; continue; }
     run.speaker = speaker ?? run.speaker; run.seat ??= speaker?.seatId ?? null;
     if (block.kind === 'handback') run.handback = { block, speaker, at: entry.at };
     else if (!run.question || (entry.at ?? 0) >= (run.question.at ?? 0)) run.question = { block, speaker, at: entry.at };

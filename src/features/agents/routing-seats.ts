@@ -185,7 +185,7 @@ export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfi
     return Object.keys(value).length ? [[role.id, value] as const] : [];
   });
   const order = compactOrder(roles, config.order);
-  return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }), ...(config.preset && { preset: config.preset }) };
+  return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }) };
 }
 
 function fitSeat(seat: Seat, row: SeatModel, ultracode = seat.ultracode): Seat {

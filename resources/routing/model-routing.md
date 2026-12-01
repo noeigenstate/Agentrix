@@ -1,13 +1,12 @@
 ---
 name: model-routing
-description: Use when in conductor mode. Software defaults to Product, Architect, Designer, Developer, Reviewer and QA. Game defaults to Game Designer, Architect, Gameplay, Engine Tools, Reviewer and Game QA.
+description: Use when in conductor mode. The default team includes Product, Architect, Designer, Developer, Reviewer and QA, with additional software and game roles in the role library.
 trigger: always
 when: 每个任务开始前
 requires: any-agent
 title: 模型路由
-summary: 软件预设启用产品、架构师、设计师、开发、审查和测试。总指挥规划和调度、回答主人并汇报进度。
+summary: 默认团队启用产品、架构师、设计师、开发、审查和测试，角色库按需增配其他角色。总指挥规划和调度、回答主人并汇报进度。
 seats: orchestrator, product, architect, designer, developer, reviewer, qa
-gameSeats: orchestrator, game-designer, architect, gameplay, engine-tools, reviewer, game-qa
 library: devops, security, frontend, backend, performance, game-designer, gameplay, engine-tools, game-qa, tech-art, level-content
 authors: developer, devops, frontend, backend, performance, gameplay, engine-tools, tech-art, level-content
 fresh: reviewer, qa, security, game-qa
@@ -27,7 +26,11 @@ Follow this routing guide and the project's conventions.
 ## What to do
 
 1. For a task, plan it and pick the roles that will do it fastest and best, for example an Architect when the split across modules is unclear, a Designer when the look or interaction is open, a Developer for the build, a Reviewer or QA when an independent check is worth its cost.
-2. Launch the roles in parallel where their work is independent. Tell the owner what you launched in one or two sentences and end the turn immediately.
+2. Launch the roles in parallel where their work is independent. Everyone is in the same project group chat: after
+   `start_role`, address each assigned role directly with `@role` in the conversation language (for example `@Frontend`,
+   `@Backend`, or the localized role name) in one or two sentences to state the task, then end the turn immediately.
+   Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or
+   fast settings.
 3. While the roles work, stay with the owner: answer questions, keep talking, and report each role's progress when asked or when it changes.
 4. When the roles finish, check their results, send back what falls short, and report what was done, by whom, and what was verified.
 
@@ -37,8 +40,8 @@ You, the lead session, are the **conductor**: you plan the task, pick the roles,
 integrate their work and hold the permissions (commits, pushes, releases, secrets). You do not carry out the tasks
 yourself; you answer the owner's questions yourself. Each role is a seat with a fixed model, effort and fast setting. Agentrix writes the table from the project's routing (the
 roles on its team and their models) and the installed agents when it renders this routing guide; the table as shipped shows
-the software preset with both agents installed and a Claude lead. The project's `.agentrix/routing.json` holds the current
-settings. The optional preset is software by default or game for game development. Software defaults to QA and game defaults to Game QA. The owner may enable both.
+the default team with both agents installed and a Claude lead. The project's `.agentrix/routing.json` holds the current
+settings.
 A table delivered when the session started can be older than the file, so read the file when they may differ.
 
 <!-- agentrix:team -->
@@ -87,8 +90,9 @@ it then moves into the team table with its own model. When one would clearly hel
 
 Seats decide. An explicit instruction from the owner in the conversation wins for that task only; the Orchestrator states the deviation in its plan.
 
-- Read the model, effort and fast setting of every worker from its seat and state them when you launch it. Do not ask
-  the owner about effort or fast; the owner changes seats in Agentrix's model routing.
+- Each worker takes its model, effort, and fast setting from its seat automatically. Do not repeat a role's model name,
+  effort, or fast setting when you launch it (the UI already shows them), and do not ask the owner about effort or fast;
+  the owner changes seats in Agentrix's model routing.
 - Without a delivered table (the routing guide read outside Agentrix), use the defaults shown above. With only Claude installed,
   Developer, Gameplay Dev, and Engine Tools use opus · high. With only Codex installed, every
   seat is the newest Sol at high effort with fast on, and the conductor is this session.
@@ -141,8 +145,11 @@ Six tools call the team; they are yours alone, and a role cannot call them.
 - You can issue multiple `start_role` calls in the same message. Follow the project's worktree rules. Where it allows
   separate worktrees, give each writable role a unique `worktree` suffix and omit `cwd`. Agentrix creates the branch
   from the project's current HEAD, links `node_modules` if present, and returns `cwd` and `branch`.
-- Delegate all multistep investigations, verification and long commands to roles. After your `start_role` calls,
-  tell the owner what you launched in one or two sentences and end the turn immediately.
+- Delegate all multistep investigations, verification and long commands to roles. Everyone is in the same project group
+  chat: after your `start_role` calls, address each assigned role directly with `@role` in the conversation language
+  (for example `@Frontend`, `@Backend`, or the localized role name) in one or two sentences to state the task and end
+  the turn immediately. Do not report to the owner in the third person that you launched a role, and do not repeat model
+  names, effort, or fast settings.
 - For local sessions, Agentrix notifies you when a role finishes or waits for input. Use `role_result` to read the finished role's answer.
   On SSH, use `roles_status` when you return to the task. Never wait, sleep, or poll just to keep a turn open.
   If a role tool returns `advice` to end the turn, follow it immediately.

@@ -11,7 +11,7 @@ import { useReorder, type ReorderTarget } from '../workspace/useProjectReorder';
 import { nativeBridge } from '../native-session/native-bridge.ts';
 import type { AgentProvider } from '../../shared/agent-events';
 import { agentShortLabel } from '../../shared/agent-label.ts';
-import type { RoleConfig, RoutingAction, RoutingConfig, RoutingPreset, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
+import type { RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
   paletteGroups, ageOf, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
@@ -43,8 +43,6 @@ const ROLE_NAMES: Record<string, string> = {
   frontend: 'Frontend', backend: 'Backend', desktop: 'Desktop', database: 'Database', ai: 'AI', docs: 'Docs', performance: 'Performance', a11y: 'Accessibility',
   'game-designer': 'Game Designer', gameplay: 'Gameplay', 'engine-tools': 'Engine & Tools', 'game-qa': 'Game QA', 'tech-art': 'Tech Art', 'level-content': 'Level & Content',
 };
-// The two shipped teams a scope can start from.
-const PRESETS: { id: RoutingPreset; title: string }[] = [{ id: 'software', title: '普通软件' }, { id: 'game', title: '游戏开发' }];
 const REFUSALS = {
   'unknown-model': '没有这个模型', unavailable: '不可用', same: '', effort: '这个模型不支持该强度', fast: '这个模型不能开快速',
   'invalid-id': '模型名只能含字母、数字和 . : @ + / [ ] - _，以字母或数字开头，最多 160 个字符',
@@ -236,7 +234,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, projectId?: string) {
   const saved = cleanDraft(info, original);
   const roleIds = new Set([...Object.keys(clean.roles), ...Object.keys(saved.roles)]);
   const count = [...roleIds].filter(id => !sameRoleConfig(clean.roles[id], saved.roles[id])).length + Number(!!clean.conductor !== !!saved.conductor)
-    + Number(String(clean.order ?? '') !== String(saved.order ?? '')) + Number((clean.preset ?? 'software') !== (saved.preset ?? 'software'));
+    + Number(String(clean.order ?? '') !== String(saved.order ?? ''));
   const dirty = !!current && count > 0;
   const teamError = checkTeamRules(roles);
   const refusal = firstRefusal(live, catalog);
@@ -279,7 +277,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, projectId?: string) {
   return {
     baseline, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, saving, createFile, mayOverwrite, stale, reload,
     hasDrafts: dirty || !!drafts[scope === 'project' ? 'template' : 'project'],
-    canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order || !!clean.preset,
+    canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
     discardShown: discarding, setDiscarding, setDraft, setConfig, changeScope: setScope, reset, save,
   };
 }
@@ -761,20 +759,6 @@ function RetiredTag({ state, role, stop }: DialogPart & { role: TeamRole; stop?:
   </>;
 }
 
-// Which shipped team the scope starts from. Changing it is a draft change: main builds the team on save and keeps every role setting already made.
-function PresetChoice({ state }: DialogPart) {
-  const { info } = state.source, { config, setConfig, saving, scope } = state.draft;
-  if (!info.preset) return null;
-  const chosen = config.preset ?? 'software', saved = configFor(info, scope).preset ?? 'software';
-  return <div className="seats-preset" role="group" aria-label={t('团队预设')} data-preset={chosen}>
-    <span>{t('团队预设')}</span>
-    {PRESETS.map(preset => <button key={preset.id} type="button" className="seats-btn is-small" aria-pressed={chosen === preset.id} disabled={saving}
-      data-preset-choice={preset.id} onClick={() => setConfig({ ...config, preset: preset.id })}>{t(preset.title)}</button>)}
-    {chosen !== saved && <span className="seats-preset-note" role="status">{t('保存后改用「{preset}」的默认团队；已改过的角色设置保留。',
-      { preset: t(PRESETS.find(preset => preset.id === chosen)!.title) })}</span>}
-  </div>;
-}
-
 function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole; lead?: boolean; changed: boolean }) {
   const { over } = state.drag;
   const { menu, openMenu } = state.popup;
@@ -802,7 +786,7 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
         {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor
           aria-pressed={!!state.draft.config.conductor} disabled={state.draft.saving}
           onClick={() => state.draft.setConfig({ ...state.draft.config, conductor: !state.draft.config.conductor })}>
-          {t(state.draft.config.conductor ? '指挥家模式：开' : '指挥家模式：关')}</button>}
+          <i className="seats-conductor-knob" aria-hidden="true" />{t(state.draft.config.conductor ? '指挥家模式：开' : '指挥家模式：关')}</button>}
         {changed && <span className="seats-chg" title={t('已改')}>●<span className="seats-sr-only">{t('已改')}</span></span>}
       </div>
       {lead
@@ -825,23 +809,30 @@ function TeamChart({ state }: DialogPart) {
   const lead = enabled.find(role => role.id === info.lead), team = enabled.filter(role => role.id !== info.lead);
   const shown = order ? order.flatMap(id => team.find(role => role.id === id) ?? []) : team;
   const changed = changedSeats(enabled.map(role => role.id), working, baseline);
+  const conductor = !!state.draft.config.conductor, unavailable = conductor ? '' : ' is-unavailable';
+  // Three levels joined by straight centred lines: the owner, the lead's full-width row, then one box around the team, so no line crosses rows.
   return <div className="seats-chart" id="seats-team-panel" role="tabpanel" aria-labelledby="seats-team-tab">
     <div className="seats-owner" data-owner>
       <span className="seats-role-icon"><User size={18} aria-hidden="true" /></span>
-      <h3>Human / Owner</h3><p>{t('目标、预算、重大决策、最终授权')}</p>
+      <h3>{t('主人')}</h3>{currentLanguage() === 'zh' && <span className="seats-role-english" lang="en">Owner</span>}
+      <span className="seats-owner-divider" aria-hidden="true" /><p>{t('目标、预算、重大决策、最终授权')}</p>
     </div>
     {lead && <><div className="seats-chart-link" aria-hidden="true" />
-      <TeamCard state={state} role={lead} lead changed={changed.includes(lead.id)} /><div className="seats-chart-bus" aria-hidden="true" /></>}
-    {!state.draft.config.conductor && <p className="seats-mode-note" role="status">{t('指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。')}</p>}
-    <PresetChoice state={state} />
-    <div className={`seats-team-grid${state.draft.config.conductor ? '' : ' is-unavailable'}${drag ? ' is-reordering' : ''}`}
-      aria-disabled={!state.draft.config.conductor || undefined} onPointerDown={onPointerDown} onClickCapture={onClickCapture}>
-      {shown.map(role => <div key={role.id} className={`seats-team-slot${drag?.id === role.id ? ' drag-placeholder' : ''}`} data-role-slot={role.id}>
-        <TeamCard state={state} role={role} changed={changed.includes(role.id)} /></div>)}
-      {enabled.length < MAX_ENABLED_ROLES && <button type="button" className="seats-btn seats-add-role" onClick={() => state.switchTab('library')}>
-        <Plus size={16} aria-hidden="true" />{t('添加角色')}<span>{t('{count}/{limit}，从角色库选', { count: enabled.length, limit: MAX_ENABLED_ROLES })}</span>
-      </button>}
-    </div>
+      <TeamCard state={state} role={lead} lead changed={changed.includes(lead.id)} /></>}
+    <div className="seats-chart-link" aria-hidden="true" />
+    <section className="seats-team-group" data-team-group aria-labelledby="seats-team-group-title">
+      <h4 id="seats-team-group-title">{t('团队成员')}</h4>
+      {!conductor && <p className="seats-mode-note" role="status">{t('指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。')}</p>}
+      <div className={`seats-team-grid${unavailable}${drag ? ' is-reordering' : ''}`}
+        aria-disabled={!conductor || undefined} onPointerDown={onPointerDown} onClickCapture={onClickCapture}>
+        {shown.map(role => <div key={role.id} className={`seats-team-slot${drag?.id === role.id ? ' drag-placeholder' : ''}`} data-role-slot={role.id}>
+          <TeamCard state={state} role={role} changed={changed.includes(role.id)} /></div>)}
+      </div>
+    </section>
+    {enabled.length < MAX_ENABLED_ROLES && <button type="button" className={`seats-btn seats-add-role${unavailable}`} data-add-role
+      onClick={() => state.switchTab('library')}>
+      <Plus size={16} aria-hidden="true" />{t('添加角色')}<span>{enabled.length}/{MAX_ENABLED_ROLES}</span>
+    </button>}
   </div>;
 }
 

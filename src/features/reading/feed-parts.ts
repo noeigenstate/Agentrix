@@ -1,8 +1,10 @@
 // The parts around a conversation feed that a view without a terminal draws the way the reading view does: the speakers' timeline steps, the
 // messages not yet in the conversation, the agent at work, the latest round's result, the quoted message and the scroll that follows the newest step,
 // and the message box's own helpers: the memory of what was sent (↑ ↓), the command list (/) and the @ list (team members and files), with the
-// marks of the members a message goes to and its bubble.
+// marks of the members a message goes to and its bubble; and the cards of the pictures, pages and videos a text names.
 export { AgentMark, TimelineStep } from './Timeline';
+export { FileCards } from './FileCards';
+export { replyFiles } from './reply-files';
 export { Markdown } from './Markdown';
 export { PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type MessageEntry } from './PendingPromptEntries';
 export { pastedPicture } from './image-input';

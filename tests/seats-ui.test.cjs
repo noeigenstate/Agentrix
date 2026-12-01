@@ -164,7 +164,7 @@ function mount(t, file, name, props, stubs) {
 }
 const inlineComponents = new Set([
   'RoutingTabs', 'MenuHeader',
-  'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'PresetChoice', 'RetiredTag', 'ModelPalette', 'DialogMenu',
+  'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'RetiredTag', 'ModelPalette', 'DialogMenu',
   'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel',
   'ProviderMark', 'PathText',
 ]);
@@ -352,15 +352,19 @@ test('Escape closes the open menu first and then the dialog; the X closes it too
   assert.equal(h.closed.length, 2);
 });
 
-test('the chart places connector drops at the columns and moves the palette into a drawer below 1400 px', () => {
+test('the chart joins its levels with centred lines, lays the team out in three columns and moves the palette into a drawer below 1400 px', () => {
   const css = readCss('src/features/agents/seats-dialog.css');
-  assert.match(css.rule('.seats-team-grid')['grid-template-columns'], /^repeat\(4,/);
+  assert.match(css.rule('.seats-team-grid')['grid-template-columns'], /^repeat\(3,/);
   assert.match(css.rule('.seats-team-grid', '@media (max-width: 940px)')['grid-template-columns'], /^repeat\(2,/);
+  assert.match(css.rule('.seats-team-grid', '@media (max-width: 480px)')['grid-template-columns'], /^minmax\(0, 1fr\)$/);
   assertRule(css, '.seats-palette', { display: 'none' });
   assertRule(css, '.seats-palette.is-open', { display: 'flex' });
   assert.equal(css.rule('.seats-palette', '@media (width >= 1400px)').display, 'flex');
-  assert.match(css.rule('.seats-chart-bus::after').inset, /^8px var\(--bus-inset\) 0(?:\s|$)/);
-  assertRule(css, '.seats-chart-link, .seats-chart-bus', { 'pointer-events': 'none' });
+  assertRule(css, '.seats-chart-link', { 'pointer-events': 'none' });
+  assert.equal(css.rule('.seats-chart-link::before').inset, '0 50%');
+  assert.ok(!css.declarations.some(({ property }) => property === '--bus-inset'), 'no branching bus across rows');
+  // Every card's model pill sits at its bottom, so pills in one row line up.
+  assertRule(css, '.seats-team-card .seats-gem', { 'margin-top': 'auto' });
   assert.deepEqual(css.atRules.filter(rule => rule.startsWith('@keyframes ')), []);
   assert.deepEqual(css.declarations.filter(({ property }) => property === 'animation'), []);
 });
@@ -1203,9 +1207,21 @@ test('org chart uses fixture order and gives each seat its own model, effort and
   const h = dialogHarness(t, seatsInfo({ catalog: team.catalog }));
   const tree = h.render();
   const owner = byAttr(tree, 'data-owner');
-  assert.equal(textOf(find(owner, node => node.type === 'h3')), 'Human / Owner');
+  assert.equal(textOf(find(owner, node => node.type === 'h3')), 'Owner');
+  assert.equal(byAttr(owner, 'className', 'seats-role-english'), undefined, 'the English UI shows no second Owner');
   assert.equal(textOf(find(owner, node => node.type === 'p')), 'Goals, budget, major decisions, and final authorization');
   assert.deepEqual(findAll(tree, node => node.props['data-seat']).map(node => node.props['data-seat']), SEATS);
+  // Three levels: the owner, the lead's own row, then one box of team members with the add button below it.
+  const chart = byAttr(tree, 'id', 'seats-team-panel'), levels = chart.props.children.flat(2).filter(node => node?.props);
+  const group = byAttr(tree, 'data-team-group');
+  assert.equal(textOf(find(group, node => node.type === 'h4')), 'Team members');
+  assert.equal(byAttr(group, 'data-seat', 'orchestrator'), undefined, 'the lead stays outside the team box');
+  assert.deepEqual(findAll(group, node => node.props['data-seat']).map(node => node.props['data-seat']), SEATS.filter(id => id !== 'orchestrator'));
+  const add = byAttr(tree, 'data-add-role');
+  assert.equal(byAttr(group, 'data-add-role'), undefined, 'the add button sits below the team box');
+  assert.match(textOf(add), /^Add role\d+\/\d+$/);
+  const at = attr => levels.findIndex(node => node.props[attr] !== undefined);
+  assert.ok(at('data-owner') < at('data-team-group') && at('data-team-group') < at('data-add-role'));
   for (const id of SEATS) {
     const card = byAttr(tree, 'data-seat', id);
     assert.equal(byAttr(card, 'data-pick', id).type, 'button');
@@ -1496,6 +1512,9 @@ test('the role library and Developer specialties use the supplied labels and dut
   const h = dialogHarness(t, seatsInfo({ roles }), { language: 'zh' });
   const chart = h.render();
   assert.deepEqual(findAll(chart, node => node.props.role === 'tab').map(node => node.props['data-routing-tab']), ['team', 'library']);
+  const owner = byAttr(chart, 'data-owner');
+  assert.equal(textOf(find(owner, node => node.type === 'h3')), '主人');
+  assert.equal(textOf(byAttr(owner, 'className', 'seats-role-english')), 'Owner', 'the Chinese UI adds Owner beside 主人 like a role card');
   const developer = byAttr(chart, 'data-seat', 'developer');
   const specialty = byAttr(developer, 'className', 'seats-tag');
   assert.match(specialty.props['aria-label'], /人工智能/);
@@ -1524,23 +1543,23 @@ test('English counts one specialty and multiple specialties with the right infle
   }
 });
 
-test('the team preset is a draft choice saved with the config, and a retired role says what replaced it and stops in one click', async t => {
+test('the team chart offers no team preset, and a retired role says what replaced it and stops in one click', async t => {
   const retired = { ...shipped({ id: 'researcher', name: '研究', duty: '技术研究', detail: '', outputs: '' }, 'library'), enabled: true, deprecated: { replacement: 'architect' } };
-  const info = seatsInfo({ preset: 'software', roles: [...team.roles.map(role => shipped(role)), retired],
+  const info = seatsInfo({ roles: [...team.roles.map(role => shipped(role)), retired],
     template: { roles: {}, conductor: true }, config: { roles: { researcher: { enabled: true } }, conductor: true } });
   const h = dialogHarness(t, info);
   let tree = h.render();
-  assert.equal(byAttr(tree, 'data-preset-choice', 'software').props['aria-pressed'], true);
+  const text = textOf(tree);
+  for (const words of ['团队预设', '普通软件', '游戏开发', 'Team preset', 'Game development']) assert.ok(!text.includes(words), 'no preset words: ' + words);
+  assert.equal(byAttr(tree, 'data-preset'), undefined);
+  assert.equal(byAttr(tree, 'data-preset-choice'), undefined);
   assert.match(textOf(byAttr(tree, 'data-role-retired', 'researcher')), /Retired; use "Architect" instead/);
-  byAttr(tree, 'data-preset-choice', 'game').props.onClick();
-  byAttr(h.render(), 'data-retire-role', 'researcher').props.onClick();
+  byAttr(tree, 'data-retire-role', 'researcher').props.onClick();
   tree = h.render();
-  assert.match(textOf(byAttr(tree, 'data-preset')), /After saving, the default team of "Game development" is used/);
   assert.equal(byAttr(tree, 'data-role-retired', 'researcher'), undefined, 'a stopped role leaves the team');
   byAttr(tree, 'data-save').props.onClick();
   await settle();
-  assert.deepEqual(h.calls, [['project', 'p1', { roles: {}, conductor: true, preset: 'game' }, 'at-open']]);
-  assert.equal(byAttr(dialogHarness(t, seatsInfo()).render(), 'data-preset'), undefined, 'a main that tells no preset offers none');
+  assert.deepEqual(h.calls, [['project', 'p1', { roles: {}, conductor: true }, 'at-open']]);
 });
 
 test('English localizes every shipped role library field and the copy suffix', () => {

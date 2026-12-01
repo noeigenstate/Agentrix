@@ -7,6 +7,7 @@ const { createFileCards, cardKind, documentText } = require('../electron/feature
 const { brief, ConversationLog, claudeConversation, codexConversation } = require('../electron/conversation.cjs');
 const { ActionLog } = require('../electron/agent-actions.cjs');
 const { PreviewResources } = require('../electron/preview-resources.cjs');
+const { isGeneratedImage } = require('../electron/generated-image-path.cjs');
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cards-'));
@@ -103,6 +104,29 @@ test("a Markdown file an agent wrote outside the project (its memory, a note) is
   asked.length = 0;
   await assert.rejects(remoteCards(ssh, '../notes/plan.md', '/srv/app/sub'), /没有预览卡片/);
   assert.deepEqual(asked.map(([op, file]) => [op, file]), [['stat', 'notes/plan.md']], 'inside the project from where the agent works: read through the project');
+});
+
+test('a picture a role generated outside the project (generated_images) is a picture card; what is not a local picture there gets none', async () => {
+  const { project, previews } = fixture(), shrunk = [];
+  const card = createFileCards({ previews, capture: async () => null, shrink: file => { shrunk.push(file); return 'data:image/png;base64,small'; } });
+  const session = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-')), 'generated_images', 'session-1');
+  fs.mkdirSync(session, { recursive: true });
+  // A PNG signature and IHDR header of 1536 × 1024: the size is checked before any decoding.
+  const png = Buffer.alloc(33); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(png); png.writeUInt32BE(1536, 16); png.writeUInt32BE(1024, 20);
+  const picture = path.join(session, 'exec-1.png');
+  fs.writeFileSync(picture, png);
+  fs.writeFileSync(path.join(session, 'notes.txt'), 'secret');
+  fs.writeFileSync(path.join(session, 'fake.png'), 'not a picture');
+  // The form a designer's handback names it in: forward slashes, the way the reply link writes it.
+  const named = picture.replace(/\\/g, '/');
+  assert.equal(isGeneratedImage(named), true);
+  assert.deepEqual(await card(project, named), { kind: 'image', path: picture, picture: 'data:image/png;base64,small' });
+  assert.deepEqual(shrunk, [picture], 'only the picture itself is read');
+  await assert.rejects(card(project, path.join(session, 'notes.txt')), /没有预览卡片/, 'a file that is no picture gets no card');
+  await assert.rejects(card(project, path.join(session, 'fake.png')), /无法读取这张图片/, 'a name alone does not make a picture');
+  await assert.rejects(card(project, path.join(session, 'missing.png')), /找不到这张图片/);
+  await assert.rejects(card(project, '\\\\host\\share\\generated_images\\session-1\\exec-1.png'), /无法预览此文件/, 'a network path is refused before it is read');
+  assert.deepEqual(shrunk, [picture]);
 });
 
 test('absolute paths, mixed separators and Windows casing return preview-safe relative paths', async () => {

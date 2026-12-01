@@ -110,10 +110,9 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, file, known) {
 
 function cleanConfig(raw, entry, catalog, { stored = false, file = false, rejectIgnored = false, legacyCopies = [] } = {}) {
   if (!object(raw) || !object(raw.roles)) fail('bad-format');
+  // Tolerate legacy preset fields on read and strip them from the normalized config.
   if (unknownKey(raw, ['roles', 'conductor', 'order', 'preset'])) fail('unknown-key');
   if (raw.conductor !== undefined && typeof raw.conductor !== 'boolean' || badOrder(raw.order)) fail('bad-format');
-  const { preset } = raw;
-  if (preset !== undefined && preset !== 'software' && (preset !== 'game' || !entry.gameSeats)) fail('invalid-preset');
   const ignored = stored && !rejectIgnored ? [] : null;
   const known = [...entry.seats, ...entry.library || [], ...Object.keys(raw.roles).filter(validCustomRoleId)];
   const roles = Object.fromEntries(Object.entries(raw.roles).flatMap(([id, value]) => {
@@ -128,25 +127,25 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     const configured = Object.keys(fields).some(key => key !== 'enabled');
     const retired = retiredRole(id);
     if (retired && fields.enabled !== true && !configured) return [];
-    if (stored && !rejectIgnored && preset === undefined && fields.enabled === undefined && configured && (retired || movedToLibrary.has(id))) {
+    if (stored && !rejectIgnored && raw.preset === undefined && fields.enabled === undefined && configured && (retired || movedToLibrary.has(id))) {
       fields.enabled = true;
     }
     return [[id, fields]];
   }));
-  const config = { roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }), ...(preset && { preset }) };
+  const config = { roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }) };
   return { config, ignored: ignored?.slice(0, 16) ?? [] };
 }
 
-function baseRows(entry, { preset, roles }) {
+function baseRows(entry, { roles }) {
   const source = new Map((entry.roles || []).map(role => [role.id, role]));
-  const seats = preset === 'game' ? entry.gameSeats ?? entry.seats : entry.seats;
+  const seats = entry.seats;
   const copied = new Set(Object.values(roles).map(role => role.from));
   const library = roleIds(entry).filter(id => !seats.includes(id) && (!retiredRole(id) || Object.hasOwn(roles, id) || copied.has(id)));
   const row = (id, type) => {
     const retired = retiredRole(id);
     const definition = migratedDefinition(factoryDefinition(entry, id));
     const defaultFresh = !!entry.fresh?.includes(id) || id === 'reviewer' || id === 'a11y';
-    const kind = definedKind(id, entry.seats[0], definition, defaultFresh);
+    const kind = definedKind(id, seats[0], definition, defaultFresh);
     return {
       ...source.get(id) || { id, name: retired?.name.zh ?? id, duty: definition.objective, detail: '', outputs: '' },
       definition, definitionEnglish: migratedDefinition(factoryDefinition(entry, id, 'en')),
@@ -155,7 +154,7 @@ function baseRows(entry, { preset, roles }) {
     };
   };
   const rows = seats.map(id => row(id, 'builtin'));
-  const writer = rows.findIndex(item => item.id === (preset === 'game' ? 'gameplay' : 'developer'));
+  const writer = rows.findIndex(item => item.id === 'developer');
   rows.splice(writer === -1 ? rows.length : writer + 1, 0, ...library.map(id => row(id, 'library')));
   return rows;
 }
@@ -283,14 +282,14 @@ function compactConfig(entry, config, activeDefaults) {
       if (choice) Object.assign(fields, choice);
       if (row.fresh) fields.fresh = true;
     }
+    // Explicit enabled: false distinguishes saved settings for retired/moved roles from legacy implicit enablement.
+    if (!row.enabled && Object.keys(fields).length && (row.deprecated || movedToLibrary.has(row.id))) fields.enabled = false;
     return Object.keys(fields).length ? [[row.id, fields]] : [];
   }));
-  // An explicit preset distinguishes saved library settings from legacy implicit enablement.
-  const preset = config.preset ?? (Object.keys(roles).some(id => retiredRole(id) || movedToLibrary.has(id)) ? 'software' : undefined);
   const order = Object.values(config.roles).some(value => retiredRole(value.from))
-    ? compactOrder(resolveTeam(entry, { preset, roles }, defaults).team.map(item => item.row), team.seats)
+    ? compactOrder(resolveTeam(entry, { roles }, defaults).team.map(item => item.row), team.seats)
     : team.order;
-  return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }), ...(preset && { preset }) };
+  return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }) };
 }
 
 module.exports = { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles };

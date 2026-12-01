@@ -63,26 +63,28 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-mk[data-family="none"] { background: transparent; border: 1px solid var(--text-2); }
 
 .seats-work { display: flex; flex: 1; min-height: 0; position: relative; }
-.seats-chart { --seat-gap: 16px; --bus-inset: calc(12.5% - var(--seat-gap) * .375); flex: 1; min-width: 0; overflow: auto; padding: 16px 24px; background: var(--bg-app); }
-.seats-owner { display: flex; align-items: center; gap: 8px; width: min(520px, 100%); min-height: 40px; margin-inline: auto; padding: 0 16px;
-  border: 1px dashed var(--border-hover); border-radius: 12px; }
+/* The team tree: the owner's pill, the lead's full-width row and the team box, joined by straight centred lines. */
+.seats-chart { --seat-gap: 16px; --seats-inset: color-mix(in srgb, var(--bg-app) 55%, var(--bg-card)); flex: 1; min-width: 0; overflow: auto;
+  padding: 20px 24px 24px; background: var(--bg-app); }
+.seats-owner { display: flex; align-items: center; gap: 12px; width: fit-content; max-width: 100%; min-height: 40px; margin-inline: auto; padding: 0 20px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); }
 .seats-owner h3 { white-space: nowrap; }
+.seats-owner-divider { flex: none; width: 1px; height: 16px; background: var(--border-hover); }
 .seats-owner p, .seats-team-output { color: var(--text-2); }
-.seats-chart-link, .seats-chart-bus { position: relative; height: 12px; pointer-events: none; }
-.seats-chart-link::before, .seats-chart-bus::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border-hover); }
-.seats-chart-bus { height: 20px; }
-.seats-chart-bus::before { height: 8px; }
-.seats-chart-bus::after { content: ''; position: absolute; inset: 8px var(--bus-inset) 0; border: 1px solid var(--border-hover); border-bottom: 0; }
-.seats-team-grid.is-unavailable { opacity: 0.45; pointer-events: none; }
+.seats-chart-link { position: relative; height: 16px; pointer-events: none; }
+.seats-chart-link::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border-hover); }
+.seats-team-group { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 12px 16px 16px;
+  border: 1px solid var(--border); border-radius: 16px; background: color-mix(in srgb, var(--bg-card) 45%, var(--bg-app)); }
+.seats-team-group > h4 { margin: 0; color: var(--text-2); font-size: 14px; line-height: 20px; font-weight: 600; }
+.seats-team-grid.is-unavailable, .seats-add-role.is-unavailable { opacity: 0.45; pointer-events: none; }
 .seats-mode-note { margin: 0; color: var(--text-2); }
-/* The shipped team a scope starts from: one quiet row under the lead, the note only while the choice is unsaved. */
-.seats-preset { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; color: var(--text-2); }
-.seats-preset .seats-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
-.seats-preset-note { color: var(--text-2); }
 /* A role Agentrix no longer ships: a warning-coloured word, never a fill. */
 .seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
+.seats-btn.seats-conductor { height: 28px; border-radius: 999px; }
+.seats-conductor-knob { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--text-3); }
 .seats-btn.seats-conductor.is-on { border-color: var(--accent); color: var(--accent); }
-.seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: 150px; gap: var(--seat-gap); }
+.seats-btn.seats-conductor.is-on .seats-conductor-knob { background: var(--accent); }
+.seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(156px, auto); gap: var(--seat-gap); }
 /* Reordering by drag, as the project cards: each card keeps a slot in the grid; the lifted card follows the pointer with an edge in the primary text colour, its slot a dashed outline. */
 .seats-team-slot { position: relative; display: flex; min-width: 0; }
 .seats-team-slot > .seats-team-card { flex: 1; cursor: grab; }
@@ -91,8 +93,10 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-team-card.drag-source, .seats-team-card.drag-source * { pointer-events: none !important; }
 .seats-team-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--border-hover); border-radius: 12px; pointer-events: none; }
 .seats-team-card { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0;
-  padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
-.seats-team-card.is-lead { flex-direction: row; align-items: center; gap: 12px; min-height: 76px; padding: 8px 16px; }
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); transition: border-color .12s ease; }
+.seats-team-card:hover { border-color: var(--border-hover); }
+.seats-team-card.is-lead { flex-direction: row; align-items: center; gap: 16px; min-height: 80px; padding: 12px 16px; }
+.seats-team-card:not(.is-lead) .seats-team-output { color: var(--text-3); }
 .seats-team-card.is-over { outline: 2px solid var(--focus-ring); }
 .seats-team-info { display: grid; gap: 4px; min-width: 0; }
 .seats-team-card:not(.is-lead) .seats-team-name { padding-inline-end: 40px; }
@@ -113,8 +117,8 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-tag.seats-lead-lock { padding-inline: 4px; }
 .seats-team-card .seats-chg { padding: 0; border: 0; }
 .seats-gem { display: grid; grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto; flex: none; align-items: center;
-  gap: 8px; width: 100%; min-width: 0; height: 32px; padding: 0 8px;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); color: var(--text-1); font: inherit; text-align: start;
+  gap: 8px; width: 100%; min-width: 0; height: 32px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--seats-inset, var(--bg-input)); color: var(--text-1); font: inherit; text-align: start;
   cursor: pointer; touch-action: none; }
 .seats-team-card .seats-gem { margin-top: auto; }
 .seats-team-card.is-lead .seats-gem { width: min(360px, 44%); margin-top: 0; }
@@ -179,8 +183,9 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-search:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .seats-search input:focus-visible { outline: none; }
 .seats-groups { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.seats-group { display: flex; flex-direction: column; gap: 8px; }
-.seats-group h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-2); }
+.seats-group { display: flex; flex-direction: column; gap: 10px; }
+.seats-group + .seats-group { padding-top: 16px; border-top: 1px solid var(--divider); }
+.seats-group h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-1); }
 .seats-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .seats-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; height: 32px; padding: 0 12px 0 8px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); color: var(--text-1); white-space: nowrap;
@@ -207,11 +212,11 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-tab-count { color: var(--text-2); font-weight: 400; }
 @media (max-height: 840px) {
   .seats-chart { padding-block: 12px; }
-  .seats-chart-link { height: 8px; }
+  .seats-chart-link { height: 10px; }
 }
 @media (min-width: 941px) and (max-height: 840px) {
   .seats-chart { --seat-gap: 12px; padding-block: 8px; }
-  .seats-team-grid { grid-auto-rows: 132px; }
+  .seats-team-grid { grid-auto-rows: minmax(132px, auto); }
   .seats-team-card:not(.is-lead) { gap: 4px; padding-block: 8px; }
   .seats-team-card:not(.is-lead) .seats-team-info { gap: 2px; }
   .seats-team-card:not(.is-lead) .seats-role-more { top: 8px; }
@@ -227,7 +232,6 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
   .seats-palette .seats-palette-close, [data-palette-toggle] { display: none; }
 }
 @media (max-width: 940px) {
-  .seats-chart { --bus-inset: calc(25% - var(--seat-gap) / 4); }
   .seats-team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .seats-head, .seats-toolbar, .seats-sources { flex-wrap: wrap; }
 }
@@ -238,8 +242,7 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 }
 @media (max-width: 480px) {
   .seats-team-grid { grid-template-columns: minmax(0, 1fr); }
-  .seats-chart-bus::before { bottom: 0; height: auto; }
-  .seats-chart-bus::after { display: none; }
+  .seats-team-group { padding-inline: 12px; }
 }
 
 .seats-dialog-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -362,8 +365,8 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
   .seats-review-control { grid-row: 1; }
 }
 
-.seats-add-role { align-self: stretch; flex-direction: column; height: auto; min-height: 32px; border: 1px dashed var(--text-3); }
-.seats-add-role span { font-weight: 400; }
+.seats-add-role { display: flex; width: fit-content; height: 36px; margin: 16px auto 0; padding: 0 16px; border: 1px dashed var(--border-hover); border-radius: 999px; }
+.seats-add-role span { font-weight: 400; color: var(--text-3); }
 .seats-library-card[data-enabled="true"] { background: var(--bg-selected); }
 .seats-role-editor-body { flex: 1; min-height: 0; overflow: auto; }
 .seats-role-preview {

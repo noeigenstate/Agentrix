@@ -26,7 +26,10 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
   assert.match(conductor, /owner has just switched this conversation's mode/);
   assert.match(conductor, /in conductor mode/);
   assert.match(conductor, /read and follow C:\/routing\/model-routing\.md; start roles with the start_role tool\./);
-  assert.match(conductor, /After your start_role calls, tell the owner what you launched in one or two sentences and end the turn immediately\./);
+  assert.match(conductor, /Everyone is in the same project group chat\. After your start_role calls, address each assigned role directly with @role/);
+  assert.match(conductor, /@前端, @后端, or @Frontend.*in one or two sentences to state the task and end the turn immediately\./);
+  assert.match(conductor, /Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings\./);
+  assert.doesNotMatch(conductor, /tell the owner what you launched/);
   assert.match(conductor, /Agentrix notifies you when a role finishes or waits for input\./);
   assert.doesNotMatch(modeNote(true, '/remote/guide.md', true), /local Claude Code terminal/);
   assert.match(native, /in native mode/);

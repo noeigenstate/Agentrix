@@ -679,6 +679,7 @@ test('seat preload reads unwrap the real IPC adapter and transport errors', asyn
   const { store } = fixture(t), bridge = seatPreload(store);
   const info = await bridge.routingSeats('p1', null);
   assert.equal(info.lead, 'orchestrator');
+  assert.equal(Object.hasOwn(info, 'preset'), false);
   assert.deepEqual(info.leads, { claude: seat('opus'), agy: null, codex: null });
   assert.deepEqual(info.installed, { claude: true, agy: false, codex: false });
   assert.deepEqual(info.catalogAt, { claude: null, agy: null, codex: null });

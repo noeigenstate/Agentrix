@@ -10,11 +10,64 @@ const { routingOwned, routingPatch, routingText } = require('../agents/agent-com
 const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, spec.kind);
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
+const ROLE_UUID = '[a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12}';
+// Complete system envelopes Agentrix itself sends to a lead session, matched strictly so owner prose is never hidden on replay.
+const INTERNAL_ENVELOPES = [
+  new RegExp(`^\\[Agentrix\\] Role run ${ROLE_UUID} has lost its receipt\\. Check it with role_result and report to the owner\\.$`, 'i'),
+  new RegExp(`^\\[Agentrix\\] Role run ${ROLE_UUID} has ended \\([^\\r\\n()]+\\)\\. Read it with role_result and report to the owner\\.$`, 'i'),
+  new RegExp(`^\\[Agentrix\\] Role run ${ROLE_UUID} is waiting for an answer\\. Check roles_status and answer its menu with answer_role if available\\.$`, 'i'),
+  /^\[Agentrix\] CI watch (?:[a-f\d]{4,40}|unknown) [^\r\n:]{1,40}: [^\r\n]+\. Check it with sync_ci and report to the owner\.$/i,
+  new RegExp("^Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before\\. "
+    + 'Agentrix runs this session in (?:native|conductor) mode: [^\\r\\n]+$'),
+  new RegExp('^Agentrix: the owner changed model routing\\. These seats replace the ones you were told before, '
+    + 'including the table in the routing guide: [^\\r\\n]+$'),
+];
+const isInternalEnvelope = text => typeof text === 'string' && INTERNAL_ENVELOPES.some(pattern => pattern.test(text.trim()));
+function boundMap(map, key, value) {
+  map.set(key, value);
+  while (map.size > SNAPSHOT_ENTRIES) map.delete(map.keys().next().value);
+}
 // The messages Agentrix itself sent to this session, kept within the room snapshot's bound.
-function rememberInternal(record, { clientMessageId }) {
-  const inputs = record.internalInputs ||= new Set();
-  inputs.add(clientMessageId);
-  while (inputs.size > SNAPSHOT_ENTRIES) inputs.delete(inputs.values().next().value);
+function rememberInternal(record, { clientMessageId, text }) {
+  const body = typeof text === 'string' ? text : '';
+  boundMap(record.internalInputs ||= new Map(), clientMessageId, body);
+  boundMap(record.pendingInternals ||= new Map(), clientMessageId, body);
+}
+function clearPendingInternal(record, clientMessageId) {
+  record.automaticInputs?.delete(clientMessageId);
+  record.pendingInternals?.delete(clientMessageId);
+}
+function markInternalItem(record, event) {
+  if (event.type !== 'item.upsert' || event.payload.kind !== 'user-message') return event;
+  const content = event.payload.content;
+  if (!content) return event;
+  const itemId = event.itemId;
+  const directId = content.clientMessageId || itemId;
+  let matchedId = record.internalInputs?.has(directId) ? directId : itemId && record.internalItems?.get(itemId) || null;
+  let internal = content.internal === true || !!matchedId || !!(itemId && record.internalItems?.has(itemId));
+  if (!internal && !event.replay && !content.clientMessageId && typeof content.text === 'string') {
+    const turnClientId = event.turnId && record.internalTurns?.get(event.turnId);
+    if (turnClientId && record.internalInputs?.get(turnClientId) === content.text) {
+      matchedId = turnClientId;
+      internal = true;
+    } else if (record.pendingInternals?.size) {
+      for (const [id, text] of record.pendingInternals) {
+        if (text === content.text) { matchedId = id; internal = true; break; }
+      }
+    }
+  }
+  if (!internal && isInternalEnvelope(content.text)) internal = true;
+  if (!internal) return event;
+  if (matchedId) record.pendingInternals?.delete(matchedId);
+  if (itemId) boundMap(record.internalItems ||= new Map(), itemId, matchedId);
+  if (content.internal === true && (content.clientMessageId || !matchedId)) return event;
+  return {
+    ...event,
+    payload: {
+      ...event.payload,
+      content: { ...content, ...(!content.clientMessageId && matchedId && { clientMessageId: matchedId }), internal: true },
+    },
+  };
 }
 const switchStartReasons = {
   cli_not_installed: '本机未安装目标命令行工具。',
@@ -154,14 +207,16 @@ function createRouter({
     if (memoryOnly) { rememberRuntimeEvent(spec, event); return; }
     if (!validEvent(event) || event.projectId !== spec.projectId || event.terminalId !== id || event.runtimeSessionId !== spec.runtimeSessionId ||
       record.epoch && event.connectionEpoch !== record.epoch || event.sequence <= (record.sequence || 0)) return;
-    if (event.type === 'turn.started' && record.automaticInputs?.delete(event.payload.clientMessageId)) {
-      event = { ...event, payload: { ...event.payload, origin: 'automatic' } };
+    if (event.type === 'turn.started') {
+      if (record.automaticInputs?.delete(event.payload.clientMessageId)) {
+        event = { ...event, payload: { ...event.payload, origin: 'automatic' } };
+      }
+      if (event.turnId && record.internalInputs?.has(event.payload.clientMessageId)) {
+        boundMap(record.internalTurns ||= new Map(), event.turnId, event.payload.clientMessageId);
+      }
     }
     // An Agentrix wake-up must not be shown or remembered as the owner's message.
-    const content = event.type === 'item.upsert' && event.payload.kind === 'user-message' ? event.payload.content : null;
-    if (content && record.internalInputs?.has(content.clientMessageId || event.itemId)) {
-      event = { ...event, payload: { ...event.payload, content: { ...content, internal: true } } };
-    }
+    event = markInternalItem(record, event);
     record.epoch = event.connectionEpoch; record.sequence = event.sequence;
     if (event.providerSessionId) record.providerSessionId = event.providerSessionId;
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
@@ -196,7 +251,7 @@ function createRouter({
     if (event.type === 'limits.updated' || event.type === 'usage.updated') reconcile();
     if (event.type === 'input.receipt') {
       record.inputs.set(event.payload.clientMessageId, event.payload.status);
-      if (event.payload.status === 'rejected') record.automaticInputs?.delete(event.payload.clientMessageId);
+      if (event.payload.status === 'rejected') clearPendingInternal(record, event.payload.clientMessageId);
     }
     // A proved empty rejected turn continues on the terminal. It must not announce an
     // interrupted round before the same owner input has reached its destination.
@@ -663,9 +718,15 @@ function createRouter({
       beforeSend();
       const message = { clientMessageId: randomUUID(), text: '继续', images: [] };
       rememberRuntimeInput(record.spec, message, 'system');
+      (record.automaticInputs ||= new Set()).add(message.clientMessageId);
       rememberInternal(record, message);
-      const receipt = await record.runtime.send(message);
-      if (!['queued', 'delivered', 'consumed'].includes(receipt.status)) throw new Error('恢复后的继续消息未确认投递，请查看会话状态。');
+      let receipt;
+      try { receipt = await record.runtime.send({ ...message, internal: true }); }
+      catch (error) { clearPendingInternal(record, message.clientMessageId); throw error; }
+      if (!['queued', 'delivered', 'consumed'].includes(receipt.status)) {
+        clearPendingInternal(record, message.clientMessageId);
+        throw new Error('恢复后的继续消息未确认投递，请查看会话状态。');
+      }
       return receipt;
     },
     async runOptions(id, runtimeSessionId, patch) {
@@ -791,8 +852,12 @@ function createRouter({
         if (rooms && ownerMessage) rememberRoomInput(record, message);
         if (!observation) rememberRuntimeInput(record.spec, message, source);
         const note = ownerMessage && !/^\s*[!/]/.test(message.text) ? claimRoomNote(record.spec.projectId, id) : undefined;
-        const receipt = await record.runtime.send(note ? { ...message, roomNote: note.text } : message);
-        if (receipt.status === 'rejected') note?.restore();
+        const sent = automatic ? { ...message, internal: true } : note ? { ...message, roomNote: note.text } : message;
+        const receipt = await record.runtime.send(sent);
+        if (receipt.status === 'rejected') {
+          note?.restore();
+          if (automatic) clearPendingInternal(record, message.clientMessageId);
+        }
         if (ownerMessage && ['delivered', 'consumed'].includes(receipt.status)) {
           record.confirmedInputAt = Math.max(now(), (record.confirmedInputAt || 0) + 1);
         }
@@ -800,6 +865,7 @@ function createRouter({
           ? unsent(record, message, receipt.reason || 'input_rejected') : receipt;
       }
       catch (error) {
+        if (automatic) clearPendingInternal(record, message.clientMessageId);
         if (nativePolicy.fallback?.(error, settings.get()) !== 'terminal') {
           flushFailures(record); throw error;
         }

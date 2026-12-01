@@ -1,5 +1,5 @@
 // The Agent tab in conductor mode, laid out like a chat app's group: the project's group chat pinned at the top, every member of the team in the
-// middle (the Orchestrator first, idle members too), and the folded background tasks, 最近完成 and 团队与模型 at the bottom. A card says four things:
+// middle (the Orchestrator first, idle members too), and the folded background tasks and 团队与模型 at the bottom. A card says four things:
 // who (avatar and state dot), its name (×N for parallel work), one indicator and one line of what it does; speed, effort and service are in its
 // tooltip and its split. Clicks open the member's split or put an @ for it in the room's composer (agentrix:room-mention); nothing here writes to a
 // terminal, expands a project, raises a notice or changes project.unread.
@@ -15,12 +15,12 @@ import { modelLabel, openSeats } from '../../shared/routing-command.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
-import { backgroundItem, callItem, failureWord, lateNotice, rateValue } from './AgentCalls';
+import { backgroundItem, failureWord, lateNotice, rateValue } from './AgentCalls';
 import { useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
-  callSources, closeSplit, hasWaitTimer, isFinishedOpen, isSplitOpen, noticeShown, openSplit, projectCalls,
-  splitsOf, toggleFinished, toggleSplit, useClock, useSplits, useUiVersion,
+  callSources, closeSplit, hasWaitTimer, isSplitOpen, noticeShown, openSplit, projectCalls,
+  splitsOf, toggleSplit, useClock, useSplits, useUiVersion,
 } from './subagent-splits.ts';
 import {
   type Member, ago, directoryMembers, isUnread, latestNews, leadingRow, markSeen, memberIndicator, roomMention, seatModel, splitRow,
@@ -266,7 +266,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     ? { seat: info.lead, name: t('总指挥'), temporary: false, status: 'idle', unread: false, active: [], finished: null, order: -1 } : null;
   const closeMenu = (refocus: boolean) => { if (refocus) menu?.opener?.focus(); setMenu(null); };
   const unfold = (seat: string) => setUnfolded(current => { const next = new Set(current); if (!next.delete(seat)) next.add(seat); return next; });
-  const news = latestNews(members, t) ?? leadNews(lead), projectKey = sources[0]?.id ?? projectId, recentOpen = isFinishedOpen(projectKey);
+  const news = latestNews(members, t) ?? leadNews(lead);
   return <div className="team-directory">
     <RoomAnchor active={roomActive} news={news} now={now} onOpen={() => void toRoom()} />
     <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
@@ -280,8 +280,6 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     <div className="team-directory-foot">
       {background.length > 0 && <Fold open={backgroundOpen} label={t('后台任务（{count} 运行中）', { count: background.length })} onToggle={() => setBackgroundOpen(value => !value)}>
         {background.map(row => backgroundItem({ row, open, now, label: labels }))}</Fold>}
-      {recent.length > 0 && <Fold open={recentOpen} label={t('最近完成（{count}）', { count: recent.length })} onToggle={() => toggleFinished(projectKey)}>
-        {recent.map(entry => entry.call ? callItem({ row: entry.call, open, now, label: labels }) : backgroundItem({ row: entry.background!, open, now, label: labels }))}</Fold>}
       <TeamButton projectId={projectId} terminalId={lead?.id} info={info} />
     </div>
     {menu && <MemberMenu menu={menu} member={menu.seat === leadSeat?.seat ? leadSeat : members.find(member => member.seat === menu.seat)}

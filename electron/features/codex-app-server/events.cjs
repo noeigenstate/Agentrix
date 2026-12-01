@@ -64,14 +64,18 @@ function itemPayload(item, completed, renderImage = () => null, translate = valu
 // generated in this process; history replayed on resume says 'history' or 'later' (features/generated-images).
 function createEvents(spec, emit, now, renderImage, translate = value => value, settleImage = null, captureReply) {
   const rates = new TokenRates('codex');
-  let sequence = 0, dropped = false, compacting = false;
+  let sequence = 0, dropped = false, compacting = false, turnClientId = null, turnClientItemId = null;
   const events = [], items = new Map(), itemEvents = new Map(), completed = new Set(), children = new Set();
   const binding = { connectionEpoch: randomUUID(), providerSessionId: null, turnId: null };
   let cumulative = spec.providerSessionId ? null : { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 }, baseline = cumulative;
   function publish(type, payload, extra = {}) {
     if (type === 'routing.updated') rates.setModel(payload.observed?.model || payload.effective?.model || rates.model, now());
-    if (type === 'turn.started') rates.nativeBegin(now());
-    if (type === 'turn.completed') rates.nativeEnd();
+    if (type === 'turn.started') {
+      rates.nativeBegin(now());
+      turnClientId = typeof payload.clientMessageId === 'string' ? payload.clientMessageId : null;
+      turnClientItemId = null;
+    }
+    if (type === 'turn.completed') { rates.nativeEnd(); turnClientId = null; turnClientItemId = null; }
     if (type === 'item.dropped') dropped = true;
     if (type === 'item.upsert' && extra.replay) {
       // What this process saw live is newer than its own copy in the history read meanwhile.
@@ -130,7 +134,16 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       }
       const live = method === 'item/completed';
       if (live) captureCompletedReply(item, params.turnId ?? binding.turnId);
-      const payload = itemPayload(item, live, image => renderImage?.(image, 'live'), translate); items.set(item.id, payload);
+      const payload = itemPayload(item, live, image => renderImage?.(image, 'live'), translate);
+      if (item.type === 'userMessage' && (params.turnId ?? binding.turnId) === binding.turnId) {
+        if (payload.content.clientMessageId) {
+          if (payload.content.clientMessageId === turnClientId) turnClientItemId = item.id;
+        } else if (turnClientId && (!turnClientItemId || turnClientItemId === item.id)) {
+          turnClientItemId = item.id;
+          payload.content.clientMessageId = turnClientId;
+        }
+      }
+      items.set(item.id, payload);
       if (live) completed.add(item.id);
       if (live && spec.owner === 'dispatch' && item.status === 'declined') payload.providerStatus = 'declined';
       if (publish('item.upsert', payload, { itemId: item.id, turnId: params.turnId ?? binding.turnId }) && live) settle(item.id, 'live');

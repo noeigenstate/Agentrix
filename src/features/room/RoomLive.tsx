@@ -1,6 +1,6 @@
-// The room's live items drawn in the current conversation, between its turns by time (ConversationFeed's `inserts`): the lead's dispatch as one line that
-// opens the role's split, a role's question in its own name with the way to answer it (its split, where a role waiting on the owner is answered), its
-// handback as a few lines and the counts, its answer to the owner under the quote of what it answers, the owner's words to a role, and the roles' talk
+// The room's live items drawn in the current conversation, between its turns by time (ConversationFeed's `inserts`): the lead's dispatch as a group chat
+// message "@角色 任务标题", the role's answer in its own name with its state (a click opens its split), its question with the way to answer it (its split,
+// where a role waiting on the owner is answered), its handback whole with the counts, its answer to the owner under the quote of what it answers, the owner's words to a role, and the roles' talk
 // folded to one line. A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { At, CaretDown, CaretUp, ChatsCircle, Robot } from '@phosphor-icons/react';
@@ -15,7 +15,7 @@ import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { openSplit } from '../agents/subagent-splits';
 import { AssistantReply, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, Markdown, ReplyQuote, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
+import { AgentMark, FileCards, Markdown, ReplyQuote, replyFiles, RoomTo, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
 import { withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type TalkItem } from './room-live';
 import { historyShown, subscribeShown } from './room-shown';
 import { useRoomLive } from './useRoomLive';
@@ -35,27 +35,28 @@ const nameOf = (team: Team, seat: string | null | undefined, speaker?: RoomAgent
 const markOf = (speaker: RoomAgentSpeaker | null, fallback: ReactNode) => speaker?.agent ? <AgentMark agent={speaker.agent} model={verified(speaker)} /> : fallback;
 const Dot = () => <i className="room-dot" aria-hidden="true">·</i>;
 
-// The dispatch line: "@后端 · 任务标题 · 运行中 0:42 · 可写"; a run in progress counts from its start, one that ended says how long it took.
-export function DispatchLine({ block, name, now, others, terminalId }: { block: Dispatch; name: string; now: number; others: number; terminalId: string }) {
+// The role's state, in its own name: "运行中 0:42 · 可写"; a run in progress counts from its start, one that ended says how long it took. A click opens its split.
+export function RunStatus({ block, now, others, terminalId }: { block: Dispatch; now: number; others: number; terminalId: string }) {
   const going = IN_PROGRESS.has(block.state), until = going ? now : block.endedAt;
   const clock = until != null && Number.isFinite(block.startedAt) ? elapsedClock(until - block.startedAt) : '';
   const state = [t(STATES[block.state]), clock].filter(Boolean).join(' ');
   return <button type="button" className="room-dispatch" title={`${block.title}\n${t('打开分屏')}`} onClick={() => openRun(terminalId, block.runId)}>
-    <b>@{name}</b><Dot /><span className="room-dispatch-title">{block.title}</span><Dot />
     <span className={`room-dispatch-state is-${block.state}`}>{state}</span>
     <span className="room-tag">{t(block.readOnly ? '只读' : '可写')}</span>
     {others > 0 && <small className="room-dispatch-more">{t('另有 {count} 个进行中', { count: others })}</small>}
   </button>;
 }
 // A run in progress ticks every second; only it holds a clock.
-function TickingLine(props: Omit<Parameters<typeof DispatchLine>[0], 'now'>) {
-  return <DispatchLine {...props} now={useNow(Date.now)} />;
+function TickingStatus(props: Omit<Parameters<typeof RunStatus>[0], 'now'>) {
+  return <RunStatus {...props} now={useNow(Date.now)} />;
 }
-function RunLine({ item, name, terminalId }: { item: RunItem; name: string; terminalId: string }) {
+function RunClock({ item, terminalId }: { item: RunItem; terminalId: string }) {
   if (!item.dispatch) return null;
-  const props = { block: item.dispatch, name, others: item.others, terminalId };
-  return IN_PROGRESS.has(item.dispatch.state) ? <TickingLine {...props} /> : <DispatchLine {...props} now={item.dispatch.endedAt ?? 0} />;
+  const props = { block: item.dispatch, others: item.others, terminalId };
+  return IN_PROGRESS.has(item.dispatch.state) ? <TickingStatus {...props} /> : <RunStatus {...props} now={item.dispatch.endedAt ?? 0} />;
 }
+// What the role says under its state when it has no question or handback to show: it took the task, or how the run ended.
+const ENDED: Partial<Record<RunState, string>> = { running: '收到，开始处理。', done: '已完成。', failed: '执行失败。', stopped: '已停止。' };
 
 function Question({ item, terminalId }: { item: RunItem; terminalId: string }) {
   const { text, awaiting } = item.question!.block;
@@ -66,32 +67,46 @@ function Question({ item, terminalId }: { item: RunItem; terminalId: string }) {
   </div>;
 }
 
-// A handback (Markdown) folds to its first lines until 展开 (the summary is main's opening of the answer, 600 characters at most); its whole work is in its split.
-function Handback({ item, terminalId }: { item: RunItem; terminalId: string }) {
-  const { summary, changedFiles, checks, needsDecision } = item.handback!.block, [open, setOpen] = useState(false);
-  const long = summary.split('\n').length > 3 || summary.length > 180;
+// A handback (Markdown) is shown whole (the summary is main's opening of the answer, 600 characters at most); its whole work is in its split.
+// The pictures, pages and videos it names show as cards under the summary, so a role's picture is seen without opening a link.
+function Handback({ item, projectId, terminalId, onError }: { item: RunItem } & Props) {
+  const { summary, changedFiles, checks, needsDecision } = item.handback!.block, named = useMemo(() => replyFiles(summary), [summary]);
   return <div className="room-handback">
-    {summary && <div className={`room-handback-summary${long && !open ? ' is-folded' : ''}`}><Markdown text={summary} /></div>}
+    {summary && <div className="room-handback-summary"><Markdown text={summary} /></div>}
+    {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet />}
     <p className="room-handback-facts">{t('改动 {files} 个文件', { files: changedFiles })}<Dot />
       <span className={checks.failed ? 'has-failed' : undefined}>{t('检查通过 {passed} 失败 {failed}', checks)}</span>
       {needsDecision > 0 && <><Dot />{t('{count} 件事待总指挥决定', { count: needsDecision })}</>}</p>
     <div className="room-handback-actions">
-      {long && <button type="button" className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? '收起' : '展开')}</button>}
       <button type="button" className="text-button" onClick={() => openRun(terminalId, item.runId)}>{t('打开分屏')}</button>
     </div>
   </div>;
 }
 
-// A run: the lead's line alone while the role works, and in the role's own name once it asks or hands back.
-function RunEntry({ item, projectId, terminalId }: { item: RunItem } & Omit<Props, 'onError'>) {
-  const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), state = item.dispatch?.state;
-  const node = state && IN_PROGRESS.has(state) ? 'running' : state === 'failed' ? 'failed' : null;
-  const line = <RunLine item={item} name={name} terminalId={terminalId} />;
-  if (!item.question && !item.handback) return <TimelineStep at={item.at} kind="agent" mark={markOf(item.lead, <At size={16} />)} showTime={false} state={node}>{line}</TimelineStep>;
-  const model = verified(item.speaker);
-  return <TimelineStep at={item.at} kind="agent" agent={item.speaker?.agent} who={name} detail={model && modelName(model)} state={node} mark={markOf(item.speaker, <Robot size={18} />)}>
-    {line}{item.question ? <Question item={item} terminalId={terminalId} /> : <Handback item={item} terminalId={terminalId} />}
+// The lead's message that sends the role: "@后端 任务标题", in the lead's name, as a group chat reads.
+function Order({ item, name, team }: { item: RunItem; name: string; team: Team }) {
+  const lead = item.lead, model = verified(lead), dispatch = item.dispatch!;
+  return <TimelineStep at={dispatch.startedAt} kind="agent" agent={lead?.agent} who={lead ? nameOf(team, lead.seatId, lead) : t('总指挥')}
+    detail={model && modelName(model)} mark={markOf(lead, <At size={16} />)}>
+    <p className="room-order"><RoomTo names={[name]} /> {dispatch.title}</p>
   </TimelineStep>;
+}
+
+// A run as two messages: the lead sends the role, then the role answers in its own name with its state, then its question or handback in place.
+function RunEntry({ item, projectId, terminalId, onError }: { item: RunItem } & Props) {
+  const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), state = item.dispatch?.state;
+  const node = state && IN_PROGRESS.has(state) ? 'running' : state === 'failed' ? 'failed' : null, model = verified(item.speaker);
+  // Taking the task goes before its state; how a run ended with nothing handed back goes after it.
+  const words = !item.question && !item.handback && state ? ENDED[state] : undefined, taking = state === 'running';
+  const said = words && <p className="room-run-said">{t(words)}</p>;
+  return <>
+    {item.dispatch && <Order item={item} name={name} team={team} />}
+    <TimelineStep at={item.at} kind="agent" agent={item.speaker?.agent} who={name} detail={model && modelName(model)} state={node} mark={markOf(item.speaker, <Robot size={18} />)}>
+      {taking && said}
+      <RunClock item={item} terminalId={terminalId} />
+      {item.question ? <Question item={item} terminalId={terminalId} /> : item.handback ? <Handback item={item} projectId={projectId} terminalId={terminalId} onError={onError} /> : !taking && said}
+    </TimelineStep>
+  </>;
 }
 
 // The roles' talk: "前端 问 后端 · 2 条", its questions and answers on 展开.
@@ -133,7 +148,7 @@ function SayEntry({ item, projectId, onError }: { item: SayItem; projectId: stri
 export function RoomLiveItem({ item, projectId, terminalId, onError }: { item: LiveItem } & Props) {
   const current = item.kind === 'run' && item.current;
   return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}`} data-room-entry={item.key}>
-    {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} terminalId={terminalId} />
+    {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} />
       : item.kind === 'talk' ? <TalkEntry item={item} projectId={projectId} /> : <SayEntry item={item} projectId={projectId} onError={onError} />}
   </div>;
 }

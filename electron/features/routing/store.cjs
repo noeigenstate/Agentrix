@@ -323,7 +323,7 @@ class RoutingStore {
     const restartLead = agent && agent === leadConfig.leadAgent && leadForHost({ effective, installed, catalog, lead, leads: leadConfig.leads }, agent, remote);
     const applied = snapshot && binding.appliedRouting;
     const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: restartLead || runningLead } : null;
-    return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh, preset: (config ?? template).preset ?? 'software',
+    return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
       ...leadConfig, defaults, template, config, routing: source, conductor: !!(config ?? template).conductor,
       effective, current, currentRoles: current ? applied?.roles ?? roles : null,
       catalog, installed, issues: modelSeats.seatIssues(effective, catalog),
@@ -408,10 +408,9 @@ class RoutingStore {
     const { entry, catalog, defaults, stored } = context;
     const current = scope === 'project' ? this.routingSelection(context, project) : null;
     if (current && project.kind !== 'ssh' && current.file.digest !== base) return routingFailure('file-changed');
-    const preset = (current?.config ?? context.template).preset;
     let config, team;
     try {
-      ({ config } = cleanConfig(preset && raw?.preset === undefined ? { ...raw, preset } : raw, entry, catalog));
+      ({ config } = cleanConfig(raw, entry, catalog));
       // The dialog omits library roles set to their shipped default (disabled).
       for (const id of current?.usedSeats ?? []) {
         const role = config.roles[id];

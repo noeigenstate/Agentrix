@@ -10,6 +10,7 @@ const { readJson, recoveryWarnings } = require('../electron/features/native-sess
 const { registerIpc } = require('../electron/features/native-session/ipc.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { validEvent } = require('../electron/features/native-session/validate.cjs');
+const { createEvents: createCodexEvents } = require('../electron/features/codex-app-server/events.cjs');
 const { createIpcAdapter } = require('../electron/shared/ipc.cjs');
 const { terminalPreparation, completeSwitch } = require('./fixtures/native-switch.cjs');
 
@@ -284,4 +285,90 @@ test('unknown usage fields must be null rather than fabricated zeroes', () => {
   const stream = createEventStream({ agent: 'claude', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, () => {}, () => 1);
   const event = stream.publish('usage.updated', { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null, contextWindow: null, costUsdMicros: null, costEstimated: true });
   assert.ok(validEvent(event)); assert.equal(validEvent({ ...event, payload: { ...event.payload, input: undefined } }), false);
+});
+
+test('restarted router marks replayed Agentrix wake-up envelopes internal and keeps real owner messages visible', async t => {
+  const ci = '[Agentrix] CI watch 2a8b84f completed: passed 1, failed 0, skipped 0. Check it with sync_ci and report to the owner.';
+  const roleEnded = '[Agentrix] Role run 670f1895-da18-4940-b596-4e80e0c3c387 has ended (exit, exit 0). Read it with role_result and report to the owner.';
+  const roleLost = '[Agentrix] Role run 670f1895-da18-4940-b596-4e80e0c3c387 has lost its receipt. Check it with role_result and report to the owner.';
+  const roleWait = '[Agentrix] Role run 670f1895-da18-4940-b596-4e80e0c3c387 is waiting for an answer. Check roles_status and answer its menu with answer_role if available.';
+  const mode = "Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. Agentrix runs this session in conductor mode: follow the guide.";
+  const ownerQuote = '请修一下重启回放时 [Agentrix] CI watch 冒出来的问题';
+  const ownerContinue = '继续';
+  const emitted = [];
+  const agy = { create(spec, emit) {
+    const stream = createEventStream(spec, emit, () => 200);
+    let state = 'stopped';
+    return {
+      async resume() {
+        stream.provider('agy-restarted');
+        stream.turn('replay-turn');
+        // Multi-chunk replay like agy-acp turnItems(replay=true) with no clientMessageId.
+        stream.publish('item.upsert', { kind: 'user-message', status: 'in-progress', content: { text: '' } }, { itemId: 'r:1', replay: true });
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: ci.slice(0, 28) } }, { itemId: 'r:1', replay: true });
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: ci } }, { itemId: 'r:1', replay: true });
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: roleEnded } }, { itemId: 'r:2', replay: true });
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: roleLost } }, { itemId: 'r:3', replay: true });
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: roleWait } }, { itemId: 'r:4', replay: true });
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: mode } }, { itemId: 'r:5', replay: true });
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: ownerQuote } }, { itemId: 'r:6', replay: true });
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: ownerContinue } }, { itemId: 'r:7', replay: true });
+        stream.turn(null);
+        state = 'idle';
+        stream.publish('session.state', { state, reason: null });
+        return { providerSessionId: 'agy-restarted' };
+      },
+      snapshot: () => ({ ...stream.snapshot(), state }),
+      async close() { state = 'stopped'; },
+    };
+  } };
+  const router = createRouter({ agy, claude: { usage: { summary: () => ({}) } }, settings: { get: () => ({}) },
+    resolveSpec: (terminalId, agent) => ({ owner: 'gui', projectId: 'p', terminalId, cwd: '/fake', agent, providerSessionId: 'agy-restarted' }),
+    emit: event => emitted.push(event) });
+  t.after(() => router.close());
+  await router.start('t', { agent: 'agy', resume: true });
+  const snapshotUsers = router.snapshot('t').events.filter(event => event.type === 'item.upsert' && event.payload.kind === 'user-message');
+  assert.deepEqual(snapshotUsers.map(event => [event.itemId, event.payload.content.internal === true]), [
+    ['r:1', true], ['r:2', true], ['r:3', true], ['r:4', true], ['r:5', true], ['r:6', false], ['r:7', false],
+  ]);
+  assert.equal(emitted.findLast(event => event.itemId === 'r:1')?.payload.content.internal, true);
+});
+
+test('continueInterrupted marks only its own automatic input internal while Codex events backfill missing clientId', async t => {
+  const emitted = [];
+  let codexEvents, turnSeq = 0;
+  const codex = { create(spec, emit) {
+    codexEvents = createCodexEvents(spec, emit, () => 300);
+    let state = 'stopped';
+    return {
+      async resume() { codexEvents.binding.providerSessionId = 'thread-1'; state = 'idle'; codexEvents.publish('session.state', { state, reason: null }); return { providerSessionId: 'thread-1' }; },
+      async canContinueInterrupted() { return true; },
+      async send(input) {
+        const turnId = `turn-${++turnSeq}`;
+        codexEvents.binding.turnId = turnId;
+        codexEvents.publish('turn.started', { origin: 'user', clientMessageId: input.clientMessageId });
+        // Codex omits item.clientId on userMessage; events.cjs backfills it from turn.started.
+        codexEvents.notification('item/started', { turnId, item: { id: `u-${turnSeq}`, type: 'userMessage', content: [{ type: 'text', text: input.text }] } });
+        codexEvents.notification('item/completed', { turnId, item: { id: `u-${turnSeq}`, type: 'userMessage', content: [{ type: 'text', text: input.text }] } });
+        codexEvents.publish('turn.completed', { status: 'completed', terminalReason: 'completed', error: null });
+        return { clientMessageId: input.clientMessageId, status: 'delivered' };
+      },
+      snapshot: () => ({ ...codexEvents.snapshot(), state }),
+      async close() { state = 'stopped'; },
+    };
+  } };
+  const router = createRouter({ codex, claude: { usage: { summary: () => ({}) } }, settings: { get: () => ({}) },
+    resolveSpec: (terminalId, agent) => ({ owner: 'gui', projectId: 'p', terminalId, cwd: '/fake', agent, providerSessionId: 'thread-1' }),
+    emit: event => emitted.push(event) });
+  t.after(() => router.close());
+  const { runtimeSessionId } = await router.start('t', { agent: 'codex', resume: true });
+  await router.continueInterrupted('t', runtimeSessionId, () => {});
+  await router.send('t', runtimeSessionId, { clientMessageId: 'owner-continue', text: '继续' }, 'owner');
+  const users = router.snapshot('t').events.filter(event => event.type === 'item.upsert' && event.payload.kind === 'user-message');
+  assert.equal(users.length, 2);
+  assert.equal(users[0].payload.content.internal, true);
+  assert.ok(users[0].payload.content.clientMessageId);
+  assert.equal(users[1].payload.content.internal, undefined);
+  assert.equal(users[1].payload.content.clientMessageId, 'owner-continue');
+  assert.deepEqual(emitted.filter(event => event.type === 'turn.started').map(event => event.payload.origin), ['automatic', 'user']);
 });

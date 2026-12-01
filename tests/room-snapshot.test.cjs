@@ -156,6 +156,7 @@ test('switched history leaves out internal wake-ups, self-check answers and olde
   add('terminal-in:claude:source:queue-operation:2500:abc', 'unknown', 'Queued self-check', 2500);
   add('old-wake', 'unknown', '[Agentrix] Role run abc finished', 3000);
   add('old-ci', 'system', '[Agentrix] CI watch ended: passed', 3500);
+  add('old-mode', 'system', "Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before.", 3750);
   add('old-task', 'system', '<task-notification>Background check</task-notification>', 4000);
   add('old-owner', 'unknown', 'Please look at the build', 4500);
   add('notice', 'system', 'Worker has finished', 5000);
@@ -179,8 +180,12 @@ test('switched history leaves out internal wake-ups, self-check answers and olde
 test('a native wake-up Agentrix sent stays out of the room snapshot', () => {
   const source = nativeSource({ count: 0 });
   source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: '[Agentrix] Role run finished', clientMessageId: 'wake', internal: true } }, { itemId: 'wake' });
+  source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed',
+    content: { text: '[Agentrix] CI watch 2a8b84f completed: passed 1, failed 0, skipped 0. Check it with sync_ci and report to the owner.', internal: true } },
+    { itemId: 'ci-replay', replay: true });
+  source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'Real owner ask' } }, { itemId: 'owner-ask' });
   source.stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'The role finished; here is the result.' } }, { itemId: 'report' });
-  assert.deepEqual(captureRoomSnapshot(source, source.stream).entries.map(entry => [entry.id, entry.actor]), [['report', 'agent']]);
+  assert.deepEqual(captureRoomSnapshot(source, source.stream).entries.map(entry => [entry.id, entry.actor]), [['owner-ask', 'unconfirmed_input'], ['report', 'agent']]);
 });
 
 test('switched native history matches a system input and consumes each durable reply once', async t => {

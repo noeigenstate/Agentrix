@@ -35,6 +35,10 @@ test('members match by name or seat in main’s order, the lead first; a path’
   for (const query of ['src/', 'a.ts', 'docs\\x']) assert.deepEqual(names(query), [], query);
   assert.deepEqual(names('', [TEAM[1]]), ['总指挥*', '前端', '审查', '测试']);
   assert.deepEqual(withoutMention('ask @后 now', { start: 4, end: 6 }), { draft: 'ask now', caret: 4 });
+  // "@" right after a word: picking the member leaves the words before and after it whole.
+  const glued = '按照这个修改吧@前端';
+  assert.deepEqual(withoutMention(glued, tokens.mentionToken(glued, glued.length)), { draft: '按照这个修改吧', caret: 7 });
+  assert.deepEqual(withoutMention('请@前 看一下', tokens.mentionToken('请@前 看一下', 3)), { draft: '请看一下', caret: 1 });
   assert.equal(MAX_TARGETS, 3);
 });
 
@@ -206,7 +210,7 @@ test('a main that cannot take a message to members lists no team, and a failed r
   } finally { refused.done(); }
 });
 
-test('the list draws each member with its model’s mark and name, a dot while it runs; the file line only while files are searched; a fourth member is shown unavailable', () => {
+test('the list draws each member with its model’s mark and name, a dot while it runs; the file line only while files are searched; a fourth member is shown unavailable; the box’s marks show the logo and name without "@"', () => {
   const harness = hookHarness('src/features/reading/MentionPalette.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) }), './i18n': { t: fill },
     './Timeline': { AgentMark: ({ agent, model }) => React.createElement('i', { className: `mark-${agent}`, 'data-model': model }) }, './mention-tokens': tokens,
@@ -228,14 +232,20 @@ test('the list draws each member with its model’s mark and name, a dot while i
   const full = renderToStaticMarkup(React.createElement(MentionPalette, { mentions: mentions(true) }));
   assert.deepEqual([...full.matchAll(/aria-disabled="true"/g)].length, 3, 'every member is unavailable at three marks, the lead too');
   assert.match(full, /title="一条消息最多 @ 3 个角色"/);
-  const removed = [], marks = MentionTargets({ targets: [TEAM[1]], onRemove: seat => removed.push(seat) });
-  assert.match(renderToStaticMarkup(marks), /<span class="reading-mention-target"><i class="mark-claude"[^>]*><\/i><span>@后端<\/span><button type="button" title="不发给 后端"/);
-  marks.props.children[0].props.children[2].props.onClick(); assert.deepEqual(removed, ['backend']);
+  // A mark in the box is the member's model logo, its bare name (no "@") and its remove button.
+  const logo = ({ agent, model }) => `<i class="mark-${agent}" data-model="${model}"></i>`;
+  const removed = [], marks = MentionTargets({ targets: [TEAM[2]], onRemove: seat => removed.push(seat) });
+  const marksHtml = renderToStaticMarkup(marks);
+  assert.ok(marksHtml.includes(`<span class="reading-mention-target">${logo(TEAM[2])}<span>前端</span><button type="button" title="不发给 前端"`), marksHtml);
+  assert.match(marksHtml, /<svg data-icon="X"><\/svg><\/button><\/span>/);
+  assert.doesNotMatch(marksHtml, /@前端/, 'no "@" before the name');
+  marks.props.children[0].props.children[2].props.onClick(); assert.deepEqual(removed, ['frontend']);
   const leadMark = MentionTargets({ targets: [mentionTarget({ member: TEAM[0], lead: true }), TEAM[1]], onRemove: seat => removed.push(seat) });
-  assert.match(renderToStaticMarkup(leadMark),
-    /^<span[^>]*><span class="reading-mention-target"><i class="mark-claude"[^>]*><\/i><span>@总指挥<\/span><button type="button" title="不发给 总指挥"/,
-    'the lead’s mark looks like any other, its model’s mark first');
-  leadMark.props.children[0].props.children[2].props.onClick(); assert.deepEqual(removed, ['backend', 'lead']);
+  const leadHtml = renderToStaticMarkup(leadMark);
+  assert.ok(leadHtml.includes(`<span class="reading-mention-target">${logo(TEAM[0])}<span>总指挥</span><button type="button" title="不发给 总指挥"`),
+    'the lead’s mark looks like any other: its logo and name');
+  assert.doesNotMatch(leadHtml, /@/);
+  leadMark.props.children[0].props.children[2].props.onClick(); assert.deepEqual(removed, ['frontend', 'lead']);
 });
 
 test('a message to members is a bubble at once, takes main’s receipt per member, and a refusal takes the bubble away for the words to go back', async () => {

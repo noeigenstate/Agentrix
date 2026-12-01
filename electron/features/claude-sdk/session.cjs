@@ -28,7 +28,7 @@ function createClaudeSession(spec, emit, dependencies) {
   // What this session saw of its route, told to the resolver with the generation its query began in.
   const failed = (code, error, observed) => observe({ kind: 'failure', code, message: error?.message, observed });
   const stream = createEventStream(spec, emit, now), secrets = new Set();
-  const sent = new Map(), results = new Set();
+  const sent = new Map(), results = new Set(), internalIds = new Set();
   let active, opening, preparing, closing, sdk, executable, started = false, closed = false, stopping = false;
   let providerId = spec.providerSessionId || null, state = 'starting', turnId = null;
   let apiObservedAt = null, limits = null, fallbackInput = null, resultCost = 0, observedModel = null;
@@ -50,7 +50,12 @@ function createClaudeSession(spec, emit, dependencies) {
   let rateUsage = { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null, contextWindow: null, costUsdMicros: null, costEstimated: null };
   const publish = (type, payload, extra) => {
     if (type === 'usage.updated') rateUsage = payload;
-    return stream.publish(type, JSON.parse(clean(JSON.stringify(payload))), extra);
+    const cleaned = JSON.parse(clean(JSON.stringify(payload)));
+    if (type === 'item.upsert' && cleaned.kind === 'user-message' && cleaned.content && !cleaned.content.internal
+      && internalIds.has(cleaned.content.clientMessageId || extra?.itemId)) {
+      cleaned.content = { ...cleaned.content, internal: true };
+    }
+    return stream.publish(type, cleaned, extra);
   };
   const setState = (next, reason = null) => { state = next; publish('session.state', { state, reason }); };
   const requests = createRequests({ publish, state: next => { if (!closed && !stopping) setState(next); } });
@@ -437,7 +442,7 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closed || stopping) throw new Error('会话已停止。');
     return { clientMessageId, status: 'consumed', local: JSON.parse(clean(JSON.stringify(local))) };
   }
-  async function send({ clientMessageId, text, images = [], roomNote }, shellContent) {
+  async function send({ clientMessageId, text, images = [], roomNote, internal }, shellContent) {
     const blockedKey = '无法确认后台任务已经停止，暂时无法使用新密钥。';
     if (!shellContent && spec.owner !== 'dispatch' && routingText(text)) throw routingOwned();
     const command = !shellContent && spec.owner !== 'dispatch' && typeof text === 'string' ? panelCommand(text) : null;
@@ -469,7 +474,7 @@ function createClaudeSession(spec, emit, dependencies) {
     // No input has been queued yet; a key replaced during initialization must initialize again before delivery.
     if (active.keyVersion !== dependencies.credentialVersion?.()) {
       if (!await renewCredentials(active)) return { status: 'rejected', reason: blockedKey };
-      return send({ clientMessageId, text, images, roomNote }, shellContent);
+      return send({ clientMessageId, text, images, roomNote, internal }, shellContent);
     }
     if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };
     if (sent.size >= 2000) {
@@ -477,6 +482,7 @@ function createClaudeSession(spec, emit, dependencies) {
       const oldest = [...sent.keys()].find(id => !inFlight.has(id));
       if (oldest === undefined) throw new Error('会话消息过多，请启动新会话。');
       sent.delete(oldest);
+      internalIds.delete(oldest);
     }
     // Settings invalidate failures while owner queries stay open at idle. An explicit
     // new turn observes the new generation without letting an old in-flight failure rearm it.
@@ -486,9 +492,12 @@ function createClaudeSession(spec, emit, dependencies) {
     fallbackInput = null;
     if (shellContent) { active.executed = true; (active.shellInputs ||= new Set()).add(clientMessageId); }
     sent.set(clientMessageId, 'queued');
-    if (!turnId) begin('user', clientMessageId);
+    if (internal === true) internalIds.add(clientMessageId);
+    if (!turnId) begin(internal === true ? 'automatic' : 'user', clientMessageId);
     publish('input.receipt', { clientMessageId, status: 'queued' });
-    if (!shellContent) publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text, clientMessageId, ...(images.length ? { images } : {}) } }, { itemId: clientMessageId });
+    if (!shellContent) publish('item.upsert', { kind: 'user-message', status: 'completed',
+      content: { text, clientMessageId, ...(images.length ? { images } : {}), ...(internal === true ? { internal: true } : {}) } },
+      { itemId: clientMessageId });
     if (shellContent) content = shellContent;
     active.queue.push({ type: 'user', uuid: clientMessageId, session_id: providerId || '', parent_tool_use_id: null, message: { role: 'user', content } });
     return { status: 'queued' };

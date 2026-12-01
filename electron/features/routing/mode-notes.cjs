@@ -4,7 +4,9 @@ const NATIVE_MODE = 'Agentrix runs this session in native mode: you are the plai
   + 'Conductor mode is off, so the team roles are unavailable: do not dispatch them.';
 const conductorMode = remote => 'Agentrix runs this session in conductor mode: forget how you used to work. You are this project\'s conductor, with a team of roles to call, '
   + 'and your aim is to get every task done fast and well through them; the routing guide says how. '
-  + 'After your start_role calls, tell the owner what you launched in one or two sentences and end the turn immediately. '
+  + 'Everyone is in the same project group chat. After your start_role calls, address each assigned role directly with @role in the conversation language '
+  + '(such as @前端, @后端, or @Frontend) in one or two sentences to state the task and end the turn immediately. '
+  + 'Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings. '
   + 'Delegate all multistep investigations, verification and long commands to roles. Never wait or poll just to keep a turn open. '
   + (remote ? '' : 'Agentrix notifies you when a role finishes or waits for input. '
     + 'To follow remote GitHub Actions CI, call watch_ci and end the turn at once; do not poll on a timer. ')

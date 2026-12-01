@@ -251,6 +251,24 @@ test('parallel work unfolds under its card, and unread marks stay in the window'
   }
 });
 
+test('finished work stays on the member cards, with no 最近完成 fold at the foot', async t => {
+  const splits = source('features/agents/subagent-splits.ts'), calls = workCalls();
+  const view = await directory(t, 'recent', calls);
+  calls[2].items.push(task('dispatch:q1', 'qa', { state: 'done', endedAt: Date.now() + 1000, title: '跑键盘用例', failure: { reason: 'error', exitCode: 1 } }));
+  const html = view.html();
+  assert.doesNotMatch(html, /最近完成/, 'no 最近完成 fold');
+  assert.deepEqual(view.nodes().filter(node => node.props?.className === 'team-fold-head').length, 0, 'no fold while nothing runs in the background');
+  assert.ok(view.button('团队与模型'), '团队与模型 stays at the foot');
+  assert.match(html, /后端<\/b><span class="team-member-indicator"><time>2 分钟前<\/time>/, 'a past handback keeps its time on the card');
+  assert.match(html, /team-member is-failed[^]*?测试<\/b>[^]*?出错退出（代码 1） · 跑键盘用例/, 'a failure stays on its card');
+  view.button('测试').props.onClick();
+  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:q1' }], 'the failed card opens its split');
+  splits.closeSplit('t1', 'dispatch:q1');
+  view.button('打开 后端 的工作分屏').props.onClick();
+  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:b1' }], 'a past handback still opens its split');
+  splits.closeSplit('t1', 'dispatch:b1');
+});
+
 test('a single model keeps the detailed view, and 团队与模型 opens the routing dialog', async t => {
   stubWindow(t);
   const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), { MainModelGroup } = source('features/agents/MainModel.tsx');

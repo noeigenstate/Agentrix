@@ -5,18 +5,18 @@ type MentionToken = { start: number; end: number; query: string };
 export function mentionToken(draft: string, caret: number, selectionEnd = caret): MentionToken | null {
   if (caret !== selectionEnd || caret < 0 || caret > draft.length) return null;
   const before = draft.slice(0, caret);
-  // Quoted tokens allow continuing into a folder whose name contains spaces.
-  const match = /(?:^|\s)@(?:"([^"\r\n]*)|([^\s"]*))$/.exec(before);
+  // "@" opens a token after any character; an unquoted query holds no whitespace, quote or "@", so the nearest "@" wins.
+  // Quoted tokens allow continuing into a folder whose name contains spaces or "@".
+  const match = /@(?:"([^"\r\n]*)|([^\s"@]*))$/.exec(before);
   if (!match) return null;
-  const start = match.index + (match[0].startsWith('@') ? 0 : 1);
   const quoted = match[1] !== undefined;
-  return { start, end: caret + (quoted && draft[caret] === '"' ? 1 : 0), query: match[1] ?? match[2] };
+  return { start: match.index, end: caret + (quoted && draft[caret] === '"' ? 1 : 0), query: match[1] ?? match[2] };
 }
 
 export function insertMention(draft: string, token: MentionToken, file: MentionFile) {
   const directory = file.kind === 'dir';
   const path = file.path + (directory ? '/' : '');
-  const quoted = /\s/.test(path);
+  const quoted = /[\s@]/.test(path);
   const text = '@' + (quoted ? `"${path}"` : path) + (directory ? '' : ' ');
   // Keep the cursor inside the quotes when browsing a directory with spaces.
   const caret = token.start + text.length - (directory && quoted ? 1 : 0);

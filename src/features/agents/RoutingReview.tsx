@@ -27,7 +27,6 @@ const errors: Record<string, string> = {
   'file-changed': '文件已在磁盘上更改，请重新查看。',
   'file-unwritable': '无法写入路由文件。',
   'action-unavailable': '此操作已不可用。',
-  'invalid-preset': '这个团队预设不可用。',
 };
 // Main names the part of a role's definition it refused (`definition.<field>`); the owner reads the field's own name.
 const definitionFields: Record<string, string> = {

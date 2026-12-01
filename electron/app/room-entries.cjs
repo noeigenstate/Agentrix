@@ -24,8 +24,9 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
 
   async function run(room, row) {
     const { id, seat, title, state, readOnly, startedAt, endedAt, speaker, question, handback } = row;
+    // speaker: the role sent, so the window draws its answer in its own name and model from the first second.
     const block = { kind: 'dispatch', runId: id, seat, title, state: state === 'starting' ? 'running' : state,
-      readOnly: !!readOnly, startedAt, endedAt: endedAt ?? null };
+      readOnly: !!readOnly, startedAt, endedAt: endedAt ?? null, ...(speaker && { speaker }) };
     const { question: _question, handback: _handback, ...binding } = row;
     const source = { run: binding, revision: row.revision };
     if (!row.ownerStarted) await put(room, entryFor(room, `dispatch:${id}`, startedAt, room.lead, block), source);

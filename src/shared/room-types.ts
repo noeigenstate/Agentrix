@@ -41,7 +41,7 @@ export type RoomBlock =
   | { kind: 'images'; items: RoomImage[]; omitted?: boolean; count?: number }
   | { kind: 'tool-group'; entries: RoomToolStep[] }
   | { kind: 'dispatch'; runId: string; seat: string | null; title: string; state: 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
-      readOnly: boolean; startedAt: number; endedAt: number | null }
+      readOnly: boolean; startedAt: number; endedAt: number | null; speaker?: RoomAgentSpeaker | null }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number }
   | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null }

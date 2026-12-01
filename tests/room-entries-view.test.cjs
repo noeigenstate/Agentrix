@@ -14,12 +14,14 @@ globalThis.document ??= { documentElement: { dataset: {}, lang: '' }, getElement
 const icons = new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
 let team = { names: new Map(), conductor: false, lead: null };
 const opened = [];
-const load = rendererLoader({
+const stands = {
   '@phosphor-icons/react': icons, './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
   './useSeatNames.ts': { useSeatNames: () => team.names, useTeam: () => team },
   './subagent-splits': { openSplit: (terminalId, callId) => opened.push([terminalId, callId]) },
   './useNow': { useNow: () => at(10) },
-}, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
+};
+const relative = /^\.{1,2}\/(?!.*\.(?:json|css)$)/;
+const load = rendererLoader(stands, relative);
 const i18n = load('src/shared/i18n.ts');
 const live = load('src/features/room/room-live.ts');
 const view = load('src/features/room/RoomLive.tsx');
@@ -101,9 +103,10 @@ const walk = (node, found = []) => {
 };
 const html = node => renderToStaticMarkup(node);
 
-test('the dispatch line reads "@后端 · 任务标题 · 运行中 0:42" with its state and tag, and its click opens the role’s split', () => {
-  const line = (state, patch = {}) => view.DispatchLine({ block: dispatch('run-b', 'backend', state, 1, patch).blocks[0], name: '后端', now: at(1) + 42000, others: 0, terminalId: 't' });
-  assert.match(html(line('running')), /@后端<\/b>.*backend 的任务.*运行中 0:42.*可写/);
+test('the role’s state reads "运行中 0:42 · 可写" with its tag, and its click opens the role’s split', () => {
+  const line = (state, patch = {}) => view.RunStatus({ block: dispatch('run-b', 'backend', state, 1, patch).blocks[0], now: at(1) + 42000, others: 0, terminalId: 't' });
+  assert.match(html(line('running')), /运行中 0:42.*可写/);
+  assert.doesNotMatch(html(line('running')), /@后端|>backend 的任务</, 'the order is the lead’s message, not the state');
   assert.match(html(line('waiting')), /等回答 0:42/);
   assert.match(html(line('done', { endedAt: at(4) })), /已交回 3:00/);
   assert.match(html(line('failed')), /失败/);
@@ -113,7 +116,45 @@ test('the dispatch line reads "@后端 · 任务标题 · 运行中 0:42" with i
   assert.deepEqual(opened, [['t', 'dispatch:run-b']]);
 });
 
-test('a role’s question speaks as the role, plainly and with a way to answer; its handback is a few lines and the counts, whole on 展开', () => {
+// A group chat: the lead @-mentions the role with the task, and the role sent answers in its own name and model and carries the run's state.
+const steps = markup => [...markup.matchAll(/reading-step-label">([^<]*)<\/b>(?:<span class="reading-step-model"[^>]*>([^<]*)<\/span>)?/g)].map(match => [match[1], match[2] ?? null]);
+const drawRun = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
+
+test('a dispatch reads as a group chat: 总指挥 says "@后端 任务", then 后端 answers "收到，开始处理。" in its own name with 运行中 under it', () => {
+  const sent = role('backend', 'run-b', 'gemini', 'gemini-4-neon');
+  const [item] = live.liveItems([dispatch('run-b', 'backend', 'running', 1, { speaker: sent })]);
+  assert.equal(item.speaker, sent, 'the role sent speaks from the first second');
+  const card = drawRun(item);
+  assert.deepEqual(steps(card).map(([who]) => who), ['总指挥', '后端']);
+  assert.match(steps(card)[1][1], /gemini-4-neon|Gemini 4 Neon/i, 'the role’s own verified model');
+  assert.match(card, /<p class="room-order"><span class="reading-room-to"><span class="reading-room-mark">@后端<\/span><\/span> backend 的任务<\/p>/);
+  const [order, answer] = card.split('reading-step-label">后端');
+  assert.doesNotMatch(order, /运行中|收到/, 'the lead’s message holds no state');
+  assert.match(order, /<div class="reading-step is-agent is-claude is-latest">/, 'no running node on the lead');
+  assert.match(answer, /收到，开始处理。.*运行中 9:00.*可写/s);
+  assert.match(card, /reading-step is-agent is-gemini is-running/, 'the running node is the role’s');
+  const two = drawRun(live.liveItems([dispatch('run-b1', 'backend', 'running', 1, { speaker: sent }), dispatch('run-b2', 'backend', 'running', 2, { speaker: sent })])[0]);
+  assert.match(two, /另有 1 个进行中/);
+});
+
+test('the role’s state, question and handback stay under its own name; a run that ended with nothing handed back says how it ended', () => {
+  const sent = role('backend', 'run-b');
+  const waiting = drawRun(live.liveItems([dispatch('run-b', 'backend', 'waiting', 1, { speaker: sent }), question('run-b', 'backend', 3)])[0]);
+  assert.match(waiting.split('reading-step-label">后端')[1], /等回答 9:00.*用哪种颜色？.*去回答/s);
+  assert.doesNotMatch(waiting, /收到，开始处理。/);
+  const back = drawRun(live.liveItems([dispatch('run-b', 'backend', 'done', 1, { speaker: sent, endedAt: at(4) }), handback('run-b', 'backend', 4)])[0]);
+  assert.deepEqual(steps(back).map(([who]) => who), ['总指挥', '后端']);
+  assert.match(back.split('reading-step-label">后端')[1], /已交回 3:00.*可写.*已完成按钮。.*改动 3 个文件/s);
+  for (const [state, said] of [['failed', '执行失败。'], ['stopped', '已停止。'], ['done', '已完成。']]) {
+    const ended = drawRun(live.liveItems([dispatch('run-b', 'backend', state, 1, { speaker: sent, endedAt: at(2) })])[0]);
+    assert.match(ended.split('reading-step-label">后端')[1], new RegExp(`room-dispatch-state is-${state}.*${said}`, 's'), state);
+  }
+  const old = drawRun(live.liveItems([dispatch('run-b', 'backend', 'running')])[0]);
+  assert.deepEqual(steps(old), [['总指挥', 'Opus 5.5'], ['后端', null]], 'an older record without the role is named by its seat, with no model');
+  assert.match(old, /data-icon="Robot"/);
+});
+
+test('a role’s question speaks as the role, plainly and with a way to answer; its handback is whole with the counts, never folded', () => {
   const items = live.liveItems([dispatch('run-f', 'frontend', 'waiting'), question('run-f', 'frontend', 3)]);
   const asked = html(React.createElement(view.RoomLiveItem, { item: items[0], projectId: 'p', terminalId: 't', onError() {} }));
   assert.match(asked, /data-agent-brand="openai"|agent-brand/);
@@ -127,17 +168,18 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   const back = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, long)]);
   const card = html(React.createElement(view.RoomLiveItem, { item: back[0], projectId: 'p', terminalId: 't', onError() {} }));
   assert.match(card, /改动 3 个文件<i[^>]*>·<\/i><span class="has-failed">检查通过 5 失败 1<\/span>/, 'only the failed checks are red');
-  assert.match(card, /room-handback-summary is-folded"/, 'folded to a few lines');
-  assert.match(card, /展开/);
+  assert.match(card, /<div class="room-handback-summary">/, 'a long handback is not folded');
+  assert.match(card, /第 8 行结论/, 'its last line is shown');
+  assert.doesNotMatch(card, /is-folded|展开|收起|aria-expanded/, 'no fold and no button to open or close it');
   assert.match(card, /打开分屏/);
 });
 
-test('a handback, a question and the roles’ talk are laid out as Markdown, never as one plain paragraph; a long handback folds and opens whole', () => {
+test('a handback, a question and the roles’ talk are laid out as Markdown, never as one plain paragraph; a handback is shown whole', () => {
   const summary = ['## 前端改动摘要', '- 改了 `<section>`', '- 第二条', '- 第三条'].join('\n'), ask = ['## 选哪种？', '- `<section>`'].join('\n');
   const md = text => `<div class="md">${text.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>`;
   const draw = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
   const back = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, summary)])[0]);
-  assert.ok(back.includes(`<div class="room-handback-summary is-folded">${md(summary)}</div>`), 'the summary goes to Markdown whole, folded');
+  assert.ok(back.includes(`<div class="room-handback-summary">${md(summary)}</div>`), 'the summary goes to Markdown whole, not folded');
   assert.doesNotMatch(back, /<p[^>]*>## 前端改动摘要/, 'no raw heading in a paragraph');
   const short = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '**已完成**')])[0]);
   assert.ok(short.includes(`<div class="room-handback-summary">${md('**已完成**')}</div>`), 'a short summary is not folded');
@@ -146,11 +188,49 @@ test('a handback, a question and the roles’ talk are laid out as Markdown, nev
   assert.ok(card.includes(`<div class="room-question-body">${md(ask)}</div>`), 'the question goes to Markdown');
   assert.doesNotMatch(card, /<p>## 选哪种/, 'no raw question in a paragraph');
   const css = readCss('src/features/room/room-live.css');
-  assertRule(css, '.room-handback-summary.is-folded', { 'max-height': '4.8em', overflow: 'hidden' });
+  assert.ok(!css.blocks.some(block => block.selectors.some(name => name.includes('.room-handback-summary.is-folded'))), 'no fold rule is left for the handback');
   assertRule(css, '.room-talk-line', { display: 'flex' });
-  const tsx = source('src/features/room/RoomLive.tsx');
-  assert.match(tsx, /<b>\{t\('问'\)\}<\/b><Markdown text=\{talk\.question\} \/>/, 'the talk’s question goes to Markdown');
-  assert.match(tsx, /talk\.answer === null \? <p className="is-quiet">\{t\('还没有回答'\)\}<\/p> : <Markdown text=\{talk\.answer\} \/>/, 'an answer goes to Markdown');
+});
+
+test('the roles’ talk, once its 展开 button is pressed, lays each question and answer out as Markdown; a question not yet answered says so', () => {
+  // The view drawn on a useState that keeps its values between drawings, so the button's press opens the next drawing as a click would.
+  const slots = [];
+  let cursor = 0;
+  const useState = initial => {
+    const index = cursor++;
+    if (!(index in slots)) slots[index] = initial;
+    return [slots[index], next => { slots[index] = next; }];
+  };
+  const kept = rendererLoader({ ...stands, react: { ...React, useState } }, relative);
+  kept('src/shared/i18n.ts').applyLanguage('zh');
+  const { RoomLiveItem } = kept('src/features/room/RoomLive.tsx');
+  const [item] = live.liveItems([talk('a1', fe, be, 1, '叫 `room.send`'), talk('a2', fe, be, 2)]);
+  const props = { item, projectId: 'p', terminalId: 't', onError() {} };
+  const talkEntry = walk(RoomLiveItem(props)).find(node => typeof node.type === 'function' && node.props.item === item);
+  const draw = () => { cursor = 0; return html(React.createElement(RoomLiveItem, props)); };
+  assert.doesNotMatch(draw(), /接口叫什么/, 'folded before the press');
+  cursor = 0;
+  walk(talkEntry.type(talkEntry.props)).find(node => node.type === 'button').props.onClick();
+  const open = draw(), md = text => `<div class="md">${text}</div>`;
+  assert.match(open, /aria-expanded="true"/);
+  assert.ok(open.includes(`<div class="room-talk-line"><b>问</b>${md('接口叫什么？')}</div>`), 'the talk’s question goes to Markdown');
+  assert.ok(open.includes(`<div class="room-talk-line"><b>答</b>${md('叫 `room.send`')}</div>`), 'an answer goes to Markdown');
+  assert.ok(open.includes('<div class="room-talk-line"><b>答</b><p class="is-quiet">还没有回答</p></div>'), 'no answer yet is said plainly');
+});
+
+test('a picture a handback names shows as its card under the summary; a handback that names none has no cards', () => {
+  const picture = 'D:/codex-home/generated_images/session-1/exec-1.png';
+  const summary = ['## 信息架构与布局', '', `- [打开设计图（1536 × 1024 PNG）](<${picture}>)`, '- 第二条', '- 第三条', '- 第四条'].join('\n');
+  const draw = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
+  const back = draw(live.liveItems([dispatch('run-d', 'designer', 'done'), handback('run-d', 'designer', 6, summary)])[0]);
+  const [above, after] = back.split('<div class="file-cards">');
+  assert.ok(after, 'the handback carries the file cards');
+  assert.match(above, /<div class="room-handback-summary">/, 'the summary is whole above the cards');
+  assert.match(after, /class="file-card is-image"/, 'an image card');
+  assert.ok(after.includes(`data-reading-path="${picture}"`), 'the card asks main for the picture by the path the role named');
+  assert.match(after.split('room-handback-facts')[0], /exec-1\.png/, 'the cards come before the counts');
+  const plain = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '已完成按钮。')])[0]);
+  assert.doesNotMatch(plain, /file-cards/);
 });
 
 test('the talk line reads "前端 问 后端 · 2 条", and an owner-reply quotes the owner above its words', () => {
@@ -259,7 +339,10 @@ test('an entry the history above the switch line draws is left to it: the live i
 });
 
 test('a small card shows only the newest item in progress, and nothing of the room expands a project or raises a notice', () => {
-  assertRule(readCss('src/features/room/room-live.css'), '.project-panel:not(.is-focused) .room-live:not(.is-current)', { display: 'none' });
+  const css = readCss('src/features/room/room-live.css');
+  assertRule(css, '.project-panel:not(.is-focused) .room-live:not(.is-current)', { display: 'none' });
+  assertRule(css, '.project-panel:not(.is-focused) .room-live.is-run > .reading-step:not(:last-child)', { display: 'none' });
+  assertRule(css, '.project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question)', { display: 'none' });
   for (const file of ['room-live.ts', 'RoomLive.tsx', 'useRoomLive.ts']) {
     assert.doesNotMatch(source(`src/features/room/${file}`), /onExpand|expandProject|notify|Notification|completion|writeTerminal|localStorage|sessionStorage/, file);
   }

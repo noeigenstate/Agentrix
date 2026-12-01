@@ -1,16 +1,20 @@
-/* The room's live items in the conversation's own rail: a dispatch is one line, a question stands out without a popup, a handback is a few lines,
+/* The room's live items in the conversation's own rail: a dispatch is the lead's message and the role's answer with its state, a question stands out without a popup, a handback is a few lines,
    the roles' talk one folded line. */
 .room-live { display: flex; flex-direction: column; min-width: 0; }
-/* A small card shows only the newest role in progress. */
+/* A small card shows only the newest role in progress, and of it only the role's state: not the lead's message, the role's words or its question. */
 .project-panel:not(.is-focused) .room-live:not(.is-current) { display: none; }
+.project-panel:not(.is-focused) .room-live.is-run > .reading-step:not(:last-child),
+.project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question) { display: none; }
+
+/* The lead's message that sends a role: "@后端 任务标题", the @ marked as in the owner's bubbles. */
+.room-order { margin: 0; overflow-wrap: anywhere; color: var(--text-1); }
+.room-run-said { margin: 0; color: var(--text-1); }
 
 .room-dispatch { align-self: flex-start; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 28px; padding: 0 10px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); font: inherit; font-size: calc(12px * var(--reading-text, 1)); color: var(--text-2);
   text-align: left; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
 .room-dispatch:hover { background: var(--bg-hover); border-color: var(--border-hover); }
 .room-dispatch:focus-visible, .room-talk-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.room-dispatch > b { flex: none; font-weight: 600; color: var(--text-1); }
-.room-dispatch-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room-dispatch-state { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .room-dispatch-state.is-running { color: var(--running); }
 .room-dispatch-state.is-waiting { color: var(--warning); }
@@ -19,7 +23,7 @@
 .room-tag { flex: none; padding: 0 6px; border: 1px solid var(--divider); border-radius: 4px; font-size: 11px; line-height: 16px; color: var(--text-3); }
 .room-dispatch-more { flex: none; color: var(--text-3); white-space: nowrap; }
 .room-dot { flex: none; font-style: normal; color: var(--text-3); }
-/* On a narrow card the title gives way first, then the tag and the count. */
+/* On a narrow card the tag and the count give way. */
 @container (max-width: 360px) { .room-tag, .room-dispatch-more { display: none; } }
 
 /* A question waits in the role's own words: a tinted rule at its side, never a dialog. */
@@ -31,8 +35,6 @@
 
 .room-handback { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .room-handback-summary { min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
-/* Folded, a long summary shows about its first three lines and fades out; headings and lists keep their own layout inside. */
-.room-handback-summary.is-folded { max-height: 4.8em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 60%, transparent); }
 .room-handback-facts { margin: 0; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .room-handback-facts .has-failed { color: var(--danger); }
 .room-handback-facts .room-dot { margin: 0 4px; }

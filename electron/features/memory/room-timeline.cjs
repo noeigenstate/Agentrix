@@ -8,7 +8,8 @@ const imageCount = `json_extract(${metadata}, '$.imageCount')`;
 const present = `NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes_id=timeline.id)
   AND (body<>'' OR (${inputKinds} AND ${imageCount}>0))`;
 // Older records saved wake-ups and unpaired queue rows before they were marked. Their machine prefixes identify them.
-const legacyPrefixes = ['[Agentrix] Role run ', '[Agentrix] CI watch ', '<task-notification', '<scheduled-task', '<cron-trigger']
+const legacyPrefixes = ['[Agentrix] Role run ', '[Agentrix] CI watch ', "Agentrix: the owner has just switched this conversation''s mode",
+  '<task-notification', '<scheduled-task', '<cron-trigger']
   .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).join(' OR ');
 const internal = `json_extract(${metadata}, '$.internalKind') IS NOT NULL OR json_extract(${metadata}, '$.suppressedNoChange') IS 1
   OR (kind='session_input' AND turn_id IS NULL AND id GLOB 'terminal-in:claude:*:queue-operation:*')

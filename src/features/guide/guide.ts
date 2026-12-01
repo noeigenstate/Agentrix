@@ -3,10 +3,16 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "对话更自然", text: "支持直接 @总指挥（单发或与其他角色同发），气泡按输入原样内联显示「@角色 内容」，不再另起「→ 角色」一行；角色的交回摘要、提问和角色之间的问答按 Markdown 排版显示标题、列表和代码。", group: "new", highlight: true },
-  { title: "严格按时序", text: "总指挥忙碌时排队的发送消息按实际发出时间留在原位，不再被挤到后来 @ 角色的对话下方。", group: "new" },
-  { title: "官方彩标", text: "Antigravity 图标恢复官方彩色渐变版本，深浅主题一致清晰。", group: "new" },
-  { title: "右栏精简", text: "右侧活动栏的「模型路由」改为纯状态一览，去掉多余箭头与重复入口，配置统一在左下角「团队与模型」打开。", group: "new" },
+  { title: "群聊直派", text: "总指挥派活时在群聊里直接 @角色 交代任务，被指派角色以自身身份回复承接并实时显示运行状态。", group: "new", highlight: true },
+  { title: "任意位置 @", text: "输入框内任意位置输入 @ 都能弹出候选列表（不再要求前置空格），选中后的角色标签仅展示模型图标与名称。", group: "new" },
+  { title: "交回直显", text: "角色交回摘要默认完整展开不再收起，摘要中提到的本机生成图片直接显示预览卡片，点击可放大。", group: "new" },
+  { title: "路由树焕新", text: "移除「团队预设」把团队阵容选择完全交给用户，「团队与模型」改用三层竖向连线、分组外框与三列等高角色卡布局。", group: "new" },
+  { title: "目录精简", text: "删掉左侧团队目录底部的「最近完成」折叠栏，交回状态与工作分屏入口继续保留在各成员卡片上。", group: "new" },
+  { title: "唤醒防错归", text: "原生会话实时与重启回放时彻底过滤系统唤醒提示，避免后台通知再被误显示成你发的消息。", group: "new" },
+  { title: "对话更自然", text: "支持直接 @总指挥（单发或与其他角色同发），气泡按输入原样内联显示「@角色 内容」，不再另起「→ 角色」一行；角色的交回摘要、提问和角色之间的问答按 Markdown 排版显示标题、列表和代码。" },
+  { title: "严格按时序", text: "总指挥忙碌时排队的发送消息按实际发出时间留在原位，不再被挤到后来 @ 角色的对话下方。" },
+  { title: "官方彩标", text: "Antigravity 图标恢复官方彩色渐变版本，深浅主题一致清晰。" },
+  { title: "右栏精简", text: "右侧活动栏的「模型路由」改为纯状态一览，去掉多余箭头与重复入口，配置统一在左下角「团队与模型」打开。" },
   { title: "群成员目录", text: "展开项目后的左边栏改成聊天软件式的群成员目录：顶部置顶项目群聊，下方常驻总指挥和全部团队成员，一眼看清谁在等你确认、谁在干活、谁待命可聊。" },
   { title: "顶栏精简", text: "去掉闲置的决策页，顶栏改为「总览 / 工作台」，左栏去掉多余的返回和收起栏，直接以「Project: 项目名」加文件夹按钮开头；本地直开文件管理器，SSH 弹出类 SFTP 远程浏览与下载窗口。" },
   { title: "干净对话", text: "屏蔽内部自查和系统唤醒消息不再冒充你发言，@ 角色气泡稳定保留目标标记，@ 下拉框只列群成员，回复引用精简为「我：原话」，子角色生图也能在房间直接显示。" },

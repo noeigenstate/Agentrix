@@ -364,3 +364,19 @@ test('probes model choices without a prompt and verifies models from transcripts
   assert.equal(routing().reason, 'model_unverified');
   assert.equal(routing().observed.model, null);
 });
+
+test('internal system turns in agy-acp publish automatic origin and content.internal', { timeout: 10000 }, async t => {
+  const { runtime, events } = await fake(t, flash);
+  await runtime.start();
+  const done = events.wait(event => event.type === 'turn.completed');
+  const idle = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
+  await runtime.send({ clientMessageId: 'ci-wake-1', text: 'NEXT', internal: true });
+  await done;
+  await idle;
+  const started = events.all.find(event => event.type === 'turn.started' && event.payload.clientMessageId === 'ci-wake-1');
+  const item = events.all.find(event => event.type === 'item.upsert' && event.payload.kind === 'user-message'
+    && event.payload.content.clientMessageId === 'ci-wake-1');
+  assert.equal(started?.payload.origin, 'automatic');
+  assert.equal(item?.payload.content.internal, true);
+  assert.equal(runtime.snapshot().events.find(event => event.itemId === item.itemId)?.payload.content.internal, true);
+});

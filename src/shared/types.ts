@@ -268,9 +268,7 @@ export type SeatModel = {
 // A saved seat main ran differently: the slot, why, and what it ran instead.
 export type SeatIssue = { slot: string; code: 'model-unlisted' | 'effort-unsupported' | 'fast-unsupported'; substitute: string };
 // order: the team cards after the lead as the owner arranged them; roles it does not list follow in shipped order.
-// preset: which shipped team a project starts from (main's routing file, `software` when absent).
-export type RoutingPreset = 'software' | 'game';
-export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[]; preset?: RoutingPreset };
+export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[] };
 export type RoutingAction = 'apply' | 'keep' | 'overwrite';
 export type RoleRuleCode = 'invalid-role' | 'role-text' | 'role-limit' | 'lead-locked';
 export type RoutingFlag = {
@@ -304,8 +302,6 @@ export type RoutingSource = {
 };
 export type SeatsInfo = {
   conductor: boolean;
-  // The shipped team the selected scope starts from; absent from an older main.
-  preset?: RoutingPreset;
   claudeFastRefusal?: string;
   seats: SeatId[];
   // roles follow the active order; shippedOrder lists the built-in and library roles in their shipped order.

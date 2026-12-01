@@ -33,7 +33,11 @@ test('routing renderer matches the model and launch cells for template, project 
   for (const config of [{ roles: {} }, ...Object.values(fixtures).map(({ global, project }) => ({ roles: { ...global, ...project } }))]) {
     const rendered = render(config);
     assert.match(rendered, /Delegate all multistep investigations, verification and long commands to roles\./);
-    assert.match(rendered, /tell the owner what you launched in one or two sentences and end the turn immediately\./);
+    assert.match(rendered, /address each assigned role directly with `@role` in the conversation language/);
+    assert.match(rendered, /in one or two sentences to state the task and end\s+the turn immediately\./);
+    assert.match(rendered, /Do not report to the owner in the third person that you launched a role, and do not repeat model\s+names, effort, or fast settings\./);
+    assert.match(rendered, /Do not repeat a role's model name,\s+effort, or fast setting when you launch it/);
+    assert.doesNotMatch(rendered, /tell the owner what you launched|state them when you launch it/i);
     assert.match(rendered, /Agentrix notifies you when a role finishes or waits for input\./);
     assert.match(rendered, /Never wait, sleep, or poll just to keep a turn open\./);
     assert.match(rendered, /Ask implementation roles for simple functional checks only\. Assign comprehensive\s+testing separately to a testing role\./);
@@ -50,7 +54,10 @@ test('routing renderer matches the model and launch cells for template, project 
 
 test('conductor launch and mode changes enforce short turns and separate comprehensive testing', () => {
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {
-    assert.match(note, /After your start_role calls, tell the owner what you launched in one or two sentences and end the turn immediately\./);
+    assert.match(note, /Everyone is in the same project group chat\. After your start_role calls, address each assigned role directly with @role/);
+    assert.match(note, /@前端, @后端, or @Frontend.*in one or two sentences to state the task and end the turn immediately\./);
+    assert.match(note, /Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings\./);
+    assert.doesNotMatch(note, /tell the owner what you launched/);
     assert.match(note, /Delegate all multistep investigations, verification and long commands to roles\./);
     assert.match(note, /Never wait or poll just to keep a turn open\./);
     assert.match(note, /Agentrix notifies you when a role finishes or waits for input\./);
@@ -143,6 +150,7 @@ test('routing guide metadata validates library authors, freshness, duties and ta
   assert.deepEqual(fresh, ['reviewer', 'a11y']);
   assert.deepEqual(roles.map(role => role.id), [...seats, ...library]);
   for (const malformed of [
+    text.replace('seats: orchestrator, developer, reviewer', 'seats: orchestrator, developer, reviewer\ngameSeats: orchestrator, frontend'),
     text.replace('library: frontend, a11y', 'library: developer, a11y'),
     text.replace('library: frontend, a11y', 'library: a11y, frontend'),
     text.replace('library: frontend, a11y', 'library: x-frontend, a11y'),
@@ -228,6 +236,7 @@ test('seat ids, fresh roles, and duties come from front matter and the team regi
   }
   const shipped = guideMetadata(fs.readFileSync(guideFile, 'utf8'), 'model-routing');
   const shared = require('./fixtures/team-seats.json');
+  assert.equal(shipped.gameSeats, undefined);
   assert.deepEqual(shipped.seats, shared.seats); assert.deepEqual(shipped.roles.filter(role => shipped.seats.includes(role.id)), shared.roles);
   assert.deepEqual(shipped.fresh, ['reviewer', 'qa', 'security', 'game-qa']);
 });

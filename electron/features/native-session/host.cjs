@@ -145,23 +145,27 @@ function createRoleDelivery(deps) {
       for (const notice of ends.get(id)?.values() ?? []) notice.release?.(false);
       ends.delete(id); waits.delete(id); systems.delete(id);
     },
+    trackSystemInput: (s, clientMessageId) => rememberRoleInput(inputs, s, clientMessageId),
   };
 }
 
 // The owner switched a running session's mode. A native session hears it as its next message; Claude Code in a terminal
 // with the owner's next prompt (hook-response.cjs), and a switch back before that prompt leaves nothing to tell.
-function tellMode(deps, s, project) {
+function tellMode(deps, trackInput, s, project) {
   const text = deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent);
   const delivery = deps.adapterOf(s.agent)?.notes.message(text, { native: s.nativeStructured });
   if (!delivery) return;
   if (!s.nativeStructured) { s.modeNote = delivery.hook && !s.modeNote ? text : null; return; }
-  if (s.nativeRuntimeSessionId) deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId,
-    { clientMessageId: deps.randomUUID(), text: delivery.send }, 'system').catch(deps.report);
+  if (s.nativeRuntimeSessionId) {
+    const clientMessageId = deps.randomUUID();
+    trackInput?.(s, clientMessageId);
+    deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId, text: delivery.send }, 'system').catch(deps.report);
+  }
 }
 
-function tellRemoteRouting(deps, s, project, remote, modeChanged) {
+function tellRemoteRouting(deps, trackInput, s, project, remote, modeChanged) {
   if (!s.cliActive) return;
-  if (s.nativeStructured) { if (modeChanged) tellMode(deps, s, project); return; }
+  if (s.nativeStructured) { if (modeChanged) tellMode(deps, trackInput, s, project); return; }
   if (!deps.adapterOf(s.agent)?.notes.message(null).hook) return;
   const change = deps.routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats, s.agent);
   const mode = modeChanged ? deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent) : null;
@@ -530,6 +534,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
 }
 
 function createNativeHost(deps) {
+  const { trackSystemInput, ...roles } = createRoleDelivery(deps);
   return {
     initializeNativeSessions: initializeNativeSessions.bind(null, deps),
     createClaudeProvider: createClaudeProvider.bind(null, deps),
@@ -537,9 +542,9 @@ function createNativeHost(deps) {
     wireNativeSessions: wireNativeSessions.bind(null, deps),
     nativeRouterOptions: nativeRouterOptions.bind(null, deps),
     registerUnavailableNative: registerUnavailableNative.bind(null, deps),
-    ...createRoleDelivery(deps),
-    tellMode: tellMode.bind(null, deps),
-    tellRemoteRouting: tellRemoteRouting.bind(null, deps),
+    ...roles,
+    tellMode: tellMode.bind(null, deps, trackSystemInput),
+    tellRemoteRouting: tellRemoteRouting.bind(null, deps, trackSystemInput),
     takeModeNote: takeModeNote.bind(null, deps),
     nativeSubagent: nativeSubagent.bind(null, deps),
   };

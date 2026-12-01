@@ -22,8 +22,8 @@ const entry = guideMetadata(text, 'model-routing');
 const installed = { claude: true, codex: true };
 const catalog = modelSeats.catalog(installed, [{ model: 'gpt-6.2-sol' }]);
 const defaults = modelSeats.defaultsFor(installed, catalog, roleIds(entry));
-const software = ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer', 'qa'];
-const game = ['orchestrator', 'game-designer', 'architect', 'gameplay', 'engine-tools', 'reviewer', 'game-qa'];
+const defaultSeats = ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer', 'qa'];
+const gameLibrary = ['game-designer', 'gameplay', 'engine-tools', 'game-qa', 'tech-art', 'level-content'];
 const retired = ['researcher', 'desktop', 'database', 'ai', 'docs', 'a11y'];
 const seat = model => ({ model, effort: 'high' });
 const role = (info, id) => info.roles.find(row => row.id === id);
@@ -56,7 +56,8 @@ function writeLegacy(file, config) {
 }
 
 test('the 18 factory roles have complete valid bilingual definitions', () => {
-  const ids = [...new Set([...software, ...game, 'devops', 'security', 'frontend', 'backend', 'performance', 'tech-art', 'level-content'])];
+  const ids = [...defaultSeats, 'devops', 'security', 'frontend', 'backend', 'performance', ...gameLibrary];
+  assert.equal(entry.gameSeats, undefined);
   assert.deepEqual(Object.keys(factory).sort(), ids.sort());
   assert.deepEqual([...entry.seats, ...entry.library].sort(), ids);
   for (const id of ids) for (const lang of ['zh', 'en']) {
@@ -70,35 +71,69 @@ test('the 18 factory roles have complete valid bilingual definitions', () => {
   }
 });
 
-test('new projects seed the selected seven seats and keep the preset on a save without a preset field', t => {
-  for (const [preset, expected] of [[undefined, software], ['game', game]]) {
-    const { open, project, file } = fixture(t), store = open();
-    if (preset) assert.deepEqual(store.setRouting('template', null, { preset, roles: {} }, null), { ok: true });
-    assert.equal(store.seedProjectRouting(project), true);
-    const info = store.seatsInfo(project.id);
-    assert.equal(info.routing.state, 'trusted');
-    assert.equal(info.preset, preset ?? 'software');
-    assert.deepEqual(info.seats, expected);
-    for (const id of retired) assert.equal(role(info, id), undefined);
-    for (const id of ['devops', 'security', 'tech-art', 'level-content']) assert.equal(role(info, id).enabled, false);
-    assert.deepEqual(store.setRouting('project', project.id, { roles: { architect: seat('haiku') } }, info.routing.digest), { ok: true });
-    const document = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.equal(document.preset, preset);
-    assert.equal(store.seatsInfo(project.id).effective.architect.model, 'haiku');
-    assert.deepEqual(store.seatsInfo(project.id).seats, expected);
+test('new projects seed the default seven seats and ignore legacy preset fields', t => {
+  const { open, project, file, settings } = fixture(t), store = open();
+  assert.equal(store.seedProjectRouting(project), true);
+  const info = store.seatsInfo(project.id);
+  assert.equal(info.routing.state, 'trusted');
+  assert.equal(Object.hasOwn(info, 'preset'), false);
+  assert.equal(Object.hasOwn(info.config, 'preset'), false);
+  assert.equal(Object.hasOwn(info.template, 'preset'), false);
+  assert.deepEqual(info.seats, defaultSeats);
+  for (const id of retired) assert.equal(role(info, id), undefined);
+  for (const id of ['devops', 'security', ...gameLibrary]) {
+    assert.equal(role(info, id).source, 'library');
+    assert.equal(role(info, id).enabled, false);
   }
-  assert.throws(() => cleanConfig({ roles: {}, preset: 'other' }, entry, catalog), { code: 'invalid-preset' });
+  assert.deepEqual(store.setRouting('project', project.id, { roles: { architect: seat('haiku'), gameplay: { enabled: true } } }, info.routing.digest), { ok: true });
+  const document = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(Object.hasOwn(document, 'preset'), false);
+  assert.equal(store.seatsInfo(project.id).effective.architect.model, 'haiku');
+  assert.equal(role(store.seatsInfo(project.id), 'gameplay').enabled, true);
+
+  for (const legacyPreset of ['software', 'game', 'other']) {
+    const cleaned = cleanConfig({ roles: {}, preset: legacyPreset }, entry, catalog);
+    assert.deepEqual(cleaned, { config: { roles: {} }, ignored: [] });
+    assert.equal(Object.hasOwn(cleaned.config, 'preset'), false);
+  }
+
+  // Legacy trusted files and stored templates carrying preset stay trusted, strip preset, and omit preset on save.
+  const legacyFile = { preset: 'game', roles: { architect: seat('haiku'), devops: seat('sonnet') } };
+  writeLegacy(file, legacyFile);
+  const parsed = readRouting(project.path, entry, catalog, defaults);
+  assert.equal(parsed.error, undefined);
+  assert.deepEqual(parsed.ignored, []);
+  assert.equal(Object.hasOwn(parsed.config, 'preset'), false);
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  fs.writeFileSync(settings, JSON.stringify({
+    routing: { template: { preset: 'game', roles: {} }, trust: { [project.id]: { digest: parsed.digest, config: legacyFile } } },
+  }));
+  const migrated = open(), loaded = migrated.seatsInfo(project.id);
+  assert.equal(loaded.routing.state, 'trusted');
+  assert.equal(Object.hasOwn(loaded, 'preset'), false);
+  assert.equal(Object.hasOwn(loaded.template, 'preset'), false);
+  assert.equal(Object.hasOwn(loaded.config, 'preset'), false);
+  assert.deepEqual(loaded.seats, defaultSeats);
+  assert.equal(role(loaded, 'devops').enabled, false);
+  assert.deepEqual(migrated.setRouting('project', project.id, loaded.config, loaded.routing.digest), { ok: true });
+  const resaved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(Object.hasOwn(resaved, 'preset'), false);
+  assert.deepEqual(resaved.roles.devops, { enabled: false, ...seat('sonnet') });
+  assert.equal(role(open().seatsInfo(project.id), 'devops').enabled, false);
 });
 
-test('the game guide uses the selected team, provider defaults and game testing instructions', () => {
-  const { roles, effective: map } = resolveTeam(entry, { preset: 'game', roles: {} }, defaults);
+test('enabling game library roles renders their provider defaults and game testing instructions', () => {
+  const { roles, effective: map } = resolveTeam(entry, { roles: {
+    product: { enabled: false }, designer: { enabled: false }, developer: { enabled: false }, qa: { enabled: false },
+    'game-designer': { enabled: true }, gameplay: { enabled: true }, 'engine-tools': { enabled: true }, 'game-qa': { enabled: true },
+  } }, defaults);
   const rendered = renderRoutingGuide(text, { roles, map, installed, catalog });
   const [, table, , library] = rendered.split(/<!-- \/?agentrix:(?:team|library) -->/);
   const tableIds = [...table.matchAll(/^\| ([a-z][a-z-]*) \|/gm)].map(match => match[1]);
-  assert.deepEqual(tableIds, game);
+  assert.deepEqual(tableIds, ['orchestrator', 'architect', 'game-designer', 'gameplay', 'engine-tools', 'game-qa', 'reviewer']);
   assert.match(table, /\| gameplay \| Gameplay Dev .*\| gpt-6\.2-sol /);
   assert.match(table, /\| game-qa \| Game QA .*\| sonnet /);
-  assert.match(library, /\| qa \| QA Tester /);
+  assert.doesNotMatch(table, /^\| qa \|/m);
   assert.doesNotMatch(library, /^\| game-qa \|/m);
   assert.match(rendered, /Use QA Tester for software and Game QA for games/);
   assert.match(rendered, /A worker does its own task and does not start another worker/);
@@ -124,6 +159,7 @@ test('retired seats survive explicit enablement and model changes while untouche
   assert.equal(fs.readFileSync(file, 'utf8'), bytes);
   assert.deepEqual(store.setRouting('project', project.id, info.config, info.routing.digest), { ok: true });
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(Object.hasOwn(saved, 'preset'), false);
   assert.deepEqual(saved.roles, { desktop: { enabled: true }, database: { enabled: true, ...seat('haiku') } });
   assert.ok(saved.order.includes('database'));
   assert.ok(!saved.order.some(id => id === 'researcher' || id === 'ai'));
@@ -197,6 +233,9 @@ test('library moves and retired definition migration keep trusted legacy files a
   const info = store.seatsInfo(project.id);
   const disabled = { ...info.config, roles: { ...info.config.roles, devops: seat('haiku') } };
   assert.deepEqual(store.setRouting('project', project.id, disabled, digest), { ok: true });
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(Object.hasOwn(saved, 'preset'), false);
+  assert.deepEqual(saved.roles.devops, { enabled: false, ...seat('haiku') });
   assert.equal(role(store.seatsInfo(project.id), 'devops').enabled, false);
   assert.equal(role(store.seatsInfo(project.id), 'security').enabled, true);
 });
