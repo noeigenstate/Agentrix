@@ -599,7 +599,7 @@
         "electron/features/agents/agent-command.cjs"
       ],
       "reason": "The shell event handler loads the Codex argument mapper when admitting a native launch.",
-      "digest": "0a30cd0240e555afec100f8883261df4cc06c7cb8633dd5e55d2e262fb316224"
+      "digest": "b7993cbb3d8be5efc37989580b99133e32a0ca806424206732b2ae2bebd06af6"
     },
     "electron/features/agents/agent-command.cjs": {
       "targets": [
