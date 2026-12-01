@@ -144,6 +144,27 @@ test('the talk line reads "前端 问 后端 · 2 条", and an owner-reply quote
   assert.match(said, /reading-step-label">前端</);
 });
 
+// The owner's message to members keeps whom it went to, in the room's bubble as in the one sent from here; while this window holds its own bubble
+// (with the receipts and pictures) the room's copy is left out, matched by main's message id, or by its words before main answered.
+test('the owner’s message to a role says whom it went to (→ 前端), and the bubble sent from here is drawn in place of the room’s copy', () => {
+  const owner = entry('s:room:m1', 5, { kind: 'owner' }, { kind: 'text', text: '> 上一句\n\n按钮用什么颜色？' },
+    { targets: [{ seat: 'frontend' }, { runId: 'run-b' }, { runId: 'run-x' }] });
+  owner.blocks.push({ kind: 'images', items: [], omitted: true, count: 1 });
+  const pictures = entry('s:room:m2', 6, { kind: 'owner' }, { kind: 'images', items: [], omitted: true, count: 2 }, { targets: [{ seat: 'backend' }] });
+  const items = live.liveItems([dispatch('run-b', 'backend', 'running'), owner, pictures]), say = items.filter(item => item.kind === 'say');
+  assert.deepEqual(say.map(item => [item.key, item.to, item.imagesOmitted]), [['s:room:m1', ['frontend', 'backend', null], true], ['s:room:m2', ['backend'], true]],
+    'a run is named by its seat; pictures alone still say something');
+  const bubble = html(React.createElement(view.RoomLiveItem, { item: say[0], projectId: 'p', terminalId: 't', onError() {} }));
+  assert.match(bubble, /reading-room-to">→ 前端、后端、角色<\/small>.*reading-user-quote.*上一句.*按钮用什么颜色？/s);
+  assert.match(bubble, /图片已省略，文字仍然保留。/);
+  const keys = sent => live.withoutSent(items, sent).map(item => item.key);
+  assert.deepEqual(keys([{ messageId: 'm1', text: 'x' }]).filter(key => key.startsWith('s:room:m')), ['s:room:m2'], 'main’s record id is the message’s');
+  assert.deepEqual(keys([{ messageId: null, text: '> 上一句\n\n按钮用什么颜色？' }]).filter(key => key.startsWith('s:room:m')), ['s:room:m2'], 'before main answered, by its words');
+  assert.equal(keys([]).length, items.length);
+  const reply = entry('s:room:reply:r1', 7, fe, { kind: 'text', text: '按钮用什么颜色？' });
+  assert.deepEqual(live.withoutSent(live.liveItems([reply]), [{ messageId: null, text: '按钮用什么颜色？' }]).map(item => item.key), ['s:room:reply:r1'], 'a role’s words are never the owner’s');
+});
+
 const feedEntries = [
   { id: 'u1', at: at(0), role: 'user', text: '做一个按钮', sender: { kind: 'owner' } },
   { id: 'a1', at: at(1), role: 'assistant', text: '我派前端去做。', model: 'claude-opus-5-5' },

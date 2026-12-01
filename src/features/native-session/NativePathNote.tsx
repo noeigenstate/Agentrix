@@ -1,6 +1,6 @@
 // The notice over a card about its session's path. While a run-mode change is on its way to a terminal card: the line saying where it goes
 // and when, and the question when switching would end background tasks (a native card draws both in its own view). Afterwards, when the path
-// did not go as chosen: Claude left the API for the terminal (the terminal's reading view takes the same cell and this says why), a switch failed and the
+// did not go as chosen (a switch that went as chosen is the room's switch line, src/features/room): Claude left the API for the terminal (the terminal's reading view takes the same cell and this says why), a switch failed and the
 // session stayed on its old path, or a change ended with something to say (a restore, a stop, a warning from the old process). Which of these it is comes
 // from the outcome main gives, never from whether a reason is there. The owner dismisses the notes.
 import { Info, X } from '@phosphor-icons/react';
@@ -26,8 +26,10 @@ export function NativePathNote({ terminalId, terminalActive = true, switchState 
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<string | null>(null);
   const switched = isCrossCliSwitch(state) && state.phase === 'stable' && state.outcome === 'switched';
-  // A switch to another CLI says only where it went: the conversation before it is in the room above, nothing to open apart.
-  const said = switched && told ? [t('已切换到 {target}。', { target: switchTargetWord(state) }), reasonWords(state.reason)].filter(Boolean).join(' ') : told;
+  // A switch to another CLI that went as chosen says nothing here: the room's switch line tells it, and the conversation before it is above. Only a
+  // warning main gave with it (the old process ended badly) is told, with where it went; a failed switch is told by switchNote as before.
+  const warning = switched ? reasonWords(state.reason) : null;
+  const said = switched ? (told && warning ? `${t('已切换到 {target}。', { target: switchTargetWord(state) })} ${warning}` : null) : told;
   const note = state && said ? { text: said, dismiss: () => dismissSwitchNote(terminalId, state) }
     : path ? { text: movedWords(path.reason), dismiss: () => dismissNote(terminalId) } : null;
   const line = switchLine(moving), asking = asksChoice(moving);

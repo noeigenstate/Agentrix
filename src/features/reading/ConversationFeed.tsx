@@ -17,7 +17,7 @@ import { PathText } from './PathText';
 import { useReadingPaths } from './useReadingPaths';
 import { generatedCopies, openReplyLink, replyLinkPath } from './reply-links.ts';
 import { pathTooltip } from './reading-paths';
-import { UserMessage, type MessageEntry } from './PendingPromptEntries';
+import { RoomTo, UserMessage, type MessageEntry } from './PendingPromptEntries';
 import { leadName, userSpeaker } from './user-speaker.ts';
 import { MessageCard } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
@@ -259,7 +259,7 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
 }) {
   const decorations = useContext(ConversationDecorations);
   const pathLinks = useReadingPaths(projectId, onError, decorations?.frame?.ref);
-  const grouped = useMemo(() => blocks(entries), [entries]);
+  const main = decorations !== null, grouped = useMemo(() => blocks(entries, main), [entries, main]);
   const turns = useMemo(() => conversationTurns(grouped, decorations?.start ?? 0, decorations?.notices), [grouped, decorations?.start, decorations?.notices]);
   const result = useMemo(() => decorations ? null : latestResult(entries, { idle: !live, interrupted: false }), [entries, live, decorations]);
   const copies = useMemo(() => generatedCopies(entries), [entries]);
@@ -292,7 +292,8 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
           const mark = planner && speaker.agent ? <AgentMark agent={speaker.agent} model={speaker.model} /> : speaker.kind === 'owner' ? <UserAvatar /> : <Robot size={18} />;
           return <TimelineStep key={turn.entry.id} at={turn.entry.at} kind="user" who={who} detail={speaker.detail} latest={index === latestUser} mark={mark}>
             <Message entry={turn.entry} who={who} className={`reading-user${turn.entry.answer ? ' is-answer' : ''}`} onError={onError}>
-              {turn.entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}<UserMessage text={turn.entry.text || ''} images={turn.entry.images} imagesOmitted={(turn.entry as MessageEntry).imagesOmitted} rendered={planner} /></Message>
+              {turn.entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
+              {(turn.entry as MessageEntry).to && <RoomTo names={(turn.entry as MessageEntry).to!} />}<UserMessage text={turn.entry.text || ''} images={turn.entry.images} imagesOmitted={(turn.entry as MessageEntry).imagesOmitted} rendered={planner} /></Message>
           </TimelineStep>;
         }
         const liveStatus = index === latestAgent ? decorations?.status : null;

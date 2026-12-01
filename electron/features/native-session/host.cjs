@@ -27,18 +27,31 @@ function settleRoleInput(pending, { type, payload }) {
   if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) for (const settle of pending?.values() ?? []) settle?.(true);
 }
 
+// A system notice (a CI watch result) has no role run behind it: it waits out a switch or an unanswered handoff and
+// is sent on the owner's next turn or once the switch settles, or typed into a Claude Code terminal lead.
+const noticeKeyOf = ({ event, waiting, system }) => system ? { id: system.key, kind: 'system' }
+  : waiting ? { id: event.id, kind: 'waiting', sequence: event.ownerWaitSequence } : { id: event.id, kind: 'finished' };
+const noticeText = ({ event, waiting, system }) => system ? system.text : waiting ? roleWaitText(event) : roleEndText(event);
+
 function createRoleDelivery(deps) {
-  const ends = new Map(), waits = new Map(), inputs = new WeakMap();
+  const ends = new Map(), waits = new Map(), systems = new Map(), inputs = new WeakMap();
   const switching = id => {
     const change = deps.nativeSessions?.switchState?.(id);
     return change?.phase !== 'stable' ? change : null;
   };
+  function holdSystem(id, notice) {
+    if (!systems.has(id)) systems.set(id, new Map());
+    const held = systems.get(id);
+    held.set(notice.system.key, notice);
+    if (held.size > 32) held.delete(held.keys().next().value);
+  }
   async function deliver(s, notice, inherited = false) {
-    const { project, event, waiting, release } = notice;
+    const { project, event, waiting, release, system } = notice;
     if (!s || !deps.routing?.seatsInfo(project.id)?.conductor) return release?.();
     const id = s.terminalId;
     const currentWait = () => !waiting || waits.get(id)?.get(event.id) === notice;
     const hold = shouldWait => {
+      if (system) return holdSystem(id, notice);
       if (!shouldWait) return release?.();
       if (waiting) { notice.pending = true; return; }
       if (!ends.has(id)) ends.set(id, new Map());
@@ -51,23 +64,24 @@ function createRoleDelivery(deps) {
       }
     };
     if (!currentWait()) return;
-    const key = waiting ? { id: event.id, kind: 'waiting', sequence: event.ownerWaitSequence } : { id: event.id, kind: 'finished' };
+    const key = noticeKeyOf(notice);
     if (deps.hasRoleNotice?.(id, key)) return release?.(true);
     const change = switching(id);
     if (change) return hold(change.fromAgent);
+    if (system && !s.nativeStructured) return deps.enqueueTerminalNotice?.(s, project, system);
     if (!s.nativeStructured || !s.nativeRuntimeSessionId) {
       release?.(true);
       if (s.bootstrapFile) hold(true);
       return;
     }
     if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(waiting);
-    if ((inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return release?.();
+    if (!system && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return release?.();
     if (!currentWait()) return;
     const next = switching(id);
     if (deps.sessions.get(id) !== s || next) return hold(next?.fromAgent);
-    const text = waiting ? roleWaitText(event) : roleEndText(event), clientMessageId = deps.randomUUID();
+    const text = noticeText(notice), clientMessageId = deps.randomUUID();
     const settle = rememberRoleInput(inputs, s, clientMessageId, replay => {
-      try { if (!replay) deps.markRoleNotice?.(id, key); }
+      try { if (!replay) deps.markRoleNotice?.(id, key); else if (system) holdSystem(id, notice); }
       catch (error) { deps.report(error); }
       finally { release?.(replay); }
     });
@@ -100,9 +114,17 @@ function createRoleDelivery(deps) {
       notice.pending = false;
       await send(deps.sessions.get(id), notice, true);
     }
+    const held = systems.get(id);
+    systems.delete(id);
+    for (const notice of held?.values() ?? []) await send(deps.sessions.get(id), notice, true);
   }
   return {
     roleWaiting,
+    // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
+    deliverSystemNotice(s, project, { key, text } = {}) {
+      if (typeof key !== 'string' || !key || typeof text !== 'string' || !text) return;
+      return send(s, { project, system: { key, text } });
+    },
     roleEnded(s, project, event, release) {
       waits.get(s?.terminalId)?.delete(event.id);
       return send(s, { project, event, release });
@@ -121,7 +143,7 @@ function createRoleDelivery(deps) {
     },
     discardRoleEnds(id) {
       for (const notice of ends.get(id)?.values() ?? []) notice.release?.(false);
-      ends.delete(id); waits.delete(id);
+      ends.delete(id); waits.delete(id); systems.delete(id);
     },
   };
 }
@@ -177,7 +199,9 @@ async function initializeNativeSessions(deps) {
   const { createDispatchControl } = await deps.loadDispatchControl();
   const { locateTeam } = deps.loadTeamLocator();
   const { resolveRegistration } = deps.loadDispatchRegistration();
-  deps.dispatchControl = createDispatchControl({ resolveRun: registration => resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam }, registration) });
+  // A lead's CI watch request is admitted only for a conductor pane, so the resolver reads the current routing.
+  deps.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch,
+    resolveRun: registration => resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing }, registration) });
   ({ address: deps.controlAddress } = await deps.dispatchControl.listen());
   const directory = deps.path.join(deps.app.getPath('userData'), 'native-session');
   deps.claudeRuntime = createClaudeProvider(deps, directory, createClaudeRuntime);
@@ -400,6 +424,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
             try { deps.updateBootstrapLead(spec.bootstrapFile, lead); } catch (error) { deps.report(error); }
           }
         }
+        // A new conversation does not inherit the previous one's CI watches.
+        if (committed && transition.newConversation) deps.ciWatch?.cancelTerminal(spec.terminalId);
         deps.routing.endSession(project.id, committed ? previous : skillSessionId);
       };
     },

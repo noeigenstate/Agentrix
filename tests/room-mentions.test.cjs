@@ -4,7 +4,9 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const tokens = require('../src/features/reading/mention-tokens.ts');
-const { MAX_TARGETS, memberMatches, roomSent, sendToRoom, withoutMention } = require('../src/features/reading/room-mentions.ts');
+const { MAX_TARGETS, memberMatches, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, withoutMention } = require('../src/features/reading/room-mentions.ts');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
+const { findFiles } = require('../electron/project-files.cjs');
 
 // "@" in a message box names the team before the files: the lead and the roles main lists, each marked the way it speaks in the conversation,
 // a dot on a member that runs. A member picked becomes a mark beside the words (at most three; @ the lead is @ nobody), and a message with
@@ -21,8 +23,9 @@ const searched = async t => { t.mock.timers.tick(100); await flush(); };
 let previousWindow;
 beforeEach(() => { previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window'); });
 afterEach(() => { if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow); else delete globalThis.window; });
-const withMain = room => Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { agentrix: {
-  findFiles: async () => ({ ok: true, value: FILES }), room } } });
+const searches = [];
+const withMain = room => Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: {
+  findFiles: async (projectId, query) => { searches.push(query); return { ok: true, value: FILES }; }, room } }) });
 
 test('members match by name or seat in main’s order, the lead first; a path’s characters leave only files, and a marked member is not listed again', () => {
   const names = (query, marked = []) => memberMatches(TEAM, query, marked).map(({ member, lead }) => `${member.name}${lead ? '*' : ''}`);
@@ -36,34 +39,53 @@ test('members match by name or seat in main’s order, the lead first; a path’
 
 // The real hook on the harness's hooks: the box's caret and words are a plain object.
 function mentionBox(room) {
-  withMain(room);
-  const harness = hookHarness('src/features/reading/useMentions.ts', { './mention-tokens': tokens });
-  const node = { value: '', selectionStart: 0, selectionEnd: 0, focus() {}, setSelectionRange(at) { node.selectionStart = node.selectionEnd = at; } };
-  const state = { draft: '', targets: [], errors: [] };
+  withMain(room); searches.length = 0;
+  const harness = hookHarness('src/features/reading/useMentions.ts', { './mention-tokens': tokens, './i18n': { t: fill } });
+  const node = { value: '', selectionStart: 0, selectionEnd: 0, focused: 0, focus() { node.focused++; }, setSelectionRange(at) { node.selectionStart = node.selectionEnd = at; } };
+  const state = { draft: '', targets: [], errors: [], revealed: 0 };
   const render = () => harness.render('useMentions', { projectId: 'p1', terminalId: 't1', draft: state.draft, input: { current: node }, disabled: false,
-    edit: value => { state.draft = node.value = value; }, onError: message => state.errors.push(message), targets: state.targets, onTargets: list => { state.targets = list; } }).result;
+    edit: value => { state.draft = node.value = value; }, onError: message => state.errors.push(message), targets: state.targets, onTargets: list => { state.targets = list; },
+    reveal: () => { state.revealed++; } }).result;
   const type = value => { state.draft = node.value = value; node.selectionStart = node.selectionEnd = value.length; return render(); };
   const key = (name, extra = {}) => { const event = { key: name, shiftKey: false, nativeEvent: { isComposing: false }, preventDefault() { event.prevented = true; }, ...extra };
     const taken = render().keys(event); render(); return taken; };
-  return { harness, node, state, render, type, key, done: () => harness.dispose() };
+  return { harness, node, state, render, type, key, searches, done: () => harness.dispose() };
 }
 const listed = mentions => mentions.items.map(item => item.kind === 'member' ? `@${item.member.name}` : item.file.path);
 
-test('the @ list puts the team above the files, filters it by the name typed, and a path goes to the files; ↑↓ cross both', async t => {
+test('with a team the @ list holds only its members and searches no file; a path or no match closes it; ↑↓ go round the members', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const asked = [], box = mentionBox({ members: async (...args) => { asked.push(args); return { ok: true, value: TEAM }; }, send: async () => ({ ok: true, value: {} }) });
   try {
     box.type('@'); await searched(t);
-    assert.deepEqual(listed(box.render()), ['@总指挥', '@后端', '@前端', '@审查', '@测试', 'src/a.ts', 'src/lib']);
+    const mentions = box.render();
+    assert.deepEqual([listed(mentions), mentions.files, mentions.searchesFiles, mentions.loading], [['@总指挥', '@后端', '@前端', '@审查', '@测试'], [], false, false]);
     assert.deepEqual(asked, [['p1', 't1']], 'the team is read once for the list that opened');
+    assert.deepEqual(box.searches, [], 'no file is searched');
     box.type('@后'); await searched(t);
-    assert.deepEqual(listed(box.render()).filter(name => name.startsWith('@')), ['@后端']);
-    box.type('@src/'); await searched(t);
-    assert.deepEqual(listed(box.render()), ['src/a.ts', 'src/lib'], 'a path’s characters fall to the files');
+    assert.deepEqual(listed(box.render()), ['@后端']);
+    for (const words of ['@.agentrix/', '@src/', '@nobody']) {
+      box.type(words); await searched(t);
+      assert.deepEqual([box.render().open, listed(box.render())], [false, []], `${words}: nothing to pick, and Enter is the box’s own`);
+      assert.equal(box.key('Enter'), false);
+    }
+    assert.deepEqual(box.searches, [], 'still no file searched');
     box.type('@'); await searched(t);
-    assert.equal(box.key('ArrowUp'), true); assert.equal(box.render().selection, 6, '↑ from the first goes round to the last file');
+    assert.equal(box.key('ArrowUp'), true); assert.equal(box.render().selection, 4, '↑ from the first goes round to the last member');
     assert.equal(box.key('ArrowDown'), true); assert.equal(box.render().selection, 0);
     assert.equal(box.key('Escape'), true); assert.equal(box.render().open, false, 'Esc closes the list as before');
+  } finally { box.done(); }
+});
+
+test('without a team (one model, no room) @ searches the files as before', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const box = mentionBox({ members: async () => ({ ok: true, value: [] }), send: async () => ({ ok: true, value: {} }) });
+  try {
+    box.type('@'); assert.equal(box.render().open, false, 'nothing is drawn while the team is read');
+    await searched(t); assert.equal(box.render().loading, true, 'the files are searched once the team is known to be empty');
+    await searched(t);
+    const mentions = box.render();
+    assert.deepEqual([listed(mentions), mentions.searchesFiles, box.searches], [['src/a.ts', 'src/lib'], true, ['']]);
   } finally { box.done(); }
 });
 
@@ -89,18 +111,67 @@ test('a member picked becomes a mark and leaves the words; @ the lead is @ nobod
   } finally { box.done(); }
 });
 
+// The team list beside the conversation asks the box of its project to mark a member (agentrix:room-mention).
+test('a request from the team list: add marks once, toggle marks or unmarks, the lead and an unknown seat change nothing, a fourth is refused, clear drops all', () => {
+  const seats = result => [result.targets.map(target => target.seat), result.full];
+  const ask = (targets, action, seat) => seats(requestedTargets(targets, TEAM, { projectId: 'p1', action, seat }));
+  assert.equal(ROOM_MENTION_EVENT, 'agentrix:room-mention');
+  assert.deepEqual(ask([], 'add', 'backend'), [['backend'], false]);
+  assert.deepEqual(ask([TEAM[1]], 'add', 'backend'), [['backend'], false]);
+  assert.deepEqual(ask([TEAM[1]], 'toggle', 'backend'), [[], false]);
+  assert.deepEqual(ask([TEAM[1]], 'toggle', 'frontend'), [['backend', 'frontend'], false]);
+  for (const seat of ['lead', 'ghost', undefined]) assert.deepEqual(ask([TEAM[1]], 'toggle', seat), [['backend'], false], String(seat));
+  assert.deepEqual(ask(TEAM.slice(1, 4), 'add', 'test'), [['backend', 'frontend', 'review'], true]);
+  assert.deepEqual(ask(TEAM.slice(1, 4), 'clear'), [[], false]);
+});
+
+test('the box takes the team list’s requests for its own project only: the words stay, nothing is sent, the box is focused, clear shows the newest', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent = [], box = mentionBox({ members: async () => ({ ok: true, value: TEAM }), send: async (...args) => { sent.push(args); return { ok: true, value: {} }; } });
+  const ask = async detail => { window.dispatchEvent(new CustomEvent(ROOM_MENTION_EVENT, { detail })); await flush(); box.render(); };
+  try {
+    box.type('half a thought');
+    await ask({ projectId: 'p1', action: 'add', seat: 'backend' });
+    assert.deepEqual([box.state.targets.map(target => target.seat), box.state.draft, box.node.focused], [['backend'], 'half a thought', 1]);
+    await ask({ projectId: 'p2', action: 'add', seat: 'frontend' });
+    assert.deepEqual(box.state.targets.map(target => target.seat), ['backend'], 'another project’s box is not this one');
+    for (const seat of ['frontend', 'review', 'test']) await ask({ projectId: 'p1', action: 'toggle', seat });
+    assert.deepEqual([box.state.targets.map(target => target.seat), box.state.errors], [['backend', 'frontend', 'review'], ['一条消息最多 @ 3 个角色']]);
+    await ask({ projectId: 'p1', action: 'clear' });
+    assert.deepEqual([box.state.targets, box.state.draft, box.state.revealed, sent], [[], 'half a thought', 1, []]);
+    box.done();
+    await ask({ projectId: 'p1', action: 'add', seat: 'backend' });
+    assert.deepEqual(box.state.targets, [], 'a box that is gone listens no more');
+  } finally { box.done(); }
+});
+
+test('Agentrix’s own folder is never offered to @, whether Git lists the project or its folders are walked', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-mention-files-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const file of ['.agentrix/routing.json', '.agentrix/memory/a.db', 'src/a.ts', 'docs/.agentrix/x.md']) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), 'x');
+  }
+  const paths = async id => (await findFiles({ id, path: root, kind: 'local' }, '')).map(entry => entry.path);
+  const walked = await paths(`walk-${Date.now()}`);
+  assert.deepEqual(walked.filter(file => file.includes('.agentrix')), [], 'the folder walk skips it');
+  assert.ok(walked.includes('src/a.ts'));
+  execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true });
+  const listed = await paths(`git-${Date.now()}`);
+  assert.deepEqual([listed.filter(file => file.includes('.agentrix')), listed.includes('src/a.ts')], [[], true], 'a Git list that holds it leaves it out');
+});
+
 test('a main that cannot take a message to members lists no team, and a failed read says why and leaves the files', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const quiet = mentionBox({ members: async () => ({ ok: true, value: TEAM }) });
   try { quiet.type('@'); await searched(t); assert.deepEqual(listed(quiet.render()), ['src/a.ts', 'src/lib']); } finally { quiet.done(); }
   const refused = mentionBox({ members: async () => ({ ok: false, error: '读取团队失败' }), send: async () => ({ ok: true, value: {} }) });
   try {
-    refused.type('@'); await searched(t);
+    refused.type('@'); await searched(t); refused.render(); await searched(t);
     assert.deepEqual([listed(refused.render()), refused.state.errors], [['src/a.ts', 'src/lib'], ['读取团队失败']]);
   } finally { refused.done(); }
 });
 
-test('the list draws each member with its model’s mark and name, a dot while it runs, the files after; a fourth member is shown unavailable', () => {
+test('the list draws each member with its model’s mark and name, a dot while it runs; the file line only while files are searched; a fourth member is shown unavailable', () => {
   const harness = hookHarness('src/features/reading/MentionPalette.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) }), './i18n': { t: fill },
     './Timeline': { AgentMark: ({ agent, model }) => React.createElement('i', { className: `mark-${agent}`, 'data-model': model }) }, './mention-tokens': tokens,
@@ -115,6 +186,10 @@ test('the list draws each member with its model’s mark and name, a dot while i
   assert.match(options[1][1], /^<i class="mark-claude" data-model="claude-opus-5-5"><\/i><span>后端<\/span><i class="reading-member-running" role="img" aria-label="正在运行"/);
   assert.match(options[2][1], /^<i class="mark-codex" data-model="gpt-6.1-sol"><\/i><span>前端<\/span>$/, 'a member that does not run has no dot');
   assert.match(html, /aria-selected="true"[^>]*class="reading-command reading-member"><i class="mark-claude"[^>]*><\/i><span>后端/);
+  assert.doesNotMatch(html, /role="status"/, 'a team’s list says nothing about files');
+  const files = extra => renderToStaticMarkup(React.createElement(MentionPalette, { mentions: { ...mentions(), items: [], files: [], searchesFiles: true, ...extra } }));
+  assert.match(files({ loading: true }), /<span>正在搜索文件…<\/span>/); assert.match(files({}), /<span>没有匹配的文件<\/span>/);
+  assert.equal(renderToStaticMarkup(React.createElement(MentionPalette, { mentions: { ...mentions(), open: false } })), '');
   const full = renderToStaticMarkup(React.createElement(MentionPalette, { mentions: mentions(true) }));
   assert.deepEqual([...full.matchAll(/aria-disabled="true"/g)].length, 2, 'the roles are unavailable at three marks, the lead never');
   assert.match(full, /title="一条消息最多 @ 3 个角色"/);
@@ -165,11 +240,11 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
   assert.match(mixed, /<small role="status">后端 已接着上次的会话<\/small><div class="reading-undelivered" role="alert"><small>前端 未送达：会话无法恢复<\/small>/);
   assert.doesNotMatch(mixed, /is-undelivered/, 'one member got it: the bubble is not marked lost');
   assert.match(html([{ ...base, state: 'answered', deliveries: [{ name: '后端', status: 'failed' }] }]), /reading-room-sent is-undelivered.*<small>未送达<\/small>/);
-  // The bubbles join the room's own items by time; one the room already tells by main's id is the room's.
-  const room = [{ key: 'm-told', at: 5, node: null }, { key: 'run-1', at: 2, node: null }];
-  const inserts = withRoomSent(room, [{ ...base, id: 'a', messageId: 'm-told', at: 4 }, { ...base, id: 'b', messageId: 'm-new', at: 6 }, { ...base, id: 'c', messageId: null, at: 7 }]);
-  assert.deepEqual(inserts.map(insert => [insert.key, insert.at]), [['m-told', 5], ['run-1', 2], ['b', 6], ['c', 7]]);
-  assert.match(renderToStaticMarkup(inserts[2].node), /→ 后端/);
-  const recorded = withRoomSent([{ key: 'seg-1:room:m-told', at: 5, node: null }], [{ ...base, id: 'a', messageId: 'm-told', at: 4 }]);
-  assert.deepEqual(recorded.map(insert => insert.key), ['seg-1:room:m-told'], 'main’s record of the message, by its record id, is the same message');
+  // The bubbles join the room's own items by time and stay while this window holds them (the room leaves its own copy out); one the history above draws is its.
+  const room = [{ key: 'run-1', at: 2, node: null }];
+  const sent = [{ ...base, id: 'a', messageId: 'm-above', at: 4 }, { ...base, id: 'b', messageId: 'm-new', at: 6 }, { ...base, id: 'c', messageId: null, at: 7 }];
+  const inserts = withRoomSent(room, sent, new Set(['m-above']));
+  assert.deepEqual(inserts.map(insert => [insert.key, insert.at]), [['run-1', 2], ['b', 6], ['c', 7]]);
+  assert.match(renderToStaticMarkup(inserts[1].node), /→ 后端/);
+  assert.deepEqual(withRoomSent(room, sent).map(insert => insert.key), ['run-1', 'a', 'b', 'c'], 'with no history above, every bubble stays');
 });

@@ -10,7 +10,10 @@ const RECEIPT_MS = 30000;
 const TEXT_LIMIT = 1800; // Fits the command hook's full prompt, as well as the HTTP hook.
 const threadOf = s => s.cliProviderId || s.claudeSessionId;
 const terminalNoticeId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id);
-const noticeKey = ({ id, kind, sequence }) => kind === 'waiting' ? `${id}:wait:${sequence}` : `${id}:end`;
+const noticeKey = ({ id, kind, sequence }) => kind === 'waiting' ? `${id}:wait:${sequence}` : kind === 'system' ? `${id}:system` : `${id}:end`;
+// A system notice is one line of plain text that fits a prompt on its own.
+const systemNotice = ({ key, text } = {}) => typeof key === 'string' && /^[\w:.-]{1,160}$/.test(key) && typeof text === 'string' && !!text.trim()
+  && text.length < TEXT_LIMIT && !/[\u0000-\u001f\u007f]/.test(text);
 
 function mergeRoles(runs, trusted, { thread, since }) {
   const known = new Set(runs.map(run => run.id));
@@ -157,9 +160,10 @@ function createTerminalRoleNotices(deps) {
     }
     const byId = new Map(latest.runs.map(run => [run.id, run])), selected = [];
     let length = 0;
-    for (const { text, ...key } of candidates) {
+    const systems = (latest.system ?? []).map(({ key, text }) => ({ id: key, kind: 'system', text }));
+    for (const { text, ...key } of [...candidates, ...systems]) {
       const run = byId.get(key.id);
-      if (!run || run.finished || key.kind === 'waiting' && key.sequence <= (run.waiting || 0)) continue;
+      if (key.kind !== 'system' && (!run || run.finished || key.kind === 'waiting' && key.sequence <= (run.waiting || 0))) continue;
       if (hasRoleNotice(id, key, latest)) {
         if (key.kind === 'finished') settleCompletion(s, runId => runId === key.id, true);
         continue;
@@ -204,7 +208,8 @@ function createTerminalRoleNotices(deps) {
         return !role ? run : { ...run, ...(role.kind === 'finished' ? { finished: true } : { waiting: role.sequence }) };
       });
       const notices = data.notices.map(item => item === notice ? { ...item, [channel]: key, observedAt: item.observedAt ?? at } : item);
-      save(id, { ...data, runs, notices });
+      const system = data.system?.filter(item => roles.get(item.key)?.kind !== 'system');
+      save(id, { ...data, runs, notices, ...(system && { system }) });
       if (notice.pty === s.sessionId) settleCompletion(s, id => roles.get(id)?.kind === 'finished', false);
       return proof;
     } catch (error) { deps.report(error); return false; }
@@ -225,7 +230,21 @@ function createTerminalRoleNotices(deps) {
       }
       loadedRecords = true;
     }
-    return records.get(thread)?.has(entry.id) ? { ...entry, sender: { kind: 'system' } } : entry;
+    return records.get(thread)?.has(entry.id) ? { ...entry, sender: { kind: 'system' }, internal: true } : entry;
+  }
+
+  // Queues a system notice (a CI watch result) for this pane's Claude Code lead. The role notice scan types it in once the
+  // prompt is clear, and its durable record keeps it single across retries and restarts.
+  function enqueueTerminalNotice(s, project, notice) {
+    if (!systemNotice(notice) || !eligible(s, project)) return false;
+    try {
+      const id = s.terminalId, data = journal(id), key = { id: notice.key, kind: 'system' };
+      if (!data) return false;
+      if (hasRoleNotice(id, key, data) || data.system?.some(item => item.key === notice.key)) return true;
+      save(id, { ...data, system: [...(data.system ?? []), { key: notice.key, text: notice.text }].slice(-32) });
+    } catch (error) { deps.report(error); return false; }
+    void pollTerminalRoles(s, project);
+    return true;
   }
 
   function stopTerminalRoleWatch(s) {
@@ -292,7 +311,8 @@ function createTerminalRoleNotices(deps) {
     } catch (error) { deps.report(error); }
   }
   return { pollTerminalRoles, holdTerminalRoleCompletion, terminalRolePrompt, roleNoticeSender, watchTerminalRoles,
-    stopTerminalRoleWatch, discardTerminalRoleNotices, checkpointTerminalRoles, recoverTerminalRoles, hasRoleNotice, markRoleNotice };
+    stopTerminalRoleWatch, discardTerminalRoleNotices, checkpointTerminalRoles, recoverTerminalRoles, hasRoleNotice, markRoleNotice,
+    enqueueTerminalNotice };
 }
 
 module.exports = { createTerminalRoleNotices };

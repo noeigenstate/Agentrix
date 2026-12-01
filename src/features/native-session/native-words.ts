@@ -80,11 +80,6 @@ export const turnFailed = () => t('本轮出错');
 export const oneMessagePerTurn = (transport: string | null | undefined) => !!transport && /-acp$/.test(transport);
 export const queuedNote = (transport: string | null | undefined) => (oneMessagePerTurn(transport) ? t('等这一轮结束后发出：回复中途读不到新消息') : undefined);
 
-// A turn that has run this long gets a light line on the status: how long, and that the owner can still write or stop it.
-export const LONG_TURN_MS = 120_000;
-export const longTurnWords = (elapsedMs: number) => (elapsedMs < LONG_TURN_MS ? null
-  : t('这一轮已进行 {minutes} 分钟。你可以随时发消息，或按 Esc 中断。', { minutes: Math.floor(elapsedMs / 60_000) }));
-
 const RECEIPT_WORDS: Record<string, string> = { queued: '已排队', delivered: '已送达', consumed: '已被读取', rejected: '未送达', unknown: '送达状态未知' };
 export const receiptWord = (status: string | null | undefined) => (status && RECEIPT_WORDS[status] ? t(RECEIPT_WORDS[status]) : null);
 

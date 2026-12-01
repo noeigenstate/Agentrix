@@ -147,7 +147,15 @@ function updateTaskFromCi(db, writer, sha, rows, completeList) {
   return deferred;
 }
 
-async function syncGitHubCi(db, repoRoot, { sha, limit = 10, execFile = exec, writer = createMemoryWriter(db) } = {}) {
+// The CI watch reads every run of the commit, including those still running, from one gh call.
+function runSummary(commit, observed) {
+  const count = status => observed.filter(run => run.status === status).length;
+  return { commit, total: observed.length, running: count('running'), passed: count('pass'), failed: count('fail'), skipped: count('skipped'),
+    runs: observed };
+}
+
+// details adds the run summary for the CI watch; callers without it keep the plain write result.
+async function syncGitHubCi(db, repoRoot, { sha, limit = 10, details = false, execFile = exec, writer = createMemoryWriter(db) } = {}) {
   if (sha !== undefined && (typeof sha !== 'string' || !SHA.test(sha))) return { available: false, checksAdded: 0, reason: 'invalid_commit' };
   const commit = await revision(execFile, repoRoot, sha || 'HEAD').catch(() => null);
   if (!commit) return { available: false, checksAdded: 0, reason: 'commit_unavailable' };
@@ -157,23 +165,26 @@ async function syncGitHubCi(db, repoRoot, { sha, limit = 10, execFile = exec, wr
   try { runs = JSON.parse(await gh(['run', 'list', '--commit', commit, '--limit', String(count + 1), '--json', ciFields])); }
   catch (error) { return { available: false, checksAdded: 0, reason: error.code === 'ENOENT' ? 'gh_unavailable' : 'github_ci_unavailable' }; }
   if (!Array.isArray(runs)) return { available: false, checksAdded: 0, reason: 'invalid_ci_results' };
-  const rows = [];
+  const rows = [], observed = [];
   for (const run of runs.slice(0, count)) {
     if (run?.headSha !== commit || !Number.isSafeInteger(run.databaseId) || run.databaseId <= 0) continue;
     const status = checkStatus(run), at = dateOf(run.updatedAt);
-    if (status === 'running') continue;
+    const workflow = typeof run.workflowName === 'string' && run.workflowName ? run.workflowName : 'GitHub Actions';
+    const url = typeof run.url === 'string' && /^https:\/\//.test(run.url) ? run.url : null;
     const jobs = status === 'fail' ? await failedJobs(gh, run) : [];
+    observed.push({ id: String(run.databaseId), workflow, status, conclusion: typeof run.conclusion === 'string' && run.conclusion || null, url,
+      failedJobs: jobs });
+    if (status === 'running') continue;
     rows.push({ id: `github:${commit}:${run.databaseId}:${status}:${at ?? 0}`, commit_sha: commit, source: 'ci_github',
-      command: typeof run.workflowName === 'string' && run.workflowName ? run.workflowName : 'GitHub Actions', status, ci_run_id: String(run.databaseId),
-      ci_url: typeof run.url === 'string' && /^https:\/\//.test(run.url) ? run.url : null,
-      started_at: dateOf(run.startedAt), finished_at: status === 'running' ? null : at,
+      command: workflow, status, ci_run_id: String(run.databaseId), ci_url: url, started_at: dateOf(run.startedAt), finished_at: at,
       summary: [run.conclusion, ...jobs].filter(Boolean).join('\n') });
   }
+  const summary = details ? runSummary(commit, observed) : {};
   return waitForMemoryWrite(db, () => {
     const checksAdded = rows.length ? writer.recordChecks(rows) : 0;
-    if (typeof checksAdded !== 'number') return { available: false, checksAdded: 0, reason: checksAdded?.reason || 'memory_write_failed' };
+    if (typeof checksAdded !== 'number') return { available: false, checksAdded: 0, reason: checksAdded?.reason || 'memory_write_failed', ...summary };
     const deferred = rows.length && updateTaskFromCi(db, writer, commit, rows, runs.length === rows.length);
-    return { available: true, checksAdded, ...(deferred && { reason: 'ci_task_update_deferred' }) };
+    return { available: true, checksAdded, ...(deferred && { reason: 'ci_task_update_deferred' }), ...summary };
   });
 }
 

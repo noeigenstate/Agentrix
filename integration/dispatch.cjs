@@ -1018,16 +1018,6 @@ function receiptReader(store, emit) {
   };
 }
 
-async function answerDetachedRole({ id, cwd, agent, allow, readOnly }, { wait, choice }, env) {
-  const file = env.AGENTRIX_BOOTSTRAP;
-  if (!file || fs.statSync(file).size > BOOTSTRAP_LIMIT) throw new Error('Role control is unavailable.');
-  const { controlAddress: address, projectId, sessionKey, controlCapability: capability } = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-  if (!address || !sessionKey || !capability) throw new Error('Role control is unavailable.');
-  const client = await connectDispatchControl({ address, runId: id, projectId, sessionKey, capability, cwd, agent, allow, readOnly, answerOnly: true });
-  try { return await client.request('role.answer', { wait, choice }); }
-  finally { client.close(); }
-}
-
 function hasDecisionHeading(answer) {
   let fence = '';
   for (const [, marker, rest] of answer.matchAll(/^ {0,3}(#{2}(?=[ \t])|`{3,}|~{3,})([^\r\n]*)/gm)) {
@@ -2406,7 +2396,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
 module.exports = { PLAIN_REPLIES, argumentsOf, commandOf, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput, runtimeFiles, dispatchCompanions,
   dispatchEvent, detachedEnd, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
-  answerDetachedRole, openDispatchMemory, readCodeFingerprint, startMemoryRun };
+  openDispatchMemory, readCodeFingerprint, startMemoryRun };
 if (require.main === module) {
   run(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => {
     console.error('[dispatch] ' + oneLine(error.message));

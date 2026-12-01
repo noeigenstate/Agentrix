@@ -34,6 +34,7 @@ It joins admitted role results and matches snapshot entries to durable records o
 
 ## May import
 - `electron/boundaries.cjs` — repository file scope syntax.
+- `electron/file-retry.cjs` — bounded retry of a durable queued write when Windows briefly holds the spool file.
 
 ## Invariants
 - Concurrent WAL writes preserve evidence — durable appends across processes — test: `tests/memory-db.test.cjs` › "four processes initialize and write"

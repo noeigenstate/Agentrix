@@ -481,6 +481,7 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (!preserveNative && !preserveSwitch) void deps.nativeSessions?.forget(id).catch(deps.report);
   if (!preserveSwitch && !preserveCalls) {
     deps.discardRoleEnds?.(id);
+    deps.ciWatch?.cancelTerminal(id);
     deps.discardTerminalRoleNotices?.(id);
     if (!preserveNative && !deps.quitting) deps.removeLeadHandoffs?.(id);
     deps.disposeDispatchInbox(id);

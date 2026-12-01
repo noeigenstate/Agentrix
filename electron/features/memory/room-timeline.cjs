@@ -5,8 +5,16 @@ const leadScope = `(${inputKinds} OR kind='orchestrator_reply') AND provider_ses
 const roleScope = `kind='role_finding' AND speaker_kind='role' AND provenance='finish_role' AND run_id IN (SELECT value FROM json_each(?))
   AND occurred_at>? AND occurred_at<=?`;
 const imageCount = `json_extract(${metadata}, '$.imageCount')`;
-const visible = `NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes_id=timeline.id)
+const present = `NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes_id=timeline.id)
   AND (body<>'' OR (${inputKinds} AND ${imageCount}>0))`;
+// Older records saved wake-ups and unpaired queue rows before they were marked. Their machine prefixes identify them.
+const legacyPrefixes = ['[Agentrix] Role run ', '[Agentrix] CI watch ', '<task-notification', '<scheduled-task', '<cron-trigger']
+  .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).join(' OR ');
+const internal = `json_extract(${metadata}, '$.internalKind') IS NOT NULL OR json_extract(${metadata}, '$.suppressedNoChange') IS 1
+  OR (kind='session_input' AND turn_id IS NULL AND id GLOB 'terminal-in:claude:*:queue-operation:*')
+  OR (kind IN ('session_input','system_notice') AND (${legacyPrefixes}))`;
+// Internal rows stay in the record and still claim their live snapshot copy, but the room does not show them.
+const visible = `${present} AND NOT (${internal})`;
 const columns = `id, seq, kind, speaker_kind, speaker_agent, speaker_model, speaker_seat, turn_id, run_id, body, provenance,
   occurred_at, ${imageCount} AS image_count`;
 
@@ -26,12 +34,12 @@ const matchSpeaker = `CASE ? WHEN 'agent' THEN kind='orchestrator_reply'
 
 function matchSnapshot(db, params, matches) {
   // Match the bounded live snapshot even when its durable copy lies outside this page.
-  const identifiedInput = db.prepare(`SELECT id FROM timeline WHERE ${leadScope} AND ${visible} AND (${matchSpeaker})
+  const identifiedInput = db.prepare(`SELECT id FROM timeline WHERE ${leadScope} AND ${present} AND (${matchSpeaker})
     AND (substr(id, -length(?))=? OR EXISTS (SELECT 1 FROM timeline_aliases WHERE timeline_id=timeline.id AND substr(id, -length(?))=?))
     ORDER BY seq DESC LIMIT 2`);
-  const exactTurn = db.prepare(`SELECT id FROM timeline WHERE ${leadScope} AND ${visible} AND (${matchSpeaker})
+  const exactTurn = db.prepare(`SELECT id FROM timeline WHERE ${leadScope} AND ${present} AND (${matchSpeaker})
     AND body=? AND turn_id=? ORDER BY seq DESC LIMIT 2`);
-  const nearby = db.prepare(`SELECT id, ABS(occurred_at - ?) AS distance FROM timeline WHERE ${leadScope} AND ${visible} AND (${matchSpeaker})
+  const nearby = db.prepare(`SELECT id, ABS(occurred_at - ?) AS distance FROM timeline WHERE ${leadScope} AND ${present} AND (${matchSpeaker})
     AND body=? AND occurred_at BETWEEN ? AND ? ORDER BY distance, seq LIMIT ?`);
   const resolved = new Map(), used = new Set();
   function claim(id, row, otherItems = []) {

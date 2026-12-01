@@ -78,6 +78,31 @@ test('terminal role notices accumulate while busy and wait for both terminal and
   assert.equal(f.inputs.length, 1);
 });
 
+test('a CI notice waits for a clear Claude Code prompt, is typed once and stays single across a restart', async t => {
+  const f = fixture(t), records = new Map([['pane', { id: 'pane', ownerShell: true }]]);
+  const store = { findTerminal: id => records.has(id) ? { project: f.project, record: records.get(id) } : null };
+  const delivery = f.create({ store }), notice = { key: 'ci:watch-1', text: '[Agentrix] CI watch abc1234 completed: passed 3, failed 0.' };
+  assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, notice), false, 'never typed into the owner’s own terminal');
+  delete records.get('pane').ownerShell;
+  for (const bad of [{ ...notice, text: 'two\nlines' }, { ...notice, key: 'bad key' }, { key: notice.key, text: 'x'.repeat(1800) }]) {
+    assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, bad), false);
+  }
+  f.s.cliState.state = 'working';
+  assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, notice), true);
+  await delivery.pollTerminalRoles(f.s, f.project);
+  assert.deepEqual(f.inputs, []);
+  f.s.cliState.state = 'idle'; f.frame();
+  await delivery.pollTerminalRoles(f.s, f.project);
+  assert.deepEqual(f.inputs.map(prompt), [notice.text]);
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', notice.text, f.now(), 'record', 'ci'));
+  assert.deepEqual(delivery.roleNoticeSender('thread', { role: 'user', id: 'u:ci' }), { role: 'user', id: 'u:ci', sender: { kind: 'system' }, internal: true });
+  assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, notice), true, 'a repeat is already delivered');
+  const restarted = f.create({ store });
+  assert.equal(restarted.enqueueTerminalNotice(f.s, f.project, notice), true);
+  f.frame(); await restarted.pollTerminalRoles(f.s, f.project);
+  assert.equal(f.inputs.length, 1);
+});
+
 test('a terminal end notice hands off completion only when its prompt is received', async t => {
   const f = fixture(t), delivery = f.create(), releases = [];
   const id = f.add(finished), poll = () => delivery.pollTerminalRoles(f.s, f.project);

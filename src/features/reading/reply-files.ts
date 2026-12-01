@@ -1,7 +1,8 @@
 // The local pictures, pages and videos a reply names, to show under it: a Markdown image or link
 // ("![dog](C:/out/dog.png)"), a path in backticks (spaces allowed), or a bare path in the text ("保存到 C:\out\dog.png
-// （1536×1024）"). Web addresses are left alone (an answer has no business loading anything), and so are pictures
-// Codex generated itself, which show as their own entry. Documents and code are named all the time and get no card.
+// （1536×1024）"). Web addresses are left alone (an answer has no business loading anything). A picture Codex generated
+// (generated_images) is listed too: a role that names one is its only way into the room, and the reply that carries the
+// picture as its own entry leaves it out of the cards (AssistantReply's excludeImages). Documents and code get no card.
 const EXTENSIONS = 'png|jpe?g|gif|webp|bmp|html?|mp4|webm|mov|m4v';
 const SHOWN = new RegExp(String.raw`\.(?:${EXTENSIONS})$`, 'i'), MENTIONED = new RegExp(String.raw`\.(?:${EXTENSIONS})`, 'i');
 const MAX = 8;
@@ -22,7 +23,7 @@ export function replyFiles(text: string): string[] {
   for (const [, raw] of named.sort((a, b) => a[0] - b[0])) {
     let file = raw.trim().replace(/^<(.*)>$/, '$1').replace(/^file:\/\/(?:localhost)?\/?(?=[A-Za-z]:|\/)/i, '');
     if (/%[0-9a-f]{2}/i.test(file)) { try { file = decodeURI(file); } catch { /* kept as written */ } }
-    if (!SHOWN.test(file) || /^[a-z][\w+.-]+:/i.test(file) || /[\\/]generated_images[\\/]/i.test(file)) continue;
+    if (!SHOWN.test(file) || /^[a-z][\w+.-]+:/i.test(file)) continue;
     const key = /^(?:[a-z]:[\\/]|\\\\)/i.test(file) ? file.replace(/\\/g, '/').toLowerCase() : file;
     if (!found.has(key) && found.size < MAX) found.set(key, file);
   }

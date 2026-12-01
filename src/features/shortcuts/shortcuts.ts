@@ -4,14 +4,12 @@ import type { Settings } from '../../shared/types';
 // Keyboard shortcuts for app actions. Defaults are shared with the main process (electron/shortcuts.json),
 // which must let them through; settings keep only what the user changed.
 // A shortcut is written as "Ctrl+Shift+F": modifiers in the order Ctrl, Alt, Shift, then one key.
-export type ShortcutAction = 'search' | 'addProject' | 'voice' | 'overview' | 'decisions' | 'explorer' | 'settings' | 'nextProject' | 'previousProject' | 'projectAbove' | 'projectBelow' | 'maximize' | 'fullscreen' | 'newTerminal' | 'removeProject';
+export type ShortcutAction = 'search' | 'addProject' | 'voice' | 'overview' | 'settings' | 'nextProject' | 'previousProject' | 'projectAbove' | 'projectBelow' | 'maximize' | 'fullscreen' | 'newTerminal' | 'removeProject';
 export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: string }[] = [
   { id: 'search', label: '搜索项目' },
   { id: 'addProject', label: '添加项目' },
   { id: 'voice', label: '语音输入' },
   { id: 'overview', label: '返回总览' },
-  { id: 'decisions', label: '回到决策' },
-  { id: 'explorer', label: '展开或收起目录栏' },
   { id: 'nextProject', label: '下一个项目' },
   { id: 'previousProject', label: '上一个项目' },
   { id: 'projectAbove', label: '上方的项目' },
@@ -22,7 +20,9 @@ export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: string }[] = [
   { id: 'removeProject', label: '移除当前项目' },
   { id: 'settings', label: '打开设置' },
 ];
-export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = defaults;
+const pick = (keys: Partial<Record<ShortcutAction, string>>, fallback: Partial<Record<ShortcutAction, string>> = {}) =>
+  Object.fromEntries(SHORTCUT_ACTIONS.map(({ id }) => [id, keys[id] ?? fallback[id]])) as Record<ShortcutAction, string>;
+export const DEFAULT_SHORTCUTS = pick(defaults);
 
 const KEYS: Record<string, string> = { Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Backslash: '\\', Minus: '-', Equal: '=', Backquote: '`', Space: 'Space', Tab: 'Tab', Enter: 'Enter', NumpadEnter: 'Enter', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down' };
 function keyName(code: string) {
@@ -47,7 +47,8 @@ export const shortcutLabel = (value: string) => value.replace(/\b(Left|Right|Up|
 
 let current: Record<ShortcutAction, string> = { ...DEFAULT_SHORTCUTS };
 // Set while App renders, like the language, so every hint in that render shows the chosen keys, as they read on screen.
-export function applyShortcuts(settings: Settings['shortcuts']) { current = { ...DEFAULT_SHORTCUTS, ...settings }; }
+// A key saved for a retired action is ignored: it must not be swallowed as a shortcut that does nothing.
+export function applyShortcuts(settings: Settings['shortcuts']) { current = pick(settings, DEFAULT_SHORTCUTS); }
 export function shortcut(action: ShortcutAction) { return shortcutLabel(current[action]); }
 export function actionFor(event: KeyboardEvent): ShortcutAction | null {
   const pressed = shortcutFromEvent(event);

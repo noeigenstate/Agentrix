@@ -99,10 +99,10 @@ function timelineFixtures(db, agent) {
   const insert = db.prepare(`INSERT INTO timeline (id,kind,speaker_kind,speaker_agent,provider_session_id,turn_id,body,provenance,
     occurred_at,recorded_at,metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
   const kinds = { owner: 'owner_ask', unknown: 'session_input', system: 'system_notice', orchestrator: 'orchestrator_reply' };
-  return (id, speaker, body, offset, { terminalId = spec.terminalId, session = spec.providerSessionId, turnId = null, imageCount = 0 } = {}) => {
+  return (id, speaker, body, offset, { terminalId = spec.terminalId, session = spec.providerSessionId, turnId = null, imageCount = 0, metadata = {} } = {}) => {
     const provenance = speaker === 'owner' ? 'hook_user_prompt' : 'transcript_backfill';
     insert.run(id, kinds[speaker], speaker, agent, session, turnId, body, provenance, at + offset, at + offset,
-      JSON.stringify({ terminalId, imageCount }));
+      JSON.stringify({ terminalId, imageCount, ...metadata }));
   };
 }
 
@@ -145,6 +145,42 @@ test('switched terminal history keeps durable speakers, repeated owner messages 
       ['source-runtime:record:unproved', 'unconfirmed_input', 'unconfirmed', undefined],
     ]);
   } finally { await room.flush(); }
+});
+
+test('switched history leaves out internal wake-ups, self-check answers and older machine rows, but keeps unproved owner input', async t => {
+  using db = openMemoryDb(':memory:');
+  const add = timelineFixtures(db, 'claude');
+  add('wake', 'system', 'Lead, a role has finished', 1000, { metadata: { internalKind: 'role_wake' } });
+  add('check', 'system', 'Check the CI run', 1500, { metadata: { internalKind: 'scheduled_queue' } });
+  add('quiet', 'orchestrator', 'No changes.', 2000, { metadata: { internalTurn: 'scheduled_queue', suppressedNoChange: true } });
+  add('terminal-in:claude:source:queue-operation:2500:abc', 'unknown', 'Queued self-check', 2500);
+  add('old-wake', 'unknown', '[Agentrix] Role run abc finished', 3000);
+  add('old-ci', 'system', '[Agentrix] CI watch ended: passed', 3500);
+  add('old-task', 'system', '<task-notification>Background check</task-notification>', 4000);
+  add('old-owner', 'unknown', 'Please look at the build', 4500);
+  add('notice', 'system', 'Worker has finished', 5000);
+  add('report', 'orchestrator', 'CI passed; ready to release', 5500, { metadata: { internalTurn: 'scheduled_queue' } });
+  const source = { spec: { ...spec, agent: 'claude' }, identity: { activitySince: at } };
+  const snapshot = captureRoomSnapshot(source, null, [
+    { id: 'live-check', role: 'user', text: 'Check the CI run', at: at + 1600 },
+    { id: 'live-wake', role: 'user', text: 'Lead, a role has finished', at: at + 900, internal: true },
+    { id: 'live-quiet', role: 'assistant', text: 'No changes.', at: at + 2100 },
+  ]);
+  assert.deepEqual(snapshot.entries.map(entry => entry.id), ['live-check', 'live-quiet']);
+  const room = roomWithTimeline(t, db, source, snapshot);
+  try {
+    const { segments: [{ entries }] } = await room.history(spec.projectId, spec.terminalId);
+    assert.deepEqual(entries.map(entry => [entry.id.replace('source-runtime:', ''), entry.speaker.kind]), [
+      ['record:old-owner', 'unconfirmed_input'], ['record:notice', 'system'], ['record:report', 'agent'],
+    ]);
+  } finally { await room.flush(); }
+});
+
+test('a native wake-up Agentrix sent stays out of the room snapshot', () => {
+  const source = nativeSource({ count: 0 });
+  source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: '[Agentrix] Role run finished', clientMessageId: 'wake', internal: true } }, { itemId: 'wake' });
+  source.stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'The role finished; here is the result.' } }, { itemId: 'report' });
+  assert.deepEqual(captureRoomSnapshot(source, source.stream).entries.map(entry => [entry.id, entry.actor]), [['report', 'agent']]);
 });
 
 test('switched native history matches a system input and consumes each durable reply once', async t => {

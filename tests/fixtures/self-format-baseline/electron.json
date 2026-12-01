@@ -1,6 +1,5 @@
 {
   "electron/boundaries.cjs :: heading-text": 2,
   "electron/project-files.cjs :: whole-word": 1,
-  "electron/project-git.cjs :: heading-text": 1,
-  "electron/prompt-queue.cjs :: heading-text": 1
+  "electron/project-git.cjs :: heading-text": 1
 }

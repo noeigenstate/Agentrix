@@ -334,3 +334,58 @@ for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${actio
   }
   assert.deepEqual(fs.readdirSync(team.directory).filter(name => /^(?:journal\.jsonl|memory\.(?:jsonl|md|legacy\.md))/.test(name)), []);
 });
+
+test('a lead control connection binds its conductor pane, makes one CI watch request and refuses SSH, native mode and foreign folders', async t => {
+  const transport = registrationChannel();
+  const { resolveRegistration } = require('../electron/features/agents/dispatch-registration.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-lead-control-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = { id: 'project', kind: 'local', path: path.join(root, 'project') }, cwd = path.join(project.path, 'src');
+  fs.mkdirSync(cwd, { recursive: true });
+  const session = { agent: 'claude', sessionKey: 'synthetic-session-secret', controlCapability: 'synthetic-control-secret', cliActive: true };
+  let conductor = true;
+  const deps = { sessions: new Map([['terminal', session]]), store: { findTerminal: () => ({ project }) }, routing: { seatsInfo: () => ({ conductor }) },
+    locateTeam: async folder => ({ status: 'found', common: folder.startsWith(project.path) ? project.path : folder }) };
+  const calls = [];
+  const ciWatch = { watch: async request => { calls.push(request); return { available: true, watchId: 'watch-1' }; },
+    cancel: request => { calls.push(request); return { available: true, count: 1 }; } };
+  const channel = transport.createDispatchControl({ ciWatch: () => ciWatch, resolveRun: registration => resolveRegistration(deps, registration) });
+  const { address } = await channel.listen(); t.after(() => channel.close());
+  const bootstrap = path.join(root, 'boot.json');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, projectId: 'terminal', sessionKey: session.sessionKey,
+    controlCapability: session.controlCapability }));
+  const lead = (method, payload, registration = {}) => transport.requestControl(bootstrap, { cwd, leadControl: true, ...registration }, method, payload);
+
+  assert.deepEqual(await lead('ci.watch', { commitSha: 'a'.repeat(40), timeoutSeconds: 600 }), { available: true, watchId: 'watch-1' });
+  assert.deepEqual(calls.pop(), { project, terminalId: 'terminal', cwd, commitSha: 'a'.repeat(40), timeoutSeconds: 600, limit: undefined });
+  assert.deepEqual(await lead('ci.cancel', { watchId: 'watch-1' }), { available: true, count: 1 });
+  assert.deepEqual(calls.pop(), { terminalId: 'terminal', watchId: 'watch-1', commitSha: undefined });
+  for (const [method, payload] of [['role.answer', { wait: 'w', choice: 1 }], ['ci.watch', { limit: 'ten' }]]) {
+    await assert.rejects(lead(method, payload), /unsupported_request/);
+  }
+  assert.equal(calls.length, 0);
+
+  const refused = async (code, registration) => assert.rejects(lead('ci.watch', {}, registration), error => {
+    assert.equal(error.category, code); assert.doesNotMatch(JSON.stringify(error), /synthetic-.*secret/); return true;
+  });
+  await refused('dispatch.project_mismatch', { cwd: root });
+  await refused('dispatch.control_unbound', { cwd: 'relative' });
+  conductor = false;
+  await refused('dispatch.conductor_off');
+  conductor = true;
+  project.kind = 'ssh';
+  await refused('dispatch.remote_project');
+  project.kind = 'local';
+  session.cliActive = false;
+  await refused('dispatch.session_mismatch');
+  session.cliActive = true;
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, projectId: 'terminal', sessionKey: session.sessionKey, controlCapability: 'wrong' }));
+  await refused('dispatch.control_unbound');
+  assert.equal(calls.length, 0, 'a refused connection reaches no watch');
+
+  const bare = transport.createDispatchControl({ resolveRun: registration => resolveRegistration(deps, registration) });
+  const other = await bare.listen(); t.after(() => bare.close());
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: other.address, projectId: 'terminal', sessionKey: session.sessionKey,
+    controlCapability: session.controlCapability }));
+  assert.deepEqual(await lead('ci.watch', {}), { available: false, reason: 'ci_watch_control_unavailable' });
+});

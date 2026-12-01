@@ -8,8 +8,9 @@ type Round = { goal: string; reply: string; written: string[] };
 function lastWhere<T>(items: readonly T[], test: (item: T) => unknown): T | undefined {
   for (let index = items.length - 1; index >= 0; index--) if (test(items[index])) return items[index];
 }
-// The last thing you asked: an answer you gave the agent's question and a message still queued do not start a round.
-const asked = (entry: ConversationEntry) => entry.role === 'user' && !entry.answer && !entry.queued;
+// The last thing you asked: an answer you gave the agent's question, a message still queued and one main sent the agent on its own (`internal`: a wake-up
+// or self-check) do not start a round.
+const asked = (entry: ConversationEntry) => entry.role === 'user' && !entry.answer && !entry.queued && (entry as { internal?: boolean }).internal !== true;
 function startOf(entries: readonly ConversationEntry[]) {
   for (let index = entries.length - 1; index >= 0; index--) if (asked(entries[index])) return index;
   return -1;

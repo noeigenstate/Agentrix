@@ -104,6 +104,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   copyPaths: (id, paths, format) => ipcRenderer.invoke('project:copy-paths', id, paths, format),
   revealEntry: (id, path) => ipcRenderer.invoke('project:reveal-entry', id, path),
   revealPath: (id, path) => ipcRenderer.invoke('project:reveal-path', id, path),
+  downloadRemoteFile: (id, relativePath) => ipcRenderer.invoke('project:download-entry', id, relativePath),
   pasteEntries: (id, directory) => ipcRenderer.invoke('project:paste-entries', id, directory),
   fileTreeFocus: (id, focused) => ipcRenderer.send('files:focus', id, focused),
   getFileProgress: () => ipcRenderer.invoke('files:progress'),

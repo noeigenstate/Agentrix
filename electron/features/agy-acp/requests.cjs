@@ -3,8 +3,8 @@ const { workerRefusal } = require('../cli-adapters/workers.cjs');
 const { commandPhrase } = require('../../command-phrase.cjs');
 const { ROLE_SERVER, ROLE_TOOLS, errorWithCode } = require('./session.cjs');
 
-const READ_TOOLS = new Set(['view_file', 'view_file_outline', 'view_code_item', 'list_dir', 'grep_search', 'find_by_name']);
-const EDIT_TOOLS = new Set(['write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
+const READ_TOOLS = new Set(['read_file', 'view_file', 'view_file_outline', 'view_code_item', 'list_dir', 'grep_search', 'find_by_name']);
+const EDIT_TOOLS = new Set(['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
 const PATH_FIELDS = ['AbsolutePath', 'FilePath', 'TargetFile', 'SearchPath', 'SearchDirectory', 'DirectoryPath', 'WorkingDirectory', 'Cwd',
   'Path', 'path', 'paths', 'cwd', 'file_path'];
 const kindOf = operation => ({ command: 'command', edit: 'file-change' })[operation] || 'tool';

@@ -2,7 +2,7 @@
 // model, and a replayed or repeated event changes nothing. Nothing is invented — a field the events do not carry stays null.
 //
 // The payload fields read here (the contract fixes the envelope and the event types, not these; native-words.ts reads the item content):
-//   item.upsert  kind, status, content (content.discarded: a stream a newer message replaced)     item.delta  channel (text|output|plan; a reasoning summary is no part of the model), text
+//   item.upsert  kind, status, content (content.discarded: a stream a newer message replaced; content.internal: main's own message, no entry)     item.delta  channel (text|output|plan; a reasoning summary is no part of the model), text
 //   request.opened  requestId, kind, blocking, title, preview, questions[{ id, header, question, options[{ label, description }], multiSelect, isSecret }]
 //   session.state  state, reason     input.receipt  clientMessageId, status     path.changed  previous, selected, reason
 //   turn.completed  status, error, terminalReason, message, durationMs, costUsdMicros, costEstimated, tokens (how the provider says the turn ended)

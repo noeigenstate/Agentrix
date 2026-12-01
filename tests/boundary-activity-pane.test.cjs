@@ -79,8 +79,21 @@ test('account modules read usage without changing credentials, and only the owne
 test('a sub-agent view opens only on the owner’s click on a row, reads the sub-agent’s record and speaks to it through the main process only', () => {
   const callers = filesIn('src').filter(file => sourceNodes(file, node =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && splitControls.includes(node.expression.text)).length).sort();
-  const callsPane = 'src/features/agents/AgentCalls.tsx', room = 'src/features/room/RoomLive.tsx';
-  assert.deepEqual(callers, [callsPane, 'src/features/agents/subagent-splits.ts', room]);
+  const callsPane = 'src/features/agents/AgentCalls.tsx', room = 'src/features/room/RoomLive.tsx', directory = 'src/features/agents/TeamDirectory.tsx';
+  assert.deepEqual(callers, [callsPane, directory, 'src/features/agents/subagent-splits.ts', room]);
+  // The member directory opens a split only from a click: a click handler, a card's onOpen, or a menu item's run.
+  const clicked = node => {
+    for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
+      if (ts.isJsxAttribute(at)) return at.name.text === 'onClick';
+      if (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name)) return at.name.text === 'onOpen';
+      if (ts.isCallExpression(at) && ts.isIdentifier(at.expression) && /^use[A-Z]/.test(at.expression.text)) return false;
+      if (ts.isFunctionDeclaration(at)) return false;
+    }
+    return false;
+  };
+  const directoryOpens = sourceNodes(directory, node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && splitControls.includes(node.expression.text));
+  assert.ok(directoryOpens.length >= 4);
+  assert.deepEqual(directoryOpens.filter(node => !clicked(node)).map(node => node.getText()), []);
   const callsTo = (file, name) => sourceNodes(file, node =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name);
   const roomOpens = callsTo(room, 'openSplit');

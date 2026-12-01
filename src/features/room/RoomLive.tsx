@@ -2,7 +2,7 @@
 // opens the role's split, a role's question in its own name with the way to answer it (its split, where a role waiting on the owner is answered), its
 // handback as a few lines and the counts, its answer to the owner under the quote of what it answers, the owner's words to a role, and the roles' talk
 // folded to one line. A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { At, CaretDown, CaretUp, ChatsCircle, Robot } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { RoomAgentSpeaker } from '../../shared/room-types';
@@ -15,8 +15,9 @@ import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { openSplit } from '../agents/subagent-splits';
 import { AssistantReply, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, ReplyQuote, TimelineStep } from '../reading/feed-parts';
-import type { LiveBlock, LiveItem, RunItem, RunState, SayItem, TalkItem } from './room-live';
+import { AgentMark, ReplyQuote, RoomTo, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
+import { withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type TalkItem } from './room-live';
+import { historyShown, subscribeShown } from './room-shown';
 import { useRoomLive } from './useRoomLive';
 import './room-live.css';
 
@@ -106,12 +107,16 @@ function TalkEntry({ item, projectId }: { item: TalkItem; projectId: string }) {
   </TimelineStep>;
 }
 
-// The owner's words to a role, and a role's words in the room: its answer to the owner under the quote of what it answers.
+// The owner's words to a role (whom they went to above them, then its quote, words and pictures as a sent bubble shows them), and a role's words in the
+// room: its answer to the owner under the quote of what it answers.
 function SayEntry({ item, projectId, onError }: { item: SayItem; projectId: string; onError: (message: string) => void }) {
   const team = useTeam(projectId), speaker = item.speaker;
   const owner = speaker.kind === 'owner';
   if (speaker.kind !== 'agent') return <TimelineStep at={item.at} kind="user" who={t(owner ? '你' : '来源未确认的输入')} mark={owner ? <UserAvatar /> : <Robot size={18} />}>
-    <div className="reading-user room-said" data-reading-entry={item.key}><p>{item.text}</p></div>
+    <div className="reading-user room-said" data-reading-entry={item.key}>
+      <RoomTo names={item.to.map(seat => nameOf(team, seat))} />
+      <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} />
+    </div>
   </TimelineStep>;
   const name = nameOf(team, speaker.seatId, speaker), model = verified(speaker), agent: AgentProvider = speaker.agent ?? 'claude';
   const asks = item.replyTo ? [{ id: item.replyTo.entryId, text: item.replyTo.excerpt, at: item.replyTo.at ?? 0, sender: { kind: 'owner' as const }, inserted: false }] : [];
@@ -133,12 +138,16 @@ export function RoomLiveItem({ item, projectId, terminalId, onError }: { item: L
   </div>;
 }
 
-// A pane's live items as the conversation takes them between its turns; the error handler is read when used, so a view's new one redraws nothing.
-export function useRoomInserts(projectId: string, terminalId: string, onError: (message: string) => void): FeedInsert[] {
+// A pane's live items as the conversation takes them between its turns, with the owner's messages this window sent to members as its own bubbles
+// (withRoomSent); the error handler is read when used, so a view's new one redraws nothing.
+export function useRoomInserts(projectId: string, terminalId: string, onError: (message: string) => void): readonly FeedInsert[] {
   const items = useRoomLive(projectId, terminalId), report = useRef(onError);
+  const sent = useSyncExternalStore(watchRoomSent, () => roomSent(terminalId), () => roomSent(terminalId));
+  const above = useSyncExternalStore(subscribeShown, () => historyShown(projectId, terminalId), () => historyShown(projectId, terminalId));
   report.current = onError;
-  return useMemo(() => items.map(item => ({ key: item.key, at: item.at,
-    node: <RoomLiveItem item={item} projectId={projectId} terminalId={terminalId} onError={message => report.current(message)} /> })), [items, projectId, terminalId]);
+  return useMemo(() => withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at,
+    node: <RoomLiveItem item={item} projectId={projectId} terminalId={terminalId} onError={message => report.current(message)} /> })), sent, above),
+  [items, sent, above, projectId, terminalId]);
 }
 
 // The views load the room apart (as they load its history), so a new session never waits for it: this draws nothing and hands them the items.

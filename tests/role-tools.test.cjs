@@ -857,3 +857,41 @@ test('MCP cancels a pending wait when stdin closes', { timeout: 5000 }, async t 
   await done;
   assert.equal(signal.aborted, true);
 });
+
+test('watch_ci resolves the commit and makes one lead control request; SSH, native mode, a lost channel and running sync_ci say what to do', async t => {
+  const { env, folder } = session(t, 'conductor'), git = gitFixture(folder), head = git(['rev-parse', 'HEAD']);
+  const calls = [];
+  let answer = { available: true, watchId: 'watch-1', state: 'watching' };
+  const control = async (...call) => { calls.push(call); if (answer instanceof Error) throw answer; return answer; };
+  const { tools, list } = createRoleTools({ env, cwd: folder, engine: engine(() => []).run, control });
+  assert.ok(['watch_ci', 'cancel_ci_watch'].every(name => list().some(tool => tool.name === name) && TOOLS.some(tool => tool.name === name)));
+
+  assert.deepEqual(await tools.watch_ci({ timeout_seconds: 600 }), answer);
+  assert.deepEqual(calls.pop(), [env.AGENTRIX_BOOTSTRAP, { cwd: folder, leadControl: true }, 'ci.watch',
+    { commitSha: head, timeoutSeconds: 600, limit: undefined }]);
+  assert.deepEqual(await tools.watch_ci({ commit_sha: 'f'.repeat(40) }), { available: false, reason: 'commit_unavailable' });
+  await assert.rejects(tools.watch_ci({ timeout_seconds: 5 }), /Invalid watch_ci arguments/);
+  assert.equal(calls.length, 0, 'an unknown commit or bad argument makes no request');
+
+  answer = { available: true, cancelled: [], count: 0 };
+  await tools.cancel_ci_watch({ watch_id: 'watch-1' });
+  assert.deepEqual(calls.pop().slice(2), ['ci.cancel', { watchId: 'watch-1', commitSha: undefined }]);
+  answer = Object.assign(new Error('control_unavailable'), { category: 'dispatch.conductor_off' });
+  const lost = await tools.watch_ci({});
+  assert.deepEqual([lost.reason, lost.code], ['ci_watch_control_unavailable', 'dispatch.conductor_off']);
+  assert.match(lost.hint, /sync_ci once later/);
+
+  const remote = createRoleTools({ env, cwd: folder, engine: engine(() => []).run, control, ssh: true }).tools;
+  assert.equal((await remote.watch_ci({})).reason, 'ssh_ci_watch_unsupported');
+  fs.writeFileSync(env.AGENTRIX_BOOTSTRAP + '.mode', 'native\n');
+  await assert.rejects(tools.cancel_ci_watch({}), /Conductor mode is off/);
+  fs.writeFileSync(env.AGENTRIX_BOOTSTRAP + '.mode', 'conductor\n');
+
+  const gh = JSON.stringify([{ databaseId: 7, headSha: head, workflowName: 'CI', status: 'in_progress', conclusion: '' }]);
+  const gitExec = async (file, args, options) => file === 'gh' ? { stdout: gh } : { stdout: execFileSync(file, args, options) };
+  const syncing = createRoleTools({ env, cwd: folder, engine: engine(() => []).run, gitExec,
+    openMemory: () => ({ available: true, writer: {}, close() {} }) }).tools;
+  const synced = await syncing.sync_ci({});
+  assert.deepEqual([synced.running, synced.checksAdded], [1, 0]);
+  assert.match(synced.advice, /call watch_ci and end your turn/);
+});

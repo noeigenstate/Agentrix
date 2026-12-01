@@ -78,6 +78,12 @@ const injected = [
   ['Synthetic transcript-only notice.', { isVisibleInTranscriptOnly: true }],
   ['Synthetic peer update.', { origin: { kind: 'peer' }, promptSource: 'system', turnOrigin: 'peer' }],
   ['Synthetic notification.', { origin: { kind: 'task-notification' }, queueTranscriptOnly: true }],
+  ['<scheduled-task id="ci">Synthetic self-check.</scheduled-task>'],
+  ['<cron-trigger>Synthetic timer.</cron-trigger>'],
+  ['<scheduled-prompt>Synthetic timer.</scheduled-prompt>'],
+  ['<wake-up>Synthetic wake-up.</wake-up>'],
+  ['Synthetic scheduled check.', { promptSource: 'scheduled' }],
+  ['Synthetic queued self-check.', { humanTurn: false }],
   [[{ type: 'tool_result', tool_use_id: 'call', content: 'Synthetic result.' }, { type: 'text', text: 'Synthetic tool context.' }]],
 ];
 const stamp = at => new Date(at).toISOString();
@@ -85,6 +91,12 @@ const claude = (content, at = 2000, extra = {}) => ({ type: 'user', uuid: `u-${a
 const codex = (content, at = 2000, extra = {}, modern = true) => ({ type: 'event_msg', timestamp: stamp(at), ...extra,
   payload: modern ? { type: 'item_completed', item: { type: 'UserMessage', id: `u-${at}`, content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, ...extra } }
     : { type: 'user_message', message: content, ...extra } });
+
+test('a prompt Claude Code records as typed by the person stays a prompt; a scheduled source does not', () => {
+  const typed = { promptSource: 'typed', turnOrigin: 'human', origin: { kind: 'human' } };
+  assert.equal(promptText('Owner typed request.', typed), 'Owner typed request.');
+  assert.equal(promptText('Owner typed request.', { ...typed, promptSource: 'scheduled' }), null);
+});
 
 test('SDK owner input remains a human prompt after switching to terminal history; SDK injections do not', () => {
   const source = { turnOrigin: 'sdk', promptSource: 'sdk', entrypoint: 'agentrix-sdk' };
@@ -486,4 +498,20 @@ test('completion-smoke records defer the alert across queued work, batched reads
     store.acknowledge(project.id); notify('parent'); await poll();
     assert.equal(project.unread, 0); assert.equal(h.alerts(), 1);
   }
+});
+
+test('the reading view leaves out only a scheduled self-check turn whose answer reports no change', () => {
+  const log = new ConversationLog();
+  const reply = (at, content) => ({ type: 'assistant', uuid: `a-${at}`, timestamp: stamp(at), message: { model: 'synthetic', content } });
+  const scheduled = { promptSource: 'system', turnOrigin: 'scheduled' };
+  const edit = { type: 'tool_use', id: 'edit-1', name: 'Edit', input: { file_path: 'a.txt', old_string: 'a', new_string: 'b' } };
+  for (const record of [
+    claude('Check the CI run.', 2000, scheduled), reply(2100, [{ type: 'text', text: 'CI 仍在运行，无变化。' }]),
+    claude('<scheduled-task>Check the CI run.</scheduled-task>', 2200), reply(2300, [edit]), reply(2400, [{ type: 'text', text: 'No changes.' }]),
+    claude('Check the CI run.', 2500, scheduled), reply(2600, [{ type: 'text', text: 'CI 失败：测试 build 报错，需要修复。' }]),
+    claude('Is anything new?', 2700), reply(2800, [{ type: 'text', text: 'No changes.' }]),
+  ]) claudeConversation(log, record);
+  assert.deepEqual(log.list.filter(entry => entry.role !== 'tool').map(entry => [entry.role, entry.text]), [
+    ['assistant', 'No changes.'], ['assistant', 'CI 失败：测试 build 报错，需要修复。'], ['user', 'Is anything new?'], ['assistant', 'No changes.'],
+  ]);
 });

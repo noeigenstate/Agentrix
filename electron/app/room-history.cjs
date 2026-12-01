@@ -49,6 +49,8 @@ function timelineEntry(roomId, segment, row) {
 }
 
 function snapshotEntry(roomId, segment, item) {
+  // A wake-up Agentrix sent is not an input of unknown origin; it is left out of the room.
+  if (item.internal === true) return null;
   const speaker = item.actor === 'agent' ? agentSpeaker(segment.agent, segment.seatId, segment.seatName, item.model)
     : item.actor === 'owner' ? owner : unconfirmed;
   return roomEntry(roomId, segment, `snapshot:${item.id}`, item.at, item.turnId, speaker, item.provenance, item.blocks);
@@ -72,6 +74,7 @@ function mergePage(terminalId, segment, snapshot, timeline, before) {
       continue;
     }
     const entry = snapshotEntry(terminalId, segment, item);
+    if (!entry) continue;
     const position = { at: entry.at, seq: index - snapshot.length };
     if (!before || order(position, before) < 0) items.push({ entry, ...position });
   }

@@ -10,14 +10,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { registerMacTitlebar } = require('../electron/app/mac-titlebar.cjs');
 const { createIpcAdapter } = require('../electron/shared/ipc.cjs');
-const { translate, en } = require('../electron/i18n.cjs');
+const { translate } = require('../electron/i18n.cjs');
 const { buildMacTitlebar } = require('../scripts/build-mac-titlebar.cjs');
 
 const root = path.join(__dirname, '..');
 const binary = path.join(root, 'native/mac-titlebar/build/Release/mac_titlebar.node');
 const script = path.join(root, 'scripts/build-mac-titlebar.cjs');
-const workspaceTooltip = language => translate(language,
-  en['回到工作台 · {key}'] ? '回到工作台 · {key}' : '工作台', { key: 'Ctrl+Shift+G' });
+// The two native buttons in English: the overview (IPC id 'decisions') with its shortcut, and the workbench by its label.
+const overviewItem = (selected, key = 'Ctrl+Shift+G') => ({ id: 'decisions', label: 'Overview', selected,
+  toolTip: `Back to overview · ${key}`, accessibilityLabel: 'Back to overview' });
+const workspaceItem = selected => ({ id: 'workspace', label: 'Workbench', selected, toolTip: 'Workbench', accessibilityLabel: 'Workbench' });
 const templateIcon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=';
 
 function styleFixture() {
@@ -56,46 +58,37 @@ test('attach publishes native availability only after initializing both translat
   const f = fixture();
   assert.equal(f.attached, 1);
   assert.equal(f.controller.attached, true);
-  assert.deepEqual(f.updates, [{ items: [
-    { id: 'decisions', label: 'Decide', count: 0, selected: false,
-      toolTip: 'Back to decisions · Ctrl+Shift+D', accessibilityLabel: 'Decide, 0 to decide' },
-    { id: 'workspace', label: 'Workbench', selected: true, toolTip: workspaceTooltip('en'), accessibilityLabel: 'Workbench' },
-  ] }]);
+  assert.deepEqual(f.updates, [{ items: [overviewItem(false), workspaceItem(true)] }]);
   assert.equal(f.broadcasts, 0, 'the initial workspace snapshot already contains availability');
   assert.deepEqual(f.warnings, []);
 });
 
-test('validated state updates count and selection; identical snapshots and extra fields do not update native controls', () => {
+test('validated state updates selection; identical snapshots, extra fields and a decision count do not update native controls', () => {
   const f = fixture();
-  for (const value of [undefined, null, {}, [], 'workspace', { view: 'other', decisions: 1 },
-    ...[-1, 0.5, NaN, Infinity, '2', Number.MAX_SAFE_INTEGER + 1].map(decisions => ({ view: 'decisions', decisions }))]) {
+  for (const value of [undefined, null, {}, [], 'workspace', { view: 'other' }, { view: 'workspace', decisions: 4 }]) {
     f.controller.update(value);
   }
   assert.equal(f.updates.length, 1);
   f.controller.update({ view: 'decisions', decisions: 2, ignored: true });
-  assert.deepEqual(f.updates.at(-1), { items: [
-    { id: 'decisions', label: 'Decide', count: 2, selected: true,
-      toolTip: 'Back to decisions · Ctrl+Shift+D', accessibilityLabel: 'Decide, 2 to decide' },
-    { id: 'workspace', label: 'Workbench', selected: false, toolTip: workspaceTooltip('en'), accessibilityLabel: 'Workbench' },
-  ] });
-  f.controller.update({ view: 'decisions', decisions: 2 });
+  assert.deepEqual(f.updates.at(-1), { items: [overviewItem(true), workspaceItem(false)] });
+  f.controller.update({ view: 'decisions', decisions: 7 });
   f.controller.refresh();
   assert.equal(f.updates.length, 2);
-  f.controller.update({ view: 'workspace', decisions: 0 });
-  assert.equal(f.updates.at(-1).items[0].count, 0, 'zero hides the badge');
+  f.controller.update({ view: 'workspace' });
+  assert.equal('count' in f.updates.at(-1).items[0], false, 'the overview has no badge');
 });
 
 test('style can arrive after attachment without a state change; equivalent styles are sent only once', () => {
   const f = fixture(), style = styleFixture();
   assert.equal('style' in f.updates[0], false, 'startup keeps the system appearance');
-  f.controller.update({ view: 'workspace', decisions: 0, style });
+  f.controller.update({ view: 'workspace', style });
   assert.deepEqual(f.updates[1].style, style);
   assert.equal(f.controller.attached, true);
   const equivalent = styleFixture();
   equivalent.colors.textSelected = '#F2F2F2';
   equivalent.metrics.ignored = 123;
   equivalent.ignored = true;
-  f.controller.update({ view: 'workspace', decisions: 0, style: equivalent });
+  f.controller.update({ view: 'workspace', style: equivalent });
   f.controller.refresh();
   assert.equal(f.updates.length, 2);
   assert.equal(f.broadcasts, 0);
@@ -103,30 +96,30 @@ test('style can arrive after attachment without a state change; equivalent style
 
 test('the traffic lights centre on the page title bar at its zoom, in Electron and the addon alike', () => {
   const f = fixture(), style = styleFixture();
-  f.controller.update({ view: 'workspace', decisions: 0, style });
+  f.controller.update({ view: 'workspace', style });
   assert.deepEqual(f.updates.at(-1).lights, { x: 16, y: 13 }, 'a 40pt bar: 13 + 14 + 13');
   assert.deepEqual(f.lights, [{ x: 16, y: 13 }]);
-  f.controller.update({ view: 'decisions', decisions: 1 });
+  f.controller.update({ view: 'decisions' });
   assert.equal('lights' in f.updates.at(-1), false, 'state alone does not move them');
-  f.controller.update({ view: 'decisions', decisions: 1, style: { ...style, scale: 0.9 } });
+  f.controller.update({ view: 'decisions', style: { ...style, scale: 0.9 } });
   assert.deepEqual(f.updates.at(-1).lights, { x: 16, y: 11 }, 'a 36pt bar at 90%');
   const update = f.addon.update;
   f.addon.update = value => { update(value); return false; };
-  f.controller.update({ view: 'decisions', decisions: 1, style: { ...style, scale: 0.8 } });
+  f.controller.update({ view: 'decisions', style: { ...style, scale: 0.8 } });
   assert.deepEqual(f.lights, [{ x: 16, y: 13 }, { x: 16, y: 11 }], 'a rejected style leaves Electron where the addon is');
   for (const barHeight of [0, -1, 65, undefined]) {
-    f.controller.update({ view: 'workspace', decisions: 0, style: { ...style, metrics: { ...style.metrics, barHeight } } });
+    f.controller.update({ view: 'workspace', style: { ...style, metrics: { ...style.metrics, barHeight } } });
   }
   assert.equal(f.lights.length, 2, 'a style without a usable bar height is not accepted');
 });
 
-test('switching pages only flips selection, preserving labels, counts and the cached style', () => {
+test('switching pages only flips selection, preserving labels and the cached style', () => {
   const f = fixture();
-  f.controller.update({ view: 'workspace', decisions: 0, style: styleFixture() });
+  f.controller.update({ view: 'workspace', style: styleFixture() });
   const geometry = items => items.map(({ selected, ...item }) => item);
   const initial = geometry(f.updates.at(-1).items);
   for (const view of ['decisions', 'workspace', 'decisions', 'workspace']) {
-    f.controller.update({ view, decisions: 0 });
+    f.controller.update({ view });
     const update = f.updates.at(-1);
     assert.deepEqual(geometry(update.items), initial);
     assert.equal(update.items.find(item => item.id === view).selected, true);
@@ -136,28 +129,27 @@ test('switching pages only flips selection, preserving labels, counts and the ca
 
 test('state and language updates reuse native style; theme and zoom changes resend it without rescaling the metrics', () => {
   const f = fixture();
-  f.controller.update({ view: 'workspace', decisions: 0, style: styleFixture() });
-  f.controller.update({ view: 'decisions', decisions: 8 });
+  f.controller.update({ view: 'workspace', style: styleFixture() });
+  f.controller.update({ view: 'decisions' });
   assert.equal('style' in f.updates.at(-1), false);
-  assert.equal(f.updates.at(-1).items[0].count, 8);
-  assert.equal(f.updates.at(-1).items[0].label, 'Decide');
+  assert.equal(f.updates.at(-1).items[0].label, 'Overview');
   f.setLanguage('zh'); f.controller.refresh();
   assert.equal('style' in f.updates.at(-1), false);
-  assert.equal(f.updates.at(-1).items[0].label, '决策');
+  assert.equal(f.updates.at(-1).items[0].label, '总览');
   const style = styleFixture();
   style.scale = 0.8;
   style.colors.selected = '#e9ebef';
-  f.controller.update({ view: 'decisions', decisions: 8, style });
+  f.controller.update({ view: 'decisions', style });
   assert.deepEqual(f.updates.at(-1).style, style);
   assert.equal(f.updates.at(-1).style.metrics.height, 28, 'only native drawing applies scale');
-  f.controller.update({ view: 'decisions', decisions: 8 });
+  f.controller.update({ view: 'decisions' });
   assert.equal(f.updates.length, 5);
 });
 
 test('cached style is an owned snapshot and normalizes canonical CSS hex case and alpha', () => {
   const f = fixture(), style = styleFixture();
   style.colors.text = '#AABBCC'; style.colors.focus = '#aAbBcCdD'; style.colors.hover = '#12345678';
-  f.controller.update({ view: 'workspace', decisions: 0, style });
+  f.controller.update({ view: 'workspace', style });
   const sent = f.updates.at(-1).style;
   assert.equal(sent.colors.text, '#aabbcc');
   assert.equal(sent.colors.focus, '#aabbccdd');
@@ -170,9 +162,9 @@ test('cached style is an owned snapshot and normalizes canonical CSS hex case an
   assert.equal(sent.icons.workspace, templateIcon);
 });
 
-test('malformed styles preserve the cached appearance while valid navigation and counts continue', () => {
+test('malformed styles preserve the cached appearance while valid navigation continues', () => {
   const f = fixture();
-  f.controller.update({ view: 'workspace', decisions: 0, style: styleFixture() });
+  f.controller.update({ view: 'workspace', style: styleFixture() });
   const mutations = [
     style => { delete style.font; }, style => { style.font = []; },
     ...[0, 0.49, -1, NaN, Infinity, 2.01, '1'].map(scale => style => { style.scale = scale; }),
@@ -203,14 +195,18 @@ test('malformed styles preserve the cached appearance while valid navigation and
   const invalid = [null, [], 1, {}, ...mutations.map(mutate => {
     const style = styleFixture(); mutate(style); return style;
   })];
+  // Each update flips the page, so every one reaches the addon and shows whether a style went with it.
+  const pageAt = index => (index % 2 ? 'workspace' : 'decisions');
   invalid.forEach((style, index) => {
-    f.controller.update({ view: 'decisions', decisions: index + 1, style });
+    const before = f.updates.length;
+    f.controller.update({ view: pageAt(index), style });
     const sent = f.updates.at(-1);
-    assert.equal(sent.items[0].count, index + 1);
+    assert.equal(f.updates.length, before + 1);
+    assert.equal(sent.items.find(item => item.selected).id, pageAt(index));
     assert.equal('style' in sent, false, `invalid style ${index} must not replace the cached style`);
   });
   const updates = f.updates.length;
-  f.controller.update({ view: 'decisions', decisions: invalid.length, style: styleFixture() });
+  f.controller.update({ view: pageAt(invalid.length - 1), style: styleFixture() });
   assert.equal(f.updates.length, updates, 'the original cached style remains current');
   assert.equal(f.controller.attached, true);
   assert.deepEqual(f.warnings, []);
@@ -222,32 +218,32 @@ test('validation accepts the app zoom endpoints, maximum metric and independent 
     const style = styleFixture();
     style.scale = scale; style.metrics.height = 64;
     style.font.weight = 900; style.metrics.badge.fontWeight = 100;
-    f.controller.update({ view: 'workspace', decisions: 0, style });
+    f.controller.update({ view: 'workspace', style });
     assert.deepEqual(f.updates.at(-1).style, style);
   }
 });
 
 test('a PNG rejected by the native decoder does not replace the last accepted style', () => {
   const f = fixture(), previous = styleFixture();
-  f.controller.update({ view: 'workspace', decisions: 0, style: previous });
+  f.controller.update({ view: 'workspace', style: previous });
   const update = f.addon.update;
   f.addon.update = value => { update(value); return false; };
   const next = styleFixture(); next.colors.text = '#24272d';
-  f.controller.update({ view: 'decisions', decisions: 1, style: next });
+  f.controller.update({ view: 'decisions', style: next });
   f.addon.update = update;
   const updates = f.updates.length;
-  f.controller.update({ view: 'decisions', decisions: 1, style: previous });
+  f.controller.update({ view: 'decisions', style: previous });
   assert.equal(f.updates.length, updates, 'the previous style remains cached');
-  f.controller.update({ view: 'workspace', decisions: 2 });
+  f.controller.update({ view: 'workspace' });
   assert.equal('style' in f.updates.at(-1), false);
   assert.equal(f.controller.attached, true);
 });
 
 test('invalid initial style keeps startup usable and does not prevent a later valid style', () => {
   const f = fixture();
-  f.controller.update({ view: 'decisions', decisions: 1, style: {} });
+  f.controller.update({ view: 'decisions', style: {} });
   assert.equal('style' in f.updates.at(-1), false);
-  f.controller.update({ view: 'decisions', decisions: 1, style: styleFixture() });
+  f.controller.update({ view: 'decisions', style: styleFixture() });
   assert.deepEqual(f.updates.at(-1).style, styleFixture());
   assert.equal(f.controller.attached, true);
 });
@@ -255,7 +251,7 @@ test('invalid initial style keeps startup usable and does not prevent a later va
 test('failure applying the first style restores web navigation even when state has not changed', () => {
   const f = fixture();
   f.fail();
-  f.controller.update({ view: 'workspace', decisions: 0, style: styleFixture() });
+  f.controller.update({ view: 'workspace', style: styleFixture() });
   assert.equal(f.controller.attached, false);
   assert.equal(f.detached, 1);
   assert.equal(f.broadcasts, 1);
@@ -272,58 +268,41 @@ test('clicks request navigation without selecting a page that a dialog may rejec
   assert.equal(f.messages.length, 2);
 });
 
-test('language changes refresh the latest count and selected page through the real settings function', () => {
+test('language changes refresh the selected page through the real settings function', () => {
   const f = fixture();
-  f.controller.update({ view: 'decisions', decisions: 3 });
+  f.controller.update({ view: 'decisions' });
   const store = { settings: { language: 'en' }, updateSettings(patch) { Object.assign(this.settings, patch); } };
   const context = createWindowHost({ store, macTitlebar: f.controller, process: { platform: 'darwin' },
     Menu: { buildFromTemplate: items => items, setApplicationMenu() {} }, app: { name: 'Agentrix' }, t: text => text });
   f.setLanguage('zh');
   context.updateStoreSettings({ language: 'zh' });
   assert.deepEqual(f.updates.at(-1), { items: [
-    { id: 'decisions', label: '决策', count: 3, selected: true,
-      toolTip: '回到决策 · Ctrl+Shift+D', accessibilityLabel: '决策, 3 件待决定' },
-    { id: 'workspace', label: '工作台', selected: false, toolTip: workspaceTooltip('zh'), accessibilityLabel: '工作台' },
+    { id: 'decisions', label: '总览', selected: true, toolTip: '返回总览 · Ctrl+Shift+G', accessibilityLabel: '返回总览' },
+    { id: 'workspace', label: '工作台', selected: false, toolTip: '工作台', accessibilityLabel: '工作台' },
   ] });
   context.updateStoreSettings({ language: 'zh' });
   assert.equal(f.updates.length, 3);
 });
 
-test('shortcut settings refresh native hints without changing the selected page or count', () => {
-  const store = { settings: { shortcuts: { decisions: 'Alt+D' } }, updateSettings(patch) { Object.assign(this.settings, patch); } };
+test('shortcut settings refresh the overview hint without changing the selected page; the workbench keeps its label', () => {
+  const store = { settings: { shortcuts: { overview: 'Alt+G' } }, updateSettings(patch) { Object.assign(this.settings, patch); } };
   const f = fixture({ getShortcuts: () => store.settings.shortcuts });
-  f.controller.update({ view: 'decisions', decisions: 4 });
-  assert.equal(f.updates.at(-1).items[0].toolTip, 'Back to decisions · Alt+D');
+  f.controller.update({ view: 'decisions' });
+  assert.deepEqual(f.updates.at(-1).items, [overviewItem(true, 'Alt+G'), workspaceItem(false)]);
   const context = createWindowHost({ store, macTitlebar: f.controller, process: { platform: 'darwin' },
     Menu: { buildFromTemplate: items => items, setApplicationMenu() {} }, app: { name: 'Agentrix' }, t: text => text });
-  context.updateStoreSettings({ shortcuts: { decisions: 'Ctrl+Alt+D' } });
-  const item = f.updates.at(-1).items[0];
-  assert.equal(item.toolTip, 'Back to decisions · Ctrl+Alt+D');
-  assert.equal(item.accessibilityLabel, 'Decide, 4 to decide');
-  assert.equal(item.selected, true);
+  context.updateStoreSettings({ shortcuts: { overview: 'Ctrl+Alt+G' } });
+  assert.deepEqual(f.updates.at(-1).items, [overviewItem(true, 'Ctrl+Alt+G'), workspaceItem(false)]);
   assert.equal(f.updates.length, 3);
-  context.updateStoreSettings({ shortcuts: { decisions: 'Ctrl+Alt+D' } });
+  context.updateStoreSettings({ shortcuts: { overview: 'Ctrl+Alt+G' } });
   assert.equal(f.updates.length, 3);
-});
-
-test('the workbench falls back to its label, then uses its overview shortcut when translated', t => {
-  const key = '回到工作台 · {key}', previous = en[key];
-  t.after(() => { if (previous === undefined) delete en[key]; else en[key] = previous; });
-  delete en[key];
-  const f = fixture({ getShortcuts: () => ({ overview: 'Alt+G' }) });
-  assert.equal(f.updates[0].items[1].toolTip, 'Workbench');
-  en[key] = 'Back to workbench · {key}';
-  f.controller.refresh();
-  assert.equal(f.updates.at(-1).items[1].toolTip, 'Back to workbench · Alt+G');
-  f.setLanguage('zh'); f.controller.refresh();
-  assert.equal(f.updates.at(-1).items[1].toolTip, '回到工作台 · Alt+G');
 });
 
 test('closing releases the addon once and ignores queued clicks and subsequent state updates', () => {
   const f = fixture();
   f.window.emit('closed'); f.window.emit('closed');
   f.click('decisions');
-  f.controller.update({ view: 'decisions', decisions: 1 });
+  f.controller.update({ view: 'decisions' });
   f.controller.refresh();
   assert.equal(f.detached, 1);
   assert.equal(f.controller.attached, false);
@@ -337,7 +316,7 @@ test('missing, invalid or failed addons retain web navigation and warn only once
     () => ({ attach() {}, update() { throw new Error('initial update failed'); }, detach() {} })]) {
     const f = fixture({ loadAddon });
     assert.equal(f.controller.attached, false);
-    f.controller.update({ view: 'decisions', decisions: 1 }); f.controller.refresh();
+    f.controller.update({ view: 'decisions' }); f.controller.refresh();
     assert.equal(f.warnings.length, 1);
     assert.match(f.warnings[0], /using web navigation/);
     assert.equal(f.broadcasts, 0);
@@ -347,7 +326,7 @@ test('missing, invalid or failed addons retain web navigation and warn only once
 test('a runtime update failure detaches and broadcasts availability so the web buttons return', () => {
   const f = fixture();
   f.fail();
-  f.controller.update({ view: 'decisions', decisions: 1 });
+  f.controller.update({ view: 'decisions' });
   f.controller.refresh(); f.window.emit('closed'); f.click('decisions');
   assert.equal(f.controller.attached, false);
   assert.equal(f.detached, 1);
@@ -359,7 +338,7 @@ test('a runtime update failure detaches and broadcasts availability so the web b
 test('Windows and Linux never load or attach the macOS binary', () => {
   for (const platform of ['win32', 'linux']) {
     const f = fixture({ platform, loadAddon: () => assert.fail('must not load the addon') });
-    f.controller.update({ view: 'decisions', decisions: 1 }); f.controller.refresh();
+    f.controller.update({ view: 'decisions' }); f.controller.refresh();
     assert.equal(f.controller.attached, false);
     assert.equal(f.window.listenerCount('closed'), 0);
     assert.deepEqual(f.warnings, []);
@@ -565,18 +544,18 @@ test('the compiled binary loads in plain Node and detached operations need no ap
   assert.deepEqual(Object.keys(addon).sort(), ['attach', 'detach', 'update']);
   addon.detach(); addon.detach();
   addon.update({ items: [
-    { id: 'decisions', label: '决策', count: 2, selected: true, toolTip: '回到决策 · Ctrl+Shift+D', accessibilityLabel: '决策, 2 件待决定' },
+    { id: 'decisions', label: '总览', selected: true, toolTip: '返回总览 · Ctrl+Shift+G', accessibilityLabel: '返回总览' },
     { id: 'workspace', label: '工作台', selected: false, toolTip: '工作台', accessibilityLabel: '工作台' },
   ] });
   for (const name of ['toolTip', 'accessibilityLabel']) {
     assert.throws(() => addon.update({ items: [
-      { id: 'decisions', label: '决策', selected: true, [name]: 12 },
+      { id: 'decisions', label: '总览', selected: true, [name]: 12 },
       { id: 'workspace', label: '工作台', selected: false },
     ] }), /optional text metadata/);
   }
   for (const count of [-1, 0.5, NaN, Infinity, '2', Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => addon.update({ items: [
-      { id: 'decisions', label: '决策', count, selected: true },
+      { id: 'decisions', label: '总览', count, selected: true },
       { id: 'workspace', label: '工作台', selected: false },
     ] }), /safe-integer count/);
   }
@@ -589,7 +568,7 @@ test('the native style reader resolves installed families, weights, pixels and m
 }, () => {
   const addon = require(binary), style = styleFixture();
   const items = [
-    { id: 'decisions', label: '决策', selected: false },
+    { id: 'decisions', label: '总览', selected: false },
     { id: 'workspace', label: '工作台', selected: true },
   ];
   addon.detach();
@@ -630,7 +609,7 @@ test('native traffic-light offsets keep a 16 pt gap across accessory origins, zo
   const addon = require(binary);
   addon.detach();
   const items = [
-    { id: 'decisions', label: '决策', count: 0, selected: false },
+    { id: 'decisions', label: '总览', count: 0, selected: false },
     { id: 'workspace', label: '工作台', selected: true },
   ];
   for (const scale of [0.5, 0.8, 1, 1.25, 2]) for (const count of [0, 2, 12345]) for (const pixels of [1, 2]) {
@@ -667,7 +646,7 @@ test('native layout preserves AppKit height, light alignment and frames when sel
   const addon = require(binary);
   addon.detach();
   const items = [
-    { id: 'decisions', label: '决策', count: 0, selected: false },
+    { id: 'decisions', label: '总览', count: 0, selected: false },
     { id: 'workspace', label: '工作台', selected: true },
   ];
   for (const count of [0, 2, 12345]) for (const pixels of [1, 2]) for (const sample of [

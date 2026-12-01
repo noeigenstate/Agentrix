@@ -1,7 +1,10 @@
 const path = require('node:path');
+const fs = require('node:fs');
+const { isUtf8 } = require('node:buffer');
 const { createHash, randomUUID } = require('node:crypto');
 const { stat } = require('node:fs/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
+const { retryFileOperation } = require('../../file-retry.cjs');
 const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
 const roomReads = new Set(['room-timeline', 'room-records', 'room-handback']);
@@ -12,14 +15,28 @@ const LEGACY_IMPORT_VERSION = 3;
 const REPLAY_INTERVAL = 1000;
 const REBUILD_DELAYS = [60_000, 300_000, 1_800_000];
 const waitingWrites = new Set(['accept', 'git', 'ci']);
-const writeWarning = '有些项目记录未能保存。请检查项目目录的写入权限和磁盘空间。';
 const corruptWarning = '项目记录库已损坏。Agentrix 会尝试从备份恢复，请保留现有的记录和备份文件。';
 const recoveredNotice = '项目记录库已恢复，可以继续使用。';
 const recoveryFailed = dir => `项目记录库未能恢复。请保留备份目录（${dir}）和待写文件。Agentrix 会稍后重试。`;
 const replayWarning = (pending, quarantine) => `有些待写的项目记录未能补上。请保留待写目录（${pending}）和隔离目录（${quarantine}）中的文件。`;
+const conflictWarning = quarantine => `有些待写记录与已有项目记录冲突。原文件已移入隔离目录（${quarantine}），请保留以供核对。`;
+const isMemoryConflict = code => code === 'memory.conflicting_record' || code === 'memory.run_already_finalized';
 const controlWarning = '项目记录写入失败。插话或停止请求仍会尝试投递。';
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
 const unavailable = op => Object.hasOwn(readRunOps, op) ? { available: false, [readRunOps[op][1]]: [] } : { available: false, reason: 'memory_unavailable' };
+
+function writeWarning({ code, reason, errcode, syscall } = {}) {
+  const sqlite = Number(errcode) & 255;
+  const windowsRename = process.platform === 'win32' && syscall === 'rename';
+  if ((code ?? reason) === 'memory_db_self_guard') return '源码运行的 Agentrix 已保护此项目的记录库。请用安装版打开此项目。';
+  if ((code ?? reason) === 'memory_unsupported_schema_version') return '当前 Agentrix 无法读取较新版本的项目记录库。请升级 Agentrix。';
+  if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(code)) return '有些项目记录未能保存。记录路径不存在或类型不正确，请确认项目及记录目录可用。';
+  if (['ENOSPC', 'EDQUOT'].includes(code) || sqlite === 13) return '有些项目记录未能保存。磁盘空间或配额不足，请腾出空间后重试。';
+  if (code === 'EROFS') return '有些项目记录未能保存。磁盘为只读，请恢复写入后重试。';
+  if (code === 'EACCES' && !windowsRename || sqlite === 3 || sqlite === 8) return '有些项目记录未能保存。请检查记录目录的写入权限。';
+  if (['EBUSY', 'EPERM', 'EACCES'].includes(code) || sqlite === 5 || sqlite === 6) return '有些项目记录未能保存。记录文件正被占用或系统阻止了写入，请稍后重试。';
+  return '有些项目记录未能保存。请重新打开项目，若仍出现请联系支持。';
+}
 
 function sendMemoryRequest(thread, message) {
   try { thread.postMessage(message); }
@@ -114,7 +131,7 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
       if (!task) return;
       pending.delete(id);
       if (!pending.size) thread.unref();
-      if (error) task.reject(Object.assign(new Error(error.message), { code: error.code }));
+      if (error) task.reject(Object.assign(new Error(error.message), error));
       else task.resolve(result);
     });
     thread.on('error', error => fail(thread, error));
@@ -149,9 +166,9 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
     }
   }
   const flush = (capMs = QUIT_LIMIT) => closing ||= close(capMs);
-  const warnIfOpen = () => { if (!closing) report?.(writeWarning); };
+  const warnIfOpen = cause => { if (!closing) report?.(writeWarning(cause)); };
   const record = (project, cwd, data, folder) => void openProjectMemory(project, 'write', data, cwd, folder).then(result => {
-    if (result.reason && !result.available && !result.spooled) warnIfOpen();
+    if (result.reason && !result.available && !result.spooled) warnIfOpen(result);
   }, warnIfOpen);
   const sync = (project, cwd) => { if (project?.kind === 'local') void openProjectMemory(project, 'git', null, cwd).catch(() => {}); };
   const recordGrade = (grade, project, session) => record(project, session.agentCwd || session.nativeSpec?.cwd || project.path, { entries: [{
@@ -205,6 +222,35 @@ function createMemoryRecovery({ rebuildFromBackup, legacySources, backups, repor
   };
 }
 
+function restoreQuarantinedHandbacks(storage, apply, db, spoolDir) {
+  const dir = storage.quarantinedWrites(spoolDir);
+  let files;
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return false;
+    files = fs.readdirSync(dir, { withFileTypes: true });
+  } catch { return false; }
+  let restored = false;
+  for (const file of files) {
+    if (!file.isFile() || !file.name.endsWith('.json') || !file.name.includes('-memory.conflicting_record-')) continue;
+    const filename = path.join(dir, file.name);
+    try {
+      const bytes = fs.readFileSync(filename);
+      if (!isUtf8(bytes)) continue;
+      const item = JSON.parse(bytes.toString('utf8'));
+      if (item?.version !== 1 || item.op !== 'finalizeRun' || typeof item.id !== 'string' || !item.id || item.id !== item.payload?.id) continue;
+      const { seq, applied } = storage.runInTx(db, () => {
+        const known = storage.rowStatement(db, 'SELECT seq FROM memory_writes WHERE id=?').get(item.id);
+        if (known) return { seq: known.seq, applied: false };
+        apply(db, item.op, { ...item.payload, [storage.replayingHandback]: 'quarantined' });
+        return { seq: storage.rememberWrite(db, item.id), applied: true };
+      });
+      restored ||= applied;
+      storage.archiveWrite(spoolDir, filename, seq);
+    } catch { /* Leave unproven or unavailable records in quarantine. */ }
+  }
+  return restored;
+}
+
 function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report }) {
   const locations = new Map(), verified = new Map(), active = new Map(), warned = new Map();
   function warnReplay(spoolDir, source = path.join(spoolDir, 'pending-writes'), reasons = ['recovery']) {
@@ -212,7 +258,9 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     const known = warned.get(spoolDir), next = [...reasons].filter(reason => !known.has(reason));
     if (!next.length) return;
     for (const reason of next) known.add(reason);
-    report(replayWarning(source, storage.quarantinedWrites(spoolDir)));
+    const quarantine = storage.quarantinedWrites(spoolDir);
+    if (next.some(isMemoryConflict)) report(conflictWarning(quarantine));
+    if (next.some(reason => !isMemoryConflict(reason))) report(replayWarning(source, quarantine));
   }
   const recovery = createMemoryRecovery({ rebuildFromBackup, legacySources, backups, report, warnReplay });
   function locate(scope) {
@@ -261,11 +309,15 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
 
   function replay({ db, spoolDir }) {
     const result = storage.drainSpool(db, spoolDir, applySpoolOperation.bind(null, db));
-    if (result.applied) backups.markDirty(db.dbPath);
     if (result.corrupt || result.replaced) Object.assign(db, { available: false, reason: result.corrupt ? 'memory_db_corrupt' : 'memory_db_replaced' });
+    if (result.applied) backups.markDirty(db.dbPath);
     const reasons = [...(result.quarantineReasons ?? []), ...(result.unreadable ? ['unreadable'] : [])];
     if (reasons.length) warnReplay(spoolDir, result.orphanedFailed ? storage.recoveryOrphans(spoolDir) : undefined, reasons);
     return result;
+  }
+
+  function recoverHandbacks({ db, spoolDir, fresh }) {
+    if (fresh && db.available && restoreQuarantinedHandbacks(storage, applySpoolOperation, db, spoolDir)) backups.markDirty(db.dbPath);
   }
 
   function sweep(onOpen) {
@@ -276,11 +328,12 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
       try {
         const opened = open(scope, location);
         if (queued && opened.db.available) replay(opened);
+        recoverHandbacks(opened);
         if (opened.fresh && opened.db.available) onOpen?.(opened.db, scope, location);
       } catch { /* The files remain available for another attempt. */ }
     }
   }
-  return { open, replay, sweep };
+  return { open, replay, recoverHandbacks, sweep };
 }
 
 function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data) {
@@ -295,7 +348,7 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
   if (!actions.length) return { available: db.available, ...counts };
   const batch = actions.map(({ op, args }) => ({ op, payload: { at, id: randomUUID(), args }, file: null, seq: null }));
   const spool = () => {
-    for (const action of batch) action.file ??= storage.spoolWrite(spoolDir, action.op, action.payload, action.payload.id);
+    for (const action of batch) action.file ??= retryFileOperation(() => storage.spoolWrite(spoolDir, action.op, action.payload, action.payload.id));
   };
   if (!db.available) {
     spool();
@@ -313,7 +366,7 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
       for (const action of batch) action.seq = storage.rememberWrite(db, action.payload.id);
     });
   } catch (error) {
-    if (!storage.isStorageError(error) && error.code !== 'memory.run_link_pending') throw error;
+    if (!storage.isStorageError(error) && !isMemoryConflict(error.code) && error.code !== 'memory.run_link_pending') throw error;
     const reason = storage.isCorruption(error) ? 'memory_db_corrupt' : error.code === 'memory.db_replaced' ? 'memory_db_replaced' : 'memory_write_spooled';
     if (reason !== 'memory_write_spooled') Object.assign(db, { available: false, reason });
     spool();
@@ -396,7 +449,7 @@ function createMemoryOperations(userData, modules, report) {
   const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
   const gitSync = createGitSync(backups);
   const imports = createLegacyImports(userData, modules, backups);
-  const { open, replay, sweep } = createMemoryScopeResolver({
+  const { open, replay, recoverHandbacks, sweep } = createMemoryScopeResolver({
     userData, storage, dbs, backups, rebuildFromBackup, legacySources: imports.sources, applySpoolOperation, report,
   });
   const retry = setInterval(() => sweep((db, scope, location) => imports.refresh(db, scope, location, true)), REPLAY_INTERVAL);
@@ -436,6 +489,7 @@ function createMemoryOperations(userData, modules, report) {
       if (waits) storage.waitForMemoryWrite(db, () => replay(opened));
       else replay(opened);
     }
+    if (op !== 'control-fact') recoverHandbacks(opened);
     const legacy = db.available && (opening || readRun) ? imports.refresh(db, scope, location, opening) : null;
     if (op === 'write') {
       const result = writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data);
@@ -488,7 +542,8 @@ if (!isMainThread && workerData?.memoryHost) {
   parentPort.on('message', async ({ id, op, data, scope }) => {
     try { parentPort.postMessage({ id, result: await operate(op, data, scope) }); }
     catch (error) {
-      parentPort.postMessage({ id, error: { code: error.code, message: error.code === 'owner_evidence_required' ? error.message : '协作记忆操作未能完成。' } });
+      const { code, errcode, syscall } = error;
+      parentPort.postMessage({ id, error: { code, errcode, syscall, message: code === 'owner_evidence_required' ? error.message : '协作记忆操作未能完成。' } });
     }
   });
 }

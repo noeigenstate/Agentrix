@@ -20,10 +20,14 @@ type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeak
 export type RunItem = { kind: 'run'; key: string; at: number | null; runId: string; seat: string | null; dispatch: Of<'dispatch'> | null; lead: RoomAgentSpeaker | null;
   question: Said<'role-question'> | null; handback: Said<'handback'> | null; speaker: RoomAgentSpeaker | null; others: number; current: boolean };
 export type TalkItem = { kind: 'talk'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker; talks: Of<'role-talk'>[] };
-export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null };
+// to: the seats the owner's message went to (null for a run main named whose seat is not in the room's entries); images and imagesOmitted as the record keeps them.
+export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null;
+  to: Array<string | null>; images: string[]; imagesOmitted: boolean };
 export type LiveItem = RunItem | TalkItem | SayItem;
 
 export const paneKey = (projectId: string, terminalId: string) => JSON.stringify([projectId, terminalId]);
+// Main names a record of the room by its message as `<segment>:room:<message>` and a live entry by the message alone; both are the same entry.
+export const roomKey = (id: string) => { const at = id.lastIndexOf(':room:'); return at < 0 ? id : id.slice(at + ':room:'.length); };
 const usable = (entry: unknown): entry is LiveEntry => !!entry && typeof (entry as LiveEntry).id === 'string' && Array.isArray((entry as LiveEntry).blocks)
   && !!(entry as LiveEntry).speaker && typeof (entry as LiveEntry).speaker === 'object';
 
@@ -96,15 +100,26 @@ function talkItems(entries: readonly LiveEntry[]): TalkItem[] {
   return items;
 }
 
-// What a role or the owner said in the room in words: the lead's own words are its conversation's, and a record of tool steps alone says nothing.
+// What a role or the owner said in the room in words and pictures: the lead's own words are its conversation's, and a record of tool steps alone says nothing.
 function sayItems(entries: readonly LiveEntry[]): SayItem[] {
   const at = new Map(entries.map(entry => [entry.id, entry.at]));
+  const seats = new Map(entries.flatMap(entry => { const block = liveBlock(entry); return block?.kind === 'dispatch' ? [[block.runId, block.seat] as const] : []; }));
   return entries.flatMap(entry => {
-    const text = words(entry), speaker = entry.speaker;
-    if (!text || liveBlock(entry) || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
+    const text = words(entry), speaker = entry.speaker, pictures = entry.blocks.flatMap(block => block.kind === 'images' ? block.items.map(item => item.src) : []);
+    const imagesOmitted = !pictures.length && entry.blocks.some(block => block.kind === 'images' && block.omitted);
+    if (!text && !pictures.length && !imagesOmitted || liveBlock(entry) || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
     const replyTo = entry.replyTo ? { ...entry.replyTo, at: at.get(entry.replyTo.entryId) ?? entry.at } : null;
-    return [{ kind: 'say' as const, key: entry.id, at: entry.at, speaker, text, replyTo }];
+    const to = (entry.targets ?? []).map(target => 'seat' in target ? target.seat : seats.get(target.runId) ?? null);
+    return [{ kind: 'say' as const, key: entry.id, at: entry.at, speaker, text, replyTo, to, images: pictures, imagesOmitted }];
   });
+}
+
+// The owner's messages this window sent and still draws as its own bubbles (with their receipts and pictures): the room's copy of one is left out. Before
+// main answers, the bubble has no message id yet, and the room's copy is the owner's record with the same words.
+export function withoutSent(items: readonly LiveItem[], sent: ReadonlyArray<{ messageId: string | null; text: string }>): LiveItem[] {
+  if (!sent.length) return [...items];
+  const ids = new Set(sent.flatMap(message => message.messageId ? [message.messageId] : [])), sending = new Set(sent.flatMap(message => message.messageId ? [] : [message.text]));
+  return items.filter(item => item.kind !== 'say' || item.speaker.kind !== 'owner' || !ids.has(roomKey(item.key)) && !sending.has(item.text));
 }
 
 // Every item of a pane, in time order (one with no time last).

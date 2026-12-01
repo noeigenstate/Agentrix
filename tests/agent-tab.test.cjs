@@ -1,7 +1,5 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { elements } = require('./helpers/renderer-fixtures.cjs');
-const { explorerView } = require('./helpers/explorer-view.cjs');
 const { identifiers } = require('./helpers/source-structure.cjs');
 const fixture = require('./fixtures/team-seats.json');
 const { callSeatRole, roleGroups, routeVerdict } = require('../src/features/agents/routing-seats.ts');
@@ -49,11 +47,221 @@ test('inferred seats only check dispatch declarations against recorded model fac
   assert.equal(routeVerdict(row('lookup', 'researcher', 'haiku', { ...lookup, declared: { model: 'sonnet' } }), info), 'mismatch');
 });
 
-test('the collapsed rail keeps its original tab buttons and the narrow popover owns its split toggle', t => {
-  const { render } = explorerView(t);
-  const rail = render({ collapsed: true }).find(node => node.props.className === 'explorer-rail');
-  assert.deepEqual(elements(rail.props.children).filter(node => node.type === 'button').map(node => node.props['aria-label']),
-    ['Agent', '资源管理器', 'Git 历史']);
+test('the subagent chip keeps no file call or tab scope of its own', () => {
   assert.deepEqual(identifiers('src/features/agents/SubagentChip.tsx', ['callFile', 'AgentTabScope']), []);
   // The row click and popover closure are exercised in subagent-pane.test.cjs.
+});
+
+// ---- the member directory (conductor mode) --------------------------------------------------------------------------------------------
+// TeamDirectory and AgentSidebar are compiled here on small slot hooks (state kept by call order, effects run at once), so a click's state
+// change shows on the next render without Electron. The window records the @ events and every bridge member the directory touches.
+const React = require('react');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const ts = require('typescript');
+const { renderToStaticMarkup } = require('react-dom/server');
+
+const slots = [];
+let cursor = 0;
+const hooks = {
+  ...React,
+  useState: initial => {
+    const at = cursor++;
+    if (!(at in slots)) slots[at] = typeof initial === 'function' ? initial() : initial;
+    return [slots[at], value => { slots[at] = typeof value === 'function' ? value(slots[at]) : value; }];
+  },
+  useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useRef: current => ({ current }), useMemo: make => make(),
+  useCallback: callback => callback, useEffect: run => { run(); }, useLayoutEffect() {},
+};
+const compiled = new Map();
+const resolveFrom = (from, name) => [name, `${name}.ts`, `${name}.tsx`].map(candidate => path.resolve(path.dirname(from), candidate))
+  .find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+function load(filename) {
+  if (compiled.has(filename)) return compiled.get(filename).exports;
+  const mod = new Module(filename, module);
+  mod.filename = filename; mod.paths = Module._nodeModulePaths(path.dirname(filename));
+  compiled.set(filename, mod);
+  const original = mod.require.bind(mod);
+  mod.require = name => {
+    if (name === 'react') return hooks;
+    if (name.endsWith('.css')) return {};
+    if (name.endsWith('.json')) return original(name);
+    if (name === '@phosphor-icons/react') return new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
+    return name.startsWith('.') ? load(resolveFrom(filename, name)) : original(name);
+  };
+  const options = { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, esModuleInterop: true };
+  mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: options }).outputText, filename);
+  return mod.exports;
+}
+const source = relative => load(path.join(__dirname, '../src', relative));
+const deep = node => Array.isArray(node) ? node.flatMap(deep) : React.isValidElement(node)
+  ? [node, ...(typeof node.type === 'function' ? deep(node.type(node.props)) : deep(node.props.children))] : [];
+// Every promise the stubs hand out is kept; the code under test chains one step on each as it receives it, so awaiting them all
+// after an action lets those steps (the routing read, the room's answer) land before the test looks.
+const pending = [];
+const handed = promise => { pending.push(promise); return promise; };
+const settled = () => Promise.all(pending.splice(0));
+
+const events = [], touched = new Set();
+let seats = null;
+function stubWindow(t) {
+  const previous = ['window', 'document'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  const bridge = { routingSeats: () => handed(Promise.resolve(seats)), onRouting: () => () => {}, stopAgent: () => Promise.resolve({ ok: true }) };
+  const agentrix = new Proxy(bridge, { get: (target, name) => { touched.add(name); return target[name]; } });
+  const listen = { addEventListener() {}, removeEventListener() {} };
+  const dispatchEvent = event => { events.push(event); return true; };
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { agentrix, ...listen, dispatchEvent } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: {}, lang: '' }, ...listen } });
+  t.after(() => { for (const [name, value] of previous) if (value) Object.defineProperty(globalThis, name, value); else delete globalThis[name]; });
+  source('shared/i18n.ts').applyLanguage('zh');
+}
+
+const role = (id, name, enabled = true) => ({ id, name, source: 'custom', kind: 'member', enabled, duty: '', detail: '', outputs: '' });
+const roster = [role('lead', '总指挥'), role('product', '产品'), role('frontend', '前端'), role('designer', '设计师'), role('backend', '后端'), role('qa', '测试')];
+const team = (patch = {}) => ({
+  conductor: true, lead: 'lead', currentRoles: null, catalog: [], effective: {}, routing: { state: 'trusted' }, roles: [...roster, role('off', '停用', false)],
+  current: { product: { model: 'claude-sonnet-5-5', effort: 'high' }, frontend: { model: 'gpt-6.1-sol', effort: 'high', fast: true } }, ...patch,
+});
+const started = Date.now() - 60_000;
+const task = (id, seat, patch = {}) => ({ id, state: 'running', role: '执行', title: `Task ${id}`, startedAt: started, endedAt: null, viewable: true,
+  hidden: false, seat, seatSource: 'declared', expected: null, ...patch });
+const modelCall = (model, items, agent = 'Claude Code') => ({ agent, provider: agent === 'Codex' ? 'OpenAI' : 'Anthropic', model, effort: 'high', fast: true,
+  preparing: 0, running: 0, reviewing: 0, tasks: [], rate: { samples: 2, outputTokens: 1000, activeMs: 10_000 }, items });
+const workTerminal = calls => ({ id: 't1', title: '终端 1', agent: 'claude', cliActive: false, prompts: [], agentUsage: { calls } });
+const workCalls = (extra = []) => [
+  modelCall('gpt-6.1-sol', [task('dispatch:f1', 'frontend', { awaiting: 'owner', title: '请选择成员行样式' })], 'Codex'),
+  modelCall('claude-sonnet-5-5', [task('dispatch:d1', 'designer', { title: '绘制成员目录' }),
+    task('dispatch:old', 'legacy', { offTeam: true, seatName: '旧角色', title: '旧任务' })]),
+  modelCall('claude-sonnet-5-5', [task('dispatch:b1', 'backend', { state: 'done', endedAt: Date.now() - 150_000, title: '修复记录保存' }), ...extra]),
+];
+
+// A directory for one project, rendered once so the routing read lands, then as the owner sees it.
+async function directory(t, projectId, calls) {
+  stubWindow(t);
+  seats ??= team();
+  slots.length = 0;
+  const { TeamDirectory } = source('features/agents/TeamDirectory.tsx');
+  const state = { terminals: [workTerminal(calls)], previewOpen: false, shown: 0, allow: true };
+  const element = () => React.createElement(TeamDirectory, { project: { id: projectId, name: 'Agentrix', terminals: state.terminals }, lead: state.terminals[0],
+    previewOpen: state.previewOpen, onShowRoom: () => handed((async () => { state.shown++; return state.allow; })()) });
+  const nodes = () => { cursor = 0; return deep(element()); };
+  const html = () => { cursor = 0; return renderToStaticMarkup(element()); };
+  nodes(); await settled();
+  const button = label => nodes().find(node => node.type === 'button' && String(node.props['aria-label'] ?? '').startsWith(label));
+  const room = () => nodes().find(node => node.type === 'button' && node.props.className === 'team-room');
+  return { state, nodes, html, button, room };
+}
+const names = html => [...html.matchAll(/team-member-name">([^<]+)</g)].map(match => match[1]);
+const mentions = () => events.filter(event => event.type === 'agentrix:room-mention').map(event => event.detail);
+
+test('the directory pins the group chat, leads with the Orchestrator and sorts every member by what needs the owner', async t => {
+  const view = await directory(t, 'sort', workCalls()), html = view.html();
+  assert.ok(html.indexOf('class="team-room"') < html.indexOf('团队成员'), 'the group chat comes before the members');
+  assert.match(html, /aria-current="page"/, 'the room is on screen: no preview, no split');
+  assert.ok(html.includes('团队成员 (6)'), 'the Orchestrator and the five enabled members; the disabled role and the temporary one are not counted');
+  assert.deepEqual(names(html), ['项目群聊', '总指挥', '前端', '设计师', '产品', '后端', '测试', '旧角色']);
+  assert.match(html, /旧角色<\/b><span class="team-member-tag">临时</, 'a call outside the team is a temporary member at the end');
+
+  const { directoryMembers } = source('features/agents/team-directory.ts');
+  const row = (seat, item = {}) => ({ terminalId: 't1', number: 1, call: modelCall('claude-sonnet-5-5', []), item: task(`dispatch:${seat}`, seat, item) });
+  const done = (seat, failure) => row(seat, { state: 'done', endedAt: 5, failure });
+  const members = directoryMembers({ roles: ['a', 'b', 'c', 'd'].map(id => role(id, id.toUpperCase())), t: text => text,
+    active: [row('b')], finished: [done('c', { reason: 'error', exitCode: 1 }), done('d', null)], unread: seat => seat !== 'a' });
+  assert.deepEqual(members.map(member => [member.seat, member.status, member.unread]),
+    [['b', 'working', false], ['c', 'failed', true], ['d', 'idle', true], ['a', 'idle', false]], 'working or failed, then unread, then idle in routing order');
+});
+
+test('a card shows avatar, name, one indicator and one line, with speed and settings only in its tooltip', async t => {
+  const view = await directory(t, 'card', workCalls()), html = view.html();
+  const face = html.replace(/<[^>]*>/g, '|');
+  for (const hidden of ['token/s', 'high', '快速', '普通', 'Ultracode', 'OpenAI', 'Anthropic']) assert.ok(!face.includes(hidden), `${hidden} is not on a card's face`);
+  const frontend = view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith('前端'));
+  assert.match(frontend.props.title, /GPT-6\.1-Sol · high · 快速 · OpenAI\n100 token\/s/, 'the tooltip keeps the model, effort, mode, service and speed');
+  const cards = view.nodes().filter(node => node.type === 'button' && node.props.className === 'team-member-main');
+  assert.equal(cards.length, 7, 'one card for the Orchestrator and each member');
+  for (const card of cards) {
+    assert.deepEqual(React.Children.toArray(card.props.children).map(child => child.props.className), ['team-member-avatar', 'team-member-line', 'team-member-preview']);
+  }
+  assert.match(html, /前端<\/b><span class="team-member-indicator"><span class="team-member-badge">等你确认<\/span>/, 'waiting for the owner: the badge');
+  assert.match(html, /产品<\/b><span class="team-member-indicator"><\/span><\/span><span class="team-member-preview">待命 · Sonnet 5\.5</, 'idle: its seat model');
+  assert.match(html, /后端<\/b><span class="team-member-indicator"><time>2 分钟前<\/time>/, 'a past reply: when it came');
+  assert.match(html, /设计师<\/b><span class="team-member-indicator"><time>[\d:]+<\/time><\/span><\/span><span class="team-member-preview">绘制成员目录</);
+  assert.match(html, /总指挥<\/b>[^]*?未启动/, 'the Orchestrator of a terminal with no CLI says so');
+});
+
+test('working members open their split, idle members ask for an @, and the group chat clears it', async t => {
+  const splits = source('features/agents/subagent-splits.ts'), view = await directory(t, 'click', workCalls());
+  events.length = 0;
+  view.button('设计师').props.onClick();
+  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:d1' }], 'a working member opens its split');
+  assert.equal(view.room().props['aria-current'], undefined, 'with a split open the group chat is not the current view');
+  view.button('产品').props.onClick(); await settled();
+  assert.deepEqual(mentions(), [{ projectId: 'click', action: 'add', seat: 'product' }], 'an idle member asks for an @; nothing is sent');
+  view.button('在房间里 @ 产品').props.onClick(); await settled();
+  assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'toggle', seat: 'product' }, 'the hover @ toggles it');
+  assert.equal(view.state.shown, 0, 'no preview open: the room is not asked for');
+  view.room().props.onClick(); await settled();
+  assert.deepEqual([splits.getSplits(), mentions().at(-1), view.state.shown], [[], { projectId: 'click', action: 'clear' }, 1],
+    'the group chat closes the splits and clears the @');
+  view.button('总指挥').props.onClick(); await settled();
+  assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'clear' });
+
+  view.state.previewOpen = true; view.state.allow = false; events.length = 0;
+  view.button('产品').props.onClick(); await settled();
+  assert.deepEqual([view.state.shown, mentions()], [3, []], 'an open preview is closed first, and a refused close sends no @');
+  view.state.allow = true;
+  view.button('产品').props.onClick(); await settled();
+  assert.deepEqual(mentions(), [{ projectId: 'click', action: 'add', seat: 'product' }]);
+});
+
+test('parallel work unfolds under its card, and unread marks stay in the window', async t => {
+  const splits = source('features/agents/subagent-splits.ts');
+  const calls = workCalls([task('dispatch:d2', 'designer', { awaiting: 'owner', title: '核对键盘操作' })]);
+  const view = await directory(t, 'unread', calls);
+  assert.match(view.html(), /设计师<\/b><span class="team-member-count">×2<\/span>/, 'two calls of one role: ×2');
+  view.button('设计师').props.onClick();
+  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:d2' }], 'the one call waiting for the owner opens with the first click');
+  const rows = deep(view.nodes().find(node => node.type === 'ul' && node.props.className === 'team-member-tasks')).filter(node => node.type === 'button');
+  assert.deepEqual(rows.map(node => node.props.title), ['绘制成员目录', '核对键盘操作'], 'the calls unfold under the card');
+  rows[0].props.onClick();
+  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:d1' }], 'each line opens its own split');
+  splits.closeSplit('t1', 'dispatch:d1');
+
+  // A reply finished after the directory first saw the project: a red dot, sorted above idle members, gone once looked at.
+  calls[2].items.push(task('dispatch:b2', 'backend', { state: 'done', endedAt: Date.now() + 1000, title: '已修复记录保存' }));
+  assert.match(view.html(), /后端<\/b><span class="team-member-indicator"><i class="team-member-unread"/);
+  assert.ok(names(view.html()).indexOf('后端') < names(view.html()).indexOf('产品'));
+  view.button('后端').props.onClick();
+  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:b2' }], 'the reply opens in its split');
+  splits.closeSplit('t1', 'dispatch:b2');
+  assert.doesNotMatch(view.html(), /team-member-unread/);
+  assert.deepEqual([...touched].filter(name => !['routingSeats', 'onRouting'].includes(name)), [], 'no unread count or notice reaches the main process');
+  for (const file of ['src/features/agents/TeamDirectory.tsx', 'src/features/agents/team-directory.ts']) {
+    assert.deepEqual(identifiers(file, ['acknowledge', 'notifyDecision', 'markComplete', 'writeTerminal', 'sendToAgent']), [], file);
+  }
+});
+
+test('a single model keeps the detailed view, and 团队与模型 opens the routing dialog', async t => {
+  stubWindow(t);
+  const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), { MainModelGroup } = source('features/agents/MainModel.tsx');
+  const { CallsCard } = source('features/agents/AgentCalls.tsx');
+  const panel = project => { let given; cursor = 0; slots.length = 0; AgentSidebar({ project, children: agent => { given = agent; return null; } }); return given.panel; };
+  const single = { id: 'single', name: 'Agentrix', terminals: [workTerminal(workCalls())] }, conductor = { ...single, id: 'team' };
+  seats = team({ conductor: false });
+  panel(single); await settled();
+  assert.deepEqual(panel(single).props.children.map(node => node.type), [MainModelGroup, CallsCard], 'no team: the Orchestrator block and the calls by model');
+  seats = team({ routing: { state: 'pending' } });
+  panel(conductor); await settled();
+  assert.equal(panel(conductor).type, React.Suspense, 'a team: the member directory, loaded on first use');
+  assert.deepEqual(identifiers('src/features/agents/SubagentChip.tsx', ['TeamDirectory']), [], 'the narrow chip keeps its own list');
+
+  const view = await directory(t, 'team', workCalls());
+  events.length = 0;
+  const button = view.button('团队与模型');
+  assert.equal(button.props['aria-label'], '团队与模型 · 路由文件待确认', 'a routing file waiting for confirmation is marked');
+  assert.ok(deep(button).some(node => node.props?.className === 'team-config-dot'));
+  button.props.onClick();
+  assert.deepEqual(events.map(event => [event.type, event.detail]), [['agentrix:open-seats', { projectId: 'team', terminalId: 't1' }]]);
+  seats = team();
 });

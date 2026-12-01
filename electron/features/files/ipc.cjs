@@ -6,13 +6,20 @@ const { resolveTerminalLink, resolveRevealPath } = require('../../terminal-links
 const { previewLocation, failure, SSH_OUTSIDE } = require('./preview-location.cjs');
 const { isPageFile } = require('./file-kind.cjs');
 const { editorPath } = require('./editor-guard.cjs');
+const { downloadRemoteFile, enrichRemoteDirectory } = require('./remote-files.cjs');
 
-function registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell, getActiveFileTree, setActiveFileTree, setActiveTerminal, send }) {
+function registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell, dialog, app, getWindow, getActiveFileTree, setActiveFileTree, setActiveTerminal, send }) {
   const fileSaves = new Set();
   let fileProgress = null;
-  handle('project:directory', (id, relativePath = '', offset = 0) => {
+  handle('project:directory', async (id, relativePath = '', offset = 0) => {
     const project = findProject(id);
-    return project.kind === 'ssh' ? remoteFor(id).request('directory', { path: relativePath, offset }) : listDirectory(project, relativePath, offset);
+    if (project.kind !== 'ssh') return listDirectory(project, relativePath, offset);
+    const remote = remoteFor(id);
+    return enrichRemoteDirectory(remote, await remote.request('directory', { path: relativePath, offset }));
+  });
+  handle('project:download-entry', (id, relativePath) => {
+    const project = findProject(id);
+    return downloadRemoteFile({ project, relativePath, remote: project.kind === 'ssh' ? remoteFor(id) : null, dialog, app, getWindow });
   });
   handle('project:findFiles', (projectId, query) => findFiles(findProject(projectId), query));
   handle('project:create-entry', (id, directory, name, kind) => fileOperations.create(findProject(id), directory, name, kind));

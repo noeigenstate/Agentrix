@@ -1,6 +1,4 @@
 const DEFAULT_SHORTCUTS = require('../shortcuts.json');
-const { en } = require('../i18n.cjs');
-const WORKSPACE_TOOLTIP = '回到工作台 · {key}';
 const PNG_PREFIX = 'data:image/png;base64,';
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 // macOS window buttons are 14pt tall.
@@ -63,7 +61,7 @@ function titlebarStyle(value) {
 function registerMacTitlebar({ window, t, send, broadcast, getShortcuts = () => ({}), platform = process.platform,
   loadAddon = () => require('../../native/mac-titlebar/build/Release/mac_titlebar.node'), warn = console.warn }) {
   let addon, attached = false, warned = false, rendered, style, styleKey, renderedStyle;
-  let state = { view: 'workspace', decisions: 0 }, inset = 0;
+  let view = 'workspace', inset = 0;
 
   function warnOnce(error) {
     if (warned) return;
@@ -80,14 +78,12 @@ function registerMacTitlebar({ window, t, send, broadcast, getShortcuts = () => 
 
   function updateNative() {
     const shortcuts = { ...DEFAULT_SHORTCUTS, ...getShortcuts() };
-    const decisionsLabel = t('决策'), workspaceLabel = t('工作台');
+    // The 'decisions' id is the overview page's IPC name (the grid of every project); it has no count and no badge.
+    const overviewLabel = t('总览'), workspaceLabel = t('工作台');
     const items = [
-      { id: 'decisions', label: decisionsLabel, count: state.decisions, selected: state.view === 'decisions',
-        toolTip: t('回到决策 · {key}', { key: shortcuts.decisions }),
-        accessibilityLabel: `${decisionsLabel}, ${t('{count} 件待决定', { count: state.decisions })}` },
-      { id: 'workspace', label: workspaceLabel, selected: state.view === 'workspace',
-        toolTip: en[WORKSPACE_TOOLTIP] ? t(WORKSPACE_TOOLTIP, { key: shortcuts.overview }) : workspaceLabel,
-        accessibilityLabel: workspaceLabel },
+      { id: 'decisions', label: overviewLabel, selected: view === 'decisions',
+        toolTip: t('返回总览 · {key}', { key: shortcuts.overview }), accessibilityLabel: t('返回总览') },
+      { id: 'workspace', label: workspaceLabel, selected: view === 'workspace', toolTip: workspaceLabel, accessibilityLabel: workspaceLabel },
     ];
     const next = JSON.stringify(items);
     if (next === rendered && style === renderedStyle) return;
@@ -113,9 +109,8 @@ function registerMacTitlebar({ window, t, send, broadcast, getShortcuts = () => 
   const controller = {
     get attached() { return attached; },
     update(value) {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || !['workspace', 'decisions'].includes(value.view)
-        || !Number.isSafeInteger(value.decisions) || value.decisions < 0) return;
-      state = { view: value.view, decisions: value.decisions };
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !['workspace', 'decisions'].includes(value.view)) return;
+      view = value.view;
       const candidate = titlebarStyle(value.style);
       if (candidate) {
         const key = JSON.stringify(candidate);

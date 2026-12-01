@@ -33,6 +33,7 @@ const { createHookServer } = require('./features/terminal-events/hook-server.cjs
 const { createHookIngest } = require('./features/terminal-events/hook-ingest.cjs');
 const { terminalHooks, reportHookChannel, startHookLaunch } = require('./features/terminal-events/hook-channel.cjs');
 const { createNativeHost } = require('./features/native-session/host.cjs');
+const { createCiWatch } = require('./features/ci-watch/index.cjs');
 const { createNativeSessions, createNativeUsage } = require('./features/native-session/index.cjs');
 const { createHostInputs } = require('./features/native-session/host-inputs.cjs');
 const { createProjectAccounts } = require('./features/native-session/project-accounts.cjs');
@@ -324,6 +325,10 @@ host.readLeadRoles = async (...args) => {
 Object.assign(host, createClaudeActivity(host), createSwitchHost(host), createHostInputs(host), createDispatchIntake(host));
 Object.assign(host, createTerminalRoleNotices(host));
 Object.assign(host, createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host));
+// A conductor lead's background CI watch reads GitHub through project memory and wakes the pane's lead once.
+host.ciWatch = createCiWatch({ report,
+  syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd),
+  wakeLead: (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice) });
 const { initializeNativeSessions, registerUnavailableNative, tellMode, tellRemoteRouting, takeModeNote } = host;
 const { onEvent, callsOf, dispatchedOnly, resolveIntervention } = host;
 const { firstLooksSettled, remoteFor, localShell, restoreTerminal, startTerminal, disposeTerminal, cleanupTerminalFiles } = host;
@@ -494,10 +499,10 @@ if (!app.requestSingleInstanceLock()) {
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
       workerTerminals, registerAgentsIpc, agents, shell, sessions, findProject, dashboard, readingHistory, listAgentCommands, interventions,
       registerSshIpc, getSSHInfo, sshAuth, startTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
-      allowEditorClose, liveTerminalCount, registerFilesIpc, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
+      allowEditorClose, liveTerminalCount, registerFilesIpc: deps => registerFilesIpc({ ...deps, dialog, app, getWindow: () => window }), remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls, publicState, projectImageAuto, fs, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
-      projectAccounts, codexAccounts, clearDispatchAccount, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
+      projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, Notification, path, root, showWindow, saveDialogOptions,
       saveTarget, launchPlans, adapterOf, folderHistory, launchCommand, registerTerminalIpc, nativeSpecs, claudeConfigDir, writeFileAtomic,
       handoffFile, disposeTerminal, scheduleState, applyActivity, pollAfterSubmission, roleNoticeSender: host.roleNoticeSender,
@@ -550,7 +555,7 @@ registerQuit({
   app, platform: process.platform, showWindow, requestQuit, disposeDispatchInbox, projectAccounts, codexAccounts, claudeAccounts,
   report: error => { console.error('Shutdown cleanup:', error); report(error); },
   disposeClaudeAccounts, sessions, disposeTerminal, workerTerminals, cleanupAskpass, fs, path, retryFileOperation, dashboard,
-  checkpointTerminalRoles: host.checkpointTerminalRoles,
+  checkpointTerminalRoles: host.checkpointTerminalRoles, ciWatch: host.ciWatch,
   flushRestore: () => store?.flushRestore(),
   flushRooms: rooms.flush,
   flushMemory: memory.flush,

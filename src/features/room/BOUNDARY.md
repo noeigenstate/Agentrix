@@ -10,13 +10,13 @@ What the history draws, the live items leave to it (`room-shown.ts`), so one thi
 
 ## Interface
 - `RoomHistory` (`src/features/room/RoomHistory.tsx`) — the earlier segments of one pane above its current conversation, given the pane's project, terminal, session and scroll; the reading view and the native session view mount it at the top of their scroll; the file also exports `RoomGroups`, the drawing of given history groups
-- `RoomLiveSource` (`src/features/room/RoomLive.tsx`) — draws nothing itself: hands a pane's live room items to its view as the feed's `inserts` (`onInserts`); both conversation views mount it once beside their feed
+- `RoomLiveSource` (`src/features/room/RoomLive.tsx`) — draws nothing itself: hands a pane's live room items to its view as the feed's `inserts` (`onInserts`), with the owner's messages to members this window sent as its own bubbles (whom they went to, receipts, pictures) in place of the room's copy; both conversation views mount it once beside their feed
 
 ## May import
 - `src/shared/**`
 - `electron/features/cli-adapters/registry.mjs` (CLI labels for a switch line whose model main did not verify)
 - `src/features/reading/ConversationFeed.tsx` (the feed and its decorations)
-- `src/features/reading/feed-parts.ts` (TimelineStep, AgentMark, UserImages and ReplyQuote: the parts a room item is drawn with)
+- `src/features/reading/feed-parts.ts` (TimelineStep, AgentMark, UserImages, UserMessage, RoomTo and ReplyQuote: the parts a room item is drawn with; roomSent, watchRoomSent and withRoomSent: the owner's bubbles sent from this window)
 - `src/features/agents/subagent-splits.ts` (a dispatch line or a question opens the role's split, as the Agent tab does)
 
 ## Invariants

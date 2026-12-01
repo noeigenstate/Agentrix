@@ -894,6 +894,8 @@ for (const agent of ['claude', 'codex']) {
       './useMentions': { useMentions: options => { mention = options; return { open: false, keys: () => false }; } },
     });
     h.edit('@src'); assert.equal(mention.disabled, false);
+    // The team list's clear shows the newest message (the hook's requests: tests/room-mentions.test.cjs).
+    assert.equal(typeof mention.reveal, 'function'); assert.doesNotThrow(() => mention.reveal());
     mention.edit('@src/main.ts '); h.render(); assert.equal(h.node.value, '@src/main.ts ');
     const quote = elements(h.tree()).find(element => element.props.value?.quote).props.value.quote;
     assert.equal(quote.disabled, null); quote.pick(agent, 'earlier reply'); h.render();
@@ -904,19 +906,18 @@ for (const agent of ['claude', 'codex']) {
 
   test(agent + ': @ a member goes to main’s room at once while the lead works, never to the terminal; a refusal brings back the words, the mark and the quote', async t => {
     let mention, answer = { ok: true, value: { messageId: 'm1', deliveries: [{ target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' }] } };
-    const h = workingComposerHarness(t, agent, { './useMentions': { useMentions: options => { mention = options; return { open: false, keys: () => false }; } },
-      './PendingPromptEntries': { withRoomSent: (inserts, messages) => [...inserts, ...messages.map(message => ({ key: message.id, at: message.at }))] } });
+    const h = workingComposerHarness(t, agent, { './useMentions': { useMentions: options => { mention = options; return { open: false, keys: () => false }; } } });
     const talks = [], errors = [], backend = { seat: 'backend', name: '后端', model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription' };
     // Its own terminal: the bubbles sent from a terminal's box outlive the view, and no other test's view is to show them.
     h.props.onError = message => errors.push(message); h.props.terminal.id = 'room-talk-' + agent; h.render();
     window.agentrix.room = { send: async (...args) => { talks.push(args); return answer; } };
-    const marks = () => mention.targets.map(target => target.seat), bubbles = () => elements(h.tree()).find(element => element.props.inserts).props.inserts;
+    const marks = () => mention.targets.map(target => target.seat), { roomSent } = require('../src/features/reading/room-mentions.ts');
     mention.onTargets([backend]); h.render();
     assert.deepEqual(marks(), ['backend']); assert.deepEqual(elements(h.tree()).find(element => element.props.onRemove && element.props.targets)?.props.targets, [backend]);
     h.edit('check the API'); h.press('Enter'); await h.tick(0);
     assert.deepEqual(talks, [['project', h.props.terminal.id, { text: 'check the API', images: undefined, targets: [{ seat: 'backend' }] }]], 'sent at once while the lead works');
     assert.deepEqual([h.pasted, h.written, h.node.value, marks()], [[], [], '', []], 'nothing is typed into the lead’s terminal');
-    assert.equal(bubbles().filter(insert => insert.key.startsWith('room-')).length, 1, 'the bubble joins the conversation by time');
+    assert.deepEqual(roomSent(h.props.terminal.id).map(message => [message.text, message.to]), [['check the API', ['后端']]], 'the bubble the room draws is kept');
 
     answer = { ok: false, error: 'room closed' };
     mention.onTargets([backend]); h.render();
@@ -2259,7 +2260,7 @@ test('a queue receipt removes the stale card and keeps message order, while a wi
   const html = render();
   assert.doesNotMatch(html, /is-queued|WITHDRAWN_SEND/);
   assert.equal((html.match(/TAKEN_UP_WITHOUT_REMOVE/g) || []).length, 2, 'once in its bubble, once quoted above the answer');
-  assert.match(html, /class="reply-quote-text"[^>]*><span>TAKEN_UP_WITHOUT_REMOVE<\/span>/);
+  assert.match(html, /class="reply-quote-text"[^>]*><span><b class="reply-quote-who">Me: <\/b>TAKEN_UP_WITHOUT_REMOVE<\/span>/);
   assert.ok(html.indexOf('active reply') < html.indexOf('TAKEN_UP_WITHOUT_REMOVE'));
   assert.ok(html.indexOf('TAKEN_UP_WITHOUT_REMOVE') < html.indexOf('worked on it'));
 });
@@ -3329,6 +3330,23 @@ test('only your last message starts the round: an answer to a question and a que
   assert.equal(lastRound(entries).goal, 'build it');
 });
 
+test('the main conversation leaves out a message main sent the agent on its own and Agentrix’s notice; a split keeps them, and the answer stays', () => {
+  const { blocks } = require('../src/features/reading/useVisibleTail.ts');
+  const entries = [readingEntry('u', 'user', 1, { text: 'build it', sender: { kind: 'owner' } }), readingEntry('w', 'user', 2, { text: 'CI done', internal: true }),
+    readingEntry('n', 'user', 3, { text: '角色「执行」已结束', sender: { kind: 'system' } }), readingEntry('a', 'assistant', 4, { text: 'seen' })];
+  const ids = list => list.map(block => block.entry.id);
+  assert.deepEqual(ids(blocks(entries, true)), ['u', 'a']);
+  assert.deepEqual(ids(blocks(entries)), ['u', 'w', 'n', 'a'], 'a split keeps every message');
+});
+
+test('a message main sent the agent on its own (internal) starts no round: the result still answers the owner’s', () => {
+  const entries = [readingEntry('u1', 'user', 1, { text: 'build it' }), roundEdit('e', 2), readingEntry('w', 'user', 3, { text: 'role handed back', internal: true }),
+    readingEntry('z', 'assistant', 4, { text: 'built' })];
+  assert.equal(latestResult(entries, idle).request, 'build it');
+  assert.deepEqual(latestResult(entries, idle).asks.map(ask => ask.id), ['u1']);
+  assert.equal(lastRound(entries).goal, 'build it');
+});
+
 test('a result carries the messages it answers: one sent mid-turn joins the round, one an answer in words came after does not', () => {
   const pictures = ['data:image/png;base64,AA'], owner = { kind: 'owner' }, system = { kind: 'system' };
   const entries = [readingEntry('u1', 'user', 1, { text: 'first' }), readingEntry('a1', 'assistant', 2, { text: 'old reply' }),
@@ -3524,7 +3542,7 @@ test('the latest round alone carries the quote, its status in the name line and 
   assert.match(html, /placeholder="Keep editing, or describe the next step…"/);
   assert.equal((html.match(/class="result-actions"/g) || []).length, 1);
   assert.match(html, /<div class="reading-turn-item-body"><div class="reply-quote"/, 'the result entry has no time stamp of its own: the name line says when it ended');
-  assert.match(html, /Reply to You · 16:05/);
+  assert.match(html, /<b class="reply-quote-who">Me: <\/b>build it/);
   assert.match(html, /aria-label="Open file"[^>]*>[\s\S]*aria-label="Keep editing"[\s\S]*class="result-more"/, 'the ··· menu ends the row of buttons');
   assert.equal((html.match(/is-latest/g) || []).length, 2, 'the last user step and the last agent step are the latest');
   const quote = html.indexOf('class="reply-quote"');
@@ -3538,18 +3556,19 @@ test('the latest round alone carries the quote, its status in the name line and 
   assert.doesNotMatch(render(), /result-status|reply-quote/, 'nor once the next message is sent');
 });
 
-test('the quote shows a message’s pictures where its [Image #N] words stood, says whose it is, and goes back to it', () => {
+test('the quote is "<who>: <words>" with no heading line, shows a message’s pictures where its [Image #N] words stood, and goes back to it', () => {
   const { ReplyQuote } = loadUI('features/reading/ReplyQuote.tsx', noTeam);
   const { omitted } = require('../electron/picture-values.json');
   const ask = (id, text, extra = {}) => ({ id, text, at: new Date(2026, 9, 17, 23, 57).getTime(), inserted: false, ...extra });
   const quote = asks => renderToStaticMarkup(React.createElement(ReplyQuote, { asks, projectId: 'p' }));
   const one = quote([ask('u', '[Image #25]这种好像是没有正确渲染', { images: ['data:image/png;base64,AA'] })]);
-  assert.match(one, /^<div class="reply-quote"><div class="reply-quote-head"><svg><\/svg><span>Reply to You · 23:57<\/span><\/div>/, 'a quote of the owner, never a heading');
+  assert.match(one, /^<div class="reply-quote"><div class="reply-quote-items">/, 'a quote of the owner, never a heading');
+  assert.doesNotMatch(one, /reply-quote-head|Reply to/, 'no 回复 XX · time line');
   assert.match(one, /<button type="button" class="reply-quote-thumb" title="Click to enlarge" aria-label="Enlarge Attached image 1"><img src="data:image\/png;base64,AA"/);
-  assert.match(one, /<button type="button" class="reply-quote-text" title="Go to the original message"><span>这种好像是没有正确渲染<\/span><\/button>/);
+  assert.match(one, /<button type="button" class="reply-quote-text" title="Go to the original message"><span><b class="reply-quote-who">Me: <\/b>这种好像是没有正确渲染<\/span><\/button>/);
   assert.doesNotMatch(one, /\[Image #25\]/, 'the placeholder is the picture now');
   const pictures = quote([ask('u', '[Image #29]', { images: ['data:image/png;base64,AA'] })]);
-  assert.match(pictures, /<span class="is-quiet">1 pictures<\/span>/, 'only pictures: their count, never an empty line');
+  assert.match(pictures, /<b class="reply-quote-who">Me: <\/b><span class="is-quiet">1 pictures<\/span>/, 'only pictures: their count, never an empty line');
   const many = quote([ask('u', '[Image #26][Image #27][Image #28][Image #29] 间距', { images: ['a', 'b', omitted] })]);
   assert.match(many, /class="reply-quote-row is-many"/);
   assert.equal((many.match(/class="reply-quote-thumb"/g) || []).length, 2, 'the pictures that can be shown are buttons');
@@ -3560,17 +3579,20 @@ test('the quote shows a message’s pictures where its [Image #N] words stood, s
   assert.equal((six.match(/class="reply-quote-thumb"/g) || []).length, 3);
   assert.match(six, /<span class="reply-quote-thumb is-more">\+3<\/span>/, 'four cells at most, the last counting the rest');
   const notice = quote([ask('n', '角色「执行」已结束', { sender: { kind: 'system' } })]);
-  assert.match(notice, /^<div class="reply-quote is-system">/); assert.match(notice, /Reply to Agentrix notice · 23:57/); assert.doesNotMatch(notice, /You/);
+  assert.match(notice, /^<div class="reply-quote is-system">/); assert.match(notice, /<b class="reply-quote-who">Agentrix notice: <\/b>角色「执行」已结束/); assert.doesNotMatch(notice, /Me:|You/);
   const two = quote([ask('a', 'make it a menu', { sender: { kind: 'owner' } }), ask('b', 'shorter text too', { inserted: true })]);
-  assert.match(two, /Reply to 2 messages from You/);
+  assert.equal((two.match(/<b class="reply-quote-who">Me: <\/b>/g) || []).length, 2, 'each message of a merged quote says whose it is');
   assert.match(two, /<div class="reply-quote-item is-multi" data-ask="b"><span class="reply-quote-meta">23:57<em>Added mid-turn<\/em><\/span>/);
+  const mixed = quote([ask('o', 'which colour?'), ask('p', 'check this change', { sender: { kind: 'planner' } })]);
+  assert.match(mixed, /^<div class="reply-quote is-system">/, 'a quote with a message that was not the owner’s keeps its own look');
+  assert.match(mixed, /Me: <\/b>which colour\?[\s\S]*Main model: <\/b>check this change/);
   assert.equal(quote([ask('e', '  ')]), '', 'nothing to quote, no quote');
   const css = readCss('src/features/reading/reading-quote.css');
   assertRule(css, '.reply-quote', { 'border-left': '2px solid var(--border)', 'font-size': 'calc(12px * var(--reading-text))', color: 'var(--text-2)' }, 'the look a sent message’s quote has');
   assertRule(css, '.reply-quote.is-system', { 'border-left-style': 'dashed' });
   assertRule(css, '.reply-quote-thumb', { width: '48px', height: '48px', 'border-radius': '8px' });
   assertRule(css, '.reply-quote-text > span', { '-webkit-line-clamp': '2' });
-  for (const words of ['回复 {who}', '回复 {who} 的 {count} 条消息', '回复 {count} 条消息', '中途补充', '{count} 张图片', 'Agentrix 通知', '跳到原消息', '图片未保留', '开始 {time}', '开始 · 进行中']) {
+  for (const words of ['我', '：', '中途补充', '{count} 张图片', 'Agentrix 通知', '跳到原消息', '图片未保留', '开始 {time}', '开始 · 进行中']) {
     assert.ok(words in en, `${words} has an English translation`);
   }
 });

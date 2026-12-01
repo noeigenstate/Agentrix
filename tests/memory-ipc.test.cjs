@@ -544,7 +544,105 @@ test('a reply that can be neither committed nor queued gives a plain localized w
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /项目记录.*未能保存/);
     assert.match(translate('en', warnings[0]), /project records?.*could not be saved/i);
+    assert.doesNotMatch(translate('en', warnings[0]), /disk space|permissions/i);
     assert.equal(db.prepare('SELECT count(*) AS n FROM timeline').get().n, 0);
+  });
+});
+
+test('a live reply conflict retains both records and saves the rest of the batch', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const original = reply('conflicting-reply');
+    await memory.openProjectMemory(project, 'write', { entries: [original] });
+    const conflict = { ...original, body: 'A different reply' };
+    memory.record(project, project.path, { entries: [conflict, reply('independent-reply')] });
+    await memory.openProjectMemory(project, 'handoff', {});
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    const body = db.prepare('SELECT body FROM timeline WHERE id=?');
+    assert.equal(body.get(original.id).body, original.body);
+    assert.equal(body.get('independent-reply').body, original.body);
+    assert.deepEqual(backlog(dir), []);
+    const quarantine = path.join(dir, 'quarantined-writes');
+    const [file] = fs.readdirSync(quarantine);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(quarantine, file))).payload.args, [conflict]);
+    assert.equal(warnings.length, 1);
+    assert.match(translate('en', warnings[0]), /conflict.*quarantine/i);
+  });
+});
+
+test('Windows queue publication retries sharing errors and reports a full disk by cause', { skip: process.platform !== 'win32' }, async () => {
+  const fixture = withWorkerClock((require, publish) => {
+    const fs = require('node:fs'), path = require('node:path'), rename = fs.renameSync;
+    let attempts = 0;
+    fs.renameSync = (source, target) => {
+      if (path.basename(path.dirname(target)) === 'pending-writes' && source.endsWith('.tmp')) {
+        publish('queue-rename');
+        if (++attempts < 3) throw Object.assign(new Error('Sharing violation'), { code: 'EPERM', syscall: 'rename' });
+        if (attempts > 3) throw Object.assign(new Error('Disk full'), { code: 'ENOSPC', syscall: 'rename' });
+      }
+      return rename(source, target);
+    };
+  });
+  await withMemory(async (memory, project, warnings) => {
+    const { dbPath, dir } = resolveDbPath(project.path, { create: true });
+    await memory.openProjectMemory(project, 'handoff', {});
+    memory.record(project, project.path, { entries: [reply('retry-sharing')] });
+    await memory.openProjectMemory(project, 'worker-sessions', {});
+    assert.deepEqual(warnings, []);
+    assert.equal(fixture.events.filter(event => event === 'queue-rename').length, 3);
+    memory.record(project, project.path, { entries: [reply('disk-full')] });
+    await memory.openProjectMemory(project, 'worker-sessions', {});
+    assert.equal(warnings.length, 1);
+    assert.match(translate('en', warnings[0]), /disk space/i);
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'pending-writes')), []);
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    assert.deepEqual(db.prepare('SELECT id FROM timeline').all().map(row => row.id), ['retry-sharing']);
+  }, fixture);
+});
+
+test('opening restores proved detached handbacks from pending and quarantine without reassigning tasks', async () => {
+  await withMemory(async (memory, project, warnings, open) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const detached = path.join(dir, 'detached'), quarantine = path.join(dir, 'quarantined-writes');
+    fs.mkdirSync(detached);
+    fs.mkdirSync(quarantine);
+    const runs = ['pending-role', 'quarantined-role', 'unproved-role'];
+    for (const id of runs) {
+      fs.writeFileSync(path.join(detached, id + '.json'), JSON.stringify({
+        id, argv: ['--title', id], createdAt: 1, startedAt: 2, endedAt: 10, endReason: 'exit', exitCode: 0,
+        started: { id, type: 'dispatch.started', at: 2, session: id + '-session' },
+      }));
+    }
+    await memory.openProjectMemory(project, 'handoff', {});
+    await memory.flush();
+    const writer = createMemoryWriter(null, { spoolDir: dir });
+    const handback = id => writer.finalizeRun({
+      run_id: id, task_id: id + '-unrestored-task', provider_session_id: id + '-session',
+      reason: 'exit', exit_code: id === 'unproved-role' ? 1 : 0, ended_at: 9, answer: 'Full handback',
+      findings: ['Recovered finding'], checks: [{ command: 'node --test', status: 'pass' }],
+    });
+    handback(runs[0]);
+    for (const id of runs.slice(1)) {
+      const { file } = handback(id);
+      fs.renameSync(file, path.join(quarantine, path.basename(file, '.json') + '-memory.conflicting_record-fixture.json'));
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      const reopened = open();
+      try { await reopened.openProjectMemory(project, 'handoff', {}); }
+      finally { await reopened.flush(); }
+      using db = openMemoryDb(dbPath, { readOnly: true });
+      const run = db.prepare('SELECT task_id, answer_text FROM runs WHERE id=?');
+      for (const [index, id] of runs.entries()) {
+        assert.deepEqual(Object.values(run.get(id)), ['legacy:jrn:' + id, index < 2 ? 'Full handback' : null]);
+      }
+      for (const table of ['checks', 'timeline', 'memory_writes']) {
+        assert.equal(db.prepare('SELECT count(*) n FROM ' + table).get().n, 2);
+      }
+      assert.equal(db.prepare('SELECT count(*) n FROM tasks').get().n, 3);
+      assert.deepEqual(backlog(dir), []);
+      assert.equal(fs.readdirSync(quarantine).length, 1);
+      assert.deepEqual(warnings, []);
+    }
   });
 });
 

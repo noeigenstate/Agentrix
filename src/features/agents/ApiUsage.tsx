@@ -1,5 +1,5 @@
 // The activity pane's second block, 运行方式与额度: per agent how it runs (通道) and what it has left. Everything that measures sits in the agent it belongs to:
-//   - the agent of the current session ends with this round's (and this conversation's) tokens; the other agent has none;
+//   - the agent of the current session ends with this round's (and this conversation's) tokens, except Antigravity; the other agent has none;
 //   - a subscription shows its 5-hour and weekly bars and where they come from (Codex also its limit resets), never API spend;
 //   - an API connection shows the API spend (today and this month, one row, information only: nothing reads it to decide anything), never the subscription windows;
 //   - Claude on the API also has a link to the console's billing page (the spend is an estimate; the console has the bill); a balance rejection brings the same button next to its notice, never two;
@@ -181,7 +181,9 @@ function AgentSection({ agent, usage, terminal, projectId, models, update = null
   const grouped = !!display?.quotaGroup, useScreen = current && !grouped;
   const unavailable = state?.limits?.state === 'unavailable' ? state.limits.reason || display?.quotaUnavailable : undefined;
   const channel = channelOf(agent, state, terminal, current);
-  const rows = current ? ([[t('本轮'), tokens?.round], [t('本次对话'), tokens?.total]] as const).filter(([, counted]) => counted) : [];
+  // Antigravity's round and conversation token counts are not shown; its quota, resets and notices stay.
+  const counted = current && agent !== 'agy';
+  const rows = counted ? ([[t('本轮'), tokens?.round], [t('本次对话'), tokens?.total]] as const).filter(([, tally]) => tally) : [];
   // A session that reported plan windows of its own is on a plan even when main could not tell the connection (a terminal session): its bars show, and it is not 额度 未知.
   const plan = !unavailable && (kind === 'subscription' || (kind !== 'api' && (grouped
     ? windowsOf(state?.limits).some(Boolean) : useScreen && windowsFromScreen(tokens).length > 0)));
@@ -208,7 +210,7 @@ function AgentSection({ agent, usage, terminal, projectId, models, update = null
     {notice && <p className="activity-note" role="status">{[notice.text, notice.resets].filter(Boolean).join(' · ')}</p>}
     {notice && checkNotice && <BillingLink projectId={projectId} />}
     {quotaNote && <p className="activity-note" data-usage-detail>{quotaNote}</p>}
-    {current && tokens?.context && !tokens.round && <p className="activity-note" data-usage-detail>{t('本轮从更早的记录开始，暂无法统计。')}</p>}
+    {counted && tokens?.context && !tokens.round && <p className="activity-note" data-usage-detail>{t('本轮从更早的记录开始，暂无法统计。')}</p>}
     {current && display?.resetCredits && plan && <ResetQuota key={`${terminal.id}:${terminal.sessionId}:${terminal.agentStartedAt}`} terminal={terminal} />}
   </section>;
 }

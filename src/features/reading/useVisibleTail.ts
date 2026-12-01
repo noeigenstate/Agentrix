@@ -10,9 +10,13 @@ type ConversationTurn = { kind: 'user'; entry: ConversationEntry } | { kind: 'ro
 export const VISIBLE_TAIL_PAGE = 40;
 export const blockId = (block: ConversationBlock) => block.kind === 'message' ? block.entry.id : block.id;
 
-// Slice after grouping: consecutive tools count as one reading block.
-export function blocks(entries: readonly ConversationEntry[]): ConversationBlock[] {
-  return conversationBlocks(entries).map(group => group[0].role === 'tool'
+// What the main conversation leaves out: a message main sent the agent on its own (a wake-up or self-check, `internal`) and Agentrix's notice to it.
+// Neither is the owner's words; the agent's answer stays. A split keeps them.
+export const mainHides = (entry: ConversationEntry) => entry.role === 'user' && ((entry as { internal?: boolean }).internal === true || entry.sender?.kind === 'system');
+
+// Slice after grouping: consecutive tools count as one reading block. main: the main conversation, which leaves out what mainHides names.
+export function blocks(entries: readonly ConversationEntry[], main = false): ConversationBlock[] {
+  return conversationBlocks(main ? entries.filter(entry => !mainHides(entry)) : entries).map(group => group[0].role === 'tool'
     ? { kind: 'tools', id: timelineIdentity(group[0])?.tools?.id ?? group[0].id, entries: group }
     : { kind: 'message', entry: group[0] });
 }

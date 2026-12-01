@@ -3,13 +3,16 @@
 // Only words and pictures are kept: tool steps never enter the conversation (the owner's pure conversation). Pure, so the view and its tests share it.
 import type { ConversationEntry } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
-import type { RoomAgentSpeaker, RoomBlock, RoomEntry, RoomHistoryPage } from '../../shared/room-types';
+import type { RoomAgentSpeaker, RoomBlock, RoomEntry, RoomHistoryPage, RoomTarget } from '../../shared/room-types';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { modelName } from '../../shared/model-name.ts';
 
 export type RoomGroup = RoomHistoryPage['segments'][number];
 type Seam = Extract<RoomBlock, { kind: 'seam' }>;
-export type HistoryEntry = ConversationEntry & { imagesOmitted?: boolean };
+// to: the members an owner's message to the room went to, by name (the reading view's MessageEntry).
+export type HistoryEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[] };
+// The names of the members a message went to, as the view knows the team.
+export type TargetNames = (targets: readonly RoomTarget[]) => string[];
 // role: the team role a feed speaks as (null for the lead, named by the live conversation's rule); model: only a model main verified.
 export type RoomPart =
   | { kind: 'feed'; key: string; agent: AgentProvider; role: 'lead' | 'role' | 'subagent'; seatId: string | null; seatName: string | null; model: string | null; entries: HistoryEntry[] }
@@ -20,8 +23,8 @@ type Feed = Extract<RoomPart, { kind: 'feed' }>;
 const verifiedModel = (speaker: RoomAgentSpeaker) => speaker.modelVerified && speaker.model ? speaker.model : null;
 const speakerKey = (speaker: RoomAgentSpeaker, fallback: AgentProvider) => `${speaker.role}|${speaker.seatId ?? ''}|${speaker.agent ?? fallback}`;
 
-// One record as a conversation entry, or null when it holds nothing to read (a record of tool steps only).
-export function historyEntry(entry: RoomEntry): HistoryEntry | null {
+// One record as a conversation entry, or null when it holds nothing to read (a record of tool steps only); an owner's message to members names them.
+export function historyEntry(entry: RoomEntry, names?: TargetNames): HistoryEntry | null {
   const text = entry.blocks.flatMap(block => block.kind === 'text' && block.text.trim() ? [block.text] : []).join('\n\n');
   const pictures = entry.blocks.flatMap(block => block.kind === 'images' ? block.items : []);
   const omitted = entry.blocks.some(block => block.kind === 'images' && block.omitted);
@@ -29,12 +32,13 @@ export function historyEntry(entry: RoomEntry): HistoryEntry | null {
   const agent = entry.speaker.kind === 'agent' ? entry.speaker : null, model = agent && verifiedModel(agent), generated = pictures.find(picture => picture.generated)?.generated;
   return { id: entry.id, at: entry.at ?? 0, role: agent ? 'assistant' : 'user', text, ...(pictures.length ? { images: pictures.map(picture => picture.src) } : {}),
     ...(agent && generated ? { generated: { path: generated.path, prompt: generated.prompt } } : {}), ...(model ? { model } : {}),
-    ...(entry.speaker.kind === 'owner' ? { sender: { kind: 'owner' as const } } : {}), ...(omitted ? { imagesOmitted: true } : {}) };
+    ...(entry.speaker.kind === 'owner' ? { sender: { kind: 'owner' as const } } : {}), ...(omitted ? { imagesOmitted: true } : {}),
+    ...(entry.speaker.kind === 'owner' && entry.targets?.length && names ? { to: names(entry.targets) } : {}) };
 }
 
 // A segment's records as parts: a feed runs while the same agent speaks, the owner's words join the feed they answer or open, and an input of
 // unconfirmed origin stands alone. The segment ends with the switch line to the next one, when main gave it.
-export function segmentParts({ segment, entries, switchAfter }: RoomGroup): RoomPart[] {
+export function segmentParts({ segment, entries, switchAfter }: RoomGroup, names?: TargetNames): RoomPart[] {
   const parts: RoomPart[] = [];
   // The lead's model, when its records name none, is the segment's verified one; a role's is only its own.
   const voice = (speaker: RoomAgentSpeaker) => ({ agent: speaker.agent ?? segment.agent, role: speaker.role, seatId: speaker.seatId, seatName: speaker.seatName,
@@ -46,7 +50,7 @@ export function segmentParts({ segment, entries, switchAfter }: RoomGroup): Room
   };
   let feed: Feed | null = null;
   for (const record of entries) {
-    const entry = historyEntry(record), speaker = record.speaker;
+    const entry = historyEntry(record, names), speaker = record.speaker;
     if (!entry || speaker.kind === 'system') continue;
     if (speaker.kind === 'unconfirmed_input') { parts.push({ kind: 'unconfirmed', key: entry.id, entry }); feed = null; continue; }
     if (speaker.kind === 'owner') { feed ??= open(segment.speaker, entry.id); feed.entries.push(entry); continue; }

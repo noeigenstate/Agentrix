@@ -862,6 +862,13 @@ assert.deepEqual(trace(pairs.map(pair => pair[0])), trace(pairs.map(pair => pair
             self.assertEqual(kept["origin"], {"kind": "peer"}); self.assertFalse(kept["humanTurn"])
         kept = remote.compact_claude_record({"type": "user", "turnOrigin": "peer", "message": {"content": "Peer text"}})
         self.assertEqual(kept["turnOrigin"], "peer")
+        # A scheduled self-check keeps who raised it and which queued send it delivers.
+        record = {"type": "attachment", "uuid": "u", "timestamp": "t", "is_meta": True, "promptSource": "scheduled",
+                  "attachment": {"type": "queued_command", "prompt": "Check CI", "source_uuid": "send-1", "deliveryId": "d-1", "humanTurn": False}}
+        kept = remote.compact_claude_record(record)
+        self.assertTrue(kept["is_meta"]); self.assertEqual(kept["promptSource"], "scheduled")
+        self.assertEqual({key: kept["attachment"][key] for key in ("source_uuid", "deliveryId", "humanTurn")},
+                         {"source_uuid": "send-1", "deliveryId": "d-1", "humanTurn": False})
 
     def test_claude_usage_reset_fixture_preserves_machine_provenance_in_status_and_history(self):
         fixture = json.loads((MODULE_PATH.parent.parent / "tests" / "fixtures" / "claude-usage-reset.json").read_text(encoding="utf-8"))

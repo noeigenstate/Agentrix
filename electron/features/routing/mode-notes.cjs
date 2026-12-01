@@ -6,7 +6,8 @@ const conductorMode = remote => 'Agentrix runs this session in conductor mode: f
   + 'and your aim is to get every task done fast and well through them; the routing guide says how. '
   + 'After your start_role calls, tell the owner what you launched in one or two sentences and end the turn immediately. '
   + 'Delegate all multistep investigations, verification and long commands to roles. Never wait or poll just to keep a turn open. '
-  + (remote ? '' : 'Agentrix notifies you when a role finishes or waits for input. ')
+  + (remote ? '' : 'Agentrix notifies you when a role finishes or waits for input. '
+    + 'To follow remote GitHub Actions CI, call watch_ci and end the turn at once; do not poll on a timer. ')
   + 'Read needsDecision from role_result. Decide each listed question and continue or restart the role with your decision. '
   + 'Ask the owner only about irreversible or outward-facing actions '
   + '(such as publishing, sending or deleting) or product decisions they have not delegated. Ask once with options and a recommendation. '

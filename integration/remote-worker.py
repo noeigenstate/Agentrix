@@ -34,7 +34,7 @@ MAX_MESSAGE = 2 * 1024 * 1024
 MAX_OPEN_MESSAGE = 2304 * 1024
 # The open message carries the dispatch helper, its runtime modules and the rendered routing guide.
 # Leave room for JSON escaping and the envelope. tests/boundary-dispatch.test.cjs reads these names.
-DISPATCH_HELPER_BYTES = 288 * 1024
+DISPATCH_HELPER_BYTES = 296 * 1024
 DISPATCH_MODULE_COUNT = 96
 EVENT_CONNECTION_LIMIT = 32
 DISPATCH_MODULE_BYTES = 864 * 1024
@@ -899,7 +899,10 @@ def rollout_files(home, thread_id=None):
             except OSError: pass
 
 def prompt_provenance(record):
-    kept = {key: record[key] for key in ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly", "queueTranscriptOnly", "promptSource", "turnOrigin", "humanTurn", "commandMode") if key in record}
+    # Who raised an input (a person, a timer or the CLI) and which queued send it delivers; the desktop hides internal inputs by them.
+    kept = {key: record[key] for key in ("isMeta", "is_meta", "isCompactSummary", "isVisibleInTranscriptOnly", "queueTranscriptOnly", "promptSource",
+                                         "turnOrigin", "humanTurn", "commandMode") if key in record}
+    kept.update({key: record[key] for key in ("source_uuid", "commandUuid", "delivery_id", "deliveryId") if isinstance(record.get(key), str)})
     if isinstance(record.get("origin"), dict) and isinstance(record["origin"].get("kind"), str):
         kept["origin"] = {"kind": record["origin"]["kind"]}
     return kept

@@ -2,14 +2,16 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { createSessionMachine, reduce, cliFields, SCREEN_IDLE_MS } = require('./session-machine.cjs');
-const { canMatchOwner, inputFields, inputLookup, inputReceiptId,
-  mergeInputReceipt, takeOwnerSubmission, transcriptSource } = require('./memory-input.cjs');
+const { canMatchOwner, editsFiles, inputFields, inputLookup, inputReceiptId, internalFields, internalKind,
+  mergeInputReceipt, noChangeReply, takeOwnerSubmission, transcriptSource } = require('./memory-input.cjs');
 const { AgentCalls } = require('../agents/agent-calls.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 const { createTerminalRoleNotices } = require('./role-notices.cjs');
 
 // The session machine's signal for each state claudeActivity takes.
 const SIGNALS = { working: 'start', complete: 'stop', attention: 'attention', progress: 'progress', session: 'session' };
+// internalKind's tag for an input Agentrix typed to resume an interrupted turn.
+const RESUMED_INPUT = 'continue';
 const claudeTranscript = adapterOf('claude').transcript;
 const hooksOf = s => adapterOf(s.agent)?.events?.hooks;
 const activityOf = s => adapterOf(s.agent)?.transcript?.activity;
@@ -61,8 +63,13 @@ const openClaudeMemoryTurn = state => state.turn ||= { replies: new Map(), model
 const claudeMemoryFields = session => ({ speaker_agent: 'claude', provider_session_id: session });
 const roleInputReceipt = (s, session, body, proof) => ({
   ...claudeMemoryFields(session), ...inputFields('system'), id: inputReceiptId('claude-terminal', session, proof.id),
-  body, occurred_at: proof.at, provenance: 'transcript_backfill', metadata: { terminalId: s.terminalId },
+  body, occurred_at: proof.at, provenance: 'transcript_backfill', metadata: { terminalId: s.terminalId, ...internalFields(internalKind(null, body, 'role')) },
 });
+// A round a scheduled self-check started stays scheduled only while every input it takes is one.
+function markScheduledRound(round, scheduled) {
+  const before = round.hasInput ? round.scheduled === true : round.scheduled !== false;
+  round.scheduled = before && scheduled;
+}
 const restoreContinuation = (s, session, body, at) => s.memoryRestoringPrompt?.sessionId === session
   && body.trim() === '继续' && at >= s.memoryRestoringPrompt.at - 500 && at <= s.memoryRestoringPrompt.at + 30000;
 
@@ -97,9 +104,10 @@ function linkClaudeQueueInput(queue, entry, capture, paired) {
   const [kept, copy] = preferDelivery ? [entry, paired.entry] : [paired.entry, entry];
   const source = kept.speaker_kind === 'unknown' ? copy : kept;
   const enqueueId = format === 'enqueue' ? entry.id : pendingEnqueue(paired) ? paired.entry.id : paired.entry.metadata.claudeQueue?.enqueueId;
-  const metadata = kept.metadata, observation = metadata.claudeQueue;
+  const internal = source.speaker_kind === 'system' && (kept.metadata.internalKind ?? copy.metadata?.internalKind);
+  const metadata = { ...kept.metadata, ...internalFields(internal) }, observation = metadata.claudeQueue;
   const final = { ...kept, ...inputFields(source.speaker_kind), provenance: source.provenance, provisional_id: copy.id,
-    ...(observation && enqueueId && { metadata: { ...metadata, claudeQueue: { ...observation, enqueueId } } }) };
+    metadata: observation && enqueueId ? { ...metadata, claudeQueue: { ...observation, enqueueId } } : metadata };
   paired.entry = final;
   paired.at = at;
   paired.format = preferDelivery ? format : paired.format;
@@ -138,10 +146,6 @@ function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurre
   const canBeOwner = !resumed && !system && canMatchOwner(origin);
   const paired = capture && findClaudeQueueInput(state.queue, capture, body, canBeOwner);
   const round = enqueued || paired?.entry.turn_id != null ? null : openClaudeMemoryTurn(state);
-  if (round) {
-    round.hasInput = true;
-    round.id ||= round.end?.id || id;
-  }
   const promptId = record.prompt_id || record.promptId || capture?.commandUuid || id;
   const hook = !system && !paired && claimClaudeHook(state, body, promptId, at);
   state.recentInputs.set(promptId, { body, at });
@@ -149,8 +153,15 @@ function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurre
   const submitted = !paired && canBeOwner && (hook?.receipt?.speaker_kind === 'owner' || s.cliActive && at >= (s.activitySince || 0)
     && takeOwnerSubmission(s, body, at));
   const source = submitted || paired?.entry.speaker_kind === 'owner' ? 'owner' : inferred;
+  const internal = source === 'system' && !system && internalKind(origin, body, resumed ? RESUMED_INPUT : null);
+  if (round) {
+    markScheduledRound(round, internal === 'scheduled_queue');
+    round.hasInput = true;
+    round.id ||= round.end?.id || id;
+  }
   const provenance = source === 'owner' ? paired?.entry.provenance ?? (hook ? 'hook_user_prompt' : 'ipc_send') : 'transcript_backfill';
-  const metadata = { terminalId: s.terminalId, ...(capture && { claudeQueue: { ...capture, at: occurredAt } }) };
+  const metadata = { terminalId: s.terminalId, ...(capture && { claudeQueue: { ...capture, at: occurredAt } }),
+    ...internalFields(internal) };
   const entry = system ? roleInputReceipt(s, state.sessionId, body, system) : { ...claudeMemoryFields(state.sessionId),
     id: `terminal-in:claude:${state.sessionId}:${id}`, body,
     turn_id: enqueued ? null : round?.id ?? paired?.entry.turn_id ?? null,
@@ -195,7 +206,8 @@ function createClaudeMemory(deps) {
     const receipt = system ? roleInputReceipt(s, event.sessionId, body, system) : preview && !sent ? null : {
       ...claudeMemoryFields(event.sessionId), ...inputFields(source),
       id: inputReceiptId('claude-terminal', event.sessionId, id), body, occurred_at: Number.isFinite(event.sentAt) ? event.sentAt : at,
-      provenance: source === 'owner' ? 'hook_user_prompt' : 'transcript_backfill', metadata: { terminalId: s.terminalId } };
+      provenance: source === 'owner' ? 'hook_user_prompt' : 'transcript_backfill',
+      metadata: { terminalId: s.terminalId, ...internalFields(source === 'system' && internalKind(origin, body, resumed ? RESUMED_INPUT : null)) } };
     if (!system) {
       state.hooks.set(id, { id, at, body, preview: preview && !sent, receipt });
       if (state.hooks.size > 64) state.hooks.delete(state.hooks.keys().next().value);
@@ -211,19 +223,29 @@ function createClaudeMemory(deps) {
     const replies = [...round.replies];
     const last = replies.at(-1);
     const turn = round.id || boundaryId || last?.[0];
+    const body = replies.map(([, reply]) => reply.text).join('\n\n');
+    // The record keeps a self-check's empty answer; the room history leaves it out.
+    const scheduled = round.scheduled === true && { internalTurn: 'scheduled_queue', ...(noChangeReply(body, round.edited) && { suppressedNoChange: true }) };
     const entries = last ? [{ ...claudeMemoryFields(sessionId), id: `terminal:claude:${sessionId}:${turn}:reply`, turn_id: turn,
       kind: 'orchestrator_reply', speaker_kind: 'orchestrator', speaker_model: round.model, speaker_seat: round.seat, provenance: 'transcript_backfill',
-      occurred_at: last[1].at, body: replies.map(([, reply]) => reply.text).join('\n\n'),
-      metadata: { status, terminalId: s.terminalId, ...(status === 'unknown' && { possiblyIncomplete: true }) } }] : [];
+      occurred_at: last[1].at, body,
+      metadata: { status, terminalId: s.terminalId, ...(status === 'unknown' && { possiblyIncomplete: true }), ...scheduled } }] : [];
     deps.recordMemoryRound(project, cwd, { entries, completed: true });
   }
 
   function record(project, s, cwd, sessionId, value) {
-    if (!deps.recordMemoryRound || s.nativeStructured || value.workOnly || value.isSidechain || value.parent_tool_use_id || value.isMeta || value.isCompactSummary
-      || value.isVisibleInTranscriptOnly || value.queueTranscriptOnly || value.sessionId && value.sessionId !== sessionId) return;
+    if (!deps.recordMemoryRound || s.nativeStructured || value.workOnly || value.isSidechain || value.parent_tool_use_id
+      || value.sessionId && value.sessionId !== sessionId) return;
     const occurredAt = clock.parse(value.timestamp), at = occurredAt + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
     if (!Number.isFinite(at)) return;
     const state = stateOf(s, sessionId), timed = `${value.type}:${occurredAt}`;
+    if (value.isMeta || value.isCompactSummary || value.isVisibleInTranscriptOnly || value.queueTranscriptOnly) {
+      // A hidden scheduled self-check writes no input row, but its round is still the self-check's.
+      const scheduled = value.type === 'user' && at >= state.endedAt && !state.turn?.replies.size
+        && internalKind(value, terminalText(value.message?.content)) === 'scheduled_queue';
+      if (scheduled) markScheduledRound(openClaudeMemoryTurn(state), true);
+      return;
+    }
     const id = value.uuid || (value.type === 'queue-operation'
       ? `${timed}:${createHash('sha256').update(terminalText(value.content)).digest('hex').slice(0, 16)}` : timed);
     const seenId = value.type === 'queue-operation' && value.operation !== 'enqueue' ? `${id}:${value.operation}` : id;
@@ -245,6 +267,7 @@ function createClaudeMemory(deps) {
         if (value.message.model) round.model = value.message.model;
         if (s.cliActive && at >= (s.activitySince || 0)) round.seat = s.memorySeat ?? null;
       }
+      if (state.turn && editsFiles(value.message?.content)) state.turn.edited = true;
     }
     const end = claudeTranscript.record(value);
     if (end.done) {

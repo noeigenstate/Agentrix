@@ -18,12 +18,27 @@ export function memberMatches(members: readonly RoomMember[], query: string, mar
     || !member.name.toLowerCase().includes(needle) && !member.seat.toLowerCase().includes(needle) ? [] : [{ member, lead: index === 0 }]);
 }
 
+// The team list beside the conversation asks a message box of its project to mark a member (add), mark or unmark one (toggle), or drop every mark (clear).
+export const ROOM_MENTION_EVENT = 'agentrix:room-mention';
+export type MentionRequest = { projectId: string; action: 'toggle' | 'add' | 'clear'; seat?: string };
+
+// The marks after such a request: the lead and an unknown seat change nothing (@ the lead is @ nobody), and a fourth is refused (full).
+export function requestedTargets(targets: readonly RoomMember[], members: readonly RoomMember[], request: MentionRequest): { targets: readonly RoomMember[]; full: boolean } {
+  if (request.action === 'clear') return { targets: [], full: false };
+  const at = members.findIndex(member => member.seat === request.seat);
+  if (at <= 0) return { targets, full: false };
+  if (targets.some(target => target.seat === request.seat)) {
+    return { targets: request.action === 'toggle' ? targets.filter(target => target.seat !== request.seat) : targets, full: false };
+  }
+  return targets.length >= MAX_TARGETS ? { targets, full: true } : { targets: [...targets, members[at]], full: false };
+}
+
 // The draft without the "@…" word being typed, the caret where it began.
 export function withoutMention(draft: string, token: { start: number; end: number }) {
   return { draft: draft.slice(0, token.start) + draft.slice(token.end).replace(/^ /, ''), caret: token.start };
 }
 
-export const roomTalk = () => window.agentrix?.room as Partial<RoomTalkApi> | undefined;
+export const roomTalk = () => globalThis.window?.agentrix?.room as Partial<RoomTalkApi> | undefined;
 
 // The owner's message to members, as its bubble shows it: the names it went to, then each one's receipt. messageId: main's, once it answered.
 export type RoomSent = {

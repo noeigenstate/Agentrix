@@ -6,6 +6,7 @@ const { PictureThumbnails, dataImage } = require('./features/files/picture-thumb
 const pictureValues = require('./picture-values.json');
 const { messageText, promptText, promptKey, promptCommand } = require('./prompt-queue.cjs');
 const { clean, claudeText, claudeApiError, apiErrorText } = require('./conversation-record.cjs');
+const { editsFiles, internalKind, noChangeReply } = require('./features/terminal-events/memory-input.cjs');
 let conversationTranslator = text => text;
 function setConversationTranslator(translate) { conversationTranslator = translate; }
 
@@ -119,14 +120,14 @@ class ConversationLog {
   constructor(changed = () => {}, limit = 400, { pictures = true } = {}) {
     this.pictures = pictures;
     this.changed = changed; this.limit = limit; this.list = []; this.cwd = null;
-    this.queue = []; this.received = new Map(); this.deliveries = [];
+    this.queue = []; this.received = new Map(); this.deliveries = []; this.internalTurn = null;
   }
   // Records still feed activity tracking during replay, but reading snapshots wait for the file tail.
   beginHistory() { this.loading = true; }
   endHistory() { if (!this.loading) return; this.loading = false; this.changed({ reset: true }); }
   snapshot() { return this.loading ? [] : this.list; }
   reset() {
-    this.codexUser = null; this.codexPictures = null; this.codexTurn = null; this.codexModel = null;
+    this.codexUser = null; this.codexPictures = null; this.codexTurn = null; this.codexModel = null; this.internalTurn = null;
     this.queue = []; this.received.clear(); this.deliveries = [];
     if (!this.list.length) return;
     this.list = []; this.changed({ reset: true });
@@ -272,6 +273,12 @@ function receivedPrompt(log, entry, { inOrder = false, fromQueue = false, queueO
 
 const spokenBy = model => typeof model === 'string' && model && !model.startsWith('<') ? { model } : {};
 
+// A turn a scheduled self-check started, known from its record's provenance and never from a prompt's words.
+// Any other input ends it, so only that turn's no-change answers can be left out.
+function trackInternalTurn(log, record, content, original) {
+  log.internalTurn = original === null && internalKind(record, messageText(content)) === 'scheduled_queue' ? { edited: false } : null;
+}
+
 function claudeConversation(log, record, cwd, { queueOnly = false } = {}) {
   if (record?.type === 'queue-operation') { if (!record.isSidechain) claudeQueue(log, record, queueOnly); return; }
   if (!record || record.isSidechain) return;
@@ -286,6 +293,7 @@ function claudeConversation(log, record, cwd, { queueOnly = false } = {}) {
   }
   if (attachment?.type === 'queued_command') {
     const original = promptText(attachment.prompt, { ...record, ...attachment });
+    trackInternalTurn(log, { ...record, ...attachment }, attachment.prompt, original);
     if (original === null) {
       receivedPrompt(log, { id: `u:${record.uuid || record.timestamp}`, at: Date.parse(record.timestamp) || Date.now(), original: messageText(attachment.prompt) }, { ignored: true });
       return;
@@ -307,6 +315,7 @@ function claudeConversation(log, record, cwd, { queueOnly = false } = {}) {
       return;
     }
     const original = promptText(content, record);
+    trackInternalTurn(log, record, content, original);
     if (original === null) {
       receivedPrompt(log, { id: `u:${base}`, at, original: messageText(content) }, { ignored: true });
       return;
@@ -322,10 +331,12 @@ function claudeConversation(log, record, cwd, { queueOnly = false } = {}) {
     log.put({ id: `a:${base}:0`, at, role: 'assistant', text: conversationTranslator(apiErrorText(record)) }); return;
   }
   // Each reply and step keeps the model that wrote it, so the reading view names who spoke; Claude Code's own records say <synthetic>.
-  const original = messageText(content), model = spokenBy(record.message.model);
+  const original = messageText(content), model = spokenBy(record.message.model), internal = log.internalTurn;
+  if (internal && editsFiles(content)) internal.edited = true;
   content.forEach((block, index) => {
     const text = block.type === 'text' ? clean(block.text) : '';
-    if (text) log.put({ id: `a:${base}:${index}`, at, role: 'assistant', text: bounded(text), original, ...model });
+    if (text && internal && noChangeReply(text, internal.edited)) internal.suppressedNoChange = true;
+    else if (text) log.put({ id: `a:${base}:${index}`, at, role: 'assistant', text: bounded(text), original, ...model });
     else if (block.type === 'tool_use') { const action = claudeAction(block, at, record.cwd || cwd); log.put({ id: action.id, at, role: 'tool', tool: brief(action, record.cwd || cwd), ...model }); }
   });
 }

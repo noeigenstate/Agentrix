@@ -522,12 +522,22 @@ function recordTaskRegression(db, at, run) {
   });
 }
 
-function detachedFinishWithoutHandback(db, run) {
-  if (run.ended_at == null || run.origin_source !== 'live') return null;
+function detachedFinishWithoutHandback(db, run, placeholder) {
+  if (run.ended_at == null || !placeholder && run.origin_source !== 'live') return null;
   return rowStatement(db, `SELECT imported.seq,imported.from_status FROM task_events imported
-    WHERE imported.run_id=? AND imported.actor_kind='legacy' AND imported.evidence_kind='legacy_import' AND imported.from_status IS NOT NULL
+    WHERE imported.run_id=? AND imported.actor_kind='legacy' AND imported.evidence_kind='legacy_import' AND (imported.from_status IS NOT NULL OR ?)
       AND NOT EXISTS (SELECT 1 FROM task_events written WHERE written.run_id=imported.run_id AND written.actor_kind='system'
-        AND written.evidence_kind IN ('finish_role','worker_exit','scope_violation','permission_refusal','worker_error','stop_signal'))`).get(run.id);
+        AND written.evidence_kind IN ('finish_role','worker_exit','scope_violation','permission_refusal','worker_error','stop_signal'))
+    ORDER BY imported.seq DESC LIMIT 1`).get(run.id, Number(placeholder));
+}
+
+function matchesDetachedHandback(db, row, run, task) {
+  // The detached import supplies a placeholder task. Only restore evidence for the same confirmed run and outcome.
+  return run.origin_source === 'legacy_detached' && task.id === 'legacy:jrn:' + run.id && task.archived === 1
+    && task.origin_source === 'legacy_detached' && run.confirmed_at != null && run.answer_source === 'none' && run.answer_text == null
+    && typeof row.task_id === 'string' && row.task_id && row.task_id !== task.id && !getRow(db, 'tasks', row.task_id)
+    && typeof row.provider_session_id === 'string' && row.provider_session_id && row.provider_session_id === run.provider_session_id
+    && (row.end_reason ?? row.reason) === run.end_reason && Number.isSafeInteger(row.exit_code) && row.exit_code === run.exit_code;
 }
 
 function handbackChecks(db, context, row, run, changeId) {
@@ -575,15 +585,18 @@ function replayHandback(db, context, row, run, task, changeId) {
 
 function finalizeRun(db, context, input) {
   const row = shape(input), recorded = hadRecord(db, 'runs', row.run_id ?? row.id), task = hadRecord(db, 'tasks', recorded.task_id);
-  if (row.task_id != null && row.task_id !== task.id) fail('conflicting_record', 'Run and task do not match');
-  const importedFinish = detachedFinishWithoutHandback(db, recorded);
+  const replay = context[replayingHandback];
+  const placeholder = Boolean(replay && matchesDetachedHandback(db, row, recorded, task));
+  const importedFinish = detachedFinishWithoutHandback(db, recorded, placeholder);
+  const restoring = placeholder && importedFinish;
+  if (!restoring && (replay === 'quarantined' || row.task_id != null && row.task_id !== task.id)) fail('conflicting_record', 'Run and task do not match');
   if (recorded.ended_at != null && !importedFinish) {
     const answer = row.answer_text ?? row.answer, reason = row.end_reason ?? row.reason;
     if (answer != null && answer !== recorded.answer_text || reason != null && reason !== recorded.end_reason) {
       fail('run_already_finalized', 'A finalized run needs a new record to correct its evidence');
     }
     const prior = db.prepare("SELECT id FROM changes WHERE run_id=? AND change_kind='worker_diff' ORDER BY recorded_at DESC LIMIT 1").get(recorded.id);
-    if (context[replayingHandback]) return replayHandback(db, context, row, recorded, task, prior?.id);
+    if (replay) return replayHandback(db, context, row, recorded, task, prior?.id);
     return { change_id: prior?.id ?? null, checks_written: 0 };
   }
   const ended = stamp(row.ended_at ?? row.at, context.at), at = { ...context, at: ended };
@@ -613,7 +626,8 @@ function finalizeRun(db, context, input) {
   const evidence = {
     scope: 'scope_violation', permission: 'permission_refusal', killed: 'stop_signal', exit: answerSource === 'finish-role' ? 'finish_role' : 'worker_exit',
   }[reason] ?? 'worker_error';
-  runTaskEvent(db, at, run, evidence, status, row.note, { kind: 'system', seat: run.seat, model: run.observed_model }, importedFinish);
+  runTaskEvent(db, at, run, evidence, status, row.note, { kind: 'system', seat: run.seat, model: run.observed_model },
+    restoring ? { ...importedFinish, from_status: null } : importedFinish);
   recordTaskRegression(db, ended, run);
   return { change_id: result?.change_id ?? null, checks_written: checksWritten };
 }

@@ -41,7 +41,10 @@ export function UserText({ text, rendered = false }: { text: string; rendered?: 
 // shows as that picture. Only the words fold: the quote is bounded when it is made.
 // imagesOmitted: the message had pictures the session's record could not keep; the words are all there is, and it says so.
 // A CLI's "[Image #N]" words go where their picture shows under them, and stay where it cannot, so the owner still sees there was one.
-export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean };
+// to: the team members a message to the room went to, by name (→ 后端).
+export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[] };
+// Whom the owner's message went to, small above its words: "→ 后端、前端".
+export const RoomTo = ({ names }: { names: readonly string[] }) => names.length ? <small className="reading-room-to">{`→ ${names.join('、')}`}</small> : null;
 const showable = (src: string) => !!src && src !== omittedPicture && src !== unavailablePicture;
 export function UserMessage({ text, images, imagesOmitted = false, rendered = false }: { text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean }) {
   const { quote, rest } = splitQuote(text), shown = withPictures(rest, images), words = placePictures(shown.text, shown.images, showable).text;
@@ -102,7 +105,7 @@ export function RoomSentEntries({ messages }: { messages: readonly RoomSent[] })
     const reached = message.deliveries.filter(delivery => delivery.status !== 'failed'), lost = message.state === 'answered' && !reached.length;
     return <TimelineStep key={message.id} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
       <div className={`reading-user reading-pending reading-room-sent${message.state === 'sending' ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
-        <small className="reading-room-to">{`→ ${message.to.join('、')}`}</small>
+        <RoomTo names={message.to} />
         <UserMessage text={message.text} images={message.images} />
         {message.state === 'sending' && <small role="status">{t('发送中')}</small>}
         {reached.length > 0 && <small role="status">{reached.map(delivery => deliveryWords(delivery, named)).join('；')}</small>}
@@ -112,11 +115,10 @@ export function RoomSentEntries({ messages }: { messages: readonly RoomSent[] })
   });
 }
 
-// Your messages to members go into the conversation by time, among the room's own items; one the room already tells (main's record of it: its id is
-// the message's, alone or as `<segment>:room:<message>`) is the room's to draw.
-const roomKey = (id: string) => { const at = id.lastIndexOf(':room:'); return at < 0 ? id : id.slice(at + ':room:'.length); };
-export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[]): readonly FeedInsert[] {
-  const told = new Set(inserts.map(insert => roomKey(insert.key)));
-  return [...inserts, ...messages.filter(message => !message.messageId || !told.has(message.messageId))
+// Your messages to members go into the conversation by time, among the room's own items. The bubble sent from here is drawn while this window holds it:
+// it has the receipts and the pictures, so the room leaves its own copy of the message out (room-live's withoutSent). One the history above the
+// switch line draws (`above`, main's message ids) is the history's to draw.
+export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[], above: ReadonlySet<string> = new Set()): readonly FeedInsert[] {
+  return [...inserts, ...messages.filter(message => !message.messageId || !above.has(message.messageId))
     .map(message => ({ key: message.id, at: message.at, node: <RoomSentEntries messages={[message]} /> }))];
 }

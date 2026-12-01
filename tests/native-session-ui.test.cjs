@@ -677,6 +677,20 @@ async function viewHtml(build, base = {}) {
   return html;
 }
 
+// The room's note main adds after the owner's message to the lead (electron/app/room-host.cjs claimNote) is for the lead: a record that kept it
+// (a resumed Claude transcript) shows the owner's words alone, and words of the owner's own that only look alike stay.
+test('the room’s note to the lead never shows in the owner’s own bubble', () => {
+  const { nativeEntries, ownerWords } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
+  const note = ['你不在场时的对话', '你 对 后端：查一下接口', '后端 对 你：已修好', '另有 2 条，请查项目记录。'].join('\n');
+  const model = applyEvents(emptyModel(), [
+    ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: `继续\n\n${note}`, clientMessageId: 'c1' } }, { itemId: 'u1' }),
+    ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: note, clientMessageId: 'c2', images: ['data:image/png;base64,AAAA'] } }, { itemId: 'u2' }),
+  ]).model;
+  assert.deepEqual(nativeEntries(model).map(entry => [entry.text, entry.images ?? null]), [['继续', null], ['', ['data:image/png;base64,AAAA']]]);
+  const alike = '我写的\n\n你不在场时的对话\n这一行不是记录';
+  assert.equal(ownerWords(alike), alike, 'a line that is not the note’s stays');
+});
+
 test('events become the reading view’s entries: your message and pictures, the reply, steps with their output and state, no plan or diff, and nothing made up', () => {
   const { nativeEntries } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
   const model = applyEvents(emptyModel(), [
@@ -785,6 +799,17 @@ test('a drawn picture, the owner’s pictures and the note for omitted ones beco
   assert.deepEqual([by('g1').role, by('g1').generated, by('g1').images], ['assistant', { path: '/p/generated_images/a.png', prompt: 'a red fox' }, ['data:image/jpeg;base64,BBBB']]);
   const replayed = applyEvents(emptyModel(), [ev('item.delta', { channel: 'text', text: 'Hel' }, { itemId: 'a', occurredAtMs: null, receivedAtMs: 900 }), ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'Hello' } }, { itemId: 'a', occurredAtMs: 500 })]).model;
   assert.equal(replayed.items.a.at, 500, 'a replayed record’s own time replaces the time it was first heard');
+});
+
+test('a message main sent the agent on its own (internal) is no bubble, no pending card and no line of the ↑↓ history; the answer to it stays', () => {
+  const { nativeEntries, nativePending, sentTexts } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
+  const user = (id, text, content = {}) => ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text, clientMessageId: id, ...content } }, { itemId: id });
+  const model = applyEvents(emptyModel(), [user('c1', '改按钮'), user('w1', '角色已交回，请查看', { internal: true }), user('w2', 'CI 跑完了', { internal: true }),
+    ev('input.receipt', { clientMessageId: 'w2', status: 'queued' }), ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '已看过' } }, { itemId: 'a1' })]).model;
+  const entries = nativeEntries(model), pending = nativePending(model, []);
+  assert.deepEqual(entries.map(entry => [entry.role, entry.text]), [['user', '改按钮'], ['assistant', '已看过']]);
+  assert.deepEqual(pending.prompts, [], 'a queued wake-up is no card of the owner’s');
+  assert.deepEqual(sentTexts(entries, pending.prompts), ['改按钮']);
 });
 
 test('Codex: a command reads its phrase from main, and its plan and diff are no entries', () => {
@@ -918,9 +943,8 @@ function sessionView(events, bridge, base = {}) {
     useMentions: { get: () => readingFile('useMentions.ts').useMentions }, MentionPalette: { get: () => harness.load('src/features/reading/MentionPalette.tsx').MentionPalette },
     commandList: { get: () => readingFile('CommandList.tsx').commandList }, composerAria: { get: () => readingFile('CommandList.tsx').composerAria },
   });
-  // The marks of the members a message goes to are stood in, and its bubble joins the feed's items as the message itself; the room's sending is the real one.
-  Object.assign(parts, { MentionTargets: function MentionTargets() {}, withRoomSent: (inserts, messages) => [...inserts, ...messages.map(message => ({ key: message.id, at: message.at, message }))],
-    ...require('../src/features/reading/room-mentions.ts') });
+  // The marks of the members a message goes to are stood in; the room's sending is the real one, and the room's live source draws its bubble.
+  Object.assign(parts, { MentionTargets: function MentionTargets() {}, ...require('../src/features/reading/room-mentions.ts') });
   // The lead's speaker as the feed names it (role and model mark); its rule is the feed's own and tests/speaker-names.test.cjs reads it.
   const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, RoleStepLabel() {},
     latestModel: entries => [...entries].reverse().find(entry => entry.model)?.model ?? null,
@@ -1395,7 +1419,7 @@ test('@ a member in the native box: the mark goes with the words to main’s roo
     assert.deepEqual(talks, [['p1', 't1', { text: 'check the API', images: undefined, targets: [{ seat: 'backend' }] }]], 'sent at once while the lead works');
     assert.deepEqual(sends, [], 'nothing goes to the lead');
     assert.deepEqual([view.box().props.value, marks()], ['', undefined]);
-    const bubble = view.feed().inserts.at(-1).message;
+    const bubble = view.parts.roomSent('t1').at(-1);
     assert.deepEqual([bubble.to, bubble.text, bubble.deliveries], [['后端'], 'check the API', [{ name: '后端', status: 'delivered' }]]);
 
     answer = { ok: false, error: '房间暂时不可用' };
@@ -1406,6 +1430,36 @@ test('@ a member in the native box: the mark goes with the words to main’s roo
     view.find(node => node.type === view.parts.MentionTargets).props.onRemove('backend'); view.tree();
     view.type('to the lead'); view.press(); await settle();
     assert.deepEqual([talks.length, sends.length, sends[0][3]], [2, 1, 'to the lead'], 'without a mark the message goes to the lead as before');
+  } finally { view.done(); }
+});
+
+// The team list beside the conversation (agentrix:room-mention) marks members in its own project's box only; the words stay and nothing is sent.
+test('the team list marks a member in the native box of its own project: add, toggle, three at most, clear shows the newest; the words stay', async () => {
+  const sends = [], talks = [], team = [...TEAM, member('review', '审查'), member('test', '测试')];
+  const view = sessionView(ev => [ev('session.state', { state: 'running', reason: null })], { send: async (...args) => { sends.push(args); return { ok: true, value: {} }; } },
+    { room: { members: async () => ({ ok: true, value: team }), send: async (...args) => { talks.push(args); return delivered('backend'); } } });
+  const marks = () => view.find(node => node.type === view.parts.MentionTargets)?.props.targets.map(target => target.seat) ?? [];
+  const ask = async detail => { globalThis.window.dispatchEvent(new CustomEvent('agentrix:room-mention', { detail })); await settle(); view.tree(); };
+  let focused = 0;
+  try {
+    view.tree(); view.box().props.ref.current = { ...caretAt(0), focus: () => { focused++; } };
+    view.type('half a thought');
+    await ask({ projectId: 'p1', action: 'add', seat: 'backend' });
+    await ask({ projectId: 'p1', action: 'add', seat: 'backend' });
+    assert.deepEqual([marks(), view.box().props.value, focused], [['backend'], 'half a thought', 2], 'added once, the words kept, the box focused');
+    await ask({ projectId: 'other', action: 'add', seat: 'frontend' });
+    await ask({ projectId: 'p1', action: 'toggle', seat: 'lead' });
+    assert.deepEqual(marks(), ['backend'], 'another project’s request and the lead change nothing');
+    for (const seat of ['frontend', 'review']) await ask({ projectId: 'p1', action: 'toggle', seat });
+    await ask({ projectId: 'p1', action: 'add', seat: 'test' });
+    assert.deepEqual(marks(), ['backend', 'frontend', 'review'], 'three at most');
+    assert.match(view.find(node => node.props?.role === 'alert').props.children, /一条消息最多 @ 3 个角色/);
+    await ask({ projectId: 'p1', action: 'toggle', seat: 'frontend' });
+    assert.deepEqual(marks(), ['backend', 'review'], 'toggle takes a marked member away');
+    const before = view.toBottom.length;
+    await ask({ projectId: 'p1', action: 'clear' });
+    assert.deepEqual([marks(), view.box().props.value, view.toBottom.length > before], [[], 'half a thought', true], 'clear drops every mark and shows the newest');
+    assert.deepEqual([sends, talks], [[], []], 'nothing is sent');
   } finally { view.done(); }
 });
 
@@ -2378,7 +2432,7 @@ test('over a terminal card the path note carries the switch line and the questio
   } finally { harness.dispose(); }
 });
 
-test('after a switch to another CLI the note only says where it went: the earlier conversation is in the room above, with no button to open it apart', () => {
+test('a switch to another CLI that went as chosen shows no note (the room draws its switch line); a warning main gave is told, with no button to open the old conversation', () => {
   const store = load('features/native-session/native-store.ts'), calls = [];
   const bridge = { openPrevious(...args) { calls.push(args); return Promise.resolve({ ok: true, value: 'history-pane' }); } };
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
@@ -2389,13 +2443,14 @@ test('after a switch to another CLI the note only says where it went: the earlie
   const state = switchState({ phase: 'stable', outcome: 'switched', fromAgent: 'codex', toAgent: 'agy', previousSession: { agent: 'codex', providerSessionId: 'original' } });
   const nodes = (patch = {}) => elements(harness.render('NativePathNote', { terminalId: 't1', switchState: { ...state, ...patch } }).result);
   try {
-    const shown = nodes();
+    assert.equal(harness.render('NativePathNote', { terminalId: 't1', switchState: state }).result, null, 'a switch that went as chosen has nothing to say here');
+    const shown = nodes({ reason: '旧进程退出时有警告' });
     assert.equal(shown.find(node => node.type === 'button' && node.props.children === '打开原对话'), undefined);
     const told = shown.find(node => node.type === 'span' && typeof node.props.children === 'string')?.props.children;
-    assert.match(told, /^已切换到 .+。$/, told);
+    assert.match(told, /^已切换到 .+。 旧进程退出时有警告$/, 'a warning main gave is still told');
     assert.doesNotMatch(told, /历史/);
-    assert.match(nodes({ reason: '旧进程退出时有警告' }).find(node => node.type === 'span' && typeof node.props.children === 'string').props.children, /^已切换到 .+。 旧进程退出时有警告$/,
-      'a reason main gave still follows');
+    const failed = nodes({ outcome: 'failed', requestId: 'r1' }).find(node => node.type === 'span' && typeof node.props.children === 'string')?.props.children;
+    assert.match(failed, /^未能切换到 .+，已保留 .+ 的原会话。/, 'a failed switch is still told');
     assert.deepEqual(calls, []);
   } finally { harness.dispose(); }
 });

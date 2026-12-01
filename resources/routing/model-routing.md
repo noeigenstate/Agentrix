@@ -146,6 +146,8 @@ Six tools call the team; they are yours alone, and a role cannot call them.
 - For local sessions, Agentrix notifies you when a role finishes or waits for input. Use `role_result` to read the finished role's answer.
   On SSH, use `roles_status` when you return to the task. Never wait, sleep, or poll just to keep a turn open.
   If a role tool returns `advice` to end the turn, follow it immediately.
+- To follow remote GitHub Actions CI in a local session, call `watch_ci` and end the turn at once; Agentrix wakes you
+  once when the runs finish. Do not poll CI on a timer.
 - Keep a brief short and task-only: the goal, what was wrong before, the behaviour it must keep, and done-when.
   Agentrix puts before it the project memory, the roles working now, the repository's state, the boundaries of the
   modules in `allow`, the paths in `allow`, and the standing rules every role follows: the project's code standard,

@@ -50,6 +50,7 @@ function quitSteps(host) {
   };
   run(host.checkpointTerminalRoles ?? (() => {}));
   run(disposeDispatchInbox);
+  run(() => host.ciWatch?.dispose());
   run(() => dashboardWindow?.dispose());
   run(() => labWindow?.dispose());
   clearTimeout(attentionTimer);

@@ -165,6 +165,17 @@ test('a reply with a picture keeps it, and an owner’s left-out picture says so
   assert.match(html, /图片已省略/);
 });
 
+test('an owner’s message to members still says whom it went to once it is in the history above the switch line', () => {
+  team = lead;
+  const sent = { ...record('s1:room:m1', 1, owner, [text('check the button')]), targets: [{ seat: 'frontend' }, { seat: 'tester' }, { runId: 'run-x' }] };
+  assert.equal(entries.historyEntry(sent).to, undefined, 'no names without the team');
+  assert.deepEqual(entries.historyEntry(sent, targets => targets.map(target => target.seat ?? '?')).to, ['frontend', 'tester', '?']);
+  assert.equal(entries.historyEntry({ ...record('a1', 2, fable, [text('x')]), targets: [{ seat: 'frontend' }] }, () => ['前端']).to, undefined, 'only the owner’s message goes to members');
+  const html = groups({ groups: [group([sent, record('a1', 2, fable, [text('ok')])])] });
+  assert.match(html, /reading-room-to">→ 前端、tester、角色<\/small>.*check the button/s, 'a seat by its role name, a run with no seat as a role');
+  assert.equal(groups({ groups: [group([record('u1', 1, owner, [text('to the lead')])])] }).includes('reading-room-to'), false, 'a message to the lead names no one');
+});
+
 test('the room asks for a page only when the view lets it: not while the conversation below has earlier pages, nor while one is on its way', () => {
   const asked = [], told = [], harness = hookHarness('src/features/room/RoomHistory.tsx', {
     '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room }, './room.css': {},

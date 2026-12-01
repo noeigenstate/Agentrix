@@ -12,6 +12,15 @@ import { changedPaths, commandOf, fieldOf, generatedOf, itemState, messageText, 
 // The reading view's tool step, with what the step printed (a command's output, a tool's result): a "!" card shows it, and a failed round's last step
 // gives the first line as its reason.
 type Step = AgentActionBrief & { failed: boolean; output?: string; unconfirmed?: boolean };
+// The room's note main adds after the owner's next message to the lead (electron/app/room-host.cjs claimNote): "你不在场时的对话" and one
+// "<who> 对 <whom>：<words>" line per message, perhaps "另有 N 条，请查项目记录。". It is for the lead, so a record that kept it with the owner's words (a resumed
+// Claude transcript) shows the owner's words alone.
+const ROOM_NOTE = /(?:^|\n\n)你不在场时的对话(?:\n(?:[^\n]* 对 [^\n]*：[^\n]*|另有 \d+ 条，请查项目记录。))+$/;
+export const ownerWords = (text: string) => text.replace(ROOM_NOTE, '');
+const userText = (item: NativeItem) => ownerWords(messageText(item));
+// A message main sent the agent on its own (a wake-up or self-check after a role or a CI run ended): never the owner's words, so neither a bubble nor
+// a line of the ↑↓ history.
+const internal = (item: NativeItem) => item.content.internal === true;
 const idOf = (item: NativeItem) => (typeof item.content.clientMessageId === 'string' && item.content.clientMessageId ? item.content.clientMessageId : item.id);
 
 // By its name, what kind of step a tool is (Claude's tools by their names; Codex's tools carry a server).
@@ -78,9 +87,9 @@ export function nativeEntries(model: NativeModel, images: Readonly<Record<string
   const entries: MessageEntry[] = [];
   for (const id of model.order) {
     const item = model.items[id], at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
-    if (item.content.discarded === true) continue;
+    if (item.content.discarded === true || internal(item)) continue;
     if (item.kind === 'user-message') {
-      const text = messageText(item), pictures = picturesOf(item) ?? images[idOf(item)], omitted = item.content.imagesOmitted === true && !pictures;
+      const text = userText(item), pictures = picturesOf(item) ?? images[idOf(item)], omitted = item.content.imagesOmitted === true && !pictures;
       if (!held(model, item) && (text || pictures || omitted)) entries.push({ id: item.id, at, role: 'user', text, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}) });
     } else if (item.kind === 'agent-message' || item.kind === 'plan') {
       const text = item.kind === 'plan' ? planText(item) : messageText(item), generated = generatedOf(item), pictures = picturesOf(item);
@@ -103,14 +112,14 @@ export type NativePending = { prompts: PendingPrompt[]; queued: ReadonlySet<stri
 // What the owner sent that the conversation does not show: sent here and not echoed yet (sending), held in the runtime's queue (queued), or
 // refused (lost, never delivered, so the owner may send it again). A receipt of unknown delivery stays "sending": it is neither lost nor resent.
 export function nativePending(model: NativeModel, sent: readonly SentMessage[], discarded: ReadonlySet<string> = new Set()): NativePending {
-  const users = model.order.map(id => model.items[id]).filter(item => item.kind === 'user-message');
+  const users = model.order.map(id => model.items[id]).filter(item => item.kind === 'user-message' && !internal(item));
   const prompts = new Map<string, PendingPrompt>(), queued = new Set<string>(), lost = new Set<string>();
   const add = (id: string, prompt: Omit<PendingPrompt, 'id' | 'role'>) => { if (!discarded.has(id)) prompts.set(id, { id, role: 'user', ...prompt }); };
   for (const item of users) {
     const id = idOf(item);
     if (held(model, item)) {
       (refused(model, item) ? lost : queued).add(id);
-      add(id, { text: messageText(item), at: item.at ?? 0, sending: false, images: picturesOf(item) });
+      add(id, { text: userText(item), at: item.at ?? 0, sending: false, images: picturesOf(item) });
     }
   }
   const known = new Set(users.map(idOf));

@@ -2,7 +2,7 @@
 // data; the view is the reading view's own: the conversation is native-entries.ts's ConversationEntry[] drawn by ConversationFeed, with the same
 // scroll, working line, result card and message box. Only what a terminal session does not have is added at the end of the timeline: the requests
 // waiting on the owner and the question about a run-mode change.
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { isRoutingCommand } from '../../shared/routing-command.ts';
 import { ArrowDown, Image as ImageIcon, PaperPlaneRight, Stop } from '@phosphor-icons/react';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -15,8 +15,8 @@ import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
 import { commandList, composerAria, isCommandDraft, latestResult, MentionPalette, MentionTargets, pastedPicture, PendingPromptEntries, QuoteChip, quoteExcerpt,
-  ResultActions, ResultChecks, ResultLead, ResultStatus, roomSent, sendToRoom, TimelineStep, useCommandPalette, useComposerHistory, useMentions,
-  useStickToBottom, UserImages, watchRoomSent, withQuote, withRoomSent, WorkingLine, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
+  ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, TimelineStep, useCommandPalette, useComposerHistory, useMentions,
+  useStickToBottom, UserImages, withQuote, WorkingLine, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
 import type { RoomMember } from '../../shared/room-types.ts';
 import { nativeBridge, type NativePendingInput, type SwitchState } from './native-bridge.ts';
 import type { Handoff } from './draft-handoff.ts';
@@ -33,8 +33,7 @@ import { NativeToast } from './NativeToast';
 import { useComposerActions } from './useComposerActions.ts';
 import { useNativeCommands } from './useNativeCommands.ts';
 import { asksChoice, SwitchLine, SwitchQuestion } from './SwitchNotice';
-import { consoleCheck, longTurnWords, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, sentence, switchLine, turnFacts, turnFailed } from './native-words';
-import { useNow } from '../../shared/useNow.ts';
+import { consoleCheck, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, sentence, switchLine, turnFacts, turnFailed } from './native-words';
 import './native-session.css';
 // The room's earlier conversations load as a chunk of their own, so the history never stands between a new session and its message box.
 const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: module.RoomHistory })));
@@ -43,12 +42,6 @@ const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ d
 const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
 const failure = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
 const NO_PICTURES: string[] = [];
-
-// A long turn's light line under the working line; it ticks on its own so the view does not redraw every second.
-function LongTurnNote({ since }: { since: number }) {
-  const words = longTurnWords(useNow(Date.now) - since);
-  return words && <p className="reading-status" role="note">{words}</p>;
-}
 
 type SessionProps = {
   terminalId: string; projectId: string; entry: NativeEntry; autoFocus: boolean; switchState?: SwitchState | null; handoff: Handoff;
@@ -75,9 +68,6 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: () => edit(''), restore: words => setText(current => current || words), onError: setError });
   const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, over = isOver(model);
   const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
-  // When the turn in hand began, as this view saw it, for the long-turn line.
-  const turnStart = useRef<number | null>(null);
-  turnStart.current = working ? turnStart.current ?? Date.now() : null;
   const entries = useMemo(() => nativeEntries(model, Object.fromEntries(sent.flatMap(message => message.images?.length ? [[message.id, message.images]] : []))), [model, sent]);
   const pending = useMemo(() => nativePending(model, sent, discarded), [model, sent, discarded]);
   const shownHints = open ? hints() : [locked ? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : t('会话已结束，不能再发消息')];
@@ -97,8 +87,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); box.current?.focus(); }, send: () => void send(), close: actions.close });
   const edit = (value: string) => { setText(value); palette.dismiss(false); recall.forget(); actions.forget(); };
   // The members the next message goes to (none: the lead), and the messages sent to members from this terminal's box.
-  const [targets, setTargets] = useState<RoomMember[]>([]), sentSnapshot = () => roomSent(terminalId), toRoom = useSyncExternalStore(watchRoomSent, sentSnapshot, sentSnapshot);
-  const mentions = useMentions({ projectId, terminalId, draft: text, input: box, disabled: !open || isCommandDraft(text), edit, onError: setError, targets, onTargets: setTargets });
+  const [targets, setTargets] = useState<RoomMember[]>([]);
+  const mentions = useMentions({ projectId, terminalId, draft: text, input: box, disabled: !open || isCommandDraft(text), edit, onError: setError, targets, onTargets: setTargets,
+    reveal: () => toBottom() });
 
   // New steps keep the end in view while the owner is at the end; scrolling up pauses that until they come back. A new request waits at the end of the
   // conversation, so it pulls the view down to it.
@@ -251,12 +242,10 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const lastUser = entries.map(entry => entry.role).lastIndexOf('user'), replies = entries.slice(lastUser + 1).flatMap(entry => entry.role === 'assistant' ? [entry.text] : []);
   const noticeText = notice && !noticeTold(model.limits?.notice, [why, ...replies]) ? notice.text : null, noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
-  const inserts = useMemo(() => toRoom.length ? withRoomSent(roomInserts, toRoom) : roomInserts, [roomInserts, toRoom]);
   const afterFeed = <>
     <PendingPromptEntries prompts={pending.prompts} queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} onResend={prompt => void resend(prompt)} onDiscard={discard}
       queuedNote={queuedNote(identity.transport)} sendNow={prompt => oneMessagePerTurn(identity.transport) && working && open && prompt.id === nextQueued(pending)} onSendNow={() => void stop()} />
     {status && !statusInTurn && <TimelineStep at={pending.prompts.at(-1)?.at ?? last?.at} kind="agent" who={speaker.name} detail={speaker.detail} state={working ? 'running' : null} agent={kind} mark={speaker.mark}>{status}</TimelineStep>}
-    {working && !waiting && !asked && turnStart.current !== null && <LongTurnNote since={turnStart.current} />}
     {(switchLine(change) || errorLine || noticeLine || checkNotice || model.requests.length > 0 || asksChoice(change)) && <div className="native-tail">
       <SwitchLine state={change} />
       {errorLine && (stopped || unknown ? <p className="reading-status" role="status">{errorLine}</p> : <p className="form-error" role="alert">{errorLine}{retrying ? ` · ${t('正在重试')}` : ''}</p>)}
@@ -275,7 +264,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
           beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions,
           quote: { disabled: open ? null : t('输入框暂时不可用，等它可用后再引用'), pick: quoteMessage },
           frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: null } }}>
-          <ConversationFeed entries={entries} agent={kind} projectId={projectId} live={!settled} inserts={inserts} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
+          <ConversationFeed entries={entries} agent={kind} projectId={projectId} live={!settled} inserts={roomInserts} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
         </ConversationDecorations.Provider>
         <Suspense fallback={null}><RoomLiveSource projectId={projectId} terminalId={terminalId} onError={onError} onInserts={setRoomInserts} /></Suspense>
       </div>

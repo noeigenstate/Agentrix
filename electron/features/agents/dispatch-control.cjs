@@ -17,7 +17,7 @@ const { workerOf, brokerMethods } = require('../cli-adapters/workers.cjs');
 const validId = value => typeof value === 'string' && /^[\w-]{1,160}$/.test(value);
 const status = value => ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(value);
 const registrationCodes = new Set(['dispatch.session_mismatch', 'dispatch.control_unbound', 'dispatch.unknown_run',
-  'dispatch.project_mismatch', 'dispatch.duplicate_run']);
+  'dispatch.project_mismatch', 'dispatch.duplicate_run', 'dispatch.remote_project', 'dispatch.conductor_off']);
 const leadModes = new Set(['native', 'terminal', 'codex', 'native-independent']);
 function makeReceiptRoom(receipts, limit) {
   if (receipts.size < limit) return true;
@@ -60,11 +60,26 @@ function frames(socket, receive, disconnected) {
   return send;
 }
 
+const optional = (value, test) => value === undefined || test(value);
+const shortText = limit => value => typeof value === 'string' && value.length <= limit;
+const ciPayload = (method, payload = {}) => method === 'ci.watch'
+  ? optional(payload.commitSha, shortText(64)) && ['timeoutSeconds', 'limit'].every(key => optional(payload[key], Number.isSafeInteger))
+  : method === 'ci.cancel' && ['watchId', 'commitSha'].every(key => optional(payload[key], shortText(160)));
+
+// A lead control connection makes one CI watch request for its own pane; the pane and cwd come from main's binding.
+async function leadRequest(service, lead, { method, payload = {} }) {
+  if (!service) return { available: false, reason: 'ci_watch_control_unavailable' };
+  if (method === 'ci.cancel') return service.cancel({ terminalId: lead.projectId, watchId: payload.watchId, commitSha: payload.commitSha });
+  return service.watch({ project: lead.project, terminalId: lead.projectId, cwd: lead.cwd, commitSha: payload.commitSha,
+    timeoutSeconds: payload.timeoutSeconds, limit: payload.limit });
+}
+
 // resolveRun: main's { run } or { refused: code, leadMode? }; injected bindings may return the run directly. It names the run's agent:
 // channel does not look it up, and only a run bound to 'claude' may request a Claude SDK run.
 // accountKey: this process's key for naming Codex accounts (accountScopeId). Only a run main's resolver marks local
 // receives it, so a local helper names a worker's account as main does; an SSH host's account keeps its own channel.
-function createDispatchControl({ resolveRun, accountKey = processAccountKey, now = Date.now }) {
+// ciWatch: the CI watch service, or a function returning it, for leadControl registrations; without it they read unavailable.
+function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccountKey, now = Date.now }) {
   const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map();
   let server, address, socketDirectory;
   function closeListener(listener) {
@@ -82,7 +97,9 @@ function createDispatchControl({ resolveRun, accountKey = processAccountKey, now
     };
     const handle = async value => {
       if (!client) {
-        if (registering || value.type !== 'register' || !validId(value.runId)) return socket.destroy();
+        if (registering || value.type !== 'register') return socket.destroy();
+        if (value.leadControl === true) return registerLead(value);
+        if (!validId(value.runId)) return socket.destroy();
         registering = true;
         // Credentials are consumed by main's resolver, never retained or sent to the provider.
         const result = await resolveRun({ runId: value.runId, projectId: value.projectId, sessionKey: value.sessionKey, capability: value.capability,
@@ -110,6 +127,17 @@ function createDispatchControl({ resolveRun, accountKey = processAccountKey, now
         client = { run, send, pending: new Map(), control: null, requests: new Map(), delivered: new Map(), brokerRequested: false, supportsFinish: value.finishProtocol === 1 };
         clients.set(run.runId, client); socket.setTimeout(0);
         send({ type: 'registered', runId: run.runId, ...(accountKey && verified.local === true ? { accountKey } : {}) });
+        return;
+      }
+      if (client.lead) {
+        if (value.type !== 'request' || !validId(value.requestId) || client.requested) return socket.destroy();
+        client.requested = true;
+        if (!ciPayload(value.method, value.payload ?? {})) {
+          return send({ type: 'result', requestId: value.requestId, ok: false, error: 'unsupported_request' });
+        }
+        const service = typeof ciWatch === 'function' ? ciWatch() : ciWatch;
+        const result = await leadRequest(service, client.lead, { method: value.method, payload: value.payload ?? {} }).catch(() => ({ available: false, reason: 'ci_watch_failed' }));
+        send({ type: 'result', requestId: value.requestId, ok: true, value: result });
         return;
       }
       if (client.answerTarget) {
@@ -158,9 +186,24 @@ function createDispatchControl({ resolveRun, accountKey = processAccountKey, now
         finally { request.settled = true; if (broker) client.control = null; }
       }
     };
+    async function registerLead(value) {
+      registering = true;
+      // Credentials are consumed by main's resolver, never retained.
+      const result = await resolveRun({ leadControl: true, projectId: value.projectId, sessionKey: value.sessionKey, capability: value.capability,
+        cwd: value.cwd });
+      if (socket.destroyed) return;
+      const lead = result?.lead;
+      if (!lead?.local || lead.projectId !== value.projectId || !path.isAbsolute(lead.cwd || '')) {
+        return refuse(undefined, result?.refused, result?.leadMode);
+      }
+      client = { lead };
+      // A watch request reads GitHub before it answers (10 s per gh call, more for failed runs' jobs), so it waits longer than an answer.
+      socket.setTimeout(60000);
+      send({ type: 'registered' });
+    }
     send = frames(socket, value => { void handle(value).catch(() => socket.destroy()); }, () => {
       sockets.delete(socket);
-      if (!client || client.answerTarget) return;
+      if (!client || client.answerTarget || client.lead) return;
       if (clients.get(client.run.runId) === client) clients.delete(client.run.runId);
       for (const [messageId, task] of client.pending) { clearTimeout(task.timer); task.resolve({ messageId, status: 'unknown' }); }
       // A's provider owns disconnect cleanup; application exit keeps today's worker policy.
@@ -213,7 +256,7 @@ function createDispatchControl({ resolveRun, accountKey = processAccountKey, now
   };
 }
 
-function connectDispatchControl({ address, runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly = false, answerOnly,
+function connectDispatchControl({ address, runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly = false, answerOnly, leadControl,
   onControl = async () => 'queued', onEvent = () => {}, timeout = 2000 }) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(address), pending = new Map();
@@ -263,9 +306,20 @@ function connectDispatchControl({ address, runId, projectId, sessionKey, capabil
     };
     socket.once('connect', () => {
       connected = true;
-      try { send({ type: 'register', runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly, answerOnly, finishProtocol: 1 }); } catch { socket.destroy(); }
+      try { send({ type: 'register', runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly, answerOnly, leadControl, finishProtocol: 1 }); } catch { socket.destroy(); }
     });
   });
 }
 
-module.exports = { createDispatchControl, connectDispatchControl };
+// One request on a short control connection with the pane's credentials from its bootstrap file: role.answer for an
+// answerOnly registration, ci.watch or ci.cancel for a leadControl one.
+async function requestControl(bootstrap, registration, method, payload) {
+  if (!bootstrap || fs.statSync(bootstrap).size > 256 * 1024) throw new Error('Role control is unavailable.');
+  const { controlAddress: address, projectId, sessionKey, controlCapability: capability } = JSON.parse(fs.readFileSync(bootstrap, 'utf8').replace(/^﻿/, ''));
+  if (!address || !sessionKey || !capability) throw new Error('Role control is unavailable.');
+  const client = await connectDispatchControl({ ...registration, address, projectId, sessionKey, capability });
+  try { return await client.request(method, payload); }
+  finally { client.close(); }
+}
+
+module.exports = { createDispatchControl, connectDispatchControl, requestControl };

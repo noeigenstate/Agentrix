@@ -599,7 +599,7 @@
         "electron/features/agents/agent-command.cjs"
       ],
       "reason": "The shell event handler loads the Codex argument mapper when admitting a native launch.",
-      "digest": "c49b85572892987027cce06e6d83938ea0e9d856f01abc655e2930c49540724c"
+      "digest": "0a30cd0240e555afec100f8883261df4cc06c7cb8633dd5e55d2e262fb316224"
     },
     "electron/features/agents/agent-command.cjs": {
       "targets": [
@@ -661,7 +661,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "acd4055b2f8ce4ed8d292b56a6b78975ac938ec859b9cbecad358d9c380fbd5d",
+      "digest": "ea93ffa8f5f10cd417ca61e5f1190aab5b81ea67f970c466c4477aab89024d7c",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -741,16 +741,17 @@
       "reason": "A worker terminal applies the installed intercept module the parent terminal's bootstrap names (withShims at depth 1)."
     },
     "integration/role-tools.cjs": {
-      "digest": "57218c3aa1c558d1dfcaabf7aabfaee48800c76157b7ff11e6bf4bc18e8c2328",
+      "digest": "82ef232b1f2a8627f8aaaa3e6705c0e6e8eaa88f2df78b6ae85c2a236f024b7a",
       "targets": [
         "electron/features/agents/call-seat.cjs",
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/cli-adapters/workers.cjs",
         "electron/features/team/inbox.cjs",
         "electron/features/team/team.cjs",
+        "electron/features/agents/dispatch-control.cjs",
         "electron/features/agents/lead-runs.cjs"
       ],
-      "reason": "The role tools load seat readers, worker policy, dispatch event validators, inbox identity and local room messaging from the helper runtime. Only a bound local lead loads the signed role manifest."
+      "reason": "The role tools load seat readers, worker policy, dispatch event validators, inbox identity, local room messaging and the control channel's one-request client from the helper runtime. Only a bound local lead loads the signed role manifest."
     }
   },
   "unresolvedImports": {

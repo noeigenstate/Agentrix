@@ -183,8 +183,16 @@ test('agy approvals apply the shared command and file policy and recognize Searc
     ['write_file', { file_path: 'allowed.txt' }, 'read_only', null],
     ['write_file', { file_path: 'other.txt' }, 'read_only', 'outside_scope'],
     ['write_file', { file_path: '../other.txt' }, 'read_only', 'outside_worktree'],
+    ['edit_file', { Path: path.join(cwd, 'allowed.txt'), Target: 'old', Replacement: 'new' }, 'read_only', null],
+    ['edit_file', { Path: path.join(cwd, 'other.txt'), Target: 'old', Replacement: 'new' }, 'read_only', 'outside_scope'],
+    ['edit_file', { Path: path.join(path.dirname(cwd), 'other.txt') }, 'read_only', 'outside_worktree'],
+    ['edit_file', { Target: 'old', Replacement: 'new' }, 'read_only', 'invalid_path'],
+    ['read_file', { Path: path.join(cwd, 'other.txt') }, null, null],
+    ['read_file', { Path: path.join(path.dirname(cwd), 'other.txt') }, 'outside_worktree', 'outside_worktree'],
     ['unknown', {}, 'unknown_tool', 'unknown_tool'],
+    ['unknown_edit', { Path: path.join(cwd, 'allowed.txt') }, 'unknown_tool', 'unknown_tool'],
   ];
+  for (const file of ['allowed.txt', 'other.txt']) await fs.promises.writeFile(path.join(cwd, file), 'old');
   for (const [tool, rawInput, readReason, writeReason] of cases) {
     for (const readOnly of [true, false]) {
       const response = Promise.withResolvers(), resolved = Promise.withResolvers();

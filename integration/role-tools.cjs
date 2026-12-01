@@ -8,7 +8,7 @@ const readline = require('node:readline');
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
-const { validateSmallScope, answerDetachedRole,
+const { validateSmallScope,
   renderDispatchLine, renderDispatchStart, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
 const { createRoleArtifacts, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
   readRoleBinding, RETENTION, ORPHAN_RETENTION, validInput } = require('./role-artifacts.cjs');
@@ -17,6 +17,7 @@ const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electro
 const { launchSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
 const { runId, validText } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { createRoomRoleHandler: roomHandler, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
 const REVIEWING = /^(reviewer|qa|security|a11y)(\/|$)/;
@@ -106,6 +107,11 @@ const LEAD_MEMORY = [...MEMORY_READS,
   }, ['bug_id']),
   definition('sync_ci', 'Fetch GitHub Actions results for a commit using the local gh installation.', { commit_sha: str, limit: integer(1, 30) }),
 ];
+const CI_WATCH_TOOLS = [
+  definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD) in the background and end your turn. Agentrix wakes you once when it ends.',
+    { commit_sha: str, timeout_seconds: integer(60, 7200), limit: integer(1, 30) }),
+  definition('cancel_ci_watch', 'Stop CI watches by watch_id or commit_sha, or all of this conversation.', { watch_id: str, commit_sha: str }),
+];
 const TOOLS = [
   { name: 'start_role',
     description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
@@ -148,6 +154,7 @@ const TOOLS = [
   { name: 'stop_role', description: 'Stop a running role.',
     inputSchema: { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } } },
   ...LEAD_MEMORY,
+  ...CI_WATCH_TOOLS,
 ];
 
 const leadActor = Object.freeze({ kind: 'orchestrator' });
@@ -344,7 +351,27 @@ async function syncCi(memory, folder, { commit_sha, limit = 10 }, execute) {
   const checksAdded = rows.length ? memory.writer.recordChecks(rows) : 0;
   if (checksAdded?.available === false) return checksAdded;
   const deferred = rows.length ? applyCiTaskStatus(memory, sha, rows, rows.length === runs.length) : null;
-  return deferred ?? { available: true, checksAdded, running };
+  return deferred ?? { available: true, checksAdded, running, ...(running > 0 && { advice: 'Runs are in progress: call watch_ci and end your turn.' }) };
+}
+
+// The desktop runs the watch; this process resolves the commit and makes one authenticated request.
+function ciWatchTools({ cwd, env, ssh, conductor, gitExec, control }) {
+  const hint = 'Call sync_ci once later; do not poll on a timer.';
+  const request = (name, method, payload) => async (args = {}) => {
+    if (!validInput(args, CI_WATCH_TOOLS.find(tool => tool.name === name).inputSchema)) throw new Error(`Invalid ${name} arguments`);
+    if (ssh) return { ...memoryStatus('ssh_ci_watch_unsupported'), hint };
+    if (!conductor()) throw new Error('Conductor mode is off: CI watch is unavailable.');
+    const body = await payload(args);
+    return body.available === false ? body : control(env.AGENTRIX_BOOTSTRAP, { cwd, leadControl: true }, method, body)
+      .catch(error => ({ ...memoryStatus('ci_watch_control_unavailable'), code: error.category, hint }));
+  };
+  return {
+    watch_ci: request('watch_ci', 'ci.watch', async args => {
+      const sha = await verifyCommit(cwd, args.commit_sha, gitExec).catch(() => null);
+      return sha ? { commitSha: sha, timeoutSeconds: args.timeout_seconds, limit: args.limit } : memoryStatus('commit_unavailable');
+    }),
+    cancel_ci_watch: request('cancel_ci_watch', 'ci.cancel', async args => ({ watchId: args.watch_id, commitSha: args.commit_sha })),
+  };
 }
 
 function excludeDependencies(exclude) {
@@ -496,7 +523,7 @@ function summarize(run) {
 
 function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   now = Date.now, tempRoot = os.tmpdir(), cleanup = false, openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, gitExec = exec,
-  ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' }) {
+  ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1', control = requestControl }) {
   const runs = new Map();
   const registry = !ssh && env.AGENTRIX_BOOTSTRAP && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
     ? require(path.join(runtime, 'features/agents/lead-runs.cjs')).leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now, readRoleBinding)
@@ -723,7 +750,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (run.end || !run.menu) throw new Error('The role is not waiting on a menu.');
       if (run.menu.id !== wait) throw new Error('That menu wait is stale.');
       if (run.menu.kind === 'permission') throw new Error('Permission prompts cannot be answered by the lead.');
-      const result = await answerDetachedRole(run, { wait, choice }, env);
+      const result = await control(env.AGENTRIX_BOOTSTRAP, { runId: run.id, cwd: run.cwd, agent: run.agent, allow: run.allow,
+        readOnly: run.readOnly, answerOnly: true }, 'role.answer', { wait, choice });
       if (result?.status !== 'delivered') throw new Error(`The answer was not delivered (${result?.reason ?? 'unknown'}).`);
       return { id, wait, status: result.status };
     },
@@ -765,7 +793,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   const available = () => !ssh || conductor();
   const gitTools = { record_commit: (memory, folder, input) => recordCommit(memory, folder, input, gitExec),
     sync_ci: (memory, folder, input) => syncCi(memory, folder, input, gitExec) };
-  Object.assign(tools, checkedMemoryTools(LEAD_MEMORY, { cwd, env, ssh, openMemory, fingerprint, conductor, gitTools }));
+  Object.assign(tools, checkedMemoryTools(LEAD_MEMORY, { cwd, env, ssh, openMemory, fingerprint, conductor, gitTools }),
+    ciWatchTools({ cwd, env, ssh, conductor, gitExec, control }));
   return { tools, available, list: () => available() ? TOOLS : [] };
 }
 

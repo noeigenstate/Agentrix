@@ -1,16 +1,17 @@
 import { useEffect, useState, type ComponentType } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { CirclesFour, Stamp } from '@phosphor-icons/react';
+import { CirclesFour, SquaresFour } from '@phosphor-icons/react';
 import type { TitlebarStyle, TitlebarView } from '../../shared/types';
 import { subscribeTheme } from '../../shared/themes';
 
-// The look of the native 决策 / 工作台 buttons (macOS), read from what the page itself draws: the real .home-nav rules and the theme tokens, so the
+// The look of the native 总览 / 工作台 buttons (macOS), read from what the page itself draws: the real .home-nav rules and the theme tokens, so the
 // native drawing cannot drift from the CSS. The icons are the page's Phosphor icons as template masks: only their alpha is used, the native side tints them.
 const MASK_COLOR = 'white';
 // The nav's icon size in CSS px, for the page's own icons and the native ones alike.
 export const NAV_ICON_SIZE = 16;
-const ICONS: Record<TitlebarView, ComponentType<{ size: number }>> = { decisions: Stamp, workspace: CirclesFour };
+// 'decisions' is the overview's slot in the IPC; it shows the page nav's four-squares icon.
+const ICONS: Record<TitlebarView, ComponentType<{ size: number }>> = { decisions: SquaresFour, workspace: CirclesFour };
 const TOKENS = { text: '--text-2', textSelected: '--text-1', hover: '--bg-hover', selected: '--bg-selected', badge: '--button-primary', badgeText: '--button-primary-text', focus: '--focus-ring' };
 
 // A computed colour as '#rrggbb', or '#rrggbbaa' when it is not opaque. Chromium gives rgb()/rgba(), or color(srgb …) for mixed colours.

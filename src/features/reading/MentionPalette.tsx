@@ -7,12 +7,14 @@ import { AgentMark } from './Timeline';
 import { t } from '../../shared/i18n';
 import './room-mentions.css';
 
-// The team first (each member marked and named the way it speaks in the conversation, a dot while it runs), the project's files after.
+// The team (each member marked and named the way it speaks in the conversation, a dot while it runs); a project without a team lists its
+// files instead, with a line while they are searched or when none matches.
 export function MentionPalette({ mentions }: { mentions: ReturnType<typeof useMentions> }) {
   if (!mentions.open) return null;
+  const status = mentions.searchesFiles && !mentions.files.length;
   return <div className="dropdown reading-commands" id={mentions.listId} role="listbox" aria-label={t('提及团队成员或文件')}>
     {mentions.items.map((item, index) => <MentionOption key={item.kind === 'file' ? item.file.path : `@${item.member.seat}`} item={item} index={index} mentions={mentions} />)}
-    {!mentions.files.length && <div className="reading-command reading-file" role="status"><span>{mentions.loading ? t('正在搜索文件…') : t('没有匹配的文件')}</span></div>}
+    {status && <div className="reading-command reading-file" role="status"><span>{mentions.loading ? t('正在搜索文件…') : t('没有匹配的文件')}</span></div>}
   </div>;
 }
 

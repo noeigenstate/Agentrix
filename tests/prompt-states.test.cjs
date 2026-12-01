@@ -71,11 +71,3 @@ test('the button goes on the message the runtime sends next: the oldest it holds
   assert.equal(nextQueued({ prompts, queued: new Set(['newer', 'older']), lost: new Set(['lost']) }), 'older');
   assert.equal(nextQueued({ prompts, queued: new Set(), lost: new Set(['lost']) }), null);
 });
-
-test('a turn past two minutes gets one light line: how long, and that the owner can still write or press Esc', () => {
-  const { longTurnWords, LONG_TURN_MS } = feature('features/native-session/native-words.ts');
-  assert.equal(LONG_TURN_MS, 120_000);
-  assert.equal(longTurnWords(119_999), null);
-  assert.equal(longTurnWords(120_000), 'This turn has run for 2 min. You can send a message any time, or press Esc to stop it.');
-  assert.match(longTurnWords(7 * 60_000 + 59_000), /run for 7 min/);
-});

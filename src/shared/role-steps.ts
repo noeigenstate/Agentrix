@@ -6,9 +6,9 @@ import type { AgentActionBrief, SeatsInfo } from './types';
 import { routingRoleName } from './routing-command.ts';
 
 const ROLE_TOOLS = ['start_role', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'] as const;
-// The project record tools served beside them: the lead's (LEAD_MEMORY) and a role's own (ROLE_MEMORY and finish_role). A step says what it
-// looks up or records; it tells no role run.
-const RECORD_TOOLS = ['plan_task', 'update_task', 'record_commit', 'sync_ci', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
+// The project record tools served beside them: the lead's (LEAD_MEMORY, with watch_ci and cancel_ci_watch: a CI run watched in the background until it
+// ends) and a role's own (ROLE_MEMORY and finish_role). A step says what it looks up or records; it tells no role run.
+const RECORD_TOOLS = ['plan_task', 'update_task', 'record_commit', 'sync_ci', 'watch_ci', 'cancel_ci_watch', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
   'file_history', 'check_result', 'my_task', 'update_my_task', 'finish_role'] as const;
 const TOOLS: readonly string[] = [...ROLE_TOOLS, ...RECORD_TOOLS];
 export type RoleTool = typeof ROLE_TOOLS[number] | typeof RECORD_TOOLS[number];
@@ -136,6 +136,8 @@ function recordLine(role: RoleCall, names: SeatNames, t: Translate) {
     case 'update_task': return t('更新任务状态');
     case 'record_commit': return sha ? t('记录提交：{sha}', { sha }) : t('记录提交');
     case 'sync_ci': return sha ? t('同步 CI 结果：{sha}', { sha }) : t('同步 CI 结果');
+    case 'watch_ci': return sha ? t('在后台等 CI 跑完：{sha}', { sha }) : t('在后台等 CI 跑完');
+    case 'cancel_ci_watch': return t('不再等 CI 跑完');
     case 'report_bug': return title ? t('记录一个缺陷：{title}', { title }) : t('记录一个缺陷');
     case 'update_bug': return t('更新缺陷记录');
     case 'memory_search': return query ? t('搜索项目记录：{query}', { query }) : t('搜索项目记录');

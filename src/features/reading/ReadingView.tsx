@@ -37,7 +37,7 @@ import { composerHints } from './composer-hints';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { useMentions } from './useMentions';
 import { MentionPalette, MentionTargets } from './MentionPalette';
-import { roomSent, sendToRoom, watchRoomSent } from './room-mentions.ts';
+import { sendToRoom } from './room-mentions.ts';
 import type { RoomMember } from '../../shared/room-types.ts';
 import { useComposerHistory } from './useComposerHistory';
 import { useCommandPalette } from './useCommandPalette';
@@ -45,7 +45,7 @@ import { commandList, composerAria } from './CommandList';
 import { isTypedCommand, matchesPrompt, normalizePrompt, pendingPromptCards, reconcileOutbox, sameMessage as matchesDraft,
   type PendingPrompt, type WaitingAttempt, type WaitingMessage } from './pending-prompts';
 import { usePendingPrompts } from './usePendingPrompts';
-import { PendingPromptEntries, UserImages, withRoomSent } from './PendingPromptEntries';
+import { PendingPromptEntries, UserImages } from './PendingPromptEntries';
 import { TimelineStep } from './Timeline';
 import { ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
 import { ResultLead } from './ReplyQuote';
@@ -416,8 +416,9 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     caret.current = command.name.length + 1; edit(command.name + ' '); input.current?.focus();
   };
   // The members the next message goes to (none: the lead), and the messages sent to members from this terminal's box.
-  const [targets, setTargets] = useState<RoomMember[]>([]), sentSnapshot = () => roomSent(terminal.id), toRoom = useSyncExternalStore(watchRoomSent, sentSnapshot, sentSnapshot);
-  const mentions = useMentions({ projectId, terminalId: terminal.id, draft, input, disabled: inputBlocked || /^\/[^\s]*$/.test(draft), edit, onError, targets, onTargets: setTargets });
+  const [targets, setTargets] = useState<RoomMember[]>([]);
+  const mentions = useMentions({ projectId, terminalId: terminal.id, draft, input, disabled: inputBlocked || /^\/[^\s]*$/.test(draft), edit, onError, targets, onTargets: setTargets,
+    reveal: () => toBottom() });
   useEffect(() => {
     if (!autoFocus || hasEditingFocus(readingView.current)) return;
     if (choiceVisible.current) { restoreComposer.current = true; (choiceHost.current?.firstElementChild as HTMLElement | null)?.focus(); }
@@ -426,7 +427,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const agent = screenLabel(kind);
   const reasonWords = (code: string) => code === 'term.paste_rejected'
     ? t('这条消息未能粘贴到终端，重试也未成功。请取回消息后重新发送。') : t(termWords[code], { agent });
-  const grouped = useMemo(() => blocks(entries), [entries]);
+  const grouped = useMemo(() => blocks(entries, true), [entries]);
   const tail = useVisibleTail(grouped, conversation, scroller, stuck, holdPosition, historyPage);
   useEffect(() => {
     const node = scroller.current, sentinel = node?.querySelector('.reading-earlier');
@@ -1111,12 +1112,11 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     : showWelcome ? <><ReadingWelcome agent={kind} commands={commands} complete={complete} disabled={inputBlocked} screen={screen} starting={welcomeIsStarting} />{routeWait}</> : <>
     {tail.hasEarlier && <button type="button" className="text-button reading-earlier" disabled={historyPage.loading} onClick={() => void tail.showEarlier()}>{historyPage.paged ? t('显示更早的对话') : t('显示更早的对话（{count}）', { count: tail.earlier })}</button>}
     {historyPage.error && <p role="status">{t(historyPage.error)}</p>}</>;
-  const inserts = useMemo(() => toRoom.length ? withRoomSent(roomInserts, toRoom) : roomInserts, [roomInserts, toRoom]);
   const body = <ConversationDecorations.Provider value={{ start: tail.earlier, status: statusInTurn ? status : null, running: shownWorking, anchor: result?.anchor,
     ended: resultStatus, beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions, notices,
     quote: { disabled: inputBlocked ? t('输入框暂时不可用，等它可用后再引用') : null, pick: quoteMessage },
     frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: beforeFeed } }}>
-      <ConversationFeed entries={terminal.agentCommand ? [] : entries} agent={kind} projectId={projectId} live={!settled} inserts={inserts} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
+      <ConversationFeed entries={terminal.agentCommand ? [] : entries} agent={kind} projectId={projectId} live={!settled} inserts={roomInserts} onError={onError} onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
     </ConversationDecorations.Provider>;
   // The hint, longest first: the box shows the first that fits its width, so a narrow composer gets a short hint instead of a cut-off one.
   // The first is the full hint: when the box shows a shorter one (or none), it is the box's tooltip and accessible description.

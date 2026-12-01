@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { ArrowBendUpLeft, Image as ImageIcon, Robot } from '@phosphor-icons/react';
+import { Image as ImageIcon } from '@phosphor-icons/react';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { t } from '../../shared/i18n';
 import { useTeam } from '../../shared/useSeatNames.ts';
@@ -37,8 +37,8 @@ function Thumbs({ cells }: { cells: string[] }) {
   })}{cells.length > shown.length && <span className="reply-quote-thumb is-more">+{cells.length - shown.length}</span>}</span>;
 }
 
-// One message of the quote: its pictures where its "[Image #N]" words stood, and its words (a quote it carried left out), as many as a quote may hold.
-function AskRow({ ask, many }: { ask: RoundAsk; many: boolean }) {
+// One message of the quote as "<who>：<words>": its pictures where its "[Image #N]" words stood, and its words (a quote it carried left out), as many as a quote may hold.
+function AskRow({ ask, who, many }: { ask: RoundAsk; who: string; many: boolean }) {
   const shown = withPictures(ask.text, ask.images), placed = placePictures(shown.text, shown.images, () => true);
   const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], words = quoteExcerpt(placed.text);
   return <div className={`reply-quote-item${many ? ' is-multi' : ''}`} data-ask={ask.id}>
@@ -46,14 +46,14 @@ function AskRow({ ask, many }: { ask: RoundAsk; many: boolean }) {
     <span className={`reply-quote-row${cells.length > 1 ? ' is-many' : ''}`}>
       {cells.length > 0 && <Thumbs cells={cells} />}
       <button type="button" className="reply-quote-text" title={t('跳到原消息')}>
-        {words ? <span>{words}</span> : <span className="is-quiet">{t('{count} 张图片', { count: cells.length })}</span>}
+        <span><b className="reply-quote-who">{who}{t('：')}</b>{words || <span className="is-quiet">{t('{count} 张图片', { count: cells.length })}</span>}</span>
       </button>
     </span>
   </div>;
 }
 
-// What the latest answer answers, quoted above it as one person quotes another: a rule at its side, smaller and quieter words, two lines until 展开.
-// A message that was not the owner's (Agentrix's notice, a planner's brief) says whose it is, with its own mark and a dashed rule, never 你.
+// What the latest answer answers, quoted above it as one person quotes another: a rule at its side, smaller and quieter words, two lines until 展开 at its end.
+// Each line starts with whose it is: 我 for the owner, the lead's or role's name, Agentrix 通知; a quote with any non-owner message has a dashed rule.
 // A click on the words goes back to that message; a click on a picture shows it large.
 export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]; projectId: string }) {
   const lead = leadName(useTeam(projectId), t), items = useRef<HTMLDivElement>(null), asks = all.filter(hasContent);
@@ -67,18 +67,15 @@ export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]
   }, [all, open]);
   if (!asks.length) return null;
   const speakers = asks.map(ask => userSpeaker(ask.sender, lead, t)), owner = speakers.every(speaker => speaker.kind === 'owner');
-  const names = new Set(speakers.map(({ kind, who }) => kind === 'system' ? t('Agentrix 通知') : who)), who = names.size === 1 ? [...names][0] : null;
-  const label = asks.length === 1 ? `${t('回复 {who}', { who: who! })} · ${stepTime(asks[0].at)}`
-    : who ? t('回复 {who} 的 {count} 条消息', { who, count: asks.length }) : t('回复 {count} 条消息', { count: asks.length });
+  const names = speakers.map(({ kind, who }) => kind === 'owner' ? t('我') : kind === 'system' ? t('Agentrix 通知') : who);
   const jump = (event: MouseEvent<HTMLElement>) => {
     const target = event.target as Element;
     if (target.closest('button:not(.reply-quote-text)')) return;
     jumpTo(event.currentTarget, (target.closest('[data-ask]') as HTMLElement | null)?.dataset.ask ?? asks[0].id);
   };
   return <div className={`reply-quote${owner ? '' : ' is-system'}${open ? ' is-open' : ''}`} onClick={jump}>
-    <div className="reply-quote-head">{owner ? <ArrowBendUpLeft size={16} aria-hidden="true" /> : <Robot size={16} aria-hidden="true" />}<span>{label}</span>
-      {(long || open) && <button type="button" className="reply-quote-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t('收起') : t('展开')}</button>}</div>
-    <div ref={items} className="reply-quote-items">{asks.map(ask => <AskRow key={ask.id} ask={ask} many={asks.length > 1} />)}</div>
+    <div ref={items} className="reply-quote-items">{asks.map((ask, index) => <AskRow key={ask.id} ask={ask} who={names[index]} many={asks.length > 1} />)}</div>
+    {(long || open) && <button type="button" className="reply-quote-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t('收起') : t('展开')}</button>}
   </div>;
 }
 

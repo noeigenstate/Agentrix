@@ -21,7 +21,9 @@ export function RoomGroups({ groups, projectId, onError, onOpenLink }: {
   groups: readonly RoomGroup[]; projectId: string; onError: (message: string) => void; onOpenLink?: (target: string) => void;
 }) {
   const team = useTeam(projectId), lead = roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
-  const parts = useMemo(() => groups.flatMap(segmentParts), [groups]);
+  // A member by its seat's name; a run named without its seat is a role, never a guessed one.
+  const parts = useMemo(() => groups.flatMap(group => segmentParts(group, targets => targets.map(target =>
+    'seat' in target ? roleName(team.names, target.seat, t) ?? target.seat : t('角色')))), [groups, team.names]);
   return <ConversationDecorations.Provider value={READ_ONLY}>
     {parts.map(part => part.kind === 'seam' ? <p key={part.key} className="room-seam" role="separator">{seamWords(part, lead, t)}</p>
       : part.kind === 'unconfirmed' ? <TimelineStep key={part.key} at={part.entry.at} kind="user" who={t('来源未确认的输入')} mark={<Question size={18} />} latest={false}>

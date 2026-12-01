@@ -1,6 +1,7 @@
 const paths = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { canMatchOwner, inputFields, inputLookup, inputReceiptId, mergeInputReceipt, takeOwnerSubmission, transcriptSource } = require('./memory-input.cjs');
+const { canMatchOwner, inputFields, inputLookup, inputReceiptId, internalFields, internalKind, mergeInputReceipt, takeOwnerSubmission,
+  transcriptSource } = require('./memory-input.cjs');
 
 async function openNativeFromShell(deps, project, s, event, adapter = deps.adapterOf(event.agent ?? deps.legacyRestoreAgent ?? 'codex')) {
   try {
@@ -252,7 +253,8 @@ function codexTerminalMemory(deps, project, s, cwd) {
     const source = transcriptSource(deps, text, origin, sent ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
     parts.set(key, true);
     const entry = { ...codexMemoryFields(identity, round.id), ...inputFields(source), body: text, occurred_at: occurredAt,
-      id: `terminal:codex:${identity}:${round.id}:in:${key}`, provenance: source === 'owner' ? 'ipc_send' : 'transcript_backfill', metadata: { terminalId: s.terminalId } };
+      id: `terminal:codex:${identity}:${round.id}:in:${key}`, provenance: source === 'owner' ? 'ipc_send' : 'transcript_backfill',
+      metadata: { terminalId: s.terminalId, ...internalFields(source === 'system' && internalKind(origin, text)) } };
     const final = mergeInputReceipt(entry, sent?.receipt);
     if (historical && !deps.recordMemoryRound.recoversInputs) return;
     deps.recordMemoryRound(project, cwd, { entries: [final],
@@ -392,7 +394,7 @@ function nativeInputEntry(spec, session, input, id, turnId) {
   return { id, ...inputFields(input.source), provenance: input.source === 'owner' ? 'ipc_send' :
     input.source === 'unknown' ? 'transcript_backfill' : 'native_event', speaker_agent: spec.agent,
     provider_session_id: session, turn_id: turnId, body: input.text, occurred_at: input.at,
-    metadata: { imageCount: input.imageCount || 0, terminalId: spec.terminalId } };
+    metadata: { imageCount: input.imageCount || 0, terminalId: spec.terminalId, ...internalFields(input.internal) } };
 }
 
 function matchingNativeInput(state, event) {
@@ -407,8 +409,10 @@ function matchingNativeInput(state, event) {
 function rememberNativeInput(state, message, source, at) {
   const { inputs } = state;
   if (inputs.has(message.clientMessageId)) return;
+  // Agentrix sends a system input itself: a role or CI notice, or the restore continuation.
+  const internal = source === 'system' && (message.text.trim() === '继续' ? 'auto_continue' : internalKind(null, message.text, 'role'));
   inputs.set(message.clientMessageId, { id: message.clientMessageId, text: message.text, source: source || 'unknown',
-    imageCount: message.images?.length || 0, at });
+    imageCount: message.images?.length || 0, at, internal });
   if (inputs.size > MAX_NATIVE_MESSAGES) inputs.delete(inputs.keys().next().value);
 }
 

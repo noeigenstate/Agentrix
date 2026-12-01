@@ -9,7 +9,10 @@ const exec = promisify(execFile);
 const fileLists = new Map();
 const FILE_CACHE_MS = 20_000;
 const WALK_LIMIT = 20_000;
-const skippedFolders = new Set(['.git', 'node_modules', 'dist', 'build', 'out', '.next', 'target', '.venv', '__pycache__']);
+const skippedFolders = new Set(['.git', '.agentrix', 'node_modules', 'dist', 'build', 'out', '.next', 'target', '.venv', '__pycache__']);
+// Agentrix's own folder (routing, memory) is never offered to "@", even when Git lists it.
+const hiddenFolders = ['.git', '.agentrix'];
+const hidden = file => file.split('/').some(part => hiddenFolders.includes(part));
 
 async function projectFileList(root) {
   const options = { cwd: root, windowsHide: true, timeout: 5000, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, env: gitEnvironment() };
@@ -38,7 +41,7 @@ async function projectFileList(root) {
     await walk('');
   }
   const entries = new Map();
-  for (const file of files) {
+  for (const file of files.filter(name => !hidden(name))) {
     entries.set(file, { path: file, kind: 'file' });
     for (let index = file.indexOf('/'); index >= 0; index = file.indexOf('/', index + 1)) {
       const directory = file.slice(0, index);

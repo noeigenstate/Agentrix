@@ -10,6 +10,12 @@ const { routingOwned, routingPatch, routingText } = require('../agents/agent-com
 const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, spec.kind);
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
+// The messages Agentrix itself sent to this session, kept within the room snapshot's bound.
+function rememberInternal(record, { clientMessageId }) {
+  const inputs = record.internalInputs ||= new Set();
+  inputs.add(clientMessageId);
+  while (inputs.size > SNAPSHOT_ENTRIES) inputs.delete(inputs.values().next().value);
+}
 const switchStartReasons = {
   cli_not_installed: '本机未安装目标命令行工具。',
   api_unavailable: 'Claude API 路径当前不可用，请检查 API 密钥和额度。',
@@ -150,6 +156,11 @@ function createRouter({
       record.epoch && event.connectionEpoch !== record.epoch || event.sequence <= (record.sequence || 0)) return;
     if (event.type === 'turn.started' && record.automaticInputs?.delete(event.payload.clientMessageId)) {
       event = { ...event, payload: { ...event.payload, origin: 'automatic' } };
+    }
+    // An Agentrix wake-up must not be shown or remembered as the owner's message.
+    const content = event.type === 'item.upsert' && event.payload.kind === 'user-message' ? event.payload.content : null;
+    if (content && record.internalInputs?.has(content.clientMessageId || event.itemId)) {
+      event = { ...event, payload: { ...event.payload, content: { ...content, internal: true } } };
     }
     record.epoch = event.connectionEpoch; record.sequence = event.sequence;
     if (event.providerSessionId) record.providerSessionId = event.providerSessionId;
@@ -652,6 +663,7 @@ function createRouter({
       beforeSend();
       const message = { clientMessageId: randomUUID(), text: '继续', images: [] };
       rememberRuntimeInput(record.spec, message, 'system');
+      rememberInternal(record, message);
       const receipt = await record.runtime.send(message);
       if (!['queued', 'delivered', 'consumed'].includes(receipt.status)) throw new Error('恢复后的继续消息未确认投递，请查看会话状态。');
       return receipt;
@@ -772,7 +784,7 @@ function createRouter({
           return unsent(record, message, selected.reason || 'api_unavailable');
         }
       }
-      if (automatic) (record.automaticInputs ||= new Set()).add(message.clientMessageId);
+      if (automatic) { (record.automaticInputs ||= new Set()).add(message.clientMessageId); rememberInternal(record, message); }
       else if (!observation) { switches.input(id, runtimeSessionId); record.ownerStopped = false; }
       if (ownerMessage) record.ownerSends = (record.ownerSends || 0) + 1;
       try {

@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import {
-  ArrowsInLineVertical, CaretLeft, ArrowClockwise,
-  CaretDown, CaretRight, CircleNotch, Folder,
-  DotsThree, Eye, EyeSlash, GitBranch, LinkSimple, Robot, SidebarSimple, SpinnerGap, FilePlus, FolderPlus, Clipboard,
+  ArrowsInLineVertical, ArrowClockwise,
+  CaretDown, CaretRight, CircleNotch, FolderOpen,
+  DotsThree, Eye, EyeSlash, LinkSimple, SpinnerGap, FilePlus, FolderPlus, Clipboard,
 } from '@phosphor-icons/react';
 import type { DirectoryListing, FileEntry, Project } from '../../shared/types';
 import { fileIcon, folderIcon } from './file-icons';
@@ -13,7 +13,6 @@ import { GitBadge, GitPanel, type GitOpenMode } from '../git/GitPanel';
 import { gitDecorations, gitMark, type GitDecoration } from '../git/git-status';
 import { useGitStatus } from '../git/useGitStatus';
 import { t } from '../../shared/i18n';
-import { shortcut } from '../shortcuts/shortcuts';
 
 // Git titles come from git-status.ts in Chinese, joined with " · " (status · staged · rename); each part is translated.
 const gitTitle = (title: string) => title.split(' · ').map(part => t(part)).join(' · ');
@@ -48,8 +47,8 @@ function navigateTree(event: KeyboardEvent<HTMLButtonElement>, open: boolean, di
 
 const indent = (depth: number) => 8 + depth * 14;
 
-// Long paths keep their informative end: "…\projects\界面开发".
-const shortPath = (value: string) => value.length > 34 ? `…${value.slice(-33)}` : value;
+// Only SSH projects open it, so it loads on first use.
+const RemoteFilesDialog = lazy(() => import('./RemoteFilesDialog').then(module => ({ default: module.RemoteFilesDialog })));
 
 // A file or folder being shown in the tree (tree-reveal.ts): found once its row is drawn and scrolled to. The folder
 // holding it judges only a listing read since the request (revision), and loads more pages until it is listed, at
@@ -156,35 +155,43 @@ function TreeNode(props: NodeProps) {
 // The three contents of the bar; a project opens on Agent and keeps the last one chosen while it stays open.
 type Tab = 'agent' | 'files' | 'git';
 
-export function ProjectExplorer({ project, collapsed, agentPanel, agentRunning, agentBackground, hideNoise, expandedPaths, selectedFile, changeRevision, onCollapse, onHideNoiseChange, onExpandedChange, onSelectFile, onOpenChange, onReturn, onFilesRemoved, onPathRenamed }: {
-  project: Project; collapsed: boolean;
+export function ProjectExplorer({ project, agentPanel, agentRunning, agentBackground, hideNoise, expandedPaths, selectedFile, changeRevision, onHideNoiseChange, onExpandedChange, onSelectFile, onOpenChange, onFilesRemoved, onPathRenamed }: {
+  project: Project;
   // The Agent tab's content (the models every terminal of the project called) arrives as a ready node, with how many of those calls are running and how many background commands run; this module knows nothing of the agents behind it.
   agentPanel: ReactNode; agentRunning: number; agentBackground: number;
   hideNoise: boolean; expandedPaths: string[]; selectedFile: string | null;
   // Counts up when the changes view kept or reverted a hunk, so the status and tree are read again at once.
   changeRevision: number;
-  onCollapse: () => void; onHideNoiseChange: (hide: boolean) => void; onExpandedChange: (paths: string[]) => void; onSelectFile: (path: string) => void; onOpenChange: (path: string, mode: GitOpenMode) => void;
-  onReturn: () => void;
+  onHideNoiseChange: (hide: boolean) => void; onExpandedChange: (paths: string[]) => void; onSelectFile: (path: string) => void; onOpenChange: (path: string, mode: GitOpenMode) => void;
   onFilesRemoved: (paths: string[]) => void; onPathRenamed: (oldPath: string, newPath: string) => void;
 }) {
   const [revision, setRevision] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false), more = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>('agent'), [gitRevision, setGitRevision] = useState(0);
   const [reveal, setReveal] = useState<Reveal | null>(null);
-  const git = useGitStatus(project.id, !collapsed, revision);
+  const git = useGitStatus(project.id, true, revision);
   const decorations = useMemo(() => gitDecorations(git.status), [git.status]);
-  const location = project.kind === 'ssh' ? `${project.ssh?.host}:${project.path}` : project.path;
+  const remote = project.kind === 'ssh';
+  const location = remote ? `${project.ssh?.host}:${project.path}` : project.path;
+  // The title's folder button: a local project opens in the system file manager, an SSH one in the remote files dialog.
+  const [remoteOpen, setRemoteOpen] = useState(false), [folderError, setFolderError] = useState('');
+  const folderLabel = remote ? t('浏览并下载远程文件') : t('在文件管理器中打开项目目录');
+  const openFolder = async () => {
+    setFolderError('');
+    if (remote) { setRemoteOpen(true); return; }
+    try { const response = await window.agentrix.revealProject(project.id); if (!response.ok) setFolderError(response.error); }
+    catch (err) { setFolderError(String(err instanceof Error ? err.message : err)); }
+  };
   const expanded = new Set(expandedPaths);
   const files = useExplorerFileActions(project, directory => { setRevision(value => value + 1); if (directory !== undefined) onExpandedChange([...new Set([...expandedPaths, directory])]); }, onSelectFile, onFilesRemoved, onPathRenamed);
   useEffect(() => { if (changeRevision) { setRevision(value => value + 1); setGitRevision(value => value + 1); } }, [changeRevision]);
   useEffect(() => {
-    if (collapsed) return;
     const refresh = () => setRevision(value => value + 1);
     const timer = setInterval(() => { if (document.hasFocus() && document.visibilityState === 'visible') refresh(); }, 3000);
     window.addEventListener('focus', refresh);
     refresh();
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [project.id, collapsed]);
+  }, [project.id]);
   useEffect(() => {
     if (!moreOpen) return;
     const dismiss = (event: Event) => { if (event.type === 'pointerdown' ? !more.current?.contains(event.target as Node) : (event as globalThis.KeyboardEvent).key === 'Escape') setMoreOpen(false); };
@@ -196,7 +203,7 @@ export function ProjectExplorer({ project, collapsed, agentPanel, agentRunning, 
   useTreeReveal(project.id, path => {
     const parts = path.split('/').filter(Boolean);
     onExpandedChange([...new Set([...expandedPaths, '', ...parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'))])]);
-    setTab('files'); if (collapsed) onCollapse();
+    setTab('files');
     setRevision(revision + 1); setReveal({ path: parts.join('/'), found: false, revision: revision + 1 });
   });
   useEffect(() => {
@@ -206,26 +213,17 @@ export function ProjectExplorer({ project, collapsed, agentPanel, agentRunning, 
   }, [reveal]);
   const toggle = (folder: string) => { const next = new Set(expanded); if (next.has(folder)) next.delete(folder); else next.add(folder); onExpandedChange([...next]); };
 
-  const openTab = (next: Tab) => { window.agentrix.fileTreeFocus(project.id, false); setTab(next); if (collapsed) onCollapse(); };
+  const openTab = (next: Tab) => { window.agentrix.fileTreeFocus(project.id, false); setTab(next); };
   const filesOpen = tab === 'files', gitOpen = tab === 'git';
   const changes = git.status?.total || 0;
-  return <aside className={`focus-sidebar ${collapsed ? 'is-collapsed' : ''}`} aria-label={t('项目侧边栏')}>
-    <div className="explorer-navigation">
-      {/* Collapsed, the rail keeps only the three tabs; the title bar's 工作台 and the overview shortcut still lead back. */}
-      {!collapsed && <button className="explorer-back" onClick={onReturn} title={t('返回总览 · {key}', { key: shortcut('overview') })} aria-label={t('返回总览')}><CaretLeft size={14} weight="bold" /><span>{t('总览')}</span></button>}
-      {/* Collapsed, the rail offers the three tabs themselves; each opens the sidebar again (as does the shortcut). */}
-      {!collapsed && <button className="icon-button sidebar-toggle" onClick={onCollapse} title={t('收起目录栏 · {key}', { key: shortcut('explorer') })} aria-label={t('收起目录栏')} aria-expanded={!collapsed}><SidebarSimple size={17} /></button>}
-    </div>
-    {collapsed && <div className="explorer-rail">
-      <button className="icon-button" onClick={() => openTab('agent')} title={t('调用的模型')} aria-label="Agent"><Robot size={18} />{agentRunning + agentBackground > 0 && <span className="rail-dot" aria-hidden="true" />}</button>
-      <button className="icon-button" onClick={() => openTab('files')} title={t('文件')} aria-label={t('资源管理器')}><Folder size={18} /></button>
-      <button className="icon-button" onClick={() => openTab('git')} title={t('Git 历史与未提交更改')} aria-label={t('Git 历史')}><GitBranch size={18} />{!!changes && <span className="rail-dot" aria-hidden="true" />}</button>
-    </div>}
-    <div className="explorer-content" hidden={collapsed}>
+  // The title is the sidebar's first line: there is no way back from here (the title bar's 总览 is) and no collapsed state.
+  return <aside className="focus-sidebar" aria-label={t('项目侧边栏')}>
+    <div className="explorer-content">
       <header className="explorer-title" title={`${project.name}\n${location}`}>
-        <h2>{project.name}</h2>
-        <span className="explorer-path" title={location}>{shortPath(location)}</span>
+        <h2>Project: {project.name}</h2>
+        <button className="icon-button explorer-folder" aria-label={folderLabel} title={folderLabel} onClick={openFolder}><FolderOpen size={16} /></button>
       </header>
+      {folderError && <div className="tree-error" role="alert">{folderError}</div>}
       <div className="explorer-bar">
         <div className="explorer-tabs" role="group" aria-label={t('侧边栏内容')}>
           <button aria-label="Agent" title={t('调用的模型')} aria-pressed={tab === 'agent'} onClick={() => openTab('agent')}>Agent{agentRunning > 0 && <span className="explorer-tab-count" title={t('{count} 个运行中', { count: agentRunning })}>{agentRunning > 999 ? '999+' : agentRunning}</span>}{agentBackground > 0 && <span className="explorer-tab-count explorer-tab-background" title={t('{count} 个后台任务在运行', { count: agentBackground })}><CircleNotch size={12} weight="bold" className="loading-spinner" aria-hidden="true" />{t('后台 {count}', { count: agentBackground })}</span>}</button>
@@ -248,13 +246,14 @@ export function ProjectExplorer({ project, collapsed, agentPanel, agentRunning, 
       </div>
       <div ref={files.tree} className="file-tree" hidden={!filesOpen} role="tree" tabIndex={0} aria-multiselectable="true" aria-label={t('{name} 的文件目录', { name: project.name })} onKeyDownCapture={files.onKeyDown} onClick={files.onBackgroundClick} onContextMenu={files.onBackgroundContextMenu}
         onFocusCapture={() => window.agentrix.fileTreeFocus(project.id, true)} onBlurCapture={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) window.agentrix.fileTreeFocus(project.id, false); }}>
-        <TreeNode projectId={project.id} entry={{ name: project.name, path: '', kind: 'directory' }} depth={-1} expanded={expanded} revision={revision} enabled={!collapsed && filesOpen} selectedFile={selectedFile} hideNoise={hideNoise} onToggle={toggle} onSelect={onSelectFile} selected={files.selected} choose={files.choose} contextMenu={files.contextMenu} decorations={decorations}
+        <TreeNode projectId={project.id} entry={{ name: project.name, path: '', kind: 'directory' }} depth={-1} expanded={expanded} revision={revision} enabled={filesOpen} selectedFile={selectedFile} hideNoise={hideNoise} onToggle={toggle} onSelect={onSelectFile} selected={files.selected} choose={files.choose} contextMenu={files.contextMenu} decorations={decorations}
           reveal={reveal} onRevealed={() => setReveal(value => value && { ...value, found: true })} />
       </div>
-      {tab === 'agent' && !collapsed && <div className="explorer-agent">{agentPanel}</div>}
-      {gitOpen && !collapsed && <GitPanel projectId={project.id} status={git.status} error={git.error} loading={git.loading} revision={gitRevision} onRefresh={() => { git.refresh(); setGitRevision(value => value + 1); }} onOpen={(path, mode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode)} />}
+      {tab === 'agent' && <div className="explorer-agent">{agentPanel}</div>}
+      {gitOpen && <GitPanel projectId={project.id} status={git.status} error={git.error} loading={git.loading} revision={gitRevision} onRefresh={() => { git.refresh(); setGitRevision(value => value + 1); }} onOpen={(path, mode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode)} />}
       {filesOpen && files.status}
     </div>
     {files.overlays}
+    {remoteOpen && <Suspense fallback={null}><RemoteFilesDialog key={project.id} project={project} onClose={() => setRemoteOpen(false)} /></Suspense>}
   </aside>;
 }

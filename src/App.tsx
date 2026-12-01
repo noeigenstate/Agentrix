@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Terminal } from '@xterm/xterm';
-import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, Circle, Stamp, CirclesFour } from '@phosphor-icons/react';
-import type { AgentsState, AppUpdateState, Project, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, Workspace } from './shared/types';
+import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, Circle, CirclesFour } from '@phosphor-icons/react';
+import type { AgentsState, AppUpdateState, Project, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
 import { ProjectSwitchHud } from './features/workspace/ProjectSwitchHud';
 import { ProjectExplorer } from './features/files/ProjectExplorer';
 import { AgentTabScope } from './features/agents/AgentCalls';
@@ -30,7 +30,6 @@ import { IconButton } from './shared/IconButton';
 import { showPopup, usePopup } from './features/files/file-popup';
 import { ProjectPanel } from './features/workspace/ProjectPanel';
 import { SettingsDialog } from './features/settings/SettingsDialog';
-import { DecisionHome } from './features/home/DecisionHome';
 import { useDecisions, type Decision } from './features/home/decisions';
 import { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } from './app-commands';
 import { openDecisionTerminal } from './open-decision';
@@ -86,9 +85,6 @@ export function App() {
   useEffect(() => { if (searchOpen) queryInput.current?.focus(); }, [searchOpen]);
   const { root: focusMotionRoot, focusedId, focus: setFocusedId } = useProjectFocusMotion(workspace?.settings.focusAnimation || 'smooth');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // The top-level page: the decisions to make (home, with every session beside them) or the workbench grid. Null until
-  // chosen: the window opens on the page the settings name.
-  const [view, setView] = useState<'decisions' | 'workspace' | null>(null);
   // The usage guide: welcome page on first use, "what's new" after an update, or opened from settings.
   // tour: the tutorial in the window itself, a bubble at each place to act.
   const [guide, setGuide] = useState<'tour' | 'keys' | 'news' | null>(null);
@@ -130,14 +126,14 @@ export function App() {
     workspace?.projects.map(project => project.id) || [], ids => perform(api.reorderProjects(ids)));
   const focusProject = useCallback(async (id: string) => {
     if (!await allowNavigation()) return false;
-    // A project opens in the workbench, from wherever it was chosen.
-    setView('workspace');
     setPreviewFile(null);
     setFocusedId(id);
     perform(api.acknowledge(id));
     return true;
   }, [perform, setFocusedId, allowNavigation]);
-  const returnToGrid = useCallback(async () => { if (!await allowNavigation()) return; setView('workspace'); setFocusedId(null); setPreviewFile(null); }, [setFocusedId, allowNavigation]);
+  const returnToGrid = useCallback(async () => { if (!await allowNavigation()) return; setFocusedId(null); setPreviewFile(null); }, [setFocusedId, allowNavigation]);
+  // The Agent tab's group chat and @ ask for the room: the file or change preview closes, after the unsaved-edits question.
+  const showRoom = useCallback(async () => { if (!await allowNavigation()) return false; setPreviewFile(null); return true; }, [allowNavigation]);
   const showProjectLocation = useCallback(async (id: string, result: ProjectLocation | undefined) => {
     if (!result || result.kind === 'external' || !await focusProject(id)) return;
     if (result.kind === 'file') {
@@ -147,8 +143,7 @@ export function App() {
     const parts = result.path.split('/').filter(Boolean);
     const directories = ['', ...parts.map((_, index) => parts.slice(0, index + 1).join('/'))];
     setExpandedByProject(value => ({ ...value, [id]: [...new Set([...(value[id] || []), ...directories])] }));
-    await perform(api.settings({ explorerCollapsed: false }));
-  }, [perform, focusProject]);
+  }, [focusProject]);
   const openTerminalLink = useCallback(async (id: string, target: string) => {
     await showProjectLocation(id, await perform(api.openLink(id, target)));
   }, [perform, showProjectLocation]);
@@ -234,8 +229,6 @@ export function App() {
     else if (action === 'addProject') setAddOpen(true);
     else if (action === 'voice') void quickDictation(reportError);
     else if (action === 'overview') void returnToGrid();
-    else if (action === 'decisions') setView('decisions');
-    else if (action === 'explorer' && focusedId) perform(api.settings({ explorerCollapsed: !workspace?.settings.explorerCollapsed }));
     else if (action === 'settings') setSettingsOpen(true);
     else if (action === 'newTerminal') {
       // A new split in the current project, ready to type in.
@@ -269,7 +262,7 @@ export function App() {
       });
       else { focusOverviewProject(next); showProjectSwitch(next); }
     }
-  }, [focusedId, currentProject, returnToGrid, focusProject, perform, reportError, showProjectSwitch, workspace?.settings.explorerCollapsed]);
+  }, [focusedId, currentProject, returnToGrid, focusProject, perform, reportError, showProjectSwitch]);
   useEffect(() => {
     // App shortcuts (configurable in settings). In text boxes and the editor, standard editing keys such as
     // Ctrl+A keep their meaning; in terminals and elsewhere the shortcut wins, before xterm sees the key.
@@ -279,9 +272,19 @@ export function App() {
     return () => document.removeEventListener('keydown', handler, true);
   }, [runAction]);
 
-  // Decisions across every project, for the home page, the count beside its tab and a notice when one arrives.
-  const { decisions, snoozed } = useDecisions(workspace?.projects ?? NO_PROJECTS);
-  const shownView = view ?? workspace?.settings.startView ?? 'workspace';
+  // Decisions across every project, for a notice when one arrives.
+  const { decisions } = useDecisions(workspace?.projects ?? NO_PROJECTS);
+  // The title bar's two pages: 总览, the grid of every project, and 工作台, one project expanded. The native title bar
+  // still calls the overview 'decisions': the IPC keeps that value until the main process renames it.
+  const page: TitlebarView = focusedId ? 'workspace' : 'decisions';
+  // 工作台 from the overview expands the project last expanded, or the first one; with no project the overview stays.
+  const lastFocused = useRef<string | null>(null);
+  useEffect(() => { if (focusedId) lastFocused.current = focusedId; }, [focusedId]);
+  const openWorkbench = useCallback(() => {
+    const ids = workspace?.projects.map(project => project.id) ?? [];
+    const id = ids.find(known => known === lastFocused.current) ?? ids[0];
+    if (!focusedId && id) void focusProject(id);
+  }, [workspace?.projects, focusedId, focusProject]);
   const installUpdate = useCallback(() => { perform(api.installUpdate()); }, [perform]);
 
   // The main process hands a sub-agent's intervention to the planner's terminal through this window, for the app's whole life.
@@ -290,7 +293,7 @@ export function App() {
     if (!isMac || !api) return;
     return api.onMenuCommand(command => handleMenuCommand(document, command, runAction, installUpdate));
   }, [installUpdate, runAction]);
-  // macOS's native title-bar buttons (决策 / 工作台) show the page and the decision count from here and ask for a page through the same state.
+  // macOS's native title-bar buttons (总览 / 工作台) show the page from here and ask for a page through the same state. No count: no page lists decisions.
   const nativeTitlebar = !!workspace?.nativeTitlebar;
   const titlebarStyle = useNativeTitlebarStyle(nativeTitlebar, workspace?.uiZoom);
   const sentStyle = useRef(titlebarStyle);
@@ -298,33 +301,31 @@ export function App() {
     if (!nativeTitlebar) return;
     const style = titlebarStyle !== sentStyle.current && titlebarStyle;
     sentStyle.current = titlebarStyle;
-    api.setTitlebarState({ view: shownView, decisions: decisions.length, ...(style && { style }) });
-  }, [nativeTitlebar, shownView, decisions.length, titlebarStyle]);
+    api.setTitlebarState({ view: page, decisions: 0, ...(style && { style }) });
+  }, [nativeTitlebar, page, titlebarStyle]);
   useEffect(() => {
     if (!nativeTitlebar) return;
-    return api.onTitlebarNavigate(target => handleTitlebarNavigate(document, target, setView));
-  }, [nativeTitlebar]);
+    const show = (target: TitlebarView) => { if (target === 'workspace') openWorkbench(); else void returnToGrid(); };
+    return api.onTitlebarNavigate(target => handleTitlebarNavigate(document, target, show));
+  }, [nativeTitlebar, openWorkbench, returnToGrid]);
   const seenDecisions = useRef<Set<string> | null>(null);
+  // The decision the last notice named: a click on the notice opens it where it is answered.
+  const noticed = useRef<Decision | null>(null);
   useEffect(() => {
     const ids = new Set(decisions.map(decision => decision.id));
-    // What was waiting when the window opened is on the home page already; only new arrivals are announced.
+    // What was waiting when the window opened already lights its card; only new arrivals are announced (never to a focused window).
     if (seenDecisions.current) for (const decision of decisions) {
       // Work handed in is announced by the round's own completion notice; announcing it again would ring twice.
-      if (decision.kind === 'review' || seenDecisions.current.has(decision.id) || (shownView === 'decisions' && document.hasFocus())) continue;
+      if (decision.kind === 'review' || seenDecisions.current.has(decision.id)) continue;
+      noticed.current = decision;
       void api?.notifyDecision(decision.projectId, decisionTitle(decision), kindLabel(decision.kind));
     }
     if (workspace) seenDecisions.current = ids;
-  }, [decisions, shownView, workspace]);
-  useEffect(() => api?.onDecisionShow(() => setView('decisions')), []);
-  // Under a home page the workbench keeps running but takes no keys: a terminal behind it must not get what is typed.
-  useEffect(() => {
-    if (shownView === 'workspace') return;
-    const active = document.activeElement as HTMLElement | null;
-    if (active?.closest('.main-workspace, .focus-sidebar')) active.blur();
-  }, [shownView]);
-  const openDecision = useCallback((decision: Decision) => {
-    openDecisionTerminal(decision, focusProject, showTerminal, focusTerminalWhenReady, callback => requestAnimationFrame(callback));
-  }, [focusProject]);
+  }, [decisions, workspace]);
+  useEffect(() => api?.onDecisionShow(() => {
+    const decision = noticed.current;
+    if (decision) openDecisionTerminal(decision, focusProject, showTerminal, focusTerminalWhenReady, callback => requestAnimationFrame(callback));
+  }), [focusProject]);
 
   if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Agentrix 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
   if (!workspace) return <div className="startup-message"><SquaresFour size={34} /><p>{error || t('正在打开工作区…')}</p></div>;
@@ -353,31 +354,32 @@ export function App() {
   return <div ref={focusMotionRoot} className={`app-shell ${focusedId ? 'focus-mode' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''} ${bareTitlebar ? 'titlebar-bare' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
     {autoHideTitlebar && <div className="titlebar-reveal" aria-hidden="true" />}
     {!bareTitlebar && <div className="titlebar">
-      {!isMac && <AppMenu fullScreen={fullScreen} canReturn={shownView !== 'workspace' || !!focusedId} updateReady={updates?.status === 'ready'}
+      {!isMac && <AppMenu fullScreen={fullScreen} canReturn={!!focusedId} updateReady={updates?.status === 'ready'}
         onAddProject={() => setAddOpen(true)} onReturn={returnToGrid} onFullScreen={() => api.toggleFullScreen()} onSettings={() => setSettingsOpen(true)} onInstallUpdate={installUpdate} />}
       {!nativeTitlebar && <nav className="home-nav" aria-label={t('页面')}>
-        <button type="button" aria-current={shownView === 'decisions' ? 'page' : undefined} title={t('回到决策 · {key}', { key: shortcut('decisions') })} onClick={() => setView('decisions')}><Stamp size={NAV_ICON_SIZE} />{t('决策')}{decisions.length > 0 && <span className="home-nav-count" aria-label={t('{count} 件待决定', { count: decisions.length })}>{decisions.length}</span>}</button>
-        <button type="button" aria-current={shownView === 'workspace' ? 'page' : undefined} onClick={() => setView('workspace')}><CirclesFour size={NAV_ICON_SIZE} />{t('工作台')}</button>
+        <button type="button" aria-current={focusedId ? undefined : 'page'} aria-label={t('返回总览')} title={t('返回总览 · {key}', { key: shortcut('overview') })} onClick={() => void returnToGrid()}><SquaresFour size={NAV_ICON_SIZE} />{t('总览')}</button>
+        <button type="button" aria-current={focusedId ? 'page' : undefined} onClick={openWorkbench}><CirclesFour size={NAV_ICON_SIZE} />{t('工作台')}</button>
       </nav>}
       <div className="titlebar-space" />
       <div className="titlebar-tools">
         {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) and shows while in use. Settings and adding a project are in
             the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
         {searchShown && <div className="search-input"><MagnifyingGlass size={15} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={13} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
-        {shownView === 'workspace' && focus && !previewFile && <IconButton label={settings.activityPane ? t('隐藏活动栏') : t('显示活动栏：它正在做什么')} className={`activity-toggle ${settings.activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !settings.activityPane })}><ListChecks size={16} /></IconButton>}
+        {focus && !previewFile && <IconButton label={settings.activityPane ? t('隐藏活动栏') : t('显示活动栏：它正在做什么')} className={`activity-toggle ${settings.activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !settings.activityPane })}><ListChecks size={16} /></IconButton>}
       </div>
       <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={16} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={12} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={17} /></IconButton></div>
     </div>}
     <div className="workspace-layout">
-      {focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus}>{agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running} agentBackground={agent.background} collapsed={settings.explorerCollapsed} hideNoise={settings.hideTreeNoise} onHideNoiseChange={hideTreeNoise => setPreference({ hideTreeNoise })}
+      {focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
+        {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running} agentBackground={agent.background}
+        hideNoise={settings.hideTreeNoise} onHideNoiseChange={hideTreeNoise => setPreference({ hideTreeNoise })}
         onFilesRemoved={paths => setPreviewFile(current => current?.projectId === focus.id && paths.some(path => current.path === path || current.path.startsWith(path + '/')) ? null : current)}
         onPathRenamed={(oldPath, newPath) => setPreviewFile(current => current?.projectId === focus.id && (current.path === oldPath || current.path.startsWith(oldPath + '/')) ? { projectId: focus.id, path: newPath + current.path.slice(oldPath.length) } : current)}
         expandedPaths={expandedByProject[focus.id] ?? ['']} selectedFile={previewFile?.projectId === focus.id ? previewFile.path : null} changeRevision={changeRevision}
         onOpenChange={async (path, mode) => { if (previewFile?.projectId === focus.id && previewFile.path === path && previewFile.diff === mode) return; if (await allowNavigation()) setPreviewFile({ projectId: focus.id, path, diff: mode === 'file' ? undefined : mode }); }}
-        onCollapse={() => setPreference({ explorerCollapsed: !settings.explorerCollapsed })}
         onExpandedChange={paths => setExpandedByProject(value => ({ ...value, [focus.id]: paths }))}
-        onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; if (await allowNavigation()) setPreviewFile({ projectId: focus.id, path }); }} onReturn={returnToGrid} />}</AgentSidebar></AgentTabScope.Provider>}
-      <main className="main-workspace" inert={shownView !== 'workspace'}>
+        onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; if (await allowNavigation()) setPreviewFile({ projectId: focus.id, path }); }} />}</AgentSidebar></AgentTabScope.Provider>}
+      <main className="main-workspace">
         <ProjectSwitchHud target={projectSwitch && switchProject && switchPosition > 0 ? { name: switchProject.name, index: orderedProjects.indexOf(switchProject) + 1, position: switchPosition, total: navigation.current.length, sequence: projectSwitch.sequence } : null} />
         {agents && !agents.codex.installed && !agents.claude.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={15} /><span>{t('未检测到 Codex 或 Claude Code。Agentrix 基于这两个命令行工具工作，安装其中一个后才能使用任务提醒和会话恢复。')}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={14} /></IconButton></div>}
         {workspace.warning && <div className="workspace-warning"><Info size={15} />{t(workspace.warning)}</div>}
@@ -410,9 +412,6 @@ export function App() {
           </>}
         </div>
       </main>
-      {shownView !== 'workspace' && <div className="home-layer">
-        <DecisionHome projects={projects} decisions={decisions} snoozed={snoozed} onOpenProject={id => void focusProject(id)} onOpenDecision={openDecision} onAction={perform} onError={reportError} />
-      </div>}
     </div>
     {popup && <Suspense fallback={null}><FilePopup target={popup} onError={reportError} /></Suspense>}
     <SeatsHost onError={reportError} />
@@ -420,7 +419,7 @@ export function App() {
       <span>{error}</span>
       <IconButton label={t('关闭提示')} onClick={() => setError(null)}><X size={16} /></IconButton>
     </div>}
-    {guide === 'tour' && <GuideTour projects={projects} focusedId={focusedId} withAdd={tourWithAdd.current} nativeTitlebar={nativeTitlebar} onClose={closeGuide} />}
+    {guide === 'tour' && <GuideTour projects={projects} focusedId={focusedId} withAdd={tourWithAdd.current} onClose={closeGuide} />}
     {guide && guide !== 'tour' && <UsageGuide version={workspace.version} start={guide} onTour={startTour} onClose={closeGuide} />}
     {settingsOpen && <SettingsDialog settings={settings} projects={workspace.projects} projectId={focus?.id} desktopGlass={workspace.desktopGlass} uiZoom={workspace.uiZoom} localShell={workspace.localShell ?? null} agents={agents} onAgents={setAgents} initialSection={settingsSection} focusOnOpen={settingsFocus} updates={updates} onGuide={() => { setSettingsOpen(false); setSettingsSection('appearance'); startTour(); }} onCheckUpdate={() => { perform(api.checkForUpdates()); }} onInstallUpdate={installUpdate} onDownloadPage={() => { perform(api.openDownloadPage()); }} close={() => { setSettingsOpen(false); setSettingsSection('appearance'); setSettingsFocus(false); }} update={setPreference} quit={() => perform(api.quit())} />}
     {addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />}

@@ -68,7 +68,8 @@ function registerTitlebarState(host, listen) {
   if ((host.process || process).platform === 'darwin') listen('titlebar:state', state => host.macTitlebar?.update(state));
 }
 
-function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store }, id) {
+function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch }, id) {
+  ciWatch?.cancelProject(id);
   projectAccounts.close(id);
   codexAccounts.closeProject(id);
   clearDispatchAccount(id);

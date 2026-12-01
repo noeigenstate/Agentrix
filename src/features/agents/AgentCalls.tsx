@@ -103,7 +103,7 @@ async function stopWorker(terminalId: string, callId: string) {
 }
 
 // The 15-second notice under a starting worker, with 停止 and 再等等.
-function lateNotice(terminalId: string, callId: string, now: number) {
+export function lateNotice(terminalId: string, callId: string, now: number) {
   const stop = stopState(terminalId, callId);
   return <div className="activity-call-notice" role="status">
     <WarningCircle size={14} aria-hidden="true" /><span>{t('已等 15 秒仍未确认，可能没有启动。')}</span>
@@ -117,7 +117,7 @@ function lateNotice(terminalId: string, callId: string, now: number) {
 
 // A model's row for one call (a plain function, so the card's element tree stays one level): its state in words (a starting or waiting one says so), the tags 继续 and 自启动, and, in the project's list, the terminal it belongs to.
 // A call whose record can be read is one button on the row: it opens (or closes) a read-only view of that sub-agent beside the conversation.
-function callItem({ row, open, now, label }: { row: CallRow; open: ReturnType<typeof useSplits>; now: number; label: boolean }) {
+export function callItem({ row, open, now, label }: { row: CallRow; open: ReturnType<typeof useSplits>; now: number; label: boolean }) {
   const { item, terminalId, number } = row;
   const state = item.state as RowState, awaiting = item.awaiting === 'owner' && state !== 'done';
   const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? t(awaiting ? AWAITING_WORD : CALL_STATES[state].word), opened = isSplitOpen(open, terminalId, item.id);
@@ -145,7 +145,7 @@ function callItem({ row, open, now, label }: { row: CallRow; open: ReturnType<ty
 const outputAge = (ms: number) => ms < 120000 ? t('最后输出 {count} 秒前', { count: Math.max(0, Math.floor(ms / 1000)) }) : t('最后输出 {count} 分钟前', { count: Math.floor(ms / 60000) });
 
 // A background task of a terminal (a command the agent left running): one row like a worker's, read-only in its split.
-function backgroundItem({ row, open, now, label }: { row: BackgroundRow; open: ReturnType<typeof useSplits>; now: number; label: boolean }) {
+export function backgroundItem({ row, open, now, label }: { row: BackgroundRow; open: ReturnType<typeof useSplits>; now: number; label: boolean }) {
   const { task, terminalId, number } = row, running = task.state === 'running', callId = backgroundCallId(task.id), opened = isSplitOpen(open, terminalId, callId);
   const took = elapsedClock((running ? now : backgroundEnd(task)) - task.startedAt);
   const word = running ? [t('运行中'), took, task.lastOutputAt == null ? t('还没有输出') : outputAge(now - task.lastOutputAt)].join(' · ')

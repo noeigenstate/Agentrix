@@ -254,5 +254,21 @@ const roleEndText = ({ id, reason, exitCode }) => reason === 'lost'
 const roleWaitText = ({ id }) =>
   `[Agentrix] Role run ${id} is waiting for an answer. Check roles_status and answer its menu with answer_role if available.`;
 
-module.exports = { leadRunFile, leadRunRegistry, leadRunSnapshot, isLeadRun, readLeadRoles, readLeadRolesSync, roleEndText, roleWaitText };
+const CI_NOTICE_LIMIT = 999;
+const oneLine = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+
+// One line, under 1000 characters, so both terminal and native leads receive it as a single input.
+function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, running = 0, runs = [], reason } = {}) {
+  const short = typeof commit === 'string' && commit ? commit.slice(0, 7) : 'unknown';
+  const failures = (Array.isArray(runs) ? runs : []).filter(run => run?.status === 'fail' || run?.status === 'error')
+    .map(run => oneLine(run.workflow) + (run.failedJobs?.length ? ` (${run.failedJobs.map(oneLine).join(', ')})` : ''));
+  const detail = [`passed ${passed}, failed ${failed}, skipped ${skipped}${running ? `, running ${running}` : ''}`,
+    failures.length ? 'failed: ' + failures.join('; ') : '', reason ? 'reason: ' + oneLine(reason) : ''].filter(Boolean).join('; ');
+  const head = `[Agentrix] CI watch ${short} ${oneLine(state).slice(0, 40) || 'ended'}: `, tail = '. Check it with sync_ci and report to the owner.';
+  const room = CI_NOTICE_LIMIT - head.length - tail.length;
+  return head + (detail.length > room ? detail.slice(0, room - 1) + '…' : detail) + tail;
+}
+
+module.exports = { leadRunFile, leadRunRegistry, leadRunSnapshot, isLeadRun, readLeadRoles, readLeadRolesSync, roleEndText, roleWaitText,
+  ciWatchEndText };
 

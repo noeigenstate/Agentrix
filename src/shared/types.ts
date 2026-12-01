@@ -159,7 +159,9 @@ export type ApprovalStamp = { sessionId: string; revision: number };
 export type ApprovalResult = { mode: 'terminal-only'; reason: 'native-request-identity-unavailable' };
 type TerminalSnapshot = { sessionId: string | null; seq: number; data: string; approval?: ApprovalStamp };
 export type TerminalPacket = TerminalSnapshot & { id: string };
-export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' | 'link' };
+// size (bytes) and mtimeMs come with a listing that has them; the remote files dialog leaves their cells empty otherwise.
+export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' | 'link'; size?: number; mtimeMs?: number };
+export type RemoteDownload = { savedTo: string; bytes: number; cancelled?: false } | { cancelled: true };
 export type FileProgress = { projectId: string; text: string } | null;
 // One offline recognizer: downloaded (ready), downloading, paused (missing) or failed (error).
 type VoiceModel = { id: string; label: string; downloadBytes: number; phase: 'missing' | 'downloading' | 'ready' | 'error'; percent: number; error: string | null };
@@ -196,6 +198,8 @@ export type ConversationEntry = {
   id: string; at: number; receivedAt?: number; role: 'user' | 'assistant' | 'tool'; text?: string; original?: string;
   answer?: boolean; queued?: boolean; cancelled?: boolean; undeliveredAt?: number; undeliveredReplaced?: boolean; omitted?: boolean; images?: string[];
   generated?: GeneratedPicture; tool?: AgentActionBrief & { failed: boolean };
+  // A message Agentrix typed in for the lead (a role or CI notice); the conversation hides it.
+  internal?: true;
   // The model an agent's reply or step was spoken by, as its record names it; absent when the record names none.
   model?: string;
 };
@@ -524,6 +528,8 @@ type Bridge = {
   linkPath(id: string, target: string): Promise<Result<string | null>>;
   openVideo(id: string, relativePath: string): Promise<Result<void>>;
   revealProject(id: string): Promise<Result<ProjectLocation>>;
+  // An SSH project's file, copied to a place the owner picks in a save dialog; cancelled when the dialog was closed.
+  downloadRemoteFile(id: string, relativePath: string): Promise<Result<RemoteDownload>>;
   startTerminal(id: string): Promise<Result<void>>;
   addTerminal(id: string, start?: boolean): Promise<Result<string>>;
   closeTerminal(id: string): Promise<Result<boolean>>;

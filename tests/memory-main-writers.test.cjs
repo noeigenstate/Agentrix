@@ -232,18 +232,54 @@ test('Claude triage input source preserves unproven inputs and recognizes CLI no
   const at = 1700000000000, project = { id: 'project', kind: 'ssh', path: '/fixture' };
   const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {}, conversation: { endHistory() {} } };
   const bodies = ['Ordinary restored input', 'Sent by an SDK of unknown ownership', '[Request interrupted by user for tool use]',
-    '<task-notification>Finished</task-notification>', '继续', '<task-notification>Owner submitted this literally</task-notification>'];
-  s.memoryOwnerSubmissions = [{ text: bodies.at(-1), at: at + 5 }];
+    '<task-notification>Finished</task-notification>', '继续', 'Check whether the CI run has changed',
+    '<task-notification>Owner submitted this literally</task-notification>'];
+  s.memoryOwnerSubmissions = [{ text: bodies.at(-1), at: at + 6 }];
   const records = bodies.map((body, index) => ({ type: 'user', uuid: `row-${index}`, sessionId: 'provider',
     timestamp: new Date(at + index).toISOString(), message: { content: body },
-    ...(index === 1 && { promptSource: 'sdk', humanTurn: false }), ...(index === 4 && { turnOrigin: 'automatic' }) }));
+    ...(index === 1 && { promptSource: 'sdk' }), ...(index === 4 && { turnOrigin: 'automatic' }),
+    ...(index === 5 && { promptSource: 'sdk', humanTurn: false }) }));
   s.terminal = { request: async () => ({ records, historyDone: true }) };
   const { deps, entries } = claudeMemoryFixture(project, s);
   deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
   await s.activityMonitor.poll();
   assert.deepEqual(entries.map(row => [row.kind, row.speaker_kind, row.body]), bodies.map((body, index) => (
-    index < 2 ? ['session_input', 'unknown', body] : index === 5 ? ['owner_ask', 'owner', body] : ['system_notice', 'system', body]
+    index < 2 ? ['session_input', 'unknown', body] : index === 6 ? ['owner_ask', 'owner', body] : ['system_notice', 'system', body]
   )));
+  // Only structured provenance names an internal input; a CLI notice stays an ordinary system notice.
+  assert.deepEqual(entries.map(row => row.metadata.internalKind),
+    [undefined, undefined, undefined, undefined, 'auto_continue', 'scheduled_queue', undefined]);
+});
+
+test('a scheduled self-check keeps its input and marks only its no-change answer, never an owner turn with the same words', async () => {
+  const at = 1700000000000, project = { id: 'project', kind: 'ssh', path: '/fixture' };
+  const s = { terminalId: 'terminal', agent: 'claude', cliActive: true, activitySince: at - 1, promptQueue: {}, conversation: { endHistory() {} } };
+  const row = (index, value) => ({ uuid: `row-${index}`, sessionId: 'provider', timestamp: new Date(at + index).toISOString(), ...value });
+  const answer = (index, content, stop = 'end_turn') => row(index, { type: 'assistant', message: { model: 'observed', content, stop_reason: stop } });
+  const scheduled = { promptSource: 'system', turnOrigin: 'scheduled' };
+  const edit = { type: 'tool_use', id: 'edit', name: 'Edit', input: { file_path: 'a.txt' } };
+  const records = [
+    row(0, { type: 'user', ...scheduled, message: { content: 'Check CI' } }), answer(1, 'CI 仍在运行，无变化。'),
+    row(2, { type: 'user', isMeta: true, ...scheduled, message: { content: 'Check CI' } }), answer(3, 'No changes.'),
+    row(4, { type: 'user', ...scheduled, message: { content: 'Check CI' } }), answer(5, [edit], 'tool_use'), answer(6, 'No changes.'),
+    row(7, { type: 'user', message: { content: 'Is anything new?' } }), answer(8, 'No changes.'),
+    row(9, { type: 'user', message: { content: '[Agentrix] CI watch finished' } }), answer(10, 'No changes.'),
+  ];
+  s.terminal = { request: async () => ({ records, historyDone: true }) };
+  const { deps, entries } = claudeMemoryFixture(project, s, {
+    terminalRolePrompt: (_s, _session, body, proofAt) => body.startsWith('[Agentrix] ') && { id: 'ci-proof', at: proofAt },
+  });
+  deps.followClaude(project, s, { sessionId: 'provider', transcriptPath: '/fixture/provider.jsonl' });
+  await s.activityMonitor.poll();
+  assert.deepEqual(entries.map(entry => [entry.kind, entry.body, entry.metadata.internalKind ?? entry.metadata.internalTurn,
+    entry.metadata.suppressedNoChange]), [
+    ['system_notice', 'Check CI', 'scheduled_queue', undefined], ['orchestrator_reply', 'CI 仍在运行，无变化。', 'scheduled_queue', true],
+    ['orchestrator_reply', 'No changes.', 'scheduled_queue', true],
+    ['system_notice', 'Check CI', 'scheduled_queue', undefined], ['orchestrator_reply', 'No changes.', 'scheduled_queue', undefined],
+    ['session_input', 'Is anything new?', undefined, undefined], ['orchestrator_reply', 'No changes.', undefined, undefined],
+    // The lead's answer to a CI wake-up is its report to the owner and stays.
+    ['system_notice', '[Agentrix] CI watch finished', 'ci_watch', undefined], ['orchestrator_reply', 'No changes.', undefined, undefined],
+  ]);
 });
 
 test('a slash command Claude Code ran leaves no record tags in the project record and never becomes the owner', async () => {

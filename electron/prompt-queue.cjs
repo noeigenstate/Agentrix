@@ -18,8 +18,15 @@ function rememberClaudeSource(id, owner) {
 const claudeSessionSource = record => claudeSources.get(record.sessionId || record.session_id) || null;
 const FOLLOW_UP = /^(继续|接着|继续吧|继续执行|好的?|可以|行|嗯|是的?|对|go on|continue|keep going|ok(ay)?|yes|y|proceed)[。.!！\s]*$/i;
 const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
+// The input transports a person's prompt can arrive by. Any other prompt source is a CLI's own input.
+// Claude Code writes 'typed' for a prompt the person typed at its input.
+const HUMAN_SOURCES = ['human', 'user', 'typed', 'queued', 'interactive', 'sdk'];
 
-const MACHINE = /^\s*(?:<(?:task-notification|agent-message|teammate[_-]message|subagent[_-](?:message|notification)|system-reminder|local-command-(?:caveat|stdout|stderr)|environment_context|user_instructions|system_instructions|developer_instructions|user-prompt-submit-hook|send_user_message_question_reply|turn_aborted|tool[_-](?:result|response))\b|#\s*AGENTS\.md instructions\b|\[Subagent hand-back\])/i;
+const MACHINE_TAGS = 'task-notification|agent-message|teammate[_-]message|subagent[_-](?:message|notification)|system-reminder'
+  + '|local-command-(?:caveat|stdout|stderr)|environment_context|user_instructions|system_instructions|developer_instructions'
+  + '|user-prompt-submit-hook|send_user_message_question_reply|turn_aborted|tool[_-](?:result|response)'
+  + '|scheduled-task|cron-trigger|scheduled-prompt|wake-up';
+const MACHINE = new RegExp(`^\\s*(?:<(?:${MACHINE_TAGS})\\b|#\\s*AGENTS\\.md instructions\\b|\\[Subagent hand-back\\])`, 'i');
 const messageText = content => typeof content === 'string' ? content : Array.isArray(content) ? content.filter(block => typeof block?.text === 'string').map(block => block.text).join('\n') : '';
 // Match the complete prompt, not its bounded display/summary. The CLIs expand pasted tags and image marks.
 const promptKey = content => {
@@ -38,7 +45,8 @@ function promptText(content, record = {}) {
   const source = claudeSessionSource(record);
   const sdkInput = record.turnOrigin === 'sdk' && record.promptSource === 'sdk' && (source === 'gui' || record.entrypoint === 'agentrix-sdk');
   if (source === 'dispatch' || record.isMeta || record.is_meta || record.isSidechain || record.parent_tool_use_id || record.isCompactSummary || record.isVisibleInTranscriptOnly || record.queueTranscriptOnly
-    || record.promptSource === 'system' || record.promptSource === 'sdk' && !sdkInput || record.origin?.kind && record.origin.kind !== 'human'
+    || record.promptSource && !HUMAN_SOURCES.includes(record.promptSource) || record.promptSource === 'sdk' && !sdkInput
+    || record.origin?.kind && record.origin.kind !== 'human'
     || record.turnOrigin && record.turnOrigin !== 'human' && !sdkInput || record.humanTurn === false
     || record.commandMode && record.commandMode !== 'prompt') return null;
   if (Array.isArray(content) && content.some(block => ['tool_result', 'tool_use', 'function_call_output'].includes(block?.type))) return null;

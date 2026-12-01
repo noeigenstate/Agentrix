@@ -36,6 +36,10 @@
     "id": "electron/app/process-lifecycle.cjs:d87e24add8ea5f4ddcef95b6"
   },
   {
+    "text": "run(() => host.ciWatch?.dispose())",
+    "id": "electron/app/process-lifecycle.cjs:30846c2a84b4342bd5eb9212"
+  },
+  {
     "text": "run(() => dashboardWindow?.dispose())",
     "id": "electron/app/process-lifecycle.cjs:fea30961e3a4d4ab6b96ee35"
   },

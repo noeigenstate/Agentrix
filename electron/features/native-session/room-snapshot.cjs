@@ -22,7 +22,7 @@ function nativeItem(event, record) {
   const { payload: { kind, status, content = {} }, itemId, turnId, transport } = event;
   const user = kind === 'user-message';
   const inputId = content.clientMessageId || itemId, owner = user && record.roomInputs?.get(inputId);
-  if (content.discarded || content.unsent || user && ['queued', 'rejected'].includes(record.inputs.get(inputId))) return null;
+  if (content.discarded || content.unsent || content.internal === true || user && ['queued', 'rejected'].includes(record.inputs.get(inputId))) return null;
   const body = text(content.text, previews.get(transport) ?? 262144);
   const images = imageBlock(content.images?.length ? content.images : owner?.images, content.imagesOmitted || owner?.imagesOmitted, content.generated);
   let blocks;
@@ -42,7 +42,7 @@ function nativeItem(event, record) {
 }
 
 function terminalItem(entry) {
-  if (entry.cancelled || entry.queued || entry.ignored) return null;
+  if (entry.cancelled || entry.queued || entry.ignored || entry.internal === true) return null;
   const { role, tool, id, at } = entry;
   const body = text(entry.text, 262144);
   const match = role === 'user' || role === 'assistant' && !!body && !entry.generated;

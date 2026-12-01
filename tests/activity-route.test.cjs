@@ -1004,6 +1004,22 @@ test('an agy session shows its model and effort in the Orchestrator head; its us
   assert.doesNotMatch(markup, /上下文长度|17,400|<dt>连接<\/dt>|Antigravity 登录/, 'neither the context length nor the connection row');
 });
 
+test('an agy session shows no round or conversation token rows; its quota and notices stay, and Claude keeps its rows', () => {
+  const tokens = { input: 1200, cached: 600, output: 30 };
+  const agentUsage = { provider: 'Google Antigravity', limits: [], context: { used: 120, window: 200000 }, round: tokens, total: tokens };
+  const limits = { agy: { state: 'ready', limitsById: { gemini: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAtMs: null } } } } };
+  for (const language of ['zh', 'en']) {
+    const rows = language === 'en' ? /This round|This conversation/ : /本轮|本次对话/;
+    const agy = agentSection(usageMarkup(language, { agent: 'agy', agentUsage }, { agy: 'subscription', limits }), 'Antigravity');
+    assert.doesNotMatch(agy, rows); assert.doesNotMatch(agy, /activity-tokens/);
+    assert.match(agy, /activity-limit/, 'the quota bars stay');
+    const early = agentSection(usageMarkup(language, { agent: 'agy', agentUsage: { ...agentUsage, round: null } }, { agy: 'subscription', limits }), 'Antigravity');
+    assert.doesNotMatch(early, language === 'en' ? /This round started/ : /本轮从更早的记录开始/, 'no note about a row that is not shown');
+    const claude = agentSection(usageMarkup(language, { agentUsage }), 'Claude');
+    assert.equal((claude.match(/activity-tokens" title=/g) || []).length, 2, 'Claude keeps both rows');
+  }
+});
+
 test('the main model shows Ultracode only when the session reports it is on', () => {
   const markup = ultracode => mainMarkup([], 'zh', { agentSettings: { model: 'opus', effort: 'high', fast: false, ultracode } });
   assert.match(markup(true), /activity-call-settings">high · 普通 · Ultracode<\/span>/);

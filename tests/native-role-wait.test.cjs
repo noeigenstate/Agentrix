@@ -72,3 +72,29 @@ test('a CLI switch holds the current signed wait and drops resolved or duplicate
   await h.deps.flushRoleEnds(h.s.terminalId);
   assert.deepEqual(h.sent, [{ runtime: 'agy-runtime', text: roleWaitText({ id }), source: 'system' }]);
 });
+
+test('a CI notice wakes Claude SDK, Codex and Antigravity leads once, waits out a switch and goes to a terminal lead by its queue', async t => {
+  const notice = { key: 'ci:watch-1', text: '[Agentrix] CI watch abc1234 completed: passed 3, failed 0.' };
+  for (const agent of ['claude', 'codex', 'agy']) {
+    const h = fixture(t, agent), marked = new Set(), ids = [], send = h.deps.nativeSessions.send;
+    Object.assign(h.deps, { hasRoleNotice: (id, key) => marked.has(`${id}:${key.id}:${key.kind}`),
+      markRoleNotice: (id, key) => marked.add(`${id}:${key.id}:${key.kind}`) });
+    h.deps.nativeSessions.send = (id, runtime, message, source) => { ids.push(message.clientMessageId); return send(id, runtime, message, source); };
+    h.switching({ phase: 'waiting-turn', fromAgent: 'codex' });
+    await h.deps.deliverSystemNotice(h.s, h.project, notice);
+    assert.deepEqual(h.sent, [], agent);
+    h.switching({ phase: 'stable' });
+    await h.deps.flushRoleEnds(h.s.terminalId);
+    assert.deepEqual(h.sent, [{ runtime: agent + '-runtime', text: notice.text, source: 'system' }], agent);
+    assert.equal(h.deps.isRoleInput(h.s, ids[0]), true);
+    h.deps.roleInputEvent(h.s, { type: 'turn.started', payload: { origin: 'system', clientMessageId: ids[0] } });
+    await h.deps.deliverSystemNotice(h.s, h.project, notice);
+    assert.equal(h.sent.length, 1, 'a delivered notice is not sent again');
+  }
+  const h = fixture(t, 'claude'), queued = [];
+  Object.assign(h.s, { nativeStructured: false, nativeRuntimeSessionId: null });
+  h.deps.enqueueTerminalNotice = (s, project, system) => queued.push({ s, project, system });
+  await h.deps.deliverSystemNotice(h.s, h.project, notice);
+  assert.deepEqual(queued, [{ s: h.s, project: h.project, system: notice }]);
+  assert.deepEqual(h.sent, []);
+});
