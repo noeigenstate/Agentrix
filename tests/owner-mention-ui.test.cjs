@@ -64,21 +64,22 @@ test('which line calls the owner is main’s rule alone: the window asks it and 
   assert.ok(asked.length > 1, 'the rule was asked');
 });
 
+// Vite dev serves the renderer's imports as browser ES modules: a CommonJS rule (module.exports, require) would not load in the window.
 test('the shared owner-mention rule imported by the renderer is native ESM (.mjs) so Vite dev loads it directly', async () => {
-  const file = path.resolve(__dirname, '../src/shared/owner-mention.ts');
-  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
-  const specifiers = source.statements.filter(ts.isImportDeclaration)
-    .map(statement => ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : '');
-  const ruleImport = specifiers.find(spec => spec.includes('owner-mention'));
-  assert.equal(ruleImport, '../../electron/features/agents/owner-mention.mjs');
-  assert.ok(specifiers.every(spec => !spec.endsWith('.cjs')), 'renderer must never import a .cjs module directly');
-  const ruleFile = path.resolve(path.dirname(file), ruleImport);
-  const ruleSource = fs.readFileSync(ruleFile, 'utf8');
-  assert.doesNotMatch(ruleSource, /\bmodule\.exports\b|\brequire\s*\(/, 'shared .mjs rule must stay pure ESM');
+  const ruleFile = path.resolve(__dirname, '../electron/features/agents/owner-mention.mjs');
+  // Loaded as an ES module, where module and require do not exist: a CommonJS export or require would fail here.
   const esm = await import(require('node:url').pathToFileURL(ruleFile).href);
   assert.deepEqual(esm.OWNER_MENTIONS, { zh: '@主人', en: '@Owner' });
   assert.equal(esm.detectOwnerMention('@主人 请确认').token, '@主人');
   assert.equal(esm.detectOwnerMention('```\n@Owner\n```'), null);
+  // The renderer's module, run with every runtime import recorded: it reaches main's rule as that .mjs file and nothing CommonJS.
+  const file = path.resolve(__dirname, '../src/shared/owner-mention.ts'), asked = [];
+  const mod = new Module(file, module);
+  mod.filename = file; mod.paths = Module._nodeModulePaths(path.dirname(file));
+  mod.require = name => { asked.push(path.resolve(path.dirname(file), name)); return name.endsWith('.mjs') ? esm : {}; };
+  mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
+  assert.deepEqual(asked, [ruleFile], 'the window loads the rule from the .mjs file alone');
+  assert.deepEqual(mod.exports.ownerAskParts('@主人 请确认').map(part => [part.token, part.text]), [['@主人', '请确认']], 'and runs it');
 });
 
 test('a message main marked shows its @主人 paragraph set apart with the @ mark members have; the rest of the message and unmarked messages read as before', () => {
@@ -173,13 +174,16 @@ test('a click on 需要你决定 scrolls that message of that project into view 
   const previous = globalThis.document;
   globalThis.document = { ...previous, querySelector: selector => selector === '[data-project-id="p"]' ? panel : null };
   t.after(() => { globalThis.document = previous; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   revealDecision('p', { id: 'role:handback:run1', at: 1, excerpt: '' });
   assert.deepEqual([scrolled, lit], [[], []], 'the expanding project has not drawn its pane yet');
   drawn = true;
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.deepEqual(scrolled, [{ block: 'center', behavior: 'smooth' }]);
+  t.mock.timers.tick(50);
+  assert.deepEqual(scrolled, [{ block: 'center', behavior: 'smooth' }], 'the next look finds the drawn message');
   assert.deepEqual(lit, [['add', 'is-flash']]);
-  await new Promise(resolve => setTimeout(resolve, 1300));
+  t.mock.timers.tick(1199);
+  assert.deepEqual(lit, [['add', 'is-flash']], 'still lit just before the moment ends');
+  t.mock.timers.tick(1);
   assert.deepEqual(lit, [['add', 'is-flash'], ['remove', 'is-flash']]);
   revealDecision('elsewhere', { id: 'role:handback:run1', at: 1, excerpt: '' }, 0);
   assert.equal(scrolled.length, 1, 'another project’s message is never touched');

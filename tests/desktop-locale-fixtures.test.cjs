@@ -4,14 +4,31 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
 
+const directory = path.join(__dirname, '../scripts');
+const chineseSelector = /(?:getByRole|getByText|getByLabel|locator)\([^\n]*[一-鿿]/;
+const parse = (file, text) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+
+// A script relies on the Chinese UI when it, or any repo script helper it statically imports (followed through
+// helper chains), clicks a Chinese selector. Helpers are only read as text, never imported or run.
+function usesChineseSelectors(file, seen = new Set()) {
+  if (seen.has(file)) return false;
+  seen.add(file);
+  const text = fs.readFileSync(path.join(directory, file), 'utf8');
+  if (chineseSelector.test(text)) return true;
+  return parse(file, text).statements
+    .filter(statement => ts.isImportDeclaration(statement) && statement.moduleSpecifier.text.startsWith('./'))
+    .map(statement => path.posix.normalize(statement.moduleSpecifier.text))
+    .filter(helper => !helper.includes('/') && fs.existsSync(path.join(directory, helper)))
+    .some(helper => usesChineseSelectors(helper, seen));
+}
+
 test('desktop smokes and manual tools with Chinese UI selectors pin Chinese in their persisted isolated fixtures', t => {
-  const directory = path.join(__dirname, '../scripts');
   const checked = [];
   const manualTools = ['perf-probe.mjs', 'readme-shots.mjs'];
   for (const file of fs.readdirSync(directory).filter(file => /smoke.*\.mjs$/.test(file) || manualTools.includes(file))) {
+    if (!usesChineseSelectors(file)) continue;
     const text = fs.readFileSync(path.join(directory, file), 'utf8');
-    if (!/(?:getByRole|getByText|getByLabel|locator)\([^\n]*[一-鿿]/.test(text)) continue;
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const source = parse(file, text);
     const fixtureSettings = [];
     function visit(node) {
       // Read only persisted startup fixtures, never import/run a desktop script.

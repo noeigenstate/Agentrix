@@ -152,7 +152,7 @@ test('a small card starts no CLI by itself; an expanded project starts only the 
 
 test('grid visibility preserves the expanded selection and a new terminal from the lead start keeps its requested terminal through delayed expansion', async t => {
   const effects = [], terminals = [terminal('first'), terminal('chosen'), terminal('agent', { cliActive: true })];
-  let activeId = 'chosen', expanded = false, expand;
+  let activeId = 'chosen', expanded = false, expand, picked;
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   globalThis.window = { agentrix: { addTerminal: async () => ({ ok: true, value: 'chosen' }) } };
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
@@ -161,7 +161,7 @@ test('grid visibility preserves the expanded selection and a new terminal from t
     LeadStart: { LeadStart: () => null },
   });
   const render = focused => {
-    const tree = ProjectTerminals({ project: { id: 'p', terminals }, focused, activeId, setActiveId: id => { activeId = id; }, onExpand: () => { expand = () => { expanded = true; }; },
+    const tree = ProjectTerminals({ project: { id: 'p', terminals }, focused, activeId, setActiveId: id => { activeId = id; picked?.(); }, onExpand: () => { expand = () => { expanded = true; }; },
       onAction: async promise => (await promise).value });
     effects.splice(0).forEach(effect => effect());
     return elements(tree);
@@ -175,7 +175,8 @@ test('grid visibility preserves the expanded selection and a new terminal from t
   const start = render(false).find(node => node.props?.terminalId === 'chosen');
   assert.deepEqual([start.props.armed, start.props.projectId], [false, 'p'], 'a small card’s start waits for the owner');
   terminals[1].sessionId = 'session-chosen';
-  start.props.onNewTerminal(); await new Promise(resolve => setImmediate(resolve));
+  // The added terminal is picked once main answers: wait for that pick, not for a turn of the event loop.
+  await new Promise(resolve => { picked = resolve; start.props.onNewTerminal(); });
   assert.equal(expanded, false);
   render(false);
   assert.equal(activeId, 'chosen', 'an intervening grid render must not clear the requested terminal');
@@ -286,12 +287,15 @@ test('an SSH lead start is told its project and terminal; only a new terminal as
   });
   for (const focused of [false, true]) {
     const calls = [], terminals = ['first', 'chosen'].map(id => terminal(id, { sessionId: null, status: 'stopped' }));
-    const tree = ProjectTerminals({ project: { id: 'p', kind: 'ssh', terminals }, focused, activeId: 'chosen', setActiveId: id => calls.push(['active', id]), onExpand: () => calls.push('expand'), onAction: async promise => (await promise).value });
+    let picked;
+    const setActiveId = id => { calls.push(['active', id]); picked?.(); };
+    const tree = ProjectTerminals({ project: { id: 'p', kind: 'ssh', terminals }, focused, activeId: 'chosen', setActiveId,
+      onExpand: () => calls.push('expand'), onAction: async promise => (await promise).value });
     renderToStaticMarkup(tree);
     const start = elements(tree).filter(node => node.type === leadStart).at(-1), id = focused ? 'chosen' : 'first';
     assert.deepEqual([start.props.kind, start.props.terminalId, start.props.projectId, start.props.armed], ['ssh', id, 'p', focused]);
     assert.deepEqual(calls, [], 'typing, selecting and copying in a small card never expand it');
-    start.props.onNewTerminal(); await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => { picked = resolve; start.props.onNewTerminal(); });
     assert.deepEqual(calls, [['active', 'added'], ...(!focused ? ['expand'] : [])], 'a new terminal of the owner’s does');
   }
 });

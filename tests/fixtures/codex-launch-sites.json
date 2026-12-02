@@ -224,10 +224,6 @@
     "id": "electron/boundaries.cjs:2b6717ccfd671609ac733286"
   },
   {
-    "text": "run(powershell, ['-NoProfile', '-NonInteractive', '-File', helper, value], { windowsHide: true, timeout: 8000, maxBuffer: 16384 })",
-    "id": "electron/desktop-glass.cjs:6013ca9de11ec4856ca2f2a7"
-  },
-  {
     "text": "terminalOf('codex').launch(args, routingOwned)",
     "id": "electron/features/agents/agent-command.cjs:1757921ca476a5deacfe07e9"
   },

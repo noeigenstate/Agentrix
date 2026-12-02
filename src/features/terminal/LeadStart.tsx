@@ -3,6 +3,7 @@ import { CircleNotch, PaperPlaneRight, Terminal as TerminalIcon } from '@phospho
 import type { AgentProvider } from '../../shared/agent-events';
 import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { cliNames } from '../../shared/cli-names';
 import { openSeats } from '../../shared/routing-command.ts';
 import { holdFirstMessage, takeFirstMessage } from '../../shared/first-message.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
@@ -114,7 +115,7 @@ async function startIn(id: string, projectId: string, agent: AgentProvider, remo
 // Why the seat cannot start yet: routing unreadable, no CLI that can lead, or this computer's installation; undefined while it is not known.
 function seatBlock(seat: Seat | undefined, agents: AgentsState | null, remote: boolean): Notice | null | undefined {
   if (seat === 'unreadable') return { text: t('读不到模型路由里的总指挥，暂时无法启动。'), seats: true };
-  if (seat === null) return { text: t('还没有可以做总指挥的编码助手：请安装 Claude Code、Codex 或 Antigravity，再到「团队与模型」里选总指挥。'), section: 'agents', seats: true };
+  if (seat === null) return { text: t('还没有可以做总指挥的编码助手：请安装 {agents}，再到「团队与模型」里选总指挥。', { agents: cliNames() }), section: 'agents', seats: true };
   return seat ? blocked(seat, agents, remote) : undefined;
 }
 

@@ -33,7 +33,6 @@
     "tests/css-rules.test.cjs",
     "tests/delivery.test.cjs",
     "tests/design-audit.test.cjs",
-    "tests/desktop-glass.test.cjs",
     "tests/desktop-locale-fixtures.test.cjs",
     "tests/dev-profile.test.cjs",
     "tests/directory-reads.test.cjs",

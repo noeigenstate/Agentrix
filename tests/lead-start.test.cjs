@@ -45,7 +45,7 @@ function leadStart(calls, {
   } });
   let wake;
   const harness = hookHarness('src/features/terminal/LeadStart.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './cli-names': { cliNames: () => 'Claude Code、Antigravity 或 Codex' },
     './native-bridge.ts': { nativeBridge: () => window.agentrix.nativeSession ?? null },
     './native-store.ts': { refreshNativeSession: id => calls.push(['refresh', id]) },
     // The conversation's own parts: the room's history above, and the owner's words as the reading view draws them.
@@ -167,7 +167,7 @@ test('with no CLI that can lead, the conversation says so in one sentence with t
   const calls = [], view = leadStart(calls, { routing: { conductor: true, lead: 'orchestrator', leadAgent: null, effective: { orchestrator: {} } } });
   try {
     await view.run();
-    assert.match(view.text(), /<p class="lead-start-notice" role="alert">还没有可以做总指挥的编码助手：请安装 Claude Code、Codex 或 Antigravity，再到「团队与模型」里选总指挥。<\/p>/);
+    assert.match(view.text(), /<p class="lead-start-notice" role="alert">还没有可以做总指挥的编码助手：请安装 Claude Code、Antigravity 或 Codex，再到「团队与模型」里选总指挥。<\/p>/);
     assert.doesNotMatch(view.text(), /只打开终端|点一下这里/);
     view.button('打开智能体设置').props.onClick();
     view.button('团队与模型').props.onClick();

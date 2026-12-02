@@ -3,7 +3,6 @@
 // restoring a project), how busy the window's main thread is, and the CPU each process uses. Run with
 // `node scripts/perf-probe.mjs` after a build; it uses its own profile, so it never touches a real workspace.
 //   --tui              four terminals redraw like a working agent instead (the load that matters most)
-//   --surface=solid    the solid material instead of glass
 //   --css="…"          try a style change and compare
 //   --profile-idle     the window's JavaScript time by function while the terminals stream
 //   --profile, --trace where the time goes while a project opens and closes (JavaScript; rendering by kind)
@@ -20,11 +19,11 @@ import { waitFor } from './wait.mjs';
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = await testRun('perf'), dataDir = path.join(output, 'profile');
-const surface = process.argv.find(arg => arg.startsWith('--surface='))?.split('=')[1] || 'glass';
 const projects = ['商城前端', '支付服务', '数据看板', '文档站点', '移动端 App', '运维脚本'].map(name => ({ id: randomUUID(), name, path: path.join(output, 'p', name), kind: 'local', restore: { terminal: false, codex: false } }));
 for (const project of projects) await fs.mkdir(project.path, { recursive: true });
 await fs.mkdir(dataDir, { recursive: true });
-await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', notifications: false, sound: false, announce: false, closeToTray: false, restoreSessions: true, guideVersion: '9.9.9', surface } }));
+await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects,
+  settings: { language: 'zh', notifications: false, sound: false, announce: false, closeToTray: false, restoreSessions: true, guideVersion: '9.9.9' } }));
 const env = { ...process.env, AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(dataDir), 'codex-home-')) }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
 
 const application = await electron.launch({ executablePath: require('electron'), args: [root], cwd: root, env, timeout: 30000 });

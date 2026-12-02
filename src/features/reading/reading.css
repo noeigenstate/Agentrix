@@ -120,8 +120,7 @@
 .focus-mode .reading-view { --reading-em: calc(14px * var(--reading-text)); }
 .has-splits .reading-scroll { padding-top: 10px; padding-bottom: 6px; }
 .reading-composer textarea:focus-visible { outline: none; box-shadow: none; }
-/* The disabled cursor also overrides the desktop-glass compatibility cursor. */
-.reading-composer textarea:disabled { cursor: not-allowed !important; }
+.reading-composer textarea:disabled { cursor: not-allowed; }
 /* A locked composer reads as locked: no input fill and the quiet divider as its edge, the send button already off; a draft kept in it stays in the secondary text colour, readable. */
 .reading-composer:has(textarea:disabled) { background: transparent; border-color: var(--divider); }
 .reading-composer textarea:disabled { color: var(--text-2); }

@@ -44,7 +44,7 @@ await fs.writeFile(path.join(projects[1].path, 'README.md'), '# 文档示例\n\n
 await fs.writeFile(path.join(projects[2].path, 'README.md'), '# 纯代码项目\n\n没有图片也可以正常使用原有编号。\n');
 const legacyCustom = 'data:image/png;base64,' + (await fs.readFile(path.join(root, 'assets/icon-mac.png'))).toString('base64');
 projects[1].image = legacyCustom;
-await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { startView: 'workspace', language: 'zh', surface: 'solid',
+await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { startView: 'workspace', language: 'zh',
   terminalRenderer: 'dom', restoreSessions: false, closeToTray: false, notifications: false, sound: false, focusAnimation: 'off', guideVersion: '9.9.9' } }));
 const env = { ...process.env, AGENTRIX_DATA_DIR: profile, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, 'codex'), CLAUDE_CONFIG_DIR: path.join(home, 'claude') };
 delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;

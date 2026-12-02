@@ -125,10 +125,3 @@ kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; fon
 /* Motion follows the app setting (src/shared/motion.ts): "off" always stops it, "system" follows Windows. Pseudo-elements are no part of :is(). */
 :root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after { animation: none !important; transition: none !important; will-change: auto !important; }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] *, :root[data-motion="system"] *::before, :root[data-motion="system"] *::after { animation: none !important; transition: none !important; will-change: auto !important; } }
-
-/* Opaque colour cursors avoid the stock monochrome I-beam's XOR rendering over
-   a Windows compatibility window. It stays transparent when its surface changes;
-   ordinary windows keep system cursors. */
-:root[data-desktop-glass-compatibility="true"] .app-shell { cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2032%22%3E%3Cpath%20d%3D%22M4%202v24l6-6%205%2010%204-2-5-9%209-2z%22%20fill%3D%22%23101114%22%20stroke%3D%22white%22%20stroke-width%3D%222%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E") 4 2, default; }
-:root[data-desktop-glass-compatibility="true"] .xterm:not(.enable-mouse-events):not(.xterm-cursor-pointer),
-:root[data-desktop-glass-compatibility="true"] :is(textarea, input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), [contenteditable="true"]) { cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2032%22%3E%3Cpath%20d%3D%22M8%204h8M12%204v24M8%2028h8%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%224%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20d%3D%22M8%204h8M12%204v24M8%2028h8%22%20fill%3D%22none%22%20stroke%3D%22%23101114%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E") 12 16, text; }

@@ -11,31 +11,21 @@ import { pick, picked } from './select-helper.mjs';
 import { openSettings } from './app-menu-helper.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), require = createRequire(import.meta.url);
-const { desktopGlassKind } = require('../electron/desktop-glass.cjs');
-const backend = desktopGlassKind(), output = await testRun('readability'), profile = path.join(output, 'profile'), project = path.join(output, 'project');
+const output = await testRun('readability'), profile = path.join(output, 'profile'), project = path.join(output, 'project');
 await fs.mkdir(profile); await fs.mkdir(project);
-await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [{ id: 'readability', name: '字体对照', path: project, kind: 'local', restore: { terminal: false, codex: false } }], settings: { language: 'zh', surface: 'glass', glassBackground: backend ? 'desktop' : 'theme', fontSize: 16, terminalFontWeight: 400, terminalRenderer: 'gpu', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false } }));
+await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2,
+  projects: [{ id: 'readability', name: '字体对照', path: project, kind: 'local', restore: { terminal: false, codex: false } }],
+  settings: { language: 'zh', fontSize: 16, terminalFontWeight: 400, terminalRenderer: 'gpu', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false } }));
 const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(profile), 'codex-home-')) }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
-let app, page; const errors = [], results = { backend, fonts: [], checks: [] };
+let app, page; const errors = [], results = { fonts: [], checks: [] };
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
 const write = data => page.evaluate(data => window.agentrix.writeTerminal('readability', data), data);
 async function launch() {
   app = await electron.launch({ executablePath: require('electron'), args: [root], cwd: root, env }); page = await app.firstWindow();
   page.on('pageerror', error => errors.push(error.message));
   await app.evaluate(({ BrowserWindow, dialog }) => {
-    globalThis.readabilityWindow = BrowserWindow.getAllWindows()[0]; globalThis.readabilityCursors = [];
+    globalThis.readabilityWindow = BrowserWindow.getAllWindows()[0];
     readabilityWindow.setBounds({ x: 200, y: 120, width: 1500, height: 940 }); readabilityWindow.show(); readabilityWindow.webContents.setBackgroundThrottling(false);
-    readabilityWindow.webContents.on('cursor-changed', (_event, type, image) => {
-      const cursor = { type };
-      if (image && !image.isEmpty()) {
-        cursor.size = image.getSize(); const pixels = image.toBitmap(); cursor.dark = 0; cursor.light = 0;
-        for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] === 255) {
-          if (Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) < 40) cursor.dark++;
-          if (Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) > 230) cursor.light++;
-        }
-      }
-      readabilityCursors.push(cursor);
-    });
     dialog.showMessageBox = async () => ({ response: 1 });
   });
   page.setDefaultTimeout(30000); await page.waitForSelector('.project-panel'); console.log('test window ready');
@@ -57,16 +47,13 @@ try {
   await write("Clear-Host; Write-Host 'AGENTRIX / Readability'; Write-Host ''; Write-Host '这是正文与代码：清晰、明显、稳定。中文字体和 English 0123456789'; Write-Host 'const needsAttention = unread || waitingForInput;'; Write-Host 'ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz'; Write-Host ''; Write-Host '普通文字保持不透明，背景透明度独立调节。'; [System.IO.File]::WriteAllText('" + marker + "', 'done')\r");
   await waitFor(() => fs.access(path.join(output, 'sample.done')).then(() => true, () => false), 'sample completed'); await page.waitForTimeout(300);
   console.log('sample ready'); await page.mouse.move(100, 200); await page.waitForTimeout(150);
-  const cursor = await page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor);
-  assert.notEqual(cursor, 'none');
-  if (backend === 'windows-compat') {
-    assert.ok(cursor.includes('data:image/svg+xml')); results.cursors = await app.evaluate(() => readabilityCursors);
-    assert.ok(results.cursors.some(item => item.type === 'custom' && item.size.width === 24 && item.size.height === 32 && item.dark > 10 && item.light > 10), 'Chromium must create an opaque dark/white cursor bitmap');
-    await page.locator('.xterm').evaluate(node => node.classList.add('enable-mouse-events')); assert.equal(await page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor), 'default');
-    await page.locator('.xterm').evaluate(node => { node.classList.remove('enable-mouse-events'); node.classList.add('xterm-cursor-pointer'); }); assert.equal(await page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor), 'pointer');
-    await page.locator('.xterm').evaluate(node => node.classList.remove('xterm-cursor-pointer'));
-    results.checks.push('opaque outlined cursor bitmap; terminal mouse protocol and links retain original cursors');
-  }
+  // Every window is opaque, so the terminal keeps the system's own cursors: text, and the mouse protocol's and links' own.
+  const cursorOf = () => page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor);
+  assert.equal(await cursorOf(), 'text');
+  await page.locator('.xterm').evaluate(node => node.classList.add('enable-mouse-events')); assert.equal(await cursorOf(), 'default');
+  await page.locator('.xterm').evaluate(node => { node.classList.remove('enable-mouse-events'); node.classList.add('xterm-cursor-pointer'); }); assert.equal(await cursorOf(), 'pointer');
+  await page.locator('.xterm').evaluate(node => node.classList.remove('xterm-cursor-pointer'));
+  results.checks.push('system text cursor; terminal mouse protocol and links keep their own cursors');
   console.log('cursor verified'); await app.evaluate(() => { readabilityWindow.setAlwaysOnTop(true); readabilityWindow.showInactive(); });
   for (const renderer of ['gpu', 'dom']) {
     const counts = [];
@@ -133,13 +120,6 @@ try {
   await app.close(); app = null; await launch();
   assert.equal((await state()).settings.terminalFontFamily, 'Consolas'); assert.equal((await state()).settings.terminalCjkFontFamily, 'Noto Sans SC'); assert.equal((await state()).settings.terminalFontWeight, 600); await page.waitForFunction(() => document.documentElement.dataset.terminalWeight === '600');
   results.checks.push('font families and weight persist on restart');
-  if (backend === 'windows-compat') {
-    await page.evaluate(() => window.agentrix.settings({ surface: 'glass', glassBackground: 'theme' })); await app.close(); app = null; await launch();
-    assert.equal((await state()).desktopGlass.active, false);
-    await openPlainTerminal(page, await firstProjectId(page)); await waitFor(async () => (await state()).projects[0].shellReady, 'ordinary window shell');
-    assert.equal(await page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor), 'text');
-    results.checks.push('ordinary windows keep the stock system text cursor');
-  }
   assert.deepEqual(errors, []);
   await fs.writeFile(path.join(output, 'results.json'), JSON.stringify(results, null, 2)); console.log('PASS ' + output);
 } finally { if (app) await app.close(); }

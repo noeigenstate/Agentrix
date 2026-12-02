@@ -1006,7 +1006,7 @@
   "没有启动成功。": "It did not start.",
   "{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。": "{name} quit right after starting, twice in a row. It may not be signed in. It will not start again by itself: retry, open a new terminal to run it yourself, or check agent settings.",
   "读不到模型路由里的总指挥，暂时无法启动。": "The orchestrator in model routing cannot be read, so nothing can start yet.",
-  "还没有可以做总指挥的编码助手：请安装 Claude Code、Codex 或 Antigravity，再到「团队与模型」里选总指挥。": "No coding agent can be the orchestrator yet: install Claude Code, Codex or Antigravity, then choose the orchestrator in Team & models.",
+  "还没有可以做总指挥的编码助手：请安装 {agents}，再到「团队与模型」里选总指挥。": "No coding agent can be the orchestrator yet: install {agents}, then choose the orchestrator in Team & models.",
   "正在启动 {name}…": "Starting {name}…",
   "正在读取总指挥的设置…": "Reading the orchestrator settings…",
   "打开智能体设置": "Open agent settings",

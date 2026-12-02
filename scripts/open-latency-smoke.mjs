@@ -105,7 +105,8 @@ for (const mib of sizes) {
     for (const folder of [profile, home, path.join(home, 'AppData/Roaming'), path.join(home, 'AppData/Local')]) await fs.mkdir(folder, { recursive: true });
     await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [{ ...fixture.project,
       restore: { terminal: true, codex: true, agent, cwd: fixture.project.path, threadId: transcript.threadId, interrupted: false } }],
-      settings: { language: 'en', startView: 'workspace', theme: 'mono', surface: 'solid', terminalRenderer: 'dom', restoreSessions: true, closeToTray: false, notifications: false, sound: false, focusAnimation: 'smooth' } }));
+      settings: { language: 'en', startView: 'workspace', theme: 'mono', terminalRenderer: 'dom', restoreSessions: true, closeToTray: false,
+        notifications: false, sound: false, focusAnimation: 'smooth' } }));
     const boot = path.join(directory, 'boot.cjs');
     await fs.writeFile(boot, `const fs=require('node:fs'),fsp=require('node:fs/promises'),Module=require('node:module'),path=require('node:path');
 const {app,dialog}=require('electron');const root=${JSON.stringify(root)},dist=${JSON.stringify(dist)};

@@ -1,5 +1,5 @@
 // How smooth each interaction is: the frame times while it plays, with the window maximised under a theme with its
-// wallpaper and glass (Catalina) and the terminals drawn by the GPU, as a person runs Agentrix. It covers
+// wallpaper (Catalina) and the terminals drawn by the GPU, as a person runs Agentrix. It covers
 // the decision inbox's selection, the page switches, hovering, opening and closing a project, the
 // reading view (scrolling, the activity pane, terminal and reading), and the settings. For each it prints the frames,
 // the 95th percentile and the worst, and how many took over 33 ms (a stutter a person sees).
@@ -27,7 +27,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const output = await testRun('smooth'), profile = path.join(output, 'profile'), claude = path.join(output, 'claude');
 const projects = ['支付服务', '登录页', '订单服务', '阅读'].map(name => ({ id: randomUUID(), name, path: path.join(output, 'p', name), restore: { terminal: false, codex: false } }));
 for (const directory of [profile, path.join(claude, 'projects'), path.join(output, 'codex-home'), ...projects.map(project => project.path)]) await fs.mkdir(directory, { recursive: true });
-await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { surface: 'glass', terminalRenderer: 'gpu', activityPane: true, startView: 'decisions',
+await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { terminalRenderer: 'gpu', activityPane: true, startView: 'decisions',
   language: 'zh', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false, guideVersion: '9.9.9' } }));
 // Three agents waiting on a decision, drawn the way Claude Code draws them.
 const fixture = async (name, lines) => {

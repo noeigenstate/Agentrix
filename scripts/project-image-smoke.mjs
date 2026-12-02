@@ -16,7 +16,7 @@ const output = await testRun('project-image'), profile = path.join(output, 'prof
 const projects = ['应用项目', '文档项目', '界面与素材', '原样保留'].map(name => ({ id: randomUUID(), name, path: path.join(output, name), restore: { terminal: false, codex: false } }));
 for (const dir of [profile, home, ...projects.map(project => project.path)]) await fs.mkdir(dir, { recursive: true });
 await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: {
-  language: 'zh', surface: 'solid', startView: 'workspace', terminalRenderer: 'dom',
+  language: 'zh', startView: 'workspace', terminalRenderer: 'dom',
   restoreSessions: false, closeToTray: false, notifications: false, sound: false, focusAnimation: 'off', guideVersion: '9.9.9'
 } }));
 const env = { ...process.env, AGENTRIX_DATA_DIR: profile, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, 'codex'), CLAUDE_CONFIG_DIR: path.join(home, 'claude') };

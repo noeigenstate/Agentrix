@@ -152,7 +152,7 @@ export type RecentProject = { path: string; name: string; lastOpenedAt: number; 
 export type RecentSSH = { host: string; path: string; name: string; lastOpenedAt: number };
 export type SSHInfo = { hosts: string[]; configFile: string; configExists: boolean; sshPath: string; source: string };
 export type SSHAuthPrompt = { id: string; host: string; message: string; kind: 'secret' | 'confirm' };
-export type Workspace = { desktopGlass?: { supported: boolean; compatibility: boolean; active: boolean; restart: boolean; failed: boolean }; projects: Project[]; settings: Settings; warning: string | null; platform: string; version: string; guide: boolean; autoHideTitlebar: boolean;
+export type Workspace = { projects: Project[]; settings: Settings; warning: string | null; platform: string; version: string; guide: boolean; autoHideTitlebar: boolean;
   rolePermissionsNotice?: RolePermissionsNotice | null;
   // macOS: the native title-bar buttons 决策 / 工作台 are attached, so the page draws no copies of them.
   nativeTitlebar: boolean;

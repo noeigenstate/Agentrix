@@ -406,6 +406,8 @@ test('dispatched roles (local and SSH) and room messages mark mentionsOwner, tri
   rooms.observe({ owner: 'gui', projectId: 'p1', terminalId: 'p1', agent: 'claude', providerSessionId: 'prov-1', runtimeSessionId: 'seg-1', cwd: '/repo' }, 1000, { model: 'sonnet' });
 
   const published = [];
+  // The room's own report of a decision is the last step of a handback it records: the test waits for that, not for a time.
+  let roomObserved = () => {};
   const roomHost = createRoomHost({
     history: rooms, memory, integrationDir: path.resolve(__dirname, '../integration'),
     routing: () => ({
@@ -418,7 +420,7 @@ test('dispatched roles (local and SSH) and room messages mark mentionsOwner, tri
     send: (ch, pkt) => published.push([ch, pkt]),
     intervene: async () => ({ status: 'delivered' }),
     report: err => { throw err; },
-    ownerDecision: { observe: (p, id, info) => decisions.observe(p, id, info), clear: id => decisions.clear(id) },
+    ownerDecision: { observe: (p, id, info) => { decisions.observe(p, id, info); roomObserved(info); }, clear: id => decisions.clear(id) },
   });
 
   // 1. Dispatched role handback via dispatch-intake + roomHost.observe (deduped so only 1 notification!).
@@ -441,10 +443,11 @@ test('dispatched roles (local and SSH) and room messages mark mentionsOwner, tri
   assert.equal(validDispatch({ ...baseEnd, mentionsOwner: 'yes' }), false);
   assert.equal(validDispatch({ ...baseEnd, ownerMentionExcerpt: 'line1\nline2' }), false);
 
+  const handbackRecorded = new Promise(resolve => { roomObserved = info => { if (info.key === `role:handback:${runId}`) resolve(); }; });
   intake.acceptDispatchEvent(session, project, baseDeclared);
   intake.acceptDispatchEvent(session, project, baseStart);
   intake.acceptDispatchEvent(session, project, baseEnd);
-  await new Promise(resolve => setTimeout(resolve, 30));
+  await handbackRecorded;
 
   assert.equal(decisions.get('p1').id, `role:handback:${runId}`);
   assert.equal(shown.length, 1, 'dispatch-intake + roomHost.observe must notify once only');
@@ -499,6 +502,8 @@ test('dispatched roles (local and SSH) and room messages mark mentionsOwner, tri
   await entries.message(room, { id: 'm2', kind: 'owner-reply', replyTo: 'ask-owner', at: 201, text: '@Owner please choose A or B.' }, speaker, { kind: 'owner' });
   assert.equal(noticed.length, 1);
   assert.equal(noticed[0].key, 'role:message:m2');
+  // The room's segment journal writes in the background; it finishes before the test removes its folder.
+  await rooms.flush();
 });
 
 test('registerApplicationIpc binds roomHost observer and decision:notify shares the waiting-owner path without touching completion', async () => {

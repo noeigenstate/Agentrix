@@ -67,7 +67,7 @@ try {
   };
   assert.ok(await countPixels(true) > 400, 'terminal text is drawn');
 
-  // Dim text that clears to the end of its line, as Codex draws its notes, stays on the glass: no black bar
+  // Dim text that clears to the end of its line, as Codex draws its notes, stays on the card's background: no black bar
   // behind it (the GPU renderer used to paint the default background there at full opacity).
   const darkBefore = await countPixels(false);
   await page.keyboard.type('1..3 | % { Write-Host "$([char]27)[2mDIM_ROW_$_$([char]27)[K$([char]27)[3m italic$([char]27)[K$([char]27)[0m" }');
