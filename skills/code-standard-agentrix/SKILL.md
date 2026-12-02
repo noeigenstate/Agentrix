@@ -32,3 +32,11 @@ read and follow it first. This extension adds only what is particular to this re
     - When the root lies outside the task's scope, stop and report it with what it needs. Do not hand back a patch.
     - Example: removing an attached picture typed keys into the CLI's input, allowed for one CLI version only, so
       it failed on every other version. The fix kept pictures in the app until Send; it did not add a version.
+11. **Tests hold on every platform.** Windows skips the POSIX owner and mode checks, so a test that passes here can
+    fail on macOS and Linux.
+    - A folder that holds a pane bootstrap (`pane.json`) is owner-only: create it with `fs.mkdtempSync` or
+      `fs.mkdirSync(dir, { mode: 0o700 })`, and write private files with `{ mode: 0o600 }`. `lead-runs` refuses a
+      bootstrap in a folder others can enter and returns nothing, so the test fails far from the cause.
+    - Take the platform, the home folder and line endings from an injected value or the fixture, never from the host.
+    - Example: four new role-run tests passed on Windows and failed on all three POSIX jobs because their runtime
+      folder was created with the default mode.

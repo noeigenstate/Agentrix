@@ -188,7 +188,8 @@ test('start_role registers the run in lead-runs before spawning so a scoped lead
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectPath = path.join(root, 'project'), runtime = path.join(root, 'runtime');
   fs.mkdirSync(projectPath, { recursive: true });
-  fs.mkdirSync(runtime, { recursive: true });
+  // The pane's runtime folder is the owner's alone: lead-runs refuses a bootstrap in a folder others can enter.
+  fs.mkdirSync(runtime, { mode: 0o700 });
   const bootstrap = path.join(runtime, 'pane.json'), sessionKey = randomUUID(), leadScope = randomUUID();
   fs.writeFileSync(bootstrap, JSON.stringify({ format: 'agentrix.bootstrap', version: 1, projectId: 'pane', projectPath, sessionKey, pipeName: 'unused', leadScope }), { mode: 0o600 });
   fs.writeFileSync(bootstrap + '.mode.env', 'format=agentrix.session-mode\nversion=1\nmode=conductor\n', { mode: 0o600 });

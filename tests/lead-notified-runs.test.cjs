@@ -15,7 +15,8 @@ function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-lead-notified-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectPath = path.join(root, 'project'), runtime = path.join(root, 'runtime'), temp = path.join(root, 'temp');
-  for (const dir of [projectPath, runtime, temp]) fs.mkdirSync(dir);
+  // The pane's runtime folder is the owner's alone: lead-runs refuses a bootstrap in a folder others can enter.
+  for (const dir of [projectPath, runtime, temp]) fs.mkdirSync(dir, { mode: 0o700 });
   const bootstrap = path.join(runtime, 'pane.json');
   const sign = () => {
     fs.writeFileSync(bootstrap, JSON.stringify({ format: 'agentrix.bootstrap', version: 1, projectId: 'pane', projectPath, sessionKey: randomUUID(), pipeName: 'x' }),
