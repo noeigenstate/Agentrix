@@ -523,7 +523,12 @@ class CodexAccountUsage {
     const entry = this.entries.get(key);
     if (!entry) return;
     entry.retainCache = false;
-    if (!entry.listeners.size && !entry.checks.size) entry.value = entry.retained = null;
+    if (!entry.listeners.size && !entry.checks.size) {
+      entry.value = entry.retained = null;
+      if (!entry.pending && Date.now() >= Math.max((entry.lastReadAt ?? entry.lastAttemptAt ?? 0) + 5000, entry.retryAt || 0)) {
+        this.entries.delete(key);
+      }
+    }
   }
   #publish(entry, value) {
     // Only a settled read becomes the entry's retained observation: an aborted one must not leave it loading.

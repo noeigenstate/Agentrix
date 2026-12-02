@@ -45,6 +45,23 @@ function readStoredPath(env, { run = execFile, timeoutMs = STORED_PATH_TIMEOUT_M
   });
 }
 
+// Share one stored-PATH read across concurrent callers (e.g. Claude Code and Codex in the same startup or focus round).
+function createStoredPathReader({ run = execFile, timeoutMs = STORED_PATH_TIMEOUT_MS } = {}) {
+  const inflight = new Map();
+  return function read(env) {
+    const root = variable(env, 'SystemRoot');
+    if (!root) return Promise.resolve(null);
+    const key = path.win32.normalize(root.trim()).replace(/\\+$/, '').toUpperCase();
+    const active = inflight.get(key);
+    if (active) return active;
+    const pending = readStoredPath(env, { run, timeoutMs }).finally(() => {
+      if (inflight.get(key) === pending) inflight.delete(key);
+    });
+    inflight.set(key, pending);
+    return pending;
+  };
+}
+
 // Keep locator cache publication ordered. Callers with different environments wait for their own search.
 function queueSearch(answer, normalized) {
   const queue = [];
@@ -70,4 +87,4 @@ function queueSearch(answer, normalized) {
   };
 }
 
-module.exports = { mergePath, readStoredPath, variable, queueSearch };
+module.exports = { mergePath, readStoredPath, createStoredPathReader, variable, queueSearch };

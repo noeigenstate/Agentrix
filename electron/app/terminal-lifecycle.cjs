@@ -530,6 +530,9 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (preserveCalls && !preserveSwitch) (s?.calls || s?.switchPreviousHost?.calls || deps.AgentCalls.forTerminal(deps.sessions, id))?.endSession();
   if (!preserveNative && !preserveSwitch) void deps.nativeSessions?.forget(id).catch(deps.report);
   if (!preserveSwitch && !preserveCalls) {
+    deps.launchPlans?.delete?.(id);
+    deps.rooms?.forgetTerminal?.(id);
+    deps.roomHost?.forgetTerminal?.(id);
     ownerDecisionsOf(deps.sessions)?.clear(id, { forget: true });
     deps.discardRoleEnds?.(id);
     deps.ciWatch?.cancelTerminal(id);

@@ -56,7 +56,9 @@ type Paused = { after: string | null } | null;
 export function SubagentPane({ terminal: record, terminalId, callId, projectId, onClose, onError, onOpenLink }: {
   terminal?: ProjectTerminal; terminalId: string; callId: string; projectId: string; onClose(): void; onError(message: string): void; onOpenLink(target: string): void;
 }) {
-  const { feed, status, error } = useSubagentFeed(terminalId, callId), now = useNow(Date.now);
+  const { feed, status, error } = useSubagentFeed(terminalId, callId);
+  // A finished Task subagent is 'reviewing' but has an end time; either way nothing more can be said to it, and its clock stops.
+  const over = feed?.state === 'done' || feed?.endedAt != null || status === 'gone', now = useNow(Date.now, !over);
   const body = useRef<HTMLDivElement>(null), followingNow = useRef(true), [paused, setPaused] = useState<Paused>(null), [sent, setSent] = useState<AgentIntervention[]>([]), [noTerminal, setNoTerminal] = useState(false);
   const entries = feed?.entries ?? [], lastId = entries.at(-1)?.id ?? null, following = paused === null, names = useSeatNames(projectId);
   const unread = paused ? unreadAfter(entries, paused.after) : 0;
@@ -88,10 +90,9 @@ export function SubagentPane({ terminal: record, terminalId, callId, projectId, 
   const name = feed ? callModelName(feed) : t('子 agent'), Mark = speakerIconOf(known, agent);
   // The task first, then the model: two splits of one model are told apart by their task, in the header and in every accessible name.
   const title = feed?.title ?? '', who = title ? `${title} · ${name}` : name;
-  // A finished Task subagent is 'reviewing' but has an end time; either way nothing more can be said to it.
   // Only a dispatched worker has a direct channel (a word reaches it through the dispatch control); a sub-agent inside the session can only be told through the main session.
   const direct = callId.startsWith('dispatch:');
-  const over = feed?.state === 'done' || feed?.endedAt != null || status === 'gone', delivered = deliveredIds(entries, sent);
+  const delivered = deliveredIds(entries, sent);
   // Every receipt the worker's feed holds (a stop too), with the words sent here read by the rule above.
   const receipts = new Map<string, Receipt>((feed?.controlReceipts ?? []).map(known => [known.id, known]));
   for (const item of sent) receipts.set(item.id, receiptOf(item, receipts.get(item.id), delivered.has(item.id)));

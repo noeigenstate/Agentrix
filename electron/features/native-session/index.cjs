@@ -30,6 +30,11 @@ function createNativeSessions(options) {
     return { ...result, path: chosen.path, reason: decide(facts).wire ?? chosen.wire };
   }
   const facade = { ...router, testConnection,
+    forgetProject(projectId) {
+      projects.delete(`local:${projectId}`);
+      projects.delete(`ssh:${projectId}`);
+      router.forgetProject?.(projectId);
+    },
     async close() { projects.clear(); await router.close(); },
     async usage(projectId) {
       const remote = options.validateProject?.(projectId)?.kind === 'ssh';

@@ -181,19 +181,24 @@ try {
   await page.keyboard.press('Control+Shift+ArrowRight'); await assertSwitch(legacy);
   await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(local);
   await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(remote);
-  // Stopped cards fall back to the card itself. Even a failed card focus must advance the cursor.
+  // A card with no agent running is the conversation with its message box: switching lands in the box, ready for the first message.
+  // Even when both the box and the card refuse focus, the cursor must advance.
   const closedTerminal = owners.get(closed.id);
   assert.deepEqual(await page.evaluate(id => window.agentrix.closeTerminal(id), closedTerminal), { ok: true, value: true });
   await page.locator(`[data-terminal-id="${closedTerminal}"]`).waitFor({ state: 'detached' });
-  await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(closed, true, null);
+  await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(closed, true, '.reading-composer textarea');
   await remoteInput.focus();
-  await page.evaluate(id => { document.querySelector(`[data-project-id="${id}"]`).focus = () => {}; }, closed.id);
+  const refuseFocus = (id, refuse) => page.evaluate(({ id, refuse }) => {
+    const card = document.querySelector(`[data-project-id="${id}"]`);
+    for (const node of [card, card.querySelector('.reading-composer textarea')]) if (refuse) node.focus = () => {}; else delete node.focus;
+  }, { id, refuse });
+  await refuseFocus(closed.id, true);
   try {
     await page.keyboard.press('Control+Shift+ArrowLeft');
     await assertSwitch(closed, false);
     assert.equal(await remoteInput.evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(legacy);
-  } finally { await page.evaluate(id => { delete document.querySelector(`[data-project-id="${id}"]`).focus; }, closed.id); }
+  } finally { await refuseFocus(closed.id, false); }
   // Turning off motion leaves the landing HUD static, and repeated presses renew the feedback timer.
   const motion = await page.evaluate(() => document.documentElement.dataset.motion);
   await page.evaluate(() => { document.documentElement.dataset.motion = 'off'; });

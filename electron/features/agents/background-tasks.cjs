@@ -1,6 +1,15 @@
 const DONE_LIMIT = 10;
 const DONE_AGE = 30 * 60 * 1000;
 const TAIL_LINES = 200;
+const TOOL_LIMIT = 2048, RECEIVED_LIMIT = 4096, ALIAS_LIMIT = 2048, END_LIMIT = 1024;
+const boundMap = (map, key, value, limit) => {
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value);
+};
+const boundSet = (set, value, limit) => {
+  set.add(value);
+  if (set.size > limit) set.delete(set.values().next().value);
+};
 const text = value => typeof value === 'string' ? value : '';
 const enabled = value => value === true || value === 'true';
 const terminal = value => /^(?:completed|failed|killed|stopped)$/.test(text(value));
@@ -52,12 +61,12 @@ class BackgroundTasks {
     const input = block.input || {};
     if (block.name === 'Bash' && text(input.command)) {
       const call = { name: block.name, id: block.id, command: input.command, at };
-      this.tools.set(block.id, call);
+      boundMap(this.tools, block.id, call, TOOL_LIMIT);
       return enabled(input.run_in_background) && this.start(call);
     }
     if (polls.has(block.name) || stops.has(block.name)) {
       const target = input.task_id || input.bash_id || input.shell_id;
-      if (text(target)) this.tools.set(block.id, { name: block.name, target });
+      if (text(target)) boundMap(this.tools, block.id, { name: block.name, target }, TOOL_LIMIT);
     }
     return false;
   }
@@ -67,8 +76,11 @@ class BackgroundTasks {
       entry = { id: call.id, command: call.command, terminalId: this.terminalId, startedAt: call.at, state: 'running', exitCode: null };
       this.entries.set(call.id, entry);
     }
-    if (taskId) this.aliases.set(taskId, call.id);
-    for (const notice of [...(this.ends.get(call.id) || []), ...(this.ends.get(taskId) || [])]) {
+    if (taskId) boundMap(this.aliases, taskId, call.id, ALIAS_LIMIT);
+    const pendingEnds = [...(this.ends.get(call.id) || []), ...(this.ends.get(taskId) || [])];
+    this.ends.delete(call.id);
+    if (taskId) this.ends.delete(taskId);
+    for (const notice of pendingEnds) {
       changed = this.end(notice.toolId, notice.taskId, notice.at) || changed;
     }
     return changed;
@@ -85,14 +97,14 @@ class BackgroundTasks {
     for (const key of new Set([toolId, taskId].filter(Boolean))) {
       const pending = this.ends.get(key) || [];
       if (!pending.some(notice => notice.at === at && notice.toolId === toolId && notice.taskId === taskId)) pending.push({ toolId, taskId, at });
-      this.ends.set(key, pending);
+      boundMap(this.ends, key, pending, END_LIMIT);
     }
     return false;
   }
   result(block, result, at) {
     const call = this.tools.get(block.tool_use_id);
     if (!call || at < (call.at ?? -Infinity)) return false;
-    this.tools.delete(block.tool_use_id); this.received.add(block.tool_use_id);
+    this.tools.delete(block.tool_use_id); boundSet(this.received, block.tool_use_id, RECEIVED_LIMIT);
     const structured = typeof result.stdout === 'string' || typeof result.stderr === 'string';
     if (call.name === 'Bash') {
       // The structured ID is captured in 2.1.312. Accept the CLI's plain launch acknowledgment only as metadata,
@@ -136,7 +148,10 @@ class BackgroundTasks {
     let changed = false;
     for (const [index, entry] of done.entries()) {
       if (index < DONE_LIMIT && this.now() - entry.endedAt <= DONE_AGE) continue;
-      this.entries.delete(entry.id); changed = true;
+      this.entries.delete(entry.id);
+      this.ends.delete(entry.id);
+      for (const [alias, target] of this.aliases) if (target === entry.id) { this.aliases.delete(alias); this.ends.delete(alias); }
+      changed = true;
     }
     return changed;
   }

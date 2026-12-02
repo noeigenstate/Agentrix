@@ -8,7 +8,7 @@ const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, su
 const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
 const { hasOwnerMention } = require('../agents/owner-mention.mjs');
-const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256;
+const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256, MAX_INPUT_RECEIPTS = 2048;
 const UNFINISHED_STATUS = new Set(['running', 'in-progress', 'pending']);
 const initialReplayPatch = (spec, nativePolicy) => nativePolicy?.structuredHistory && spec.owner !== 'dispatch' && spec.initialReplayLimit === undefined
   ? { initialReplayLimit: INITIAL_REPLAY_LIMIT } : {};
@@ -31,6 +31,16 @@ const isInternalEnvelope = text => typeof text === 'string' && INTERNAL_ENVELOPE
 function boundMap(map, key, value) {
   map.set(key, value);
   while (map.size > SNAPSHOT_ENTRIES) map.delete(map.keys().next().value);
+}
+function recordInputStatus(record, clientMessageId, status) {
+  record.inputs.set(clientMessageId, status);
+  if (record.inputs.size <= MAX_INPUT_RECEIPTS) return;
+  for (const [id, value] of record.inputs) {
+    if (value === 'queued') continue;
+    if (['delivered', 'consumed', 'unknown'].includes(value)) record.hasHistory = true;
+    record.inputs.delete(id);
+    if (record.inputs.size <= MAX_INPUT_RECEIPTS) break;
+  }
 }
 function registerExternalCursor(record, providerCursor) {
   if (typeof providerCursor !== 'string' || !providerCursor) return null;
@@ -186,7 +196,7 @@ function createRouter({
     record.failures = [];
   }
   function unsent(record, message, reason) {
-    record.inputs.set(message.clientMessageId, 'rejected');
+    recordInputStatus(record, message.clientMessageId, 'rejected');
     record.stream.publish('item.upsert', { kind: 'user-message', status: 'interrupted', content: { text: message.text, images: message.images, clientMessageId: message.clientMessageId, unsent: true } }, { itemId: message.clientMessageId });
     record.stream.publish('input.receipt', { clientMessageId: message.clientMessageId, status: 'rejected' });
     return { status: 'rejected', reason };
@@ -290,7 +300,7 @@ function createRouter({
     }
     if (!event.replay && (event.type === 'limits.updated' || event.type === 'usage.updated')) reconcile();
     if (event.type === 'input.receipt') {
-      record.inputs.set(event.payload.clientMessageId, event.payload.status);
+      recordInputStatus(record, event.payload.clientMessageId, event.payload.status);
       if (event.payload.status === 'rejected') clearPendingInternal(record, event.payload.clientMessageId);
     }
     // A proved empty rejected turn continues on the terminal. It must not announce an
@@ -454,7 +464,7 @@ function createRouter({
     const { record } = original;
     const providerSessionId = original.spec.providerSessionId ?? record?.providerSessionId
       ?? record?.runtime.snapshot().events.findLast(event => event.providerSessionId)?.providerSessionId ?? null;
-    const hasHistory = original.spec.hasHistory || [...(record?.inputs.values() || [])].some(status => ['delivered', 'consumed', 'unknown'].includes(status))
+    const hasHistory = original.spec.hasHistory || record?.hasHistory || [...(record?.inputs.values() || [])].some(status => ['delivered', 'consumed', 'unknown'].includes(status))
       || previousStream?.snapshot().events.some(event => event.type === 'item.upsert' && event.payload.content?.unsent !== true);
     if (!providerSessionId && hasHistory) throw new Error('missing_resume_identity');
     return { ...original.spec, sessionId: session.spec.sessionId, providerSessionId, runtimeSessionId: randomUUID(), allowFreshResume: !hasHistory,
@@ -1072,12 +1082,15 @@ function createRouter({
       closing.set(id, task);
       return task;
     },
+    forgetProject(projectId) {
+      projectLimits.delete(projectId);
+    },
     async close() {
       closed = true; unsubscribeAvailability?.();
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
       await switches.close();
       await Promise.allSettled([...sessions.values()].map(record => record.runtime.close()).concat([...closing.values()], reads.map(entry => entry.task)));
-      sessions.clear(); terminalStreams.clear(); closing.clear(); occupied.clear();
+      sessions.clear(); terminalStreams.clear(); closing.clear(); occupied.clear(); projectLimits.clear();
     },
     providerSessionId: id => {
       const record = sessions.get(id);

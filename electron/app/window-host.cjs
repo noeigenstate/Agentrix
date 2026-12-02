@@ -35,23 +35,50 @@ function createWindowHost(host) {
       if (platform() === 'darwin') rebuildMacMenu();
     }
   }
+  let indicatorWindow = null, lastTitle = null, indicatorTray = null, lastIcon = null, lastTip = null;
+  const trayIcons = new Map();
+  let trayIconSource = null;
+
   function updateIndicators() {
     const { store, window, tray, t } = host;
     const unread = store.projects.filter(p => p.unread > 0 || decisions?.hasForProject(p)).length;
     if (window && !window.isDestroyed()) {
-      window.setTitle(platform() === 'darwin' && window.isFullScreen() ? '' : `${unread ? `(${unread}) ` : ''}${t('Agentrix')}`);
+      const title = platform() === 'darwin' && window.isFullScreen() ? '' : `${unread ? `(${unread}) ` : ''}${t('Agentrix')}`;
+      if (indicatorWindow !== window || lastTitle !== title) {
+        indicatorWindow = window;
+        lastTitle = title;
+        window.setTitle(title);
+      }
       if (!unread) window.flashFrame(false);
     }
     if (tray && !tray.isDestroyed()) {
-      tray.setImage(trayImage(unread ? 'icon-alert.png' : 'icon.png'));
-      tray.setToolTip(unread ? t('Agentrix · {count} 个项目待查看', { count: unread }) : t('Agentrix'));
+      const iconName = unread ? 'icon-alert.png' : 'icon.png';
+      const tip = unread ? t('Agentrix · {count} 个项目待查看', { count: unread }) : t('Agentrix');
+      const trayChanged = indicatorTray !== tray;
+      if (trayChanged || lastIcon !== iconName) {
+        lastIcon = iconName;
+        tray.setImage(trayImage(iconName));
+      }
+      if (trayChanged || lastTip !== tip) {
+        lastTip = tip;
+        tray.setToolTip(tip);
+      }
+      indicatorTray = tray;
     }
   }
   // The macOS menu bar draws an image at its own size in points, so the 256-pixel icon is scaled to fit it.
   function trayImage(name) {
     const { nativeImage, path, root } = host;
-    const image = nativeImage.createFromPath(path.join(root, 'assets', name));
-    return platform() === 'darwin' ? image.resize({ width: 18, height: 18 }) : image;
+    const source = `${platform()}\0${root}`;
+    if (trayIconSource?.key !== source || trayIconSource?.nativeImage !== nativeImage) {
+      trayIcons.clear();
+      trayIconSource = { key: source, nativeImage };
+    }
+    if (!trayIcons.has(name)) {
+      const image = nativeImage.createFromPath(path.join(root, 'assets', name));
+      trayIcons.set(name, platform() === 'darwin' ? image.resize({ width: 18, height: 18 }) : image);
+    }
+    return trayIcons.get(name);
   }
   // macOS: the application menu gives ⌘Q, ⌘H and ⌘M their usual meaning. Copy and paste stay with the window's
   // own key handling (before-input-event and the terminals), so there is no Edit menu to compete with it.

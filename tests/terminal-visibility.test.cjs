@@ -329,7 +329,7 @@ test('the card menu restarts the whole project, and voice targets the visible ag
   globalThis.window = { agentrix: { restartProject: async id => { calls.push(['restart', id]); return { ok: true }; } } };
   let stateIndex = 0;
   const { ProjectPanel } = loadUI('workspace/ProjectPanel.tsx', {
-    react: { useState: initial => [[true, false][stateIndex++ % 2] ?? initial, () => {}], useRef: current => ({ current }), useEffect() {} },
+    react: { useState: initial => [[true, false, 0][stateIndex++ % 3] ?? initial, () => {}], useRef: current => ({ current }), useEffect() {}, memo: card => card },
     'active-terminal': { useActiveTerminal: () => 'shell', setActiveTerminal() {} },
     ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), nativeTells: () => false }, ActivityPane: { ActivityPane: () => null }, SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' },
@@ -373,7 +373,7 @@ test('the card’s error bar leaves out the reason a session-less pane’s conve
   globalThis.window = { agentrix: {} };
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
   const { ProjectPanel } = loadUI('workspace/ProjectPanel.tsx', {
-    react: { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {} },
+    react: { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, memo: card => card },
     ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), nativeTells: () => false }, ActivityPane: { ActivityPane: () => null },
     SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' }, 'voice-input': { useVoice: () => ({ recording: null }), toggleDictation() {} },

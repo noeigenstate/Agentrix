@@ -44,6 +44,8 @@ function createDashboardWindow({ BrowserWindow, getSettings, getMainWindow, getU
       contents.setWindowOpenHandler(() => ({ action: 'deny' }));
       contents.on('did-finish-load', () => { if (window === created) sync(true); });
       contents.on('zoom-changed', () => sync(true));
+      for (const event of ['hide', 'minimize']) created.on(event, () => { if (!created.isDestroyed()) contents.setBackgroundThrottling?.(true); });
+      for (const event of ['show', 'restore']) created.on(event, () => { if (!created.isDestroyed()) contents.setBackgroundThrottling?.(false); });
       created.once('closed', () => {
         if (window !== created) return;
         window = null; loading = null; lastAppearance = ''; onClosed();

@@ -218,7 +218,7 @@ try {
   const text = selector => pane.locator(selector).evaluateAll(nodes => nodes.map(node => node.textContent.replace(/\s+/g, ' ').trim()));
   await waitFor(async () => await main.locator('.activity-call-head p').innerText() === 'Opus 5.5', 'the main model section names the model');
   assert.equal(await main.locator('.activity-call-note').count(), 0);
-  await waitFor(async () => (await text('.api-agent .activity-tokens[title] > small')).join() === '输入 320k · 缓存命中 91% · 输出 4.2k', 'the round counts the reply');
+  await waitFor(async () => (await text('.api-agent[aria-label="Claude"] .api-row')).join() === '通道终端模式', 'the usage block shows Claude');
   assert.deepEqual(await text('.api-agent[aria-label="Claude"] .api-row'), ['通道终端模式'], 'Claude names its channel');
   assert.deepEqual(await text('.activity-limit > .activity-metric-label'), ['5 小时额度', '每周额度'], 'the plan windows are named by their length');
   assert.deepEqual(await text('.activity-limit > b'), ['34%', '92%']);
@@ -296,9 +296,9 @@ try {
   assert.equal((await receivedKeys()).length, keysBeforeRemove, 'removing a picture sends Claude Code no key');
   await showLiveTerminal(page, project.id);
   await closeLiveTerminal(page, project.id); assert.ok(await reading.isVisible(), 'the conversation stays under the popup');
-  // Each count Claude Code writes updates the figures.
+  // A later reply still reaches the conversation; the usage block has no token rows to update.
   await fs.appendFile(transcript, replied([{ type: 'text', text: '再看验证码。' }], used(10000, 70000, 800)));
-  await waitFor(async () => (await text('.api-agent .activity-tokens[title] > small')).join() === '输入 400k · 缓存命中 90% · 输出 5k', 'a later count updates the tokens');
+  await waitFor(async () => (await reading.innerText()).includes('再看验证码。'), 'the later reply reaches the conversation');
   const key = pane.locator('.activity-routing-key');
   await key.waitFor();
   assert.equal(await key.locator('.activity-routing-row').count(), seats.length, 'the routing key lists all default team seats');

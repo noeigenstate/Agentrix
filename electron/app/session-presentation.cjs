@@ -39,8 +39,9 @@ function createSessionPresentation(host) {
     }, delay);
   }
   // How often an agent's records are read when nothing told of a write: often while it works, so the reading view keeps
-  // up with it (and over SSH, where no write is told), seldom while it waits.
-  const readEvery = s => s.codexActivity === 'working' ? 250 : 1000;
+  // up with it (and over SSH, where no write is told), seldom while an idle local file already has an OS watcher.
+  const readEvery = s => s.codexActivity === 'working' || s.completionWork?.reading ? 250
+    : !s.approvalRemote && s.claudeTranscript?.filename ? 10000 : 1000;
   // A skill step names the skill; what the skill is for comes from its SKILL.md, a moment later.
   function describeActions(s, cwd, actions) {
     const { findProject, skillDescription } = host;

@@ -339,6 +339,9 @@
   "麦克风已连接 · 语音模型下载中 {percent}%": "Microphone connected · downloading voice model {percent}%",
   "麦克风已连接 · 点击下载语音模型": "Microphone connected · click to download the voice model",
   "麦克风已连接 · 点击或按 {key} 说话": "Microphone connected · click or press {key} to talk",
+  "语音模型下载中 {percent}%": "Downloading voice model {percent}%",
+  "点击下载语音模型": "Click to download the voice model",
+  "点击或按 {key} 说话": "Click or press {key} to talk",
   "语音输入 {name}": "Voice input {name}",
   "语音输入": "Voice input",
   "结束录音并插入": "Stop and insert",
@@ -4280,5 +4283,13 @@
   "图片不再串条": "Pictures stay with their message",
   "图片没能交给 Claude Code 时，它的路径不会再跟着你的下一条消息一起发出去。": "When a picture could not be handed to Claude Code, its file path is no longer sent along with your next message.",
   "说明跟上产品": "Help text catches up",
-  "操作教程、空状态提示和「返回对话」页签（原「返回终端」）都按现在的样子重写，三种 CLI 都会列出；早已不起作用的玻璃材质设置也去掉了。": "The walkthrough, empty-state hints and the Back to the conversation tab (formerly Back to the terminal) are rewritten to match the app as it is now, listing all three CLIs, and the glass material setting that had long stopped working is gone."
+  "操作教程、空状态提示和「返回对话」页签（原「返回终端」）都按现在的样子重写，三种 CLI 都会列出；早已不起作用的玻璃材质设置也去掉了。": "The walkthrough, empty-state hints and the Back to the conversation tab (formerly Back to the terminal) are rewritten to match the app as it is now, listing all three CLIs, and the glass material setting that had long stopped working is gone.",
+  "多人只发一条": "One message for several people",
+  "同时 @ 总指挥和别的角色时，对话里只有一条你的消息，上面带着全部对象；每个对象各收到一次、各自回答。": "When you @ the orchestrator and other roles together, the conversation shows a single message from you carrying everyone you addressed; each of them receives it once and answers separately.",
+  "重启整个项目": "Restart the whole project",
+  "项目菜单里的「重启当前终端」改为「重启当前项目」，一次重启这个项目的全部窗格：Claude Code、Codex 和 Antigravity 的对话重启后接着原来的继续，普通终端重开命令行；有角色在运行时会先问你。": "Restart this terminal in the project menu is now Restart this project and restarts every pane of the project at once: Claude Code, Codex and Antigravity conversations pick up where they left off, plain terminals open a fresh command line, and you are asked first if a role is running.",
+  "空闲更省资源": "Lighter when idle",
+  "没有事情在做时，界面不再定时整窗重画，后台也不再每秒空转检查；关掉的窗格和移除的项目不再占着内存，虚拟实验室用到时才加载。": "When nothing is happening, the window no longer redraws itself on a timer and the background no longer checks every second; closed panes and removed projects no longer hold on to memory, and the Virtual Lab loads only when you use it.",
+  "用量面板精简": "Simpler usage panel",
+  "「运行方式与额度」里不再显示「本轮」「本次对话」两行，所有 CLI 都一样。": "Run mode and limits no longer shows the This round and This conversation rows, for every CLI."
 }

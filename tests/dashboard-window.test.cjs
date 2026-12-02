@@ -10,11 +10,12 @@ const { createDashboard } = require('../electron/features/dashboard/index.cjs');
 const { DashboardRecords } = require('../electron/features/dashboard/records.cjs');
 
 class Contents extends EventEmitter {
-  constructor(url = 'agentrix://app/index.html') { super(); this.mainFrame = { url }; this.zoom = 1; this.messages = []; }
+  constructor(url = 'agentrix://app/index.html') { super(); this.mainFrame = { url }; this.zoom = 1; this.messages = []; this.throttling = []; }
   setZoomMode(value) { this.zoomMode = value; }
   setZoomFactor(value) { this.zoom = value; }
   getZoomFactor() { return this.zoom; }
   setWindowOpenHandler(handler) { this.openHandler = handler; }
+  setBackgroundThrottling(allowed) { this.throttling.push(allowed); }
   send(...args) { this.messages.push(args); }
 }
 class FakeWindow extends EventEmitter {
@@ -151,6 +152,18 @@ test('dashboard refuses navigation, child frames, webviews and new windows', asy
     let prevented = false; contents.emit(event, { preventDefault() { prevented = true; } }); assert.equal(prevented, true, event);
   }
   assert.deepEqual(contents.openHandler({ url: 'https://example.test' }), { action: 'deny' });
+});
+
+test('dashboard window throttles when hidden or minimized and resumes when shown or restored', async () => {
+  const { window, created } = windowLab();
+  await window.open();
+  const own = created[0];
+  own.webContents.throttling = [];
+  own.emit('hide');
+  own.emit('show');
+  own.emit('minimize');
+  own.emit('restore');
+  assert.deepEqual(own.webContents.throttling, [true, false, true, false]);
 });
 
 test('appearance changes push only current theme, language and effective zoom without focusing the window', async () => {

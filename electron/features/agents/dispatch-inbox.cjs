@@ -5,6 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { validDispatch, dispatchKeyId, dispatchFrame, verifyDispatchFrame } = require('./dispatch-events.cjs');
 
 const uuid = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
+const REFUSAL_LIMIT = 4096, REFUSAL_COUNT_LIMIT = 2048;
 // Open only a regular file with the identity inspected before opening. This also rejects link swaps on Windows.
 async function readFrame(file) {
   const before = await fs.lstat(file);
@@ -30,8 +31,12 @@ class DispatchInbox {
     const result = { accepted: false, id: uuid(frame?.id) ? frame.id : null, seq: Number.isSafeInteger(frame?.seq) ? frame.seq : null, code };
     const frameKey = `${result.id}:${result.seq}:${code}`, runKey = `${result.id}:${code}`;
     if (!this.refusals.has(frameKey)) {
+      if (this.refusals.size >= REFUSAL_LIMIT) this.refusals.delete(this.refusals.values().next().value);
       this.refusals.add(frameKey);
       const count = (this.refusalCounts.get(runKey) || 0) + 1;
+      if (!this.refusalCounts.has(runKey) && this.refusalCounts.size >= REFUSAL_COUNT_LIMIT) {
+        this.refusalCounts.delete(this.refusalCounts.keys().next().value);
+      }
       this.refusalCounts.set(runKey, count);
       if (count === 1) this.refused(result);
     }
@@ -130,7 +135,14 @@ class DispatchInbox {
       }
     } catch (error) { if (error.code !== 'ENOENT') this.refuse({ id }, 'dispatch.outbox_unreadable'); }
   }
-  dispose() { this.disposed = true; clearInterval(this.timer); }
+  dispose() {
+    this.disposed = true;
+    clearInterval(this.timer);
+    this.timer = null;
+    this.runs.clear();
+    this.refusals.clear();
+    this.refusalCounts.clear();
+  }
 }
 
 module.exports = { DispatchInbox };

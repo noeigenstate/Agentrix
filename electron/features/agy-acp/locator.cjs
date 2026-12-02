@@ -41,14 +41,37 @@ function locateAgy(env = process.env) {
   return null;
 }
 
-async function inspectAgy(env = process.env) {
-  const file = locateAgy(env);
-  if (!file) return { installed: false, version: null, file, reason: 'not_found' };
-  const { stdout } = await run(file, ['--version'], { env: cliEnvironment(env), windowsHide: true, timeout: 10000, maxBuffer: 65536 }).catch(() => ({}));
-  const version = versionOf(stdout);
-  const reason = !version ? 'unreadable' : older(version) ? 'too_old' : null;
-  return { installed: true, version, file, reason };
+const MAX_VERSION_CACHE = 32;
+
+function createAgyInspector({ locate = locateAgy, files = fs, probe = run } = {}) {
+  const cache = new Map();
+  return async function inspect(env = process.env) {
+    const file = locate(env);
+    if (!file) return { installed: false, version: null, file, reason: 'not_found' };
+    let key = null;
+    try {
+      const real = files.realpathSync?.native ? files.realpathSync.native(file) : files.realpathSync(file);
+      const stat = files.statSync(real);
+      key = `${real}\0${stat.size}\0${stat.mtimeMs}`;
+    } catch {}
+    if (key && cache.has(key)) {
+      const version = cache.get(key);
+      return { installed: true, version, file, reason: older(version) ? 'too_old' : null };
+    }
+    // Named run so the launch-site guard keeps seeing this call; tests pass their own through `probe`.
+    const run = probe;
+    const { stdout } = await run(file, ['--version'], { env: cliEnvironment(env), windowsHide: true, timeout: 10000, maxBuffer: 65536 }).catch(() => ({}));
+    const version = versionOf(stdout);
+    if (key && version) {
+      if (cache.size >= MAX_VERSION_CACHE) cache.delete(cache.keys().next().value);
+      cache.set(key, version);
+    }
+    const reason = !version ? 'unreadable' : older(version) ? 'too_old' : null;
+    return { installed: true, version, file, reason };
+  };
 }
+
+const inspectAgy = createAgyInspector();
 
 async function supportedExecutable(env, inspect = inspectAgy) {
   const { file, version } = await inspect(env);
@@ -59,4 +82,4 @@ async function supportedExecutable(env, inspect = inspectAgy) {
   return file;
 }
 
-module.exports = { cliEnvironment, inspectAgy, locateAgy, supportedExecutable, versionOf, older, minVersion };
+module.exports = { cliEnvironment, createAgyInspector, inspectAgy, locateAgy, supportedExecutable, versionOf, older, minVersion };

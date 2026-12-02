@@ -13,6 +13,7 @@ import { _electron as electron } from 'playwright-core';
 import { terminalsSettled, waitFor } from './wait.mjs';
 import { closeLiveTerminal, showLiveTerminal } from './mode-switch.mjs';
 import { assertClaudeTerminalArgs } from './claude-terminal-args.mjs';
+import { stopToPlainTerminal } from './pane-shell.mjs';
 
 const require = createRequire(import.meta.url);
 const { createSSHFixture } = require('../tests/helpers/ssh-fixture.cjs');
@@ -129,14 +130,20 @@ try {
   for (const project of [...projects.slice(0, 2), ...claudeProjects]) await fs.unlink(path.join(project.path, 'resume-receipt.json'));
   await launch(); await verifyResume();
   console.log('PASS: real application restart retains and restores coding state');
-  // Explicit owner input. The restored native session ends and the terminal comes back as a shell.
   const first = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0];
-  const backToShell = async label => {
-    const snapshot = await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), projects[0].id);
-    await page.evaluate(p => window.agentrix.nativeSession.stop(p.id, p.runtime), { id: projects[0].id, runtime: snapshot.value.runtimeSessionId });
-    await page.evaluate(id => window.agentrix.restartTerminal(id), projects[0].id);
-    await waitFor(async () => { const project = await first(); return project.shellReady && !project.cliActive; }, label);
-  };
+  // Restarting a conversation pane reopens the same conversation in a new native session; it never leaves a shell.
+  const beforeRestart = (await first()).terminals[0].nativeRuntimeSessionId;
+  await fs.unlink(path.join(projects[0].path, 'resume-receipt.json'));
+  await page.evaluate(id => window.agentrix.restartTerminal(id), projects[0].id);
+  await waitFor(async () => {
+    const pane = (await first()).terminals[0];
+    return (await receipt(projects[0]))?.threadId === projects[0].sessionId && pane.cliActive && pane.nativeMode === 'codex-app-server'
+      && pane.nativeRuntimeSessionId && pane.nativeRuntimeSessionId !== beforeRestart;
+  }, 'restarting the conversation pane reopens the same conversation');
+  assert.deepEqual((await receipt(projects[0])).args, ['app-server', '--listen', 'stdio://']);
+  console.log('PASS: restarting a conversation pane reopens the same conversation');
+  // Explicit owner input. The native session ends and the pane's plain shell starts in its place.
+  const backToShell = label => stopToPlainTerminal(page, projects[0].id, label);
   await backToShell('manual shell ready');
   // Codex has no terminal run: typed at the prompt it asks the host for a native session of its own, and its argument
   // is the first prompt. The shell never runs it with the typed words.

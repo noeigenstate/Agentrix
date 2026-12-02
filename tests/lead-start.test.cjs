@@ -103,6 +103,8 @@ test('a pane not in use is the conversation: pressing, typing and Tab start noth
     const room = elements(view.render()).find(node => node.props?.scroller && node.props.terminalId === 't1');
     assert.equal(room?.props.session, null, 'the pane’s earlier conversations are shown above');
     assert.match(text, /<textarea[^>]*aria-label="给 Claude Code 发消息"[^>]*placeholder="给它发消息 · Enter 发送，Shift\+Enter 换行"/);
+    // Keyboard project switching puts the focus in a card's `.reading-composer textarea` first (tests/app-shortcuts.test.cjs).
+    assert.match(text, /<div class="reading-composer"><textarea/, 'the box is where switching to this card puts the focus');
     const pane = elements(view.render())[0];
     assert.equal(pane.props.onPointerDown, undefined, 'a press is no start');
     assert.equal(pane.props.onFocus, undefined, 'focus is no start');

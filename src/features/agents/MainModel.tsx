@@ -105,7 +105,8 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   const actual = usage?.model || null, configured = settings?.model || null, model = actual ?? configured, name = model ? modelName(model) : agent;
   const title = [[agent, usage?.provider, model && name].filter(Boolean).join(' / '),
     actual && configured && actual !== configured && t('设置为 {configured}，实际回复来自 {actual}', { configured: modelName(configured), actual: name })].filter(Boolean).join('\n');
-  const now = useNow(Date.now);
+  // Only the prompts and the background command count up; an idle Orchestrator holds no clock.
+  const now = useNow(Date.now, prompts.length > 0 || !!background);
   const unknownEnd = activity === 'unknown' && terminal.mainTurn?.state === 'unknown';
   // Native turns distinguish a failure from an interruption only for their own runtime session.
   const native = useNativeEntries().get(terminal.id)?.model;

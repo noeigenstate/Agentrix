@@ -2,12 +2,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { writeFileAtomic } = require('../../atomic-write.cjs');
-const { readLeadRoles, readLeadRolesSync, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
+const { leadRunFile, readLeadRoles, readLeadRolesSync, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
 const { runId } = require('../team/inbox.cjs');
 
 const QUIET_MS = 300;
 const RECEIPT_MS = 30000;
 const TEXT_LIMIT = 1800; // Fits the command hook's full prompt, as well as the HTTP hook.
+const watchName = name => process.platform === 'win32' ? name.toLowerCase() : name;
 const threadOf = s => s.cliProviderId || s.claudeSessionId;
 const terminalNoticeId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id);
 const noticeKey = ({ id, kind, sequence }) => kind === 'waiting' ? `${id}:wait:${sequence}` : kind === 'system' ? `${id}:system` : `${id}:end`;
@@ -108,6 +109,7 @@ function createTerminalRoleNotices(deps) {
     if (!eligible(s, project)) return release();
     if (!completionHolds.has(s)) completionHolds.set(s, new Map());
     completionHolds.get(s).set(id, release);
+    syncWatch(s, project);
   }
   function settleCompletion(s, matches, replay) {
     const held = completionHolds.get(s);
@@ -116,6 +118,7 @@ function createTerminalRoleNotices(deps) {
       held.delete(id);
       release(replay);
     }
+    if (held && !held.size) syncWatch(s);
   }
 
   async function observeRoles(s, thread, data) {
@@ -183,10 +186,14 @@ function createTerminalRoleNotices(deps) {
   }
 
   function pollTerminalRoles(s, project) {
+    syncWatch(s, project);
     if (!scans.has(s)) scans.set(s, scan(s, project).catch(error => {
       settleCompletion(s, () => true, true);
       deps.report(error);
-    }).finally(() => scans.delete(s)));
+    }).finally(() => {
+      scans.delete(s);
+      syncWatch(s, project);
+    }));
     return scans.get(s);
   }
 
@@ -211,6 +218,7 @@ function createTerminalRoleNotices(deps) {
       const system = data.system?.filter(item => roles.get(item.key)?.kind !== 'system');
       save(id, { ...data, runs, notices, ...(system && { system }) });
       if (notice.pty === s.sessionId) settleCompletion(s, id => roles.get(id)?.kind === 'finished', false);
+      syncWatch(s);
       return proof;
     } catch (error) { deps.report(error); return false; }
   }
@@ -247,8 +255,66 @@ function createTerminalRoleNotices(deps) {
     return true;
   }
 
+  const isLive = s => {
+    const current = deps.sessions.get(s.terminalId);
+    return !deps.quitting && s.status !== 'exited' && (current === s || current?.switchPreviousHost === s);
+  };
+  function needsPoll(s, project) {
+    if (!eligible(s, project)) return false;
+    if ((completionHolds.get(s)?.size ?? 0) > 0 || (s.calls?.openDispatch?.()?.count ?? 0) > 0) return true;
+    const id = s.terminalId, thread = threadOf(s), data = journal(id);
+    if (!data) return false;
+    if (data.runs.some(run => run.thread === thread && !run.finished && !hasRoleNotice(id, { id: run.id, kind: 'finished' }, data))) return true;
+    if (data.notices.some(notice => notice.thread === thread && !notice.hook && !notice.record)) return true;
+    return !!data.system?.some(item => !hasRoleNotice(id, { id: item.key, kind: 'system' }, data));
+  }
+  function clearWatchTimer(entry) {
+    if (!entry?.timer) return;
+    clearInterval(entry.timer);
+    entry.timer = null;
+  }
+  function attachLeadRunWatch(s, entry) {
+    const file = s.bootstrapFile && leadRunFile(s.bootstrapFile, s.terminalId);
+    if (entry.watchedFile === file && entry.fsWatcher) return;
+    entry.fsWatcher?.close();
+    entry.fsWatcher = null;
+    entry.watchedFile = file;
+    const dir = file && path.dirname(file), base = file && path.basename(file);
+    if (!dir || !fs.existsSync(dir)) return;
+    let target = dir;
+    try { target = fs.realpathSync.native(dir); } catch {}
+    try {
+      const handle = fs.watch(target, { persistent: false }, (_type, name) => {
+        if (name && watchName(String(name)) !== watchName(base)) return;
+        if (!isLive(s)) { stopTerminalRoleWatch(s); return; }
+        void pollTerminalRoles(s, entry.project);
+      });
+      handle.on?.('error', () => {
+        handle.close();
+        if (entry.fsWatcher === handle) entry.fsWatcher = null;
+      });
+      entry.fsWatcher = handle;
+    } catch { entry.fsWatcher = null; }
+  }
+  function syncWatch(s, project) {
+    const entry = watches.get(s);
+    if (!entry) return;
+    if (project) entry.project = project;
+    if (!isLive(s)) { stopTerminalRoleWatch(s); return; }
+    if (!needsPoll(s, entry.project)) { clearWatchTimer(entry); return; }
+    if (entry.timer) return;
+    const timer = setInterval(() => {
+      if (!isLive(s)) { stopTerminalRoleWatch(s); return; }
+      void pollTerminalRoles(s, entry.project);
+    }, 1000);
+    timer.unref?.();
+    entry.timer = timer;
+  }
   function stopTerminalRoleWatch(s) {
-    clearInterval(watches.get(s));
+    const entry = watches.get(s);
+    if (!entry) return;
+    clearWatchTimer(entry);
+    entry.fsWatcher?.close();
     watches.delete(s);
   }
   function watchTerminalRoles(s, project) {
@@ -260,16 +326,15 @@ function createTerminalRoleNotices(deps) {
         save(s.terminalId, { ...data, binding });
       }
     } catch (error) { deps.report(error); }
-    if (watches.has(s)) return;
-    const poll = () => {
-      const current = deps.sessions.get(s.terminalId);
-      if (deps.quitting || current !== s && current?.switchPreviousHost !== s) return stopTerminalRoleWatch(s);
-      return pollTerminalRoles(s, project);
-    };
-    const timer = setInterval(poll, 1000);
-    timer.unref?.();
-    watches.set(s, timer);
-    void poll();
+    let entry = watches.get(s);
+    if (!entry) {
+      entry = { project, timer: null, fsWatcher: null, watchedFile: null };
+      watches.set(s, entry);
+    } else {
+      entry.project = project;
+    }
+    attachLeadRunWatch(s, entry);
+    void pollTerminalRoles(s, project);
   }
   function checkpoint(id, binding, sessionKey) {
     if (!binding?.bootstrap || !binding.thread) return;

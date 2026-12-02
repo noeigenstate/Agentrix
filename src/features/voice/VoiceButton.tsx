@@ -30,17 +30,18 @@ export function VoiceModelSetting({ choice, onChoose }: { choice: string; onChoo
   </span>;
 }
 
-// Blue: a microphone is connected. Red: none is connected. Pulsing: recording this terminal.
+// Blue: a microphone is connected. Red: none is connected. Plain until the first dictation has looked for one,
+// and the title then claims nothing about the microphone either. Pulsing: recording this terminal.
 export function VoiceButton({ terminalId, sessionId, name, size = 14, disabled = false, onError }: { terminalId: string; sessionId: string | null; name: string; size?: number; disabled?: boolean; onError: (message: string) => void }) {
   const voice = useVoice();
   const recording = voice.recording === terminalId, busy = voice.busy === terminalId;
-  const model = voice.model;
+  const model = voice.model, known = voice.microphone === true;
   const status = recording ? t('正在录音 · Enter 或再次点击插入文字（Esc 取消）')
     : busy ? t('正在识别…')
     : voice.microphone === false ? t('未检测到麦克风')
-    : model?.phase === 'downloading' ? t('麦克风已连接 · 语音模型下载中 {percent}%', { percent: model.percent })
-    : model && !model.ready ? t('麦克风已连接 · 点击下载语音模型')
-    : t('麦克风已连接 · 点击或按 {key} 说话', { key: shortcut('voice') });
+    : model?.phase === 'downloading' ? (known ? t('麦克风已连接 · 语音模型下载中 {percent}%', { percent: model.percent }) : t('语音模型下载中 {percent}%', { percent: model.percent }))
+    : model && !model.ready ? (known ? t('麦克风已连接 · 点击下载语音模型') : t('点击下载语音模型'))
+    : known ? t('麦克风已连接 · 点击或按 {key} 说话', { key: shortcut('voice') }) : t('点击或按 {key} 说话', { key: shortcut('voice') });
   const tone = recording ? 'is-recording' : busy ? 'is-busy' : voice.microphone === false ? 'mic-missing' : voice.microphone ? 'mic-connected' : '';
   return <button type="button" className={`icon-button voice-button ${tone}`} disabled={disabled} title={status} aria-label={t('语音输入 {name}', { name })} aria-pressed={recording}
     onClick={event => { event.stopPropagation(); if (!disabled) void toggleDictation(terminalId, sessionId, onError, name); }}>

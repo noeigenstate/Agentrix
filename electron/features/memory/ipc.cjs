@@ -319,6 +319,15 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     if (fresh && db.available && restoreQuarantinedHandbacks(storage, applySpoolOperation, db, spoolDir)) backups.markDirty(db.dbPath);
   }
 
+  function needsRetry() {
+    for (const { location, spoolDir, busy, recovering } of active.values()) {
+      if (busy || recovering || recovery.waiting(location.dbPath)
+        || dbs.get(location.dbPath)?.available === false
+        || storage.hasQueuedWrites(spoolDir)) return true;
+    }
+    return false;
+  }
+
   function sweep(onOpen) {
     for (const { scope, location, spoolDir, busy, recovering } of active.values()) {
       if (recovery.waiting(location.dbPath)) continue;
@@ -332,7 +341,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
       } catch { /* The files remain available for another attempt. */ }
     }
   }
-  return { open, replay, recoverHandbacks, sweep };
+  return { open, replay, recoverHandbacks, sweep, needsRetry };
 }
 
 function applyBatchAction(storage, applySpoolOperation, db, action, settleMissing) {
@@ -487,6 +496,18 @@ function createGitSync(backups) {
   };
 }
 
+function createRetryScheduler(onTick, needsRetry) {
+  let timer = null, stopped = false;
+  const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+  function sync() {
+    if (stopped || !needsRetry()) { stop(); return; }
+    if (timer) return;
+    timer = setInterval(() => { onTick(); sync(); }, REPLAY_INTERVAL);
+    timer.unref?.();
+  }
+  return { sync, dispose() { stopped = true; stop(); } };
+}
+
 function createMemoryOperations(userData, modules, report) {
   const { storage, applySpoolOperation, runFactRow, createMemoryWriter, createMemoryReader, createBackupScheduler,
     rebuildFromBackup } = modules;
@@ -494,35 +515,12 @@ function createMemoryOperations(userData, modules, report) {
   const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
   const gitSync = createGitSync(backups);
   const imports = createLegacyImports(userData, modules, backups);
-  const { open, replay, recoverHandbacks, sweep } = createMemoryScopeResolver({
+  const { open, replay, recoverHandbacks, sweep, needsRetry } = createMemoryScopeResolver({
     userData, storage, dbs, backups, rebuildFromBackup, legacySources: imports.sources, applySpoolOperation, report,
   });
-  const retry = setInterval(() => sweep((db, scope, location) => imports.refresh(db, scope, location, true)), REPLAY_INTERVAL);
-  retry.unref();
+  const retry = createRetryScheduler(() => sweep((db, scope, location) => imports.refresh(db, scope, location, true)), needsRetry);
 
-  return async function operate(op, data, scope) {
-    if (op === 'flush') {
-      clearInterval(retry);
-      try {
-        await imports.flush();
-        sweep();
-        await backups.flushAll(data);
-      }
-      finally { backups.dispose(); }
-      return true;
-    }
-    if (roomReads.has(op)) {
-      const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
-      if (!location) return unavailable(op);
-      const db = storage.openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
-      try {
-        if (db.reason === 'memory_db_missing') return { available: true, rows: [], matches: [] };
-        if (!db.available) return unavailable(op);
-        if (op === 'room-timeline') return require('./room-timeline.cjs').readRoomTimeline(db, data);
-        const { readRoomRecords, readRoomHandback } = require('./room-records.cjs');
-        return op === 'room-records' ? readRoomRecords(db, data) : readRoomHandback(db, data);
-      } finally { db.close(); }
-    }
+  async function execute(op, data, scope) {
     const waits = waitingWrites.has(op);
     const opened = open(scope, undefined, waits);
     if (!opened) return unavailable(op);
@@ -577,6 +575,32 @@ function createMemoryOperations(userData, modules, report) {
       return result;
     }
     return unavailable();
+  }
+
+  return async function operate(op, data, scope) {
+    if (op === 'flush') {
+      retry.dispose();
+      try {
+        await imports.flush();
+        sweep();
+        await backups.flushAll(data);
+      } finally { backups.dispose(); }
+      return true;
+    }
+    if (roomReads.has(op)) {
+      const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
+      if (!location) return unavailable(op);
+      const db = storage.openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
+      try {
+        if (db.reason === 'memory_db_missing') return { available: true, rows: [], matches: [] };
+        if (!db.available) return unavailable(op);
+        if (op === 'room-timeline') return require('./room-timeline.cjs').readRoomTimeline(db, data);
+        const { readRoomRecords, readRoomHandback } = require('./room-records.cjs');
+        return op === 'room-records' ? readRoomRecords(db, data) : readRoomHandback(db, data);
+      } finally { db.close(); }
+    }
+    try { return await execute(op, data, scope); }
+    finally { retry.sync(); }
   };
 }
 

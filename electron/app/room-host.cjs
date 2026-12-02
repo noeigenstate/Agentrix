@@ -34,6 +34,7 @@ function createRoomNotes(history) {
       }))].join('、') }, text: entry.blocks[0].text });
   }
   return { say, delivered,
+    forgetTerminal(terminalId) { conversations.delete(terminalId); },
     claimNote(projectId, terminalId) {
       const pending = conversations.get(terminalId);
       if (!pending) return null;
@@ -102,19 +103,23 @@ function createRoomStorage(memory, send, { say }, getObserver) {
     for (const { entry } of recent.values()) if (entry.roomId === room.terminalId && entry.segmentId === room.segmentId) entries.set(entry.id, entry);
     return [...entries.values()].sort((a, b) => a.at - b.at).map(annotateRoomEntry);
   }
-  return { feed, read, write, entries };
+  function forgetTerminal(terminalId) {
+    for (const [key, item] of recent) if (item.entry.roomId === terminalId) recent.delete(key);
+    for (const [key, item] of deferred) if (item.terminalId === terminalId) deferred.delete(key);
+  }
+  return { feed, read, write, entries, forgetTerminal };
 }
 
 function createRoomHost({ history, memory, routing, integrationDir, send, intervene, report, ownerDecision = null }) {
   let decisionObserver = ownerDecision;
   const ownerRuns = new Map(), messages = new Map(), notes = createRoomNotes(history);
-  const { feed, read, write, entries } = createRoomStorage(memory, send, notes, () => decisionObserver);
+  const { feed, read, write, entries, forgetTerminal: forgetStorage } = createRoomStorage(memory, send, notes, () => decisionObserver);
   const context = (projectId, terminalId) => {
     const room = history.context(projectId, terminalId);
     return { ...room, ...teamFor(room, routing()), provesTarget: async (messageId, runId, entry) => {
       if (!room.segmentIds.includes(entry.segmentId)) return false;
       const saved = messages.get(messageId);
-      if (saved?.room.terminalId === terminalId && saved.targets.has(runId)) return true;
+      if (saved?.terminalId === terminalId && saved.targets.has(runId)) return true;
       const proof = await read(room, 'room-records', { segmentId: entry.segmentId, target: { messageId, runId } });
       return proof?.proved === true;
     } };
@@ -149,7 +154,7 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
       if (!room.segmentId) throw new Error('请先打开这个窗格的会话。');
       if (!await feed.put(room, entry)) return false;
       const id = entry.id;
-      bounded(messages, id, { room, at: entry.at, targets: new Set() }, 512);
+      bounded(messages, id, { terminalId: room.terminalId, at: entry.at, targets: new Set() }, 512);
       decisionObserver?.clear?.(room.terminalId);
       return true;
     },
@@ -165,7 +170,15 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
     },
   });
   const ownerRun = (id, session) => ownerRuns.get(id) ?? ownerRunBinding(session, id);
-  return { ...api, ...createRoomObservations({ context, read, write, feed, ownerRun, report }),
+  const observations = createRoomObservations({ context, read, write, feed, ownerRun, report });
+  function forgetTerminal(terminalId) {
+    notes.forgetTerminal(terminalId);
+    forgetStorage(terminalId);
+    for (const [id, run] of ownerRuns) if (run.terminalId === terminalId) ownerRuns.delete(id);
+    for (const [id, msg] of messages) if (msg.terminalId === terminalId) messages.delete(id);
+    observations.forgetTerminal(terminalId);
+  }
+  return { ...api, ...observations, forgetTerminal,
     entries: (projectId, terminalId) => entries(context(projectId, terminalId)), claimNote: notes.claimNote,
     isOwnerRun: (id, session) => !!ownerRun(id, session),
     setOwnerDecisionObserver(next) { decisionObserver = next; },
@@ -184,7 +197,7 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
     const row = callRun(room, call, { ...direct, segmentId: known?.segmentId ?? direct?.segmentId });
     const previous = known?.rows ?? Promise.resolve();
     if (known?.state === row.state && known.session === row.session && !event?.menu) return;
-    known = { ...row, revision: (known?.revision ?? 0) + 1 };
+    known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1 };
     const original = { ...room, segmentId: row.segmentId, lead: observations.get(call.key)?.lead ?? room.lead };
     known.lead = original.lead;
     known.rows = previous.catch(report).then(async () => {
@@ -208,9 +221,11 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
           if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
         }
       }
-      const { rows: _rows, lead: _lead, ...record } = known;
+      const { rows: _rows, lead: _lead, terminalId: _terminalId, ...record } = known;
       if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
       await feed.run(original, record);
+    }).finally(() => {
+      if (observations.get(call.key) === known) known.rows = null;
     });
     bounded(observations, call.key, known, 1024);
     return known.rows;
@@ -233,6 +248,9 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
   }
 
   return { observe, message,
+    forgetTerminal(terminalId) {
+      for (const [key, item] of observations) if (item.terminalId === terminalId) observations.delete(key);
+    },
     needsLeadNotice(id) {
       const result = observations.get(id)?.handback;
       return !!(result?.needsDecision || result?.changedFiles);

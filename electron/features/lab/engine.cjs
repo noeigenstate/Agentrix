@@ -177,6 +177,15 @@ class LabEngine {
     if (!this.cleanupRecordFailure) {
       try { await this.store.writeCleanup(pending); } catch (error) { this.cleanupRecordFailure = error; }
     }
+    if (!this.starting) await this.clearActiveMarker();
+  }
+  hasPendingWork() {
+    return this.pendingCleanup.length > 0 || this.pendingContainers.size > 0 || this.orphanedContainers.size > 0 ||
+      !!(this.cleanupRecordFailure || this.recoveryScanFailure || this.recoveryFailures.length);
+  }
+  clearActiveMarker() {
+    if (this.active || this.hasPendingWork()) return Promise.resolve();
+    return this.store.markActive?.(false)?.catch(() => {}) ?? Promise.resolve();
   }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   changed() { for (const listener of this.listeners) { try { listener(); } catch {} } }
@@ -351,6 +360,7 @@ class LabEngine {
         startedAt: null, endedAt: null, activeModel: null, testsPassed: null, testsTotal: null, score: null,
         reviewIssues: null, costUsd: null, outputTokens: null, rework: null });
     }
+    await this.store.markActive?.(true);
     await this.store.save(experiment); this.experiments.unshift(experiment); this.startingId = id; this.changed();
     const cache = path.join(this.store.directory, 'cache'), inUse = lanes.map(lane => lane.ctx.cacheDirectory);
     const preflight = new AbortController(), phaseSignal = AbortSignal.any([signal, preflight.signal]);
@@ -386,6 +396,7 @@ class LabEngine {
         }).finally(async () => {
           await pruneCache(cache).catch(() => {});
           if (this.active === active) this.active = null;
+          if (!this.starting) await this.clearActiveMarker();
         });
       this.changed(); return id;
     } catch (error) {
@@ -393,6 +404,7 @@ class LabEngine {
       experiment.state = signal.aborted ? 'stopped' : 'error'; stopRemaining(experiment, this.now(), message);
       for (const lane of experiment.lanes) { lane.state = experiment.state; lane.error = message; }
       await this.store.save(experiment); this.changed(); await pruneCache(cache).catch(() => {});
+      await this.clearActiveMarker();
       error.message = message; throw error;
     }
   }

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone } from '@phosphor-icons/react';
-import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice } from '../../shared/types';
+import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice, Settings } from '../../shared/types';
 import { nativeTells, useNativeEntries } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
 import { terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
@@ -19,7 +19,7 @@ import { decisionTerminal, revealDecision } from '../../shared/owner-mention.ts'
 const api = window.agentrix;
 
 import { IconButton } from '../../shared/IconButton';
-import { relativeTime } from '../../shared/time';
+import { relativeTime, relativeTimeChange } from '../../shared/time';
 
 
 function statusText(project: Project) {
@@ -38,13 +38,31 @@ function statusText(project: Project) {
 }
 
 
+// How long ago the last round finished. It redraws itself, and only when its words change, while its card shows: the
+// window has no clock that redraws every card for it.
+export function CompletedAgo({ at, live, title }: { at: number; live: boolean; title?: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!live) return;
+    const current = Date.now();
+    if (relativeTime(at, current) !== relativeTime(at, now)) { setNow(current); return; }
+    const wait = relativeTimeChange(at, current);
+    if (wait === null) return;
+    const timer = setTimeout(() => setNow(Date.now()), wait);
+    return () => clearTimeout(timer);
+  }, [at, live, now]);
+  return <span className="panel-meta" title={title}>{t('{time}完成', { time: relativeTime(at, now) })}</span>;
+}
+
 function isRoundComplete(project: Project) {
   return project.cliActive && project.codexActivity === 'complete' && !project.unread && !project.error && !project.awaitingDecision;
 }
 
-export function ProjectPanel({ project, index, hidden, focused, navTarget, navPosition, fontSize, now, activityOpen, installations, onFocus, onAction, onError,
+export function ProjectPanel({ project, index, hidden, focused, navTarget, navPosition, fontSize, activityOpen, installations, onFocus, onAction, onError,
   onOpenLink, onRevealProject, dragging, dropTarget, roleNotice }: {
-  project: Project; index: number; hidden: boolean; focused: boolean; fontSize: number; now: number;
+  project: Project; index: number; hidden: boolean; focused: boolean; fontSize: number;
+  // Not read here: the words and key labels drawn inside follow these settings, so a card that skips its render must not skip a change of them.
+  language?: Settings['language']; shortcuts?: Settings['shortcuts'];
   roleNotice?: RolePermissionsNotice & { dismiss: () => void; onShown?: () => void };
   navTarget?: number; navPosition?: string;
   // The activity pane (what the agent is doing, step by step) shows beside the terminal of an expanded project; its toggle is in the title bar.
@@ -78,11 +96,17 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
   const working = project.cliActive && project.codexActivity === 'working';
   const freshCompletion = !!project.unread && !working && completionAge >= 0 && completionAge < 9000;
   const roundComplete = isRoundComplete(project);
+  // The fresh-completion mark lasts its first nine seconds; the card drops it on time without waiting for another render.
+  const [, settle] = useState(0);
+  useEffect(() => {
+    if (!freshCompletion) return;
+    const timer = setTimeout(() => settle(count => count + 1), 9000 - completionAge);
+    return () => clearTimeout(timer);
+  }, [freshCompletion, project.lastCompletedAt]);
   // A new turn starts the edge and dot together; ordinary renders keep their clock.
   const signalKey = `${working ? 'working' : 'rest'}:${project.lastCompletedAt}`;
   const decision = project.awaitingDecision ?? null;
   const badgeClass = `status-badge ${decision ? 'is-decide' : working ? 'is-working' : roundComplete ? 'is-complete' : project.unread ? 'is-review' : project.error ? 'is-error' : ''}`;
-  const meta = working ? '' : project.lastCompletedAt ? t('{time}完成', { time: relativeTime(project.lastCompletedAt, now) }) : '';
   const status = statusText(project);
   const Brand = project.cliActive && project.agent ? brandIconOf(project.agent) : null;
   const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={14} />}<span>{status}</span></>;
@@ -125,7 +149,7 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
         {project.branch && <small><GitBranch size={11} />{project.branch}</small>}
         {project.kind === 'ssh' && <small className="ssh-project-label"><Globe size={11} />{project.ssh?.host}</small>}
       </button>
-      {!!meta && <span className="panel-meta" title={focused ? project.path : undefined}>{meta}</span>}
+      {!working && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
       {/* Background commands still running, so a reply that says it is complete is not taken for a finished project; the small card shows it in the same place. */}
       <BackgroundBadge terminals={project.terminals} />
       {showHeaderActions && (decision
@@ -161,3 +185,6 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
     {project.error && !project.terminals.some(terminal => tells(terminal, project.error!)) && <div className="panel-error"><Info size={13} /><span>{t(project.error)}</span></div>}
   </article>;
 }
+
+// The card as the window draws it: one whose props did not change (main's unchanged projects keep their objects) skips its render.
+export const ProjectCard = memo(ProjectPanel);

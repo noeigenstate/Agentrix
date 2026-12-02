@@ -32,6 +32,8 @@ function createLabWindow({ BrowserWindow, getSettings, getMainWindow, getUiZoom,
       contents.setWindowOpenHandler(() => ({ action: 'deny' }));
       contents.on('did-finish-load', () => { if (window === created) sync(true); });
       contents.on('zoom-changed', () => sync(true));
+      for (const event of ['hide', 'minimize']) created.on(event, () => { if (!created.isDestroyed()) contents.setBackgroundThrottling?.(true); });
+      for (const event of ['show', 'restore']) created.on(event, () => { if (!created.isDestroyed()) contents.setBackgroundThrottling?.(false); });
       created.once('closed', () => { if (window === created) { window = null; loading = null; lastAppearance = ''; } });
       loading = Promise.resolve().then(() => created.loadURL(url)).catch(error => { if (!created.isDestroyed()) created.close(); throw error; });
     }

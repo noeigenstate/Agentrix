@@ -29,7 +29,8 @@ import { AppMenu } from './features/titlebar/AppMenu';
 import { NAV_ICON_SIZE, useNativeTitlebarStyle } from './features/titlebar/native-style';
 import { IconButton } from './shared/IconButton';
 import { showPopup, usePopup } from './features/files/file-popup';
-import { ProjectPanel } from './features/workspace/ProjectPanel';
+import { ProjectCard } from './features/workspace/ProjectPanel';
+import { keepUnchanged } from './shared/keep-unchanged';
 import { SettingsDialog } from './features/settings/SettingsDialog';
 import { useDecisions, type Decision } from './features/home/decisions';
 import { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } from './app-commands';
@@ -97,7 +98,6 @@ export function App() {
     guideShown.current = true; if (workspace.settings.guideVersion) setGuide('news'); else startTour();
   }, [workspace?.guide, workspace?.settings.guideVersion]);
   const [error, setError] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
   const [addOpen, setAddOpen] = useState(false);
   const [sshAuth, setSSHAuth] = useState<SSHAuthPrompt[]>([]);
   const [expandedByProject, setExpandedByProject] = useState<Record<string, string[]>>({});
@@ -190,7 +190,7 @@ export function App() {
   useEffect(() => {
     if (!api) return;
     let live = true, pushed = false;
-    const offState = api.onState(state => { pushed = true; setWorkspace(state); });
+    const offState = api.onState(state => { pushed = true; setWorkspace(previous => keepUnchanged(previous, state)); });
     const offFocus = api.onFocusProject(id => focusProjectRef.current(id));
     const offError = api.onError(reportError);
     const offUpdates = api.onUpdateState(setUpdates);
@@ -203,11 +203,10 @@ export function App() {
     perform(api.getAgents()).then(state => { if (state) setAgents(state); });
     perform(api.getUpdateState()).then(state => { if (state) setUpdates(state); });
     perform(api.getState()).then(state => { if (live && !pushed && state) setWorkspace(state); });
-    const clock = setInterval(() => setNow(Date.now()), 5000);
     return () => {
       live = false;
       offState(); offFocus(); offError(); offUpdates(); offAgents(); offFullScreen(); offAuth(); offEditor();
-      clearInterval(clock); if (errorTimer.current) clearTimeout(errorTimer.current);
+      if (errorTimer.current) clearTimeout(errorTimer.current);
     };
   }, [perform, reportError, allowNavigation]);
   // A card that sends the owner to a settings page (the launcher's incomplete Claude Code) asks with this event.
@@ -397,7 +396,7 @@ export function App() {
             <div className={`agentrix ${reorder.drag ? 'is-reordering' : ''}`} onPointerDown={reorder.onPointerDown} onClickCapture={reorder.onClickCapture} style={{ '--columns': columns, '--rows': rows, display: !focusedId && !visible.length ? 'none' : undefined } as CSSProperties}>
               {orderedProjects.map((project, index) => {
                 const hidden = focusedId ? focusedId !== project.id : !visibleIds.has(project.id);
-                return <div key={project.id} className={`project-slot ${reorder.drag?.id === project.id ? 'drag-placeholder' : ''}`} data-project-slot={project.id} style={{ display: hidden ? 'none' : undefined }}><ProjectPanel project={project} index={index}
+                return <div key={project.id} className={`project-slot ${reorder.drag?.id === project.id ? 'drag-placeholder' : ''}`} data-project-slot={project.id} style={{ display: hidden ? 'none' : undefined }}><ProjectCard project={project} index={index}
                   hidden={hidden} focused={focusedId === project.id && !previewFile} installations={agents}
                   roleNotice={roleNotice && roleNotice.projectId === project.id ? {
                     ...roleNotice, onShown: displayedRoleNotice ? undefined : acknowledgeRoleNotice,
@@ -405,7 +404,7 @@ export function App() {
                   } : undefined}
                   navTarget={projectSwitch?.id === project.id ? projectSwitch.sequence : undefined}
                   navPosition={projectSwitch?.id === project.id && switchPosition > 0 ? t('{position} / {total}', { position: switchPosition, total: navigation.current.length }) : undefined}
-                  fontSize={settings.fontSize} now={now} activityOpen={settings.activityPane} onFocus={focusProject} onAction={perform} onError={reportError} onOpenLink={openLinkInPopup} onRevealProject={revealProject}
+                  fontSize={settings.fontSize} language={settings.language} shortcuts={settings.shortcuts} activityOpen={settings.activityPane} onFocus={focusProject} onAction={perform} onError={reportError} onOpenLink={openLinkInPopup} onRevealProject={revealProject}
                   dragging={reorder.drag?.id === project.id} /> </div>;
               })}
               {reorder.drag && <div className="reorder-hint" role="status">{t('拖动项目排序 · 松开完成')}<span>{t('Esc 取消')}</span></div>}

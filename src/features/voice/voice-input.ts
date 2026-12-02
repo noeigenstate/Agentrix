@@ -52,11 +52,19 @@ async function refreshMicrophone() {
   try { set({ microphone: (await navigator.mediaDevices.enumerateDevices()).some(device => device.kind === 'audioinput') }); }
   catch { set({ microphone: false }); }
 }
+// Listing the devices starts the shell's audio and video helper processes, which then stay until the app quits.
+// So nothing touches the media devices at startup: the first dictation looks for a microphone and watches it from then on.
+let watching: Promise<void> | null = null;
+function watchMicrophone() {
+  if (!watching) {
+    navigator.mediaDevices?.addEventListener('devicechange', () => void refreshMicrophone());
+    watching = refreshMicrophone();
+  }
+  return watching;
+}
 
 function start() {
   if (started) return; started = true;
-  navigator.mediaDevices?.addEventListener('devicechange', () => void refreshMicrophone());
-  void refreshMicrophone();
   window.agentrix.onVoiceState(model => set({ model }));
   void window.agentrix.getVoiceState().then(result => { if (result.ok) set({ model: result.value }); });
   document.addEventListener('visibilitychange', () => { if (document.hidden && snapshot.recording) void cancelDictation(); });
@@ -122,6 +130,8 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
   const composer = composers.get(id) ?? null;
   if (composer && !composer.available()) return;
   if (!sessionId && !composers.has(id)) return onError(t('请先启动终端，再使用语音输入。'));
+  // The first use looks for a microphone, then takes the request again with what it found.
+  if (snapshot.microphone === null) { await watchMicrophone(); return toggleDictation(id, sessionId, onError, label); }
   if (snapshot.microphone === false) { void refreshMicrophone(); return onError(t('未检测到麦克风，请连接后重试。')); }
   if (!snapshot.model?.ready) {
     if (snapshot.model?.phase === 'downloading') return onError(t('语音模型正在下载（{percent}%），完成后即可使用。', { percent: snapshot.model.percent }));

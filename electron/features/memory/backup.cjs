@@ -377,15 +377,65 @@ async function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
   return withBackupLock(backupDir, () => rebuild(dbPath, backupDir, legacyOpts));
 }
 
+const watchFileName = name => process.platform === 'win32' ? name.toLowerCase() : name;
+
+function isMemoryDbFile(base, filename) {
+  if (!filename) return true;
+  const name = watchFileName(String(filename)), target = watchFileName(base);
+  return name === target || name === target + '-wal' || name === target + '-journal';
+}
+
 function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollMs }) {
-  let timer, stopped = false;
-  function check(id, state) {
+  let fallbackTimer = null, stopped = false;
+  const watchers = new Map(), fallbackIds = new Set();
+  function syncFallback() {
+    if (stopped || !fallbackIds.size) {
+      if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+      return;
+    }
+    if (fallbackTimer) return;
+    fallbackTimer = setInterval(() => {
+      for (const id of fallbackIds) {
+        const state = projects.get(id);
+        if (state) check(id, state);
+      }
+    }, pollMs);
+    fallbackTimer.unref?.();
+  }
+  function attachWatcher(id, state) {
+    if (stopped || watchers.has(id)) return;
+    const dbPath = getDb(id)?.dbPath;
+    if (!dbPath || dbPath === ':memory:') return;
+    const dir = path.dirname(dbPath), base = path.basename(dbPath);
+    let target = dir;
+    try { target = fs.realpathSync.native(dir); } catch {}
+    try {
+      const handle = fs.watch(target, { persistent: false }, (_type, filename) => {
+        if (stopped || !isMemoryDbFile(base, filename)) return;
+        if (state.job) { state.recheck = true; return; }
+        if (state.since == null && !state.loading) check(id, state, Date.now());
+      });
+      handle.on?.('error', () => {
+        handle.close();
+        if (watchers.get(id) === handle) watchers.delete(id);
+        if (!stopped && projects.has(id)) { fallbackIds.add(id); syncFallback(); }
+      });
+      watchers.set(id, handle);
+      fallbackIds.delete(id);
+      syncFallback();
+    } catch {
+      fallbackIds.add(id);
+      syncFallback();
+    }
+  }
+  function check(id, state, since = state.checkedAt) {
     if (stopped || state.checkedAt == null || state.loading || state.job) return;
     try {
       const db = getDb(id);
       if (isUnavailable(db)) return;
+      if (!watchers.has(id)) attachWatcher(id, state);
       const { seq } = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM memory_writes').get();
-      if (seq !== state.writeSeq) dirty(id, state, state.checkedAt);
+      if (seq !== state.writeSeq) dirty(id, state, since);
       state.checkedAt = Date.now();
     } catch (error) { onError?.(id, error); }
   }
@@ -395,6 +445,7 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
       if (state.checkedAt != null) return state.loading;
       state.checkedAt = Date.now();
       const dir = backupDirOf(id);
+      attachWatcher(id, state);
       state.loading = (dir ? backupWrites(path.join(dir, CURRENT)) : Promise.resolve(null))
         .then(snapshot => { state.writeSeq ??= snapshot?.writeSeq ?? 0; })
         .catch(error => { onError?.(id, error); })
@@ -402,13 +453,15 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
           state.loading = null;
           check(id, state);
         });
-      timer ??= setInterval(() => {
-        for (const [id, state] of projects) check(id, state);
-      }, pollMs);
-      timer.unref?.();
       return state.loading;
     },
-    dispose() { stopped = true; clearInterval(timer); },
+    dispose() {
+      stopped = true;
+      for (const handle of watchers.values()) handle.close();
+      watchers.clear();
+      fallbackIds.clear();
+      syncFallback();
+    },
   };
 }
 
@@ -422,18 +475,20 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
     schedule(id, state);
   }, pollMs: Math.max(1, Math.min(pollMs, maxDelayMs)) });
   function stateOf(id) {
-    if (!projects.has(id)) projects.set(id, { since: null, timer: null, job: null, checkedAt: null, writeSeq: null, loading: null });
+    if (!projects.has(id)) projects.set(id, { since: null, timer: null, job: null, checkedAt: null, writeSeq: null, loading: null, recheck: false });
     return projects.get(id);
   }
   function schedule(id, state) {
     clearTimeout(state.timer);
+    state.timer = null;
     if (disposed || flushing || state.job || state.since == null) return;
     const wait = Math.max(0, Math.min(debounceMs, maxDelayMs - (Date.now() - state.since)));
-    state.timer = setTimeout(() => { void flush(id, state); }, wait);
+    state.timer = setTimeout(() => { state.timer = null; void flush(id, state); }, wait);
     state.timer.unref?.();
   }
   function flush(id, state) {
     clearTimeout(state.timer);
+    state.timer = null;
     if (state.job || state.since == null) return state.job;
     state.since = null;
     state.job = Promise.resolve().then(() => {
@@ -447,8 +502,9 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
       onError?.(id, error);
     }).finally(() => {
       state.job = null;
+      if (state.recheck) { state.recheck = false; watcher.check(id, state, Date.now()); }
       if (state.since == null && state.checkedAt == null) projects.delete(id);
-      else schedule(id, state);
+      else if (!state.timer) schedule(id, state);
     });
     return state.job;
   }

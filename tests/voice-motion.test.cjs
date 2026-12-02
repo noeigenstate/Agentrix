@@ -60,12 +60,12 @@ test('the actual capture worklet sends one level per 4096 samples, plus the fina
 function voiceController(t, { devices = [{ kind: 'audioinput' }], openError = null } = {}) {
   const events = new Map();
   let emit, notifications = 0, subscribed = false, recognize, opens = 0;
-  const pasted = [], written = [], timers = [];
+  const pasted = [], written = [], timers = [], media = { lists: 0, watchers: [] };
   const ready = { ready: true, phase: 'ready' };
   stubGlobals(t, {
     setTimeout: (run, delay) => timers.push({ run, delay }), CSS: { escape: value => value },
     document: { querySelector: () => null, addEventListener: (name, fn) => events.set(name, fn) },
-    navigator: { mediaDevices: { addEventListener() {}, enumerateDevices: async () => devices } },
+    navigator: { mediaDevices: { addEventListener: (name, fn) => media.watchers.push([name, fn]), enumerateDevices: async () => { media.lists++; return devices; } } },
     window: { agentrix: { onVoiceState() {}, getVoiceState: async () => ({ ok: true, value: ready }), warmVoice() {},
       transcribe: () => new Promise(resolve => { recognize = resolve; }), pasteTerminal: async (...args) => { pasted.push(args); return { ok: true }; }, writeTerminal: (...args) => written.push(args) } },
   });
@@ -83,11 +83,37 @@ function voiceController(t, { devices = [{ kind: 'audioinput' }], openError = nu
   })('src/features/voice/voice-input.ts');
   controller.useVoice();
   return { controller, emit: value => emit(value), get notifications() { return notifications; },
-    pasted, written, timers, get opens() { return opens; },
+    pasted, written, timers, media, get opens() { return opens; },
     enter() { let taken = false; events.get('keydown')({ key: 'Enter', isComposing: false, preventDefault() { taken = true; }, stopPropagation() {} }); return taken; },
     recognize: result => recognize(result), cancel() { events.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); } };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('startup never lists media devices or watches them; the first dictation looks for the microphone once and watches from then on', async t => {
+  const f = voiceController(t); await flush();
+  assert.equal(f.controller.useVoice().model.ready, true, 'startup has finished loading the voice model state');
+  assert.equal(f.media.lists, 0, 'no device list at startup'); assert.deepEqual(f.media.watchers, [], 'no device-change watch at startup');
+  assert.equal(f.controller.useVoice().microphone, null, 'nothing is claimed about the microphone before it is looked for');
+  await f.controller.toggleDictation('terminal', 'session', assert.fail);
+  assert.equal(f.media.lists, 1); assert.deepEqual(f.media.watchers.map(([name]) => name), ['devicechange']);
+  assert.equal(f.controller.useVoice().microphone, true); assert.equal(f.controller.useVoice().recording, 'terminal'); assert.equal(f.opens, 1);
+  f.cancel(); await flush();
+  await f.controller.toggleDictation('terminal', 'session', assert.fail); f.cancel(); await flush();
+  assert.equal(f.media.lists, 1, 'later dictations reuse what was found'); assert.equal(f.media.watchers.length, 1);
+  f.media.watchers[0][1](); await flush(); assert.equal(f.media.lists, 2, 'a device change is followed once watched');
+});
+
+test('the voice shortcut is a first use too, and with no microphone it gives the missing-device message without opening one', async t => {
+  const f = voiceController(t, { devices: [] }); await flush();
+  assert.equal(f.media.lists, 0);
+  const terminal = { dataset: { terminalId: 'terminal', sessionId: 'session' }, getClientRects: () => [{}], getAttribute: () => 'Project' };
+  document.activeElement = { closest: selector => selector === '[data-terminal-id]' ? terminal : null };
+  const errors = [];
+  await f.controller.quickDictation(message => errors.push(message));
+  assert.deepEqual(errors, ['未检测到麦克风，请连接后重试。']); assert.equal(f.opens, 0);
+  assert.equal(f.media.lists, 2, 'the first look, then the miss looks again for next time as before');
+  assert.equal(f.controller.useVoice().microphone, false);
+});
 
 test('audio messages update only the meter, keeping every useVoice snapshot stable', async t => {
   const f = voiceController(t); await flush();
@@ -197,4 +223,11 @@ test('the shared microphone button retains icons and status, stops click propaga
   snapshot = { ...snapshot, recording: null, busy: 'native' };
   assert.match(renderToStaticMarkup(button(false)), /data-icon="spinner"/); assert.equal(button(false).props.title, '正在识别…');
   snapshot = { ...snapshot, busy: null, microphone: false }; assert.equal(button(false).props.title, '未检测到麦克风');
+  assert.match(renderToStaticMarkup(button(false)), /mic-missing/);
+  snapshot = { ...snapshot, microphone: null };
+  assert.equal(button(false).props.title, '点击或按 {key} 说话', 'before the first dictation the title says nothing about the microphone');
+  assert.doesNotMatch(renderToStaticMarkup(button(false)), /mic-missing|mic-connected|disabled/);
+  snapshot = { ...snapshot, model: { ready: false, phase: 'downloading', percent: 40 } }; assert.equal(button(false).props.title, '语音模型下载中 {percent}%');
+  snapshot = { ...snapshot, model: { ready: false, phase: 'missing' } }; assert.equal(button(false).props.title, '点击下载语音模型');
+  snapshot = { ...snapshot, microphone: true }; assert.equal(button(false).props.title, '麦克风已连接 · 点击下载语音模型');
 });

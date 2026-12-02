@@ -1,14 +1,41 @@
 const process = require('node:process');
+const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createLabWindow } = require('./window.cjs');
 const { registerLabIpc } = require('./ipc.cjs');
 const { translate } = require('../../i18n.cjs');
 const { claudeBackgroundEnvironment } = require('../../shared/claude-background.cjs');
+const MAX_CLEANUP_BYTES = 16 * 1024 * 1024;
+
+async function hasLabResidue(userData, files = fs) {
+  const directory = path.join(userData, 'lab');
+  let names;
+  try { names = await files.readdir(directory); }
+  catch (error) { return error.code !== 'ENOENT'; }
+  if (!names.length) return false;
+  if (names.includes('active')) return true;
+  if (names.includes('pending-cleanup.json')) {
+    try {
+      const file = path.join(directory, 'pending-cleanup.json');
+      const stat = await files.lstat(file);
+      if (!stat.isFile() || stat.size > MAX_CLEANUP_BYTES) return true;
+      const entries = JSON.parse(await files.readFile(file, 'utf8'));
+      if (!Array.isArray(entries) || entries.length > 0) return true;
+    } catch { return true; }
+  }
+  for (const folder of ['private', 'references']) {
+    if (!names.includes(folder)) continue;
+    try {
+      if ((await files.readdir(path.join(directory, folder))).length > 0) return true;
+    } catch (error) { if (error.code !== 'ENOENT') return true; }
+  }
+  return false;
+}
 
 function createLab({ app, userData = app.getPath('userData'), root = path.resolve(__dirname, '../../..'), getProjects, getSettings,
   getMainWindow, BrowserWindow, ipcMain, devUrl = null, getUiZoom, backgroundColor, records, helper = path.join(root, 'integration/dispatch.cjs'),
   t = (source, values) => translate(getSettings().language, source, values), platform = process.platform,
-  safeStorage, engine, engineFactory = options => {
+  safeStorage, engine, hasCleanupResidue = hasLabResidue, engineFactory = options => {
     const { LabEngine } = require('./engine.cjs');
     return new LabEngine({ ...options, prices: require('../dashboard/prices.json'),
       safeStorage: options.safeStorage ?? (process.versions.electron ? require('electron').safeStorage : undefined) });
@@ -42,7 +69,16 @@ function createLab({ app, userData = app.getPath('userData'), root = path.resolv
   };
   const schedule = () => {
     if (disposed || starter || initializing) return;
-    starter = setImmediate(() => { starter = null; void initialize().catch(() => {}); });
+    starter = setImmediate(() => {
+      starter = null;
+      if (disposed || initializing) return;
+      const check = hasCleanupResidue(userData);
+      if (check === true) { void initialize().catch(() => {}); return; }
+      if (check === false) return;
+      void Promise.resolve(check).then(needed => {
+        if (needed && !disposed && !initializing) void initialize().catch(() => {});
+      }, () => {});
+    });
     starter.unref?.();
   };
   const main = getMainWindow();
@@ -64,4 +100,4 @@ function createLab({ app, userData = app.getPath('userData'), root = path.resolv
   } };
 }
 
-module.exports = { createLab };
+module.exports = { createLab, hasLabResidue };

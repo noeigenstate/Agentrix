@@ -11,11 +11,12 @@ const { createLabWindow } = require('../electron/features/lab/window.cjs');
 const { buildMacMenuTemplate } = require('../electron/app/mac-menu.cjs');
 
 class Contents extends EventEmitter {
-  constructor() { super(); this.mainFrame = { url: 'agentrix://app/index.html' }; this.zoom = 1; this.messages = []; }
+  constructor() { super(); this.mainFrame = { url: 'agentrix://app/index.html' }; this.zoom = 1; this.messages = []; this.throttling = []; }
   setZoomMode(value) { this.zoomMode = value; }
   setZoomFactor(value) { this.zoom = value; }
   getZoomFactor() { return this.zoom; }
   setWindowOpenHandler(handler) { this.openHandler = handler; }
+  setBackgroundThrottling(allowed) { this.throttling.push(allowed); }
   send(...args) { this.messages.push(args); }
 }
 class Window extends EventEmitter {
@@ -78,7 +79,7 @@ test('importing and wiring the lab before the first window never loads the engin
   assert.equal(engineLoads, 0); assert.equal(storageReads, 0); assert.equal(ipcMain.handlers.size, 0);
 });
 
-async function mainStartup(t, engineFactory) {
+async function mainStartup(t, engineFactory, extra = {}) {
   const created = [], ipcMain = new Ipc(), noop = () => {};
   const context = { path, root: '/fixture/app', __dirname: '/fixture/app/electron', integrationDir: '/fixture/integration',
     app: { getPath: () => '/unused' }, process: { platform: 'darwin' }, minWidth: 820, minHeight: 560,
@@ -92,7 +93,7 @@ async function mainStartup(t, engineFactory) {
     macTitlebar: null, registerMacTitlebar: noop, send: noop, broadcast: noop, screen: {},
     windowZoom: null, registerWindowZoom: () => ({ percent: 100 }), dashboardWindow: null, createDashboard: noop,
     dashboard: {}, ipcMain, devUrl: null, labWindow: null,
-    createLab: options => createLab({ ...options, engineFactory }), registerWindowContents: noop,
+    createLab: options => createLab({ ...options, hasCleanupResidue: () => true, ...extra, engineFactory }), registerWindowContents: noop,
     registerWindowLifecycle: ({ window }) => window.once('ready-to-show', () => window.show()),
     Menu: { setApplicationMenu: noop }, clipboard: {}, previewResources: {}, pictureFrom: noop,
     quitting: false, requestQuit: noop, report: noop, updateIndicators: noop, attentionTimer: null, clearTimeout,
@@ -157,6 +158,18 @@ test('lab window has one sandboxed instance, its own preload and synchronized ap
   assert.deepEqual(own.webContents.openHandler({ url: 'https://example.test' }), { action: 'deny' });
   own.minimized = true; await lab.open(); assert.equal(own.minimized, false);
   assert.equal(main.focused, 0); own.close(); await lab.open(); assert.equal(created.length, 2);
+});
+
+test('lab window throttles when hidden or minimized and resumes when shown or restored', async t => {
+  const { lab, created } = fixture(t);
+  await lab.open();
+  const own = created[0];
+  own.webContents.throttling = [];
+  own.emit('hide');
+  own.emit('show');
+  own.emit('minimize');
+  own.emit('restore');
+  assert.deepEqual(own.webContents.throttling, [true, false, true, false]);
 });
 
 test('lab preload resolves to its own feature directory with both POSIX and Windows path rules', async () => {

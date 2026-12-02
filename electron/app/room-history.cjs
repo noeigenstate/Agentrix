@@ -210,6 +210,10 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
   }
   return {
     history, flush: journal.flush, ...createReadingPageCache(liveSession),
+    forgetTerminal(terminalId) {
+      for (const [id, entry] of cursors) if (entry.room?.terminalId === terminalId) cursors.delete(id);
+      journal.forgetTerminal(terminalId);
+    },
     context(projectId, terminalId) {
       const { active, project, room } = historyScope(projectId, terminalId), session = liveSession(terminalId);
       const segmentIds = room.segments.slice(room.segments.findLastIndex(segment => segment.reason === 'new-conversation') + 1).map(segment => segment.id);

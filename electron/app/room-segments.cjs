@@ -37,7 +37,7 @@ function createRoomSegments(userData, report) {
     const key = keyOf(projectId, terminalId);
     if (rooms.has(key)) return rooms.get(key);
     const file = path.join(directory, createHash('sha256').update(key).digest('hex') + '.jsonl');
-    const state = { file, segments: [], latest: null, previousLatest: null, revision: 0, pending: [] };
+    const state = { file, terminalId, segments: [], latest: null, previousLatest: null, revision: 0, pending: [] };
     try {
       // Every append starts on a new line, so a torn last append cannot swallow a later valid one.
       const seen = new Set();
@@ -75,8 +75,21 @@ function createRoomSegments(userData, report) {
     void persist(state);
   }
 
+  function forgetTerminal(terminalId) {
+    for (const [key, state] of [...rooms]) {
+      if (state.terminalId !== terminalId) continue;
+      state.latest = state.previousLatest = null;
+      const flushing = persist(state);
+      const drop = () => {
+        if (rooms.get(key) === state && !state.pending.length && !state.writing) rooms.delete(key);
+      };
+      if (flushing) void flushing.finally(drop);
+      else drop();
+    }
+  }
+
   return {
-    room, flush: () => Promise.all([...rooms.values()].map(persist)),
+    room, flush: () => Promise.all([...rooms.values()].map(persist)), forgetTerminal,
     observe(projectId, terminalId, to, at) {
       const state = room(projectId, terminalId), active = state.segments.at(-1);
       if (sameSegment(active, to) && (!to.providerSessionId || active.providerSessionId === to.providerSessionId)

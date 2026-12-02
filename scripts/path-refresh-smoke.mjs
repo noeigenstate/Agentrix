@@ -71,6 +71,8 @@ try {
   const neighborSession = (await state()).terminals[1].sessionId;
   await write(neighbor.id, "Write-Output 'NEIGHBOR_DRAFT_STAYS'");
   const splitSession = (await state()).terminals[0].sessionId;
+  // A split's tools take the pointer only while the split is hovered or holds focus, so move onto the split first.
+  await primary.hover();
   await primary.getByRole('button', { name: `重启 ${project.name} 终端 1`, exact: true }).click();
   await waitFor(async () => { const terminal = (await state()).terminals[0]; return terminal.sessionId !== splitSession && terminal.shellReady; }, 'split header restarts the terminal');
   await prove(project.id, 'split-header-restarted');

@@ -78,6 +78,35 @@ test('focus animation changes keep the workspace subscription and an older snaps
   assert.equal(callbacks.length, 1);
 });
 
+// A small card with no agent running shows the conversation with its message box (the lead start). Switching to it by keyboard lands where the
+// owner can type at once and does not expand it (focusing the box starts no CLI: tests/lead-start.test.cjs); only a card with no input it can
+// focus takes the focus itself.
+test('switching by keyboard to a card with no agent running focuses its message box, else the card', t => {
+  const { appView } = require('./helpers/app-view.cjs');
+  const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+  const node = (props = {}) => ({ getClientRects: () => [{}], focus() { if (!props.refuses) document.activeElement = this; }, ...props });
+  const card = box => node({ id: 'card', scrollIntoView() {}, querySelectorAll: selector => selector === '.reading-composer textarea' && box ? [box] : [] });
+  let keydown, page, expanded = 0;
+  const dom = {
+    activeElement: null, addEventListener: (type, listener) => { if (type === 'keydown') keydown = listener; },
+    querySelector: selector => selector === '[data-project-id="idle"]' ? page : null,
+  };
+  stubGlobals(t, { CSS: { escape: text => text } });
+  const project = { id: 'idle', name: 'Idle', terminals: [{ id: 'idle', sessionId: null, status: 'stopped' }] };
+  appView(t, { project, dom,
+    './app-commands': { handleAppShortcut: (_document, event, run) => run(event.action) },
+    './grid-navigation': { gridColumns: () => 1, gridNeighbor: () => 'idle' },
+    './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId: null, focus: () => { expanded++; } }) },
+  });
+  const press = box => { page = card(box); document.activeElement = null; keydown({ action: 'previousProject' }); return document.activeElement; };
+  const box = node({ id: 'lead start box' });
+  assert.equal(press(box), box, 'the message box takes the focus, ready for the first message');
+  assert.equal(press(node({ refuses: true }))?.id, 'card', 'a box that refuses focus leaves it to the card');
+  assert.equal(press(node({ getClientRects: () => [] }))?.id, 'card', 'a hidden box is passed over');
+  assert.equal(press(null)?.id, 'card', 'a card with nothing to type in takes the focus itself');
+  assert.equal(expanded, 0, 'switching never expands the small card');
+});
+
 test('a removed project with an open editor asks the navigation guard once across state pushes', async t => {
   const { appView } = require('./helpers/app-view.cjs');
   const project = { id: 'p', name: 'Live', terminals: [] };

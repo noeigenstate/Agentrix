@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
+import { stopToPlainTerminal } from './pane-shell.mjs';
 
 const require = createRequire(import.meta.url);
 const exec = promisify(execFile);
@@ -52,21 +53,16 @@ try {
   const { id: terminalId } = await terminal(); let shellSession;
   const shell = panel.locator(`[data-terminal-slot="${terminalId}"]`);
   await page.screenshot({ path: path.join(output, 'cmd-codex.png') });
-  const snapshot = await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId);
-  await page.evaluate(p => window.agentrix.nativeSession.stop(p.id, p.runtime), { id: terminalId, runtime: snapshot.value.runtimeSessionId });
-  await page.evaluate(id => window.agentrix.restartTerminal(id), terminalId);
-  await waitFor(async () => (await terminal()).shellReady, 'cmd ready for manual Codex');
+  // Restarting the pane would reopen this conversation; the cmd prompt comes from stopping it and starting the pane's shell.
+  await stopToPlainTerminal(page, project.id, 'cmd ready for manual Codex');
   // Codex has no terminal run: typed at the cmd prompt it asks the host for a native session, and its argument is the
   // first prompt. The host starts Codex as an app-server; the shell never runs it with the typed words.
   await page.evaluate(id => window.agentrix.writeTerminal(id, 'codex "中文参数"\r'), terminalId);
   await waitFor(async () => (await receipt())?.input === '中文参数' && (await terminal()).nativeMode === 'codex-app-server', 'manual Codex opens in native mode with its Chinese argument');
   assert.deepEqual((await receipt()).args, ['app-server', '--listen', 'stdio://']);
   assert.notEqual((await receipt()).threadId, sessionId, 'a typed codex starts its own conversation');
-  // Stopping it and opening the terminal again brings the cmd prompt back, which reports itself through its invisible marker.
-  const manual = await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId);
-  await page.evaluate(p => window.agentrix.nativeSession.stop(p.id, p.runtime), { id: terminalId, runtime: manual.value.runtimeSessionId });
-  await page.evaluate(id => window.agentrix.restartTerminal(id), terminalId);
-  await waitFor(async () => { const state = await terminal(); return !state.cliActive && state.shellReady; }, 'back at the cmd prompt after Codex stops');
+  // Stopping it and starting the pane's shell brings the cmd prompt back, which reports itself through its invisible marker.
+  await stopToPlainTerminal(page, project.id, 'back at the cmd prompt after Codex stops');
   shellSession = (await terminal()).sessionId;
   assert.equal(await page.locator('.focus-mode').count(), 0, 'exiting Codex keeps the project in the grid');
   await shell.waitFor({ state: 'hidden' });

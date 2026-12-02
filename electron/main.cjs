@@ -39,6 +39,7 @@ const { createHostInputs } = require('./features/native-session/host-inputs.cjs'
 const { createProjectAccounts } = require('./features/native-session/project-accounts.cjs');
 const { inspectClaudeExecutable, resolveClaudeExecutable } = require('./features/claude-sdk/executable.cjs');
 const { createLocator } = require('./features/claude-runtime/locator.cjs');
+const { createStoredPathReader } = require('./features/claude-runtime/path-env.cjs');
 const { recoveryWarnings, readJson: readNativeJson, writeJson: writeNativeJson } = require('./features/native-session/storage.cjs');
 const { netRequest, apiEnvironment, listModels } = require('./features/claude-sdk/index.cjs');
 const { adapters, adapterOf, adapterOfModel, bindNativeAdapters, legacyRestoreAgent, support } = require('./features/cli-adapters/registry.cjs');
@@ -127,8 +128,9 @@ const { macShell, linuxShell, shellEnvironment, zshEnvironment, bashArguments, w
 
 const { ClaudeAccountUsage, createClaudeReadSchedule } = require('./features/agents/claude-account-usage.cjs');
 const claudeSchedule = createClaudeReadSchedule();
+const storedPath = createStoredPathReader();
 const { codexLocator, codexExecutable, codexAccounts, projectAccounts } = createCodexServices({
-  createCodexLocator, scanDrives, fixedDrives, os, path, app, readNativeJson, writeNativeJson, CodexAccountUsage, adapterOf,
+  createCodexLocator: options => createCodexLocator({ storedPath, ...options }), scanDrives, fixedDrives, os, path, app, readNativeJson, writeNativeJson, CodexAccountUsage, adapterOf,
   createResetRpc, createProjectAccounts, readClaudeAccountCache, claudeSchedule, fetch: (url, options) => electronNet.fetch(url, options),
   get agents() { return agents; },
   get routing() { return routing; },
@@ -336,7 +338,7 @@ const powershellPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'Syste
 const cmdPath = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
 function send(channel, ...args) { if (window && !window.isDestroyed()) window.webContents.send(channel, ...args); }
 // One Claude Code locator for the terminal and the native path (claude-runtime/BOUNDARY.md).
-const claudeLocator = createLocator();
+const claudeLocator = createLocator({ storedPath });
 // A local terminal lead's Claude workers, each in a hidden terminal of its own, never in `sessions` (worker-terminals/BOUNDARY.md).
 const workerTerminals = createWorkerTerminals({ spawn: (file, args, options) => pty.spawn(file, args, options), send, cmdPath, powershellPath,
   screenMonitoring: true,

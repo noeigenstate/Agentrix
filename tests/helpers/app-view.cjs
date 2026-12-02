@@ -2,14 +2,15 @@ const { createContext } = require('react');
 const { hookHarness } = require('./hook-harness.cjs');
 const { elements, stubGlobals } = require('./renderer-fixtures.cjs');
 
-function appView(t, { project = { id: 'p', name: 'Fixture', terminals: [] }, bridge = {}, ...overrides } = {}) {
+// `dom`: what the test's page adds to the stand-in document (focus, queries, keydown listeners).
+function appView(t, { project = { id: 'p', name: 'Fixture', terminals: [] }, bridge = {}, dom = {}, ...overrides } = {}) {
   const noop = () => {};
   const SettingsDialog = () => null, AgentSidebar = () => null, ProjectExplorer = () => null;
   const listeners = new Map(), workspace = { projects: [project], settings: {} };
   const subscribe = () => noop, answer = async () => ({ ok: true });
   let view;
   stubGlobals(t, {
-    document: { addEventListener: noop, removeEventListener: noop },
+    document: { addEventListener: noop, removeEventListener: noop, ...dom },
     window: { addEventListener: (name, listener) => listeners.set(name, listener), removeEventListener: noop, agentrix: {
       onState(fn) { fn(workspace); return noop; },
       onFocusProject: subscribe, onError: subscribe, onUpdateState: subscribe, onAgents: subscribe,
@@ -29,7 +30,7 @@ function appView(t, { project = { id: 'p', name: 'Fixture', terminals: [] }, bri
     './i18n': { t: text => text, applyLanguage: noop }, './cli-names': { cliNames: () => 'Claude Code、Antigravity 或 Codex' }, './platform': {}, './shortcuts': { applyShortcuts: noop, shortcut: noop },
     './grid-navigation': { gridColumns: () => 1 }, './voice-input': {}, './UsageGuide': {}, './GuideTour': {},
     './AppMenu': { AppMenu: noop }, './native-style': { useNativeTitlebarStyle: noop }, './IconButton': { IconButton: noop },
-    './file-popup': { usePopup: noop }, './ProjectPanel': { ProjectPanel: noop },
+    './file-popup': { usePopup: noop }, './ProjectPanel': { ProjectCard: noop }, './keep-unchanged': require('../../src/shared/keep-unchanged.ts'),
     './SettingsDialog': { SettingsDialog }, './DecisionHome': {}, './decisions': { useDecisions: () => ({ decisions: [], snoozed: 0 }) },
     './app-commands': {}, './open-decision': {}, './DecisionCard': {}, ...overrides,
   });

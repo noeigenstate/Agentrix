@@ -94,6 +94,13 @@ class LabStore {
     });
     this.pending = operation.catch(() => {}); return operation;
   }
+  async markActive(active) {
+    await this.pending;
+    const file = path.join(this.directory, 'active');
+    if (!active) { await fs.rm(file, { force: true }); return; }
+    await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
+    await fs.writeFile(file, '1', { mode: 0o600 });
+  }
   async readAaKey(storage) {
     if (!storage) return null;
     try {

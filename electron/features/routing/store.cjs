@@ -2,7 +2,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
-const { monitorActivity } = require('../../codex-activity.cjs');
 const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
 const { adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
@@ -98,6 +97,70 @@ function migrateOptions(file, report) {
     if (error.code !== 'ENOENT') report(error);
     return error.code === 'ENOENT' || error instanceof SyntaxError ? {} : null;
   }
+}
+
+const WATCHED_ROUTING_POLL_MS = 30_000;
+const FALLBACK_ROUTING_POLL_MS = 2_000;
+const ROUTING_WATCH_DEBOUNCE_MS = 25;
+
+function watchRoutingRoot(root, onChange) {
+  let stopped = false, pollTimer = null, soonTimer = null, pending = null, queued = null;
+  let fsWatcher = null, watchedFolder = null, last = '';
+  const schedule = () => {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    if (stopped) return;
+    pollTimer = setTimeout(poll, fsWatcher ? WATCHED_ROUTING_POLL_MS : FALLBACK_ROUTING_POLL_MS);
+    pollTimer.unref?.();
+  };
+  const closeWatcher = () => {
+    fsWatcher?.close();
+    fsWatcher = null;
+    watchedFolder = null;
+  };
+  const follow = folder => {
+    if (stopped || !folder) { closeWatcher(); return; }
+    if (folder === watchedFolder && fsWatcher) return;
+    closeWatcher();
+    let target = folder;
+    try { target = fs.realpathSync.native(folder); } catch {}
+    try {
+      const handle = fs.watch(target, { persistent: false, recursive: false }, () => {
+        if (stopped || soonTimer) return;
+        soonTimer = setTimeout(() => { soonTimer = null; void poll(); }, ROUTING_WATCH_DEBOUNCE_MS);
+        soonTimer.unref?.();
+      });
+      handle.on?.('error', () => {
+        if (fsWatcher !== handle) return;
+        closeWatcher();
+        if (!stopped && !pending) schedule();
+      });
+      fsWatcher = handle;
+      watchedFolder = folder;
+    } catch { closeWatcher(); }
+  };
+  const poll = () => {
+    if (stopped) return Promise.resolve(null);
+    if (pending) return queued ||= pending.then(() => { queued = null; return poll(); });
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    let folder = null;
+    pending = Promise.resolve().then(() => routingWatch(root)).then(state => {
+      if (stopped || !state) return null;
+      folder = state.folder;
+      const snapshot = JSON.stringify(state);
+      if (snapshot !== last) { last = snapshot; onChange(state); }
+      return state;
+    }).catch(() => null).finally(() => {
+      pending = null;
+      if (stopped) return;
+      follow(folder);
+      schedule();
+    });
+    return pending;
+  };
+  void poll();
+  return { poll, stop() { stopped = true; clearTimeout(pollTimer); clearTimeout(soonTimer); closeWatcher(); } };
 }
 
 class RoutingStore {
@@ -639,7 +702,7 @@ class RoutingStore {
       // Publishing a seed can synchronously re-enter this scan and install the watcher.
       if (this.routingWatchers.has(root)) continue;
       let signature = routingWatch(root).signature, timer;
-      const watcher = monitorActivity(() => routingWatch(root), state => {
+      const watcher = watchRoutingRoot(root, state => {
         if (signature === state.signature) return;
         signature = state.signature;
         clearTimeout(timer);
@@ -648,7 +711,7 @@ class RoutingStore {
           try { this.routingChanged(); } catch (error) { this.report(error); }
         }, 300);
         timer.unref?.();
-      }, { interval: 2000, recursive: false, watch: () => routingWatch(root).folder });
+      });
       this.routingWatchers.set(root, {
         poll: watcher.poll,
         accept(next) { signature = next; clearTimeout(timer); },

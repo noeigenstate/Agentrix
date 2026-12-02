@@ -948,3 +948,12 @@ test('the worker terminal copies only a selection, never reads the clipboard, an
     assert.deepEqual(old, [true], 'an older preload without the worker terminal bridge is the same as none');
   } finally { if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow); else delete globalThis.window; }
 }));
+
+test('a running view counts its time each second; a finished or lost one holds no clock', () => zh(() => {
+  const live = [];
+  const loader = makeLoader({ '../reading/ConversationFeed': feedStub, '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: hookApi,
+    '../../shared/useNow': { useNow: (initial, on) => { live.push(on); return 126_000; } }, './subagent-splits.ts': { ...splits(), useSubagentFeed: () => state } });
+  let state;
+  for (state of [ok({}), ok({ state: 'done', endedAt: 120_000 }), ok({}, 'gone')]) loader('features/agents/SubagentPane.tsx').SubagentPane(paneProps());
+  assert.deepEqual(live, [true, false, false]);
+}));

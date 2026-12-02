@@ -20,6 +20,11 @@ const short = value => text(value).replace(/\s+/g, ' ').trim().slice(0, 240);
 const enabled = value => value === true || value === 'true';
 const REMOTE_ID = /^[A-Za-z0-9_-]{1,100}$/, REMOTE_FOLLOWS = 16;
 const RECENT_KEEP = 10, RECENT_AGE_MS = 30 * 60 * 1000;
+const FINISHED_ID_LIMIT = 4096, META_CACHE_LIMIT = 1024, POLL_CACHE_LIMIT = 1024;
+const rememberFinished = (set, id) => {
+  set.add(id);
+  if (set.size > FINISHED_ID_LIMIT) set.delete(set.values().next().value);
+};
 const TOOL_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const CALL_FILE_LIMIT = 256 * 1024;
 const UNKNOWN_PLANNER = Object.freeze({ kind: 'planner', agent: null, model: null });
@@ -242,7 +247,7 @@ class AgentCalls {
       for (const [id, target] of this.aliases) if (ids.includes(target)) this.aliases.set(id, call.id);
       if (recorded) {
         call.recorded = true;
-        for (const id of ids) { this.finishedIds.add(id); this.finishedIds.add(accountingId(call, id)); }
+        for (const id of ids) { rememberFinished(this.finishedIds, id); rememberFinished(this.finishedIds, accountingId(call, id)); }
       }
       if (call.done) this.hideAfterEnd(call);
       this.feeds.update(call);
@@ -443,6 +448,8 @@ class AgentCalls {
     const call = this.calls.get(event.id);
     if (event.type === 'dispatch-declared') {
       if (call || this.finishedIds.has(event.id)) return false;
+      this.forgetHeld();
+      if (this.calls.size >= 1024) return false;
       const next = { id: `dispatch:${event.id}`, key: event.id, dispatch: true, sourceAgent: event.agent, agent: dispatchLabel(event.agent),
         model: 'unreported', effort: null, fast: null, requestedModel: event.requested.model, requested: event.requested,
         planner: event.planner || UNKNOWN_PLANNER, kind: taskKind(event), meeting: event.meeting ?? null,
@@ -492,7 +499,7 @@ class AgentCalls {
     }
     if (event.type !== 'dispatch-end') return false;
     clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.awaiting;
-    this.finishedIds.add(event.id);
+    rememberFinished(this.finishedIds, event.id);
     call.done = true; call.finishedAt = event.endedAt; call.completedAt = this.now();
     try { this.finished(call, event); } catch {}
     call.model = event.model; call.effort = event.effort; call.fast = event.fast;
@@ -566,7 +573,7 @@ class AgentCalls {
     call.recorded = true;
     const id = accountingId(call);
     if (!call.recordable || this.finishedIds.has(id)) return;
-    this.finishedIds.add(id);
+    rememberFinished(this.finishedIds, id);
     const rate = call.rate?.samples > 0 && !call.rate.partial ? call.rate : null;
     const event = { id, source: 'subagent', model: call.meter?.model || call.resultModel || 'unreported',
       effort: call.effort ?? null, fast: call.fast ?? null, endedAt: time(call.finishedAt),
@@ -590,6 +597,7 @@ class AgentCalls {
         const task = block.input?.bash_id || block.input?.task_id || block.input?.shell_id;
         if (typeof block.id === 'string' && typeof task === 'string' && task) {
           const target = [...this.calls.values()].find(call => call.backgroundTaskId === task || call.agentId === task);
+          if (!this.polls.has(block.id) && this.polls.size >= POLL_CACHE_LIMIT) this.polls.delete(this.polls.keys().next().value);
           this.polls.set(block.id, { task, stop: ['TaskStop', 'KillShell'].includes(block.name), at, generation: target ? target.generation || 0 : null });
         }
         continue;
@@ -855,6 +863,7 @@ class AgentCalls {
         } catch { continue; }
         finally { await file?.close(); }
         if (this.calls !== calls) return;
+        if (!this.meta.has(filename) && this.meta.size >= META_CACHE_LIMIT) this.meta.delete(this.meta.keys().next().value);
         this.meta.set(filename, entry);
       }
       const id = entry.value?.toolUseId;
