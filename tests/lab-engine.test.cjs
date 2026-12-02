@@ -128,7 +128,7 @@ function fakeDispatchModule(settingsFile, helperFormat) {
         model, role, out, brief: value('--brief'), secret: env.AGENTRIX_BOOTSTRAP,
       }) },
     });
-    let output = '', errors = '';
+    let output = '', errors = '', gateTimer = null;
     child.stdin.end();
     child.stderr.setEncoding('utf8'); child.stderr.on('data', chunk => { errors += chunk; });
     child.stdout.setEncoding('utf8');
@@ -142,12 +142,24 @@ function fakeDispatchModule(settingsFile, helperFormat) {
         if (message.kind === 'proof') process.stderr.write('[lab-fixture-proof] ' + JSON.stringify(message.proof) + '\n');
         if (message.kind === 'orphan') {
           process.stderr.write('[lab-fixture-orphan] ' + message.pid + '\n');
-          if (env.LAB_FAKE_LIVE_COST) void send({ type: 'dispatch-rate', id,
-            reportedCostUsd: Number(env.LAB_FAKE_LIVE_COST), outputTokens: 100, activeMs: 1000 });
+          if (env.LAB_FAKE_LIVE_COST) {
+            const report = () => void send({ type: 'dispatch-rate', id,
+              reportedCostUsd: Number(env.LAB_FAKE_LIVE_COST), outputTokens: 100, activeMs: 1000 });
+            if (!env.LAB_FAKE_LIVE_GATE || fs.existsSync(env.LAB_FAKE_LIVE_GATE)) report();
+            else {
+              clearInterval(gateTimer);
+              gateTimer = setInterval(() => {
+                if (!fs.existsSync(env.LAB_FAKE_LIVE_GATE)) return;
+                clearInterval(gateTimer); gateTimer = null; report();
+              }, 10);
+            }
+          }
         }
       }
     });
-    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject); child.once('close', resolve);
+    }).finally(() => clearInterval(gateTimer));
     if (code !== 0) { process.stderr.write(errors); return code || 1; }
     if (env.LAB_FAKE_PARTIAL) {
       const missing = randomUUID();
@@ -853,15 +865,18 @@ isolatedTest('normal dispatch completion sweeps a nohup grandchild before gradin
 });
 
 isolatedTest('live authenticated spending stops the run and charges its known cost floor', async t => {
-  const f = await fixture(t);
-  Object.assign(f.engine.env, { LAB_FAKE_HANG: 'yes', LAB_FAKE_LIVE_COST: '2' });
-  await f.engine.start({ ...f.input, budgetUsd: 1 }); await f.engine.active.done;
+  const f = await fixture(t), gate = path.join(f.directory, 'live-cost.go');
+  Object.assign(f.engine.env, { LAB_FAKE_HANG: 'yes', LAB_FAKE_LIVE_COST: '2', LAB_FAKE_LIVE_GATE: gate });
+  await f.engine.start({ ...f.input, budgetUsd: 1 });
+  const done = f.engine.active.done;
+  const pid = await orphanPid(f);
+  await fs.writeFile(gate, 'go');
+  await done;
   const experiment = (await f.engine.list())[0];
   assert.equal(experiment.state, 'stopped');
   assert.deepEqual(experiment.runs.map(run => run.state), ['stopped', 'stopped']);
   assert.equal(experiment.runs[0].costUsd, null); assert.equal(experiment.spentUsd, 2);
   assert.match(experiment.runs[0].error, /预算/);
-  const pid = await orphanPid(f);
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
 

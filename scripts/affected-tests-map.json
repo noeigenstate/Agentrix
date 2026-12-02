@@ -683,7 +683,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "3721d242e89d9e1c842db197294aa5663e49e0a5f5d98c7c0468f4182ebf5f11",
+      "digest": "f3d5d3b557a375199e7b77949d8ffe7e9ca81558bc7abd05133791964c374c6c",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -722,7 +722,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "c939137270b3474a1850a2f887f80b350d0896418fdb5750a2edf0ec1ae6ed59",
+      "digest": "7741990cee6362fba643ae420cf9de1c420435fdb9ce0a4f51dd70223746d17d",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -734,7 +734,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "10dd438d9dd5fbc8c54be21d90a5b1b20302b96bd4dd1ee716e19f5d841a2dd2",
+      "digest": "efb6c27f9883971c6660ea6206768bd16727917d3a2d55fb4e5117cbe6860ba4",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

@@ -21,7 +21,9 @@ test('effort and fast follow capabilities and orchestrator takes each native pro
   rejected(seat('gpt-next', 'high', 'true'), 'fast-not-allowed');
   for (const model of ['gpt-6.1-sol', 'opus', 'gemini-3.8-flash']) assert.deepEqual(cleanSeat(seat(model), 'orchestrator'), seat(model));
   assert.equal(cleanSeat(seat('opus', 'max')).effort, 'max');
-  assert.equal(cleanSeat(seat('gpt-next', 'xhigh', true)).fast, true);
+  rejected(seat('gpt-next', 'xhigh', true), 'fast-not-allowed');
+  assert.equal(cleanSeat(seat('gpt-next', 'xhigh', true), 'developer', [{ model: 'gpt-next', efforts: ['xhigh'], fast: true }]).fast, true);
+  assert.equal(cleanSeat(seat('gpt-next', 'xhigh', true), 'developer', null, true).fast, true);
 });
 
 test('normalization drops unknown seats and fields without mutating its input', () => {
@@ -111,4 +113,16 @@ test('seat reads and refreshes carry the last local Claude fast refusal in condu
   }
   reason = null;
   assert.deepEqual(handlers.get('routing:seats')('local'), seatsInfo('local'));
+});
+
+test('Codex defaults enable fast only when the selected catalog model declares fast support, and connectionSpec stays off', () => {
+  const unsupported = catalog({ codex: true }, [{ model: 'gpt-6.2-sol', efforts: ['high'], fast: false }]);
+  assert.deepEqual(defaultsFor({ codex: true }, unsupported, ['orchestrator', 'developer']), {
+    orchestrator: seat('gpt-6.2-sol', 'high'), developer: seat('gpt-6.2-sol', 'high'),
+  });
+  assert.deepEqual(leadOptions({}, 'codex', { codex: true }, unsupported), seat('gpt-6.2-sol', 'high'));
+  assert.equal(defaultsFor({ codex: true }, [], ['developer']).developer.fast, undefined);
+  const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
+  const inputs = createHostInputs({ store: { projects: [{ id: 'p', kind: 'local', path: process.cwd() }] } });
+  assert.equal(inputs.connectionSpec('p').fast, false);
 });

@@ -1,13 +1,10 @@
-/* The room's live items in the conversation's own rail: the lead's message sends a role, the role at work is one light line, a question stands out without
-   a popup, a run that ended is the role's own message with one quiet line of facts, the roles' talk one folded line. */
+/* The room's live items in the conversation's own rail: the role at work is one light line, a question stands out without a popup, a run that ended is
+   the role's own message with one quiet line of facts, the roles' talk one folded line. */
 .room-live { display: flex; flex-direction: column; min-width: 0; }
-/* A small card shows only the newest role in progress, and of it only the role's line: not the lead's message, the role's words or its question. */
+/* A small card shows only the newest role in progress, and of it only the role's line: not the role's words or its question. */
 .project-panel:not(.is-focused) .room-live:not(.is-current) { display: none; }
-.project-panel:not(.is-focused) .room-live.is-run > .reading-step:not(:last-child),
 .project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question) { display: none; }
 
-/* The lead's message that sends a role: "@后端 任务标题", the @ marked as in the owner's bubbles. */
-.room-order { margin: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .room-run-said { margin: 0; color: var(--text-1); }
 
 /* A role at work: a dot, "正在处理 任务标题 · 跑检查" and its clock, borderless; a click opens the member window on the run. */
@@ -36,6 +33,10 @@
 
 .room-handback { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .room-handback-summary { min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
+/* A handback goes to the lead: "@总指挥" hangs before its words, marked as the members' @ is in a message (.reading-room-mark). */
+.room-handback-to { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.room-handback-to > .reading-room-to { flex: none; }
+.room-handback-to > :is(.reading-markdown, .reading-plain) { flex: 1; min-width: 0; margin: 0; }
 .room-handback-facts { margin: 0; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .room-handback-facts .has-failed { color: var(--danger); }
 

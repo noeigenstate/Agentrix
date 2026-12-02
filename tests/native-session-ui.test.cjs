@@ -463,6 +463,25 @@ test('events fold into one conversation: deltas stream, a completed snapshot rep
   assert.deepEqual([bare.path, bare.error, bare.session.reason], [null, null, null], 'nothing is invented');
 });
 
+test('Codex running the normal tier after fast was asked for is told gently once per live notice; a replay is no news, and /status says fast is off', () => {
+  const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream({ provider: 'codex', transport: 'codex-app-server' });
+  const routing = (reason, fast) => ({ declared: { model: 'gpt-6.2-sol', effort: 'high', fast: true }, effective: { model: 'gpt-6.2-sol', effort: 'high', fast }, observed: { model: null, effort: null, fast: null }, reason });
+  const started = applyEvents(emptyModel(), [ev('routing.updated', routing(null, true))]).model;
+  assert.equal(started.fastFallback, null, 'a fast session that runs fast says nothing');
+  const fell = applyEvents(started, [ev('routing.updated', routing('fast_unsupported', false))]).model;
+  assert.deepEqual([fell.fastFallback, fell.model], [2, 'gpt-6.2-sol'], 'the live notice is kept by its sequence, and the model stays');
+  assert.equal(applyEvents(fell, [ev('routing.updated', routing(null, false))]).model.fastFallback, 2, 'a later plain update neither repeats nor clears it');
+  const replayed = applyEvents(emptyModel(), [ev('routing.updated', routing('fast_unsupported', false), { replay: true })]).model;
+  assert.equal(replayed.fastFallback, null, 'a replayed fallback is not told again');
+
+  const { NativeToast, fastFallbackText } = load('features/native-session/NativeToast.tsx');
+  assert.equal(fastFallbackText(), '当前模型或账号不支持快速模式，已自动按普通模式运行');
+  const toast = renderToStaticMarkup(React.createElement(NativeToast, { text: fastFallbackText() }));
+  assert.match(toast, /role="status"/); assert.doesNotMatch(toast, /false|true|fast_unsupported/);
+  const { codexPanel } = load('features/native-session/panel-codex.ts');
+  assert.deepEqual(codexPanel(statusLocal({ session: { ...statusLocal().session, fast: false } }), NOW).groups[1].rows[2], { label: '快速模式', value: '关' }, '/status shows the fast main says is in effect');
+});
+
 test('a gap stops the fold and asks for a snapshot; another session or connection epoch is dropped and asked about once', () => {
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
   const model = applyEvents(emptyModel(), [ev('session.state', { state: 'idle' })]).model;
@@ -996,7 +1015,7 @@ function sessionView(events, bridge, base = {}) {
     './action-text': { actionText: tool => `${tool.kind}:${tool.target}` }, './ConversationFeed': feed, './feed-parts': parts,
     // The @ list draws each member's mark.
     './Timeline': { AgentMark() {} },
-    './native-entries.ts': load('features/native-session/native-entries.ts'), './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast }, './panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
+    './native-entries.ts': load('features/native-session/native-entries.ts'), './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast, fastFallbackText: () => '快速模式不可用' },'./panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
     './native-store.ts': { dismissNative: id => dismissed.push(id), refreshNativeSession: id => refreshed.push(id), nativeItem: (terminal, id) => entry.model.items[id], nativeShown: () => true, useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, resolveSwitch: terminal => terminal },
     './native-composer.ts': load('features/native-session/native-composer.ts'),
     './native-notices.ts': load('features/native-session/native-notices.ts'),
@@ -3187,6 +3206,26 @@ test('what a setting was changed to is a note of two seconds in the place of the
     await typeIn(view, '/effort max'); keyIn(view, 'Enter'); await settle(); view.tree(); assert.equal(view.toasts().length, 1);
     view.type('/context'); view.press(); await settle(); view.tree();
     assert.deepEqual([view.toasts(), view.panel().state.state], [[], 'ready'], 'a panel and a note are never both there');
+  } finally { view.done(); }
+});
+
+test('a live notice that fast is unsupported is a note of two seconds, once per sequence; a replayed one or the same sequence again pops nothing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const codex = { provider: 'codex', transport: 'codex-app-server' };
+  const routing = (ev, extra = {}) => ev('routing.updated', { declared: { fast: true }, effective: { model: 'gpt-6.2-sol', fast: false }, observed: {}, reason: 'fast_unsupported' }, extra);
+  const view = sessionView(ev => [...idle(ev), routing(ev, { replay: true })], {}, codex), ev = view.ev;
+  try {
+    view.tree(); view.tree(); assert.deepEqual(view.toasts(), [], 'a replayed fallback is old news');
+    const live = [...idle(ev), routing(ev)];
+    view.show(live); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), ['快速模式不可用'], 'the live notice is told');
+    t.mock.timers.tick(1999); view.tree(); assert.deepEqual(view.toasts(), ['快速模式不可用'], 'still there just before two seconds');
+    t.mock.timers.tick(1); view.tree(); assert.deepEqual(view.toasts(), [], 'gone at two seconds');
+    const later = [...live, ev('session.state', { state: 'idle', reason: null })];
+    view.show(later); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), [], 'the same sequence is not told again');
+    view.show([...later, routing(ev)]); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), ['快速模式不可用'], 'a newer live notice is told');
   } finally { view.done(); }
 });
 

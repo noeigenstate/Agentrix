@@ -188,3 +188,85 @@ test('Codex /new takes the current seat and rejects option updates on a retired 
   assert.equal(handlers['native:run-options']('t', second.runtimeSessionId, { effort: 'high' }).code, 'routing-owned');
   assert.throws(() => handlers['native:run-options']('t', second.runtimeSessionId, { cwd: 'untrusted' }));
 });
+
+test('applyRouting syncs an idle Codex thread, refreshes /status, tolerates 0.166 errors and handles default fallback', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-apply-routing-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let serial = 0;
+  const makeSession = (onUpdate) => {
+    const wire = [], events = [], threadId = `live-thread-${++serial}`;
+    const child = new EventEmitter();
+    Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), remote: true, exitCode: null, signalCode: null });
+    child.kill = () => { child.exitCode = 0; queueMicrotask(() => { child.emit('exit', 0); child.emit('close', 0); }); };
+    const write = value => child.stdout.write(JSON.stringify(value) + '\n');
+    let buffer = '';
+    child.stdin.on('data', chunk => {
+      buffer += chunk; let end;
+      while ((end = buffer.indexOf('\n')) >= 0) {
+        const message = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
+        if (message.id === undefined) continue;
+        wire.push(message); const p = message.params || {}, method = message.method;
+        if (['thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt'].includes(method) && !p.threadId) { write({ id: message.id, error: { code: -32602 } }); continue; }
+        if (method === 'thread/settings/update') { onUpdate(message, write); continue; }
+        let result = {};
+        if (method === 'initialize') result = { userAgent: 'codex/0.173.0' };
+        else if (method === 'thread/start') {
+          result = { thread: { id: threadId, status: { type: 'idle' } }, cwd: root, model: p.model,
+            reasoningEffort: p.config?.model_reasoning_effort || 'high', serviceTier: p.serviceTier === 'fast' ? 'priority' : p.serviceTier,
+            sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never', approvalsReviewer: 'user' };
+        }
+        else if (method === 'account/read') result = { account: null, requiresOpenaiAuth: true };
+        else if (method === 'account/rateLimits/read') result = { rateLimits: { limitId: 'codex', primary: null, secondary: null }, rateLimitsByLimitId: {} };
+        else if (method === 'turn/start') {
+          write({ id: message.id, result: { turn: { id: 't1', status: 'inProgress', items: [] } } });
+          write({ method: 'turn/started', params: { threadId: p.threadId, turn: { id: 't1' } } });
+          queueMicrotask(() => write({ method: 'turn/completed', params: { threadId: p.threadId, turn: { id: 't1', status: 'completed', items: [] } } }));
+          continue;
+        }
+        write({ id: message.id, result });
+      }
+    });
+    const factory = createCodexRuntime({ resolveExecutable: async () => 'unused', spawnProcess: () => child });
+    const session = factory.create({ owner: 'gui', projectId: 'p', terminalId: 't', cwd: root, model: 'model-a', effort: 'high', fast: true, env: { CODEX_HOME: root } }, e => events.push(e));
+    t.after(() => session.close());
+    return { session, wire, events, threadId };
+  };
+
+  // 1) Live sync on 0.173 updates thread settings, routing.updated and /status; server fallback to default downgrades fast.
+  let mode = 'accept';
+  const live = makeSession((message, write) => {
+    const p = message.params;
+    const tier = mode === 'downgrade' ? 'default' : p.serviceTier === 'fast' ? 'priority' : p.serviceTier;
+    write({ method: 'thread/settings/updated', params: { threadId: p.threadId, threadSettings: { model: p.model, effort: p.effort, serviceTier: tier } } });
+    write({ id: message.id, result: {} });
+  });
+  await live.session.start();
+  assert.equal((await live.session.send({ clientMessageId: 's0', text: '/status' })).local.session.fast, true);
+  await live.session.applyRouting({ model: 'model-b', effort: 'medium', fast: false });
+  assert.deepEqual(live.wire.findLast(row => row.method === 'thread/settings/update').params,
+    { threadId: live.threadId, model: 'model-b', effort: 'medium', serviceTier: 'default' });
+  const s1 = (await live.session.send({ clientMessageId: 's1', text: '/status' })).local.session;
+  assert.deepEqual([s1.model, s1.effort, s1.fast], ['model-b', 'medium', false]);
+
+  mode = 'downgrade';
+  const downgraded = await live.session.applyRouting({ model: 'model-b', effort: 'medium', fast: true });
+  assert.equal(downgraded.fast, false);
+  const lastRouting = live.events.findLast(row => row.type === 'routing.updated').payload;
+  assert.deepEqual([lastRouting.declared.fast, lastRouting.effective.fast, lastRouting.reason], [true, false, 'fast_unsupported']);
+  assert.equal((await live.session.send({ clientMessageId: 's2', text: '/status' })).local.session.fast, false);
+  await live.session.send({ clientMessageId: 'turn-after-downgrade', text: 'hello' }); await tick();
+  assert.equal(live.wire.findLast(row => row.method === 'turn/start').params.serviceTier, 'default');
+
+  // 2) Codex 0.166 returning -32601 or -32602 is tolerated without closing the session; next turn/start uses updated spec.
+  for (const code of [-32601, -32602]) {
+    const legacy = makeSession((message, write) => write({ id: message.id, error: { code, message: 'Method not found' } }));
+    await legacy.session.start();
+    const updated = await legacy.session.applyRouting({ model: 'model-b', effort: 'low', fast: false });
+    assert.deepEqual([updated.model, updated.effort, updated.fast], ['model-b', 'low', false]);
+    assert.equal(legacy.session.snapshot().state, 'idle');
+    assert.equal((await legacy.session.send({ clientMessageId: 'st', text: '/status' })).local.session.fast, false);
+    await legacy.session.send({ clientMessageId: 't-next', text: 'next' }); await tick();
+    const turn = legacy.wire.findLast(row => row.method === 'turn/start').params;
+    assert.deepEqual([turn.model, turn.effort, turn.serviceTier], ['model-b', 'low', 'default']);
+  }
+});

@@ -13,9 +13,10 @@
 .team-member-main:focus-visible, .team-room:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .team-member-avatar, .team-room-avatar { position: relative; grid-row: 1 / span 2; display: flex; align-items: center; justify-content: center;
   width: 36px; height: 36px; border: 1px solid var(--divider); border-radius: 50%; background: var(--bg-card); color: var(--text-2); }
-.team-member-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border: 2px solid var(--bg-sidebar); border-radius: 50%; background: var(--text-3); }
-.team-member.is-awaiting .team-member-dot { background: var(--warning); }
-.team-member.is-working .team-member-dot { background: var(--running); }
+/* State lights, like traffic lights: green while all is well (idle, handed back), amber while it works or waits for the owner, red only on a
+   failure. Red is kept for failures alone, so a normal handback or a start never reads as an error. */
+.team-member-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border: 2px solid var(--bg-sidebar); border-radius: 50%; background: var(--success); }
+.team-member.is-awaiting .team-member-dot, .team-member.is-working .team-member-dot { background: var(--warning); }
 .team-member.is-failed .team-member-dot { background: var(--danger); }
 .team-member-line { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 20px; }
 .team-member-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; }
@@ -24,7 +25,9 @@
 .team-member-tag { border: 1px solid var(--divider); }
 .team-member-indicator { flex: none; margin-left: auto; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .team-member-badge { padding: 0 6px; border: 1px solid var(--warning); border-radius: 8px; color: var(--warning); font-weight: 600; }
-.team-member-unread { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+/* A fresh reply the owner has not opened: green like a normal handback, red only when that reply is a failure. */
+.team-member-unread { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+.team-member.is-failed .team-member-unread { background: var(--danger); }
 .team-member-preview { grid-column: 2; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font-size: 13px; line-height: 18px; }
 .team-member.is-failed .team-member-preview { color: var(--danger); }
 

@@ -347,3 +347,16 @@ test('an asynchronous spawn failure without a pid preserves its error and skips 
   error => error.code === 'ENOENT');
   assert.equal(stopped, false);
 });
+
+test('catalog fast capability merges serviceTiers and additionalSpeedTiers without treating empty arrays as authoritative', () => {
+  const withEmptyLegacy = modelRow({ model: 'gpt-6.2-sol', additionalSpeedTiers: [], serviceTiers: [{ id: 'priority' }] });
+  assert.equal(withEmptyLegacy.fast, true); assert.equal(withEmptyLegacy.fastReason, undefined);
+  const withEmptyModern = modelRow({ model: 'gpt-6.2-sol', additionalSpeedTiers: ['fast'], serviceTiers: [] });
+  assert.equal(withEmptyModern.fast, true); assert.equal(withEmptyModern.fastReason, undefined);
+  const unsupported = modelRow({ model: 'gpt-6.2-sol', additionalSpeedTiers: [], serviceTiers: [] });
+  assert.equal(unsupported.fast, false); assert.equal(unsupported.fastReason, 'unsupported');
+  const flexOnly = modelRow({ model: 'gpt-6.2-sol', serviceTiers: [{ id: 'flex' }] });
+  assert.equal(flexOnly.fast, false); assert.equal(flexOnly.fastReason, 'unsupported');
+  const unknown = modelRow({ model: 'gpt-6.2-sol' });
+  assert.equal(unknown.fast, false); assert.equal(unknown.fastReason, 'unknown');
+});

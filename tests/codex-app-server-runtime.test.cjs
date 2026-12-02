@@ -505,3 +505,120 @@ test('a Codex that exits or is stopped while starting is described by its exit a
     assert.doesNotMatch(message, internal);
   }
 });
+
+test('Codex thread/start downgrades silent default fallback and retries once on serviceTier RPC rejection', async t => {
+  const cwd = os.tmpdir();
+  let serial = 0;
+  const runCase = async ({ rejectCode, rejectMessage, returnTier }) => {
+    const starts = [], turns = [], events = [], threadId = `fast-thread-${++serial}`;
+    const child = memoryServer(({ id, method, params }, send) => {
+      if (method === 'initialize') send({ id, result: { userAgent: 'codex/0.173.0' } });
+      else if (['thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt'].includes(method) && !params?.threadId) {
+        send({ id, error: { code: -32602, message: 'Required threadId' } });
+      } else if (method === 'thread/start') {
+        starts.push(params.serviceTier);
+        if (rejectCode && params.serviceTier === 'fast') {
+          send({ id, error: { code: rejectCode, message: rejectMessage } });
+          return;
+        }
+        send({ id, result: { thread: { id: threadId }, cwd, model: params.model, reasoningEffort: 'high',
+          serviceTier: returnTier ?? params.serviceTier, sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never', approvalsReviewer: 'user' } });
+      } else if (method === 'turn/start') {
+        turns.push(params.serviceTier);
+        const turn = { id: 'turn-1', status: 'inProgress', items: [] };
+        send({ id, result: { turn } });
+        send({ method: 'turn/started', params: { turn } });
+        send({ method: 'turn/completed', params: { turn: { ...turn, status: 'completed' } } });
+      } else send({ id, result: {} });
+    });
+    const factory = createCodexRuntime({ resolveExecutable: async () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
+    const session = factory.create({ owner: 'gui', cwd, model: 'gpt-6.2-sol', effort: 'high', fast: true, env: {} }, event => events.push(event));
+    t.after(() => session.close());
+    return { session, starts, turns, events };
+  };
+
+  // Silent fallback: server answers serviceTier: 'default' on thread/start.
+  const silent = await runCase({ returnTier: 'default' });
+  await silent.session.start();
+  const silentRouting = silent.events.find(event => event.type === 'routing.updated').payload;
+  assert.deepEqual([silentRouting.declared.fast, silentRouting.effective.fast, silentRouting.reason], [true, false, 'fast_unsupported']);
+  await silent.session.send({ clientMessageId: 'm1', text: 'hello' });
+  assert.deepEqual(silent.turns, ['default']);
+
+  // RPC -32600 / -32602 serviceTier rejection retries once with 'default' and never exposes raw server text.
+  for (const [code, message] of [[-32600, 'Invalid request: unknown variant `fast` secret'], [-32602, 'Unsupported serviceTier fast for model']]) {
+    const retried = await runCase({ rejectCode: code, rejectMessage: message });
+    await retried.session.start();
+    assert.deepEqual(retried.starts, ['fast', 'default']);
+    const routing = retried.events.find(event => event.type === 'routing.updated').payload;
+    assert.deepEqual([routing.declared.fast, routing.effective.fast, routing.reason], [true, false, 'fast_unsupported']);
+    assert.equal(JSON.stringify(retried.events).includes(message), false);
+    await retried.session.send({ clientMessageId: 'm2', text: 'hello' });
+    assert.deepEqual(retried.turns, ['default']);
+  }
+
+  // Unrelated -32600 error does not retry thread/start.
+  const unrelated = await runCase({ rejectCode: -32600, rejectMessage: 'Invalid request: bad model' });
+  await assert.rejects(unrelated.session.start(), { code: -32600 });
+  assert.deepEqual(unrelated.starts, ['fast']);
+});
+
+test('Codex treats explicit serviceTier: null as fast_unsupported while leaving omitted serviceTier untouched', async t => {
+  const cwd = os.tmpdir();
+  let serial = 0;
+  const openSession = async ({ startTier, settingsTier, fast = true }) => {
+    const turns = [], events = [], threadId = `null-tier-${++serial}`;
+    const child = memoryServer(({ id, method, params }, send) => {
+      if (method === 'initialize') send({ id, result: { userAgent: 'codex/0.173.0' } });
+      else if (['thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt'].includes(method) && !params?.threadId) {
+        send({ id, error: { code: -32602, message: 'Required threadId' } });
+      } else if (method === 'thread/start') {
+        const result = { thread: { id: threadId }, cwd, model: params.model, reasoningEffort: 'high',
+          sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never', approvalsReviewer: 'user' };
+        if (startTier !== 'omit') result.serviceTier = startTier;
+        send({ id, result });
+      } else if (method === 'thread/settings/update') {
+        const threadSettings = { model: params.model, effort: params.effort };
+        if (settingsTier !== 'omit') threadSettings.serviceTier = settingsTier;
+        send({ method: 'thread/settings/updated', params: { threadId, threadSettings } });
+        send({ id, result: {} });
+      } else if (method === 'turn/start') {
+        turns.push(params.serviceTier);
+        const turn = { id: `turn-${turns.length}`, status: 'inProgress', items: [] };
+        send({ id, result: { turn } });
+        send({ method: 'turn/started', params: { turn } });
+        send({ method: 'turn/completed', params: { turn: { ...turn, status: 'completed' } } });
+      } else send({ id, result: {} });
+    });
+    const factory = createCodexRuntime({ resolveExecutable: async () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
+    const session = factory.create({ owner: 'gui', cwd, model: 'gpt-6.2-sol', effort: 'high', fast, env: {} }, event => events.push(event));
+    t.after(() => session.close());
+    await session.start();
+    return { session, turns, events };
+  };
+
+  // Explicit serviceTier: null on thread/start downgrades fast and switches subsequent turns to default.
+  const startedNull = await openSession({ startTier: null });
+  const startRouting = startedNull.events.findLast(event => event.type === 'routing.updated').payload;
+  assert.deepEqual([startRouting.declared.fast, startRouting.effective.fast, startRouting.reason], [true, false, 'fast_unsupported']);
+  await startedNull.session.send({ clientMessageId: 'n1', text: 'hello' });
+  assert.deepEqual(startedNull.turns, ['default']);
+
+  // Explicit serviceTier: null on thread/settings/updated also downgrades fast.
+  const updatedNull = await openSession({ startTier: 'default', settingsTier: null, fast: false });
+  await updatedNull.session.applyRouting({ model: 'gpt-6.2-sol', effort: 'high', fast: true });
+  const updateRouting = updatedNull.events.findLast(event => event.type === 'routing.updated').payload;
+  assert.deepEqual([updateRouting.declared.fast, updateRouting.effective.fast, updateRouting.reason], [true, false, 'fast_unsupported']);
+  await updatedNull.session.send({ clientMessageId: 'n2', text: 'hello' });
+  assert.deepEqual(updatedNull.turns, ['default']);
+
+  // Omitted serviceTier key (older protocol) never false-triggers downgrade on start or settings update.
+  const omitted = await openSession({ startTier: 'omit', settingsTier: 'omit' });
+  const startOmit = omitted.events.findLast(event => event.type === 'routing.updated').payload;
+  assert.deepEqual([startOmit.declared.fast, startOmit.effective.fast, startOmit.reason], [true, null, null]);
+  await omitted.session.applyRouting({ model: 'gpt-6.2-sol', effort: 'high', fast: true });
+  const updateOmit = omitted.events.findLast(event => event.type === 'routing.updated').payload;
+  assert.deepEqual([updateOmit.declared.fast, updateOmit.effective.fast, updateOmit.reason], [true, null, null]);
+  await omitted.session.send({ clientMessageId: 'n3', text: 'hello' });
+  assert.deepEqual(omitted.turns, ['fast']);
+});

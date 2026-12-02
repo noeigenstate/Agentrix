@@ -26,6 +26,8 @@ function startOf(entries: readonly ConversationEntry[]) {
   for (let index = entries.length - 1; index >= 0; index--) if (opensRound(entries, index)) return index;
   return -1;
 }
+// When the newest round began (the message that opened it), or null before any round: what the lead sends a role from that moment is this round's.
+export const roundStartAt = (entries: readonly ConversationEntry[]) => { const start = startOf(entries); return start >= 0 ? entries[start].at : null; };
 // Whether the agent's turn is still open at the end: the newest entry is the agent's, or a message main sent that joined its round.
 export const turnOpen = (entries: readonly ConversationEntry[]) => {
   const last = entries.length - 1;

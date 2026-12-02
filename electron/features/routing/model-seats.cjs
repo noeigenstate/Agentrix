@@ -14,13 +14,13 @@ function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchest
   if (!object(raw) || !validModel(raw.model)) fail('invalid-model', seat, 'Expected a valid model id of at most 160 characters.');
   const { manifest } = adapterOfModel(raw.model);
   if (isLead && !canLead(manifest)) fail('invalid-model', seat, 'This CLI is available only for dispatched roles.');
-  const { id: agent, models: { efforts, fastDefault } } = manifest;
+  const { id: agent, models: { efforts } } = manifest;
   const model = canonicalModelId(raw.model);
   const row = models?.find(row => row.model === model);
   if (typeof raw.effort !== 'string' || !EFFORT.test(raw.effort) || !stored && !(row?.efforts || efforts).includes(raw.effort)) {
     fail('invalid-effort', seat, unsupportedEffort(agent));
   }
-  if (raw.fast !== undefined && (typeof raw.fast !== 'boolean' || !stored && raw.fast && !(row ? row.fast : fastDefault))) {
+  if (raw.fast !== undefined && (typeof raw.fast !== 'boolean' || !stored && raw.fast && !(row ? row.fast : false))) {
     fail('fast-not-allowed', seat, 'Fast mode is unavailable for this model.');
   }
   const ultracode = allowsUltracode(model, isLead);
@@ -85,7 +85,8 @@ function providerDefault({ id, models: { fallback, preferred, fastDefault } }, r
       bestVersion = version;
     }
   }
-  return { ...high(model), ...(fastDefault && { fast: true }) };
+  const row = rows.find(item => item.model === model);
+  return { ...high(model), ...(fastDefault && row?.fast === true && { fast: true }) };
 }
 
 function defaultsFor(installed, models = [], seatIds = TEAM_ROLES) {

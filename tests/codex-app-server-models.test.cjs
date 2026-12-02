@@ -20,8 +20,12 @@ test('live Codex models preserve efforts, default effort and priority capability
       else if (['thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt'].includes(method)) error = { code: -32602, message: 'Missing identifiers' };
       else if (method === 'thread/start') result = { thread: { id: 'catalog-thread', turns: [] }, cwd: params.cwd,
         sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never', approvalsReviewer: 'user' };
-      else if (method === 'model/list') result = { data: [{ model: 'gpt-6.2-sol', displayName: 'New Sol',
-        supportedReasoningEfforts: [{ reasoningEffort: 'ultra' }], defaultReasoningEffort: 'ultra', isDefault: true, serviceTiers: [{ id: 'priority' }] }] };
+      else if (method === 'model/list') result = { data: [
+        { model: 'gpt-6.2-sol', displayName: 'New Sol', supportedReasoningEfforts: [{ reasoningEffort: 'ultra' }],
+          defaultReasoningEffort: 'ultra', isDefault: true, additionalSpeedTiers: [], serviceTiers: [{ id: 'priority' }] },
+        { model: 'gpt-6.2-plain', displayName: 'Plain', additionalSpeedTiers: [], serviceTiers: [] },
+        { model: 'gpt-6.2-unknown', displayName: 'Unknown' },
+      ] };
       queueMicrotask(() => child.stdout.write(JSON.stringify({ id, ...(error ? { error } : { result }) }) + '\n'));
     }
     done();
@@ -29,6 +33,15 @@ test('live Codex models preserve efforts, default effort and priority capability
   const runtime = createCodexRuntime({ resolveExecutable: async () => 'injected-only', spawnProcess: () => child, optionsHome: root }).create({
     runtimeSessionId: 'catalog-runtime', cwd: root, env: { PATH: '', CODEX_HOME: path.join(root, 'cli-home') }, owner: 'gui' }, () => {});
   t.after(() => runtime.close());
-  await runtime.start(); const [row] = await runtime.models();
-  assert.deepEqual(row.efforts, ['ultra']); assert.equal(row.defaultEffort, 'ultra'); assert.equal(row.isDefault, true); assert.equal(row.fast, true);
+  await runtime.start(); const [sol, plain, unknown] = await runtime.models();
+  const { modelRow } = require('../electron/features/routing/model-catalog.cjs');
+  assert.deepEqual(sol.efforts, ['ultra']); assert.equal(sol.defaultEffort, 'ultra'); assert.equal(sol.isDefault, true);
+  assert.equal(sol.fast, true); assert.equal(sol.fastReason, undefined);
+  assert.equal(plain.fast, false); assert.equal(plain.fastReason, 'unsupported');
+  assert.equal(unknown.fast, false); assert.equal(unknown.fastReason, 'unknown');
+  for (const row of [sol, plain, unknown]) {
+    const normalized = modelRow(row);
+    assert.equal(normalized.fast, row.fast);
+    assert.equal(normalized.fastReason, row.fastReason);
+  }
 });

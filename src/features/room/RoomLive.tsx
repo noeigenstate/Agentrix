@@ -1,10 +1,10 @@
-// The room's live items drawn in the current conversation, between its turns by time (ConversationFeed's `inserts`): the lead's dispatch as a group chat
-// message "@角色 任务标题", a role at work as one light line with its phase and clock, its question with the way to answer it, a run that ended as the
-// role's own message (its name opens the member window on that run), its answer to the owner under the quote of what it answers, the owner's words to a
-// role, and the roles' talk folded to one line. A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands a
-// project or writes to a terminal.
+// The room's live items drawn in the current conversation, between its turns by time (ConversationFeed's `inserts`): a role at work as one light line
+// with its phase and clock under the role's name (the lead's own words say it sent the role), its question with the way to answer it, a run that ended as
+// the role's own message (its name opens the member window on that run), its answer to the owner under the quote of what it answers, the owner's words
+// to a role, and the roles' talk folded to one line. A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands
+// a project or writes to a terminal.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
-import { At, CaretDown, CaretUp, ChatsCircle, Robot } from '@phosphor-icons/react';
+import { CaretDown, CaretUp, ChatsCircle, Robot } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { RoomAgentSpeaker } from '../../shared/room-types';
 import type { Phase } from '../../shared/types';
@@ -32,7 +32,9 @@ const PHASES: Record<Phase, string> = { learn: '了解情况', research: '查资
 const verified = (speaker: RoomAgentSpeaker | null) => speaker?.modelVerified && speaker.model ? speaker.model : null;
 const nameOf = (team: Team, seat: string | null | undefined, speaker?: RoomAgentSpeaker | null) =>
   roleName(team.names, seat ?? speaker?.seatId ?? undefined, t) ?? speaker?.seatName ?? seat ?? t('角色');
-const markOf = (speaker: RoomAgentSpeaker | null, fallback: ReactNode) => speaker?.agent ? <AgentMark agent={speaker.agent} model={verified(speaker)} /> : fallback;
+// The lead by its seat's name in the team (总指挥 / Orchestrator), as the history's switch line names it.
+const leadOf = (team: Team) => roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
+const markOf =(speaker: RoomAgentSpeaker | null, fallback: ReactNode) => speaker?.agent ? <AgentMark agent={speaker.agent} model={verified(speaker)} /> : fallback;
 const Dot = () => <i className="room-dot" aria-hidden="true">·</i>;
 
 // The member window (src/features/agents, which listens for this event) opens on one run of a role; its focus goes back to the button that opened it.
@@ -87,24 +89,24 @@ function Facts({ item }: { item: RunItem }) {
   return facts.length > 0 && <p className="room-handback-facts">{facts.map((fact, index) => <span key={index}>{index > 0 && <Dot />}{fact}</span>)}</p>;
 }
 
-// A handback (Markdown) is shown whole (the summary is main's opening of the answer, 600 characters at most). The pictures, pages and videos it names
-// show as cards under the summary, so a role's picture is seen without opening a link.
-function Handback({ item, name, projectId, onError }: { item: RunItem; name: string } & Omit<Props, 'terminalId'>) {
-  const { summary } = item.handback!.block, named = useMemo(() => replyFiles(summary), [summary]);
-  return <div className="room-handback">
-    {summary && <Message id={`${item.key}:handback`} className="room-handback-summary" text={summary} who={name} onError={onError}>
-      <Markdown text={summary} ownerAsk={item.handback!.mentionsOwner} /></Message>}
-    {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet />}
-  </div>;
+// A handback goes to the lead: its words open with the lead's mark ("@总指挥"), drawn as the marks of a message to the room are. A summary whose own
+// words already open with it (by the team's name or the built-in one, in either language) keeps one mark: its own is taken off the words.
+const escaped = (word: string) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function withoutLeadMark(summary: string, lead: string) {
+  const names = [...new Set([lead, t('总指挥'), '总指挥', 'Orchestrator'])].sort((a, b) => b.length - a.length).map(escaped).join('|');
+  return summary.replace(new RegExp(`^\\s*@(?:${names})(?=[\\s:：,，]|$)[\\s:：,，]*`, 'i'), '');
 }
 
-// The lead's message that sends the role: "@后端 任务标题", in the lead's name, as a group chat reads.
-function Order({ item, name, team }: { item: RunItem; name: string; team: Team }) {
-  const lead = item.lead, model = verified(lead), dispatch = item.dispatch!;
-  return <TimelineStep at={dispatch.startedAt} kind="agent" agent={lead?.agent} who={lead ? nameOf(team, lead.seatId, lead) : t('总指挥')}
-    detail={model && modelName(model)} mark={markOf(lead, <At size={16} />)}>
-    <p className="room-order"><RoomTo names={[name]} /> {dispatch.title}</p>
-  </TimelineStep>;
+// A handback (Markdown) is shown whole (the summary is main's opening of the answer, 600 characters at most), the lead's mark hanging before it. The
+// pictures, pages and videos it names show as cards under the summary, so a role's picture is seen without opening a link.
+function Handback({ item, name, lead, projectId, onError }: { item: RunItem; name: string; lead: string } & Omit<Props, 'terminalId'>) {
+  const { summary } = item.handback!.block, named = useMemo(() => replyFiles(summary), [summary]);
+  const words = useMemo(() => withoutLeadMark(summary, lead), [summary, lead]);
+  return <div className="room-handback">
+    {summary && <Message id={`${item.key}:handback`} className="room-handback-summary" text={words} who={name} onError={onError}>
+      <div className="room-handback-to"><RoomTo names={[lead]} /><Markdown text={words} ownerAsk={item.handback!.mentionsOwner} /></div></Message>}
+    {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet />}
+  </div>;
 }
 
 // The head of a role's own message, drawn whole in the step's status slot so the role's name is a button: it opens the member window on this run, its
@@ -118,19 +120,19 @@ function RoleHead({ item, name, model, projectId }: { item: RunItem; name: strin
   </>;
 }
 
-// A run as two messages: the lead sends the role, then the role's line while it works (its question under it), or its own message once the run ended.
+// A run as one message under the role's name: its line while it works (its question under it), or its own message once the run ended. The lead's
+// sending is its own words in its conversation, so the room draws no second "@角色 任务" for it.
 function RunEntry({ item, projectId, onError }: { item: RunItem } & Omit<Props, 'terminalId'>) {
   const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
   const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) };
   return <>
-    {dispatch && <Order item={item} name={name} team={team} />}
     {going ? <TimelineStep {...step} who={name} detail={model && modelName(model)} state="running">
       {dispatch && <RunLine item={item} dispatch={dispatch} projectId={projectId} />}
       {item.question && <Question item={item} name={name} projectId={projectId} onError={onError} />}
     </TimelineStep>
       : <TimelineStep {...step} status={<RoleHead item={item} name={name} model={model} projectId={projectId} />} state={dispatch?.state === 'failed' ? 'failed' : null}>
-        {item.handback ? <Handback item={item} name={name} projectId={projectId} onError={onError} /> : words && <p className="room-run-said">{t(words)}</p>}
+        {item.handback ? <Handback item={item} name={name} lead={leadOf(team)} projectId={projectId} onError={onError} /> : words && <p className="room-run-said">{t(words)}</p>}
         <Facts item={item} />
       </TimelineStep>}
   </>;
@@ -191,8 +193,10 @@ export function useRoomInserts(projectId: string, terminalId: string, onError: (
   const sent = useSyncExternalStore(watchRoomSent, () => roomSent(terminalId), () => roomSent(terminalId));
   const above = useSyncExternalStore(subscribeShown, () => historyShown(projectId, terminalId), () => historyShown(projectId, terminalId));
   report.current = onError;
-  return useMemo(() => withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at,
+  return useMemo(() => withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
     keep: item.kind === 'run' && !!item.dispatch && IN_PROGRESS.has(item.dispatch.state),
+    // A run the lead sent goes under the lead's words that sent it, and waits while the lead still works unless it waits on the owner (placeInserts).
+    ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
     node: <RoomLiveItem item={item} projectId={projectId} onError={message => report.current(message)} /> })), sent, above),
   [items, sent, above, projectId, terminalId]);
 }

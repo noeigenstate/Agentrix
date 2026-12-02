@@ -8,7 +8,8 @@
 //   turn.completed  status, error, terminalReason, message, durationMs, costUsdMicros, costEstimated, tokens (how the provider says the turn ended)
 //   error  code, message, willRetry     switch.updated  a SwitchState (the whole payload)     limits.updated  providerStatus, notice { code, message, resetsAtMs }
 //   context.compacting  active     context.compacted  trigger, preTokens, postTokens     item.dropped  bytes  (the last two become a line of the conversation: native-notices.ts)
-//   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under)
+//   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under), reason ('fast_unsupported':
+//                    fast was asked for and Codex runs the normal tier instead)
 // turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs).
 // usage.updated is not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
 // the provider's own notice that a limit was reached is kept, to be said in the conversation.
@@ -42,6 +43,8 @@ export type NativeModel = {
   compacting: boolean;
   // The model routing last said speaks (null until it says), which the items begun after it keep.
   model: string | null;
+  // The sequence of the last live notice that fast was asked for and the session runs without it (null until one): the view tells it once per sequence.
+  fastFallback: number | null;
   // The session's earlier events main keeps out of the snapshot's tail: whether there are any, the cursor that asks for the page before, and that ask.
   history: NativeHistory;
 };
@@ -51,7 +54,7 @@ const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: fa
 export const emptyModel = (): NativeModel => ({
   identity: null, lastSequence: null, refused: [], session: null, turn: { running: false, status: null, error: null, end: null },
   order: [], items: {}, requests: [], receipts: {}, path: null, error: null,
-  limits: null, switchState: null, compacting: false, model: null, history: NO_HISTORY,
+  limits: null, switchState: null, compacting: false, model: null, fastFallback: null, history: NO_HISTORY,
 });
 
 const SEND_STATES = new Set(['starting', 'idle', 'running', 'waiting']);
@@ -144,7 +147,11 @@ function handle(draft: NativeModel, event: AgentEvent) {
       break;
     }
     // The same reading as the usage meter's (electron/features/native-session/agent-usage.cjs): what was observed, else what is in effect.
-    case 'routing.updated': draft.model = text(object(payload.observed).model) ?? text(object(payload.effective).model) ?? draft.model; break;
+    case 'routing.updated':
+      draft.model = text(object(payload.observed).model) ?? text(object(payload.effective).model) ?? draft.model;
+      // A replayed fallback is old news: it is not told again.
+      if (payload.reason === 'fast_unsupported' && !event.replay) draft.fastFallback = event.sequence;
+      break;
     case 'context.compacting': draft.compacting = payload.active === true && !event.replay; break;
     case 'context.compacted':
       draft.compacting = false;

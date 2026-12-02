@@ -44,6 +44,8 @@ const handback = (runId, seat, minute, summary = '已完成按钮。') => entry(
   { kind: 'handback', runId, summary, changedFiles: 3, checks: { passed: 5, failed: 1 }, needsDecision: 0 });
 const talk = (id, from, to, minute, answer = null) => entry(`s:room:talk:${id}`, minute, from, { kind: 'role-talk', askId: id, from, to, question: '接口叫什么？', answer });
 const fe = role('frontend', 'run-f'), be = role('backend', 'run-b');
+// A handback goes to the lead: "@总指挥" (the team's name for it) hangs before its words as a message's @ marks do, once even when the role wrote it.
+const toLead = '<span class="reading-room-to"><span class="reading-room-mark">@总指挥</span></span>';
 const kinds = items => items.map(item => [item.kind, item.key]);
 
 test('a repeated id updates the entry it names, and a packet for another pane or of the wrong shape changes nothing', () => {
@@ -107,17 +109,16 @@ const steps = markup => [...markup.matchAll(/reading-step-label[^"]*"(?: title="
   .map(match => [match[1], match[2] ?? null]);
 const drawRun = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
 
-test('a dispatch reads as a group chat: 总指挥 says "@后端 任务", then 后端’s line at work reads "正在处理 任务" with its clock, and no state button', () => {
+test('a dispatch is no second "@后端 任务" bubble from 总指挥: only 后端’s line at work reads "正在处理 任务" with its clock, and no state button', () => {
   const sent = role('backend', 'run-b', 'gemini', 'gemini-4-neon');
   const [item] = live.liveItems([dispatch('run-b', 'backend', 'running', 1, { speaker: sent })]);
   assert.equal(item.speaker, sent, 'the role sent speaks from the first second');
   const card = drawRun(item);
-  assert.deepEqual(steps(card).map(([who]) => who), ['总指挥', '后端']);
-  assert.match(steps(card)[1][1], /gemini-4-neon|Gemini 4 Neon/i, 'the role’s own verified model');
-  assert.match(card, /<p class="room-order"><span class="reading-room-to"><span class="reading-room-mark">@后端<\/span><\/span> backend 的任务<\/p>/);
+  assert.deepEqual(steps(card).map(([who]) => who), ['后端'], 'the lead’s own words say it sent the role; the room draws no message in its name');
+  assert.match(steps(card)[0][1], /gemini-4-neon|Gemini 4 Neon/i, 'the role’s own verified model');
+  assert.doesNotMatch(card, /room-order|reading-room-mark|总指挥/, 'no synthetic "@后端 任务" bubble');
   const [order, answer] = card.split('reading-step-label">后端');
-  assert.doesNotMatch(order, /正在处理|收到/, 'the lead’s message holds no state');
-  assert.match(order, /<div class="reading-step is-agent is-claude is-latest">/, 'no running node on the lead');
+  assert.doesNotMatch(order, /reading-step-label/, 'nothing is said before the role’s own line');
   const line = ['<button type="button" class="room-run-line" title="查看进度"><i class="room-run-dot is-running" aria-hidden="true"></i>',
     '<span class="room-run-what"><span class="room-run-state">正在处理</span> backend 的任务</span><time class="room-run-clock">9:00</time></button>'].join('');
   assert.ok(answer.includes(line), 'one borderless line: the dot, what it is doing and its clock');
@@ -134,7 +135,7 @@ test('the role’s line, question and own message stay under its name; a run tha
     'waiting: the line says so with no clock, the question under it');
   assert.doesNotMatch(waiting, /room-run-clock|收到，开始处理。/);
   const back = drawRun(live.liveItems([dispatch('run-b', 'backend', 'done', 1, { speaker: sent, endedAt: at(4) }), handback('run-b', 'backend', 4)])[0]);
-  assert.deepEqual(steps(back), [['总指挥', 'Opus 5.5'], ['后端', 'GPT-6.2-Sol']], 'the role’s message keeps its name and model in its head');
+  assert.deepEqual(steps(back), [['后端', 'GPT-6.2-Sol']], 'the role’s message keeps its name and model in its head');
   assert.match(back, new RegExp('<div class="reading-step-head"><button type="button" class="reading-step-label room-who" title="查看过程">后端</button>'
     + '<span class="reading-step-model"[^>]*>[^<]*</span><time [^>]*>22:04</time></div>'), 'its name is a button in the head, then its model and time');
   assert.match(back.split('room-who')[1], /已完成按钮。.*改动 3 个文件.*检查通过 5 失败 1.*用时 3:00/s);
@@ -145,7 +146,7 @@ test('the role’s line, question and own message stay under its name; a run tha
     assert.equal(/reading-step is-agent is-codex is-failed/.test(ended), state === 'failed', `${state}: only a failed run marks its node`);
   }
   const old = drawRun(live.liveItems([dispatch('run-b', 'backend', 'running')])[0]);
-  assert.deepEqual(steps(old), [['总指挥', 'Opus 5.5'], ['后端', null]], 'an older record without the role is named by its seat, with no model');
+  assert.deepEqual(steps(old), [['后端', null]], 'an older record without the role is named by its seat, with no model');
   assert.match(old, /data-icon="Robot"/);
 });
 
@@ -176,7 +177,7 @@ test('a handback, a question and the roles’ talk are laid out as Markdown, nev
   const md = text => `<div class="md">${text.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>`;
   const draw = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
   const back = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, summary)])[0]);
-  const summaryCard = text => `<div data-reading-entry="run:run-f:handback" class="room-handback-summary">${md(text)}</div>`;
+  const summaryCard = text => `<div data-reading-entry="run:run-f:handback" class="room-handback-summary"><div class="room-handback-to">${toLead}${md(text)}</div></div>`;
   assert.ok(back.includes(summaryCard(summary)), 'the summary goes to Markdown whole, not folded');
   assert.doesNotMatch(back, /<p[^>]*>## 前端改动摘要/, 'no raw heading in a paragraph');
   const short = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '**已完成**')])[0]);
@@ -188,6 +189,31 @@ test('a handback, a question and the roles’ talk are laid out as Markdown, nev
   const css = readCss('src/features/room/room-live.css');
   assert.ok(!css.blocks.some(block => block.selectors.some(name => name.includes('.room-handback-summary.is-folded'))), 'no fold rule is left for the handback');
   assertRule(css, '.room-talk-line', { display: 'flex' });
+});
+
+test('a handback opens with the lead’s @ mark by the team’s name, never twice when its words already open with it', () => {
+  const draw = (summary, seats = team) => {
+    const saved = team; team = seats;
+    try { return html(React.createElement(view.RoomLiveItem, { item: live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, summary)])[0],
+      projectId: 'p', terminalId: 't', onError() {} })); } finally { team = saved; }
+  };
+  const marks = card => (card.match(/@总指挥|@Orchestrator|@指挥官/g) ?? []).length;
+  const plain = draw('按钮已完成。');
+  assert.ok(plain.includes(`<div class="room-handback-to">${toLead}<div class="md">按钮已完成。</div></div>`), 'the mark hangs before the words');
+  assert.equal(marks(plain), 1);
+  for (const own of ['@总指挥 按钮已完成。', '  @总指挥：按钮已完成。', '@Orchestrator, 按钮已完成。']) {
+    const card = draw(own);
+    assert.equal(marks(card), 1, `${own}: one mark`);
+    assert.ok(card.includes(`${toLead}<div class="md">按钮已完成。</div>`), `${own}: its own mark is taken off the words`);
+  }
+  assert.ok(draw('@总指挥们 按钮已完成。').includes('<div class="md">@总指挥们 按钮已完成。</div>'), 'another word that only begins the same stays');
+  const renamed = { ...team, names: new Map([...team.names, ['lead', { name: '指挥官', custom: true }]]) };
+  const custom = draw('@指挥官 按钮已完成。', renamed);
+  assert.ok(custom.includes('<span class="reading-room-mark">@指挥官</span></span><div class="md">按钮已完成。</div>'), 'a renamed lead is marked by its name, once');
+  assert.equal(marks(custom), 1);
+  const css = readCss('src/features/room/room-live.css');
+  assertRule(css, '.room-handback-to', { display: 'flex', 'align-items': 'baseline' });
+  assertRule(css, '.room-handback-to > .reading-room-to', { flex: 'none' });
 });
 
 test('the roles’ talk, once its 展开 button is pressed, lays each question and answer out as Markdown; a question not yet answered says so', () => {
@@ -292,7 +318,7 @@ test('a role’s handback, question, answer and talk are quoted the way the lead
   spied('src/shared/i18n.ts').applyLanguage('zh');
   const spiedView = spied('src/features/room/RoomLive.tsx'), spiedFeed = spied('src/features/reading/ConversationFeed.tsx');
   const quote = { disabled: null, pick: (who, text) => picked.push([who, text]) };
-  const items = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '按钮已完成。'),
+  const items = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '@总指挥 按钮已完成。'),
     dispatch('run-b', 'backend', 'waiting', 2), question('run-b', 'backend', 3),
     entry('s:room:reply:r1', 7, fe, { kind: 'text', text: '用主色。' }),
     talk('a1', fe, be, 8, '叫 room.send'), { ...talk('a2', fe, be, 9), mentionsOwner: true }]);
@@ -326,6 +352,81 @@ test('the conversation takes the room’s items between its turns by time, befor
     React.createElement(ConversationFeed, { entries: feedEntries, agent: 'claude', projectId: 'p', live: false, onError() {}, inserts: [marker('older', 2), marker('newer', 7)] })));
   assert.doesNotMatch(earlier, />older</, 'an item older than the shown part waits with the earlier pages');
   assert.match(earlier, />newer</);
+});
+
+// The lead's round as the owner saw it go wrong: the role's run was recorded (22:01) before the lead's words that sent it reached its conversation
+// (22:03), so the run came first and the lead's words were drawn above it later, with the working line caught between them.
+const startRole = (id, minute, runId, seat = 'frontend') => ({ id, at: at(minute), role: 'tool', tool: { kind: 'mcp', tool: 'mcp__agentrix__start_role', target: seat, done: true,
+  failed: false, role: { call: 'start_role', seat, title: `${seat} 的任务` }, output: JSON.stringify({ id: runId, seat, state: 'running' }) } });
+const said = (id, minute, text, role = 'assistant') => ({ id, at: at(minute), role, text, ...(role === 'user' ? { sender: { kind: 'owner' } } : { model: 'claude-opus-5-5' }) });
+const runInsert = (runId, dispatchedMinute, minute, extra = {}) => ({ key: `run:${runId}`, at: at(minute), runId, dispatchedAt: at(dispatchedMinute), keep: true, room: true,
+  node: React.createElement('p', { className: 'inserted' }, runId), ...extra });
+const ordered = (entries, inserts, patch = {}, pattern) => {
+  const html = renderToStaticMarkup(React.createElement(ConversationDecorations.Provider, { value: { ...decorations, anchor: undefined, ...patch } },
+    React.createElement(ConversationFeed, { entries, agent: 'claude', projectId: 'p', live: !!patch.running, onError() {}, inserts },
+      React.createElement('p', { className: 'after-feed' }, 'pending'))));
+  return { html, order: [...html.matchAll(pattern)].map(match => match[0].replace(/[<>]/g, '')) };
+};
+
+test('a run the lead sends in its round waits while the lead still works, then comes under the lead’s words that sent it', () => {
+  const entries = [said('u1', 0, '做一个按钮', 'user'), said('a1', 3, '我派前端去做。'), startRole('t1', 3, 'run-f')];
+  const words = /做一个按钮|我派前端去做|>run-f<|正在思考|pending/g, status = React.createElement('p', null, '正在思考');
+  const working = ordered(entries, [runInsert('run-f', 1, 1)], { running: true, status }, words);
+  assert.deepEqual(working.order, ['做一个按钮', '我派前端去做', '正在思考', 'pending'], 'while the lead works its new run is not drawn yet');
+  const done = ordered(entries, [runInsert('run-f', 1, 1)], { running: false }, words);
+  assert.deepEqual(done.order, ['做一个按钮', '我派前端去做', 'run-f', 'pending'], 'once it stops, the run comes under the words that sent it');
+});
+
+test('a run recorded before the lead’s words that sent it, by a replay or a race, is never drawn above them', () => {
+  const words = /做一个按钮|我派前端去做|>run-[a-z]+<|进展如何|还在做/g;
+  const plain = [said('u1', 0, '做一个按钮', 'user'), said('a1', 3, '我派前端去做。'), said('u2', 5, '进展如何？', 'user'), said('a2', 6, '还在做。')];
+  assert.deepEqual(ordered(plain, [runInsert('run-f', 1, 1)], {}, words).order, ['做一个按钮', '我派前端去做', 'run-f', '进展如何', '还在做'],
+    'no start_role on record: the turn opened before it was sent is the one that sent it');
+  const started = [plain[0], plain[1], startRole('t1', 3, 'run-s'), ...plain.slice(2)];
+  const skewed = { ...runInsert('run-s', -1, -1) };
+  assert.deepEqual(ordered(started, [skewed], {}, words).order, ['做一个按钮', '我派前端去做', 'run-s', '进展如何', '还在做'],
+    'its start_role names the turn that sent it, even when its clock says before the owner asked');
+  const later = runInsert('run-f', 1, 7);
+  assert.deepEqual(ordered(plain, [later], {}, words).order, ['做一个按钮', '我派前端去做', '进展如何', '还在做', 'run-f'], 'a later handback still goes by its time');
+});
+
+test('a role waiting on the owner, the owner’s @角色 message and a run of an earlier round show at once while the lead works', () => {
+  const entries = [said('u1', 0, '做一个按钮', 'user'), said('a1', 1, '我派前端去做。'), startRole('t1', 1, 'run-old'),
+    said('u2', 5, '再加个测试', 'user'), said('a2', 6, '我派测试去做。'), startRole('t2', 6, 'run-new', 'test'), startRole('t3', 6, 'run-ask', 'designer')];
+  const owner = { key: 's:room:m1', at: at(7), room: true, node: React.createElement('p', null, '@前端 顺便改颜色') };
+  const inserts = [runInsert('run-old', 1, 7), runInsert('run-new', 6, 7), runInsert('run-ask', 6, 7, { urgent: true }), owner];
+  const { order } = ordered(entries, inserts, { running: true, status: React.createElement('p', null, '正在思考') }, /我派测试去做|>run-[a-z]+<|顺便改颜色|正在思考/g);
+  assert.deepEqual(order, ['我派测试去做', 'run-old', 'run-ask', '顺便改颜色', '正在思考'],
+    'the earlier round’s handback, the question for the owner and the owner’s own message are drawn; only this round’s new run waits');
+});
+
+test('with the room’s items under the newest turn, the working line is drawn after them and once; a message waiting for the lead stays under it', () => {
+  const status = React.createElement('p', { className: 'working' }, '正在思考');
+  const queued = { key: 'pending:q', at: at(9), keep: true, node: React.createElement('p', null, 'queued-for-lead') };
+  const { html, order } = ordered(feedEntries, [{ ...marker('late', 7), room: true }, queued], { running: true, status }, /还在做|>late<|正在思考|queued-for-lead|pending/g);
+  assert.deepEqual(order, ['还在做', 'late', '正在思考', 'queued-for-lead', 'pending']);
+  assert.equal((html.match(/正在思考/g) ?? []).length, 1, 'the turn leaves it out');
+  assert.match(html, /<div class="reading-step is-agent is-claude is-running is-latest"><span class="reading-node"[^>]*>.*?<\/span><div class="reading-step-body">.*?<p class="working">正在思考/s,
+    'in the lead’s name, as the running step');
+  const alone = ordered(feedEntries, [{ ...marker('early', 2), room: true }, queued], { running: true, status }, />early<|还在做|正在思考|queued-for-lead|pending/g);
+  assert.deepEqual(alone.order, ['early', '还在做', '正在思考', 'queued-for-lead', 'pending'], 'nothing of the room under the turn: the line stays in it');
+  assert.equal((alone.html.match(/总指挥/g) ?? []).length, (feed([]).match(/总指挥/g) ?? []).length, 'no step of its own in the lead’s name');
+});
+
+test('the room hands a run the lead sent with its id, when it was sent and whether it waits on the owner', () => {
+  const pushed = [];
+  globalThis.window = { agentrix: { room: { onEntries: listener => { pushed.push(listener); return () => {}; } } } };
+  const hooks = { ...React, useEffect: run => run(), useMemo: make => make(), useRef: current => ({ current }), useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
+  const scoped = rendererLoader({ ...stands, react: hooks }, relative);
+  try {
+    const { useRoomInserts } = scoped('src/features/room/RoomLive.tsx');
+    useRoomInserts('p', 't', () => {});
+    pushed[0]({ projectId: 'p', terminalId: 't', entries: [dispatch('run-f', 'frontend', 'waiting', 1), question('run-f', 'frontend', 3),
+      dispatch('run-b', 'backend', 'running', 2), entry('s:room:m1', 4, { kind: 'owner' }, { kind: 'text', text: '@前端 改颜色' }, { targets: [{ seat: 'frontend' }] })] });
+    const fields = useRoomInserts('p', 't', () => {}).map(({ key, runId, dispatchedAt, urgent }) => [key, runId, dispatchedAt, urgent]);
+    assert.deepEqual(fields, [['run:run-b', 'run-b', at(2), false], ['run:run-f', 'run-f', at(1), true], ['s:room:m1', undefined, undefined, undefined]]);
+    assert.ok(useRoomInserts('p', 't', () => {}).every(insert => insert.room), 'all of it is the room’s, which the working line goes under');
+  } finally { delete globalThis.window; }
 });
 
 // A message sent to the lead while it worked waits in its queue (17:33); the owner then @-mentions 测试 (17:34) and 测试 answers (17:35). The waiting
@@ -376,12 +477,11 @@ test('an entry the history above the switch line draws is left to it: the live i
 test('a small card shows only the newest item in progress, and nothing of the room expands a project or raises a notice', () => {
   const css = readCss('src/features/room/room-live.css');
   assertRule(css, '.project-panel:not(.is-focused) .room-live:not(.is-current)', { display: 'none' });
-  assertRule(css, '.project-panel:not(.is-focused) .room-live.is-run > .reading-step:not(:last-child)', { display: 'none' });
-  assertRule(css, '.project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question)', { display: 'none' });
+  assertRule(css,'.project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question)', { display: 'none' });
   for (const file of ['room-live.ts', 'RoomLive.tsx', 'useRoomLive.ts']) {
     assert.doesNotMatch(source(`src/features/room/${file}`), /onExpand|expandProject|notify|Notification|completion|writeTerminal|localStorage|sessionStorage/, file);
   }
-  assert.ok(!css.blocks.some(block => block.selectors.some(name => /\.room-(dispatch|tag)\b/.test(name))),'no rule is left for the removed state button and tag');
+  assert.ok(!css.blocks.some(block => block.selectors.some(name => /\.room-(dispatch|tag|order)\b/.test(name))),'no rule is left for the removed state button, tag and dispatch bubble');
 });
 
 // React's rule in small: each function component keeps its own hooks, a state change draws that component (and what it returns) again and nothing

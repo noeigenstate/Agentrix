@@ -321,3 +321,17 @@ test('main quit cleanup runs once and a late dashboard append cannot prevent the
   assert.equal(inboxDisposals, 1);
   await late;
 });
+
+test('routingVerdict treats Codex fast downgrade as non-mismatch while keeping unexpected fast-on and model/effort errors as mismatch', () => {
+  const { routingVerdict, fastDowngraded } = require('../electron/features/dashboard/records-routing.cjs');
+  const declaredFast = { model: 'gpt-6.2-sol', effort: 'high', fast: true };
+  const downgraded = { model: 'gpt-6.2-sol', effort: 'high', fast: false };
+  assert.equal(fastDowngraded(downgraded, declaredFast), true);
+  assert.equal(routingVerdict(downgraded, declaredFast, { allowFastDowngrade: true }), 'ok');
+  assert.equal(routingVerdict(downgraded, declaredFast), 'mismatch');
+  assert.equal(routingVerdict({ ...downgraded, model: 'gpt-6.1-terra' }, declaredFast, { allowFastDowngrade: true }), 'mismatch');
+  assert.equal(routingVerdict({ ...downgraded, effort: 'medium' }, declaredFast, { allowFastDowngrade: true }), 'mismatch');
+  const declaredOff = { model: 'gpt-6.2-sol', effort: 'high', fast: false };
+  assert.equal(fastDowngraded({ ...declaredOff, fast: true }, declaredOff), false);
+  assert.equal(routingVerdict({ ...declaredOff, fast: true }, declaredOff, { allowFastDowngrade: true }), 'mismatch');
+});

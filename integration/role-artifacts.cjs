@@ -57,13 +57,17 @@ const list = (items, maxItems) => ({ type: 'array', items, ...(maxItems && { max
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
 const finishRole = {
   name: 'finish_role',
-  description: 'Save your final role answer and any decisions, approvals, findings and verification for the lead.',
+  description: 'Save your concise final handback for the lead (answer, decisions, approvals, findings, verification). '
+    + 'Report only key info affecting progress, delegation, interface/data changes, or decisions; omit filler, process logs, and irrelevant details.',
   inputSchema: object({
-    answer: { ...string, minLength: 1, maxLength: ANSWER_BYTES, description: 'Final Markdown answer, at most 200 KiB in UTF-8.' },
+    answer: { ...string, minLength: 1, maxLength: ANSWER_BYTES,
+      description: 'Concise final Markdown answer for the lead (<=200 KiB UTF-8): key outcome and progress-relevant facts only; '
+        + 'skip background recaps, process logs, and unchanged-item filler.' },
     needsDecision: list(object({ question: string, options: list(object({ label: string, effect: string })), recommendation: string })),
     needsApproval: list(object({ action: string, reason: string })),
     findings: { ...list({ ...string, maxLength: 1000 }, 20),
-      description: 'Handoff details for the lead and other roles (files, line numbers, commands, data formats); up to 20 items, 1000 chars each.' },
+      description: 'Essential handoff details only for the lead or next role (changed interfaces/data, pitfalls, file:line, commands); '
+        + 'omit trivial or unchanged notes. Up to 20 items, 1000 chars each.' },
     verification: object({
       ran: list(object({ command: string, result: { ...string, enum: ['pass', 'fail', 'skipped'] }, note: string })),
       unverified: list(string),

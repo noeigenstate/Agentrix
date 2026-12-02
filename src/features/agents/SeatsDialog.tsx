@@ -60,9 +60,11 @@ function catalogError(code: NonNullable<SeatsInfo['catalogErrors']>[AgentProvide
 const ISSUES: Record<SeatIssue['code'], string> = {
   'model-unlisted': '已调整：这个模型不在当前列表里，实际使用 {substitute}',
   'effort-unsupported': '已调整：这个模型不支持所存的强度，实际使用 {substitute}',
-  'fast-unsupported': '已调整：这个模型不支持快速，实际使用 {substitute}',
+  'fast-unsupported': '已调整：这个模型不支持快速，已自动关闭',
 };
 const issueText = (issue: SeatIssue) => t(ISSUES[issue.code] ?? issue.code, { substitute: issue.substitute });
+// The mark under the seat: a fast issue's substitute is only "off" (main sends false), so it is said in words, never shown as a value.
+const issueShort = (issue: SeatIssue) => issue.code === 'fast-unsupported' ? t('已调整 · 已关闭快速') : t('已调整 · {substitute}', { substitute: issue.substitute });
 const ageText = (at: number | null) => {
   const { unit, count } = ageOf(at, Date.now());
   return unit === 'never' ? t('未刷新') : unit === 'now' ? t('刚刚') : t(unit === 'min' ? '{count} 分钟前' : unit === 'hour' ? '{count} 小时前' : '{count} 天前', { count });
@@ -645,7 +647,7 @@ function seatControls(state: DialogState) {
     const seat = getSlot(working, slot);
     if (!seat) return null;
     const issues = sameSeat(seat, getSlot(baseline, slot)) ? issuesOf(info, slot) : [];
-    if (issues.length) return { kind: 'warn', short: t('已调整 · {substitute}', { substitute: issues[0].substitute }), title: issues.map(issueText).join('；') };
+    if (issues.length) return { kind: 'warn', short: issueShort(issues[0]), title: issues.map(issueText).join('；') };
     if (isAvailable(catalog, seat.model)) return null;
     const fallback = fallbackFor({ ...info, catalog }, slot, working), reason = modelRow(catalog, seat.model)?.reason ?? '';
     if (fallback) return { kind: 'warn', short: t('回退 {model}', { model: label(fallback.model) }), title: t('{model}（{reason}）；实际使用 {fallback}', { model: label(seat.model), reason, fallback: label(fallback.model) }) };

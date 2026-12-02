@@ -6,7 +6,6 @@ import type {
 } from '../../shared/types';
 import { aliasTarget } from '../../shared/routing-command.ts';
 import { adapterOf, adapterOfModel, adapters, agentOfModel, canonicalModelId, localModel } from '../../../electron/features/cli-adapters/registry.mjs';
-import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { allowsUltracode, rankByName, unsupportedEffort, validModel } from '../../../electron/features/routing/seat-rules.mjs';
 
 import { compactOrder, orderRoles, roleLocks } from '../../../electron/features/routing/role-rules.mjs';
@@ -67,12 +66,12 @@ export function canonicalModel(catalog: SeatModel[], model: string): string {
   return best ? bare(best).replace(/-\d{8}$/, '') : id;
 }
 export const sameModel = (catalog: SeatModel[], a: string, b: string) => a === b || canonicalModel(catalog, a) === canonicalModel(catalog, b);
-// An unlisted model takes its adapter's base efforts. Fast is available when the adapter can set it through the API.
+// An unlisted model takes its adapter's base efforts. Whether it runs fast is unknown until a model list says so: an adapter that can
+// set fast does not mean this model has it, and main refuses a saved fast it cannot confirm.
 const customRow = (model: string): SeatModel => {
   const { manifest } = adapterOfModel(model);
-  const fast = support(manifest, 'fast').via === 'api';
-  return { model, label: model, family: manifest.id, efforts: [...manifest.models.efforts], fast,
-    ...(!fast && { fastReason: 'unknown' as const }), rank: rankByName(model), available: true, source: 'custom' };
+  return { model, label: model, family: manifest.id, efforts: [...manifest.models.efforts], fast: false, fastReason: 'unknown',
+    rank: rankByName(model), available: true, source: 'custom' };
 };
 // The catalog's row, or the row a valid typed-in id would get.
 export const rowFor = (catalog: SeatModel[], model: string) =>

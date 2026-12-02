@@ -6,10 +6,13 @@ const TASK_KINDS = Object.freeze(Object.keys(KIND_NAMES));
 const DISPATCH_TASK_KINDS = Object.freeze(TASK_KINDS.filter(kind => kind !== 'roundtable'));
 const taskKind = options => options.kind || ({ 审查: 'review', 调查: 'investigate', 圆桌: 'roundtable' }[options.role] || null);
 
-function routingVerdict(actual, declared) {
+const fastDowngraded = (actual, declared) => Boolean(declared?.fast === true && actual?.fast === false);
+
+function routingVerdict(actual, declared, { allowFastDowngrade = false } = {}) {
   const known = key => actual[key] != null;
-  if (declared && ['model', 'effort', 'fast'].some(key => known(key) && actual[key] !== declared[key])) return 'mismatch';
+  const keys = allowFastDowngrade && fastDowngraded(actual, declared) ? ['model', 'effort'] : ['model', 'effort', 'fast'];
+  if (declared && keys.some(key => known(key) && actual[key] !== declared[key])) return 'mismatch';
   return known('model') ? 'ok' : 'unverified';
 }
 
-module.exports = { TASK_KINDS, DISPATCH_TASK_KINDS, KIND_NAMES, taskKind, routingVerdict };
+module.exports = { TASK_KINDS, DISPATCH_TASK_KINDS, KIND_NAMES, taskKind, fastDowngraded, routingVerdict };

@@ -4426,5 +4426,18 @@
   "终端被对话页盖住、变矮后不会再被滚离最底部，重新打开时能直接看到最新输出和输入框。": "A terminal that gets covered by the conversation page and shrinks no longer scrolls away from the bottom, so when you open it again you see the latest output and the input line right away.",
   "派活更稳": "Steadier task handoff",
   "给角色派的活涉及的范围很宽时，不再把所有说明都塞进任务书导致塞爆；角色还没开工就退出时，会带回真正的原因。": "When a task given to a role covers a wide range, its brief is no longer overloaded with every instruction; if a role quits before it starts working, the real reason comes back with it.",
-  "用时 {time}": "Took {time}"
+  "用时 {time}": "Took {time}",
+  "已调整：这个模型不支持快速，已自动关闭": "Adjusted: this model does not support fast mode, so it was turned off",
+  "已调整 · 已关闭快速": "Adjusted · fast off",
+  "当前模型或账号不支持快速模式，已自动按普通模式运行": "This model or account does not support fast mode, so it runs in normal mode",
+  "点左侧的团队成员，或点对话里的角色名和正在运行的那一行，会弹出一个窗口，直接看到它在做的任务、进行到哪一步和实时步骤；成员列表的计时从派出那一刻连续走，不再显示离谱的数字。": "Click a team member on the left, or a role name or its running line in the conversation, and a window opens showing the task it is working on, how far it has got and its steps as they happen; the member list's timer now runs on from the moment a task is handed out and no longer shows absurd numbers.",
+  "角色做完后以自己的名义在对话里发一条更精简的汇报并 @总指挥，它的汇报、提问和回答都能引用；运行中只留一行状态，翻看旧对话不再变慢。": "When a role finishes, it posts a shorter report in the conversation under its own name and @-mentions the Orchestrator; its reports, questions and answers can all be quoted, and while it runs only one status line is shown, so scrolling through older conversation no longer slows down.",
+  "先说话再派活": "Reply first, then tasks",
+  "对话里先显示总指挥的回答，派给角色的任务跟在后面，前后顺序一眼就清楚。": "The conversation shows the Orchestrator's reply first and the tasks handed to roles after it, so the order is clear at a glance.",
+  "快速模式省心": "Hands-free fast mode",
+  "Codex 的快速模式按所选模型能不能用自动开关，中途改开关马上生效，模型或账号不支持时会自动换回普通模式并提醒你。": "Codex fast mode turns on or off by itself depending on whether the chosen model supports it, changing the switch mid-conversation takes effect right away, and when the model or account does not support it, it falls back to normal mode and tells you.",
+  "重新打开后接回 Antigravity 或 Codex 的旧对话时会一直等它加载完，不再很快判定接不上；真的启动或接回失败时，窗格回到能直接打字的对话界面，说明原因并可以重试。": "When you reopen and resume an old Antigravity or Codex conversation, Agentrix waits until it has finished loading instead of quickly giving up; if starting or resuming really fails, the pane returns to the conversation where you can type, explains why and lets you retry.",
+  "被拒不算失败": "Refused is not failed",
+  "更新前先问": "Ask before updating",
+  "界面更顺滑": "Smoother interface"
 }

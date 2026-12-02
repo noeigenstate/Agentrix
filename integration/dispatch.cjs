@@ -19,7 +19,7 @@ const { imageMetadata } = require(path.join(runtime, 'oversized-record.cjs'));
 const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles } = require(path.join(runtime, 'boundaries.cjs'));
 const { projectTeam, recordFindings, roleChanges } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
-const { DISPATCH_TASK_KINDS, taskKind } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
+const { DISPATCH_TASK_KINDS, taskKind, fastDowngraded } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
 const { createCodexRuntime, workerEnvironment } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
 const { createAgyRuntime } = require(path.join(runtime, 'features/agy-acp/index.cjs'));
 const { connectDispatchControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
@@ -453,6 +453,12 @@ function readSshHandoff(filename) {
   } catch { return ''; }
 }
 
+const HANDING_BACK_SECTION = '# Handing back\n\n'
+  + 'Report to the lead only what affects project progress, follow-up delegation, interface/data changes, or decisions. '
+  + 'Skip background recaps, step-by-step logs, unchanged-item notes, and anything irrelevant to progress. '
+  + 'Put only essential handoff facts, decisions, and pitfalls (file:line where needed) in finish_role.findings; '
+  + 'they join the shared context.';
+
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
 function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env } = {}) {
@@ -486,8 +492,7 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
   }
   parts.push(standingRules(options));
   if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
-  if (options.ledger || team || options.small) parts.push('# Handing back\n\nRecord the facts, decisions and pitfalls the next worker must know in finish_role.findings '
-    + '(file:line where it helps). They are added to the shared context.');
+  if (options.ledger || team || options.small) parts.push(HANDING_BACK_SECTION);
   parts.push(REPORT_RULES_SECTION);
   parts.push(PLAIN_REPLIES);
   return Buffer.concat([Buffer.from(parts.join('\n\n') + '\n\n# Task\n\n'), brief]);
@@ -610,6 +615,7 @@ function renderNotice({ id, code, detail }) {
     case 'runtime_failed': return `runtime failed ${id}: ${detail}`;
     case 'finalization_failed': return `finalization failed: ${detail}`;
     case 'deferred_control_unavailable': return 'deferred control receipts unavailable';
+    case 'fast_downgraded': return `fast mode unavailable for ${detail}; running standard tier`;
   }
 }
 
@@ -1609,7 +1615,15 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       ...(gitChange && { gitChange }), ...(treeStopFailure && { treeStopFailure }),
       ...(warnings.length && { warnings }) });
   };
-  const routeVerdict = () => workerOf(agentOfModel(options.model)).routingVerdict(output, declared());
+  let fastDowngradeNoticed = false;
+  const fastDowngradeAllowed = () => options.agent === 'codex';
+  const routeVerdict = () => workerOf(agentOfModel(options.model)).routingVerdict(output, declared(), { allowFastDowngrade: fastDowngradeAllowed() });
+  const noticeFastDowngrade = (decision = routeVerdict()) => {
+    if (fastDowngradeNoticed || decision !== 'ok' || !fastDowngradeAllowed() || !fastDowngraded(output, declared())) return false;
+    fastDowngradeNoticed = true;
+    notice('fast_downgraded', output.model || options.model);
+    return true;
+  };
   const roleRouting = () => worker.observedRouting || worker.pinEffort && output.model !== null
     ? { ...output.routing(), verdict: routeVerdict() } : null;
   // A start is confirmed only by the worker's own records: its session, and Codex's turn context in that session's file.
@@ -1624,7 +1638,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     const actual = output.routing(), requested = declared();
     const unverified = Object.keys(requested).filter(key => output[key] === null);
     const decision = routeVerdict(), mismatch = decision === 'mismatch';
-    const routing = { verdict: decision, unverified, fallback: false, ...(mismatch && { declared: requested }) };
+    const downgraded = decision === 'ok' && fastDowngradeAllowed() && fastDowngraded(output, requested);
+    const routing = { verdict: decision, unverified, fallback: downgraded, ...(mismatch && { declared: requested }) };
     if (!started) {
       started = true;
       const confirmedAt = Date.now();
@@ -1633,6 +1648,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       sentRoute = actual; send({ ...assignment(), ...actual, ...(mismatch ? { declared: requested } : {}) });
       if (roomRole && !final) roomRole.ready = inbox?.readyRoom(roomRole.group, roomRole.seat).catch(() => notice('room_unavailable'));
       signal('started', { ...reported(), routing, pid: child.pid, session: output.sessionId });
+      if (downgraded) noticeFastDowngrade(decision);
       for (const fact of inputFacts.values()) send(fact);
       if (heldLimits !== undefined) { reportAccount(heldLimits); heldLimits = undefined; }
     }
@@ -1649,6 +1665,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const reroute = () => {
     if (!started || endSent || memorySettled) return;
     if (segmentConfirmed) recordMemoryConfirmation();
+    noticeFastDowngrade();
     if (output.model === null && !worker.observedRouting) return;
     const route = output.routing();
     if (['model', 'effort', 'fast'].every(key => route[key] === sentRoute[key])) return;
@@ -2578,7 +2595,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
 }
 
-module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput, runtimeFiles, dispatchCompanions,
+module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput,
+  runtimeFiles, dispatchCompanions,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
   openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker };

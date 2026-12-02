@@ -243,7 +243,7 @@ test('parallel work counts on its card, and unread marks stay in the window', as
   assert.deepEqual(windows(), [{ projectId: 'unread', seat: 'designer', trigger: 'card' }], 'the window lists the two; the card unfolds nothing');
   assert.equal(view.nodes().some(node => node.props?.className === 'team-member-tasks'), false);
 
-  // A reply finished after the directory first saw the project: a red dot, sorted above idle members, gone once looked at.
+  // A reply finished after the directory first saw the project: an unread dot, sorted above idle members, gone once looked at.
   calls[2].items.push(task('dispatch:b2', 'backend', { state: 'done', endedAt: Date.now() + 1000, title: '已修复记录保存' }));
   assert.match(view.html(), /后端<\/b><span class="team-member-indicator"><i class="team-member-unread"/);
   assert.ok(names(view.html()).indexOf('后端') < names(view.html()).indexOf('产品'));
@@ -406,4 +406,16 @@ test('without a team the Agent tab keeps 团队与模型 at its foot, and an unc
   seats = team();
   const css = readCss('src/features/agents/team-directory.css');
   assertRule(css, '.agent-team-foot', { position: 'sticky', bottom: '0', flex: 'none' });
+});
+
+test('a card’s lights read like traffic lights: green when all is well, amber while it works, red only on a failure', () => {
+  const css = readCss('src/features/agents/team-directory.css');
+  const dot = state => css.rule(`.team-member.is-${state} .team-member-dot`)?.background;
+  assertRule(css, '.team-member-dot', { background: 'var(--success)' }, 'idle and handed-back members show green');
+  assert.deepEqual(['working', 'awaiting', 'failed'].map(dot), ['var(--warning)', 'var(--warning)', 'var(--danger)'], 'starting, running and waiting are amber; a failure is red');
+  assertRule(css, '.team-member-unread', { background: 'var(--success)' }, 'an unread normal reply is a green dot, never red');
+  assertRule(css, '.team-member.is-failed .team-member-unread', { background: 'var(--danger)' }, 'an unread failure stays red');
+  const red = css.declarations.filter(({ value }) => /var\(--danger\)/.test(value)).filter(({ selectors }) => selectors.some(selector => !selector.includes('.is-failed')));
+  assert.deepEqual(red.map(({ selector }) => selector), [], 'red appears only on a failed member');
+  assert.equal(css.declarations.some(({ selector, value }) => selector.includes('team-member') && /var\(--running\)/.test(value)), false, 'no blue dot beside the lights');
 });

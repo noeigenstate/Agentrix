@@ -151,6 +151,18 @@ test('new user boundaries split retained turns, while reset and new-session snap
   assert.notEqual(tailTurns(oldBoundary)[1].id, tailTurns(newBoundary)[1].id, 'reassigned content cannot reuse a different user boundary');
 });
 
+test('an agent turn knows when the message that opened it was sent, a hidden wake-up or one before the window included, and keeps its own id and time', () => {
+  const at = (entry, time) => ({ ...entry, at: time });
+  const entries = [at(message('lead-first'), 500), at(user('u1'), 1000), at(tool('t1'), 3000), at(message('a1'), 3000),
+    { id: 'wake', role: 'user', internal: true, text: 'wake up', at: 4000 }, at(message('a2'), 5000)];
+  const turns = conversationTurns(blocks(entries, true), 0, undefined, true).filter(turn => turn.kind === 'agent');
+  assert.deepEqual(turns.map(turn => [turn.id, turn.at, turn.openedAt]), [['lead-first', 500, undefined], ['t1', 3000, 1000], ['a2', 5000, 4000]],
+    'the first turn had no opener; the wake-up main hides still opens its turn');
+  const grouped = blocks(entries, true), windowed = conversationTurns(grouped, grouped.findIndex(block => blockId(block) === 'a1'), undefined, true);
+  assert.deepEqual(windowed.filter(turn => turn.kind === 'agent').map(turn => [turn.id, turn.openedAt]), [['t1', 1000], ['a2', 4000]],
+    'an opener above the window still dates the turn shown below it');
+});
+
 test('the main window counts the messages it shows: steps between them come along uncounted', () => {
   const { shownBlock, INITIAL_VISIBLE } = require('../src/features/reading/useVisibleTail.ts');
   const entries = Array.from({ length: 300 }, (_, index) => index % 3 === 2 ? tool('t' + index) : message(index));

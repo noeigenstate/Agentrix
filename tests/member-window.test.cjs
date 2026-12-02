@@ -378,7 +378,7 @@ test('the window draws only with theme colours, and the directory no longer uses
     assert.deepEqual(css.declarations.filter(({ value }) => /var\(--accent\)/.test(value)).map(({ property }) => property), [], file);
   }
   const directory = readCss('src/features/agents/team-directory.css');
-  assertRule(directory, '.team-member.is-working .team-member-dot', { background: 'var(--running)' }, 'a working member’s dot is the running colour');
+  assertRule(directory, '.team-member.is-working .team-member-dot', { background: 'var(--warning)' }, 'a working member’s dot is the warning (yellow) colour');
   assertRule(directory, '.team-member-main:focus-visible', { outline: '2px solid var(--focus-ring)' }, 'a focused card shows the focus ring');
   assertRule(directory, '.team-room[aria-current="page"]', { 'box-shadow': 'inset 3px 0 0 var(--select-bar)' }, 'the group chat’s bar shows');
 });

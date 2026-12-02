@@ -6,7 +6,9 @@ import { opensRound } from './result-round.ts';
 import { conversationBlocks } from '../../../electron/conversation-blocks.mjs';
 
 type ConversationBlock = { kind: 'message'; entry: ConversationEntry } | { kind: 'tools'; id: string; entries: ConversationEntry[] };
-type AgentTurn = { kind: 'agent'; id: string; at: number; blocks: ConversationBlock[] };
+// openedAt: when the message that opened the turn was sent (the owner's, or one main sent that it hides), even when that message is not shown; absent
+// for a turn nothing opened. The turn's id and time stay its own records'.
+type AgentTurn = { kind: 'agent'; id: string; at: number; openedAt?: number; blocks: ConversationBlock[] };
 type ConversationTurn = { kind: 'user'; entry: ConversationEntry } | { kind: 'routing'; id: string; notice: LeadRoutingNotice } | AgentTurn;
 export const VISIBLE_TAIL_PAGE = 40;
 // The main conversation's window, in blocks it shows: about two screens when it opens, a page more each time the owner reaches its top, and back to
@@ -33,10 +35,10 @@ export function blocks(entries: readonly ConversationEntry[], main = false): Con
 // main: the main conversation, whose hidden messages end the agent's turn and are drawn as nothing.
 export function conversationTurns(grouped: readonly ConversationBlock[], start = 0, notices?: ReadonlyMap<string, LeadRoutingNotice | null>, main = false): ConversationTurn[] {
   const result: ConversationTurn[] = [];
-  let agent: AgentTurn | undefined;
+  let agent: AgentTurn | undefined, opened: number | undefined;
   grouped.forEach((block, index) => {
     if (block.kind === 'message' && block.entry.role === 'user') {
-      agent = undefined;
+      agent = undefined; opened = block.entry.at;
       if (index < start || main && mainHides(block.entry)) return;
       const notice = notices?.get(block.entry.id);
       if (notice) result.push({ kind: 'routing', id: block.entry.id, notice });
@@ -45,7 +47,7 @@ export function conversationTurns(grouped: readonly ConversationBlock[], start =
       if (!agent) {
         const entry = block.kind === 'tools' ? block.entries[0] : block.entry;
         const identity = timelineIdentity(entry)?.turn;
-        agent = { kind: 'agent', id: identity?.id ?? blockId(block), at: identity?.at ?? entry.at, blocks: [] };
+        agent = { kind: 'agent', id: identity?.id ?? blockId(block), at: identity?.at ?? entry.at, ...(opened != null ? { openedAt: opened } : {}), blocks: [] };
       }
       if (index >= start) {
         if (!agent.blocks.length) result.push(agent);

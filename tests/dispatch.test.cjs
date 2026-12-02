@@ -14,11 +14,11 @@ const { argumentsOf, commandOf, briefOf, recordFindings, WorkerOutput, CodexRoll
   dispatchCompanions, RATE_INTERVAL } = require('../integration/dispatch.cjs');
 const { renderDispatchLine } = require('../integration/dispatch.cjs');
 const { DetachedRuns, DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
-const { createRoleArtifacts, sweepRoleArtifacts, RETENTION } = require('../integration/role-artifacts.cjs');
+const { createRoleArtifacts, createRoleResultTools, sweepRoleArtifacts, RETENTION } = require('../integration/role-artifacts.cjs');
 const { TokenRates } = require('../electron/features/agents/token-rate.cjs');
 const { dispatchDirectory, validDispatch, readEnvelope, WIRE_FIELDS } = require('../electron/features/agents/dispatch-events.cjs');
 const { createEventServer } = require('../electron/events.cjs');
-const { PLAIN_REPLIES, REPORT_RULES_SECTION } = require('../integration/dispatch.cjs');
+const { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION } = require('../integration/dispatch.cjs');
 
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
@@ -193,7 +193,7 @@ const codex = [
 
 async function fixture(t, lines = codex, { agent = 'codex', role = '执行', declaredModel, bootstrap = true, exitCode = 0, holdStderr = false,
   hold, timeout = 30000, detached = false, extra = [], setup, isolated = false, environment = () => ({}), thread, version,
-  captureWakes = false, lab = false, readOnly = !extra.includes('--allow') } = {}) {
+  captureWakes = false, lab = false, readOnly = !extra.includes('--allow'), fast = true } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-dispatch-')));
   const directory = isolated ? path.join(root, 'worker') : root;
   if (isolated) {
@@ -231,7 +231,7 @@ run(process.argv.slice(2), {startTimeout:${timeout},
 .then(code=>{process.exitCode=code;process.disconnect?.();});`);
   const args = [agent, '--role', role, '--title', 'Exact dispatch task', '--model', declaredModel || (agent === 'codex' ? 'gpt-6.1-sol' : 'claude-sonnet-5-5'), '--effort', agent === 'codex' ? 'max' : 'high',
     '--cwd', directory, '--brief', brief, '--out', out,
-    ...(agent === 'codex' ? ['--fast', '--image', 'first image.png', ...(readOnly ? ['--read-only'] : [])] : ['--permission', readOnly ? 'dontAsk' : 'acceptEdits']),
+    ...(agent === 'codex' ? [...(fast ? ['--fast'] : []), '--image', 'first image.png', ...(readOnly ? ['--read-only'] : [])] : ['--permission', readOnly ? 'dontAsk' : 'acceptEdits']),
     ...extra];
   const env = { ...dispatchEnvironment(), CODEX_HOME: path.join(directory, 'codex'), DISPATCH_FIXTURE: input, DISPATCH_CAPTURE: capture };
   const profile = root + '-profile';
@@ -434,6 +434,23 @@ test('reported mismatches and missing settings never borrow the declaration', as
   assert.match((await tier.finished).stdout, /model gpt-6\.1-sol effort max fast unreported · routing ok \(fast unverified\)/);
   assert.equal(tier.events[0].fast, null, 'global config and --fast are not session proof');
   assert.equal(tier.events[0].declared, undefined);
+});
+
+test('Codex fast downgrade reports fallback without mismatch while unexpected fast-on stays mismatch', async t => {
+  const downgraded = structuredClone(rollout);
+  downgraded[1].payload.thread_settings.service_tier = 'default';
+  const f = await fixture(t, [codex[0], ...downgraded.map(record => ({ rollout: record }))],
+    { thread: { model: 'gpt-6.1-sol', reasoningEffort: 'max', serviceTier: 'default' } });
+  const result = await f.finished;
+  assert.match(result.stdout, /model gpt-6\.1-sol effort max fast off · routing ok · fallback ·/);
+  assert.match(result.stdout, /fast mode unavailable for gpt-6\.1-sol; running standard tier/);
+  assert.equal(f.events[0].declared, undefined);
+  assert.equal(f.events.find(event => event.type === 'dispatch-end').verdict, 'ok');
+
+  const unexpectedFast = await fixture(t, codex, { fast: false, thread: { model: 'gpt-6.1-sol', reasoningEffort: 'max', serviceTier: 'fast' } });
+  const mismatch = await unexpectedFast.finished;
+  assert.match(mismatch.stdout, /model gpt-6\.1-sol effort max fast on · routing MISMATCH \(declared gpt-6\.1-sol max fast off\)/);
+  assert.equal(unexpectedFast.events.find(event => event.type === 'dispatch-end').verdict, 'mismatch');
 });
 
 test('an unreported model leaves routing unverified unless a reported value mismatches', async t => {
@@ -1253,7 +1270,15 @@ test('the worker reads the ledger, the boundaries of the modules it may change, 
   assert.match(text, /# Module boundary: src\/BOUNDARY\.md/);
   assert.doesNotMatch(text, /Boundary: Other/, 'only the boundaries of modules the worker may change');
   assert.match(text, /# Files you may change\n\n- `src\/\*\*`[\s\S]*out of scope/);
+  assert.ok(text.includes(HANDING_BACK_SECTION));
+  assert.match(text, /# Handing back\n\nReport to the lead only what affects project progress, follow-up delegation, interface\/data changes, or decisions\./);
+  assert.match(text, /Skip background recaps, step-by-step logs, unchanged-item notes, and anything irrelevant to progress\./);
   assert.match(text, /finish_role\.findings/);
+  const finishRoleTool = createRoleResultTools({ folder: directory, runId: randomUUID() }).list()[0];
+  assert.equal(finishRoleTool.name, 'finish_role');
+  assert.match(finishRoleTool.description, /progress, delegation, interface\/data changes, or decisions; omit filler, process logs, and irrelevant details/);
+  assert.match(finishRoleTool.inputSchema.properties.answer.description, /progress-relevant facts only; skip background recaps, process logs, and unchanged-item filler/);
+  assert.match(finishRoleTool.inputSchema.properties.findings.description, /Essential handoff details only.*omit trivial or unchanged notes/);
   assert.match(text, /# Task\n\nDo the task\.$/);
   assert.match(briefOf({ cwd: directory, allow: [] }, Buffer.from('plain')).toString(), /# Plain replies[\s\S]*# Task\n\nplain$/);
   assert.equal(recordFindings(options, 'Done.\n\n## Findings for the ledger\n\n- `src/a.js:1` parses cents.\n', 'now · T'), true);
@@ -1270,8 +1295,11 @@ test('small role briefs trim context by permission and preserve the default byte
   const team = { context: () => ['# Working now\n\nPeers.', '# Repository\n\n(clean)'] };
   const render = (options, currentTeam = team) => briefOf({ cwd, ...options }, Buffer.from('Inspect src/a.js.'), currentTeam, { repo });
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
+  const legacyHandingBack = '# Handing back\n\nRecord the facts, decisions and pitfalls the next worker must know in finish_role.findings '
+    + '(file:line where it helps). They are added to the shared context.';
   // Pin the rest of the default brief without the shared rules.
   const withoutSharedRules = options => render(options).toString()
+    .replace(HANDING_BACK_SECTION, legacyHandingBack)
     .replace(`\n\n${REPORT_RULES_SECTION}\n\n${PLAIN_REPLIES}\n\n# Task`, '\n\n# Task')
     .replace(checkReuseRule, '')
     .replace(roomReplyRule, '')

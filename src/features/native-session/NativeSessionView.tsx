@@ -34,7 +34,7 @@ import { dismissNative, loadEarlierNativeHistory, nativeShown, resolveSwitch, us
 import { BillingLink } from './native-billing-link.ts';
 import { NativeRequestCard } from './NativeRequestCard';
 import { NativePanel } from './NativePanel';
-import { NativeToast } from './NativeToast';
+import { fastFallbackText, NativeToast } from './NativeToast';
 import { useComposerActions } from './useComposerActions.ts';
 import { useNativeCommands } from './useNativeCommands.ts';
 import { asksChoice, SwitchLine, SwitchQuestion } from './SwitchNotice';
@@ -48,6 +48,23 @@ const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ d
 const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
 const failure = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
 const NO_PICTURES: string[] = [];
+// The fast-fallback notice each session last told, by sequence: kept past a view's remount, so one notice pops once.
+const toldFallbacks = new Map<string, number>();
+
+// The note that fast was asked for and the session runs the normal tier: two seconds for each new live notice (the model keeps no replayed one).
+function useFastFallbackNote(sessionId: string, sequence: number | null) {
+  const [shown, setShown] = useState<number | null>(null);
+  useEffect(() => {
+    if (sequence === null || toldFallbacks.get(sessionId) === sequence) return;
+    toldFallbacks.set(sessionId, sequence); setShown(sequence);
+  }, [sessionId, sequence]);
+  useEffect(() => {
+    if (shown === null) return;
+    const timer = setTimeout(() => setShown(null), 2000);
+    return () => clearTimeout(timer);
+  }, [shown]);
+  return shown !== null;
+}
 
 // A function of one identity for the view's life that runs the newest `run`: what it is handed to never sees a new function.
 function useSteady<A extends unknown[], R>(run: (...args: A) => R) {
@@ -141,6 +158,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   useLayoutEffect(() => { if (caret.current !== null) { box.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
   // Both providers use the same native controls; a new conversation shuts this binding's box until its replacement arrives.
   const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: () => edit(''), restore: words => setText(current => current || words), onError: setError });
+  const fastNote = useFastFallbackNote(sessionId, model.fastFallback);
   const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, over = isOver(model);
   const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
   const entries = useMemo(() => nativeEntries(model, sent), [model, sent]);
@@ -357,7 +375,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
         <button type="button" className="icon-button reading-jump" title={t('跳到最新消息')} aria-label={t('跳到最新消息')} onClick={() => toBottom('smooth')}><ArrowDown size={18} /></button>
       </div>}
       {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) box.current?.focus(); }} onRefresh={actions.refresh} />
-        : actions.told && <NativeToast text={actions.told} />}
+        : (actions.told || fastNote) && <NativeToast text={actions.told ?? fastFallbackText()} />}
     </div>
     {error && <p className="form-error native-error" role="alert">{error}</p>}
     {over && <div className="native-ended"><span>{reasonWords(model.session?.reason) ?? t('这个会话已经结束')}</span>

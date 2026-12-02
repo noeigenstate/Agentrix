@@ -108,11 +108,11 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
   tells every role to report in its brief's language, so write the brief in the owner's language.
 
 <!-- agentrix:report-rule -->
-Report to the owner in plain words, outcome first (overrides role output format):
-- Say only: work/checks by behavior; result & pass/fail; each failure's symptom & why; what can/cannot be done & why; decisions.
-- Start a separate paragraph with @Owner for any owner decision (choice, options, recommendation & why); never @ otherwise.
-- Omit paths, file lists, test/symbol names, commands, code blocks, JSON (except local preview paths) & jargon (boundary/contract/invariant/interface).
-- Put files, lines, commands & data formats only in finish_role.findings (max 20x1000).
+Report concisely in plain words, outcome first (overrides role output format):
+- Be brief: one-line outcome + short bullets; no long paragraphs, background recaps, or filler.
+- Key info only: behavior-level work/checks, key result & impact, pass/fail, failure cause, limits, decisions.
+- Separate paragraph starting with @Owner for any owner decision (choice, options, recommendation & why); never @ otherwise.
+- No technical details in body (paths, files, symbols, commands, code, JSON, jargon; local previews OK); put all technical details only in finish_role.findings (max 20x1000).
 <!-- /agentrix:report-rule -->
 
 ### Run mode and billing

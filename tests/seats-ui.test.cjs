@@ -548,6 +548,16 @@ test('the dialog gives an unlisted model the shared fallback rank', () => {
   assert.equal(rowFor(catalog(), 'gpt-6.2-sol-mini').rank, 1, 'an id the catalog does not list ranks by the same rule');
 });
 
+test('a typed-in model the list does not know has no fast until a list says so, whatever its agent can set', () => {
+  for (const model of ['gpt-6.2-sol-mini', 'claude-opus-9-9']) {
+    const row = rowFor(catalog(), model);
+    assert.equal(row.fast, false, model);
+    assert.equal(row.fastReason, 'unknown', model);
+  }
+  const map = { designer: { model: 'gpt-6.2-sol-mini', effort: 'high' } };
+  assert.deepEqual(setFast(map, 'designer', true, catalog()), { ok: false, reason: 'fast' }, 'the dialog refuses fast as main does');
+});
+
 test('effort and fast follow the model’s own row: listed efforts, fast only where the row says so, turning fast off always allowed', () => {
   const rows = catalog({ opus: { fast: true, efforts: ['low', 'high', 'ultra'] }, 'gpt-6.2-sol': { efforts: ['medium', 'high'] } });
   const map = clone(DEFAULTS);
@@ -668,7 +678,8 @@ test('其他模型… takes an id in the menu: a good id is assigned and saved, 
   assert.match(textOf(byAttr(tree, 'className', 'seats-notice')), /gpt-6\.3-sol/);
   byAttr(tree, 'data-save').props.onClick();
   await settle();
-  assert.deepEqual(h.calls, [['project', 'p1', { roles: { developer: { model: 'gpt-6.3-sol', effort: 'high', fast: true } } }, 'at-open']]);
+  // A typed-in model is not known to run fast, so the seat's fast is not carried over to it.
+  assert.deepEqual(h.calls, [['project', 'p1', { roles: { developer: { model: 'gpt-6.3-sol', effort: 'high' } } }, 'at-open']]);
   // A custom model of the other family can be used by the orchestrator.
   const lead = dialogHarness(t, seatsInfo());
   byAttr(openMenu(lead, 'orchestrator'), 'data-custom').props.onClick();
@@ -749,12 +760,13 @@ test('the refresh button asks main for the seats, shows the new catalog and when
 
 test('issues show on their seat until it is edited, a moved default is said, and a row that left the list is marked', t => {
   const rows = catalog({ sonnet: { listed: false } });
-  const issues = [{ slot: 'designer', code: 'effort-unsupported', substitute: 'high' }, { slot: 'developer', code: 'fast-unsupported', substitute: 'fast off' }, { slot: 'orchestrator', code: 'model-unlisted', substitute: 'opus' }];
+  const issues = [{ slot: 'designer', code: 'effort-unsupported', substitute: 'high' }, { slot: 'developer', code: 'fast-unsupported', substitute: false }, { slot: 'orchestrator', code: 'model-unlisted', substitute: 'opus' }];
   const h = dialogHarness(t, seatsInfo({ catalog: rows, issues, defaultsMoved: [{ seat: 'developer', from: 'gpt-6.2-sol', to: 'gpt-6.3-sol' }] }));
   let tree = h.render();
   const marks = findAll(tree, node => node.props.className?.startsWith('seats-state'));
   assert.deepEqual(marks.map(node => node.props.title), [
-    'Adjusted: this model is not in the current list; it runs as opus', 'Adjusted: this model does not support the saved effort; it runs high', 'Adjusted: this model does not support fast mode; it runs fast off']);
+    'Adjusted: this model is not in the current list; it runs as opus', 'Adjusted: this model does not support the saved effort; it runs high', 'Adjusted: this model does not support fast mode, so it was turned off']);
+  assert.deepEqual(marks.map(node => textOf(node)), ['Adjusted · opus', 'Adjusted · high', 'Adjusted · fast off']);
   assert.equal(issuesOf(seatsInfo({ issues }), 'developer').length, 1);
   assert.match(textOf(byAttr(tree, 'data-moved')), /Defaults moved to Developer: GPT-6\.2-Sol → gpt-6\.3-sol/);
   assert.ok(findAll(tree, node => node.props['data-unlisted'] !== undefined).length >= 1, 'Sonnet is marked as no longer listed');

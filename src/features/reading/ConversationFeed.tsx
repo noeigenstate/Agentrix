@@ -22,7 +22,7 @@ import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
 import { MessageCard, type MessageQuoteAction } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
 import { groupSummary, ImageProgress, RunningStatus, StepState } from './ResultCard';
-import { failureReason, latestResult, unconfirmed, writtenBy, type RoundAsk } from './result-round';
+import { failureReason, latestResult, roundStartAt, unconfirmed, writtenBy, type RoundAsk } from './result-round';
 import { quotedAsks, ReplyQuote } from './ReplyQuote';
 import { FileCards, previewable } from './FileCards';
 import { replyFiles } from './reply-files';
@@ -288,15 +288,16 @@ const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, 
 // main: the main conversation (the reader's decorations are there). round: those decorations, given to the newest agent turn of the main conversation
 // only, which draws the live line, the result row and the round's quote; anchor: the entry that holds the latest result, given to the newest turn only.
 // liveTools: the turn ends on the conversation's last block, which may still run; growing: that block is a reply the agent is still writing.
-// runs: the role calls' names, given only to a turn that draws a role call. Every prop is always passed, so sameAgentTurn compares them all.
+// runs: the role calls' names, given only to a turn that draws a role call. statusBelow: the room's items come after this turn, so the feed draws the
+// working line under them and the turn leaves it out. Every prop is always passed, so sameAgentTurn compares them all.
 type AgentTurnProps = {
   turn: AgentTurn; agent: AgentProvider; who: string; detail: string | null; model: string | null; projectId: string; main: boolean; latest: boolean;
-  round: Decorations | null; anchor: string | undefined; liveTools: boolean; growing: boolean; runs: RoleRuns | undefined; pathOf: PathOf;
+  round: Decorations | null; anchor: string | undefined; liveTools: boolean; growing: boolean; runs: RoleRuns | undefined; statusBelow: boolean; pathOf: PathOf;
   onError: (message: string) => void;
 };
 const NO_RUNS: RoleRuns = new Map();
-function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, latest, round, anchor, liveTools, growing, runs = NO_RUNS, pathOf, onError }: AgentTurnProps) {
-  const liveStatus = round?.status ?? null, tail = turn.blocks.at(-1);
+function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, latest, round, anchor, liveTools, growing, runs = NO_RUNS, statusBelow, pathOf, onError }: AgentTurnProps) {
+  const live = round?.status ?? null, liveStatus = statusBelow ? null : live, tail = turn.blocks.at(-1);
   const tools = turn.blocks.flatMap(block => block.kind === 'tools' ? block.entries : []);
   const state = liveStatus && round?.running || tools.some(entry => !entry.tool?.done) ? 'running' : tools.some(entry => entry.tool?.failed) ? 'failed' : null;
   const holdsAnchor = turn.blocks.some(block => holds(block, anchor));
@@ -308,7 +309,7 @@ function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, lates
   let shownTime = stepTime(headAt);
   const headStatus = !round ? undefined : holdsAnchor && round.ended ? round.ended : state === 'running' ? <RunningStatus at={turn.at} /> : undefined;
   // What the round answers comes first; in the main conversation what the agent said before its last words is progress, and all of it while it still works.
-  const quoted = holdsAnchor ? quotedAsks(round?.asks ?? []) : [], working = !!liveStatus && !!round?.running;
+  const quoted = holdsAnchor ? quotedAsks(round?.asks ?? []) : [], working = !!live && !!round?.running;
   const lastWords = shown.map(block => block.kind).lastIndexOf('message');
   return <TimelineStep at={headAt} kind="agent" agent={agent} who={who} detail={detail} status={headStatus} state={state} latest={latest} mark={<AgentMark agent={agent} model={model} />}>
     <div className="reading-turn">
@@ -351,20 +352,58 @@ const drawsRoles = (turn: AgentTurn, main: boolean) =>
 // else after the last turn; a turn is never split. One older than the shown part waits with the earlier pages, unless the view keeps it (a message not
 // in the conversation yet, a run in progress). With earlier pages and no time in the shown part, only the newest few go in. It is no turn, so the
 // latest round stays.
-export type FeedInsert = { key: string; at: number | null; node: ReactNode; keep?: boolean };
+// A run the lead sent (dispatchedAt) is said after the lead's words that sent it, never above them: below the turn whose start_role started it (runId),
+// else the newest turn opened by then, even when its time says earlier (a replay, or a dispatch recorded before the lead's first words). While the lead
+// still works, a run its current round sent waits and comes under its words once it stops, unless it waits on the owner (urgent). room: something the
+// room said (not a message waiting for the lead), which the working line goes under.
+export type FeedInsert = { key: string; at: number | null; node: ReactNode; keep?: boolean; runId?: string; dispatchedAt?: number | null; urgent?: boolean; room?: boolean };
 const UNTIMED_INSERTS = 12;
-function placeInserts(turns: ReturnType<typeof conversationTurns>, inserts: readonly FeedInsert[], earlier: boolean) {
+type Turns = ReturnType<typeof conversationTurns>;
+// The runs a turn's start_role calls started, by the ids they returned.
+const startedRuns = (turn: AgentTurn) => new Set(roleRuns(turn.blocks.flatMap(block => block.kind === 'tools'
+  ? block.entries.flatMap(entry => entry.tool && roleOf(entry.tool)?.call === 'start_role' ? [entry.tool] : []) : [])).keys());
+const openedAt = (turn: AgentTurn) => turn.openedAt ?? turn.at;
+// The turn that sent a run: the one that started it by id, else the newest opened before it was sent; -1 when none is shown.
+function senderOf(turns: Turns, started: ReadonlyMap<number, ReadonlySet<string>>, insert: FeedInsert) {
+  const sent = insert.dispatchedAt;
+  if (sent == null) return -1;
+  for (const [index, runs] of started) if (insert.runId && runs.has(insert.runId)) return index;
+  let found = -1;
+  turns.forEach((turn, index) => { if (turn.kind === 'agent' && openedAt(turn) <= sent) found = index; });
+  return found;
+}
+// running: the lead still works on the round that began at roundStart (null: none began). below: how many items under the last turn the working line
+// goes after (0: it stays in the turn).
+function placeInserts(turns: Turns, inserts: readonly FeedInsert[], earlier: boolean, running: boolean, roundStart: number | null) {
   const times = turns.map(turn => turn.kind === 'user' ? turn.entry.at : turn.kind === 'agent' ? turn.at : null), first = times.find(at => at != null);
+  const started = new Map(turns.flatMap((turn, index) => turn.kind === 'agent' ? [[index, startedRuns(turn)] as const] : []));
+  const current = turns.reduce((found, turn, index) => turn.kind === 'agent' && (roundStart == null || openedAt(turn) >= roundStart) ? index : found, -1);
+  const thisRound = (insert: FeedInsert) => insert.dispatchedAt != null && (roundStart != null && insert.dispatchedAt >= roundStart
+    || !!insert.runId && current >= 0 && !!started.get(current)?.has(insert.runId));
   const before = new Map<number, FeedInsert[]>(), after: FeedInsert[] = [];
   const sorted = [...inserts].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
   const waiting = new Set(earlier && first == null ? sorted.filter(insert => !insert.keep).slice(0, -UNTIMED_INSERTS) : []);
   for (const insert of sorted) {
-    const at = insert.at, index = at == null ? -1 : times.findIndex(time => time != null && time > at);
+    if (running && !insert.urgent && thisRound(insert)) continue;
+    const at = insert.at, byTime = at == null ? -1 : times.findIndex(time => time != null && time > at);
     if (waiting.has(insert) || earlier && !insert.keep && at != null && first != null && at < first) continue;
-    if (index < 0) after.push(insert); else before.set(index, [...before.get(index) ?? [], insert]);
+    const index = byTime < 0 ? -1 : Math.max(byTime, senderOf(turns, started, insert) + 1);
+    if (index < 0 || index >= turns.length) after.push(insert); else before.set(index, [...before.get(index) ?? [], insert]);
   }
   const drawn = (list: readonly FeedInsert[] = []) => list.map(insert => <Fragment key={`insert:${insert.key}`}>{insert.node}</Fragment>);
-  return (nodes: ReactNode[]) => [...nodes.flatMap((node, index) => [...drawn(before.get(index)), node]), ...drawn(after)];
+  // The room's items under the last turn come above the working line; a message still waiting for the lead stays under it.
+  const below = after.reduce((last, insert, index) => insert.room ? index + 1 : last, 0);
+  return { below, interleave: (nodes: ReactNode[], status?: ReactNode) => [...nodes.flatMap((node, index) => [...drawn(before.get(index)), node]),
+    ...drawn(after.slice(0, below)), ...status ? [<Fragment key="insert:working">{status}</Fragment>] : [], ...drawn(after.slice(below))] };
+}
+
+// The newest turn's working line drawn after the room's items that came under it, in that turn's name, so it is always the last line.
+function TrailingStatus({ agent, speaking, cli, model, at, running, children }: {
+  agent: AgentProvider; speaking: string | null; cli: string; model: string | null; at: number | undefined; running: boolean; children: ReactNode;
+}) {
+  const speaker = speakerOf(speaking, model, cli);
+  return <TimelineStep at={at} kind="agent" agent={agent} who={speaker.name} detail={speaker.detail} state={running ? 'running' : null}
+    mark={<AgentMark agent={agent} model={model} />}>{children}</TimelineStep>;
 }
 
 // Who speaks for the main conversation on a line a view draws after the feed (the working line, a native request card): the lead's role and the model's
@@ -400,7 +439,10 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   const cli = adapterOf(kind)!.manifest.label, lead = leadName(team, t), speaking = role === undefined ? lead : role;
   const models = useMemo(() => turnModels(turns, model ?? null), [turns, model]);
   const earlier = (decorations?.start ?? 0) > 0 || !!decorations?.hasEarlier;
-  const interleave = useMemo(() => placeInserts(turns, inserts ?? [], earlier), [turns, inserts, earlier]);
+  const running = !!decorations?.running, roundStart = useMemo(() => main ? roundStartAt(entries) : null, [main, entries]);
+  const placed = useMemo(() => placeInserts(turns, inserts ?? [], earlier, running, roundStart), [turns, inserts, earlier, running, roundStart]);
+  // The working line stays under what the room said: with the room's items under the newest turn, it is drawn after them in that turn's name.
+  const statusBelow = !!decorations?.status && placed.below > 0;
   // The role calls' names and tasks come from the whole conversation: a stop or a wait names only a run id that an earlier call told.
   const runs = useMemo(() => roleRuns(entries.flatMap(entry => entry.tool ? [entry.tool] : [])), [entries]);
   // The newest round is the one after your last message; earlier ones keep their words but speak more quietly.
@@ -421,14 +463,16 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   }}>
     <FeedQuote.Provider value={quote}>
       {decorations?.frame?.before}
-      {interleave(turns.map((turn, index) => {
+      {placed.interleave(turns.map((turn, index) => {
         if (turn.kind === 'routing') return <p key={turn.id} data-reading-entry={turn.id} className="reading-status reading-routing-notice">{routingNotice(turn.notice, t)}</p>;
         if (turn.kind === 'user') return <UserTurnStep key={turn.entry.id} entry={turn.entry} lead={lead} members={members} latest={index === latestUser} onError={report} />;
         const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent, tail = turn.blocks.at(-1) === last;
         return <AgentTurnView key={turn.id} turn={turn} agent={kind} who={speaker.name} detail={speaker.detail} model={spoke} projectId={projectId} main={main}
           latest={latest} round={latest ? decorations : null} anchor={latest ? decorations ? decorations.anchor : result?.anchor : undefined}
-          liveTools={tail && (live || main)} growing={tail && live} runs={drawsRoles(turn, main) ? runs : undefined} pathOf={pathOf} onError={report} />;
-      }))}
+          liveTools={tail && (live || main)} growing={tail && live} runs={drawsRoles(turn, main) ? runs : undefined} statusBelow={latest && statusBelow}
+          pathOf={pathOf} onError={report} />;
+      }), statusBelow && <TrailingStatus agent={kind} speaking={speaking} cli={cli} at={entries.at(-1)?.at}
+        model={latestAgent >= 0 ? models.get((turns[latestAgent] as AgentTurn).id) ?? null : model ?? null} running={running}>{decorations!.status}</TrailingStatus>)}
       {children}
     </FeedQuote.Provider>
   </div>;

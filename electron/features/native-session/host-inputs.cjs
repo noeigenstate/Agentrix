@@ -95,7 +95,7 @@ function createHostInputs(deps) {
     const { store } = deps;
     const project = projectId && store.projects.find(project => project.id === projectId);
     if (projectId && (!project || project.kind === 'ssh')) throw new Error('原生会话仅支持本地项目。');
-    return { agent: defaultNativeAgent, owner: 'gui', projectId, cwd: project?.path || process.cwd(), effort: 'high', fast: true };
+    return { agent: defaultNativeAgent, owner: 'gui', projectId, cwd: project?.path || process.cwd(), effort: 'high', fast: false };
   }
 
   // The environment a native session's CLI runs with, and an account read: a terminal's, pointed at the session's
