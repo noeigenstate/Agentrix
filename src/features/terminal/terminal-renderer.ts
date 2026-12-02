@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { IDisposable, Terminal } from '@xterm/xterm';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { keepDomSelectionCleared } from './terminal-selection';
+import { keepDomSelectionCleared, keepPausedScroll } from './terminal-selection';
 import { keepTerminalContrast } from './terminal-contrast';
 
 // Which renderer draws the terminals. The GPU renderer (WebGL) draws text from a glyph atlas: a working agent
@@ -70,9 +70,11 @@ function attachGpuRenderer(terminal: Terminal, lost: () => void): IDisposable | 
 
 // The GPU renderer of one terminal, switched on or off as the setting changes. A lost context is tried again a
 // few times, a moment later. Switch it on right after the terminal opens, before any output is parsed: starting
-// it takes the window a moment, and answers the terminal owes the shell must not wait behind that.
+// it takes the window a moment, and answers the terminal owes the shell must not wait behind that. The scrollbar
+// guard sits in xterm's viewport, which both renderers share.
 export function gpuRenderer(terminal: Terminal) {
   keepDomSelectionCleared(terminal);
+  keepPausedScroll(terminal);
   keepTerminalContrast(terminal);
   let gpu: IDisposable | null = null, wanted = false, retries = 0, timer = 0;
   const attach = () => {

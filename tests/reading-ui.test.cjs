@@ -101,8 +101,8 @@ function loadUI(name, overrides = {}) {
     if (key === './markdown-escape') return require('../src/features/reading/markdown-escape.ts');
     if (key === './pasted-pictures') return require('../src/features/reading/pasted-pictures.ts');
     // Module B's split pane and its state are not under test here.
-    if (key === './SubagentPane') return { SubagentPane: () => null };
-    if (key === './subagent-splits.ts') return { closeSplit() {}, limitSplits() {}, splitLimit: () => 2, splitsOf: () => [], useSplits: () => [] };
+    if (key === './BackgroundPane') return { BackgroundPane: () => null };
+    if (key === './subagent-splits.ts') return { closeSplit() {}, splitsOf: () => [], useSplits: () => [] };
     if (key === './UserAvatar') return { UserAvatar: () => React.createElement('svg') };
     if (key === './file-popup') return { showPopup: () => {}, closePopup: () => {}, usePopup: () => null };
     return originalRequire(name);

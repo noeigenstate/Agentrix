@@ -8,7 +8,7 @@ import { callModelName } from '../../shared/call-model-name';
 import { knownTime } from '../../shared/time.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { callSeatRole } from './routing-seats.ts';
-import { isSplitOpen, type CallRow, type SubagentSplit } from './subagent-splits.ts';
+import type { CallRow } from './subagent-splits.ts';
 
 export type MemberStatus = 'awaiting' | 'working' | 'failed' | 'idle';
 export type Member = {
@@ -42,6 +42,9 @@ function seatOf(row: CallRow, roles: readonly TeamRole[], t: Translate) {
   if (known && !item.offTeam) return { seat: known.id, name: roleTitle(known, t), temporary: false };
   return { seat: `temporary:${role.id}`, name: item.seatName ?? routingRoleName(role.name, t), temporary: true };
 }
+
+// The member a called model's row belongs to, by the team it was drawn with (the Agent tab's model list and the chip open its window by it).
+export const memberSeat = (row: CallRow, info: SeatsInfo | null | undefined, t: Translate) => seatOf(row, teamRoles(info), t).seat;
 
 type Unread = (seat: string, finished: CallRow) => boolean;
 
@@ -88,11 +91,6 @@ export function leadingRow(member: Member) {
   const unseenFailure = member.unread && member.finished?.item.failure ? member.finished : null;
   return live && (urgency(live) >= 3 || !unseenFailure) ? live : unseenFailure ?? live;
 }
-// The call a card's 分屏 opens: the leading live call, else the last finished one, when its record can be read.
-export function splitRow(member: Member) {
-  const row = leadingRow(member) ?? member.finished;
-  return row?.item.viewable ? row : null;
-}
 
 // The idle line's model: the seat's accepted model, shortened to its catalog label.
 export function seatModel(info: SeatsInfo | null | undefined, seat: string) {
@@ -114,15 +112,15 @@ export function latestNews(members: readonly Member[], t: Translate): { at: numb
 }
 
 // ---- unread replies: this window's own marks, never the project's unread count ---------------------------------------------------------
-// A reply is unread when it finished after the directory first saw the project and after the owner last looked at that member. Opening its
-// split counts as looking.
+// A reply is unread when it finished after the directory first saw the project and after the owner last looked at that member. Opening the
+// member's window counts as looking.
 const since = new Map<string, number>(), seen = new Map<string, number>(), listeners = new Set<() => void>();
 let version = 0;
 const seenKey = (projectId: string, seat: string) => JSON.stringify([projectId, seat]);
 export const watchedSince = (projectId: string, now = Date.now()) => { if (!since.has(projectId)) since.set(projectId, now); return since.get(projectId)!; };
-export function isUnread(projectId: string, seat: string, finished: CallRow, open: readonly SubagentSplit[]) {
+export function isUnread(projectId: string, seat: string, finished: CallRow) {
   const ended = finished.item.endedAt;
-  if (ended == null || isSplitOpen(open, finished.terminalId, finished.item.id)) return false;
+  if (ended == null) return false;
   return ended > Math.max(since.get(projectId) ?? Infinity, seen.get(seenKey(projectId, seat)) ?? -Infinity);
 }
 export function markSeen(projectId: string, member: Member) {

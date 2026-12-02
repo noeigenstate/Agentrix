@@ -97,14 +97,14 @@ test('a message main marked shows its @主人 paragraph set apart with the @ mar
   }
   // The warning colour of the other waiting states, from the theme tokens, so both themes draw it.
   assertRule(readCss('src/features/reading/owner-ask.css'), '.reading-owner-ask', { 'border-radius': '8px', background: 'rgb(from var(--warning) r g b / .1)', 'box-shadow': 'inset 3px 0 0 var(--warning)' });
-  assertRule(readCss('src/features/reading/room-mentions.css'), '.reading-room-mark', { color: 'var(--accent)', 'font-weight': '500' }, 'the owner’s @ of members keeps its look');
+  assertRule(readCss('src/features/reading/room-mentions.css'), '.reading-room-mark', { color: 'var(--running)', 'font-weight': '500' }, 'the owner’s @ of members keeps its look');
 });
 
 test('the terminal conversation, the native session and the room all carry main’s mark to the paragraph', () => {
   const seen = [];
   const load = rendererLoader({ '@phosphor-icons/react': icons, './Markdown': { Markdown: props => { seen.push(props); return null; } },
     './useSeatNames.ts': { useSeatNames: () => new Map(), useTeam: () => ({ names: new Map(), conductor: false, lead: null }) },
-    './subagent-splits': { openSplit() {} }, './useNow': { useNow: () => 0 } }, relative);
+    './useNow': { useNow: () => 0 } }, relative);
   load('src/shared/i18n.ts').applyLanguage('zh');
   const { AssistantReply } = load('src/features/reading/ConversationFeed.tsx');
   const reply = entry => { seen.length = 0; renderToStaticMarkup(React.createElement(AssistantReply, { entry, agent: 'claude', who: '总指挥', projectId: 'p', onError() {} })); return seen[0]; };
@@ -262,7 +262,7 @@ test('the pane says 需要你决定 where its waiting states are, and only while
     './native-store.ts': { useNativeEntries: () => new Map([['t1', {}]]), useNativeValue: select => select(new Map([['t1', {}]])), nativeShown: () => true, ensureNativeSession() {} },
     './NativeSessionView': { NativeSessionView: props => { given.push(props.decision); return null; } }, './NativePathNote': { NativePathNote: () => null },
     './reading-mode': { useRawTerminals: () => [], syncReading() {}, readingShown: () => false }, './ReadingView': { ReadingView: () => null },
-    './TerminalPane': { TerminalPane: () => null }, './LeadStart': { LeadStart: () => null }, './SubagentPane': { SubagentPane: () => null },
+    './TerminalPane': { TerminalPane: () => null }, './LeadStart': { LeadStart: () => null }, './BackgroundPane': { BackgroundPane: () => null },
     './subagent-splits.ts': { closeSplit() {}, isBackgroundCall: () => false, splitsOf: () => [], useSplits: () => [] }, './useProjectReorder': { TERMINAL_SPLITS: 'splits', useReorder: () => ({}) },
     './draft-handoff.ts': { useHandoff: () => ({}) }, './folder-trust.ts': { FolderTrust: () => null }, './NativeToast': { NativeToast: () => null },
     './active-terminal': { useActiveTerminal: () => null, setActiveTerminal() {} }, './VoiceButton': { VoiceButton: () => null }, './lead-sync': { LeadSync: () => null } }, relative);

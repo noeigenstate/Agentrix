@@ -49,6 +49,8 @@ function compileFile(filename, language, hooks, overrides = {}) {
     if (name === './reset-count') return require('../src/features/agents/reset-count.ts');
     if (name === './ApiUsage') return { ApiUsage: () => null };
     if (name === './AgentCalls') return loadAgentsFile('AgentCalls.tsx', language);
+    if (name === './team-directory.ts') return loadAgentsFile('team-directory.ts', language);
+    if (name === '../../shared/time.ts') return compileFile(path.join(__dirname, '../src/shared/time.ts'), language);
     if (name === './MainModel') return loadAgentsFile('MainModel.tsx', language);
     if (name === './Metric') return loadAgentsFile('Metric.tsx', language);
     if (name === './ResetQuota') return loadAgentsFile('ResetQuota.tsx', language);
@@ -194,8 +196,10 @@ test('a role group is built like the Orchestrator’s block: heading, model line
     .replace(/<h4( class="agent-team-heading")?>.*?<\/h4>/, '<h4>').replace(/(<li class="is-[\w-]+">.*?<\/li>)+/, '<task>');
   assert.equal(shape(group), shape(main), 'the same elements and classes: an h4, a model line, task lines and the fold');
   assert.match(group, /<span class="activity-row-icon"><svg class="loading-spinner" data-icon="CircleNotch"><\/svg><\/span><p><span class="activity-call-role">运行中<\/span>Task 0 Task 0/);
-  assert.match(group, /<li class="is-preparing" title="Task 1\n准备中 · 1:0\d\nOpus · high · 普通\n没有可打开的工作会话"><span class="activity-row-icon">/);
-  assert.match(group, /<button type="button" class="activity-call-open activity-task-open" aria-label="开发 Task 0[^"]*，运行中">/, 'a viewable task is one button');
+  assert.match(group, new RegExp('<li class="is-preparing" title="Task 1\n准备中 · 1:0\\d\nOpus · high · 普通\n看它在做什么">'
+    + '<button type="button" class="activity-call-open activity-task-open" aria-label="开发 Task 1，准备中"><span class="activity-row-icon">'),
+    'a task whose record cannot be read opens its member’s window too');
+  assert.match(group, /<button type="button" class="activity-call-open activity-task-open" aria-label="开发 Task 0[^"]*，运行中">/, 'every task is one button');
   assert.equal((group.match(/<li class="is-/g) ?? []).length, 4, 'four tasks before the fold');
   assert.match(group, /<li class="activity-task-fold"><button type="button" aria-expanded="false"><svg data-icon="CaretDown"><\/svg>还有 2 条<\/button><\/li>/);
   const css = readCss('src/features/agents/agent-calls.css');
@@ -354,6 +358,9 @@ test('the Agent tab leads with the selected terminal’s Orchestrator above call
 
 test('a terminal screen frame updates the mounted Orchestrator without rendering a sidebar sibling', t => {
   const directory = 'src/features/agents/';
+  // The sidebar listens for member-window requests on the window; here nothing asks.
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener() {}, removeEventListener() {} } });
   const terminal = { id: 'selected', agent: 'claude', cliActive: true, sessionId: 'pty', codexActivity: 'working' };
   const listeners = new Set();
   const screenFor = rerender => ({
@@ -387,11 +394,14 @@ test('a terminal screen frame updates the mounted Orchestrator without rendering
   }) });
   const sidebar = hookHarness(directory + 'AgentSidebar.tsx', {
     ...mainImports,
-    './active-terminal': { useActiveTerminal: () => terminal.id },
+    './active-terminal': { useActiveTerminal: () => terminal.id }, './team-directory.ts': loadAgentsFile('team-directory.ts'),
     './terminal-screen.ts': screenFor(renderSidebar),
     './MainModel': { ...main.load(directory + 'MainModel.tsx'), useMainTurn: terminal => sidebar.load(directory + 'MainModel.tsx').useMainTurn(terminal) },
   });
-  t.after(() => { main.dispose(); sidebar.dispose(); });
+  t.after(() => {
+    main.dispose(); sidebar.dispose();
+    if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow); else delete globalThis.window;
+  });
   const sendFrame = () => { for (const receive of listeners) receive({ rows: ['────', '❯ ', '────'], sessionId: 'pty', revision: 1 }); };
 
   renderSidebar();
@@ -433,7 +443,7 @@ test('the models list says what will appear when empty, and lists each model wit
   assert.ok(section.includes('aria-label="调用的模型"') && !section.includes('activity-card-title') && !section.includes('activity-count'), 'a labelled list with no heading of its own: the tab is its title');
   assert.doesNotMatch(rightMarkup({ agentUsage: { calls } }), /activity-calls|调用的模型|activity-call-groups/, 'the right pane no longer lists the called models');
   assert.ok(section.includes('<span class="activity-call-text"><p>Polish &lt;card&gt;</p><small class="activity-call-sub">执行 · 运行中</small></span>'), 'two lines: what it does, then its role and state');
-  assert.ok(section.includes('title="Polish &lt;card&gt;"'));
+  assert.ok(section.includes('title="Polish &lt;card&gt;\n看它在做什么"'), 'the whole task, then what a click does');
   assert.match(section, /agent-brand-claude/); assert.match(section, /agent-brand-codex/);
   for (const [state, count] of [['preparing', 1], ['running', 3], ['reviewing', 1]]) assert.equal((section.match(new RegExp(`<li class="activity-call-item is-${state}"`, 'g')) || []).length, count);
   const english = callsMarkup(calls, 'en').replace(/<[^>]*>/g, '|');
@@ -539,7 +549,7 @@ test('called models show four ordered role and title rows with state icons and w
     const rows = /<section class="activity-card activity-calls"[\s\S]*?<ul class="activity-call-rows">([\s\S]*?)<\/ul>/.exec(html)[1];
     const plain = rows.replace(/<[^>]*>/g, ' ');
     assert.equal((rows.match(/<li class="activity-call-item is-/g) || []).length, 4);
-    assert.ok(rows.includes(`title="${long.replace('<parser>', '&lt;parser&gt;')}"`));
+    assert.ok(rows.includes(`title="${long.replace('<parser>', '&lt;parser&gt;')}\n${language === 'en' ? 'See what it is doing' : '看它在做什么'}"`));
     assert.ok(plain.indexOf('Inspect') < plain.indexOf('Implement parser'));
     assert.ok(plain.indexOf('Implement parser') < plain.indexOf('Plan the checks'));
     assert.ok(plain.indexOf('Plan the checks') < plain.indexOf('Custom task'));

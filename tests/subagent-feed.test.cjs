@@ -7,8 +7,8 @@ const vm = require('node:vm');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { FINAL_LIMIT, FINAL_TTL } = require('../electron/features/agents/subagent-feed.cjs');
 const { encodeClaudeCwd, findClaudeSession } = require('../electron/claude-sessions.cjs');
-const { containedFile, findRolloutSession, rolloutFiles } = require('../electron/session-files.cjs');
-const { ConversationLog, claudeConversation, codexConversation } = require('../electron/conversation.cjs');
+const { containedFile, findRolloutSession } = require('../electron/session-files.cjs');
+const { ConversationLog, claudeConversation } = require('../electron/conversation.cjs');
 const { registerAgentsIpc } = require('../electron/features/agents/ipc.cjs');
 const { createIpcAdapter } = require('../electron/shared/ipc.cjs');
 const { createRunFacts } = require('../electron/app/run-facts.cjs');
@@ -23,17 +23,19 @@ test('worker user messages carry channel provenance, never a guess from brief co
   const f = await fixture(t), sessionId = dispatch(f, 'sources', 'claude');
   const call = f.calls.byId('dispatch:sources');
   call.planner = { kind: 'planner', agent: 'claude', model: 'claude-opus-5-5' };
-  const project = path.join(f.claudeHome, 'projects', encodeClaudeCwd(f.cwd));
-  await fs.mkdir(project, { recursive: true });
-  await fs.writeFile(path.join(project, `${sessionId}.jsonl`), lines([
+  for (const record of [
     { type: 'user', uuid: 'brief', timestamp: iso(1), sessionId, message: { content: 'owner-looking ordinary words' } },
     { type: 'user', uuid: 'owner-input', timestamp: iso(2), sessionId, message: { content: '# Shared context for this task\n# Ledger r13' } },
-    { type: 'user', uuid: 'resume-brief', timestamp: iso(3), sessionId, message: { content: 'Roundtable minutes' } },
-  ]));
+    { type: 'user', uuid: 'fake-control', timestamp: iso(3), sessionId, message: { content: 'Same owner-looking text' } },
+    { type: 'user', uuid: 'resume-brief', timestamp: iso(4), sessionId, message: { content: 'Roundtable minutes' } },
+  ]) f.calls.feeds.consume(call, record);
   f.calls.ownerInput(call.id, 'owner-input');
   assert.equal(f.calls.dispatch({ type: 'dispatch-input', id: 'sources', sessionId, entryId: 'u:owner-input', inputId: 'owner-input', origin: 'owner' }), true);
-  const feed = await f.calls.feed(call.id);
-  assert.deepEqual(feed.entries.map(entry => entry.sender), [call.planner, { kind: 'owner' }, call.planner]);
+  assert.equal(f.calls.dispatch({ type: 'dispatch-input', id: 'sources', sessionId, entryId: 'u:fake-control', inputId: 'fake-control', origin: 'owner' }), true);
+  const feed = f.calls.feeds.owned(call).snapshot;
+  assert.deepEqual(feed.entries.map(entry => entry.sender), [call.planner, { kind: 'owner' }, call.planner, call.planner]);
+  assert.equal(f.calls.dispatch({ type: 'dispatch-input', id: 'sources', sessionId: 'another-thread', entryId: 'u:owner-input', origin: 'owner' }), false);
+  assert.equal(f.calls.feeds.owned(call).snapshot.revision, feed.revision);
   assert.deepEqual(f.calls.snapshot()[0].items[0].state, 'running');
 });
 
@@ -45,24 +47,6 @@ test('an in-process Agent prompt records the spawning reply model, never its req
   f.calls.apply(parent); await f.calls.work;
   const feed = await f.calls.feed('agent:source-task');
   assert.deepEqual(feed.entries.find(entry => entry.role === 'user').sender, { kind: 'planner', agent: 'claude', model: 'claude-opus-5-5' });
-});
-
-test('Codex input aliases retain the owner and a helper cannot invent an owner message', async t => {
-  const f = await fixture(t), sessionId = dispatch(f, 'codex-sender');
-  const call = f.calls.byId('dispatch:codex-sender');
-  call.planner = { kind: 'planner', agent: 'claude', model: 'claude-opus-5-5' };
-  await rollout(f, sessionId, {}, [
-    { type: 'event_msg', timestamp: iso(1), payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'rollout-owner', client_id: 'owner-control', content: [{ type: 'text', text: '# Ledger r13' }] } } },
-    { type: 'event_msg', timestamp: iso(2), payload: { type: 'user_message', client_id: 'fake-control', message: 'Same owner-looking text' } },
-  ]);
-  f.calls.ownerInput(call.id, 'owner-control');
-  f.calls.dispatch({ type: 'dispatch-input', id: call.key, sessionId, entryId: 'u:rpc-owner', inputId: 'owner-control', origin: 'owner' });
-  f.calls.dispatch({ type: 'dispatch-input', id: call.key, sessionId, entryId: 'u:rpc-fake', inputId: 'fake-control', origin: 'owner' });
-  const feed = await f.calls.feed(call.id);
-  assert.deepEqual(feed.entries.map(entry => entry.sender), [{ kind: 'owner' }, call.planner]);
-  const revision = feed.revision;
-  assert.equal(f.calls.dispatch({ type: 'dispatch-input', id: call.key, sessionId: 'another-thread', entryId: 'u:rpc-owner', origin: 'owner' }), false);
-  assert.equal((await f.calls.feed(call.id)).revision, revision);
 });
 
 test('resume replays identifier provenance from the project record and late input facts never change completion or review', async t => {
@@ -92,11 +76,13 @@ test('resume replays identifier provenance from the project record and late inpu
     { type: 'dispatch-input', id: 'previous-run', sessionId, entryId: 'u:withdrawn-transcript', inputId: 'withdrawn-owner', origin: 'owner' },
   ];
   for (const fact of stored) assert.equal(writer.run_fact({ at: BASE, inputId: null, ownerMessageIds: [], ...fact }).added, 1);
-  const project = path.join(f.claudeHome, 'projects', encodeClaudeCwd(f.cwd)); await fs.mkdir(project, { recursive: true });
   const messageIds = ['old-owner', 'old-brief', 'resumed-owner', 'legacy-owner', 'withdrawn-transcript', 'minutes'];
-  await fs.writeFile(path.join(project, `${sessionId}.jsonl`), lines(messageIds.map((uuid, index) =>
-    ({ type: 'user', uuid, sessionId, timestamp: iso(index + 1), message: { content: 'Identical text' } }))));
-  const feed = await f.calls.feed(call.id);
+  for (const [index, uuid] of messageIds.entries()) {
+    f.calls.feeds.consume(call, { type: 'user', uuid, sessionId, timestamp: iso(index + 1), message: { content: 'Identical text' } });
+  }
+  await f.calls.feeds.readInputs(call);
+  f.calls.feeds.update(call);
+  const feed = f.calls.feeds.owned(call).snapshot;
   assert.deepEqual(queries[0], { op: 'run-facts', runId: call.key, sessionId, messageIds, types: ['dispatch-input', 'intervention', 'withdrawn'] });
   assert.deepEqual(feed.entries.find(item => item.id === 'u:old-owner').sender, { kind: 'owner' }, 'an earlier run of the same session keeps its owner');
   assert.deepEqual(feed.entries.find(item => item.id === 'u:legacy-owner').sender, { kind: 'owner' }, 'an unlinked legacy run matches by the transcript message ID');
@@ -109,14 +95,14 @@ test('resume replays identifier provenance from the project record and late inpu
   f.calls.dispatch(lateBundle);
   f.calls.ownerInput(call.id, 'late-owner', { text: 'Owner text arrived after the envelope fact', at: BASE + 4500 });
   f.calls.dispatch(lateBundle);
-  assert.equal((await f.calls.feed(call.id)).entries.some(item => item.clientMessageId === 'late-owner' && item.sender.kind === 'owner'), true);
+  assert.equal(f.calls.feeds.owned(call).snapshot.entries.some(item => item.clientMessageId === 'late-owner' && item.sender.kind === 'owner'), true);
   f.calls.dispatch({ type: 'dispatch-end', id: call.key, model: call.model, effort: call.effort, fast: call.fast,
     endedAt: BASE + 10000, reason: 'error', exitCode: 1, outputTokens: null, activeMs: null }); await f.calls.work;
   const finished = f.finished.length, state = call.pendingReview;
   assert.equal(state, true);
   f.calls.ownerInput(call.id, 'late-control');
   assert.equal(f.calls.dispatch({ type: 'dispatch-input', id: call.key, sessionId, entryId: 'u:minutes', inputId: 'late-control', origin: 'owner' }), true);
-  assert.deepEqual((await f.calls.feed(call.id)).entries.at(-1).sender, { kind: 'owner' });
+  assert.deepEqual(f.calls.feeds.owned(call).snapshot.entries.at(-1).sender, { kind: 'owner' });
   assert.equal(call.done, true); assert.equal(call.pendingReview, state); assert.equal(f.finished.length, finished);
 });
 
@@ -216,52 +202,22 @@ test('preparing and missing transcripts are not viewable; late metadata makes th
   assert.equal(feed.id, 'agent:late'); assert.ok(feed.entries.length); assert.equal(f.calls.snapshot()[0].items[0].viewable, true);
 });
 
-test('dispatched Codex exec workers resolve their own rollout identity and reuse the main Codex parser', async t => {
-  const f = await fixture(t), sessionId = dispatch(f, 'codex');
-  const records = [{ type: 'event_msg', timestamp: iso(1), payload: { type: 'user_message', message: 'Synthetic Codex task.' } },
-    { type: 'event_msg', timestamp: iso(2), payload: { type: 'agent_message', message: 'Synthetic Codex answer.' } }];
-  const filename = await rollout(f, sessionId, {}, records);
-  const feed = await f.calls.feed('dispatch:codex'), log = new ConversationLog();
-  for (const record of (await fs.readFile(filename, 'utf8')).trim().split('\n').map(JSON.parse)) codexConversation(log, record, f.cwd);
-  assert.deepEqual(feed.entries, log.snapshot().map(entry => entry.role === 'user' ? { ...entry, sender: { kind: 'planner', agent: null, model: null } } : entry)); assert.equal(feed.agent, 'Codex'); assert.equal(feed.startedAt, BASE);
-  assert.equal(feed.rate, null); assert.equal(feed.fast, null);
-  const partial = lines([{ type: 'event_msg', timestamp: iso(3), payload: { type: 'agent_message', message: 'Synthetic partial answer.' } }]);
-  await fs.appendFile(filename, partial.slice(0, -8));
-  assert.equal((await f.calls.feed('dispatch:codex')).revision, feed.revision);
-  await fs.appendFile(filename, partial.slice(-8));
-  assert.equal((await f.calls.feed('dispatch:codex')).entries.at(-1).text, 'Synthetic partial answer.');
+test('dispatched Codex and Claude workers never read local transcripts and still track rate and completion', async t => {
+  const f = await fixture(t), codexSession = dispatch(f, 'codex'), claudeSession = dispatch(f, 'claude', 'claude', 'claude-session');
+  await rollout(f, codexSession, {}, [{ type: 'event_msg', timestamp: iso(1), payload: { type: 'agent_message', message: 'Synthetic Codex answer.' } }]);
+  const project = path.join(f.claudeHome, 'projects', encodeClaudeCwd(f.cwd));
+  await fs.mkdir(project, { recursive: true });
+  await fs.writeFile(path.join(project, `${claudeSession}.jsonl`), lines(childRecords().map(record => ({ ...record, isSidechain: false, sessionId: claudeSession }))));
+  const open = t.mock.method(fs, 'open'), readdir = t.mock.method(fs, 'readdir');
+  await assert.rejects(f.calls.feed('dispatch:codex'), { code: 'unavailable' });
+  await assert.rejects(f.calls.feed('dispatch:claude'), { code: 'unavailable' });
+  assert.equal(open.mock.callCount(), 0); assert.equal(readdir.mock.callCount(), 0);
+  assert.ok(f.calls.snapshot().flatMap(group => group.items).every(item => !item.viewable));
   f.calls.dispatch({ type: 'dispatch-rate', id: 'codex', outputTokens: 40, activeMs: 2000 });
-  assert.equal(f.calls.snapshot()[0].rate.outputTokens, 40);
-  assert.equal(f.calls.snapshot()[0].rate.activeMs, 2000);
+  assert.equal(f.calls.snapshot().find(group => group.agent === 'Codex').rate.outputTokens, 40);
   endDispatch(f, 'codex'); await f.calls.work;
-  assert.equal((await f.calls.feed('dispatch:codex')).state, 'done');
-});
-
-test('Codex dispatch cwd aliases retain the worker feed and token-rate records', async t => {
-  const f = await fixture(t), alias = path.join(f.root, 'project-alias');
-  await fs.mkdir(f.cwd);
-  await fs.symlink(f.cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
-  const sessionId = dispatch(f, 'cwd-alias', 'codex', 'session-cwd-alias', alias);
-  const filename = await rollout(f, sessionId, {}, [
-    { type: 'event_msg', timestamp: iso(1), payload: { type: 'agent_message', message: 'Aliased worker output.' } },
-  ]);
-  assert.equal(await findRolloutSession(path.join(f.codexHome, 'sessions'), sessionId, alias), filename);
-  const feed = await f.calls.feed('dispatch:cwd-alias');
-  assert.equal(feed.entries.at(-1).text, 'Aliased worker output.');
-  f.calls.dispatch({ type: 'dispatch-rate', id: 'cwd-alias', outputTokens: 40, activeMs: 2000 });
-  assert.equal((await f.calls.feed('dispatch:cwd-alias')).rate.outputTokens, 40);
-});
-
-test('dispatched Claude workers use dispatch cwd rather than the parent cwd and never fall back to another project', async t => {
-  const f = await fixture(t), workerCwd = path.join(f.root, 'worker-worktree');
-  const sessionId = dispatch(f, 'claude', 'claude', 'claude-session', workerCwd);
-  const project = path.join(f.claudeHome, 'projects', encodeClaudeCwd(workerCwd)); await fs.mkdir(project, { recursive: true });
-  const records = childRecords().map(record => ({ ...record, isSidechain: false, sessionId }));
-  await fs.writeFile(path.join(project, `${sessionId}.jsonl`), lines(records));
-  assert.ok((await f.calls.feed('dispatch:claude')).entries.some(entry => entry.text === 'Synthetic finding.'));
-  assert.equal(await findClaudeSession(f.cwd, sessionId, f.claudeHome, { strict: true }), null);
-  dispatch(f, 'wrong-project', 'claude', sessionId);
-  await assert.rejects(f.calls.feed('dispatch:wrong-project'), { code: 'unavailable' });
+  assert.equal(f.calls.calls.get('codex').feedDrained, true);
+  assert.equal(f.calls.feeds.entries.get('dispatch:codex').snapshot.state, 'done');
 });
 
 test('contained files keep their trusted root spelling across aliases and repeated handle checks', async t => {
@@ -280,29 +236,16 @@ test('contained files keep their trusted root spelling across aliases and repeat
   assert.equal(await containedFile(alias, filename, { exact: true }), null, 'a canonical path outside the lexical root is not a capability');
 });
 
-test('aliased CLI homes support Task, Codex and Claude dispatch feeds through cached and tail-reset reads', async t => {
-  const f = await fixture(t), codexHome = path.join(f.root, 'codex-alias'), claudeHome = path.join(f.root, 'claude-alias');
-  for (const [target, alias] of [[f.codexHome, codexHome], [f.claudeHome, claudeHome]]) {
-    await fs.symlink(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
-  }
-  const calls = new AgentCalls({ codexHome, claudeHome, since: BASE }); t.after(() => calls.dispose());
+test('aliased CLI homes support Task subagent feeds through cached and tail-reset reads', async t => {
+  const f = await fixture(t), claudeHome = path.join(f.root, 'claude-alias');
+  await fs.symlink(f.claudeHome, claudeHome, process.platform === 'win32' ? 'junction' : 'dir');
+  const calls = new AgentCalls({ claudeHome, since: BASE }); t.after(() => calls.dispose());
   const folder = path.join(claudeHome, 'projects', encodeClaudeCwd(f.cwd), 'parent-session', 'subagents');
-  const aliased = { ...f, codexHome, claudeHome, calls, folder }; calls.setFolder(folder);
+  const aliased = { ...f, claudeHome, calls, folder }; calls.setFolder(folder);
   const filename = await task(aliased);
   assert.ok((await calls.feed('agent:worker')).entries.some(entry => entry.text === 'Synthetic finding.'));
   await fs.rename(filename, `${filename}.old`); await fs.writeFile(filename, lines(childRecords('-aliased')));
   assert.ok((await calls.feed('agent:worker')).entries.some(entry => entry.text === 'Synthetic finding-aliased.'));
-  const sessionId = dispatch(aliased, 'codex');
-  await rollout(aliased, sessionId, {}, [{ type: 'event_msg', timestamp: iso(1), payload: { type: 'agent_message', message: 'Aliased Codex answer.' } }]);
-  const codexFeed = await calls.feed('dispatch:codex');
-  assert.equal(codexFeed.entries.at(-1).text, 'Aliased Codex answer.');
-  assert.deepEqual(await calls.feed('dispatch:codex'), codexFeed);
-  const claudeId = dispatch(aliased, 'claude', 'claude', 'aliased-session');
-  const transcript = path.join(claudeHome, 'projects', encodeClaudeCwd(f.cwd), `${claudeId}.jsonl`);
-  await fs.writeFile(transcript, lines(childRecords().map(record => ({ ...record, isSidechain: false, sessionId: claudeId }))));
-  const claudeFeed = await calls.feed('dispatch:claude');
-  assert.ok(claudeFeed.entries.some(entry => entry.text === 'Synthetic finding.'));
-  assert.deepEqual(await calls.feed('dispatch:claude'), claudeFeed);
 });
 
 test('an aliased trusted root still rejects redirected descendants in exact mode and escaped descendants in either mode', async t => {
@@ -322,13 +265,13 @@ test('an aliased trusted root still rejects redirected descendants in exact mode
 
 test('rollout discovery rejects another session, another cwd, ambiguous identities and traversal-like session ids', async t => {
   const f = await fixture(t), directory = path.join(f.codexHome, 'sessions');
-  dispatch(f, 'wrong-id'); await rollout(f, 'session-wrong-id', { id: 'different' });
-  await assert.rejects(f.calls.feed('dispatch:wrong-id'), { code: 'unavailable' });
-  dispatch(f, 'wrong-cwd'); await rollout(f, 'session-wrong-cwd', { cwd: path.join(f.root, 'other-project') });
-  await assert.rejects(f.calls.feed('dispatch:wrong-cwd'), { code: 'unavailable' });
-  dispatch(f, 'duplicate'); const duplicate = await rollout(f, 'session-duplicate');
+  await rollout(f, 'session-wrong-id', { id: 'different' });
+  assert.equal(await findRolloutSession(directory, 'session-wrong-id', f.cwd), null);
+  await rollout(f, 'session-wrong-cwd', { cwd: path.join(f.root, 'other-project') });
+  assert.equal(await findRolloutSession(directory, 'session-wrong-cwd', f.cwd), null);
+  const duplicate = await rollout(f, 'session-duplicate');
   await fs.copyFile(duplicate, path.join(directory, 'rollout-second-session-duplicate.jsonl'));
-  await assert.rejects(f.calls.feed('dispatch:duplicate'), { code: 'unavailable' });
+  assert.equal(await findRolloutSession(directory, 'session-duplicate', f.cwd), null);
   for (const id of ['../escape', '..\\escape', '/absolute', 'C:\\absolute']) {
     assert.equal(await findRolloutSession(directory, id, f.cwd), null);
     assert.equal(await findClaudeSession(f.cwd, id, f.claudeHome, { strict: true }), null);
@@ -336,15 +279,10 @@ test('rollout discovery rejects another session, another cwd, ambiguous identiti
   assert.equal(await containedFile(directory, path.join(f.root, 'outside.jsonl')), null);
 });
 
-test('junction escapes are rejected for dispatched Claude and Task subagents before any outside transcript is opened', async t => {
+test('junction escapes are rejected for Task subagents before any outside transcript is opened', async t => {
   const f = await fixture(t), outside = path.join(f.root, 'outside'); await fs.mkdir(outside);
-  const escapedCwd = path.join(f.root, 'escaped-project'), projectLink = path.join(f.claudeHome, 'projects', encodeClaudeCwd(escapedCwd));
-  await fs.writeFile(path.join(outside, 'escape-session.jsonl'), lines(childRecords()));
-  await fs.symlink(outside, projectLink, process.platform === 'win32' ? 'junction' : 'dir');
-  dispatch(f, 'escape', 'claude', 'escape-session', escapedCwd);
   const open = fs.open, opened = [];
   t.mock.method(fs, 'open', (...args) => { opened.push(args[0]); return open(...args); });
-  await assert.rejects(f.calls.feed('dispatch:escape'), { code: 'unavailable' });
   await fs.rename(f.folder, `${f.folder}-original`);
   await fs.writeFile(path.join(outside, 'agent-escaped.meta.json'), JSON.stringify({ toolUseId: 'escaped' }));
   await fs.writeFile(path.join(outside, 'agent-escaped.jsonl'), lines(childRecords()));
@@ -426,12 +364,12 @@ test('folder changes retire removed Task feeds with a newer revision while prese
   await task(f, 'removed'); const removed = await f.calls.feed('agent:removed');
   await task(f, 'completed'); f.calls.apply(notice('completed')); await f.calls.work;
   const completed = await f.calls.feed('agent:completed');
-  const sessionId = dispatch(f, 'kept'); await rollout(f, sessionId);
-  const kept = await f.calls.feed('dispatch:kept');
+  dispatch(f, 'kept');
+  const kept = f.calls.feeds.entries.get('dispatch:kept').snapshot;
   f.calls.setFolder(path.join(f.root, 'another-folder'));
   await assert.rejects(f.calls.feed(removed.id), /^Error: gone$/);
   assert.deepEqual(await f.calls.feed(completed.id), completed);
-  assert.deepEqual(await f.calls.feed(kept.id), kept);
+  assert.deepEqual(f.calls.feeds.entries.get('dispatch:kept').snapshot, kept);
   t.mock.timers.tick(250);
   assert.ok(f.events.some(event => event.callId === removed.id && event.revision > removed.revision));
   assert.ok(!f.events.some(event => event.callId === kept.id && event.revision > kept.revision));
@@ -439,16 +377,15 @@ test('folder changes retire removed Task feeds with a newer revision while prese
 
 test('successful dispatch rows hide after three seconds while their final snapshots expire at thirty minutes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: BASE });
-  const f = await fixture(t), sessionId = dispatch(f, 'finished');
-  await rollout(f, sessionId, {}, [{ type: 'event_msg', timestamp: iso(1), payload: { type: 'agent_message', message: 'Final synthetic answer.' } }]);
-  await f.calls.feed('dispatch:finished'); endDispatch(f, 'finished'); await f.calls.work;
-  const final = await f.calls.feed('dispatch:finished'); assert.equal(final.state, 'done');
+  const f = await fixture(t); dispatch(f, 'finished');
+  endDispatch(f, 'finished'); await f.calls.work;
+  const final = f.calls.feeds.entries.get('dispatch:finished').snapshot; assert.equal(final.state, 'done');
   // The live row hides; the call stays in the snapshot as a hidden done row for 最近完成 (30 min, as its feed).
   const rows = () => f.calls.snapshot().flatMap(group => group.items).map(({ id, state, hidden }) => [id, state, hidden]);
   t.mock.timers.tick(3000); assert.deepEqual(rows(), [['dispatch:finished', 'done', true]]);
   assert.equal(f.calls.byId('dispatch:finished').hidden, true);
-  assert.deepEqual(await f.calls.feed('dispatch:finished'), final);
-  t.mock.timers.tick(FINAL_TTL - 3001); assert.deepEqual(await f.calls.feed('dispatch:finished'), final);
+  assert.deepEqual(f.calls.feeds.entries.get('dispatch:finished').snapshot, final);
+  t.mock.timers.tick(FINAL_TTL - 3001); assert.deepEqual(f.calls.feeds.entries.get('dispatch:finished').snapshot, final);
   t.mock.timers.tick(1); await assert.rejects(f.calls.feed('dispatch:finished'), /^Error: gone$/);
   // The row counts from the recorded end (BASE + 10 s), so it leaves just after thirty minutes from there.
   t.mock.timers.tick(10000); assert.equal(rows().length, 1);
@@ -457,74 +394,16 @@ test('successful dispatch rows hide after three seconds while their final snapsh
 });
 
 test('completed feed retention is bounded at twenty calls, including after a preserving reset', async t => {
-  // macOS can deliver file notifications after all of these fast workers have already ended.
-  t.mock.method(require('node:fs'), 'watch', () => ({ on() {}, close() {} }));
   const f = await fixture(t);
   for (let i = 0; i <= FINAL_LIMIT; i++) {
-    const id = `final-${i}`, sessionId = dispatch(f, id); await rollout(f, sessionId);
+    const id = `final-${i}`; dispatch(f, id);
     endDispatch(f, id); await f.calls.work;
   }
   await assert.rejects(f.calls.feed('dispatch:final-0'), /^Error: gone$/);
-  for (let i = 1; i <= FINAL_LIMIT; i++) assert.equal((await f.calls.feed(`dispatch:final-${i}`)).state, 'done');
+  for (let i = 1; i <= FINAL_LIMIT; i++) assert.equal(f.calls.feeds.entries.get(`dispatch:final-${i}`).snapshot.state, 'done');
   assert.equal(f.calls.feeds.entries.size, FINAL_LIMIT);
   f.calls.reset(true);
-  assert.equal((await f.calls.feed(`dispatch:final-${FINAL_LIMIT}`)).state, 'done');
-});
-
-test('dispatch completion waits for an older directory walk before discovering its new rollout', async t => {
-  t.mock.method(require('node:fs'), 'watch', () => ({ on() {}, close() {} }));
-  const f = await fixture(t), directory = path.join(f.codexHome, 'sessions'), readdir = fs.readdir;
-  const scanned = Promise.withResolvers(), resume = Promise.withResolvers();
-  let held = false;
-  t.after(() => resume.resolve());
-  t.mock.method(fs, 'readdir', async (...args) => {
-    const entries = await readdir(...args);
-    if (args[0] === directory && !held) { held = true; scanned.resolve(); await resume.promise; }
-    return entries;
-  });
-  const older = rolloutFiles(directory);
-  await scanned.promise;
-  const sessionId = dispatch(f, 'during-scan');
-  await rollout(f, sessionId, {}, [{ type: 'event_msg', timestamp: iso(1), payload: { type: 'agent_message', message: 'Created after the scan.' } }]);
-  endDispatch(f, 'during-scan');
-  await Promise.resolve(); resume.resolve();
-  await older; await f.calls.work;
-  const feed = await f.calls.feed('dispatch:during-scan');
-  assert.equal(feed.state, 'done'); assert.equal(feed.entries.at(-1).text, 'Created after the scan.');
-});
-
-test('a final snapshot keeps its last verified contents if the transcript disappears before the end receipt', async t => {
-  const f = await fixture(t), sessionId = dispatch(f, 'removed');
-  const filename = await rollout(f, sessionId, {}, [{ type: 'event_msg', timestamp: iso(1), payload: { type: 'agent_message', message: 'Last verified synthetic content.' } }]);
-  const before = await f.calls.feed('dispatch:removed'); await fs.rm(filename);
-  endDispatch(f, 'removed'); await f.calls.work;
-  const after = await f.calls.feed('dispatch:removed');
-  assert.equal(after.state, 'done'); assert.deepEqual(after.entries, before.entries); assert.ok(after.revision > before.revision);
-});
-
-test('a dispatched worker drains every bounded tail chunk before freezing its final snapshot', async t => {
-  const f = await fixture(t), sessionId = dispatch(f, 'drain'), filename = await rollout(f, sessionId);
-  await f.calls.feed('dispatch:drain');
-  await fs.appendFile(filename, lines([
-    { type: 'event_msg', payload: { type: 'synthetic_padding', text: 'x'.repeat(5 * 1024 * 1024) } },
-    { type: 'event_msg', timestamp: iso(9), payload: { type: 'agent_message', message: 'The last synthetic step.' } },
-  ]));
-  endDispatch(f, 'drain'); await f.calls.work;
-  assert.equal(f.calls.calls.get('drain').feedDrained, false);
-  const final = await f.calls.feed('dispatch:drain');
-  assert.equal(final.entries.at(-1).text, 'The last synthetic step.');
-  assert.equal(f.calls.calls.get('drain').feedDrained, true); assert.equal(final.state, 'done');
-});
-
-test('a dispatched worker keeps its CLI home when the interactive terminal later changes homes', async t => {
-  const f = await fixture(t); let currentHome = f.codexHome;
-  const calls = new AgentCalls({ codexHome: () => currentHome }); t.after(() => calls.dispose());
-  dispatch({ ...f, calls }, 'pinned');
-  await rollout(f, 'session-pinned', {}, [{ type: 'event_msg', timestamp: iso(1), payload: { type: 'agent_message', message: 'Original synthetic home.' } }]);
-  currentHome = path.join(f.root, 'another-codex-home'); await fs.mkdir(path.join(currentHome, 'sessions'), { recursive: true });
-  await rollout({ ...f, codexHome: currentHome }, 'session-pinned', {}, [{ type: 'event_msg', timestamp: iso(1), payload: { type: 'agent_message', message: 'Different synthetic home.' } }]);
-  const feed = await calls.feed('dispatch:pinned');
-  assert.equal(feed.entries.at(-1).text, 'Original synthetic home.');
+  assert.equal(f.calls.feeds.entries.get(`dispatch:final-${FINAL_LIMIT}`).snapshot.state, 'done');
 });
 
 test('rate-only notifications respect the per-call limit across consecutive seconds and deliver the latest revision', t => {
@@ -621,39 +500,37 @@ test('transcript rotation and truncation reset only that feed; an in-flight old 
   assert.deepEqual(f.calls.snapshot(), []);
 });
 
-test('the IPC validates terminal ownership, rejects cross-terminal call capabilities and uses the shared sender guard', async t => {
-  const f = await fixture(t); await task(f);
-  const other = new AgentCalls(); t.after(() => other.dispose());
+test('agents IPC drops terminal:subagent-feed and keeps the shared sender guard on remaining handlers', async () => {
   const handlers = new Map(), webContents = { mainFrame: { url: 'agentrix://app/index.html' } }, window = { webContents };
   const { handle } = createIpcAdapter({ ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) }, getWindow: () => window, t: value => value });
-  const sessions = new Map([['one', { terminalId: 'one', projectId: 'project', calls: f.calls }], ['two', { terminalId: 'two', projectId: 'project', calls: other }]]);
-  registerAgentsIpc({ handle, getSession: id => sessions.get(id), findProject: id => {
-    if (!['one', 'two', 'remote'].includes(id)) throw new Error('missing project');
-    return { id: 'project', kind: id === 'remote' ? 'ssh' : 'local' };
-  } });
-  const invoke = (id, callId) => handlers.get('terminal:subagent-feed')({ sender: webContents, senderFrame: webContents.mainFrame }, id, callId);
-  assert.equal((await invoke('one', 'agent:worker')).ok, true);
-  assert.deepEqual(await invoke('two', 'agent:worker'), { ok: false, error: 'gone' });
-  assert.deepEqual(await invoke('remote', 'agent:worker'), { ok: false, error: '远程项目暂不支持查看角色详情。' });
-  assert.equal((await invoke('one', 'agent:../escape')).ok, false);
-  sessions.set('two', { terminalId: 'two', projectId: 'different-project', calls: f.calls });
-  assert.deepEqual(await invoke('two', 'agent:worker'), { ok: false, error: 'gone' });
-  await assert.rejects(handlers.get('terminal:subagent-feed')({ sender: {}, senderFrame: webContents.mainFrame }, 'one', 'agent:worker'), /Rejected IPC sender/);
+  registerAgentsIpc({
+    handle,
+    getSession: () => ({ conversation: { snapshot: () => [] } }),
+    findProject: () => ({ id: 'project', kind: 'local' }),
+  });
+  assert.equal(handlers.has('terminal:subagent-feed'), false);
+  assert.equal(handlers.has('terminal:conversation'), true);
+  assert.equal((await handlers.get('terminal:conversation')({ sender: webContents, senderFrame: webContents.mainFrame }, 'one')).ok, true);
+  await assert.rejects(handlers.get('terminal:conversation')({ sender: {}, senderFrame: webContents.mainFrame }, 'one'), /Rejected IPC sender/);
 });
 
-test('preload exposes read-only feed fetch and unsubscribable notifications, with no host native-answer or managed bridges', async () => {
+test('preload drops subagentFeed bridges, exposes runView and onRunSteps, and keeps no host native-answer or managed bridges', async () => {
   let bridge; const invoked = [], listeners = new Map();
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '..', 'electron', 'preload.cjs'), 'utf8'), { require: name => {
     assert.equal(name, 'electron'); return { contextBridge: { exposeInMainWorld: (_name, value) => { bridge = value; } },
-      ipcRenderer: { invoke: (...args) => { invoked.push(args); }, on: (channel, listener) => listeners.set(channel, listener),
+      ipcRenderer: { invoke: async (...args) => { invoked.push(args); return { ok: true, value: { runId: 'run-1' } }; },
+        on: (channel, listener) => listeners.set(channel, listener),
         removeListener: (channel, listener) => { assert.equal(listeners.get(channel), listener); listeners.delete(channel); } } };
   } });
-  bridge.subagentFeed('terminal', 'agent:worker'); assert.deepEqual(invoked, [['terminal:subagent-feed', 'terminal', 'agent:worker']]);
-  const events = [], unsubscribe = bridge.onSubagentFeed(event => events.push(event));
-  const event = { terminalId: 'terminal', callId: 'agent:worker', revision: 3 };
-  listeners.get('terminal:subagent-feed')({}, event); assert.deepEqual(events, [event]);
+  for (const name of ['subagentFeed', 'onSubagentFeed', 'answerNativeApproval', 'answerNativeQuestion', 'managedPrompt']) {
+    assert.equal(name in bridge, false, `${name} should not be exposed`);
+  }
+  assert.deepEqual(await bridge.runView('project', 'run-1'), { runId: 'run-1' });
+  assert.deepEqual(invoked, [['memory:run-view', 'project', 'run-1']]);
+  const events = [], unsubscribe = bridge.onRunSteps(event => events.push(event));
+  const event = { runId: 'run-1', revision: 2, current: 'edit' };
+  listeners.get('run-steps:changed')({}, event); assert.deepEqual(events, [event]);
   unsubscribe(); assert.equal(listeners.size, 0);
-  for (const name of ['answerNativeApproval', 'answerNativeQuestion', 'managedPrompt']) assert.equal(name in bridge, false);
 });
 
 test('unreadable subagent feeds return a plain reason instead of the raw unavailable code', async t => {
@@ -672,7 +549,7 @@ test('unreadable subagent feeds return a plain reason instead of the raw unavail
   await assert.rejects(f.calls.feed('dispatch:starting-run'), error => error.code === 'unavailable' && error.message !== 'unavailable' && /未能启动/.test(error.message));
 
   dispatch(f, 'agy-run', 'agy', 'agy-session');
-  await assert.rejects(f.calls.feed('dispatch:agy-run'), error => error.code === 'unavailable' && error.message !== 'unavailable' && /CLI/.test(error.message));
+  await assert.rejects(f.calls.feed('dispatch:agy-run'), error => error.code === 'unavailable' && error.message !== 'unavailable' && /对话记录/.test(error.message));
 
   f.calls.dispatch({
     type: 'dispatch-end', id: 'agy-run', model: 'agy:gemini-4-neon', effort: 'high', fast: false,

@@ -252,7 +252,9 @@ const host = {
     try { store.recordClaudeFastMode(echo); } catch (error) { report(error); }
   },
   refreshClaudeAccounts, localClaudeMeters, checkClaude, codexExecutable, memoryFolder, memoryDir, scrubProjectSkills, remember, roundsOf,
-  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync, prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts, readRoleReceipt,
+  refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
+  appendRunSteps: memory.appendRunSteps,
+  prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts, readRoleReceipt,
   summarizeTask, promptText,
   isLocalAgentCommand, rememberClaudeSource, claudeConfigDir, findClaudeSession, TranscriptTail, claudeRecord,
   claudeConversation, monitorActivity, createTerminalEnvironment, withoutAppImage, writeBootstrap, startupNote, READING_NOTE,

@@ -91,5 +91,5 @@ test('the narrow window’s chip counts the calls the list shows: hidden ones ar
   assert.deepEqual(chip(items)?.[0], '子 agent 2', 'a hidden call whose view is open is listed, and counted');
   store.closeSplit(terminalId, 'b');
   assert.deepEqual(chip(items)?.[0], '子 agent 1');
-  assert.equal(chip([item('p', { viewable: false })]), null, 'and a chip still exists only for a call whose record can be read');
+  assert.deepEqual(chip([item('p', { viewable: false, state: 'running' })])?.[0], '子 agent 1', 'a call whose record cannot be read is listed too: its row opens its member’s window');
 });

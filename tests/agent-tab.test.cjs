@@ -155,6 +155,7 @@ async function directory(t, projectId, calls) {
 }
 const names = html => [...html.matchAll(/team-member-name">([^<]+)</g)].map(match => match[1]);
 const mentions = () => events.filter(event => event.type === 'agentrix:room-mention').map(event => event.detail);
+const windows = () => events.filter(event => event.type === 'agentrix:member-window').map(event => event.detail);
 
 test('the directory pins the group chat, leads with the Orchestrator and sorts every member by what needs the owner', async t => {
   const view = await directory(t, 'sort', workCalls()), html = view.html();
@@ -191,14 +192,16 @@ test('a card shows avatar, name, one indicator and one line, with speed and sett
   assert.match(html, /总指挥<\/b>[^]*?未启动/, 'the Orchestrator of a terminal with no CLI says so');
 });
 
-test('working members open their split, idle members ask for an @, and the group chat clears it', async t => {
+test('a member card opens its window, the hover @ asks for an @, and the group chat clears it', async t => {
   const splits = source('features/agents/subagent-splits.ts'), view = await directory(t, 'click', workCalls());
   events.length = 0;
-  view.button('设计师').props.onClick();
-  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:d1' }], 'a working member opens its split');
-  assert.equal(view.room().props['aria-current'], undefined, 'with a split open the group chat is not the current view');
-  view.button('产品').props.onClick(); await settled();
-  assert.deepEqual(mentions(), [{ projectId: 'click', action: 'add', seat: 'product' }], 'an idle member asks for an @; nothing is sent');
+  assert.equal(view.button('设计师').props['aria-haspopup'], 'dialog', 'a card says it opens a window');
+  view.button('设计师').props.onClick({ currentTarget: 'designer-card' });
+  view.button('产品').props.onClick({ currentTarget: 'product-card' }); await settled();
+  assert.deepEqual(windows(), [{ projectId: 'click', seat: 'designer', trigger: 'designer-card' }, { projectId: 'click', seat: 'product', trigger: 'product-card' }],
+    'a working member and an idle one each open their window, focus to return to the card');
+  assert.deepEqual([splits.getSplits(), mentions()], [[], []], 'no split opens and no @ is asked for');
+  assert.equal(view.nodes().some(node => node.props?.['aria-label']?.includes('工作分屏')), false, 'the split button is gone');
   view.button('在房间里 @ 产品').props.onClick(); await settled();
   assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'toggle', seat: 'product' }, 'the hover @ toggles it');
   view.button('在房间里 @ 总指挥').props.onClick(); await settled();
@@ -206,46 +209,47 @@ test('working members open their split, idle members ask for an @, and the group
   const leadCard = view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith('总指挥'));
   leadCard.props.onContextMenu({ preventDefault() {}, clientX: 4, clientY: 4, currentTarget: { getBoundingClientRect: () => ({}), querySelector: () => null } });
   const items = view.nodes().filter(node => node.props?.role === 'menuitem');
-  assert.deepEqual(items.map(node => node.props.disabled), [false, true, undefined], 'its menu: @ it, no split of its own, configure its model');
+  assert.deepEqual(items.map(node => node.props.disabled), [false, true, undefined], 'its menu: @ it, no window of its own (its work is the room), configure its model');
   items[0].props.onClick(); await settled();
   assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'add', seat: 'lead' }, '在房间里 @ 它 marks the Orchestrator');
   assert.equal(view.nodes().some(node => node.props?.role === 'menuitem'), false, 'the menu closes');
+  const designer = view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith('设计师'));
+  designer.props.onContextMenu({ preventDefault() {}, clientX: 4, clientY: 4, currentTarget: { getBoundingClientRect: () => ({}), querySelector: () => 'designer-card' } });
+  const look = view.nodes().find(node => node.props?.role === 'menuitem' && [node.props.children].flat().includes('看它在做什么'));
+  events.length = 0; look.props.onClick();
+  assert.deepEqual(windows(), [{ projectId: 'click', seat: 'designer', trigger: 'designer-card' }], '看它在做什么 opens the member’s window');
   assert.equal(view.state.shown, 0, 'no preview open: the room is not asked for');
   view.room().props.onClick(); await settled();
   assert.deepEqual([splits.getSplits(), mentions().at(-1), view.state.shown], [[], { projectId: 'click', action: 'clear' }, 1],
     'the group chat closes the splits and clears the @');
-  view.button('总指挥').props.onClick(); await settled();
+  view.button('总指挥').props.onClick({ currentTarget: 'lead-card' }); await settled();
   assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'clear' });
 
   view.state.previewOpen = true; view.state.allow = false; events.length = 0;
-  view.button('产品').props.onClick(); await settled();
+  view.button('在房间里 @ 产品').props.onClick(); await settled();
   assert.deepEqual([view.state.shown, mentions()], [3, []], 'an open preview is closed first, and a refused close sends no @');
   view.state.allow = true;
-  view.button('产品').props.onClick(); await settled();
-  assert.deepEqual(mentions(), [{ projectId: 'click', action: 'add', seat: 'product' }]);
+  view.button('在房间里 @ 产品').props.onClick(); await settled();
+  assert.deepEqual(mentions(), [{ projectId: 'click', action: 'toggle', seat: 'product' }]);
 });
 
-test('parallel work unfolds under its card, and unread marks stay in the window', async t => {
+test('parallel work counts on its card, and unread marks stay in the window', async t => {
   const splits = source('features/agents/subagent-splits.ts');
   const calls = workCalls([task('dispatch:d2', 'designer', { awaiting: 'owner', title: '核对键盘操作' })]);
   const view = await directory(t, 'unread', calls);
   assert.match(view.html(), /设计师<\/b><span class="team-member-count">×2<\/span>/, 'two calls of one role: ×2');
-  view.button('设计师').props.onClick();
-  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:d2' }], 'the one call waiting for the owner opens with the first click');
-  const rows = deep(view.nodes().find(node => node.type === 'ul' && node.props.className === 'team-member-tasks')).filter(node => node.type === 'button');
-  assert.deepEqual(rows.map(node => node.props.title), ['绘制成员目录', '核对键盘操作'], 'the calls unfold under the card');
-  rows[0].props.onClick();
-  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:d1' }], 'each line opens its own split');
-  splits.closeSplit('t1', 'dispatch:d1');
+  events.length = 0;
+  view.button('设计师').props.onClick({ currentTarget: 'card' });
+  assert.deepEqual(windows(), [{ projectId: 'unread', seat: 'designer', trigger: 'card' }], 'the window lists the two; the card unfolds nothing');
+  assert.equal(view.nodes().some(node => node.props?.className === 'team-member-tasks'), false);
 
   // A reply finished after the directory first saw the project: a red dot, sorted above idle members, gone once looked at.
   calls[2].items.push(task('dispatch:b2', 'backend', { state: 'done', endedAt: Date.now() + 1000, title: '已修复记录保存' }));
   assert.match(view.html(), /后端<\/b><span class="team-member-indicator"><i class="team-member-unread"/);
   assert.ok(names(view.html()).indexOf('后端') < names(view.html()).indexOf('产品'));
-  view.button('后端').props.onClick();
-  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:b2' }], 'the reply opens in its split');
-  splits.closeSplit('t1', 'dispatch:b2');
-  assert.doesNotMatch(view.html(), /team-member-unread/);
+  view.button('后端').props.onClick({ currentTarget: 'card' });
+  assert.deepEqual([windows().at(-1).seat, splits.getSplits()], ['backend', []], 'the reply’s member opens its window, no split');
+  assert.doesNotMatch(view.html(), /team-member-unread/, 'opening the window counts as looking');
   assert.deepEqual([...touched].filter(name => !['routingSeats', 'onRouting'].includes(name)), [], 'no unread count or notice reaches the main process');
   for (const file of ['src/features/agents/TeamDirectory.tsx', 'src/features/agents/team-directory.ts']) {
     assert.deepEqual(identifiers(file, ['acknowledge', 'notifyDecision', 'markComplete', 'writeTerminal', 'sendToAgent']), [], file);
@@ -262,12 +266,10 @@ test('finished work stays on the member cards, with no 最近完成 fold at the 
   assert.ok(view.button('团队与模型'), '团队与模型 stays at the foot');
   assert.match(html, /后端<\/b><span class="team-member-indicator"><time>2 分钟前<\/time>/, 'a past handback keeps its time on the card');
   assert.match(html, /team-member is-failed[^]*?测试<\/b>[^]*?出错退出（代码 1） · 跑键盘用例/, 'a failure stays on its card');
-  view.button('测试').props.onClick();
-  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:q1' }], 'the failed card opens its split');
-  splits.closeSplit('t1', 'dispatch:q1');
-  view.button('打开 后端 的工作分屏').props.onClick();
-  assert.deepEqual(splits.getSplits(), [{ terminalId: 't1', callId: 'dispatch:b1' }], 'a past handback still opens its split');
-  splits.closeSplit('t1', 'dispatch:b1');
+  events.length = 0;
+  view.button('测试').props.onClick({ currentTarget: 'card' });
+  assert.deepEqual([windows(), splits.getSplits()], [[{ projectId: 'recent', seat: 'qa', trigger: 'card' }], []], 'the failed card opens its window, not a split');
+  assert.equal(view.button('打开 后端 的工作分屏'), undefined, 'no split button on a card');
 });
 
 // The owner's screen after a restart: 项目群聊 said 498944 小时前, because main sends a round's time as 0 before the Orchestrator's first round.

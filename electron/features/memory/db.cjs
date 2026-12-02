@@ -595,6 +595,22 @@ CREATE TRIGGER IF NOT EXISTS protect_run_facts_DELETE BEFORE DELETE ON run_facts
   BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;
 `;
 
+// A role's steps are a rewritable view of its run, not evidence: rows are updated and merged in place and stay out of
+// the text backups. run_steps_since marks when this database began keeping them, so older runs read as not kept.
+const runStepsSql = at => `
+CREATE TABLE IF NOT EXISTS run_steps (
+  run_id TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, ended_at INTEGER, act TEXT NOT NULL, phase TEXT, status TEXT NOT NULL,
+  count INTEGER NOT NULL, area TEXT, phrase TEXT, check_json TEXT, items_json TEXT NOT NULL DEFAULT '[]', said TEXT, detail TEXT,
+  PRIMARY KEY (run_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_run_steps_time ON run_steps(run_id, at);
+CREATE TABLE IF NOT EXISTS run_step_heads (
+  run_id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, omitted INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_steps_since (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL);
+INSERT OR IGNORE INTO run_steps_since(id, at) VALUES (1, ${Math.trunc(at)});
+`;
+
 function loadSqlite(env = process.env) {
   if (env.AGENTRIX_REMOTE_ROLE_TOOLS === '1') return null;
   try { return require('node:sqlite'); } catch { return null; }
@@ -914,7 +930,7 @@ function openMemoryDb(dbPath, {
     if (!sqlite) return unavailableAt(env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' ? 'ssh_memory_on_desktop' : 'node_sqlite_unavailable');
     if (dbPath === ':memory:') {
       db = new sqlite.DatabaseSync(dbPath);
-      runInTx(db, () => { migrate(db, 0); db.exec(RUN_FACTS); });
+      runInTx(db, () => { migrate(db, 0); db.exec(RUN_FACTS + runStepsSql(Date.now())); });
       return Object.assign(db, { available: true, dbPath, dir: spoolDir, readOnly, spoolDir, backupDir, db });
     }
     if (!inspectRecovery && fs.existsSync(recoveryMarkerOf(dbPath))) return unavailableAt('memory_db_corrupt');
@@ -937,6 +953,7 @@ function openMemoryDb(dbPath, {
     else if (typeof verify === 'function') verify(db, fileIdentity);
     Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
     if (!readOnly && !hasRunFacts(db)) runInTx(db, () => db.exec(RUN_FACTS));
+    if (!readOnly && !hasRunSteps(db)) runInTx(db, () => db.exec(runStepsSql(Date.now())));
     if (!readOnly && existing) {
       const writer = require('./write.cjs');
       db.repairedInputs = writer.repairClaudeBackfills(db);
@@ -959,9 +976,10 @@ function isUnavailable(db) {
   return !db || db.available === false;
 }
 
-function hasRunFacts(db) {
-  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='run_facts'").get());
-}
+const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
+const hasRunFacts = db => hasTable(db, 'run_facts');
+// The marker is created last in the same transaction as the step tables.
+const hasRunSteps = db => hasTable(db, 'run_steps_since');
 
 function syncDirectory(dir) {
   if (process.platform === 'win32') return;
@@ -1223,6 +1241,6 @@ module.exports = {
   allowMissingTimelineRun, replayingTimeline, replayingHandback,
   SCHEMA_VERSION, FULL_COMMIT_ID, isSqliteAvailable, resolveDbPath, resolveCommitId, openMemoryDb, runInTx, spoolWrite, drainSpool, enforceSingleActiveRun,
   acquireInitLock, archiveWrite, batchChangedPaths, bytes, checkpointMemoryWal, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError, isUnavailable, memoryError,
-  checkSelfMemoryWrite, hasPending, hasQueuedWrites, hasRunFacts, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
+  checkSelfMemoryWrite, hasPending, hasQueuedWrites, hasRunFacts, hasRunSteps, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
   quarantinedWrites, recoveryOrphans, replayRecoveryWrites, rowStatement, setLockWait, syncDirectory, timelineId, updateRow, waitForMemoryWrite,
 };

@@ -5,7 +5,7 @@ const net = require('node:net');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID, createHmac, createHash, randomBytes } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
-const { homedir, tmpdir, constants: { signals } } = require('node:os');
+const { homedir, tmpdir, userInfo, constants: { signals } } = require('node:os');
 const { setImmediate } = require('node:timers');
 
 // Plain Node cannot read app.asar. Packaged and SSH helpers carry their runtime modules beside them.
@@ -16,7 +16,7 @@ const { agentSettings } = require(path.join(runtime, 'features/agents/agent-sett
 const { rolloutFiles, sessionMeta, isOwnedDirectory } = require(path.join(runtime, 'session-files.cjs'));
 const { TranscriptTail } = require(path.join(runtime, 'transcript-tail.cjs'));
 const { imageMetadata } = require(path.join(runtime, 'oversized-record.cjs'));
-const { matches, snapshot, changedBetween, boundariesFor, repoFiles } = require(path.join(runtime, 'boundaries.cjs'));
+const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles } = require(path.join(runtime, 'boundaries.cjs'));
 const { projectTeam, recordFindings, roleChanges } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { DISPATCH_TASK_KINDS, taskKind } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
@@ -34,7 +34,7 @@ const { REPORT_RULES_SECTION } = require(path.join(runtime, 'features/agents/rol
 const ownerMentionCjs = path.join(runtime, 'features/agents/owner-mention.cjs');
 const { detectOwnerMention } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
 const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
-const { diagnosticLine, deniedAction } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
+const { diagnosticLine, deniedAction, startupDetail, stderrCollector } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const outboxFile = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
 const { DispatchOutbox, DetachedRuns } = require(outboxFile);
 const shimDirectory = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'shims/intercept.cjs')) ? 'shims' : 'electron/shims');
@@ -54,29 +54,43 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   'features/agy-acp/index.cjs', 'features/agy-acp/session.cjs', 'features/agy-acp/events.cjs', 'features/agy-acp/requests.cjs',
   'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs'];
 const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
-const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs', 'features/agents/lead-runs.cjs'];
+const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
+const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
+const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs',
+  'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
 
-function carriedOwnerMention() {
-  if (fs.existsSync(ownerMentionCjs)) return fs.readFileSync(ownerMentionCjs, 'utf8');
-  const source = fs.readFileSync(path.join(runtime, 'features/agents/owner-mention.mjs'), 'utf8');
+function carriedEsm(cjsPath, mjsPath) {
+  const cjs = path.join(runtime, cjsPath);
+  if (fs.existsSync(cjs)) return fs.readFileSync(cjs, 'utf8');
+  const source = fs.readFileSync(path.join(runtime, mjsPath), 'utf8');
   const projected = source.replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;');
-  if (projected === source) throw new Error('Expected export block in owner-mention.mjs');
+  if (projected === source) throw new Error(`Expected export block in ${path.basename(mjsPath)}`);
   return projected;
 }
 
 function runtimeFiles() {
   const shared = {
     ...Object.fromEntries(RUNTIME_FILES.map(file => [file, fs.readFileSync(path.join(runtime, file), 'utf8')])),
-    'features/agents/owner-mention.cjs': carriedOwnerMention(),
+    'features/agents/owner-mention.cjs': carriedEsm('features/agents/owner-mention.cjs', 'features/agents/owner-mention.mjs'),
     'dispatch-outbox.cjs': fs.readFileSync(outboxFile, 'utf8'),
     ...shimRuntimeFiles(),
   };
-  // Local packaging enumerates the files. The SSH projection leaves desktop memory and pane role ownership out.
+  // Local packaging enumerates the files. The SSH projection leaves desktop memory, run steps and pane role ownership out.
   const files = { ...shared };
   for (const file of LOCAL_RUNTIME_FILES) {
     Object.defineProperty(files, file, { enumerable: true, get: () => fs.readFileSync(path.join(runtime, file), 'utf8') });
   }
+  Object.defineProperty(files, RUN_STEPS_CJS, { enumerable: true, get: () => carriedEsm(RUN_STEPS_CJS, RUN_STEPS_MJS) });
   return Object.defineProperty(files, 'toJSON', { value: () => shared });
+}
+
+let loadedRunSteps;
+function loadRunSteps() {
+  if (loadedRunSteps) return loadedRunSteps;
+  const cjs = path.join(runtime, RUN_STEPS_CJS);
+  const steps = require(bundled || fs.existsSync(cjs) ? cjs : path.join(runtime, RUN_STEPS_MJS));
+  const { stepRedactor } = require(path.join(runtime, 'features/run-steps/redact.cjs'));
+  return loadedRunSteps = { ...steps, stepRedactor };
 }
 
 const loadDispatchMemory = () => require(path.join(runtime, DISPATCH_MEMORY_FILE));
@@ -134,6 +148,7 @@ Read and follow this skill before every task in every session, across all projec
 
 const START_TIMEOUT = 30000;
 const RATE_INTERVAL = 5000;
+const STEP_INTERVAL = 500, STEP_FRAME_LIMIT = 50, STEP_FRAME_BYTES = 14000;
 const PINNED_SEATS = Symbol('pinned dispatch seats');
 // How long a Codex worker's blocking request (a question, a form, an approval) waits for an answer before it is declined.
 // How often a Codex worker's session file is read until its start is confirmed, and how long a worker's last output may
@@ -397,7 +412,7 @@ function codeStandardFiles(cwd) {
   return [...standards, ...roots.flatMap(extensions)];
 }
 
-const STANDARD_LIMIT = 8 * 1024;
+const STANDARD_LIMIT = 8 * 1024, BOUNDARY_LIMIT = 32 * 1024;
 function inlineStandards(options, files) {
   if (options.small || !files[0]?.endsWith('/code-standard/SKILL.md')) return '';
   let remaining = STANDARD_LIMIT;
@@ -459,8 +474,11 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
   }
   if (smallReadOnly) parts.push('# Files you may change\n\nNone.');
   else if (options.allow.length) {
-    for (const boundary of boundariesFor(options.cwd, options.allow, repo)) {
-      const text = options.small ? 'Read this file from the repository root before editing.' : boundary.text.trim();
+    const boundaries = boundariesFor(options.cwd, options.allow, repo);
+    // A wide scope matches most modules; their full text would outgrow the brief main accepts at launch.
+    const inline = !options.small && boundaries.reduce((sum, { text }) => sum + Buffer.byteLength(text.trim()), 0) <= BOUNDARY_LIMIT;
+    for (const boundary of boundaries) {
+      const text = inline ? boundary.text.trim() : 'Read this file from the repository root before editing.';
       parts.push(`# Module boundary: ${boundary.file}\n\n${text}`);
     }
     parts.push(`# Files you may change\n\n${options.allow.map(glob => `- \`${glob}\``).join('\n')}\n\nChange nothing else. Any other changed file is `
@@ -901,7 +919,7 @@ const locateClaude = async env => (await helperClaudeLocator.locate({ env })).te
 // CLI lookup belongs to the shared locators. Never resolve a bare Claude against the worker's shim-prefixed PATH.
 function executable(agent, args, _env, file) { return { file: file || agent, args }; }
 
-function readWorkerOutput(child, log, output) {
+function readWorkerOutput(child, log, output, onStderr = () => {}) {
   const tails = [];
   for (const stream of [child.stdout, child.stderr]) {
     const decoder = new StringDecoder('utf8');
@@ -925,7 +943,12 @@ function readWorkerOutput(child, log, output) {
       }
       if (buffer.length > LIMIT) { buffer = ''; skipping = true; }
     };
-    stream.on('data', chunk => { log.write(chunk); accept(decoder.write(chunk)); });
+    stream.on('data', chunk => {
+      log.write(chunk);
+      const text = decoder.write(chunk);
+      if (stream === child.stderr) onStderr(text);
+      accept(text);
+    });
     tails.push(() => { accept(decoder.end()); if (!skipping && buffer.trim()) parseLine(buffer); });
   }
   return () => { for (const tail of tails) tail(); };
@@ -1338,6 +1361,98 @@ async function run(argv, deps = {}) {
   return runWorker(argv, deps, emit);
 }
 
+function areaResolver(cwd, repo) {
+  if (!repo?.files?.length) return undefined;
+  const rules = [];
+  for (const file of repo.files) {
+    if (path.posix.basename(file) !== 'BOUNDARY.md') continue;
+    try {
+      const owns = ownsOf(fs.readFileSync(path.join(repo.root, file), 'utf8'));
+      const dir = path.posix.dirname(file), name = dir === '.' ? null : path.posix.basename(dir);
+      if (name && owns.length) rules.push({ name, owns });
+    } catch {}
+  }
+  if (!rules.length) return undefined;
+  const root = path.resolve(repo.root || cwd);
+  return filePath => {
+    const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(cwd, filePath);
+    const rel = path.relative(root, resolved).split(path.sep).join('/');
+    if (rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('../')) {
+      const hit = rules.find(rule => matches(rule.owns, rel));
+      if (hit) return hit.name;
+    }
+    return filePath.split(/[\\/]/).filter(Boolean).at(-2) || null;
+  };
+}
+
+function fitStep(step) {
+  if (Buffer.byteLength(JSON.stringify(step)) <= STEP_FRAME_BYTES) return step;
+  const items = [...step.items];
+  while (items.length && Buffer.byteLength(JSON.stringify({ ...step, items })) > STEP_FRAME_BYTES) items.pop();
+  return { ...step, items };
+}
+
+function stepChunks(steps) {
+  const chunks = [];
+  let batch = [], bytes = 2;
+  for (const raw of steps) {
+    const step = fitStep(raw), size = Buffer.byteLength(JSON.stringify(step)) + (batch.length ? 1 : 0);
+    if (batch.length && (batch.length >= STEP_FRAME_LIMIT || bytes + size > STEP_FRAME_BYTES)) {
+      chunks.push(batch); batch = []; bytes = 2;
+    }
+    batch.push(step); bytes += size;
+  }
+  if (batch.length) chunks.push(batch);
+  return chunks;
+}
+
+function createStepTracker({ id, cwd, repo, env = process.env, send, interval = STEP_INTERVAL, now = Date.now }) {
+  const { emptyFold, foldEvent, stepEvent, stepRedactor } = loadRunSteps();
+  const homes = [homedir(), env.HOME, env.USERPROFILE].filter(Boolean);
+  let username = '';
+  try { username = userInfo().username; } catch {}
+  const users = [env.USER, env.USERNAME, username].filter(Boolean);
+  const areaOf = areaResolver(cwd, repo);
+  const options = { redact: stepRedactor({ homes, users }), ...(areaOf && { areaOf }) };
+  let fold = emptyFold(), timer = null, closed = false;
+  const sent = new Map();
+  const sendDirty = () => {
+    clearTimeout(timer); timer = null;
+    const changed = [];
+    for (const step of fold.steps) {
+      const encoded = JSON.stringify(step);
+      if (sent.get(step.id) === encoded) continue;
+      sent.set(step.id, encoded);
+      changed.push(step);
+    }
+    const active = new Set(fold.steps.map(step => step.id));
+    for (const key of sent.keys()) if (!active.has(key)) sent.delete(key);
+    for (const chunk of stepChunks(changed)) send({ type: 'dispatch-steps', id, steps: chunk, at: now() });
+  };
+  return {
+    accept(event) {
+      if (closed || event?.replay || event?.type !== 'item.upsert' || !event.payload) return;
+      const next = stepEvent(event);
+      if (!next) return;
+      if (!Number.isFinite(next.at)) next.at = now();
+      const folded = foldEvent(fold, next, options);
+      if (folded === fold) return;
+      fold = folded;
+      if (!timer) { timer = setTimeout(sendDirty, interval); timer.unref?.(); }
+    },
+    flush(at = now()) {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer); timer = null;
+      if (!fold.steps.length) return;
+      const endAt = Math.max(at, ...fold.steps.map(step => step.endedAt ?? step.at));
+      fold = foldEvent(fold, { type: 'run.end', at: endAt }, options);
+      sendDirty();
+    },
+    dispose() { closed = true; clearTimeout(timer); timer = null; },
+  };
+}
+
 function isCarriedSshHelper() {
   if (!/^[a-f\d]{64}$/.test(path.basename(__dirname))) return false;
   const state = path.join(homedir(), '.local', 'state', 'agentrix', 'ssh-dispatch');
@@ -1347,7 +1462,7 @@ function isCarriedSshHelper() {
 
 async function runWorker(argv, { env = process.env, source = 'dispatch', launch = spawn, resolveExecutable = executable,
   locate = locateCodex, locateClaude: findClaude = locateClaude, startTimeout = START_TIMEOUT, rateInterval = RATE_INTERVAL,
-  pipeWakeTimeout = PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts, launchTreeStop, labMeter,
+  stepInterval = STEP_INTERVAL, pipeWakeTimeout = PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts, launchTreeStop, labMeter,
   openMemory = openDispatchMemory, onMemoryTiming, accountReportTimers = globalThis }, emit) {
   const id = detached?.id || randomUUID();
   const signal = (type, fields) => emit(dispatchEvent(type, id, fields));
@@ -1365,7 +1480,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed;
   let artifacts, localArtifacts, roleFolder, roleServer, roleConfig, roomRole;
   let memory, taskId, memoryRun, memorySeat, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
-  let recordRunFact = () => {};
+  let recordRunFact = () => {}, stepTracker = null;
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
   const recordTreeStopFailure = error => { treeStopError ||= error; spawnError ||= error; };
   const stopFailureFor = reason => reason === 'killed' && treeStopError ? diagnosticLine(treeStopError.message) || 'Unknown error' : null;
@@ -1809,6 +1924,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
     }
     const repo = scoped || options.readOnly ? repoFiles(options.cwd) : undefined;
+    if (!isSshDispatch(env)) {
+      stepTracker = createStepTracker({ id, cwd: options.cwd, repo, env, send: frame => { if (!endSent) send(frame); }, interval: stepInterval });
+    }
     // What the working tree held before the worker, so its own changes can be checked against --allow afterwards.
     if (scoped || options.readOnly) before = snapshot(options.cwd, repo);
     const checking = scoped || Boolean(before);
@@ -2014,6 +2132,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     function acceptNative(event) {
       if (endSent || memorySettled) return;
+      stepTracker?.accept(event);
       observePermission(event);
       if (event.providerSessionId) output.sessionId = event.providerSessionId;
       if (event.type === 'worker.notice' && !event.replay) {
@@ -2127,6 +2246,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const stopFailure = stopFailureFor(reason);
       const ownerMention = detectOwnerMention(finalAnswer);
       const refusal = reason === 'permission' ? refused[0]?.reason : undefined;
+      const endedAt = Date.now();
+      stepTracker?.flush(endedAt);
       if (!endSent) send(reportChangedFiles({ type: 'dispatch-end', id, ...route, ...billing(), exitCode, reason, ...measured,
         ...(stopFailure && { treeStopFailure: stopFailure }),
         verdict: routeVerdict(), ...(needsDecision && { needsDecision: true }),
@@ -2134,7 +2255,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
         ...(outOfScope?.length ? { outOfScope: outOfScope.slice(0, 50) } : {}),
         ...(refused.length && { refused }), ...(refusal && { refusal }), ...(checks && reason !== 'permission' && { checks }),
-        endedAt: Date.now() },
+        endedAt },
       attributable ? null : changed));
       endSent = true;
       ended({ exitCode, reason, rate, scope, bookkeeping, restore: scopeRestoreReport, needsDecision, resultSource,
@@ -2354,8 +2475,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         else failed('session not reported within 30 s', null, 'timeout');
         stop('SIGTERM', false);
       }, startTimeout);
-      const segmentOutput = output, segmentDrain = drained;
-      child.once('exit', code => {
+      const segmentOutput = output, segmentDrain = drained, stderr = stderrCollector();
+      // The exit status and the last stderr lines are the only account of a CLI that ends before its session.
+      const unconfirmedExit = (exitCode, signal) => output.capacity ? 'at capacity'
+        : startupDetail({ message: 'worker exited without a confirmed session' }, { stderr: stderr.text(), exitCode, signal });
+      child.once('exit', (code, signal) => {
         exited = true; clearTimeout(startTimer); clearInterval(pollTimer);
         if (segmentConfirmed) return;
         // Its last output can still be in the pipes: once that is read (at most EXIT_SETTLE), decide from its records,
@@ -2364,10 +2488,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           if (output !== segmentOutput || segmentConfirmed || unconfirmed) return;
           if (output !== segmentOutput) return;
           confirm(true);
-          if (!started) failed(output.capacity ? 'at capacity' : 'worker exited without a confirmed session', code === 0 ? 1 : code);
+          if (!started) failed(unconfirmedExit(code, signal), code === 0 ? 1 : code);
         });
       });
-      const flushOutput = readWorkerOutput(child, log, output);
+      const flushOutput = readWorkerOutput(child, log, output, stderr.push);
       child.stdin.on('error', error => { if (error.code !== 'EPIPE') spawnError = error; });
       child.stdin.end(stdinPayload);
       child.once('error', error => { spawnError = error; });
@@ -2376,7 +2500,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       clearInterval(pollTimer);
       confirm(true); drain();
       clearTimeout(startTimer); await treeStop;
-      if (!started) failed(spawnError?.message || (output.capacity ? 'at capacity' : 'worker exited without a confirmed session'),
+      if (!started) failed(spawnError?.message || unconfirmedExit(result.code, result.killedBy),
         result.code === 0 ? 1 : result.code, spawnError ? 'spawn' : 'unconfirmed');
       if (resumeSession && !segmentConfirmed) { spawnError ||= new Error('Resumed worker exited without a confirmed session'); result.code = result.code || 1; }
       if (resumeSession && spawnError) signal('resume', { state: 'failed', message: oneLine(spawnError.message) });
@@ -2419,9 +2543,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const bookkeeping = await recordTeam({ answer: '', header: '' });
       finishMemory({ answer: '', reason }, null, null, 1);
       const detail = oneLine(error?.message).slice(0, 300);
+      const endedAt = Date.now();
+      stepTracker?.flush(endedAt);
       if (!endSent) send({ type: 'dispatch-end', id, ...output.routing(), exitCode: 1, reason, ...(detail && { detail }), ...usage(),
         ...(stopFailure && { treeStopFailure: stopFailure }),
-        verdict: routeVerdict(), ...(refused.length && { refused }), endedAt: Date.now() });
+        verdict: routeVerdict(), ...(refused.length && { refused }), endedAt });
       endSent = true;
       ended({ exitCode: 1, reason, bookkeeping, treeStopFailure: stopFailure });
     }
@@ -2429,6 +2555,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     return 1;
   } finally {
     ending = true;
+    stepTracker?.dispose();
     roomRole?.close();
     boardWatch?.close();
     clearTimeout(startTimer);
@@ -2454,7 +2581,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
 module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput, runtimeFiles, dispatchCompanions,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
-  openDispatchMemory, readCodeFingerprint, startMemoryRun };
+  openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker };
 if (require.main === module) {
   run(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => {
     console.error('[dispatch] ' + oneLine(error.message));

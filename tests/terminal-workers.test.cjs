@@ -12,7 +12,10 @@ const path = require('node:path');
 const os = require('node:os');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { createHmac, randomUUID } = require('node:crypto');
-const { run, runDetached, detachedRuns } = require('../integration/dispatch.cjs');
+const { run, runDetached, detachedRuns, createStepTracker } = require('../integration/dispatch.cjs');
+const { createNormalizer } = require('../electron/features/claude-sdk/normalize.cjs');
+const { foldSteps, stepEvent } = require('../electron/features/run-steps/run-steps.mjs');
+const { stepRedactor } = require('../electron/features/run-steps/redact.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { roleResultServer } = require('../integration/role-artifacts.cjs');
 const { ROLE_MCP_TOOLS } = require('../electron/features/cli-adapters/workers.cjs');
@@ -930,6 +933,29 @@ test('a PTY exiting during listener registration cannot arm a startup notice', a
   assert.deepEqual(f.clock.pending(), [], 'launch must not schedule after exit and close');
 });
 
+test('a worker terminal that exits before its task starts tells why: its exit code and redacted last output', async t => {
+  const startup = f => f.events.filter(event => event.type === 'error' && event.payload.stage === 'startup');
+  const f = launchHarness(t), result = f.start();
+  const pty = await f.launched;
+  const home = path.join(os.homedir(), 'synthetic-project');
+  pty.emit('\x1b[31mWelcome\x1b[0m\r\nloading settings\r\nError: synthetic settings failure in ' + home + '\r\nAuthorization: Bearer synthetic-token-value-123\r\n');
+  pty.exit({ exitCode: 3 });
+  assert.deepEqual(await result, { status: 'failed' });
+  const [error] = startup(f);
+  assert.equal(error.payload.code, 'worker_exited_before_input'); assert.equal(error.payload.exitCode, 3);
+  assert.match(error.payload.message, /^Claude Code exited before its task started \(exit 3\) · output: .*synthetic settings failure/);
+  assert.ok(error.payload.message.length <= 300);
+  for (const leaked of [os.homedir(), 'synthetic-token-value-123', '']) assert.ok(!error.payload.message.includes(leaked), JSON.stringify(leaked));
+  assert.ok(f.events.indexOf(error) < f.events.findIndex(event => event.type === 'session.state' && event.payload.state === 'stopped'));
+  for (const end of ['after its task started', 'closed by a stop']) {
+    const g = launchHarness(t), run = g.start(), launched = await g.launched;
+    if (end === 'closed by a stop') await g.control({ type: 'stop' });
+    else { g.hook('UserPromptSubmit'); await until(() => g.events.some(event => event.type === 'turn.started'), 'the prompt'); launched.exit({ exitCode: 1 }); }
+    await run;
+    assert.deepEqual(startup(g), [], end);
+  }
+});
+
 test('Windows quiet ConPTY teardown closes its sockets and output worker without another data event', async t => {
   for (const ready of [false, true, undefined]) {
     const released = [], timers = [];
@@ -1418,7 +1444,9 @@ test('an interrupted turn waits for the owner and takes the next message', async
 
 test("the final answer is the turn's final record, or the Stop hook's text when that record never arrives", async t => {
   const f = await unit(t), at = Date.now();
-  const answers = () => f.of('item.upsert').filter(event => event.payload.kind === 'agent-message').map(event => event.payload.content.text);
+  const answers = () => f.of('item.upsert')
+    .filter(event => event.payload.kind === 'agent-message' && (!event.payload.content.phase || event.payload.content.phase === 'final_answer'))
+    .map(event => event.payload.content.text);
   // The latest reply calls a tool: it is no final answer, and the hook's text is taken once the bounded wait ends.
   f.log.append(f.log.prompt('p1', 'Synthetic', at), toolReply('r1', 'p1', 'm1', 'Let me check the files first.', at + 10));
   f.hook('UserPromptSubmit'); f.hook('Stop', { last_assistant_message: 'The hook\'s final answer' });
@@ -1564,4 +1592,103 @@ test('closing never fails while Windows holds the folder', async t => {
   assert.deepEqual(await g.result, { status: 'interrupted' });
   await g.terminals.closeAll();
   assert.deepEqual(reports.map(error => error.cause), [busy]);
+});
+
+function workTranscript(startAt) {
+  let time = startAt;
+  const stamp = () => iso(time += 1000);
+  const use = (id, name, input) => ({ type: 'assistant', uuid: `u-${id}`, parentUuid: null, timestamp: stamp(),
+    message: { id: `m-${id}`, role: 'assistant', model: 'synthetic-model', stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', id, name, input }], usage: { output_tokens: 10 } } });
+  const result = (id, content, error = false) => ({ type: 'user', uuid: `r-${id}`, parentUuid: `u-${id}`, timestamp: stamp(),
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: error }] } });
+  return [
+    { type: 'user', uuid: 'p-work', parentUuid: null, timestamp: stamp(), message: { role: 'user', content: 'Fix a.ts and run tests.' } },
+    use('t1', 'Read', { file_path: '/w/proj/src/x/a.ts' }), result('t1', 'a'.repeat(80000)),
+    use('t2', 'Read', { file_path: '/w/proj/src/x/b.ts' }), result('t2', 'b'),
+    use('t3', 'Edit', { file_path: '/w/proj/src/x/a.ts', old_string: 'a', new_string: 'b' }), result('t3', 'ok'),
+    use('t4', 'Bash', { command: 'node --test tests/a.test.cjs' }), result('t4', 'ℹ pass 2\nℹ fail 1', true),
+    use('t5', 'Bash', { command: 'node --test tests/a.test.cjs' }), result('t5', 'ℹ pass 3\nℹ fail 0'),
+    { type: 'assistant', uuid: 'u-say', parentUuid: 'r-t5', timestamp: stamp(),
+      message: { id: 'm-say', role: 'assistant', model: 'synthetic-model', content: [{ type: 'text', text: 'The tests pass now.' }], usage: { output_tokens: 8 } } },
+    { type: 'assistant', uuid: 'u-final', parentUuid: 'u-say', timestamp: stamp(),
+      message: { id: 'm-final', role: 'assistant', model: 'synthetic-model', stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Fixed a.ts and all 3 tests pass.' }], usage: { output_tokens: 12 } } },
+  ];
+}
+
+const stepShape = steps => steps.map(step => [step.act, step.phase, step.status, step.count, step.check && [step.check.passed, step.check.failed]]);
+
+test('worker terminal transcripts emit SDK-shaped item.upsert steps, tag replays, and keep metering', async t => {
+  const startAt = Date.parse('2026-12-01T10:00:00Z');
+  const records = workTranscript(startAt), options = { redact: stepRedactor({ homes: [], users: [] }) };
+  let sdkReceived = startAt;
+  const sdkEvents = [];
+  const normalize = createNormalizer((type, payload, extra) => sdkEvents.push({
+    type, payload, itemId: extra?.itemId ?? null, occurredAtMs: extra?.occurredAtMs ?? null, receivedAtMs: sdkReceived += 5, replay: !!extra?.replay,
+  }));
+  for (const record of records) normalize(record);
+  const endAt = startAt + 60000;
+  const sdkSteps = foldSteps([...sdkEvents.filter(event => !event.replay).map(stepEvent).filter(Boolean), { type: 'run.end', at: endAt }], options).steps;
+
+  let clockNow = startAt;
+  const f = await unit(t, { clock: { now: () => clockNow += 5, schedule: fn => setTimeout(fn, 0), cancel: clearTimeout } });
+  f.log.append(...records);
+  f.hook('UserPromptSubmit');
+  f.hook('Stop', { last_assistant_message: 'Fixed a.ts and all 3 tests pass.' });
+  await until(() => f.of('turn.completed').length === 1, 'the completed work turn');
+
+  const workerSteps = foldSteps([...f.events.filter(event => !event.replay).map(stepEvent).filter(Boolean), { type: 'run.end', at: endAt }], options).steps;
+  assert.deepEqual(stepShape(workerSteps), stepShape(sdkSteps));
+  assert.deepEqual(stepShape(workerSteps), [
+    ['read', 'learn', 'done', 2, null], ['edit', 'edit', 'done', 1, null],
+    ['check', 'check', 'failed', 1, [2, 1]], ['check', 'check', 'ok', 1, [3, 0]],
+    ['say', null, 'done', 1, null], ['report', 'report', 'done', 1, null],
+  ]);
+  assert.deepEqual(workerSteps.map(step => [step.items, step.said]), sdkSteps.map(step => [step.items, step.said]));
+  assert.deepEqual(f.of('item.upsert').filter(event => event.itemId === 't4').map(event => event.payload.status), ['in-progress', 'failed']);
+  assert.deepEqual(f.of('item.upsert').filter(event => event.itemId === 't5').map(event => event.payload.status), ['in-progress', 'completed']);
+  assert.ok(f.of('item.upsert').find(event => event.itemId === 't1' && event.payload.status === 'completed').payload.content.output.length <= 65536);
+  assert.equal(f.of('item.upsert').filter(event => event.payload.kind === 'user-message').length, 1);
+  assert.equal(f.of('transcript.record').length, records.length);
+  await f.control({ type: 'stop' }); await f.result;
+
+  // Resuming an existing session marks old and explicit replay records with replay:true so step tracking skips them.
+  const resumeAt = Date.parse('2026-12-01T10:10:00Z');
+  let resumeNow = resumeAt;
+  const g = await unit(t, { payload: { resume: SESSION }, clock: { now: () => resumeNow += 5, schedule: fn => setTimeout(fn, 0), cancel: clearTimeout } });
+  const old = workTranscript(Date.parse('2026-12-01T10:00:00Z')).slice(0, 5);
+  const danglingOld = { type: 'assistant', uuid: 'u-old-open', parentUuid: null, timestamp: iso(Date.parse('2026-12-01T10:01:00Z')),
+    message: { id: 'm-old-open', role: 'assistant', model: 'synthetic-model', stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', id: 'old-open', name: 'Edit', input: { file_path: '/w/proj/src/x/old.ts' } }], usage: { output_tokens: 5 } } };
+  const explicitReplay = { type: 'assistant', uuid: 'u-replay-flag', parentUuid: null, isReplay: true, timestamp: iso(resumeAt + 1000),
+    message: { id: 'm-replay-flag', role: 'assistant', model: 'synthetic-model', content: [{ type: 'text', text: 'Replayed note.' }], usage: { output_tokens: 5 } } };
+  const live = [
+    { type: 'user', uuid: 'p-live', parentUuid: null, timestamp: iso(resumeAt + 2000), message: { role: 'user', content: 'Follow up.' } },
+    { type: 'assistant', uuid: 'u-live-1', parentUuid: 'p-live', timestamp: iso(resumeAt + 3000),
+      message: { id: 'm-live-1', role: 'assistant', model: 'synthetic-model', stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: 'live-edit', name: 'Edit', input: { file_path: '/w/proj/src/x/live.ts' } }], usage: { output_tokens: 10 } } },
+    { type: 'user', uuid: 'r-live-1', parentUuid: 'u-live-1', timestamp: iso(resumeAt + 4000),
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'live-edit', content: 'ok', is_error: false }] } },
+    { type: 'assistant', uuid: 'u-live-2', parentUuid: 'r-live-1', timestamp: iso(resumeAt + 5000),
+      message: { id: 'm-live-2', role: 'assistant', model: 'synthetic-model', stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Updated live.ts.' }], usage: { output_tokens: 10 } } },
+  ];
+  g.log.append(...old, danglingOld, explicitReplay, ...live);
+  g.hook('UserPromptSubmit');
+  g.hook('Stop', { last_assistant_message: 'Updated live.ts.' });
+  await until(() => g.of('turn.completed').length === 1, 'the resumed turn');
+
+  const replayedItems = g.of('item.upsert').filter(event => ['t1', 't2', 'old-open', 'm-replay-flag:0'].includes(event.itemId));
+  assert.ok(replayedItems.length >= 4 && replayedItems.every(event => event.replay === true));
+  assert.equal(replayedItems.findLast(event => event.itemId === 'old-open').payload.status, 'unknown');
+  const frames = [];
+  const tracker = createStepTracker({ id: randomUUID(), cwd: '/w/proj', env: {}, send: frame => frames.push(frame), interval: 500, now: () => resumeAt + 10000 });
+  for (const event of g.events) tracker.accept(event);
+  tracker.flush(resumeAt + 10000);
+  const tracked = frames.flatMap(frame => frame.steps);
+  assert.deepEqual(stepShape(tracked), [['edit', 'edit', 'done', 1, null], ['report', 'report', 'done', 1, null]]);
+  assert.deepEqual(tracked[0].items, ['live.ts']);
+  assert.equal(g.of('transcript.record').length, live.length);
+  await g.control({ type: 'stop' }); await g.result;
 });

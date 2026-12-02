@@ -4,9 +4,14 @@ const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const DISPATCH_EVENTS = ['dispatch-declared', 'dispatch-notice', 'dispatch-start', 'dispatch-routing', 'dispatch-rate', 'dispatch-end',
+const DISPATCH_EVENTS = ['dispatch-declared', 'dispatch-notice', 'dispatch-start', 'dispatch-routing', 'dispatch-rate', 'dispatch-steps', 'dispatch-end',
   'dispatch-receipt', 'dispatch-input', 'room-message'];
 const ROLE_NOTICE_TIMEOUT = 30000;
+
+function askStep(at, endedAt = null) {
+  return { id: `ask:${at}`, at, endedAt, act: 'ask', phase: 'ask', status: endedAt === null ? 'running' : 'done',
+    count: 1, area: null, phrase: null, check: null, items: [], said: null, detail: null };
+}
 
 // Main's intake for the dispatch-* events a session's event pipe carries, and the Codex account reports dispatched
 // workers send. `deps` is the app shell (main.cjs), read on every call so its late values are current; these
@@ -18,6 +23,39 @@ function createDispatchIntake(deps) {
   const inboxes = new Map();
   const waitSequences = new WeakMap();
   const completionHolds = new WeakMap();
+  const openAsks = new WeakMap();
+  const lastAskAt = new WeakMap();
+
+  function recordRunSteps(project, call, steps) {
+    if (project.kind === 'ssh' || !call?.key || !Array.isArray(steps) || !steps.length) return false;
+    const runId = call.key, cwd = call.cwd || project.path;
+    const publish = result => {
+      if (!result || result.available === false || !Number.isSafeInteger(result.revision)) return;
+      deps.send?.('run-steps:changed', { runId, revision: result.revision, current: result.current ?? null });
+    };
+    // The app shell's memory host writes them on its own thread; the main thread never opens the database for steps.
+    try {
+      const result = deps.appendRunSteps?.(runId, steps, { project, cwd });
+      if (result?.then) void result.then(publish, () => {});
+      else publish(result);
+    } catch {}
+    return true;
+  }
+
+  function observeAskStep(project, call, at = (deps.now ?? Date.now)()) {
+    if (!call?.dispatch || project.kind === 'ssh') return;
+    const waiting = call.awaiting === 'owner' && !call.done, open = openAsks.get(call) || null;
+    if (waiting && !open) {
+      const startAt = Math.max(at, (lastAskAt.get(call) ?? -1) + 1);
+      const step = askStep(startAt, null);
+      lastAskAt.set(call, startAt);
+      openAsks.set(call, step);
+      recordRunSteps(project, call, [step]);
+    } else if (!waiting && open) {
+      openAsks.delete(call);
+      recordRunSteps(project, call, [{ ...open, status: 'done', endedAt: Math.max(at, open.at) }]);
+    }
+  }
 
   function observeRoleWait(s, project, call) {
     if (!call || call.roomOwner || !deps.roleWaiting) return;
@@ -121,6 +159,10 @@ function createDispatchIntake(deps) {
       }
       return accepted;
     }
+    if (event.type === 'dispatch-steps') {
+      if (project.kind === 'ssh') return false;
+      return acceptDispatch(s, event, callsOf(s, project), (steps, call) => recordRunSteps(project, call, steps), admissionKey);
+    }
     const calls = callsOf(s, project);
     const call = calls?.byId(`dispatch:${event.id}`);
     const ownerRun = call?.roomOwner ?? (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)
@@ -147,6 +189,7 @@ function createDispatchIntake(deps) {
       if (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)) {
         const updated = calls.byId(`dispatch:${event.id}`);
         if (!ending) observeRoleWait(s, project, updated);
+        observeAskStep(project, updated, ending ? (event.endedAt || (deps.now ?? Date.now)()) : (deps.now ?? Date.now)());
         if (ending && event.mentionsOwner === true) {
           ownerDecisionsOf(deps.sessions)?.observe(project, s.terminalId, {
             key: `role:handback:${event.id}`, at: event.endedAt || Date.now(), excerpt: event.ownerMentionExcerpt ?? '',
@@ -189,6 +232,7 @@ function createDispatchIntake(deps) {
           const session = current(), active = session?.switchPreviousHost || session;
           if (!active) return;
           observeRoleWait(active, project, call);
+          observeAskStep(project, call);
           void deps.roomHost?.observe(project, active, call, { readReceipt: () => deps.readRoleReceipt?.(call.cwd, call.key) })?.catch(deps.report);
         },
         roles: () => (current()?.remoteConnection || current()?.terminal)?.appliedRouting?.roles ?? deps.routing?.sessionRoles?.(project.id) ?? null,

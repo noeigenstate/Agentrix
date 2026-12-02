@@ -389,3 +389,26 @@ test('a lead control connection binds its conductor pane, makes one CI watch req
     controlCapability: session.controlCapability }));
   assert.deepEqual(await lead('ci.watch', {}), { available: false, reason: 'ci_watch_control_unavailable' });
 });
+
+test('a failed role run tells the helper why in one redacted line, and a result without a reason reads as before', async t => {
+  const transport = registrationChannel(), runId = 'control-reason', projectId = 'project', cwd = os.tmpdir();
+  const server = transport.createDispatchControl({ resolveRun: () => ({ runId, projectId, cwd, allow: [], agent: 'claude' }) });
+  t.after(() => server.close());
+  const home = path.join(os.homedir(), 'synthetic-project'), secret = 'Authorization: Bearer synthetic-token-value-123';
+  const failures = [new Error(`Invalid role start request: the task prompt is 370000 characters, over the 262144 limit. ${home} ${secret}`),
+    new Error('control_unavailable'), new Error('')];
+  server.onRequest('synthetic.fail', async () => { throw failures.shift(); });
+  const { address } = await server.listen();
+  const client = await transport.connectDispatchControl({ address, runId, projectId });
+  t.after(() => client.close());
+  const failed = () => client.request('synthetic.fail', {}).then(() => assert.fail('the run must fail'), error => error);
+  const told = await failed();
+  assert.equal(told.code, 'run_failed');
+  assert.match(told.message, /^run_failed: Invalid role start request: the task prompt is 370000 characters, over the 262144 limit\./);
+  assert.ok(told.message.length <= 'run_failed: '.length + 300);
+  for (const leaked of [os.homedir(), 'synthetic-token-value-123']) assert.ok(!told.message.includes(leaked), leaked);
+  const unavailable = await failed();
+  assert.equal(unavailable.message, 'control_unavailable'); assert.equal(unavailable.reason, undefined);
+  const bare = await failed();
+  assert.equal(bare.message, 'run_failed'); assert.equal(bare.reason, undefined);
+});

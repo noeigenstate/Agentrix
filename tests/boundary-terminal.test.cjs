@@ -155,7 +155,7 @@ test("typing, selecting or copying in a small card's terminal never expands the 
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
     './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} }, './draft-handoff.ts': { useHandoff: () => ({}) },
     './ReadingView': { ReadingView: () => null },
-    './SubagentPane': { SubagentPane: () => null },
+    './BackgroundPane': { BackgroundPane: () => null },
     './subagent-splits.ts': { closeSplit: noop, splitsOf: () => [], useSplits: () => [] },
     './reading-mode': { useRawTerminals: () => [], syncReading: noop, readingShown: () => false },
     './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) }, './i18n': { t: text => text },

@@ -1,4 +1,4 @@
-// A dispatched worker's own terminal, shown in its split while the worker waits for the owner (feed.awaiting === 'owner'). The owner answers the
+// A dispatched worker's own terminal, shown in its member window while the worker waits for the owner (awaiting === 'owner'). The owner answers the
 // worker's question here: the keys go to this worker's terminal only (never the planner's), tagged with the epoch of the PTY they were typed for;
 // main drops them unless that PTY is live and the worker still awaits the owner. The view is mounted while the worker waits and goes with it.
 import { useEffect, useRef } from 'react';

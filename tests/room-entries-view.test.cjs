@@ -13,11 +13,9 @@ const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 globalThis.document ??= { documentElement: { dataset: {}, lang: '' }, getElementById: () => null };
 const icons = new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
 let team = { names: new Map(), conductor: false, lead: null };
-const opened = [];
 const stands = {
   '@phosphor-icons/react': icons, './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
   './useSeatNames.ts': { useSeatNames: () => team.names, useTeam: () => team },
-  './subagent-splits': { openSplit: (terminalId, callId) => opened.push([terminalId, callId]) },
   './useNow': { useNow: () => at(10) },
 };
 const relative = /^\.{1,2}\/(?!.*\.(?:json|css)$)/;
@@ -103,24 +101,13 @@ const walk = (node, found = []) => {
 };
 const html = node => renderToStaticMarkup(node);
 
-test('the role’s state reads "运行中 0:42 · 可写" with its tag, and its click opens the role’s split', () => {
-  const line = (state, patch = {}) => view.RunStatus({ block: dispatch('run-b', 'backend', state, 1, patch).blocks[0], now: at(1) + 42000, others: 0, terminalId: 't' });
-  assert.match(html(line('running')), /运行中 0:42.*可写/);
-  assert.doesNotMatch(html(line('running')), /@后端|>backend 的任务</, 'the order is the lead’s message, not the state');
-  assert.match(html(line('waiting')), /等回答 0:42/);
-  assert.match(html(line('done', { endedAt: at(4) })), /已交回 3:00/);
-  assert.match(html(line('failed')), /失败/);
-  assert.match(html(line('stopped', { readOnly: true })), /已停止.*只读/);
-  opened.length = 0;
-  walk(line('running')).find(node => node.type === 'button').props.onClick();
-  assert.deepEqual(opened, [['t', 'dispatch:run-b']]);
-});
-
-// A group chat: the lead @-mentions the role with the task, and the role sent answers in its own name and model and carries the run's state.
-const steps = markup => [...markup.matchAll(/reading-step-label">([^<]*)<\/b>(?:<span class="reading-step-model"[^>]*>([^<]*)<\/span>)?/g)].map(match => [match[1], match[2] ?? null]);
+// A group chat: the lead @-mentions the role with the task, the role at work is one line under its own name and model, and a run that ended is the
+// role's own message, whose name is a button.
+const steps = markup => [...markup.matchAll(/reading-step-label[^"]*"(?: title="[^"]*")?>([^<]*)<\/(?:b|button)>(?:<span class="reading-step-model"[^>]*>([^<]*)<\/span>)?/g)]
+  .map(match => [match[1], match[2] ?? null]);
 const drawRun = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
 
-test('a dispatch reads as a group chat: 总指挥 says "@后端 任务", then 后端 answers "收到，开始处理。" in its own name with 运行中 under it', () => {
+test('a dispatch reads as a group chat: 总指挥 says "@后端 任务", then 后端’s line at work reads "正在处理 任务" with its clock, and no state button', () => {
   const sent = role('backend', 'run-b', 'gemini', 'gemini-4-neon');
   const [item] = live.liveItems([dispatch('run-b', 'backend', 'running', 1, { speaker: sent })]);
   assert.equal(item.speaker, sent, 'the role sent speaks from the first second');
@@ -129,27 +116,33 @@ test('a dispatch reads as a group chat: 总指挥 says "@后端 任务", then �
   assert.match(steps(card)[1][1], /gemini-4-neon|Gemini 4 Neon/i, 'the role’s own verified model');
   assert.match(card, /<p class="room-order"><span class="reading-room-to"><span class="reading-room-mark">@后端<\/span><\/span> backend 的任务<\/p>/);
   const [order, answer] = card.split('reading-step-label">后端');
-  assert.doesNotMatch(order, /运行中|收到/, 'the lead’s message holds no state');
+  assert.doesNotMatch(order, /正在处理|收到/, 'the lead’s message holds no state');
   assert.match(order, /<div class="reading-step is-agent is-claude is-latest">/, 'no running node on the lead');
-  assert.match(answer, /<div class="room-run-line"><p class="room-run-said">收到，开始处理。<\/p><button [^>]*class="room-dispatch"[^>]*>.*运行中 9:00.*可写.*<\/button><\/div>/s,
-    'the words and the state share one line, the words first');
+  const line = ['<button type="button" class="room-run-line" title="查看进度"><i class="room-run-dot is-running" aria-hidden="true"></i>',
+    '<span class="room-run-what"><span class="room-run-state">正在处理</span> backend 的任务</span><time class="room-run-clock">9:00</time></button>'].join('');
+  assert.ok(answer.includes(line), 'one borderless line: the dot, what it is doing and its clock');
+  assert.doesNotMatch(card, /room-dispatch|room-tag|可写|只读|收到，开始处理/, 'no bordered state button, no tag');
   assert.match(card, /reading-step is-agent is-gemini is-running/, 'the running node is the role’s');
   const two = drawRun(live.liveItems([dispatch('run-b1', 'backend', 'running', 1, { speaker: sent }), dispatch('run-b2', 'backend', 'running', 2, { speaker: sent })])[0]);
   assert.match(two, /另有 1 个进行中/);
 });
 
-test('the role’s state, question and handback stay under its own name; a run that ended with nothing handed back says how it ended', () => {
+test('the role’s line, question and own message stay under its name; a run that ended with nothing handed back says how it ended and how long it took', () => {
   const sent = role('backend', 'run-b');
   const waiting = drawRun(live.liveItems([dispatch('run-b', 'backend', 'waiting', 1, { speaker: sent }), question('run-b', 'backend', 3)])[0]);
-  assert.match(waiting.split('reading-step-label">后端')[1], /等回答 9:00.*用哪种颜色？.*去回答/s);
-  assert.doesNotMatch(waiting, /收到，开始处理。|room-run-line/, 'a question takes the place of the words, the state alone on its line');
+  assert.match(waiting.split('reading-step-label">后端')[1], /room-run-dot is-waiting.*等你确认<\/span> backend 的任务<\/span><\/button>.*用哪种颜色？.*去确认/s,
+    'waiting: the line says so with no clock, the question under it');
+  assert.doesNotMatch(waiting, /room-run-clock|收到，开始处理。/);
   const back = drawRun(live.liveItems([dispatch('run-b', 'backend', 'done', 1, { speaker: sent, endedAt: at(4) }), handback('run-b', 'backend', 4)])[0]);
-  assert.deepEqual(steps(back).map(([who]) => who), ['总指挥', '后端']);
-  assert.match(back.split('reading-step-label">后端')[1], /已交回 3:00.*可写.*已完成按钮。.*改动 3 个文件/s);
+  assert.deepEqual(steps(back), [['总指挥', 'Opus 5.5'], ['后端', 'GPT-6.2-Sol']], 'the role’s message keeps its name and model in its head');
+  assert.match(back, new RegExp('<div class="reading-step-head"><button type="button" class="reading-step-label room-who" title="查看过程">后端</button>'
+    + '<span class="reading-step-model"[^>]*>[^<]*</span><time [^>]*>22:04</time></div>'), 'its name is a button in the head, then its model and time');
+  assert.match(back.split('room-who')[1], /已完成按钮。.*改动 3 个文件.*检查通过 5 失败 1.*用时 3:00/s);
+  assert.doesNotMatch(back, /room-run-line|room-dispatch|已交回|可写/, 'a run that ended is no line and no state button');
   for (const [state, said] of [['failed', '执行失败。'], ['stopped', '已停止。'], ['done', '已完成。']]) {
     const ended = drawRun(live.liveItems([dispatch('run-b', 'backend', state, 1, { speaker: sent, endedAt: at(2) })])[0]);
-    assert.match(ended.split('reading-step-label">后端')[1], new RegExp(`room-dispatch-state is-${state}.*${said}`, 's'), state);
-    assert.doesNotMatch(ended, /room-run-line/, `${state}: how a run ended goes under its state`);
+    assert.match(ended.split('room-who')[1], new RegExp(`<p class="room-run-said">${said}</p><p class="room-handback-facts"><span>用时 1:00</span></p>`), state);
+    assert.equal(/reading-step is-agent is-codex is-failed/.test(ended), state === 'failed', `${state}: only a failed run marks its node`);
   }
   const old = drawRun(live.liveItems([dispatch('run-b', 'backend', 'running')])[0]);
   assert.deepEqual(steps(old), [['总指挥', 'Opus 5.5'], ['后端', null]], 'an older record without the role is named by its seat, with no model');
@@ -162,19 +155,20 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   assert.match(asked, /data-agent-brand="openai"|agent-brand/);
   assert.match(asked, /reading-step-label">前端</);
   assert.match(asked, /用哪种颜色？/);
-  assert.match(asked, /去回答/);
+  assert.match(asked, /<button type="button" class="button small">去确认<\/button>/);
   assert.doesNotMatch(asked, /role="dialog"|role="alertdialog"/, 'no popup');
   const lead = live.liveItems([dispatch('run-f', 'frontend', 'waiting'), question('run-f', 'frontend', 3, 'lead')]);
   assert.match(html(React.createElement(view.RoomLiveItem, { item: lead[0], projectId: 'p', terminalId: 't', onError() {} })), /等总指挥回答/);
   const long = Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 行结论`).join('\n');
   const back = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, long)]);
   const card = html(React.createElement(view.RoomLiveItem, { item: back[0], projectId: 'p', terminalId: 't', onError() {} }));
-  assert.match(card, /改动 3 个文件<i[^>]*>·<\/i><span class="has-failed">检查通过 5 失败 1<\/span>/, 'only the failed checks are red');
+  assert.match(card, /<p class="room-handback-facts"><span>改动 3 个文件<\/span><span><i[^>]*>·<\/i><span class="has-failed">检查通过 5 失败 1<\/span><\/span><\/p>/,
+    'one quiet line of facts under the summary; only the failed checks are red');
   assert.match(card, /<div data-reading-entry="run:run-f:handback" class="room-handback-summary">/, 'a long handback is not folded');
   assert.match(card, /第 8 行结论/, 'its last line is shown');
   assert.doesNotMatch(card, /is-folded|展开|收起|aria-expanded/, 'no fold and no button to open or close it');
-  assert.doesNotMatch(card, />打开分屏</, 'the handback has no button of its own to open the split');
-  assert.match(card, /<button type="button" class="room-dispatch" title="[^"]*打开分屏"/, 'the role’s state above it opens the split');
+  assert.doesNotMatch(card, /打开分屏/, 'no split to open');
+  assert.equal((card.match(/<button /g) ?? []).length, 1, 'the role’s name is the one button: it opens the member window on this run');
 });
 
 test('a handback, a question and the roles’ talk are laid out as Markdown, never as one plain paragraph; a handback is shown whole', () => {
@@ -387,4 +381,146 @@ test('a small card shows only the newest item in progress, and nothing of the ro
   for (const file of ['room-live.ts', 'RoomLive.tsx', 'useRoomLive.ts']) {
     assert.doesNotMatch(source(`src/features/room/${file}`), /onExpand|expandProject|notify|Notification|completion|writeTerminal|localStorage|sessionStorage/, file);
   }
+  assert.ok(!css.blocks.some(block => block.selectors.some(name => /\.room-(dispatch|tag)\b/.test(name))),'no rule is left for the removed state button and tag');
+});
+
+// React's rule in small: each function component keeps its own hooks, a state change draws that component (and what it returns) again and nothing
+// above or beside it, and every drawing is counted by component name. Host elements stay a tree the test can search and click.
+function miniRenderer() {
+  const draws = [];
+  let current = null;
+  const same = (a, b) => !!a && !!b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const slot = (make) => { const index = current.cursor++; if (!(index in current.slots)) current.slots[index] = make(); return [current, index]; };
+  const effect = (run, deps) => {
+    const [inst, index] = slot(() => ({ deps: undefined, cleanup: null, fresh: true }));
+    const held = inst.slots[index];
+    if (held.fresh || !deps || !same(deps, held.deps)) inst.pending.push(() => { held.cleanup?.(); held.cleanup = run() ?? null; held.deps = deps; held.fresh = false; });
+  };
+  const hooks = { ...React,
+    useState(initial) {
+      const [inst, index] = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }));
+      return [inst.slots[index].value, next => {
+        const value = typeof next === 'function' ? next(inst.slots[index].value) : next;
+        if (Object.is(value, inst.slots[index].value)) return;
+        inst.slots[index].value = value; draw(inst);
+      }];
+    },
+    useMemo(make, deps) {
+      const [inst, index] = slot(() => ({ deps: null })), held = inst.slots[index];
+      if (!same(deps, held.deps)) Object.assign(held, { value: make(), deps });
+      return held.value;
+    },
+    useCallback(callback, deps) { return hooks.useMemo(() => callback, deps); },
+    useRef(initial) { const [inst, index] = slot(() => ({ current: initial })); return inst.slots[index]; },
+    useId() { const [inst, index] = slot(() => `id-${Math.random()}`); return inst.slots[index]; },
+    useContext: context => context._currentValue, useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+    useEffect: effect, useLayoutEffect: effect,
+  };
+  const unmount = node => {
+    if (Array.isArray(node)) return node.forEach(unmount);
+    if (node?.inst) { unmount(node.inst.out); for (const held of node.inst.slots) held?.cleanup?.(); }
+    else if (node?.children) unmount(node.children);
+  };
+  function draw(inst) {
+    if (inst.out !== undefined) unmount(inst.out);
+    const outer = current;
+    current = inst; inst.cursor = 0; inst.pending = [];
+    draws.push(inst.type.name);
+    const element = inst.type(inst.props);
+    current = outer;
+    inst.out = mount(element);
+    for (const run of inst.pending) run();
+  }
+  function mount(element) {
+    if (Array.isArray(element)) return element.map(mount);
+    if (element == null || typeof element === 'boolean') return null;
+    if (typeof element !== 'object') return String(element);
+    const { type, props } = element;
+    if (typeof type === 'string') return { tag: type, props, children: mount(props.children) };
+    const render = typeof type === 'function' ? type : type.$$typeof === Symbol.for('react.memo') ? type.type
+      : type.$$typeof === Symbol.for('react.forward_ref') ? Object.defineProperty(next => type.render(next, null), 'name', { value: type.render.name }) : null;
+    if (!render) return mount(props.children);
+    const inst = { type: render, props, slots: [], pending: [], cursor: 0, out: undefined };
+    draw(inst);
+    return { inst };
+  }
+  const hosts = (node, found = []) => {
+    if (Array.isArray(node)) node.forEach(child => hosts(child, found));
+    else if (node?.inst) hosts(node.inst.out, found);
+    else if (node?.tag) { found.push(node); hosts(node.children, found); }
+    return found;
+  };
+  const text = node => Array.isArray(node) ? node.map(text).join('') : typeof node === 'string' ? node : node?.inst ? text(node.inst.out) : node?.children ? text(node.children) : '';
+  return { hooks, draws, mount, hosts, text, unmount };
+}
+
+// The renderer's window: the bridge's run-steps listeners, and the window events the room sends.
+function roomWindow(t) {
+  const listeners = new Set(), events = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { agentrix: { onRunSteps: listener => { listeners.add(listener); return () => listeners.delete(listener); } }, dispatchEvent: event => events.push(event) };
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
+  return { listeners, events, push: change => [...listeners].forEach(listener => listener(change)) };
+}
+function drawnRoom(t, items) {
+  const renderer = miniRenderer();
+  const { './useNow': _clock, ...rest } = stands;
+  const scoped = rendererLoader({ ...rest, react: renderer.hooks }, relative);
+  scoped('src/shared/i18n.ts').applyLanguage('zh');
+  const { RoomLiveItem } = scoped('src/features/room/RoomLive.tsx');
+  const root = renderer.mount(items.map(item => React.createElement(RoomLiveItem, { key: item.key, item, projectId: 'p', onError() {} })));
+  t.after(() => renderer.unmount(root));
+  const button = match => renderer.hosts(root).find(node => node.tag === 'button' && match(node));
+  return { ...renderer, root, button };
+}
+
+test('the role’s name on its own message, its line at work and 去确认 each open the member window on that run, by the window event', t => {
+  const room = roomWindow(t);
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: at(1) + 42000 });
+  const items = live.liveItems([dispatch('run-f', 'frontend', 'done', 0, { speaker: fe, endedAt: at(1) }), handback('run-f', 'frontend', 1),
+    dispatch('run-b', 'backend', 'running', 1, { speaker: be }), dispatch('run-d', 'designer', 'waiting', 1), question('run-d', 'designer', 1)]);
+  const view = drawnRoom(t, items);
+  const opened = () => room.events.splice(0).map(event => [event.type, { ...event.detail, trigger: event.detail.trigger.tag }]);
+  const click = node => node.props.onClick({ currentTarget: node });
+  click(view.button(node => node.props.className === 'reading-step-label room-who'));
+  assert.deepEqual(opened(), [['agentrix:member-window', { projectId: 'p', seat: 'frontend', runId: 'run-f', trigger: 'button' }]], 'the handback’s name opens its run');
+  const line = view.button(node => node.props.className === 'room-run-line' && view.text(node).includes('backend 的任务'));
+  assert.equal(line.props.title, '查看进度');
+  click(line);
+  assert.deepEqual(opened(), [['agentrix:member-window', { projectId: 'p', seat: 'backend', runId: 'run-b', trigger: 'button' }]], 'the line opens and selects its run');
+  click(view.button(node => view.text(node) === '去确认'));
+  assert.deepEqual(opened(), [['agentrix:member-window', { projectId: 'p', seat: 'designer', runId: 'run-d', trigger: 'button' }]], '去确认 opens the waiting run');
+  const trigger = view.button(node => node.props.className === 'room-run-line');
+  trigger.props.onClick({ currentTarget: trigger });
+  assert.equal(room.events[0].detail.trigger, trigger, 'focus goes back to the very button that opened it');
+});
+
+test('a role’s line at work alone redraws on its clock and on its own run’s steps: no other round of the conversation draws again', t => {
+  const room = roomWindow(t);
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: at(1) + 42000 });
+  const owner = entry('s:room:m1', 0, { kind: 'owner' }, { kind: 'text', text: '@前端 做按钮' }, { targets: [{ seat: 'frontend' }] });
+  const items = live.liveItems([owner, dispatch('run-f', 'frontend', 'done', 0, { speaker: fe, endedAt: at(1) }), handback('run-f', 'frontend', 1),
+    talk('a1', fe, be, 1, '叫 room.send'), dispatch('run-b', 'backend', 'running', 1, { speaker: be })]);
+  const view = drawnRoom(t, items);
+  const line = () => view.text(view.button(node => node.props.className === 'room-run-line'));
+  assert.equal(line(), '正在处理 backend 的任务0:42');
+  const drawn = () => view.draws.splice(0).filter(name => name !== 'Dot');
+  drawn();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(drawn(), ['RunLine'], 'a second’s tick draws the line alone');
+  assert.equal(line(), '正在处理 backend 的任务0:43');
+  room.push({ runId: 'run-f', revision: 3, current: 'edit' });
+  assert.deepEqual(drawn(), [], 'a push for another run draws nothing');
+  room.push({ runId: 'run-b', revision: 1, current: 'check' });
+  assert.deepEqual(drawn(), ['RunLine'], 'its own run’s new phase draws the line alone');
+  assert.equal(line(), '正在处理 backend 的任务·跑检查0:43');
+  room.push({ runId: 'run-b', revision: 2, current: 'check' });
+  assert.deepEqual(drawn(), [], 'the same phase again draws nothing');
+  assert.equal(room.listeners.size, 1, 'only the line at work listens for steps');
+  // A run that ended, or one that waits on the owner, holds no clock: time passing draws nothing.
+  const quiet = drawnRoom(t, live.liveItems([dispatch('run-f', 'frontend', 'done', 0, { speaker: fe, endedAt: at(1) }), handback('run-f', 'frontend', 1),
+    dispatch('run-d', 'designer', 'waiting', 1), question('run-d', 'designer', 1)]));
+  quiet.draws.length = 0;
+  t.mock.timers.tick(5000);
+  assert.deepEqual(quiet.draws, [], 'no timer without a run at work');
 });

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowCounterClockwise, DotsSixVertical, Terminal as TerminalIcon, X } from '@phosphor-icons/react';
-import { BackgroundPane, SubagentPane } from '../agents/SubagentPane';
-import { closeSplit, isBackgroundCall, splitsOf, useSplits } from '../agents/subagent-splits.ts';
+import { BackgroundPane } from '../agents/BackgroundPane';
+import { closeSplit, splitsOf, useSplits } from '../agents/subagent-splits.ts';
 import { LeadStart } from './LeadStart';
 import { TerminalPane } from './TerminalPane';
 import { LeadSync } from './lead-sync';
@@ -59,8 +59,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
   const visible = terminals.filter(terminal => base.has(terminal.id) || !focused && (terminal.readingHistory || isNative(terminal)));
   const visibleIds = new Set(visible.map(terminal => terminal.id));
   const multiple = visible.length > 1;
-  // The sub-agent view the owner opened beside a conversation (one per terminal) takes a cell of the same grid, only while the project is expanded;
-  // a window too narrow for two columns puts it below the conversation.
+  // The background task view the owner opened beside a conversation (one per terminal) takes a cell of the same grid, only while the project is expanded;
+  // a window too narrow for two columns puts it below the conversation. Called models open their member's window instead (the Agent sidebar).
   const openViews = useSplits(), views = focused ? terminals.flatMap(terminal => splitsOf(openViews, terminal.id)) : [];
   const cells = visible.length + views.length;
   const columns = Math.min(Math.max(1, Math.ceil(Math.sqrt(cells))), width < 600 ? 1 : width < 1150 ? 2 : 3);
@@ -136,10 +136,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
       </section></div>;
     })}
     {views.map((view, index) => <div key={`${view.terminalId}/${view.callId}`} className="subagent-slot" style={index === views.length - 1 && spare ? { gridColumn: `span ${spare + 1}` } : undefined}>
-      {isBackgroundCall(view.callId)
-        ? <BackgroundPane terminal={records.get(view.terminalId)} callId={view.callId} onClose={() => closeSplit(view.terminalId, view.callId)} />
-        : <SubagentPane terminal={records.get(view.terminalId)} terminalId={view.terminalId}
-          callId={view.callId} projectId={project.id} onClose={() => closeSplit(view.terminalId, view.callId)} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
+      <BackgroundPane terminal={records.get(view.terminalId)} callId={view.callId} onClose={() => closeSplit(view.terminalId, view.callId)} />
     </div>)}
     {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner sends one a message. */}
     {!focused && !visible.length && <LeadStart key={launcherTerminal.id} terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split

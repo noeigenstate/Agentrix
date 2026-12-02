@@ -731,6 +731,22 @@ test('no session, timeout and spawn failure print failed-start once and end unco
   assert.match(stdout, /failed to start .*ENOENT/);
 });
 
+test('a command-line worker that exits before its session reports its exit code and redacted last stderr line', async t => {
+  const home = os.userInfo().homedir, token = 'synthetic-token-0123456789';
+  const said = `Error: login expired for ${path.join(home, '.claude')}, Authorization: Bearer ${token}`;
+  const f = await fixture(t, [{ stderr: true, raw: 'Starting\n' }, { stderr: true, raw: said + '\n' }], { agent: 'claude', exitCode: 3, hold: 0 });
+  const result = await f.finished;
+  assert.notEqual(result.code, 0);
+  const line = result.stdout.split('\n').find(text => text.includes('[dispatch] failed to start '));
+  assert.match(line, /worker exited without a confirmed session \(exit 3\) · stderr: Starting \/ Error: login expired for /);
+  const detail = f.events.at(-1).detail;
+  assert.match(detail, /\(exit 3\) · stderr: .*login expired/);
+  for (const text of [line, detail]) {
+    assert.ok(!text.includes(home) && !text.includes(token), text);
+    assert.match(text, /Bearer <secret>/);
+  }
+});
+
 test('a thread id alone cannot confirm a start and an exiting worker still leaves a declared failure row', async t => {
   const f = await fixture(t, [codex[0]], { hold: 0 });
   const result = await f.finished;

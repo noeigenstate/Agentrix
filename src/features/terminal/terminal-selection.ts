@@ -13,7 +13,16 @@ type RenderService = {
   _needsSelectionRefresh?: boolean;
   _selectionState?: { start: Point; end: Point; columnSelectMode: boolean };
   _renderer?: { value?: DomSelection };
+  _handleIntersectionChange?: (entry: unknown) => void;
   handleSelectionChanged(start: Point, end: Point, column: boolean): void;
+};
+// xterm 6.0's scrollbar: it takes its height from the canvas the renderer last drew and its position from the buffer.
+type Viewport = {
+  _renderService?: RenderService;
+  _latestYDisp?: number;
+  _suppressOnScrollHandler?: unknown;
+  _sync?: (ydisp?: number) => void;
+  queueSync?: (ydisp?: number) => void;
 };
 const patched = new WeakSet<object>();
 
@@ -52,6 +61,36 @@ export function holdHiddenSelectionDraws(service: RenderService | undefined) {
     this._needsSelectionRefresh = true;
     this._needsFullRefresh = true;
   });
+}
+
+// While a terminal is off screen its paused render service keeps the canvas size it last drew, and a resize waits for the terminal to show
+// again. A terminal that grows shorter under the reading view still synced its scrollbar with that old, taller canvas: the scrollbar's top
+// was held above the bottom, and that held position came back as the reader scrolling up, so the terminal stayed off its bottom for good,
+// with either renderer. While paused the scrollbar waits and the whole screen is marked for the draw at the reveal; at the reveal, after the
+// waiting resize, it syncs once with the new size; and a sync never reads its own scrollbar move as the reader scrolling.
+export function holdPausedScrollSync(viewport: Viewport | undefined) {
+  const service = viewport?._renderService, sync = viewport?._sync, reveal = service?._handleIntersectionChange;
+  if (!viewport || !service || typeof sync !== 'function' || typeof reveal !== 'function' || typeof viewport.queueSync !== 'function'
+    || typeof viewport._suppressOnScrollHandler !== 'boolean' || typeof service._isPaused !== 'boolean'
+    || typeof service._needsFullRefresh !== 'boolean' || patched.has(viewport)) return;
+  patched.add(viewport);
+  let syncing = false, suppressed = viewport._suppressOnScrollHandler;
+  Object.defineProperty(viewport, '_suppressOnScrollHandler', {
+    configurable: true, get: () => syncing || suppressed, set: (value: boolean) => { suppressed = value; },
+  });
+  viewport._sync = function (this: Viewport, ydisp?: number) {
+    if (service._isPaused) { this._latestYDisp = undefined; service._needsFullRefresh = true; return; }
+    syncing = true;
+    try { sync.call(this, ydisp); } finally { syncing = false; }
+  };
+  service._handleIntersectionChange = function (this: RenderService, entry: unknown) {
+    reveal.call(this, entry);
+    if (!this._isPaused) viewport.queueSync?.();
+  };
+}
+
+export function keepPausedScroll(terminal: Terminal) {
+  holdPausedScrollSync((terminal as unknown as { _core?: { _viewport?: Viewport } })._core?._viewport);
 }
 
 export function keepDomSelectionCleared(terminal: Terminal) {

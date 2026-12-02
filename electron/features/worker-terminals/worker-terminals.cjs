@@ -10,6 +10,8 @@ const { isTerminalResponse } = require('../../terminal-input.cjs');
 const { TranscriptTail } = require('../../transcript-tail.cjs');
 const { findClaudeSession } = require('../../claude-sessions.cjs');
 const { createWorkerMenu } = require('./worker-menu.cjs');
+const { stderrCollector, stderrTail } = require('../agents/start-failure.cjs');
+const { createNormalizer } = require('../claude-sdk/normalize.cjs');
 
 const START_NOTICE_MS = 15000, POLL_MS = 1000, ENTER_DELAY_MS = 100, SETTLE_MS = 200, SETTLE_TRIES = 5, EXIT_WAIT_MS = 5000, REMOVE_TRIES = 5;
 const PERMISSION_HOOK_TIMEOUT = 30;
@@ -308,6 +310,7 @@ try {
   function receive(w, data) {
     if (w.closed || w.exited) return;
     w.drawn = true; w.chunks.push(data); w.bytes += data.length; w.seq++;
+    if (!w.prompted) w.startOutput.push(data);
     while (w.bytes > SCROLLBACK && w.chunks.length > 1) w.bytes -= w.chunks.shift().length;
     screenPacket(w, data);
     if (w.attachments.size) send('worker-terminal:data', { terminalId: w.parent, callId: `dispatch:${w.runId}`, epoch: w.epoch, seq: w.seq, data });
@@ -333,12 +336,20 @@ try {
     }
     w.menu.frame(frame, seq, w.permissionAction ?? 'Claude Code permission request', permissionWait && !w.permissionFallback);
   }
+  // Claude Code ended on its own before its task was submitted: why, as one redacted line with its exit and last output.
+  function startupExit(w, exitCode) {
+    const head = `Claude Code exited before its task started (exit ${Number.isInteger(exitCode) ? exitCode : 'unknown'})`, label = ' · output: ';
+    const tail = stderrTail(w.startOutput.text(), { limit: 300 - head.length - label.length });
+    return { code: 'worker_exited_before_input', message: tail ? head + label + tail : head, stage: 'startup',
+      exitCode: Number.isInteger(exitCode) ? exitCode : null };
+  }
   function exited(w, exitCode) {
     if (w.exited) return;
     w.exited = true; w.running = false; clearTimers(w); setAwaiting(w, null);
     screenPacket(w, '', true);
     if (w.attachments.size) send('worker-terminal:data', { terminalId: w.parent, callId: `dispatch:${w.runId}`, epoch: w.epoch, exited: true, exitCode: exitCode ?? null });
     w.onExited?.();
+    if (!w.prompted && !w.closed && !w.failed) publish(w, 'error', startupExit(w, exitCode));
     publish(w, 'session.state', { state: 'stopped' });
     if (!w.closed) void w.close();
   }
@@ -402,6 +413,24 @@ try {
     publish(w, 'turn.completed', { status: 'failed' });
     publish(w, 'session.state', { state: 'failed', reason: code });
   }
+  // Reuse Claude SDK's normalizer so hidden-terminal runs emit the same tool and text item.upsert shape; user-message
+  // stays owned by readTail (with w.tag), and transcript text starts as commentary until Stop confirms the final answer.
+  function workerNormalizer(w) {
+    return createNormalizer((type, payload, extra) => {
+      if (type !== 'item.upsert' || payload.kind === 'user-message') return;
+      if (payload.kind === 'agent-message') {
+        if (!extra?.replay && w.last) w.last.final = { itemId: extra?.itemId ?? null, occurredAtMs: extra?.occurredAtMs ?? null };
+        publish(w, type, { ...payload, content: { ...payload.content, phase: 'commentary' } }, extra);
+        return;
+      }
+      publish(w, type, payload, extra);
+    });
+  }
+  function finishReplay(w) {
+    if (!w.sawReplay) return;
+    w.sawReplay = false;
+    w.normalize.settleReplay();
+  }
   function read(w) {
     return w.reading = w.reading.then(() => readTail(w)).catch(() => failWorker(w, 'worker_transcript_failed', 'The worker transcript could not be read.'));
   }
@@ -413,8 +442,14 @@ try {
       w.tail = new TranscriptTail(filename);
     }
     await w.tail.read(record => {
-      if (w.closed || w.exited) return;
-      if (record.isSidechain || w.resume && Date.parse(record.timestamp) < w.launchedAt - 2000) return;
+      if (w.closed || w.exited || record.isSidechain) return;
+      const replayed = record.isReplay === true || Boolean(w.resume && Date.parse(record.timestamp) < w.launchedAt - 2000);
+      if (replayed) {
+        w.sawReplay = true;
+        w.normalize(record.isReplay === true ? record : { ...record, isReplay: true });
+        return;
+      }
+      finishReplay(w);
       if (record.type === 'user') {
         const text = userText(record);
         // Any user record follows the latest reply: its tools ran, or a new prompt or an interruption came.
@@ -427,11 +462,12 @@ try {
         }
       } else if (record.type === 'assistant') {
         const id = record.message?.id ?? null;
-        if (!w.last || w.last.id !== id) w.last = { id, texts: [], tool: false, reason: null };
+        if (!w.last || w.last.id !== id) w.last = { id, texts: [], tool: false, reason: null, final: null };
         w.last.texts.push(...textsOf(record));
         w.last.tool ||= Array.isArray(record.message?.content) && record.message.content.some(block => block?.type === 'tool_use');
         w.last.reason = record.message?.stop_reason || w.last.reason;
       }
+      w.normalize(record);
       const kept = meterRecord(record);
       if (kept) publish(w, 'transcript.record', kept);
     });
@@ -441,6 +477,8 @@ try {
   function interrupted(w) {
     closeAsks(w);
     clearPermissionNotice(w);
+    finishReplay(w);
+    w.normalize({ type: 'result' });
     if (!w.running) return;
     w.running = false; clearTimer(w, w.poll);
     w.promptWait = true; setAwaiting(w, 'owner');
@@ -532,8 +570,15 @@ try {
       await delay(w, SETTLE_MS);
     }
     if (w.closed || w.exited || w.failed) return;
-    const text = name === 'Stop' ? agreed() ?? hookText : null;
-    if (text !== null) publish(w, 'item.upsert', { kind: 'agent-message', status: 'completed', content: { text } }, { itemId: `final:${randomUUID()}` });
+    finishReplay(w);
+    w.normalize({ type: 'result' });
+    const matched = name === 'Stop' ? agreed() : null;
+    const text = matched ?? (name === 'Stop' ? hookText : null);
+    if (text !== null) {
+      const target = matched !== null ? w.last?.final : null;
+      publish(w, 'item.upsert', { kind: 'agent-message', status: 'completed', content: { text, phase: 'final_answer' } },
+        { itemId: target?.itemId ?? `final:${randomUUID()}`, ...(target?.occurredAtMs != null && { occurredAtMs: target.occurredAtMs }) });
+    }
     publish(w, 'turn.completed', { status: name === 'Stop' ? 'completed' : 'failed' });
     idle(w);
   }
@@ -547,8 +592,9 @@ try {
     const w = { run, runId: run.runId, parent: run.projectId, id: `worker-${run.runId}`, key: randomUUID(), spec, stream, folder,
       briefs: path.join(folder, 'brief'), cols: 120, rows: 30, chunks: [], bytes: 0, seq: 0, pending: [], messages: 0, last: null,
       awaiting: null, asks: new Set(), closedAsks: new Set(), attachments: new Map(), ownerDraft: false,
-      timers: new Map(), cleanupTimers: new Map(), listeners: [],
+      timers: new Map(), cleanupTimers: new Map(), listeners: [], startOutput: stderrCollector(),
       startAt: -Infinity, queue: Promise.resolve(), reading: Promise.resolve() };
+    w.normalize = workerNormalizer(w);
     w.menu = createWorkerMenu({
       waiting: menu => publish(w, 'worker.menu', { menu }),
       write: keys => writeKeys(w, keys),

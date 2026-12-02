@@ -7,8 +7,8 @@ import { wakeAt } from '../../shared/useNow.ts';
 import './subagent-chip.css';
 
 // The activity pane's way in when a narrow window hides the pane (CSS shows this only there): a chip in the project header that opens the very same list of called models
-// (CallsCard, the same row buttons and the same toggleSplit) in a popover. With `terminals` the list is the whole project's, as the Agent tab's; it exists only for a project with a sub-agent
-// whose record can be read, or a background task.
+// (CallsCard, the same rows) in a popover. With `terminals` the list is the whole project's, as the Agent tab's; it exists only for a project with a called model or a background task.
+// A called model's row opens its member's window (focus comes back to the chip when it closes); a background task's row its read-only view.
 // It is a control of the header, so opening it, like any click inside the popover, never expands a project.
 export function SubagentChip({ terminal, terminals }: { terminal: ProjectTerminal; terminals?: readonly ProjectTerminal[] }) {
   const [open, setOpen] = useState(false);
@@ -20,7 +20,7 @@ export function SubagentChip({ terminal, terminals }: { terminal: ProjectTermina
   useEffect(() => wakeAt(aging, () => wake(count => count + 1)), [aging, woken]);
   // The calls the list shows: the live ones and, in the project's list, those under 最近完成.
   const items = [...view.groups.flatMap(group => group.rows), ...view.recent.flatMap(entry => entry.call ? [entry.call] : [])].map(row => row.item), background = view.background.length;
-  const viewable = items.some(item => item.viewable) || background > 0;
+  const listed = items.length > 0 || background > 0;
   useEffect(() => {
     if (!open) return;
     const close = (refocus: boolean) => { setOpen(false); if (refocus) chip.current?.focus(); };
@@ -30,8 +30,8 @@ export function SubagentChip({ terminal, terminals }: { terminal: ProjectTermina
     document.addEventListener('keydown', escape, true);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape, true); };
   }, [open]);
-  useEffect(() => { if (!viewable) setOpen(false); }, [viewable]);
-  if (!viewable) return null;
+  useEffect(() => { if (!listed) setOpen(false); }, [listed]);
+  if (!listed) return null;
   const running = items.filter(item => item.state === 'running' || (item.state as string) === 'starting').length;
   return <div className="subagent-chip-anchor" ref={anchor}
     // Tabbing out of the popover closes it; choosing a row closes it too, so the view that opens is not left under it.
@@ -43,7 +43,7 @@ export function SubagentChip({ terminal, terminals }: { terminal: ProjectTermina
     {open && <div className="subagent-menu" role="dialog" aria-label={t('子 agent')} onClick={event => {
       if ((event.target as Element).closest('.activity-call-open')) { setOpen(false); chip.current?.focus(); }
     }}>
-      <CallsCard calls={calls} terminalId={terminal.id} terminals={terminals} />
+      <CallsCard calls={calls} terminalId={terminal.id} terminals={terminals} opener={chip} />
     </div>}
   </div>;
 }

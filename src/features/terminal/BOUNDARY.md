@@ -27,7 +27,7 @@ split is in use.
 - `src/features/agents/agent-screen*.ts`
 - `src/features/cli-screens/index.ts`
 - `src/features/agents/AgentBrandIcon.ts`
-- `src/features/agents/SubagentPane.tsx`
+- `src/features/agents/BackgroundPane.tsx` (a background task's read-only view, in a cell of the grid)
 - `src/features/agents/subagent-splits.ts`
 - `src/features/reading/*` (through its Interface: the reading view, whether a split shows it, and the parts the lead start draws the owner's words with)
 - `src/features/room/RoomHistory.tsx` (the room's earlier conversations above the lead start)

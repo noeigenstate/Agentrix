@@ -82,8 +82,8 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
 .seats-btn.seats-conductor { height: 28px; border-radius: 999px; }
 .seats-conductor-knob { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--text-3); }
-.seats-btn.seats-conductor.is-on { border-color: var(--accent); color: var(--accent); }
-.seats-btn.seats-conductor.is-on .seats-conductor-knob { background: var(--accent); }
+.seats-btn.seats-conductor.is-on { border-color: var(--text-1); color: var(--text-1); }
+.seats-btn.seats-conductor.is-on .seats-conductor-knob { background: var(--running); }
 .seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(156px, auto); gap: var(--seat-gap); }
 /* Reordering by drag, as the project cards: each card keeps a slot in the grid; the lifted card follows the pointer with an edge in the primary text colour, its slot a dashed outline. */
 .seats-team-slot { position: relative; display: flex; min-width: 0; }

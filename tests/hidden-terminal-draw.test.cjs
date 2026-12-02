@@ -134,21 +134,24 @@ const browserPath = [
   '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
 ].find(filename => filename && fs.existsSync(filename));
 
-test('a covered terminal fits and draws nothing, its popup draws, and uncovering repaints every row', {
-  skip: !githubActions(process.env) ? 'Browser GUI tests run only in GitHub Actions.' : !browserPath, timeout: 60000 * timeoutScale,
-}, async t => {
+const browserTest = { skip: !githubActions(process.env) ? 'Browser GUI tests run only in GitHub Actions.' : !browserPath, timeout: 60000 * timeoutScale };
+
+// One page with a TerminalPane started under its reading view, drawn by the chosen renderer through the app's own renderer switch.
+async function coveredPane(t, renderer) {
   const { chromium } = require('playwright-core');
   const sources = Object.fromEntries([
     ['react', 'react/cjs/react.production.js'], ['react/jsx-runtime', 'react/cjs/react-jsx-runtime.production.js'],
     ['react-dom', 'react-dom/cjs/react-dom.production.js'], ['react-dom/client', 'react-dom/cjs/react-dom-client.production.js'],
     ['scheduler', 'scheduler/cjs/scheduler.production.js'],
   ].map(([name, filename]) => [name, fs.readFileSync(path.join(root, 'node_modules', filename), 'utf8')]));
-  for (const file of ['TerminalPane.tsx', 'terminal-fit.ts', 'terminal-popup.ts']) {
+  for (const file of ['TerminalPane.tsx', 'terminal-fit.ts', 'terminal-popup.ts', 'terminal-renderer.ts', 'terminal-selection.ts']) {
     sources[file.replace(/\.tsx?$/, '')] = ts.transpileModule(fs.readFileSync(path.join(root, 'src/features/terminal', file), 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
     }).outputText;
   }
-  const browser = await chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
+  // Headless Chromium offers WebGL only through its software rasterizer.
+  const launch = { executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale, args: ['--enable-unsafe-swiftshader'] };
+  const browser = await chromium.launch(launch);
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1024, height: 1100 } });
   page.setDefaultTimeout(30000 * timeoutScale);
@@ -157,13 +160,14 @@ test('a covered terminal fits and draws nothing, its popup draws, and uncovering
   await page.addStyleTag({ path: path.join(root, 'src/features/reading/reading.css') });
   await page.addStyleTag({ content: '.terminal-host,.xterm { width:100%; height:100%; overflow:hidden; }' });
   await page.addScriptTag({ path: path.join(root, 'node_modules/@xterm/xterm/lib/xterm.js') });
-  await page.evaluate(sources => {
+  await page.addScriptTag({ path: path.join(root, 'node_modules/@xterm/addon-webgl/lib/addon-webgl.js') });
+  await page.evaluate(({ sources, renderer }) => {
     const noop = () => {}, disposable = { dispose: noop }, modules = new Map();
     const fixture = window.fixture = { draws: [] };
     // The paused resize waits for the reveal instead of an idle slot, as on a busy renderer.
     window.requestIdleCallback = () => 1; window.cancelIdleCallback = noop;
     const stubs = {
-      '@xterm/xterm': { Terminal: window.Terminal },
+      '@xterm/xterm': { Terminal: window.Terminal }, '@xterm/addon-webgl': { WebglAddon: window.WebglAddon.WebglAddon },
       'terminal-screen': { setQueueCount: noop, setScreenAgent: noop, registerScreen: (_id, terminal) => {
         fixture.terminal = terminal;
         const service = terminal._core._renderService, render = service._renderRows.bind(service);
@@ -171,8 +175,7 @@ test('a covered terminal fits and draws nothing, its popup draws, and uncovering
         return noop;
       }, writeScreen: (_id, data) => fixture.terminal.write(data) },
       'terminal-links': { createTerminalLinkProvider: noop }, 'terminal-styling': { styleTerminal: () => disposable },
-      'terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: () => ({}) },
-      'terminal-renderer': { gpuRenderer: () => ({ set: noop, dispose: noop }), setTerminalWeight: noop, terminalRenderer: () => 'dom', useTerminalRenderer: () => 'dom' },
+      'terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: () => ({}) }, 'terminal-contrast': { keepTerminalContrast: noop },
       'terminal-font': { terminalFontFamily: () => 'monospace' }, 'i18n': { t: text => text }, 'platform': { isWindows: false, isMac: false },
     };
     const load = name => {
@@ -189,16 +192,19 @@ test('a covered terminal fits and draws nothing, its popup draws, and uncovering
       onTerminalData: () => noop, onTerminalPaste: () => noop, terminalFocus: noop, writeTerminal: noop, resizeTerminal: noop,
       attachTerminal: async () => ({ ok: true, value: { sessionId: 'session', seq: 0, data: 'started under the reading view\r\n' } }),
     };
+    load('terminal-renderer').setTerminalRenderer(renderer);
     fixture.popup = load('terminal-popup');
     fixture.rows = () => [...document.querySelectorAll('.xterm-rows > div')].map(row => row.textContent).join('\n');
     fixture.write = text => new Promise(resolve => fixture.terminal.write(text, resolve));
     fixture.frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    fixture.gpu = () => !fixture.terminal._core._renderService._renderer.value._rowFactory;
+    fixture.atBottom = () => fixture.terminal.buffer.active.viewportY === fixture.terminal.buffer.active.baseY;
     const React = load('react'), { flushSync } = load('react-dom');
     const app = load('react-dom/client').createRoot(document.querySelector('.terminal-split-body'));
     flushSync(() => app.render(React.createElement(load('TerminalPane').TerminalPane, {
       id: 'terminal', sessionId: 'session', fontSize: 12, focused: false, onError: message => { throw new Error(message); }, onOpenLink: noop,
     })));
-  }, sources);
+  }, { sources, renderer });
 
   // Started under the reading view: the renderer pauses, and the pane still fits the host's room.
   await page.waitForFunction(() => {
@@ -206,6 +212,11 @@ test('a covered terminal fits and draws nothing, its popup draws, and uncovering
     return cell?.width > 0 && terminal._core._renderService._isPaused && !document.querySelector('[data-fit-pending]')
       && terminal.cols === Math.floor((1000 - 14) / cell.width) && terminal.rows === Math.floor(600 / cell.height);
   });
+  return page;
+}
+
+test('a covered terminal fits and draws nothing, its popup draws, and uncovering repaints every row', browserTest, async t => {
+  const page = await coveredPane(t, 'dom');
   const coveredDraws = async text => page.evaluate(async text => {
     await window.fixture.frames();
     const before = window.fixture.draws.length;
@@ -228,3 +239,40 @@ test('a covered terminal fits and draws nothing, its popup draws, and uncovering
   assert.ok(draws.some(({ start, end }) => start === 0 && end === rows - 1), JSON.stringify({ rows, draws }));
   assert.ok(await page.evaluate(() => window.fixture.rows().includes('started under the reading view')), 'the earliest output is repainted too');
 });
+
+// A paused terminal keeps the canvas size it last drew; a shorter fit while covered once held its scrollbar above the bottom for good.
+for (const renderer of ['dom', 'gpu']) {
+  test(`a covered terminal that grows shorter, in its popup or its own split, shows its last line at the bottom (${renderer})`, browserTest, async t => {
+    const page = await coveredPane(t, renderer);
+    const gpu = await page.evaluate(() => window.fixture.gpu());
+    if (renderer === 'gpu' && !gpu) { t.skip('this browser offers no WebGL'); return; }
+    assert.equal(gpu, renderer === 'gpu', 'the chosen renderer draws');
+    const lines = (label, count) => Array.from({ length: count }, (_, index) => `${label} ${index + 1}\r\n`).join('');
+    const state = () => page.evaluate(() => {
+      const { rows, buffer: { active } } = window.fixture.terminal;
+      return { viewportY: active.viewportY, baseY: active.baseY, length: active.length, rows };
+    });
+    const shownAtBottom = (last, where) => page.waitForFunction(async last => {
+      await window.fixture.frames();
+      return !window.fixture.terminal._core._renderService._isPaused && window.fixture.atBottom() && window.fixture.rows().includes(last);
+    }, last, { timeout: 5000 * timeoutScale }).catch(async error => assert.fail(`${where}: ${JSON.stringify(await state())} ${error.message}`));
+    await page.evaluate(text => window.fixture.write(text), lines('covered', 80));
+
+    // The popup is shorter than the split: the terminal fits it as it moves in.
+    await page.evaluate(() => { window.fixture.restore = window.fixture.popup.mountReadingTerminal('terminal', 'session', document.getElementById('popup'), false); });
+    await shownAtBottom('covered 80', 'popup');
+    await page.evaluate(() => window.fixture.restore());
+    await page.waitForFunction(() => window.fixture.terminal._core._renderService._isPaused);
+
+    // Covered again, the split grows shorter while output keeps coming, then the reading view steps aside.
+    const before = await page.evaluate(() => window.fixture.terminal.rows);
+    await page.evaluate(() => { document.querySelector('.terminal-split-body').style.height = '300px'; });
+    await page.waitForFunction(rows => window.fixture.terminal.rows < rows && !document.querySelector('[data-fit-pending]'), before);
+    await page.evaluate(async text => { await window.fixture.frames(); await window.fixture.write(text); await window.fixture.frames(); }, lines('shorter', 60));
+    assert.ok(await page.evaluate(() => window.fixture.atBottom()), `covered: ${JSON.stringify(await state())}`);
+    await page.evaluate(() => { document.querySelector('.terminal-split-body').dataset.reading = 'false'; });
+    await shownAtBottom('shorter 60', 'split');
+    await page.evaluate(text => window.fixture.write(text), lines('after', 5));
+    await shownAtBottom('after 5', 'later output');
+  });
+}

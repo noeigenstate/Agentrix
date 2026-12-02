@@ -74,53 +74,39 @@ test('account modules read usage without changing credentials, and only the owne
   assert.deepEqual(credentialWriters.map(node => node.text), []);
 });
 
-// A sub-agent's view is the owner's to open and its conversation only reads: nothing opens one by itself, nothing in it writes to a terminal,
-// and the owner's word for the agent leaves through two main-process calls only.
-test('a sub-agent view opens only on the owner’s click on a row, reads the sub-agent’s record and speaks to it through the main process only', () => {
-  const callers = filesIn('src').filter(file => sourceNodes(file, node =>
-    ts.isCallExpression(node) && ts.isIdentifier(node.expression) && splitControls.includes(node.expression.text)).length).sort();
-  const callsPane = 'src/features/agents/AgentCalls.tsx', room = 'src/features/room/RoomLive.tsx', directory = 'src/features/agents/TeamDirectory.tsx';
-  assert.deepEqual(callers, [callsPane, directory, 'src/features/agents/subagent-splits.ts', room]);
-  // The member directory opens a split only from a click: a click handler, a card's onOpen, or a menu item's pick.
-  const clicked = node => {
-    for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
-      if (ts.isJsxAttribute(at)) return at.name.text === 'onClick';
-      if (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name)) return at.name.text === 'onOpen';
-      if (ts.isCallExpression(at) && ts.isIdentifier(at.expression) && /^use[A-Z]/.test(at.expression.text)) return false;
-      if (ts.isFunctionDeclaration(at)) return false;
-    }
-    return false;
-  };
-  const directoryOpens = sourceNodes(directory, node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && splitControls.includes(node.expression.text));
-  assert.ok(directoryOpens.length >= 4);
-  assert.deepEqual(directoryOpens.filter(node => !clicked(node)).map(node => node.getText()), []);
+// A background task's view is the owner's to open and only reads; a called model's row asks for its member's window, also only on a click.
+// Nothing here writes to a terminal, reads the clipboard or speaks to an agent: the views of this module only read.
+test('a background view opens only on the owner’s click on its row, a called model’s row asks for its member’s window on a click, and neither writes anything', () => {
+  const callers = name => filesIn('src').filter(file => sourceNodes(file, node =>
+    ts.isCallExpression(node) && ts.isIdentifier(node.expression) && name.includes(node.expression.text)).length).sort();
+  const callsPane = 'src/features/agents/AgentCalls.tsx';
+  assert.deepEqual(callers(splitControls), [callsPane, 'src/features/agents/subagent-splits.ts'], 'only the background row and the store itself open a view');
+  assert.deepEqual(callers(['openCall']), [callsPane], 'only the model list asks for a row’s window');
   const callsTo = (file, name) => sourceNodes(file, node =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name);
-  const roomOpens = callsTo(room, 'openSplit');
-  assert.equal(roomOpens.length, 1);
-  assert.ok(ts.isArrowFunction(roomOpens[0].parent) && roomOpens[0].parent.parent.name?.text === 'openRun');
-  for (const [file, name, count] of [[callsPane, 'toggleSplit', 2], [room, 'openRun', 2]]) {
-    const calls = callsTo(file, name);
-    assert.equal(calls.length, count);
-    assert.ok(calls.every(node => ts.isArrowFunction(node.parent) && ts.isJsxExpression(node.parent.parent)
-      && node.parent.parent.parent.name.text === 'onClick'));
-  }
+  const toggles = callsTo(callsPane, 'toggleSplit');
+  assert.equal(toggles.length, 1);
+  assert.ok(ts.isArrowFunction(toggles[0].parent) && ts.isJsxExpression(toggles[0].parent.parent) && toggles[0].parent.parent.parent.name.text === 'onClick');
+  // The request is the card's onOpen, and onOpen runs from a row's onClick or a task line's onOpen.
+  const [request] = callsTo(callsPane, 'openCall');
+  assert.equal(request.parent.parent.name?.text, 'onOpen');
+  const opens = callsTo(callsPane, 'onOpen'), inside = (node, test) => { for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) if (test(at)) return true; return false; };
+  assert.ok(opens.length >= 2);
+  const clicked = at => ts.isJsxAttribute(at) && at.name.text === 'onClick' || ts.isPropertyAssignment(at) && at.name.text === 'onOpen';
+  assert.deepEqual(opens.filter(node => !inside(node, clicked)).map(node => node.getText()), []);
 
-  const files = ['SubagentPane.tsx', 'SubagentInput.tsx', 'subagent-splits.ts', 'BackgroundPane.tsx'].map(name => 'src/features/agents/' + name);
-  for (const file of files) assert.deepEqual(identifiers(file, [...terminalWrites, 'readClipboard', 'workerTerminalKeys', 'copy']), []);
-  assert.deepEqual([...new Set(files.flatMap(file => bridgeMembers(file, 'bridge')))].sort(), ['onSubagentFeed', 'subagentFeed']);
+  const files = ['subagent-splits.ts', 'BackgroundPane.tsx', 'SubagentChip.tsx'].map(name => 'src/features/agents/' + name);
+  for (const file of files) assert.deepEqual(identifiers(file, [...terminalWrites, 'readClipboard', 'workerTerminalKeys', 'copy', 'interveneAgent', 'stopAgent']), []);
   assert.deepEqual(files.flatMap(file => sourceNodes(file, node => ts.isPropertyAccessExpression(node)
-    && member(node.expression, 'window') && node.expression.name.text === 'agentrix').map(node => node.name.text)).sort(), ['interveneAgent', 'stopAgent']);
+    && member(node.expression, 'window') && node.expression.name.text === 'agentrix').map(node => node.name.text)), [], 'no bridge call');
 
   const worker = 'src/features/agents/WorkerTerminal.tsx';
   assert.deepEqual([...new Set(bridgeMembers(worker, 'bridge'))].sort(),
     ['attachWorkerTerminal', 'copy', 'detachWorkerTerminal', 'onWorkerTerminalData', 'resizeWorkerTerminal', 'workerTerminalKeys']);
   assert.deepEqual(identifiers(worker, [...terminalWrites, 'readClipboard', 'interveneAgent', 'stopAgent', 'paste']), []);
-  for (const [index, tags] of [[0, []], [1, ['textarea']], [3, []]]) {
-    const fields = sourceNodes(files[index], node => (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))
-      && ['textarea', 'input'].includes(node.tagName.text));
-    assert.deepEqual(fields.map(node => node.tagName.text), tags);
-    assert.deepEqual(identifiers(files[index], ['contentEditable']), []);
+  for (const file of files) {
+    const fields = sourceNodes(file, node => (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ['textarea', 'input'].includes(node.tagName.text));
+    assert.deepEqual([fields.map(node => node.tagName.text), identifiers(file, ['contentEditable'])], [[], []], `${file} takes no typing`);
   }
 });
 

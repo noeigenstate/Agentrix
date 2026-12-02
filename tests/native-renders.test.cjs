@@ -84,8 +84,8 @@ async function window2(t, count = 2) {
     './IconButton': { IconButton: none }, './time': { relativeTime: () => '', relativeTimeChange: () => null } }, /terminal-visibility|agent-label|owner-mention/)('src/features/workspace/ProjectPanel.tsx');
   // The note over each card is the real one: it reads its own session from the store.
   const { NativePathNote } = rendererLoader(shared, REAL)('src/features/native-session/NativePathNote.tsx');
-  const { ProjectTerminals } = rendererLoader({ ...shared, './draft-handoff.ts': handoff, './SubagentPane': { SubagentPane: none, BackgroundPane: none },
-    './subagent-splits.ts': { closeSplit() {}, isBackgroundCall: () => false, splitsOf: () => [], useSplits: () => [] }, './LeadStart': { LeadStart: none },
+  const { ProjectTerminals } = rendererLoader({ ...shared, './draft-handoff.ts': handoff, './BackgroundPane': { BackgroundPane: none },
+    './subagent-splits.ts': { closeSplit() {}, splitsOf: () => [], useSplits: () => [] }, './LeadStart': { LeadStart: none },
     './TerminalPane': { TerminalPane: none }, './lead-sync': { LeadSync: none }, './folder-trust.ts': { FolderTrust: none }, './ReadingView': { ReadingView: none },
     './reading-mode': { readingShown: () => false, syncReading() {}, useRawTerminals: () => [] }, './NativePathNote': { NativePathNote }, './NativeToast': { NativeToast: none },
     './NativeSessionView': { NativeSessionView: none }, './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) } }, /terminal-visibility/)('src/features/terminal/ProjectTerminals.tsx');

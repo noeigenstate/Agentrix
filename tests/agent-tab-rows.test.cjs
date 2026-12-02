@@ -75,12 +75,13 @@ test('Claude workers from every project terminal remain visible across terminal 
   }
   // One model, one head: the two Sonnet workers of different terminals share it.
   assert.equal(splits.projectCalls(splits.callSources(terminals), [], Date.now()).groups.map(group => group.rows.length).join(), '2,1');
-  // A row opens its split with the terminal that owns it.
+  // A row asks for its member window with the terminal that owns it.
   const rows = cardTree(terminals).filter(node => node.type === 'button' && String(node.props.className).includes('activity-call-open'));
   assert.equal(rows.length, 3);
-  rows.find(node => node.props['aria-label'].includes('评审事件重放')).props.onClick();
-  assert.deepEqual(splits.getSplits().map(({ terminalId, callId }) => [terminalId, callId]), [['t2', 'dispatch:b']], 'the split is (terminal, call) of the row, not of the terminal in use');
-  splits.closeSplit('t2', 'dispatch:b');
+  const opened = [], stopListening = splits.onOpenCall(({ row }) => opened.push([row.terminalId, row.item.id]));
+  rows.find(node => node.props['aria-label'].includes('评审事件重放')).props.onClick({ currentTarget: {} });
+  stopListening();
+  assert.deepEqual(opened, [['t2', 'dispatch:b']], 'the request is (terminal, call) of the row, not of the terminal in use');
   // A missing rate or an unreadable feed leaves a plain row.
   assert.ok(!card(terminals).includes('token/s'), 'no rate: nothing is drawn in the Agent tab, the row stays');
   const lone = [terminal('t9', [call('claude-sonnet-5-5', [item('x', { viewable: false })])])];
@@ -291,4 +292,17 @@ test('the notice actions are small buttons on their own line, a starting group h
   assertRule(css, '.activity-call-notice > .activity-call-notice-actions', { flex: '1 1 100%' });
   assert.deepEqual(css.blocks.filter(({ selector }) => selector.includes('.activity-call-notice button')), [], 'no hand-made link buttons');
   assertRule(readCss('src/features/files/files.css'), '.explorer-tabs', { 'flex-wrap': 'wrap' }, 'the tab row wraps instead of scrolling');
+});
+
+// The member window opens beside the tab only when asked for; closed, the sidebar adds nothing. Its words and the conversation's live line
+// (which uses the same phase words) all have their English.
+test('the sidebar adds no member window until one is asked for, and every new window word has its English', () => {
+  setup();
+  const tree = files('features/agents/AgentSidebar.tsx').AgentSidebar({ project: { id: 'p', terminals: [terminal('t1', [])] }, children: () => 'tab' });
+  assert.deepEqual(React.Children.toArray(tree.props.children), ['tab'], 'closed: only the tab');
+  const english = JSON.parse(read('electron/locales/en.json'));
+  const { PHASE_WORDS, STATE_WORDS, missingText } = files('features/agents/member-window.ts');
+  const used = [...Object.values(PHASE_WORDS), ...Object.values(STATE_WORDS), ...['remote', 'not-kept', 'not-started', 'helper'].flatMap(kind => Object.values(missingText(kind, text => text))),
+    '看它在做什么', '查看过程', '查看进度', '去确认', '刚开始', '现在没有在做的任务', '经过', '{count} 个新步骤', '最终汇报', '最终汇报 · 没做完', '处理过程'];
+  assert.deepEqual(used.filter(text => !english[text]), []);
 });

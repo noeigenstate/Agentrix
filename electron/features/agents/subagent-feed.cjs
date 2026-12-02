@@ -1,9 +1,4 @@
-const path = require('node:path');
-const { TranscriptTail } = require('../../agent-actions.cjs');
-const { ConversationLog, claudeConversation, codexConversation } = require('../../conversation.cjs');
-const { containedFile, sessionHeader, findRolloutSession, sameDirectory } = require('../../session-files.cjs');
-const { findClaudeSession } = require('../../claude-sessions.cjs');
-const { adapterOf } = require('../cli-adapters/registry.cjs');
+const { ConversationLog, claudeConversation } = require('../../conversation.cjs');
 
 const ENTRY_LIMIT = 400, FINAL_LIMIT = 20, FINAL_TTL = 30 * 60000, PUSH_INTERVAL = 250;
 const INPUT_FACTS = ['dispatch-input', 'intervention', 'withdrawn'];
@@ -15,10 +10,6 @@ const stateOf = call => call.done ? call.dispatch && !call.failure ? 'done' : 'r
 const shownModel = call => call.dispatch && call.model === 'unreported' ? { model: call.requestedModel ?? null, modelUnconfirmed: true } : { model: call.model };
 const rootValue = value => typeof value === 'function' ? value() : value;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
-const ownsRecord = (call, record) => call.agent === 'Codex'
-  ? record?.type !== 'session_meta' || record.payload?.id === call.sessionId && typeof record.payload.cwd === 'string' &&
-    path.isAbsolute(record.payload.cwd) && sameDirectory(record.payload.cwd, call.cwd)
-  : record?.sessionId == null || record.sessionId === call.sessionId;
 
 function unavailableReason(call, local) {
   if (!local) return '远程项目暂不支持查看角色详情。';
@@ -27,25 +18,25 @@ function unavailableReason(call, local) {
     if (call.failure) return '角色已异常结束，没有可查看的对话记录。';
     return '角色已结束，没有可查看的对话记录。';
   }
-  if (call.dispatch && !adapterOf(call.sourceAgent)?.transcript) return '当前角色的 CLI 暂不支持查看实时对话详情。';
-  if (call.starting || call.dispatch && !call.sessionId) return '角色正在启动，暂时还没有对话记录。';
+  if (call.starting) return '角色正在启动，暂时还没有对话记录。';
   return '暂时读不到这个角色的对话记录，可能尚未生成或已不可访问。';
 }
 const unavailableError = (call, local) => Object.assign(new Error(unavailableReason(call, local)), { code: 'unavailable' });
 
-// Logs stay separate from the parent conversation. Task records share its existing tail; dispatches
-// get their own read-only tail, bound to a registered call and the terminal's explicitly supplied CLI root.
+// In-process sub-agent logs stay separate from the parent conversation and share its existing tail.
+// Dispatched workers stream structured steps to the member window instead of reading local CLI transcripts here.
 class SubagentFeeds {
   // `facts` reads dispatched runs' input facts from main's run-fact binding (the project record behind a cache).
-  constructor({ changed = () => {}, retired = () => {}, read = async () => {}, plannerOf = () => null, local = true, codexHome = null, claudeHome = null,
+  constructor({ changed = () => {}, retired = () => {}, read = async () => {}, plannerOf = () => null, local = true,
     facts = NO_FACTS, terminalId = null, now = Date.now } = {}) {
-    Object.assign(this, { changed, retired, read, plannerOf, local, codexHome, claudeHome, facts, terminalId, now });
+    Object.assign(this, { changed, retired, read, plannerOf, local, facts, terminalId, now });
     this.entries = new Map(); this.notifications = new Set();
   }
   track(call) {
-    const home = this.local && call.dispatch && adapterOf(call.sourceAgent)?.transcript
-      ? rootValue(call.agent === 'Codex' ? this.codexHome : this.claudeHome) : null;
-    const entry = { call, home, revision: 0, sentAt: -Infinity, dirty: true, replies: new Map(), inputs: new Map(), inputAliases: new Map(), ownerInputs: new Set(), ownerMessages: new Map(), bundles: new Map() };
+    const entry = {
+      call, revision: 0, sentAt: -Infinity, dirty: true,
+      replies: new Map(), inputs: new Map(), inputAliases: new Map(), ownerInputs: new Set(), ownerMessages: new Map(), bundles: new Map(),
+    };
     // Keep one extra entry to detect truncation without retaining an unbounded set of message identities.
     entry.log = new ConversationLog(() => { entry.dirty = true; }, ENTRY_LIMIT + 1);
     this.entries.set(call.id, entry);
@@ -64,19 +55,6 @@ class SubagentFeeds {
   consume(call, record) {
     const entry = this.owned(call);
     if (!entry) return;
-    if (call.agent === 'Codex') {
-      codexConversation(entry.log, record, call.cwd);
-      const payload = record.payload, item = payload?.item || payload;
-      if (record.type === 'event_msg' && (payload?.type === 'user_message' || payload?.type === 'item_completed' && item?.type === 'UserMessage')) {
-        const inputId = item.clientId || item.client_id || item.clientUserMessageId;
-        const shown = entry.log.codexUser?.id;
-        if (shown && typeof inputId === 'string') {
-          entry.inputAliases.set(shown, `u:${inputId}`);
-          if (entry.inputAliases.size > ENTRY_LIMIT + 1) entry.inputAliases.delete(entry.inputAliases.keys().next().value);
-        }
-      }
-      return;
-    }
     const own = call.dispatch ? record : { ...record, isSidechain: false };
     claudeConversation(entry.log, own, call.cwd);
     if (call.startedAt !== null && Date.parse(own.timestamp) < call.startedAt) return;
@@ -244,52 +222,13 @@ class SubagentFeeds {
     if (!entry.call.viewable) throw unavailableError(entry.call, true);
     return structuredClone(entry.snapshot);
   }
-  async location(call) {
-    if (!this.local || !call.dispatch || !call.cwd || !/^[\w-]{1,160}$/.test(call.sessionId || '')) return null;
-    if (!adapterOf(call.sourceAgent)?.transcript) return null;
-    const entry = this.owned(call);
-    if (!entry) return null;
-    entry.home ||= rootValue(call.agent === 'Codex' ? this.codexHome : this.claudeHome);
-    const home = entry.home;
-    if (!home || !path.isAbsolute(home)) return null;
-    if (entry.location && await containedFile(entry.location.root, entry.location.filename)) return entry.location;
-    if (call.agent === 'Codex') {
-      const root = path.join(home, 'sessions'), filename = await findRolloutSession(root, call.sessionId, call.cwd);
-      return entry.location = filename ? { root, filename } : null;
-    }
-    if (!path.isAbsolute(call.cwd)) return null;
-    const filename = await findClaudeSession(call.cwd, call.sessionId, home, { strict: true });
-    return entry.location = filename ? { root: path.join(home, 'projects'), filename } : null;
-  }
+  // Dispatched workers stream structured steps to the member window instead of reading local CLI transcripts here.
   async readDispatch(call) {
     const entry = this.owned(call);
     if (!entry || !this.local || entry.completedAt != null) return;
-    let readable = false;
-    try {
-      const location = await this.location(call);
-      if (!location || this.entries.get(call.id) !== entry) return;
-      if (entry.reader?.filename !== location.filename) {
-        entry.reader = new TranscriptTail(location.filename, { onReset: async (partial, file) => {
-          if (!await containedFile(location.root, location.filename, { file })) throw new Error('unavailable');
-          const first = await sessionHeader(file);
-          if (call.agent === 'Codex' && first?.type !== 'session_meta' || !ownsRecord(call, first)) throw new Error('unavailable');
-          this.resetLog(call, partial);
-        } });
-      }
-      readable = await entry.reader.read(record => {
-        if (this.entries.get(call.id) !== entry) return;
-        if (!ownsRecord(call, record)) throw new Error('unavailable');
-        this.consume(call, record);
-      });
-      await this.readInputs(call);
-    } catch { readable = false; entry.reader = null; entry.location = null; }
-    finally {
-      if (this.entries.get(call.id) === entry) {
-        this.update(call, !!readable);
-        call.feedDrained = !readable || entry.reader.offset >= entry.reader.fileSize;
-        if (call.done && call.feedDrained) this.finish(call);
-      }
-    }
+    this.update(call, false);
+    call.feedDrained = true;
+    if (call.done) this.finish(call);
   }
 }
 

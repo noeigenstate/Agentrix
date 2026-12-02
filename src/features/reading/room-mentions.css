@@ -16,4 +16,4 @@
 .reading-mention-target > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 /* Whom your message went to, "@后端 @前端" at the start of its words as the box showed them: the same size, a light accent, one paragraph. */
-.reading-room-mark { color: var(--accent); font-weight: 500; }
+.reading-room-mark { color: var(--running); font-weight: 500; }

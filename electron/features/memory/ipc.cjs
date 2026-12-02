@@ -7,7 +7,8 @@ const { isMainThread, parentPort, Worker, workerData } = require('node:worker_th
 const { retryFileOperation } = require('../../file-retry.cjs');
 const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
-const roomReads = new Set(['room-timeline', 'room-records', 'room-handback']);
+// Reads that open the database read-only for one request, beside the writer's connection.
+const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view']);
 
 const QUIT_LIMIT = 1500;
 const CONTROL_WRITE_LIMIT = 1500;
@@ -68,6 +69,13 @@ function registerMemoryIpc({ handle, findProject, openProjectMemory, broadcast }
     const project = findProject(projectId);
     if (project.kind === 'ssh') return { available: false, checksAdded: 0, reason: 'ssh_memory_on_desktop' };
     return openProjectMemory(project, 'ci', { sha: input.sha, limit: input.limit });
+  });
+  // One run for the member window. An SSH project's roles run on the other computer, so their steps are not kept here.
+  handle('memory:run-view', async (projectId, runId) => {
+    if (!token(projectId) || !token(runId)) return null;
+    const project = findProject(projectId);
+    if (project.kind === 'ssh') return { runId, missing: 'remote' };
+    return (await openProjectMemory(project, 'run-view', { runId }))?.view ?? null;
   });
 }
 
@@ -150,7 +158,7 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
     const scope = memoryScope(project, cwd, folder);
     if (closing) return Promise.resolve(requestAfterClose(userData, scope, op, data));
     const result = request(op, data, scope);
-    return Object.hasOwn(readRunOps, op) || roomReads.has(op) ? result.catch(() => unavailable(op)) : result;
+    return Object.hasOwn(readRunOps, op) || directReads.has(op) ? result.catch(() => unavailable(op)) : result;
   }
   async function close(capMs) {
     if (!worker) return;
@@ -189,7 +197,13 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
     }
     return commitControlFact(() => openProjectMemory(project, 'control-fact', fact, cwd), report);
   }
-  return { openProjectMemory, flush, record, sync, recordGrade, recordControl, recordControlFact };
+  // A role's steps go to the memory thread like every other desktop write, so the main thread never opens the database
+  // for them. They are a view, not evidence: no durable queue, and a busy, closing or failed host gives null.
+  function appendRunSteps(runId, steps, { project, cwd } = {}) {
+    if (project?.kind !== 'local' || closing) return Promise.resolve(null);
+    return openProjectMemory(project, 'run-steps', { runId, steps }, cwd).catch(() => null);
+  }
+  return { openProjectMemory, flush, record, sync, recordGrade, recordControl, recordControlFact, appendRunSteps };
 }
 
 function createMemoryRecovery({ rebuildFromBackup, legacySources, backups, report, warnReplay }) {
@@ -510,7 +524,7 @@ function createRetryScheduler(onTick, needsRetry) {
 
 function createMemoryOperations(userData, modules, report) {
   const { storage, applySpoolOperation, runFactRow, createMemoryWriter, createMemoryReader, createBackupScheduler,
-    rebuildFromBackup } = modules;
+    rebuildFromBackup, appendRunSteps } = modules;
   const dbs = new Map();
   const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
   const gitSync = createGitSync(backups);
@@ -540,6 +554,8 @@ function createMemoryOperations(userData, modules, report) {
       return result;
     }
     if (!db.available) return unavailable(op);
+    // Messages are taken in arrival order and this runs without awaiting, so one run's batches are written in order.
+    if (op === 'run-steps') return appendRunSteps(db, data.runId, data.steps);
     if (op === 'control-fact') {
       // null asks the worker to consume the already durable queue entry. A fact asks for a direct SQLite fallback.
       const result = data === null ? replay(opened) : createMemoryWriter(db, { spoolDir: null }).run_fact(data);
@@ -587,11 +603,12 @@ function createMemoryOperations(userData, modules, report) {
       } finally { backups.dispose(); }
       return true;
     }
-    if (roomReads.has(op)) {
+    if (directReads.has(op)) {
       const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
       if (!location) return unavailable(op);
       const db = storage.openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
       try {
+        if (op === 'run-view') return { available: db.available, view: db.available ? require('./query.cjs').runView(db, data?.runId) : null };
         if (db.reason === 'memory_db_missing') return { available: true, rows: [], matches: [] };
         if (!db.available) return unavailable(op);
         if (op === 'room-timeline') return require('./room-timeline.cjs').readRoomTimeline(db, data);

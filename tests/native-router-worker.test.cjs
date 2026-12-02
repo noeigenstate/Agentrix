@@ -66,3 +66,32 @@ test('SDK worker controls append during a live turn and drain queued work before
   fake.emit({ type: 'result', uuid: 'r2', user_message_uuid: fake.inputs[1].uuid, total_cost_usd: 0.2, modelUsage: {}, queued_turn_count: 0 });
   await task; assert.equal(events.filter(event => event.type === 'turn.completed').length, 2);
 });
+test('a role start request names the item it fails on: the prompt size against its own limit, or the field, never the request text', async t => {
+  const { start, fake } = setup(t);
+  const told = async payload => (await start(payload).then(() => assert.fail('the request must be refused'), error => error)).message;
+  const long = 'synthetic brief text '.repeat(15000);
+  assert.equal(await told({ prompt: long }), `Invalid role start request: the task prompt is ${long.length} characters, over the 262144 limit.`);
+  assert.equal(await told({ prompt: '' }), 'Invalid role start request: the task prompt is missing.');
+  assert.equal(await told({ prompt: 'synthetic\0brief' }), 'Invalid role start request: the task prompt contains a NUL character.');
+  for (const [field, value] of [['model', '--synthetic-flag'], ['effort', 'synthetic effort'], ['fast', 'synthetic-yes'], ['commands', 'synthetic'],
+    ['images', ['synthetic-image']], ['roleResultFolder', 'synthetic/relative'], ['permission', 'synthetic-bypass'], ['resume', 'synthetic-session']]) {
+    assert.equal(await told({ [field]: value }), `Invalid role start request: invalid field ${field}.`);
+  }
+  assert.equal(await told({ cwd: '/untrusted' }), 'Invalid role start request: unexpected field cwd.');
+  assert.equal(await told({ 'synthetic secret value': 1 }), 'Invalid role start request: unexpected field (unnamed).');
+  assert.equal(fake.calls.length, 0);
+});
+test('Antigravity role requests share the same named checks and keep its own model rule', async t => {
+  const { registerAgyWorker } = require('../electron/features/native-session/worker.cjs');
+  const adapter = { worker: { brokerMethod: 'agy-acp.run' } }, other = {};
+  let handler;
+  registerAgyWorker({ control: { onRequest(_name, fn) { handler = fn; } }, adapterOf: () => adapter,
+    adapterOfModel: model => model === 'synthetic-agy' ? adapter : other, runtimeOf: async () => assert.fail('no runtime may start') });
+  const run = { runId: randomUUID(), projectId: 'project', cwd: os.tmpdir(), allow: [], readOnly: false, local: true, agent: 'agy' };
+  const told = (payload, binding = run) => Promise.resolve().then(() => handler(binding, payload, {})).then(() => assert.fail('refused'), error => error.message);
+  const long = 'x'.repeat(262145);
+  assert.equal(await told({ prompt: long }), 'Invalid role start request: the task prompt is 262145 characters, over the 262144 limit.');
+  assert.equal(await told({ prompt: 'synthetic', model: 'synthetic-claude' }), 'Invalid role start request: invalid field model.');
+  assert.equal(await told({ prompt: 'synthetic', resume: ['11111111-1111-4111-8111-111111111111'] }), 'Invalid role start request: invalid field resume.');
+  assert.match(await told({ prompt: 'synthetic' }, { ...run, local: false }), /^Invalid role start request: this run cannot start an Antigravity role here\.$/);
+});

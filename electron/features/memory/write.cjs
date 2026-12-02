@@ -1303,6 +1303,122 @@ function recordRunFact(db, fact) {
   return { added: insertRow(db, 'run_facts', row, { duplicate: true }), dropped: 0 };
 }
 
+// A run's steps, as run-steps.mjs folds them (already redacted there). They are a view of the run, not evidence: a busy
+// or unavailable database drops a batch instead of queuing it, and the role keeps working.
+const STEP_LIMIT = 300;
+// Wait briefly for another writer, then drop the batch; the desktop writes from its memory thread, never the main one.
+const STEP_WAIT_MS = 50;
+const STEP_TEXT = 1000;
+const STEP_ITEMS = 20;
+const STEP_ACTS = new Set(['read', 'search', 'list', 'web', 'edit', 'run', 'check', 'look', 'ask', 'say', 'report', 'tool']);
+const STEP_STATUSES = new Set(['running', 'ok', 'failed', 'done']);
+const STEP_COLUMNS = ['run_id', 'id', 'at', 'ended_at', 'act', 'phase', 'status', 'count', 'area', 'phrase', 'check_json', 'items_json', 'said', 'detail'];
+const UPSERT_STEP = `INSERT INTO run_steps(${STEP_COLUMNS}) VALUES (${STEP_COLUMNS.map(() => '?')})
+  ON CONFLICT(run_id,id) DO UPDATE SET ${STEP_COLUMNS.slice(2).map(name => `${name}=excluded.${name}`)}
+  WHERE (${STEP_COLUMNS.slice(2).map(name => 'run_steps.' + name)}) IS NOT (${STEP_COLUMNS.slice(2).map(name => 'excluded.' + name)})`;
+let runStepRules;
+// The one loader of the step rules for memory. The dispatch helper carries them as run-steps.cjs, since plain Node beside
+// it cannot load the app's .mjs; a bundled helper has only that copy. The app itself loads the .mjs.
+function runSteps() {
+  if (runStepRules) return runStepRules;
+  const fs = require('node:fs'), path = require('node:path'), carried = path.join(__dirname, '../run-steps/run-steps.cjs');
+  const bundled = module.agentrixRuntimeLayout === 'bundled';
+  return runStepRules = require(bundled || fs.existsSync(carried) ? carried : path.join(__dirname, '../run-steps/run-steps.mjs'));
+}
+
+const stepText = (value, name) => value == null ? null
+  : typeof value === 'string' && value.length <= STEP_TEXT ? value : fail('invalid_input', name + ' must be text up to ' + STEP_TEXT + ' characters');
+const stepTally = value => value === null || Number.isSafeInteger(value) && value >= 0;
+
+function stepCheck(check) {
+  if (check == null) return null;
+  if (typeof check.key !== 'string' || !stepTally(check.passed) || !stepTally(check.failed)) fail('invalid_input', 'Invalid step check');
+  return JSON.stringify({ key: stepText(check.key, 'Check key'), passed: check.passed, failed: check.failed });
+}
+
+function stepRow(runId, step) {
+  if (!step || typeof step !== 'object') fail('invalid_input', 'A step must be an object');
+  const { at, endedAt = null, act, phase = null, status, count, items } = step;
+  if (!STEP_ACTS.has(act) || !STEP_STATUSES.has(status) || !Number.isFinite(at) || endedAt !== null && !Number.isFinite(endedAt)
+    || !Number.isSafeInteger(count) || count < 1 || phase !== null && !runSteps().PHASES.includes(phase)
+    || !Array.isArray(items) || items.length > STEP_ITEMS) fail('invalid_input', 'Invalid step');
+  return [runId, stepText(text(step.id, 'Step id'), 'Step id'), at, endedAt, act, phase, status, count, stepText(step.area, 'Step area'),
+    stepText(step.phrase, 'Step phrase'), stepCheck(step.check), JSON.stringify(items.map(item => text(stepText(item, 'Step item'), 'Step item'))),
+    stepText(step.said, 'Step text'), stepText(step.detail, 'Step detail')];
+}
+
+const stepOf = row => ({ id: row.id, at: row.at, endedAt: row.ended_at, act: row.act, phase: row.phase, status: row.status, count: row.count,
+  area: row.area, phrase: row.phrase, check: row.check_json === null ? null : JSON.parse(row.check_json), items: JSON.parse(row.items_json),
+  said: row.said, detail: row.detail });
+
+// Steps in time order, equal times in the order they were first written.
+const readRunSteps = (db, runId) => rowStatement(db, 'SELECT * FROM run_steps WHERE run_id=? ORDER BY at,rowid').all(runId).map(stepOf);
+
+// Learn steps next to each other become one, the earliest first, as far as the limit needs.
+function mergedLearn(steps) {
+  const statuses = new Set(steps.map(step => step.status)), first = steps[0];
+  const status = statuses.has('running') ? 'running' : statuses.has('failed') ? 'failed' : 'done';
+  return { ...first, status, endedAt: status === 'running' ? null : Math.max(...steps.map(step => step.endedAt ?? step.at)),
+    count: steps.reduce((sum, step) => sum + step.count, 0), area: steps.every(step => step.area === first.area) ? first.area : null,
+    items: [...new Set(steps.flatMap(step => step.items))].slice(0, STEP_ITEMS), detail: steps.findLast(step => step.detail)?.detail ?? null };
+}
+
+// Over the limit, the earliest neighbouring learn steps merge; when no two learn steps meet, the earliest steps go and are counted.
+function boundRunSteps(db, runId) {
+  const steps = readRunSteps(db, runId), gone = new Set();
+  let excess = steps.length - STEP_LIMIT;
+  for (let from = 0; excess > 0 && from < steps.length; from++) {
+    let to = from;
+    while (to < steps.length && steps[to].phase === 'learn') to++;
+    if (to - from >= 2) {
+      const group = steps.slice(from, Math.min(to, from + excess + 1));
+      rowStatement(db, UPSERT_STEP).run(...stepRow(runId, mergedLearn(group)));
+      for (const step of group.slice(1)) gone.add(step.id);
+      excess -= group.length - 1;
+    }
+    from = Math.max(from, to - 1);
+  }
+  const dropped = Math.max(0, excess);
+  for (const step of steps.filter(step => !gone.has(step.id)).slice(0, dropped)) gone.add(step.id);
+  for (const id of gone) removeRunStep(db, runId, id);
+  return dropped;
+}
+
+const removeRunStep = (db, runId, id) => rowStatement(db, 'DELETE FROM run_steps WHERE run_id=? AND id=?').run(runId, id).changes;
+
+function storeRunSteps(db, runId, rows, removed) {
+  let changed = 0;
+  for (const row of rows) changed += rowStatement(db, UPSERT_STEP).run(...row).changes;
+  for (const id of removed) changed += removeRunStep(db, runId, id);
+  const omitted = changed ? boundRunSteps(db, runId) : 0;
+  const head = changed ? rowStatement(db, `INSERT INTO run_step_heads(run_id,revision,omitted,updated_at) VALUES (?,1,?,?)
+    ON CONFLICT(run_id) DO UPDATE SET revision=revision+1,omitted=omitted+excluded.omitted,updated_at=excluded.updated_at RETURNING revision`)
+    .get(runId, omitted, Date.now()) : rowStatement(db, 'SELECT revision FROM run_step_heads WHERE run_id=?').get(runId);
+  const live = rowStatement(db, 'SELECT ended_at FROM runs WHERE id=?').get(runId)?.ended_at == null;
+  return { revision: head?.revision ?? 0, current: runSteps().progressOf(readRunSteps(db, runId), { live, failed: false }).current };
+}
+
+// Stores or updates a run's steps by id and drops the ids in removed. Returns { revision, current } (current: the phase
+// a live run is in, or null), or null when the database cannot take the batch now.
+function appendRunSteps(db, runId, steps, removed = []) {
+  text(runId, 'Run id');
+  if (!Array.isArray(steps) || !Array.isArray(removed)) fail('invalid_input', 'Steps and removed ids must be lists');
+  const rows = steps.map(step => stepRow(runId, step)), gone = removed.map(id => text(id, 'Removed step id'));
+  if (isUnavailable(db) || db.readOnly || !db.isOpen) return null;
+  const waiting = db.waitForLock === false;
+  try {
+    if (waiting) db.exec('PRAGMA busy_timeout = ' + STEP_WAIT_MS);
+    return runInTx(db, () => storeRunSteps(db, runId, rows, gone));
+  } catch (error) {
+    if (!isStorageError(error)) throw error;
+    if (isCorruption(error)) Object.assign(db, { available: false, reason: 'memory_db_corrupt', error });
+    if (error.code === 'memory.db_replaced') Object.assign(db, { available: false, reason: 'memory_db_replaced', error });
+    return null;
+  } finally {
+    if (waiting && db.isOpen) db.exec('PRAGMA busy_timeout = 0');
+  }
+}
+
 const operations = {
   planTask: plan, createRun, confirmRun, updateRunWait, updateMyTask, transitionTask, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
@@ -1362,10 +1478,12 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
       }
     };
   }
+  // Steps skip the durable queue: a view of the run is not worth an fsync per batch or a replay after a restart.
+  writer.appendRunSteps = (runId, steps, removed) => appendRunSteps(db, runId, steps, removed);
   return writer;
 }
 
 module.exports = {
   createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds, repairClaudeBackfills,
-  repairTranscriptReplies, recordRunFact, runFactRow, runFactTypes,
+  repairTranscriptReplies, recordRunFact, runFactRow, runFactTypes, appendRunSteps, readRunSteps, runSteps,
 };

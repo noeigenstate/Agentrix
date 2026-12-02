@@ -504,6 +504,18 @@
     "id": "electron/features/memory/write.cjs:28d98aefe0e1138db6a23dbf"
   },
   {
+    "text": "rowStatement(db, UPSERT_STEP).run(...stepRow(runId, mergedLearn(group)))",
+    "id": "electron/features/memory/write.cjs:585b1ebdd53ee15c26679dc8"
+  },
+  {
+    "text": "rowStatement(db, 'DELETE FROM run_steps WHERE run_id=? AND id=?').run(runId, id)",
+    "id": "electron/features/memory/write.cjs:6c28c6a25760cd27a18dfbce"
+  },
+  {
+    "text": "rowStatement(db, UPSERT_STEP).run(...row)",
+    "id": "electron/features/memory/write.cjs:2e78284878dedfef09ae8dee"
+  },
+  {
     "text": "routing?.launch?.(project, true, sessionId, { agent, started: true })",
     "id": "electron/features/native-session/host-inputs.cjs:8aa8771b40f8389cba5639de"
   },
@@ -882,14 +894,6 @@
   {
     "text": "run(() => move(role, 1))",
     "id": "src/features/agents/SeatsDialog.tsx:38cf1443d323bfe07f26b100"
-  },
-  {
-    "text": "run(window.agentrix.interveneAgent(terminalId, callId, value), sent => {\n      received(sent);\n      if (sent.status === 'rejected') return;\n      setText(current => current.trim() === value ? '' : current); onSent(sent);\n    })",
-    "id": "src/features/agents/SubagentInput.tsx:debaaa685309da5d25f81619"
-  },
-  {
-    "text": "run(window.agentrix.stopAgent(terminalId, callId), received)",
-    "id": "src/features/agents/SubagentInput.tsx:9d7f4475067877d886e282dc"
   },
   {
     "text": "terminal.write(data, () => {\n      if (screens.get(epoch) !== screen || screen.terminal !== terminal || screen.last.seq !== seq) return;\n      const buffer = terminal.buffer.active;\n      const lines = Array.from({ length: rows }, (_, index) => buffer.getLine(buffer.baseY + index)?.translateToString(true) ?? '');\n      screen.version ??= screenOf(hiddenWorkerAgent)?.version?.(lines);\n      bridge.reportWorkerMenu(epoch, seq, parseWorkerMenu(lines, hiddenWorkerAgent, screen.version));\n    })",

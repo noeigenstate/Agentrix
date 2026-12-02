@@ -3,20 +3,19 @@
 .team-directory { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: -4px -8px -16px; }
 .team-directory-members { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 8px; }
 .team-directory-members h3 { margin: 10px 8px 4px; color: var(--text-2); font-size: 12px; font-weight: 600; line-height: 16px; }
-.team-directory-list, .team-member-tasks, .team-fold-rows { list-style: none; margin: 0; padding: 0; }
+.team-directory-list, .team-fold-rows { list-style: none; margin: 0; padding: 0; }
 
 /* A card: 36px avatar over two lines (name 14px, preview 13px), at least 52px high. */
 .team-member { position: relative; }
 .team-member-main, .team-room { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 10px; align-items: center; width: 100%; min-height: 52px;
   padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--text-1); text-align: left; }
 .team-member-main:hover, .team-room:hover { background: var(--bg-hover); }
-.team-member-main[aria-pressed="true"], .team-member-main[aria-expanded="true"] { background: var(--bg-selected); }
-.team-member-main:focus-visible, .team-room:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.team-member-main:focus-visible, .team-room:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .team-member-avatar, .team-room-avatar { position: relative; grid-row: 1 / span 2; display: flex; align-items: center; justify-content: center;
   width: 36px; height: 36px; border: 1px solid var(--divider); border-radius: 50%; background: var(--bg-card); color: var(--text-2); }
 .team-member-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border: 2px solid var(--bg-sidebar); border-radius: 50%; background: var(--text-3); }
-.team-member.is-awaiting .team-member-dot, .team-member-tasks .is-awaiting .team-member-dot { background: var(--warning); }
-.team-member.is-working .team-member-dot, .team-member-tasks .is-working .team-member-dot { background: var(--accent); }
+.team-member.is-awaiting .team-member-dot { background: var(--warning); }
+.team-member.is-working .team-member-dot { background: var(--running); }
 .team-member.is-failed .team-member-dot { background: var(--danger); }
 .team-member-line { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 20px; }
 .team-member-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; }
@@ -29,7 +28,7 @@
 .team-member-preview { grid-column: 2; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font-size: 13px; line-height: 18px; }
 .team-member.is-failed .team-member-preview { color: var(--danger); }
 
-/* The @ and 分屏 buttons float over the indicator while the card is hovered or focused, and stay in the tab order. */
+/* The @ button floats over the indicator while the card is hovered or focused, and stay in the tab order. */
 .team-member-actions { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; border-radius: 8px; background: var(--bg-hover); opacity: 0; }
 .team-member-actions:empty { display: none; }
 .team-member-actions .icon-button { width: 24px; height: 24px; }
@@ -37,19 +36,12 @@
 .team-member:is(:hover, :focus-within):has(.team-member-actions:not(:empty)) .team-member-indicator { visibility: hidden; }
 @media (hover: none) { .team-member-actions { opacity: 1; } }
 
-/* A member's parallel calls, unfolded under its card, and the 15-second notice of a worker that has not confirmed it started. */
-.team-member-tasks { margin: 0 0 4px 54px; }
-.team-member-tasks button { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 6px; width: 100%; padding: 3px 6px;
-  border: 0; border-radius: 6px; background: transparent; color: var(--text-1); font-size: 12px; text-align: left; }
-.team-member-tasks button:hover:not(:disabled), .team-member-tasks button[aria-pressed="true"] { background: var(--bg-hover); }
-.team-member-tasks .team-member-dot { position: static; width: 8px; height: 8px; border: 0; }
-.team-member-tasks span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.team-member-tasks time { color: var(--text-2); font-variant-numeric: tabular-nums; }
+/* The 15-second notice of a worker that has not confirmed it started, under its card. */
 .team-member-notice { margin: 0 8px 4px 54px; }
 
 /* The group chat: highlighted while the room is on screen (no file preview, no split). */
 .team-room { flex: none; margin: 4px 0 0; }
-.team-room[aria-current="page"] { background: var(--bg-selected); box-shadow: inset 3px 0 0 var(--accent); }
+.team-room[aria-current="page"] { background: var(--bg-selected); box-shadow: inset 3px 0 0 var(--select-bar); }
 
 /* The bottom: the folds (their open lists scroll inside) and 团队与模型. */
 .team-directory-foot { flex: none; display: flex; flex-direction: column; max-height: 50%; padding: 4px 0 8px; border-top: 1px solid var(--divider); }

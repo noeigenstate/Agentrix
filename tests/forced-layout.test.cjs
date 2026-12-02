@@ -213,6 +213,113 @@ test('in the DOM renderer a terminal off screen draws no rows for selection redr
   assert.equal(gpu.rows, 1, 'the GPU renderer is left as it is');
 });
 
+// xterm 6.0's scrollbar and the parts of the terminal it reads, as far as syncing goes: the scrollbar holds its top inside its room and
+// reports every move; the viewport syncs it with the canvas the renderer last drew and reads a move it did not make as the reader scrolling.
+class ScrollBar {
+  height = 0; scrollHeight = 0; scrollTop = 0; listeners = [];
+  onScroll(listener) { this.listeners.push(listener); }
+  move(scrollTop) {
+    const top = Math.max(0, Math.min(scrollTop, this.scrollHeight - this.height));
+    if (top === this.scrollTop) return;
+    this.scrollTop = top; this.listeners.forEach(listener => listener({ scrollTop: top }));
+  }
+  setScrollDimensions({ height, scrollHeight }) { Object.assign(this, { height, scrollHeight }); this.move(this.scrollTop); }
+  setScrollPosition({ scrollTop }) { this.move(scrollTop); }
+}
+const CELL = 10;
+class PausingService {
+  _isPaused = false; _needsFullRefresh = false; frames = []; canvasRows; waiting = null;
+  _pausedResizeTask = { flush: () => { if (this.waiting !== null) { this.canvasRows = this.waiting; this.waiting = null; } } };
+  constructor(renderer, rows) { this._renderer = { value: renderer }; this.canvasRows = rows; }
+  get dimensions() { return { css: { canvas: { height: this.canvasRows * CELL }, cell: { height: CELL } } }; }
+  addRefreshCallback(callback) { this.frames.push(callback); return this.frames.length; }
+  handleResize(rows) { if (this._isPaused) { this.waiting = rows; this._needsFullRefresh = true; } else this.canvasRows = rows; }
+  _handleIntersectionChange(entry) {
+    this._isPaused = !entry.isIntersecting;
+    if (!this._isPaused && this._needsFullRefresh) { this._pausedResizeTask.flush(); this._needsFullRefresh = false; }
+  }
+  frame() { for (const callback of this.frames.splice(0)) callback(); }
+}
+class Viewport {
+  _latestYDisp = undefined; _isSyncing = false; _isHandlingScroll = false; _suppressOnScrollHandler = false; _queued = undefined;
+  scrolls = [];
+  constructor(service, buffer) {
+    Object.assign(this, { _renderService: service, buffer, _scrollableElement: new ScrollBar() });
+    this._scrollableElement.onScroll(event => this._handleScroll(event));
+  }
+  queueSync(ydisp) {
+    if (ydisp !== undefined) this._latestYDisp = ydisp;
+    if (this._queued !== undefined) return;
+    this._queued = this._renderService.addRefreshCallback(() => { this._queued = undefined; this._sync(this._latestYDisp); });
+  }
+  _sync(ydisp = this.buffer.ydisp) {
+    if (!this._renderService || this._isSyncing) return;
+    this._isSyncing = true;
+    const { canvas, cell } = this._renderService.dimensions.css;
+    this._suppressOnScrollHandler = true;
+    this._scrollableElement.setScrollDimensions({ height: canvas.height, scrollHeight: cell.height * this.buffer.lines });
+    this._suppressOnScrollHandler = false;
+    if (ydisp !== this._latestYDisp) this._scrollableElement.setScrollPosition({ scrollTop: ydisp * cell.height });
+    this._isSyncing = false;
+  }
+  _handleScroll(event) {
+    if (this._isHandlingScroll || this._suppressOnScrollHandler) return;
+    this._isHandlingScroll = true;
+    const row = Math.round(event.scrollTop / CELL), diff = row - this.buffer.ydisp;
+    if (diff !== 0) {
+      this._latestYDisp = row; this.scrolls.push(diff);
+      this.buffer.ydisp = Math.max(0, Math.min(this.buffer.ybase, this.buffer.ydisp + diff)); this._sync();
+    }
+    this._isHandlingScroll = false;
+  }
+}
+// One terminal at its bottom: output scrolls the buffer and syncs at once, a resize syncs on the next frame.
+function pausingTerminal(renderer) {
+  const buffer = { lines: 100, rows: 40, ybase: 60, ydisp: 60 };
+  const service = new PausingService(renderer, buffer.rows), viewport = new Viewport(service, buffer);
+  const atBottom = () => buffer.ydisp === buffer.ybase;
+  const terminal = {
+    buffer, service, viewport, atBottom,
+    output(lines) { const follow = atBottom(); buffer.lines += lines; buffer.ybase = buffer.lines - buffer.rows; if (follow) buffer.ydisp = buffer.ybase; viewport._sync(); },
+    resize(rows) { Object.assign(buffer, { rows, ybase: buffer.lines - rows, ydisp: buffer.lines - rows }); service.handleResize(rows); viewport.queueSync(); },
+    show(visible) { service._handleIntersectionChange({ isIntersecting: visible }); },
+  };
+  viewport._sync(); service.frame();
+  return terminal;
+}
+
+test('a terminal that grows shorter off screen stays at its bottom, and its scrollbar syncs with the new height when it shows again', () => {
+  const { keepPausedScroll } = require('../src/features/terminal/terminal-selection.ts');
+  for (const [name, renderer] of [['DOM', new DomRenderer()], ['GPU', { handleSelectionChanged() {} }]]) {
+    const terminal = pausingTerminal(renderer), { buffer, service, viewport } = terminal;
+    keepPausedScroll({ _core: { _viewport: viewport } });
+    assert.equal(viewport._scrollableElement.scrollTop, 600, `${name}: on screen the scrollbar sits at the bottom`);
+    terminal.show(false);
+    terminal.resize(20); service.frame();
+    for (let line = 0; line < 5; line++) terminal.output(1);
+    service.frame();
+    assert.deepEqual(viewport.scrolls, [], `${name}: a paused sync never turns into the reader scrolling up`);
+    assert.ok(terminal.atBottom(), `${name}: the buffer stays at its bottom while covered: ${JSON.stringify(buffer)}`);
+    assert.equal(viewport._scrollableElement.height, 400, `${name}: the scrollbar waits for the reveal instead of syncing with the old canvas`);
+    terminal.show(true);
+    assert.equal(service.canvasRows, 20, `${name}: the reveal runs the waiting resize first`);
+    service.frame();
+    assert.equal(viewport._scrollableElement.height, 200, `${name}: then the scrollbar takes the new height`);
+    assert.equal(viewport._scrollableElement.scrollTop, buffer.ydisp * CELL, `${name}: and sits at the bottom`);
+    terminal.output(3);
+    assert.ok(terminal.atBottom(), `${name}: later output keeps following the bottom`);
+    assert.equal(viewport._scrollableElement.scrollTop, buffer.ybase * CELL);
+    service.canvasRows = 40; terminal.output(25); service.canvasRows = 20;
+    assert.deepEqual(viewport.scrolls, [], `${name}: on screen too, a sync whose position the scrollbar holds back is not read as scrolling`);
+    assert.ok(terminal.atBottom());
+    terminal.output(1);
+    assert.equal(viewport._scrollableElement.scrollTop, buffer.ybase * CELL);
+    viewport._scrollableElement.setScrollPosition({ scrollTop: 0 });
+    assert.equal(buffer.ydisp, 0, `${name}: the reader still scrolls with the scrollbar`);
+    assert.deepEqual(viewport.scrolls, [-buffer.ybase]);
+  }
+});
+
 test('the routing card reads the pane only when the browser reports its size, and a list that fits gets no write', async t => {
   const browser = observers(t), log = { reads: 0, writes: [] };
   let overflow = false;

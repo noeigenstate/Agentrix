@@ -1,0 +1,384 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const ts = require('typescript');
+const React = require('react');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { progressOf } = require('../electron/features/run-steps/run-steps.mjs');
+
+// The member window, rendered without Electron or a DOM: a small renderer walks the element tree, keeps each component's hooks by its place in
+// the tree, runs effects when their dependencies change and draws again until nothing changes. Hosts are plain objects; an element with a ref
+// gets a stand-in node that keeps its scroll position between draws. The bridge is a stand-in that records every read.
+const REACT_LAZY = Symbol.for('react.lazy');
+function renderer() {
+  const instances = new Map(), nodes = new Map(), pending = [];
+  let current = null, cursor = 0, dirty = false, effects = [], seen = new Set(), root = null, tree = null;
+  const same = (a, b) => !!a && !!b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const slot = init => { const at = cursor++; if (!(at in current.slots)) current.slots[at] = init(); return current.slots[at]; };
+  const hooks = {
+    ...React,
+    useState(initial) {
+      const state = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }));
+      return [state.value, value => { const next = typeof value === 'function' ? value(state.value) : value; if (!Object.is(next, state.value)) { state.value = next; dirty = true; } }];
+    },
+    useRef: initial => slot(() => ({ current: initial })),
+    useMemo(make, deps) { const memo = slot(() => ({})); if (!same(deps, memo.deps)) Object.assign(memo, { value: make(), deps }); return memo.value; },
+    useCallback: (callback, deps) => hooks.useMemo(() => callback, deps),
+    useSyncExternalStore(subscribe, snapshot) {
+      const store = slot(() => ({}));
+      if (store.subscribe !== subscribe) { store.off?.(); store.subscribe = subscribe; store.off = subscribe(() => { dirty = true; }); }
+      return snapshot();
+    },
+    useEffect(run, deps) {
+      const effect = slot(() => ({ effect: true }));
+      if (!deps || !same(deps, effect.deps)) effects.push(() => { effect.cleanup?.(); effect.deps = deps; effect.cleanup = run(); });
+    },
+    lazy(factory) {
+      let component = null;
+      pending.push(factory().then(module => { component = module.default; dirty = true; }));
+      return function Lazy(props) { return component ? React.createElement(component, props) : null; };
+    },
+  };
+  hooks.useLayoutEffect = hooks.useEffect;
+  const release = instance => { for (const item of instance.slots) { item?.cleanup?.(); item?.off?.(); } };
+  const expand = (node, where) => {
+    if (node == null || typeof node === 'boolean') return null;
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map((child, index) => expand(child, `${where}/${child?.key ?? index}`));
+    const { type, props } = node;
+    if (type?.$$typeof === REACT_LAZY) throw new Error('React.lazy is replaced in these tests');
+    if (typeof type === 'function') {
+      const key = `${where}:${type.name}`;
+      seen.add(key);
+      if (!instances.has(key)) instances.set(key, { slots: [] });
+      const outer = [current, cursor];
+      current = instances.get(key); cursor = 0;
+      const output = type(props);
+      [current, cursor] = outer;
+      return expand(output, key);
+    }
+    if (typeof type !== 'string') return expand(props.children, where);
+    const key = `${where}/${type}`, host = { type, props, children: [expand(props.children, key)].flat(Infinity).filter(child => child != null) };
+    if (props.ref) {
+      if (!nodes.has(key)) nodes.set(key, { scrollTop: 0, scrollHeight: 1000, clientHeight: 300, querySelector: () => null, querySelectorAll: () => [] });
+      props.ref.current = nodes.get(key);
+    }
+    return host;
+  };
+  const draw = () => {
+    for (let round = 0; ; round++) {
+      if (round > 30) throw new Error('the window did not settle');
+      seen = new Set(); effects = []; dirty = false;
+      tree = expand(root(), 'root');
+      for (const [key, instance] of instances) if (!seen.has(key)) { release(instance); instances.delete(key); }
+      for (const run of effects) run();
+      if (!dirty) return tree;
+    }
+  };
+  const all = (node = tree) => Array.isArray(node) ? node.flat(Infinity).flatMap(child => all(child))
+    : !node || typeof node === 'string' ? [] : [node, ...node.children.flatMap(child => all(child))];
+  const text = node => Array.isArray(node) ? node.flat(Infinity).map(text).join('') : typeof node === 'string' ? node : node ? node.children.map(text).join('') : '';
+  return {
+    hooks,
+    mount(make) { root = make; return draw(); },
+    draw,
+    // The bridge answers with already-settled promises, so the window's reads finish within a few microtask turns; no timer is needed.
+    async settle() {
+      for (let round = 0; round < 10; round++) {
+        await Promise.all(pending.splice(0));
+        for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+        if (dirty) draw();
+      }
+      return tree;
+    },
+    all, text,
+    find: test => all().find(test),
+    byClass: name => all().filter(node => String(node.props.className ?? '').split(' ').includes(name)),
+    dispose() { for (const instance of instances.values()) release(instance); instances.clear(); },
+  };
+}
+
+function loader(hooks, overrides) {
+  const compiled = new Map();
+  const resolveFrom = (from, name) => [name, `${name}.ts`, `${name}.tsx`].map(candidate => path.resolve(path.dirname(from), candidate))
+    .find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+  const load = filename => {
+    if (compiled.has(filename)) return compiled.get(filename).exports;
+    const mod = new Module(filename, module);
+    mod.filename = filename; mod.paths = Module._nodeModulePaths(path.dirname(filename));
+    compiled.set(filename, mod);
+    const original = mod.require.bind(mod);
+    mod.require = name => {
+      if (name === 'react') return hooks;
+      if (Object.hasOwn(overrides, name)) return overrides[name];
+      if (name.endsWith('.css')) return {};
+      if (name === '@phosphor-icons/react') return new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
+      return name.startsWith('.') && !name.endsWith('.json') && !name.endsWith('.mjs') && !name.endsWith('.cjs') ? load(resolveFrom(filename, name)) : original(name);
+    };
+    const options = { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, esModuleInterop: true };
+    mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: options }).outputText, filename);
+    return mod.exports;
+  };
+  return relative => load(path.join(__dirname, '../src', relative));
+}
+
+// ---- the project, the team and the runs ------------------------------------------------------------------------------------------------
+const role = (id, name) => ({ id, name, source: 'custom', kind: 'member', enabled: true, duty: '', detail: '', outputs: '' });
+const TEAM = { conductor: true, lead: 'lead', currentRoles: null, catalog: [], effective: {}, routing: { state: 'trusted' },
+  roles: [role('lead', '总指挥'), role('frontend', '前端'), role('designer', '设计师'), role('product', '产品')],
+  current: { product: { model: 'claude-sonnet-5-5', effort: 'high' } } };
+const NOW = Date.now();
+const task = (runId, seat, patch = {}) => ({ id: `dispatch:${runId}`, state: 'running', role: '执行', title: `Task ${runId}`, startedAt: NOW - 60_000, endedAt: null,
+  viewable: true, hidden: false, seat, seatSource: 'declared', expected: null, ...patch });
+const call = items => ({ agent: 'Claude Code', provider: 'Anthropic', model: 'claude-sonnet-5-5', effort: 'high', fast: false, preparing: 0, running: 0, reviewing: 0, tasks: [], items });
+const project = items => ({ id: 'p', name: 'Agentrix', terminals: [{ id: 't1', title: '终端 1', agent: 'claude', cliActive: false, prompts: [], agentUsage: { calls: [call(items)] } }] });
+
+let order = 0;
+const step = (act, phase, patch = {}) => ({ id: `s${++order}`, at: NOW - 50_000 + order * 1000, endedAt: null, act, phase, status: 'done', count: 1, area: null, phrase: null,
+  check: null, items: [], said: null, detail: null, ...patch });
+const view = (runId, steps, patch = {}) => {
+  const state = patch.state ?? 'running', result = patch.result ?? null;
+  return { runId, seat: 'frontend', title: `Task ${runId}`, agent: 'claude', model: 'claude-sonnet-5-5', state, failure: null, startedAt: NOW - 60_000, endedAt: null,
+    steps, progress: progressOf(steps, { live: ['starting', 'running', 'waiting'].includes(state), failed: state === 'failed', result }),
+    report: null, result, missing: null, revision: 1, omitted: 0, ...patch };
+};
+
+// One stand-in window and document per test, put back when the test ends (after every sidebar it drew is taken down).
+const environments = new WeakMap();
+function environment(t) {
+  if (environments.has(t)) return environments.get(t);
+  const listeners = new Map(), env = { events: [], disposers: [], focus: { activeElement: { focus() {}, isConnected: true } } };
+  const previous = ['window', 'document'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  env.window = { agentrix: null, addEventListener: (type, listener) => listeners.set(type, [...listeners.get(type) ?? [], listener]),
+    removeEventListener: (type, listener) => listeners.set(type, (listeners.get(type) ?? []).filter(item => item !== listener)),
+    dispatchEvent: event => { env.events.push(event); for (const listener of listeners.get(event.type) ?? []) listener(event); return true; } };
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: env.window });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: {}, lang: '' }, addEventListener() {}, removeEventListener() {},
+    get activeElement() { return env.focus.activeElement; } } });
+  t.after(() => {
+    for (const dispose of env.disposers) dispose();
+    for (const [name, value] of previous) if (value) Object.defineProperty(globalThis, name, value); else delete globalThis[name];
+  });
+  environments.set(t, env);
+  return env;
+}
+
+// One window in a sidebar for project p, its bridge recording reads; the newest sidebar of a test has the bridge.
+async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = null }) {
+  const ui = renderer(), reads = [], stepListeners = new Set(), env = environment(t), events = env.events, focus = env.focus;
+  const terminal = props => React.createElement('div', { className: 'worker-terminal-stub', 'data-terminal': props.terminalId, 'data-call': props.callId });
+  env.window.agentrix = {
+    routingSeats: () => Promise.resolve(TEAM), onRouting: () => () => {},
+    runView: (projectId, id) => { reads.push([projectId, id]); const value = typeof runs[id] === 'function' ? runs[id]() : runs[id]; return Promise.resolve(value ?? null); },
+    onRunSteps: callback => { stepListeners.add(callback); return () => stepListeners.delete(callback); },
+  };
+  env.disposers.push(() => ui.dispose());
+  const source = loader(ui.hooks, { './WorkerTerminal': { WorkerTerminal: terminal } });
+  source('shared/i18n.ts').applyLanguage('zh');
+  const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), windowRules = source('features/agents/member-window.ts');
+  const state = { project: project(items) };
+  ui.mount(() => React.createElement(AgentSidebar, { project: state.project, children: () => null }));
+  await ui.settle();
+  if (seat) windowRules.openMemberWindow({ projectId: 'p', seat, runId, trigger });
+  ui.draw(); await ui.settle();
+  return { ui, reads, events, state, focus, source, windowRules, emit: change => { for (const listener of stepListeners) listener(change); },
+    redraw: async () => { ui.draw(); await ui.settle(); },
+    dialog: () => ui.find(node => node.props.role === 'dialog'),
+    tasks: () => ui.all().filter(node => node.props.role === 'tab').map(node => [ui.text(node.children[1]), node.props['aria-selected']]) };
+}
+const classes = node => String(node?.props.className ?? '').split(' ');
+
+test('the window lists only work in progress, the waiting task first, and a finished run opened from the conversation alone', async t => {
+  const items = [task('a', 'frontend', { startedAt: NOW - 90_000 }), task('b', 'frontend', { awaiting: 'owner' }),
+    task('done', 'frontend', { state: 'done', endedAt: NOW - 5_000 })];
+  const runs = { a: view('a', [step('read', 'learn')]), b: view('b', [step('edit', 'edit'), step('ask', 'ask', { status: 'running' })], { state: 'waiting' }),
+    done: view('done', [step('read', 'learn'), step('report', 'report', { said: '好了' })], { state: 'done', report: '改好了两处。', endedAt: NOW - 5_000 }) };
+  const win = await open(t, { items, runs });
+  assert.deepEqual(win.tasks(), [['Task b', true], ['Task a', false]], 'only the two in progress; the one waiting for the owner first and chosen');
+  assert.ok(!classes(win.dialog()).includes('is-single'), 'two tasks: the task column shows');
+  assert.equal(win.ui.text(win.ui.byClass('member-window-tasks')[0].children[0]), '正在做 (2)');
+  const stub = win.ui.byClass('worker-terminal-stub')[0];
+  assert.deepEqual([stub?.props['data-terminal'], stub?.props['data-call']], ['t1', 'dispatch:b'], 'the waiting task’s own terminal is in the window');
+  assert.deepEqual(win.reads, [['p', 'b']], 'only the shown run is read');
+  win.ui.all().find(node => node.props.role === 'tab' && node.props['aria-selected'] === false).props.onClick();
+  await win.redraw();
+  assert.deepEqual(win.tasks(), [['Task b', false], ['Task a', true]], 'a click picks the other task');
+  assert.deepEqual(win.reads.at(-1), ['p', 'a']);
+  assert.equal(win.ui.byClass('worker-terminal-stub').length, 0, 'a running task has no terminal in the window');
+
+  // Opened from the conversation on a run that already finished: that run alone, its report above its steps.
+  const chat = await open(t, { items, runs, runId: 'done' });
+  assert.ok(classes(chat.dialog()).includes('is-single') && !chat.ui.byClass('member-window-tasks').length, 'no task list');
+  assert.equal(chat.ui.text(chat.ui.byClass('member-window-sub')[0]), '从对话里打开的这一次任务');
+  const log = chat.ui.text(chat.ui.byClass('member-window-log')[0]);
+  assert.ok(log.indexOf('最终汇报') === 0 && log.indexOf('改好了两处。') < log.indexOf('处理过程') && log.indexOf('处理过程') < log.indexOf('写了汇报'), log);
+  assert.deepEqual(chat.reads, [['p', 'done']]);
+  assert.equal(chat.ui.byClass('member-window-log')[0] && chat.ui.all().find(node => classes(node).includes('member-window-log')).props.ref.current.scrollTop, 0,
+    'a finished run opens at its report');
+});
+
+test('one task shows no list, and an idle member shows one sentence and its model with nothing read and no clock', async t => {
+  const one = await open(t, { items: [task('a', 'frontend')], runs: { a: view('a', [step('read', 'learn')]) } });
+  assert.ok(classes(one.dialog()).includes('is-single') && !one.ui.byClass('member-window-tasks').length, 'one task: no list');
+  assert.equal(one.ui.text(one.ui.find(node => node.type === 'h2')), 'Task a');
+  one.ui.dispose();
+
+  const { setInterval: interval } = globalThis;
+  let ticking = 0;
+  globalThis.setInterval = (...args) => { ticking++; return interval(...args); };
+  t.after(() => { globalThis.setInterval = interval; });
+  const idle = await open(t, { items: [], seat: 'product' });
+  assert.equal(idle.ui.text(idle.ui.byClass('member-window-idle')[0]), '现在没有在做的任务模型 Sonnet 5.5', 'one sentence and the seat’s model');
+  assert.deepEqual([idle.reads, ticking], [[], 0], 'nothing is read and nothing ticks');
+  const chat = await open(t, { items: [], seat: 'product', runId: 'old', runs: { old: view('old', [step('read', 'learn')], { state: 'done', endedAt: NOW - 1000 }) } });
+  assert.ok(chat.ui.text(chat.dialog()).includes('读了 1 个文件'));
+  assert.equal(ticking, 0, 'a finished run shown alone holds no clock either');
+});
+
+test('a run that ends while the window is open puts its report or reason on top and keeps its steps', async t => {
+  const steps = [step('read', 'learn', { count: 2, items: ['a.ts', 'b.ts'], area: 'agents' }), step('edit', 'edit', { items: ['a.ts'] })];
+  const item = task('a', 'frontend'), runs = { a: view('a', steps) };
+  const win = await open(t, { items: [item], runs });
+  assert.equal(win.ui.byClass('member-window-report').length, 0, 'no report while it runs');
+  const log = win.ui.all().find(node => classes(node).includes('member-window-log'));
+  assert.equal(log.props.ref.current.scrollTop, 1000, 'a running task opens at its latest step');
+
+  // It finishes: main's list drops it (a clean end leaves after 3 s) and its record now has the report.
+  win.state.project.terminals[0].agentUsage.calls[0].items = [];
+  runs.a = view('a', [...steps, step('report', 'report')], { state: 'done', report: '两个文件已改好。', endedAt: NOW, revision: 2 });
+  win.emit({ runId: 'a', revision: 2, current: null });
+  await win.redraw();
+  const text = win.ui.text(win.ui.byClass('member-window-log')[0]);
+  assert.ok(text.startsWith('最终汇报两个文件已改好。') && text.includes('读了 agents 的 2 个文件') && text.includes('改了 a.ts'), text);
+  assert.equal(win.ui.text(win.ui.byClass('member-window-tag')[0]).startsWith('完成'), true);
+  assert.equal(log.props.ref.current.scrollTop, 0, 'the report comes into view');
+
+  // A failure: the reason, from main's list, on top of the steps.
+  const failing = task('f', 'frontend'), fail = { f: view('f', steps) };
+  const other = await open(t, { items: [failing], runs: fail });
+  Object.assign(failing, { endedAt: NOW, failure: { reason: 'error', exitCode: 2 } });
+  fail.f = view('f', steps, { state: 'failed', failure: { reason: 'error', detail: null }, endedAt: NOW });
+  await other.redraw();
+  const failed = other.ui.text(other.ui.byClass('member-window-log')[0]);
+  assert.ok(failed.startsWith('最终汇报 · 没做完出错退出（代码 2）') && failed.includes('改了 a.ts'), failed);
+  assert.equal(other.ui.text(other.ui.find(node => node.type === 'h2')), 'Task f', 'the ended task stays shown until the window closes');
+});
+
+test('stages show now, stopped and the end point, a phase entered twice says 第 N 次 with its 经过 line, and the counts follow the run', async t => {
+  const back = [step('read', 'learn', { items: ['a.ts'] }), step('edit', 'edit', { items: ['a.ts'] }),
+    step('check', 'check', { status: 'failed', phrase: '运行测试', check: { key: 'tests', passed: 13, failed: 1 } }),
+    step('say', null, { said: '有一项没过' }), step('edit', 'edit', { items: ['a.ts'], status: 'running' })];
+  const win = await open(t, { items: [task('a', 'frontend')], runs: { a: view('a', back) } });
+  const stages = win.ui.byClass('member-window-stages')[0].children.map(node => [classes(node)[0], win.ui.text(node)]);
+  assert.deepEqual(stages, [['is-passed', '了解情况1 步'], ['is-now', '改文件第 2 次'], ['is-passed', '跑检查1 步'], ['is-end', '写汇报终点']]);
+  assert.equal(win.ui.text(win.ui.byClass('member-window-route')[0]), '经过 了解情况 › 改文件 › 跑检查 › 改文件（第 2 次）');
+  assert.equal(win.ui.find(node => node.type === 'b' && win.ui.text(node) === '改文件（第 2 次）') !== undefined, true, 'the stretch in progress is marked');
+  assert.deepEqual(win.ui.byClass('member-window-counts')[0].children.map(node => [win.ui.text(node), node.props.className]),
+    [['改了 1 个文件', undefined], ['检查 1 项 · 1 项没过', 'is-bad'], ['读了 1 个文件', undefined]]);
+  const titles = win.ui.byClass('member-window-stage').map(node => win.ui.text(node));
+  assert.deepEqual(titles, ['了解情况', '改文件', '跑检查', '改文件 · 第 2 次'], 'the steps are grouped under each stretch');
+  assert.ok(win.ui.text(win.dialog()).includes('运行测试：13 项通过、1 项没过'));
+
+  const { stageMarks, routeOf, countWords } = win.windowRules, tr = win.source('shared/i18n.ts').t;
+  const stopped = progressOf([step('read', 'learn'), step('check', 'check', { status: 'failed', check: { key: 'k', passed: null, failed: null } })], { live: false, failed: true });
+  assert.deepEqual(stageMarks(stopped, tr).map(mark => [mark.state, mark.note]), [['passed', '1 步'], ['stopped', '停在这里']], 'a failed run stops where it was');
+  assert.equal(routeOf(stopped, tr), null, 'no phase entered twice: no 经过 line');
+  const acts = { learn: 'read', edit: 'edit', check: 'check' };
+  const long = progressOf(['learn', 'edit', 'check', 'edit', 'check', 'edit', 'check', 'edit'].map(phase => step(acts[phase], phase)), { live: true, failed: false });
+  assert.deepEqual([routeOf(long, tr).cut, routeOf(long, tr).parts.length], [true, 6], 'the last six stretches, the rest cut');
+  assert.deepEqual(countWords([], tr).map(word => word.text), ['刚开始']);
+  assert.deepEqual(countWords([{ key: 'looked', value: 3, failed: 0 }, { key: 'researched', value: 2, failed: 0 }, { key: 'commands', value: 1, failed: 0 }], tr).map(word => word.text),
+    ['看了 3 处界面', '查了 2 项资料', '运行了 1 条命令']);
+  const fresh = await open(t, { items: [task('n', 'frontend')], runs: { n: view('n', []) } });
+  assert.equal(fresh.ui.text(fresh.ui.byClass('member-window-counts')[0]), '刚开始');
+});
+
+test('the log follows new steps at its end; scrolled up, it counts them on a button instead, and reads again only on a newer revision of its run', async t => {
+  const steps = [step('read', 'learn'), step('edit', 'edit', { items: ['a.ts'] })], runs = { a: view('a', steps) };
+  const win = await open(t, { items: [task('a', 'frontend')], runs });
+  const node = () => win.ui.all().find(item => classes(item).includes('member-window-log'));
+  const scroller = node().props.ref.current;
+  win.emit({ runId: 'other', revision: 9, current: 'edit' });
+  win.emit({ runId: 'a', revision: 1, current: 'edit' });
+  await win.redraw();
+  assert.equal(win.reads.length, 1, 'another run’s change and an old revision read nothing');
+
+  runs.a = view('a', [...steps, step('check', 'check', { status: 'ok' })], { revision: 2 });
+  scroller.scrollHeight = 1200;
+  win.emit({ runId: 'a', revision: 2, current: 'check' });
+  await win.redraw();
+  assert.deepEqual([win.reads.length, scroller.scrollTop], [2, 1200], 'at the end: one read, and the log follows');
+
+  scroller.scrollTop = 100;
+  node().props.onScroll({ currentTarget: scroller });
+  runs.a = view('a', [...runs.a.steps, step('say', null, { said: '再看一处' }), step('look', 'look', { status: 'running' })], { revision: 3 });
+  scroller.scrollHeight = 1500;
+  win.emit({ runId: 'a', revision: 3, current: 'look' });
+  await win.redraw();
+  const jump = win.ui.byClass('member-window-jump')[0];
+  assert.deepEqual([scroller.scrollTop, win.ui.text(jump)], [100, '2 个新步骤'], 'scrolled up: the log stays put and counts the new steps');
+  jump.props.onClick();
+  await win.redraw();
+  assert.deepEqual([scroller.scrollTop, win.ui.byClass('member-window-jump').length], [1500, 0], 'the button goes to the newest step and leaves');
+
+  const { logAfterSteps, logScrolled, LOG_START } = win.windowRules;
+  assert.equal(logAfterSteps(LOG_START, 3), LOG_START, 'following: nothing to count');
+  assert.deepEqual(logAfterSteps(logScrolled(LOG_START, false), 2), { following: false, unread: 2 });
+  assert.equal(logScrolled({ following: false, unread: 4 }, true), LOG_START, 'back at the end: following again');
+});
+
+test('Esc or the close button returns focus to what opened the window, only this project opens it, and @ puts the member in the composer', async t => {
+  let focused = 0;
+  const card = { focus() { focused++; }, isConnected: true };
+  const win = await open(t, { items: [task('a', 'frontend')], runs: { a: view('a', []) }, trigger: card });
+  win.dialog().props.onKeyDown({ key: 'Escape', preventDefault() {} });
+  await win.redraw();
+  assert.deepEqual([win.dialog(), focused], [undefined, 1], 'Esc closes and focus returns to the card');
+
+  win.windowRules.openMemberWindow({ projectId: 'other', seat: 'frontend' });
+  await win.redraw();
+  assert.equal(win.dialog(), undefined, 'another project’s request is not this sidebar’s');
+
+  let composer = 0;
+  win.focus.activeElement = { focus() { composer++; }, isConnected: true };
+  win.windowRules.openMemberWindow({ projectId: 'p', seat: 'frontend', runId: 'a' });
+  await win.redraw();
+  win.ui.find(node => node.props['data-close'] !== undefined && node.type === 'button').props.onClick();
+  await win.redraw();
+  assert.deepEqual([win.dialog(), composer], [undefined, 1], 'without a trigger, focus returns to what had it when the window opened');
+
+  win.windowRules.openMemberWindow({ projectId: 'p', seat: 'frontend', trigger: card });
+  await win.redraw();
+  win.ui.find(node => node.type === 'button' && node.props['aria-label'] === '在群聊里 @ 前端').props.onClick();
+  await win.redraw();
+  assert.deepEqual(win.events.filter(event => event.type === 'agentrix:room-mention').map(event => event.detail), [{ projectId: 'p', action: 'add', seat: 'frontend' }]);
+  assert.equal(win.dialog(), undefined, '@ closes the window; there is no message box in it');
+  assert.equal(focused, 1, 'focus goes to the composer, not back to the card');
+});
+
+test('a run with no steps says why: on another computer, not kept, or not started', async t => {
+  const said = async (runs, items = [], runId = 'r') => {
+    const win = await open(t, { items, runs, runId });
+    return win.ui.text(win.ui.byClass('member-window-quiet')[0]);
+  };
+  assert.equal(await said({ r: { runId: 'r', missing: 'remote' } }), '这个项目在另一台电脑上运行角色在远程电脑上工作，它的处理过程不保存在这台电脑上。');
+  const old = view('r', [], { state: 'done', missing: 'not-kept', result: { edited: 2, checks: { passed: 3, failed: 0 } }, endedAt: NOW });
+  const win = await open(t, { items: [], runs: { r: old }, runId: 'r' });
+  assert.ok(win.ui.text(win.ui.byClass('member-window-quiet')[0]).startsWith('这次的处理过程没有保存下来'));
+  assert.equal(win.ui.text(win.ui.byClass('member-window-counts')[0]), '改了 2 个文件检查 3 项 · 全部通过', 'the counts come from the result');
+  const starting = task('r', 'frontend', { state: 'starting' });
+  assert.ok((await said({ r: view('r', [], { state: 'starting', missing: 'not-started' }) }, [starting])).startsWith('还没开始'));
+});
+
+test('the window draws only with theme colours, and the directory no longer uses the undefined accent', () => {
+  for (const file of ['src/features/agents/member-window.css', 'src/features/agents/team-directory.css']) {
+    const css = readCss(file);
+    assert.deepEqual(css.declarations.filter(({ value }) => /var\(--accent\)/.test(value)).map(({ property }) => property), [], file);
+  }
+  const directory = readCss('src/features/agents/team-directory.css');
+  assertRule(directory, '.team-member.is-working .team-member-dot', { background: 'var(--running)' }, 'a working member’s dot is the running colour');
+  assertRule(directory, '.team-member-main:focus-visible', { outline: '2px solid var(--focus-ring)' }, 'a focused card shows the focus ring');
+  assertRule(directory, '.team-room[aria-current="page"]', { 'box-shadow': 'inset 3px 0 0 var(--select-bar)' }, 'the group chat’s bar shows');
+});

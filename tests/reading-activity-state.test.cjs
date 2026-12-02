@@ -21,7 +21,7 @@ function compile(basename, frame) {
     './RoutingKeyCard': { RoutingKeyCard: () => null },
     './SeatsHost': { SeatsHost: () => null },
     './ApiUsage': { ApiUsage: () => null }, './ResetCountdown': { ResetCountdown: () => null }, './reset-count': require('../src/features/agents/reset-count.ts'),
-    './subagent-splits.ts': { useSplits: () => [], isSplitOpen: () => false, toggleSplit() {} },
+    './subagent-splits.ts': { useSplits: () => [], isSplitOpen: () => false, toggleSplit() {}, openCall() {} },
     get './AgentCalls'() { return compile('AgentCalls.tsx', frame); }, get './Metric'() { return compile('Metric.tsx', frame); },
   };
   mod.require = name => name.endsWith('.css') ? {} : name === '@phosphor-icons/react' ? new Proxy({}, { get: () => () => React.createElement('svg') }) : stubs[name] ?? original(name);

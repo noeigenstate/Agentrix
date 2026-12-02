@@ -1,12 +1,45 @@
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
-const { exact, text, assert, validImages } = require('./validate.cjs');
+const { text, validImages } = require('./validate.cjs');
 const { choosePath } = require('./routing.cjs');
 const { createEventStream } = require('./events.cjs');
 const { validModel, EFFORT } = require('../routing/seat-rules.mjs');
 const { READ_ONLY_MODE } = require('../claude-runtime/decide.cjs');
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACP_WORKER = 'agy-acp.run';
+// The role brief is the helper's whole startup prompt; its limit is this request's own, not a renderer input default.
+const WORKER_PROMPT_LIMIT = 262144;
+const WORKER_FIELDS = ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'out', 'permission', 'roleResultFolder', 'commands'];
+const FIELD_NAME = /^[A-Za-z][\w-]{0,39}$/;
+const optional = test => value => value === undefined || test(value);
+// Each provider's field checks after the prompt, in the order a failure is told.
+const sharedChecks = model => ({
+  model: optional(model),
+  effort: optional(value => typeof value === 'string' && EFFORT.test(value)),
+  commands: optional(value => value === false),
+  images: validImages,
+  roleResultFolder: optional(value => text(value, 4096) && path.isAbsolute(value)),
+  resume: value => value == null || typeof value === 'string' && SESSION_ID.test(value),
+});
+const CLAUDE_CHECKS = { ...sharedChecks(validModel), fast: optional(value => typeof value === 'boolean'),
+  permission: value => value == null || ['plan', READ_ONLY_MODE, 'acceptEdits'].includes(value) };
+
+function promptProblem(prompt) {
+  if (typeof prompt !== 'string' || !prompt) return 'the task prompt is missing';
+  if (prompt.length > WORKER_PROMPT_LIMIT) return `the task prompt is ${prompt.length} characters, over the ${WORKER_PROMPT_LIMIT} limit`;
+  return prompt.includes('\0') ? 'the task prompt contains a NUL character' : null;
+}
+// Names the first item a role start request fails on: the field and the measured size, never the request's own text.
+function checkWorkerRequest(payload, checks) {
+  const problem = (() => {
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return 'the request is not an object';
+    const extra = Object.keys(payload).find(key => !WORKER_FIELDS.includes(key));
+    if (extra !== undefined) return `unexpected field ${FIELD_NAME.test(extra) ? extra : '(unnamed)'}`;
+    const field = Object.keys(checks).find(key => !checks[key](payload[key]));
+    return promptProblem(payload.prompt) ?? (field && `invalid field ${field}`);
+  })();
+  if (problem) throw Object.assign(new Error(`Invalid role start request: ${problem}.`), { code: 'invalid_worker_request' });
+}
 
 function workerEnvironment(env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) =>
@@ -16,13 +49,7 @@ function workerEnvironment(env) {
 // terminals: main's worker terminals (worker-terminals/BOUNDARY.md); a local terminal lead's worker runs in one of them.
 function registerClaudeWorker({ control, claude, settings, terminals = null, context = () => '', env = () => process.env, roleResultServer }) {
   return control.onRequest('claude-sdk.run', async (run, payload, stream) => {
-    assert(exact(payload, ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'out', 'permission', 'roleResultFolder', 'commands']) && text(payload.prompt) &&
-      (payload.model === undefined || validModel(payload.model)) && (payload.effort === undefined || typeof payload.effort === 'string' && EFFORT.test(payload.effort))
-      && (payload.fast === undefined || typeof payload.fast === 'boolean')
-      && (payload.commands === undefined || payload.commands === false)
-      && validImages(payload.images)
-      && (payload.roleResultFolder === undefined || text(payload.roleResultFolder, 4096) && path.isAbsolute(payload.roleResultFolder))
-      && (payload.permission == null || ['plan', READ_ONLY_MODE, 'acceptEdits'].includes(payload.permission)) && (payload.resume == null || SESSION_ID.test(payload.resume)));
+    checkWorkerRequest(payload, CLAUDE_CHECKS);
     const runtimeSessionId = randomUUID();
     const runtimeEnv = workerEnvironment(env(run));
     const spec = { agent: 'claude', owner: 'dispatch', runtimeSessionId, terminalId: run.runId, projectId: run.projectId, runId: run.runId,
@@ -56,14 +83,10 @@ function registerClaudeWorker({ control, claude, settings, terminals = null, con
 function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, geminiDir, env = () => process.env, roleResultServer, readRoleResult }) {
   return control.onRequest(ACP_WORKER, (run, payload, stream) => {
     const adapter = adapterOf(run.agent);
-    assert(adapter?.worker?.brokerMethod === ACP_WORKER && run.local === true
-      && exact(payload, ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'out', 'permission', 'roleResultFolder', 'commands'])
-      && (payload.commands === undefined || payload.commands === false)
-      && validImages(payload.images)
-      && text(payload.prompt) && (payload.model === undefined || validModel(payload.model) && adapterOfModel(payload.model) === adapter)
-      && (payload.effort === undefined || typeof payload.effort === 'string' && EFFORT.test(payload.effort))
-      && (payload.resume == null || typeof payload.resume === 'string' && SESSION_ID.test(payload.resume))
-      && (payload.roleResultFolder === undefined || text(payload.roleResultFolder, 4096) && path.isAbsolute(payload.roleResultFolder)));
+    if (adapter?.worker?.brokerMethod !== ACP_WORKER || run.local !== true) {
+      throw Object.assign(new Error('Invalid role start request: this run cannot start an Antigravity role here.'), { code: 'invalid_worker_request' });
+    }
+    checkWorkerRequest(payload, sharedChecks(model => validModel(model) && adapterOfModel(model) === adapter));
     const scope = { cwd: run.cwd, allow: run.allow, readOnly: run.readOnly, commands: payload.commands };
     const context = [
       'Follow the role brief and use the Agentrix role tools to report your result.',
@@ -101,11 +124,12 @@ async function driveWorker({ spec, payload, stream, create, startupFallback, pat
   const close = () => runtime && (closing ??= Promise.resolve().then(() => runtime.close()));
   const cancelStatus = () => cancelled === 'stop' ? 'interrupted' : 'failed';
   const identityFailure = [];
+  // The fallback decision is made only while the task is being handed over; later startup errors are the run's own.
+  let deciding = !!startupFallback;
   const completed = new Promise(resolve => { finish = resolve; });
   const onEvent = event => {
-    // Do not end the helper before the safe startup fallback decision reaches it.
-    if (startupFallback && (event.type === 'error' && event.payload.stage === 'startup'
-      || identityFailure.length && event.type === 'session.state' && event.payload.state === 'failed')) {
+    // Do not end the helper before the safe startup fallback decision reaches it; what follows a held error keeps its order.
+    if (deciding && (event.type === 'error' && event.payload.stage === 'startup' || identityFailure.length)) {
       identityFailure.push(event); return;
     }
     if (event.type === 'turn.started') { done = false; finishRequested = false; refusal = null; }
@@ -172,6 +196,8 @@ async function driveWorker({ spec, payload, stream, create, startupFallback, pat
       await runtime[payload.resume ? 'resume' : 'start'](spec);
       if (cancelled) return await completed;
       const receipt = await runtime.send({ clientMessageId: randomUUID(), text: payload.prompt, images: payload.images });
+      deciding = false;
+      for (const event of identityFailure.splice(0)) onEvent(event);
       if (approval && receipt?.status === 'rejected') finish({ status: 'failed' });
     }
     catch (error) {

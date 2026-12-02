@@ -1,10 +1,10 @@
 // The Agent tab in conductor mode, laid out like a chat app's group: the project's group chat pinned at the top, every member of the team in the
 // middle (the Orchestrator first, idle members too), and the folded background tasks and 团队与模型 at the bottom. A card says four things:
 // who (avatar and state dot), its name (×N for parallel work), one indicator and one line of what it does; speed, effort and service are in its
-// tooltip and its split. Clicks open the member's split or put an @ for it in the room's composer (agentrix:room-mention); nothing here writes to a
-// terminal, expands a project, raises a notice or changes project.unread.
+// tooltip and its window. A click opens the member's window (agentrix:member-window); the hover @ puts it in the room's composer
+// (agentrix:room-mention). Nothing here writes to a terminal, expands a project, raises a notice or changes project.unread.
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { At, CaretRight, GearSix, Robot, SquareSplitHorizontal, UsersThree } from '@phosphor-icons/react';
+import { At, CaretRight, Eye, GearSix, Robot, UsersThree } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
@@ -21,13 +21,13 @@ import { TeamButton, backgroundItem, failureWord, lateNotice, rateValue } from '
 import { useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
-  callSources, closeSplit, hasWaitTimer, isSplitOpen, noticeShown, openSplit, projectCalls, recentChange,
-  splitsOf, startingWord, toggleSplit, useClock, useSplits, useUiVersion,
+  callSources, closeSplit, hasWaitTimer, noticeShown, projectCalls, recentChange, splitsOf, startingWord, useClock, useSplits, useUiVersion,
 } from './subagent-splits.ts';
 import {
-  type Member, directoryMembers, isUnread, latestNews, leadingRow, markSeen, memberIndicator, roomMention, seatModel, splitRow,
+  type Member, directoryMembers, isUnread, latestNews, leadingRow, markSeen, memberIndicator, roomMention, seatModel,
   teamRoles, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
+import { openMemberWindow } from './member-window.ts';
 import './team-directory.css';
 
 type Status = Member['status'];
@@ -35,13 +35,14 @@ type Menu = { seat: string; x: number; y: number; opener: HTMLElement | null };
 const STATUS_WORDS: Record<Status, string> = { awaiting: '等你确认', working: '干活中', failed: '出错需看', idle: '待命' };
 
 // One card: avatar with its state dot, the name (×N, 临时), one indicator, one line; the hover buttons and anything under it follow.
-function Card({ avatar, status, name, count = 0, temporary, indicator, preview, title, label, pressed, expanded, onOpen, onMenu, actions, children }: {
+function Card({ avatar, status, name, count = 0, temporary, indicator, preview, title, label, popup, onOpen, onMenu, actions, children }: {
   avatar: ReactNode; status: Status; name: string; count?: number; temporary?: boolean; indicator: ReactNode; preview: string; title: string;
-  label: string; pressed?: boolean; expanded?: boolean; onOpen: () => void; onMenu?: (event: MouseEvent | KeyboardEvent) => void; actions?: ReactNode; children?: ReactNode;
+  label: string; popup?: boolean; onOpen: (opener: HTMLElement) => void; onMenu?: (event: MouseEvent | KeyboardEvent) => void; actions?: ReactNode; children?: ReactNode;
 }) {
   const menuKey = (event: KeyboardEvent) => { if (onMenu && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) onMenu(event); };
   return <li className={`team-member is-${status}`} title={title} onContextMenu={onMenu}>
-    <button type="button" className="team-member-main" aria-label={label} aria-pressed={pressed} aria-expanded={expanded} onClick={onOpen} onKeyDown={menuKey}>
+    <button type="button" className="team-member-main" aria-label={label} aria-haspopup={popup ? 'dialog' : undefined}
+      onClick={event => onOpen(event.currentTarget)} onKeyDown={menuKey}>
       <span className="team-member-avatar" aria-hidden="true">{avatar}<i className="team-member-dot" /></span>
       <span className="team-member-line">
         <b className="team-member-name">{name}</b>
@@ -95,21 +96,6 @@ function memberTitle(member: Member, info: SeatsInfo | null, labels: boolean) {
   return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t(STATUS_WORDS[member.status]), terminals].filter(Boolean).join('\n');
 }
 
-// A member's parallel calls, under its card: state dot, title and time, each opening its own split.
-function taskList(member: Member, now: number, open: ReturnType<typeof useSplits>) {
-  return <ul className="team-member-tasks" aria-label={t('{role} 的任务', { role: member.name })}>
-    {member.active.map(row => {
-      const { item } = row, opened = isSplitOpen(open, row.terminalId, item.id), waiting = item.awaiting === 'owner';
-      const started = knownTime(item.startedAt), time = started === null ? '' : elapsedClock(Math.max(0, now - started));
-      return <li key={JSON.stringify([row.terminalId, item.id])} className={waiting ? 'is-awaiting' : 'is-working'}>
-        <button type="button" aria-pressed={opened} disabled={!item.viewable} title={item.title} onClick={() => toggleSplit(row.terminalId, item.id)}>
-          <i className="team-member-dot" aria-hidden="true" /><span>{item.title}</span><time>{time}</time>
-        </button>
-      </li>;
-    })}
-  </ul>;
-}
-
 type Actions = { mention: (member: Member, action: 'add' | 'toggle') => void; menu: (member: Member, event: MouseEvent | KeyboardEvent) => void };
 
 // The hover @: marks the member in the room's composer, or takes its mark away.
@@ -118,33 +104,17 @@ function MentionButton({ member, act }: { member: Member; act: Actions }) {
   return <button type="button" className="icon-button" aria-label={label} title={label} onClick={() => act.mention(member, 'toggle')}><At size={14} /></button>;
 }
 
-// A team member's card and what a click does: parallel work unfolds its list (opening the one call that waits for the owner), a single call in
-// progress or a fresh reply opens its split, and an idle member gets an @ in the composer.
-function MemberCard({ member, info, now, open, labels, unfolded, onUnfold, act, projectId }: {
-  member: Member; info: SeatsInfo | null; now: number; open: ReturnType<typeof useSplits>; labels: boolean;
-  unfolded: boolean; onUnfold: () => void; act: Actions; projectId: string;
+// A team member's card: a click opens its window (what it is doing now, or that it has nothing to do and its model); the hover @ marks it in the
+// composer. Parallel work reads ×N on the card and is listed in the window.
+function MemberCard({ member, info, now, labels, act, projectId }: {
+  member: Member; info: SeatsInfo | null; now: number; labels: boolean; act: Actions; projectId: string;
 }) {
-  const many = member.active.length > 1, split = splitRow(member), opened = !!split && isSplitOpen(open, split.terminalId, split.item.id);
-  const onOpen = () => {
-    markSeen(projectId, member);
-    if (many) {
-      const waiting = member.active.filter(row => row.item.awaiting === 'owner' && row.item.viewable);
-      if (!unfolded && waiting.length === 1) openSplit(waiting[0].terminalId, waiting[0].item.id);
-      onUnfold();
-    } else if (split && (member.active.length || member.status !== 'idle' || member.unread)) toggleSplit(split.terminalId, split.item.id);
-    else if (!member.temporary) act.mention(member, 'add');
-  };
+  const onOpen = (trigger: HTMLElement) => { markSeen(projectId, member); openMemberWindow({ projectId, seat: member.seat, trigger }); };
   const preview = memberPreview(member, info), word = t(STATUS_WORDS[member.status]);
-  const actions = <>
-    {!member.temporary && <MentionButton member={member} act={act} />}
-    {split && <button type="button" className="icon-button" aria-pressed={opened} aria-label={t('打开 {role} 的工作分屏', { role: member.name })}
-      title={t('打开工作分屏')} onClick={() => { markSeen(projectId, member); toggleSplit(split.terminalId, split.item.id); }}><SquareSplitHorizontal size={14} /></button>}
-  </>;
   return <Card avatar={memberAvatar(member, info)} status={member.status} name={member.name} count={member.active.length} temporary={member.temporary}
     indicator={indicatorOf(memberIndicator(member, now), now)} preview={preview} title={memberTitle(member, info, labels)}
     label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), preview].filter(Boolean).join('，')}
-    pressed={many ? undefined : opened} expanded={many ? unfolded : undefined} onOpen={onOpen} onMenu={event => act.menu(member, event)} actions={actions}>
-    {many && unfolded && taskList(member, now, open)}
+    popup onOpen={onOpen} onMenu={event => act.menu(member, event)} actions={!member.temporary && <MentionButton member={member} act={act} />}>
     {member.active.filter(row => noticeShown(row.terminalId, row.item, now)).map(row =>
       <div key={row.item.id} className="team-member-notice">{lateNotice(row.terminalId, row.item.id, now)}</div>)}
   </Card>;
@@ -153,7 +123,7 @@ function MemberCard({ member, info, now, open, labels, unfolded, onUnfold, act, 
 // The Orchestrator's card, always first: the only part of the tab that follows the terminal's screen, so a frame redraws it alone. Once the team's
 // lead seat is known it has the hover @ and the menu, like any member.
 function LeadCard({ terminal, now, onOpen, seat, act }: {
-  terminal: ProjectTerminal | undefined; now: number; onOpen: () => void; seat: Member | null; act: Actions;
+  terminal: ProjectTerminal | undefined; now: number; onOpen: (opener: HTMLElement) => void; seat: Member | null; act: Actions;
 }) {
   const turn = useMainTurn(terminal);
   const usage = terminal?.agentUsage, settings = terminal?.agentSettings, model = usage?.model || settings?.model || null;
@@ -202,9 +172,10 @@ function Fold({ open, label, onToggle, children }: { open: boolean; label: strin
   </div>;
 }
 
-// The right-click (or Shift+F10) menu of a card: @ it in the room, open its split, configure its model.
-function MemberMenu({ menu, member, onClose, act, projectId, terminalId }: {
-  menu: Menu; member: Member | undefined; onClose: (refocus: boolean) => void; act: Actions; projectId: string; terminalId?: string;
+// The right-click (or Shift+F10) menu of a card: @ it in the room, see what it is doing (its window; the Orchestrator's work is the room
+// itself), configure its model.
+function MemberMenu({ menu, member, lead, onClose, act, projectId, terminalId }: {
+  menu: Menu; member: Member | undefined; lead: boolean; onClose: (refocus: boolean) => void; act: Actions; projectId: string; terminalId?: string;
 }) {
   const box = useRef<HTMLDivElement>(null), close = useRef(onClose);
   close.current = onClose;
@@ -215,7 +186,6 @@ function MemberMenu({ menu, member, onClose, act, projectId, terminalId }: {
     return () => document.removeEventListener('pointerdown', away);
   }, []);
   if (!member) return null;
-  const split = splitRow(member);
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     const items = [...box.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []], at = items.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); onClose(true); }
@@ -224,8 +194,8 @@ function MemberMenu({ menu, member, onClose, act, projectId, terminalId }: {
   const pick = (action: () => void) => () => { onClose(false); action(); };
   return <div ref={box} className="dropdown team-menu" role="menu" aria-label={member.name} style={{ left: menu.x, top: menu.y }} onKeyDown={keys}>
     <button type="button" role="menuitem" disabled={member.temporary} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在房间里 @ 它')}</button>
-    <button type="button" role="menuitem" disabled={!split} onClick={pick(() => { markSeen(projectId, member); if (split) openSplit(split.terminalId, split.item.id); })}>
-      <SquareSplitHorizontal size={16} />{t('打开工作分屏')}</button>
+    <button type="button" role="menuitem" disabled={lead} aria-haspopup="dialog"
+      onClick={pick(() => { markSeen(projectId, member); openMemberWindow({ projectId, seat: member.seat, trigger: menu.opener }); })}><Eye size={16} />{t('看它在做什么')}</button>
     <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId }))}><GearSix size={16} />{t('配置它的模型')}</button>
   </div>;
 }
@@ -235,7 +205,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
 }) {
   const open = useSplits(), info = useDirectorySeats(project.id, lead?.id), projectId = project.id;
   useUiVersion(); useSeenVersion(); watchedSince(projectId);
-  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set()), [backgroundOpen, setBackgroundOpen] = useState(false), [menu, setMenu] = useState<Menu | null>(null);
+  const [backgroundOpen, setBackgroundOpen] = useState(false), [menu, setMenu] = useState<Menu | null>(null);
   const sources = callSources(project.terminals);
   const moving = !!lead?.prompts?.some(prompt => prompt.state === 'working')
     || sources.some(source => source.background.some(task => task.state === 'running') || source.calls.some(call => call.items.some(item => item.endedAt == null)));
@@ -247,7 +217,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   useEffect(() => wakeAt(due, () => wake(count => count + 1)), [due, woken]);
   const finished = recent.flatMap(entry => entry.call ? [entry.call] : []);
   const members = directoryMembers({ roles: teamRoles(info), active: groups.flatMap(group => group.rows), finished, t,
-    unread: (seat, row) => isUnread(projectId, seat, row, open) });
+    unread: (seat, row) => isUnread(projectId, seat, row) });
   const roomActive = !previewOpen && !project.terminals.some(terminal => splitsOf(open, terminal.id).length);
   // The group chat and the Orchestrator: the file preview closes (asking about unsaved edits), the splits close, and the composer drops its @.
   const toRoom = async () => {
@@ -268,7 +238,6 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   const leadSeat: Member | null = info?.lead
     ? { seat: info.lead, name: t('总指挥'), temporary: false, status: 'idle', unread: false, active: [], finished: null, order: -1 } : null;
   const closeMenu = (refocus: boolean) => { if (refocus) menu?.opener?.focus(); setMenu(null); };
-  const unfold = (seat: string) => setUnfolded(current => { const next = new Set(current); if (!next.delete(seat)) next.add(seat); return next; });
   const news = latestNews(members, t) ?? leadNews(lead);
   return <div className="team-directory">
     <RoomAnchor active={roomActive} news={news} now={now} onOpen={() => void toRoom()} />
@@ -276,8 +245,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
       <h3 id={`team-members-${projectId}`}>{t('团队成员 ({count})', { count: members.filter(member => !member.temporary).length + 1 })}</h3>
       <ul className="team-directory-list">
         <LeadCard terminal={lead} now={now} onOpen={() => void toRoom()} seat={leadSeat} act={act} />
-        {members.map(member => <MemberCard key={member.seat} member={member} info={info} now={now} open={open} labels={labels} projectId={projectId}
-          unfolded={unfolded.has(member.seat)} onUnfold={() => unfold(member.seat)} act={act} />)}
+        {members.map(member => <MemberCard key={member.seat} member={member} info={info} now={now} labels={labels} projectId={projectId} act={act} />)}
       </ul>
     </section>
     <div className="team-directory-foot">
@@ -286,6 +254,6 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
       <TeamButton projectId={projectId} terminalId={lead?.id} info={info} />
     </div>
     {menu && <MemberMenu menu={menu} member={menu.seat === leadSeat?.seat ? leadSeat : members.find(member => member.seat === menu.seat)}
-      onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
+      lead={menu.seat === leadSeat?.seat} onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
   </div>;
 }

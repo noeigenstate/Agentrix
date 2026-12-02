@@ -1,0 +1,156 @@
+// The member window's rules, pure so the tests drive them directly: which of a member's tasks it lists and which it shows, the stage row and its
+// 经过 line, the counts in words, the step sections and lines, why a run has no steps, and how the log follows new steps. The window is asked
+// for through one window event (agentrix:member-window) by the member directory and the conversation; AgentSidebar listens.
+import type { Count, Phase, RemoteRunView, RunProgress, RunStep, RunView } from '../../shared/types';
+import type { CallRow } from './subagent-splits.ts';
+
+type Translate = (key: string, values?: Record<string, string | number>) => string;
+
+// ---- opening it -------------------------------------------------------------------------------------------------------------------------
+export const MEMBER_WINDOW = 'agentrix:member-window';
+// seat: whose window; runId: the run to show (one opened from the conversation); trigger: where focus returns when it closes.
+export type MemberWindowRequest = { projectId: string; seat: string; runId?: string | null; trigger?: HTMLElement | null };
+export function openMemberWindow(detail: MemberWindowRequest) {
+  window.dispatchEvent(new CustomEvent<MemberWindowRequest>(MEMBER_WINDOW, { detail }));
+}
+
+// ---- which task ---------------------------------------------------------------------------------------------------------------------------
+const DISPATCH = 'dispatch:';
+// A dispatched worker's call id is dispatch:<runId>; an in-session helper's has no run of its own.
+export const runIdOf = (row: CallRow) => row.item.id.startsWith(DISPATCH) ? row.item.id.slice(DISPATCH.length) : null;
+export const taskKey = (row: CallRow) => JSON.stringify([row.terminalId, row.item.id]);
+export const isAwaitingRow = (row: CallRow) => row.item.awaiting === 'owner' && row.item.endedAt == null;
+export const isLiveRow = (row: CallRow) => row.item.endedAt == null && row.item.state !== 'done';
+
+// The tasks the window lists: the member's live ones and those that ended while it was open (kept until it closes), waiting for the owner
+// first, then the newest start first. An ended task keeps its place, so nothing jumps under the pointer.
+export function windowTasks(live: readonly CallRow[], kept: readonly CallRow[]): CallRow[] {
+  const rows = new Map<string, CallRow>();
+  for (const row of [...kept, ...live]) rows.set(taskKey(row), row);
+  return [...rows.values()].sort((a, b) => Number(isAwaitingRow(b)) - Number(isAwaitingRow(a)) || (b.item.startedAt ?? -Infinity) - (a.item.startedAt ?? -Infinity));
+}
+
+export type WindowLayout = { tasks: CallRow[]; selected: CallRow | null; pinned: boolean; list: boolean; runId: string | null };
+// pinned: a run asked for by id that is not among the listed tasks (a finished one opened from the conversation) stands alone, with no list.
+// Otherwise the chosen task (or the asked-for run) is shown, else the first; the list shows only when there is a choice to make.
+export function windowLayout({ live, kept, runId = null, chosen = null }: {
+  live: readonly CallRow[]; kept: readonly CallRow[]; runId?: string | null; chosen?: string | null;
+}): WindowLayout {
+  const tasks = windowTasks(live, kept);
+  const pinned = !!runId && !tasks.some(row => runIdOf(row) === runId);
+  if (pinned) return { tasks: [], selected: null, pinned, list: false, runId };
+  const selected = tasks.find(row => taskKey(row) === chosen) ?? tasks.find(row => !!runId && runIdOf(row) === runId) ?? tasks[0] ?? null;
+  return { tasks, selected, pinned, list: tasks.length > 1, runId: selected && runIdOf(selected) };
+}
+
+// ---- the run's state ----------------------------------------------------------------------------------------------------------------------
+export type TaskState = RunView['state'];
+const LIVE_STATES: ReadonlySet<TaskState> = new Set(['starting', 'running', 'waiting']);
+export const isLiveState = (state: TaskState) => LIVE_STATES.has(state);
+export const isRemote = (view: RunView | RemoteRunView | null): view is RemoteRunView => !!view && !('steps' in view);
+
+// The listed call is the live truth while it runs; once it ends (or for a run opened by id) the run's record says how it ended.
+export function taskState(row: CallRow | null, view: RunView | null): TaskState {
+  if (row && isLiveRow(row)) return isAwaitingRow(row) ? 'waiting' : row.item.state === 'starting' ? 'starting' : row.item.failure ? 'failed' : 'running';
+  if (view && !isLiveState(view.state)) return view.state;
+  if (row) return row.item.failure ? 'failed' : 'done';
+  return view?.state ?? 'done';
+}
+export const STATE_WORDS: Record<TaskState, string> = { starting: '启动中', running: '运行中', waiting: '等你确认', done: '完成', failed: '未完成', stopped: '已停止' };
+
+// ---- stages, 经过 and the counts ------------------------------------------------------------------------------------------------------------
+export const PHASE_WORDS: Record<Phase, string> = {
+  learn: '了解情况', research: '查资料', edit: '改文件', command: '运行命令', check: '跑检查', look: '看界面', ask: '等你确认', report: '写汇报',
+};
+const phaseVisit = (phase: Phase, visit: number, t: Translate) => visit > 1 ? t('{phase}（第 {count} 次）', { phase: t(PHASE_WORDS[phase]), count: visit }) : t(PHASE_WORDS[phase]);
+
+export type StageMark = { phase: Phase; state: 'passed' | 'now' | 'stopped' | 'end'; word: string; note: string };
+// One mark per phase the run went through, in first-seen order, with the report drawn ahead as the end point while it runs.
+export function stageMarks(progress: RunProgress, t: Translate): StageMark[] {
+  return progress.phases.map(mark => ({ phase: mark.phase, state: mark.state, word: t(PHASE_WORDS[mark.phase]),
+    note: mark.state === 'now' ? mark.visits > 1 ? t('第 {count} 次', { count: mark.visits }) : t('进行中')
+      : mark.state === 'stopped' ? t('停在这里') : mark.state === 'end' ? t('终点') : t('{count} 步', { count: mark.steps }) }));
+}
+
+// 经过: shown once any phase was entered twice; the last six stretches, the one in progress marked.
+export function routeOf(progress: RunProgress, t: Translate): { cut: boolean; parts: { word: string; current: boolean }[] } | null {
+  if (!progress.phases.some(mark => mark.visits > 1)) return null;
+  const tail = progress.stretches.slice(-6);
+  return { cut: progress.stretches.length > tail.length,
+    parts: tail.map((item, index) => ({ word: phaseVisit(item.phase, item.visit, t), current: !!progress.current && index === tail.length - 1 })) };
+}
+
+// The up-to-three counts main picked, in words; none yet reads 刚开始.
+export function countWords(counts: readonly Count[], t: Translate): { key: string; text: string; bad: boolean }[] {
+  if (!counts.length) return [{ key: 'start', text: t('刚开始'), bad: false }];
+  const words: Record<Count['key'], (count: Count) => string> = {
+    edited: count => t('改了 {count} 个文件', { count: count.value }),
+    checks: count => count.failed ? t('检查 {count} 项 · {failed} 项没过', { count: count.value, failed: count.failed }) : t('检查 {count} 项 · 全部通过', { count: count.value }),
+    looked: count => t('看了 {count} 处界面', { count: count.value }),
+    researched: count => t('查了 {count} 项资料', { count: count.value }),
+    read: count => t('读了 {count} 个文件', { count: count.value }),
+    commands: count => t('运行了 {count} 条命令', { count: count.value }),
+  };
+  return counts.map(count => ({ key: count.key, text: words[count.key](count), bad: count.key === 'checks' && count.failed > 0 }));
+}
+
+// ---- the log ------------------------------------------------------------------------------------------------------------------------------
+export type StepSection = { key: string; title: string | null; steps: RunStep[] };
+// The steps by stretch, each under its phase (· 第 N 次 when it came back); a role's words before any phase stand untitled at the top.
+export function stepSections(steps: readonly RunStep[], progress: RunProgress, t: Translate): StepSection[] {
+  const first = progress.stretches[0]?.from ?? steps.length;
+  const lead = first > 0 ? [{ key: 'lead', title: null, steps: steps.slice(0, first) }] : [];
+  return [...lead, ...progress.stretches.map(item => ({ key: `${item.phase}:${item.visit}`, steps: steps.slice(item.from, item.to + 1),
+    title: item.visit > 1 ? t('{phase} · 第 {count} 次', { phase: t(PHASE_WORDS[item.phase]), count: item.visit }) : t(PHASE_WORDS[item.phase]) }))];
+}
+
+const isCheck = (step: RunStep) => step.act === 'check' || step.act === 'run' && step.phase === 'check';
+function commandText(step: RunStep, t: Translate) {
+  const phrase = t(step.phrase ?? '运行命令');
+  if (step.status === 'running') return t('正在{phrase}', { phrase });
+  const passed = step.check?.passed, failed = step.check?.failed;
+  if (isCheck(step) && passed != null && failed != null) {
+    return failed ? t('{phrase}：{passed} 项通过、{failed} 项没过', { phrase, passed, failed }) : t('{phrase}：{passed} 项全部通过', { phrase, passed });
+  }
+  if (isCheck(step)) return t(step.status === 'failed' ? '{phrase}，没过' : '{phrase}，通过', { phrase });
+  return t(step.status === 'failed' ? '{phrase}，出错' : '{phrase}，完成', { phrase });
+}
+// One plain sentence per step: what it did, how many, where; a command or check says whether it passed.
+export function stepText(step: RunStep, t: Translate): string {
+  const count = step.act === 'edit' || step.act === 'read' ? step.items.length || step.count : step.count, name = step.items[0], area = step.area;
+  const running = step.status === 'running';
+  switch (step.act) {
+    case 'read': return count === 1 && name ? t('读了 {name}', { name }) : area ? t('读了 {area} 的 {count} 个文件', { area, count }) : t('读了 {count} 个文件', { count });
+    case 'search': return area ? t('在 {area} 里搜了 {count} 次代码', { area, count }) : t('搜了 {count} 次代码', { count });
+    case 'list': return count > 1 ? t('查看了 {count} 次目录或改动', { count }) : t('查看了目录或改动');
+    case 'web': return area ? t('在 {area} 查了 {count} 项资料', { area, count }) : t('查了 {count} 项资料', { count });
+    case 'edit': return count === 1 && name ? t('改了 {name}', { name }) : area ? t('改了 {area} 的 {count} 个文件', { area, count }) : t('改了 {count} 个文件', { count });
+    case 'run': case 'check': return commandText(step, t);
+    case 'look': return running ? t('正在看界面') : t('看了 {count} 处界面', { count });
+    case 'ask': return running ? t('在等你确认') : t('等你确认过了');
+    case 'say': return t('说：{text}', { text: step.said ?? '' });
+    case 'report': return t('写了汇报');
+    default: return t('用了工具 {name}', { name: step.phrase ?? '' });
+  }
+}
+export const stepMark = (step: RunStep) => step.status === 'running' ? 'run' : step.status === 'ok' ? 'ok' : step.status === 'failed' ? 'bad'
+  : step.act === 'ask' ? 'ask' : step.act === 'say' ? 'say' : 'done';
+
+// Why a run shows no steps, in words; never an error.
+export type Missing = 'remote' | 'not-kept' | 'not-started' | 'helper';
+export function missingText(missing: Missing, t: Translate): { title: string; detail: string } {
+  if (missing === 'remote') return { title: t('这个项目在另一台电脑上运行'), detail: t('角色在远程电脑上工作，它的处理过程不保存在这台电脑上。') };
+  if (missing === 'not-kept') return { title: t('这次的处理过程没有保存下来'), detail: t('它在这个功能上线前运行，Agentrix 只留下了最终汇报和上面的数字。') };
+  if (missing === 'not-started') return { title: t('还没开始'), detail: t('确认开始后，这里会按时间一步步出现它在做的事。') };
+  return { title: t('这个助手在总指挥的对话里工作'), detail: t('它的处理过程没有单独保存，看总指挥的对话就能看到。') };
+}
+
+// The log follows new steps while the owner is at its end; scrolled up, new steps are counted for the "N 个新步骤" button instead.
+export type LogFollow = { following: boolean; unread: number };
+export const LOG_START: LogFollow = { following: true, unread: 0 };
+export const logAfterSteps = (state: LogFollow, added: number): LogFollow => added <= 0 || state.following ? state : { following: false, unread: state.unread + added };
+export const logScrolled = (state: LogFollow, atEnd: boolean): LogFollow => atEnd ? LOG_START : state.following ? { following: false, unread: 0 } : state;
+export const atLogEnd = (node: { scrollHeight: number; scrollTop: number; clientHeight: number }) => node.scrollHeight - node.scrollTop - node.clientHeight <= 24;
+
+// A step's time of day, 14:07.
+export const clockOf = (at: number) => { const date = new Date(at); return `${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`; };

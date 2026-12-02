@@ -3,6 +3,7 @@ import type { CodexPermissions } from './codex-permissions.ts';
 import type { AgyPermissions } from './agy-permissions.ts';
 import type { RoleCall } from './role-steps';
 import type { RoomHistoryApi } from './room-types';
+import type { Phase, RunProgress, RunResult, RunStep } from '../../electron/features/run-steps/run-steps.mjs';
 import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 // A delivery the owner passed or sent back (the review card). submission counts from 1; note is the sent-back text.
@@ -214,13 +215,6 @@ export type ConversationEntry = {
 export type ConversationPacket = { id: string; sessionId?: string; historyKey?: string; list?: ConversationEntry[]; changes?: ConversationEntry[] };
 export type ReadingHistoryScope = { key: string; agent: AgentProvider; threadId: string };
 export type ConversationPage = { key: string; entries: ConversationEntry[]; beforeCursor: string | null };
-// Full snapshots, newest 400 entries; omitted on the first entry means earlier steps were dropped.
-export type SubagentFeed = { id: string; agent: AgentCall['agent']; model: string | null; modelUnconfirmed?: boolean; effort: string | null; fast: boolean | null;
-  title: string; role: string; state: AgentCall['items'][number]['state']; failure?: AgentCall['items'][number]['failure'];
-  startedAt: number | null; endedAt: number | null; rate: TokenRate | null; entries: ConversationEntry[]; revision: number;
-  controlReceipts?: { id: string; status: AgentIntervention['status']; reason?: string }[];
-  // 'owner' while the worker's own terminal waits for the owner's answer; absent when it does not.
-  awaiting?: 'owner' };
 // A dispatched worker's terminal: the snapshot attach returns (null when there is none, it is remote, or it is retired) and what is pushed after it.
 // epoch (a string) is new for each PTY spawn; attach answers in the IPC envelope, like every Result method; seq orders data within one epoch.
 export type WorkerTerminalSnapshot = { epoch: string; seq: number; data: string; cols: number; rows: number; awaiting: 'owner' | null; exited: boolean };
@@ -234,7 +228,6 @@ export type WorkerMenuFrame = {
   navigable: boolean;
   options: { number: number; label: string; role?: 'answer' | 'input' | 'chat' }[];
 };
-export type SubagentFeedEvent = { terminalId: string; callId: string; revision: number };
 type GitDiffLine = { type: ' ' | '+' | '-' | '\\'; text: string };
 export type GitHunk = { header: string; oldStart: number; oldLines: number; newStart: number; newLines: number; lines: GitDiffLine[]; patch: string };
 export type GitDiff = { repository: boolean; binary: boolean; text: boolean; added: number; removed: number; hunks: GitHunk[]; patch: string };
@@ -563,9 +556,7 @@ type Bridge = {
   saveRouting(scope: 'template' | 'project', projectId: string | null, config: RoutingConfig, base: string | null): Promise<{ ok: true } | SeatsSaveError>;
   resolveRouting(projectId: string, action: RoutingAction, digest: string): Promise<{ ok: true } | SeatsSaveError>;
   terminalConversationPage(id: string, request: { key: string; cursor?: string | null }): Promise<Result<ConversationPage>>;
-  subagentFeed(terminalId: string, callId: string): Promise<Result<SubagentFeed>>;
   callFile(terminalId: string, callId: string, kind: 'brief' | 'log'): Promise<CallFileResult>;
-  onSubagentFeed(listener: (event: SubagentFeedEvent) => void): () => void;
   interveneAgent(terminalId: string, callId: string, text: string): Promise<Result<AgentIntervention>>;
   stopAgent(terminalId: string, callId: string): Promise<Result<AgentIntervention>>;
   attachWorkerTerminal(terminalId: string, callId: string): Promise<Result<WorkerTerminalSnapshot | null>>;
@@ -596,5 +587,25 @@ type Bridge = {
   onMenuCommand(callback: (command: MenuCommand) => void): () => void;
   setTitlebarState(state: TitlebarState): void;
   onTitlebarNavigate(callback: (view: TitlebarView) => void): () => void;
+  runView(projectId: string, runId: string): Promise<RunView | RemoteRunView | null>;
+  onRunSteps(callback: (change: RunStepsChange) => void): () => void;
 };
 declare global { interface Window { agentrix: Bridge; } }
+
+// The member window's run (electron/features/memory/query.cjs runView); the step rules live in run-steps.mjs.
+export type { Act, Count, CountKey, Phase, PhaseMark, RunProgress, RunResult, RunStep, Stretch } from '../../electron/features/run-steps/run-steps.mjs';
+export type RunView = {
+  runId: string; seat: string | null; title: string; agent: string; model: string | null;
+  state: 'starting' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
+  failure: { reason: string; detail: string | null } | null;
+  startedAt: number | null; endedAt: number | null;
+  steps: RunStep[]; progress: RunProgress;
+  report: string | null;               // the role's final report
+  result: RunResult | null;            // a finished run's own diff and checks; null while it runs
+  missing: null | 'not-kept' | 'not-started'; // why steps is empty: before steps were kept, or not started yet
+  revision: number;                    // grows with each stored change to the steps
+  omitted: number;                     // earliest steps dropped past the 300-step limit
+};
+// An SSH project's role runs on the other computer; its steps are not kept on this one.
+export type RemoteRunView = { runId: string; missing: 'remote' };
+export type RunStepsChange = { runId: string; revision: number; current: Phase | null };

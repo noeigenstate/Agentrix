@@ -1,13 +1,12 @@
-// The sub-agent views the owner has opened beside a terminal's conversation: which ones are open, and how a view follows its
-// agent. Transient (nothing is saved) and read-only: opening a view only reads the sub-agent's record through window.agentrix.
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentCall, ProjectTerminal, Result, SubagentFeed, SubagentFeedEvent } from '../../shared/types';
+// The project's called models and background tasks as the Agent tab, the member directory and the narrow window's chip list them, the
+// background task views the owner opened beside a terminal's conversation, and the way a called model's row asks for its member's window.
+// Transient (nothing is saved) and read-only.
+import { useSyncExternalStore } from 'react';
+import type { AgentCall, ProjectTerminal, SeatsInfo } from '../../shared/types';
 
 export type SubagentSplit = { terminalId: string; callId: string };
 
-// The feed each view last read, so a view opened again shows it at once; dropped when the view closes or its terminal goes.
-const lastFeeds = new Map<string, SubagentFeed>();
-const feedKey = (terminalId: string, callId: string) => JSON.stringify([terminalId, callId]);
+const callKey = (terminalId: string, callId: string) => JSON.stringify([terminalId, callId]);
 let splits: readonly SubagentSplit[] = [];
 const listeners = new Set<() => void>();
 const publish = (next: readonly SubagentSplit[]) => { splits = next; listeners.forEach(listener => listener()); };
@@ -15,11 +14,6 @@ const same = (a: SubagentSplit, terminalId: string, callId: string) => a.termina
 
 export const isSplitOpen = (open: readonly SubagentSplit[], terminalId: string, callId: string) => open.some(item => same(item, terminalId, callId));
 export const splitsOf = (open: readonly SubagentSplit[], terminalId: string) => open.filter(item => item.terminalId === terminalId);
-
-// The calls the owner's lists show (the Agent tab, and the narrow window's chip with its count): a call main has hidden (it ended and no process keeps it)
-// is left out unless its view is open beside the conversation, and a model whose calls are all hidden has no entry; one that never had a call keeps its head.
-export const listedCalls = (calls: readonly AgentCall[], open: readonly SubagentSplit[], terminalId: string) =>
-  calls.map(call => ({ call, items: call.items.filter(item => !item.hidden || isSplitOpen(open, terminalId, item.id)) })).filter(group => group.items.length || !group.call.items.length);
 
 // ---- the project's Agent tab ------------------------------------------------------------------------------------------------
 // What the other lanes add to the records, read here as optional fields so this compiles before their types merge (D1: state 'starting' and notice;
@@ -55,7 +49,8 @@ export const modelKey = (call: AgentCall) => JSON.stringify([call.agent, call.pr
 export const backgroundEnd = (task: BackgroundTask) => task.endedAt ?? task.lastOutputAt ?? task.startedAt;
 
 // Every terminal's calls of the project, grouped by model (the first record's head, the first known rate), the running background tasks, and the last finished ones.
-// A hidden live call is left out unless its view is open (as in listedCalls); a finished call is listed under 最近完成 hidden or not (main hides a call as soon as it ends). With separateDone off (a single terminal's card) a finished call stays in its group.
+// A hidden live call is left out unless its view is open; a finished call is listed under 最近完成 hidden or not (main hides a call as soon as it ends).
+// With separateDone off (a single terminal's card) a finished call stays in its group.
 export function projectCalls(sources: readonly CallSource[], open: readonly SubagentSplit[], now: number, separateDone = true) {
   const groups = new Map<string, ProjectGroup>(), recent: RecentEntry[] = [];
   for (const source of sources) for (const call of source.calls) {
@@ -110,32 +105,32 @@ export function subscribeUi(listener: () => void) { uiListeners.add(listener); r
 export const useUiVersion = () => useSyncExternalStore(subscribeUi, () => uiVersion, () => uiVersion);
 export const isFinishedOpen = (projectKey: string) => finished.has(projectKey);
 export const toggleFinished = (projectKey: string) => { if (!finished.delete(projectKey)) finished.add(projectKey); touch(); };
-export const stopState = (terminalId: string, callId: string) => stopping.get(feedKey(terminalId, callId));
-export const setStopState = (terminalId: string, callId: string, state: { pending: boolean; refusal?: string } | null) => { if (state) stopping.set(feedKey(terminalId, callId), state); else stopping.delete(feedKey(terminalId, callId)); touch(); };
+export const stopState = (terminalId: string, callId: string) => stopping.get(callKey(terminalId, callId));
+export const setStopState = (terminalId: string, callId: string, state: { pending: boolean; refusal?: string } | null) => {
+  if (state) stopping.set(callKey(terminalId, callId), state); else stopping.delete(callKey(terminalId, callId));
+  touch();
+};
 
 // 再等等 hides a starting worker's notice until another 15 s have passed (the card re-reads the clock every second).
 const WAIT_MORE_MS = 15000;
 const waited = new Map<string, number>();
-export const noticeKey = (terminalId: string, callId: string) => feedKey(terminalId, callId);
+export const noticeKey = (terminalId: string, callId: string) => callKey(terminalId, callId);
 export const waitMore = (terminalId: string, callId: string, now = Date.now()) => { waited.set(noticeKey(terminalId, callId), now + WAIT_MORE_MS); };
 export const noticeShown = (terminalId: string, item: RowItem, now: number) => item.state === 'starting' && item.notice === 'unconfirmed' && now >= (waited.get(noticeKey(terminalId, item.id)) ?? 0);
 // A starting call says 正在启动 until main marks its start unconfirmed (fifteen seconds without a confirmation); only then 启动中 · 未确认.
 // The member list and the Agent tab's model list both word a starting call by this one rule (the key; callers translate it).
 export const startingWord = (item: Pick<RowItem, 'notice'>) => item.notice === 'unconfirmed' ? '启动中 · 未确认' : '正在启动';
 
-// A terminal has one view beside its conversation, at any width: opening another sub-agent replaces it (and drops the feed kept for it).
+// A terminal has one background task view beside its conversation, at any width: opening another replaces it.
 export function openSplit(terminalId: string, callId: string) {
   if (isSplitOpen(splits, terminalId, callId)) return;
-  for (const replaced of splitsOf(splits, terminalId)) lastFeeds.delete(feedKey(terminalId, replaced.callId));
   publish([...splits.filter(item => item.terminalId !== terminalId), { terminalId, callId }]);
 }
 export function closeSplit(terminalId: string, callId: string) {
-  lastFeeds.delete(feedKey(terminalId, callId));
   publish(splits.filter(item => !same(item, terminalId, callId)));
 }
-// Terminals the workspace no longer has: their views close and the feeds kept for reopening are dropped.
+// Terminals the workspace no longer has: their views close and their card state goes.
 export function pruneSplits(live: ReadonlySet<string>) {
-  for (const key of lastFeeds.keys()) if (!live.has(JSON.parse(key)[0])) lastFeeds.delete(key);
   for (const key of [...waited.keys(), ...stopping.keys()]) if (!live.has(JSON.parse(key)[0])) { waited.delete(key); stopping.delete(key); }
   for (const key of [...finished]) if (!live.has(key)) finished.delete(key);
   if (splits.some(item => !live.has(item.terminalId))) publish(splits.filter(item => live.has(item.terminalId)));
@@ -146,68 +141,11 @@ export const getSplits = () => splits;
 export function subscribeSplits(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 export const useSplits = () => useSyncExternalStore(subscribeSplits, getSplits, getSplits);
 
-// ---- following one agent ------------------------------------------------------------------------------------------------------
-// ok: the agent's record as last read. gone: the main process no longer keeps it (the view keeps what it has and says so).
-// error: a read failed; the view keeps what it has and tries again at the next change.
-export type FeedState = { feed: SubagentFeed | null; status: 'loading' | 'ok' | 'gone' | 'error'; error: string | null };
-export const FEED_LOADING: FeedState = { feed: null, status: 'loading', error: null };
-const FEED_ERROR_WORDS: Record<string, string> = {
-  unavailable: '暂时读不到这个角色的对话记录。',
-  gone: '这个角色的记录已不可用。',
-};
-export const feedErrorText = (error: string | null, translate: (key: string) => string = value => value) =>
-  !error ? '' : FEED_ERROR_WORDS[error] ? translate(FEED_ERROR_WORDS[error]) : error;
-
-type FeedBridge = { subagentFeed(terminalId: string, callId: string): Promise<Result<SubagentFeed>>; onSubagentFeed(listener: (event: SubagentFeedEvent) => void): () => void };
-
-// Reads the feed now and again whenever the main process says it moved to a newer revision. Only one read is in flight; a change that
-// arrives meanwhile is read once it returns. A feed older than the one shown is ignored, and a gone feed ends the following.
-export function followFeed(bridge: FeedBridge, terminalId: string, callId: string, onState: (state: FeedState) => void) {
-  const key = feedKey(terminalId, callId), cached = lastFeeds.get(key) ?? null;
-  let state: FeedState = cached ? { feed: cached, status: 'ok', error: null } : FEED_LOADING;
-  let seen = cached?.revision ?? -1, wanted = seen, reading = false, stopped = false;
-  const show = (next: FeedState) => { state = next; if (!stopped) onState(next); };
-  const gone = () => state.status === 'gone';
-
-  async function read() {
-    if (reading || stopped || gone()) return;
-    reading = true;
-    try {
-      do {
-        const before = seen, result = await bridge.subagentFeed(terminalId, callId).catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
-        if (result.ok) {
-          if (result.value.revision >= seen) { seen = result.value.revision; lastFeeds.set(key, result.value); show({ feed: result.value, status: 'ok', error: null }); }
-        } else show({ feed: state.feed, status: result.error === 'gone' ? 'gone' : 'error', error: result.error === 'gone' ? null : result.error });
-        // Nothing newer came back: wait for the next change instead of asking again.
-        if (seen === before) wanted = seen;
-      } while (!stopped && !gone() && wanted > seen);
-    } finally { reading = false; }
-  }
-  const stopListening = bridge.onSubagentFeed((event: SubagentFeedEvent) => {
-    if (event.terminalId !== terminalId || event.callId !== callId || event.revision <= seen) return;
-    wanted = Math.max(wanted, event.revision);
-    void read();
-  });
-  onState(state);
-  void read();
-  return () => { stopped = true; stopListening(); };
-}
-
-// How many entries came after the last one the owner saw (the whole feed when that entry has scrolled out of it).
-// A word sent to a dispatched worker is delivered once its resumed transcript opens with 「业主插话：」 and the word; the same word sent twice
-// needs two such lines. A word relayed through the parent session leaves no trace in the worker's record, so it is never reported delivered.
-export function deliveredIds(entries: readonly { role: string; clientMessageId?: string; sender?: { kind: string } }[], sent: readonly { id: string; text: string; route: string }[]) {
-  const received = new Set(entries.filter(entry => entry.role === 'user' && entry.sender?.kind === 'owner').map(entry => entry.clientMessageId));
-  return new Set(sent.filter(item => item.route === 'dispatch' && received.has(item.id)).map(item => item.id));
-}
-
-export function unreadAfter(entries: readonly { id: string }[], lastSeenId: string | null) {
-  const index = lastSeenId === null ? -1 : entries.findIndex(entry => entry.id === lastSeenId);
-  return entries.length - 1 - index;
-}
-
-export function useSubagentFeed(terminalId: string, callId: string) {
-  const [state, setState] = useState<FeedState>(FEED_LOADING);
-  useEffect(() => followFeed(window.agentrix, terminalId, callId, setState), [terminalId, callId]);
-  return state;
-}
+// ---- a called model's row opens its member's window ---------------------------------------------------------------------------------
+// The Agent tab's model list and the narrow window's chip ask here; the member window belongs to the Agent sidebar, which listens for the
+// terminals of the project it shows (only the expanded project has the sidebar, as only the expanded project has the chip). `info` is the
+// team the row was drawn with (null without one), so the window names the same member; `trigger` takes focus back when it closes.
+export type CallOpenRequest = { row: CallRow; info: SeatsInfo | null; trigger: HTMLElement | null };
+const callListeners = new Set<(request: CallOpenRequest) => void>();
+export function onOpenCall(listener: (request: CallOpenRequest) => void) { callListeners.add(listener); return () => { callListeners.delete(listener); }; }
+export const openCall = (request: CallOpenRequest) => callListeners.forEach(listener => listener(request));

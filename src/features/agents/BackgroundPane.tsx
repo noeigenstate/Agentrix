@@ -31,6 +31,6 @@ export function BackgroundPane({ terminal, callId, onClose }: { terminal: Projec
       <div className="subagent-meta">{[t('后台任务'), running ? age : null].filter(Boolean).join(' · ')}</div>
     </header>
     <pre ref={body} className="subagent-background-tail" tabIndex={0} role="log" aria-live="off" aria-label={t('后台任务的输出，只读')}>{tail.length ? tail.join('\n') : t('还没有输出。')}</pre>
-    <div className="subagent-input"><p className="subagent-input-note">{t('后台任务的输出只读，这里不能向它发消息或停止它。')}</p></div>
+    <p className="subagent-note">{t('后台任务的输出只读，这里不能向它发消息或停止它。')}</p>
   </section>;
 }

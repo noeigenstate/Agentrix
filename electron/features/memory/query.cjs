@@ -3,8 +3,8 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { globRegExp } = require('../../boundaries.cjs');
-const { bytes, getRow, hasRunFacts, isCorruption, isStorageError, isUnavailable, posixPath, prefixBytes, projectPath, timelineId } = require('./db.cjs');
-const { runFactTypes } = require('./write.cjs');
+const { bytes, getRow, hasRunFacts, hasRunSteps, isCorruption, isStorageError, isUnavailable, posixPath, prefixBytes, projectPath, timelineId } = require('./db.cjs');
+const { readRunSteps, runFactTypes, runSteps } = require('./write.cjs');
 
 const RESPONSE_BYTES = 12 * 1024;
 const ENTRY_BYTES = 64 * 1024;
@@ -680,9 +680,49 @@ function listWorkerSessions(db, { agent } = {}) {
     .all(agent).map(row => row.provider_session_id);
 }
 
+const END_STATES = { exit: 'done', killed: 'stopped', superseded: 'stopped' };
+
+// What a finished run left: the files of its own diff and, per check command, whether its latest result passed.
+function runResult(db, runId) {
+  const edited = db.prepare("SELECT count(DISTINCT f.file_path) AS n FROM changes c JOIN change_files f ON f.change_id=c.id WHERE c.run_id=? AND c.change_kind='worker_diff'")
+    .get(runId).n;
+  const latest = db.prepare(`SELECT status FROM (SELECT status, row_number() OVER (PARTITION BY command ORDER BY recorded_at DESC, rowid DESC) AS n
+    FROM checks WHERE run_id=? AND status IN ('pass','fail','error')) WHERE n=1`).all(runId);
+  const passed = latest.filter(row => row.status === 'pass').length;
+  return { edited, checks: { passed, failed: latest.length - passed } };
+}
+
+// Why a run shows no steps: it predates keeping them in this database, or it has not started yet.
+function missingSteps(db, run, kept) {
+  const since = kept ? db.prepare('SELECT at FROM run_steps_since WHERE id=1').get()?.at : null;
+  if (run.origin_source !== 'live' || since == null || run.started_at < since) return 'not-kept';
+  return run.ended_at == null && run.confirmed_at == null ? 'not-started' : null;
+}
+
+// One run for the member window: its record, its steps and their progress, worked out by run-steps.mjs. Null for an unknown id.
+function runView(db, runId) {
+  if (typeof runId !== 'string' || !runId) return null;
+  const run = db.prepare('SELECT r.*, t.title, t.status AS task_status FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?').get(runId);
+  if (!run) return null;
+  const kept = hasRunSteps(db), steps = kept ? readRunSteps(db, runId) : [];
+  const head = kept ? db.prepare('SELECT revision, omitted FROM run_step_heads WHERE run_id=?').get(runId) : null;
+  const ended = run.ended_at != null;
+  const asking = steps.some(step => step.act === 'ask' && step.status === 'running');
+  const state = ended ? END_STATES[run.end_reason] ?? 'failed'
+    : run.confirmed_at == null ? 'starting' : asking || run.task_status === 'waiting' ? 'waiting' : 'running';
+  const result = ended ? runResult(db, runId) : null;
+  const { progressOf } = runSteps();
+  return {
+    runId, seat: run.seat, title: run.title, agent: run.agent, model: run.observed_model === 'unreported' ? run.requested_model : run.observed_model,
+    state, failure: state === 'failed' ? { reason: run.end_reason ?? 'unknown', detail: null } : null, startedAt: run.started_at, endedAt: run.ended_at,
+    steps, progress: progressOf(steps, { live: !ended, failed: state === 'failed' || state === 'stopped', result }), report: run.answer_text, result,
+    missing: steps.length ? null : missingSteps(db, run, kept), revision: head?.revision ?? 0, omitted: head?.omitted ?? 0,
+  };
+}
+
 const reads = {
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
-  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings,
+  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runView,
 };
 
 function createMemoryReader(db) {
@@ -697,4 +737,4 @@ function createMemoryReader(db) {
   }]));
 }
 
-module.exports = { createMemoryReader, codeFingerprint, formatBriefFailure, listRunFacts, listWorkerSessions };
+module.exports = { createMemoryReader, codeFingerprint, formatBriefFailure, listRunFacts, listWorkerSessions, runView };

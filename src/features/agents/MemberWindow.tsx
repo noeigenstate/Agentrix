@@ -1,0 +1,248 @@
+// A member's window, opened from its row in the directory or from the conversation: only the tasks it is doing now (a list only when there are
+// several, the one waiting for the owner first and chosen), each with its stages, counts and steps as they happen; an idle member shows one
+// sentence and its model. A finished run opened from the conversation stands alone, its report on top. A run that ends while the window is
+// open keeps its steps, its report or reason now on top, until the window closes. There is no message box: @ puts the member in the room's
+// composer. Esc, the close button or a click outside closes it, and focus returns to what opened it.
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { ArrowDown, At, CaretRight, Check, HourglassMedium, X } from '@phosphor-icons/react';
+import type { Project, ProjectTerminal, RunStep, RunView, SeatsInfo } from '../../shared/types';
+import { t } from '../../shared/i18n';
+import { elapsedClock } from '../../shared/elapsed-clock.ts';
+import { knownTime } from '../../shared/time.ts';
+import { callModelName } from '../../shared/call-model-name';
+import { agentIdForLabel } from '../../shared/agent-label.ts';
+import { roleIconOf } from '../../shared/routing-role-icons.ts';
+import { brandIconOf } from './AgentBrandIcon';
+import { failureWord } from './AgentCalls';
+import { agentOfModel } from './routing-seats.ts';
+import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
+import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
+import { WorkerTerminal } from './WorkerTerminal';
+import {
+  type MemberWindowRequest, type Missing, type TaskState, LOG_START, STATE_WORDS, atLogEnd, clockOf, countWords, isAwaitingRow, isLiveRow, isLiveState,
+  isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stepSections, stepText, taskKey, taskState, windowLayout,
+} from './member-window.ts';
+import { useRunView } from './useRunView.ts';
+import './member-window.css';
+
+const DOT: Record<TaskState, string> = { starting: 'is-starting', running: 'is-running', waiting: 'is-waiting', done: 'is-done', failed: 'is-failed', stopped: 'is-failed' };
+const FOCUSABLE = 'button:not(:disabled), [tabindex="0"]';
+
+// The member's live calls and those that ended while the window was open (each with the moment it was last seen live).
+function useMemberTasks(project: Project, info: SeatsInfo | null, seat: string) {
+  const { groups, recent } = projectCalls(callSources(project.terminals), [], Date.now());
+  const rows = groups.flatMap(group => group.rows), finished = recent.flatMap(entry => entry.call ? [entry.call] : []);
+  const member = directoryMembers({ roles: teamRoles(info), active: rows, finished, t, unread: () => false }).find(item => item.seat === seat) ?? null;
+  const live = member?.active.filter(isLiveRow) ?? [], seen = useRef(new Map<string, { row: CallRow; at: number }>());
+  const current = new Map([...rows, ...finished].map(row => [taskKey(row), row]));
+  // A kept task is read again from main's lists; one that left them (a clean end leaves after 3 s) is drawn as ended.
+  const kept = [...seen.current].filter(([key]) => !live.some(row => taskKey(row) === key))
+    .map(([key, { row, at }]) => { const now = current.get(key) ?? row; return isLiveRow(now) ? { ...now, item: { ...now.item, state: 'done' as const, endedAt: at } } : now; });
+  useEffect(() => { for (const row of live) seen.current.set(taskKey(row), { row, at: Date.now() }); });
+  return { member, live, kept };
+}
+
+export function MemberWindow({ project, lead, request, onClose, onMention }: {
+  project: Project; lead: ProjectTerminal | undefined; request: MemberWindowRequest; onClose: (refocus: boolean) => void; onMention: (seat: string) => void;
+}) {
+  const info = useDirectorySeats(project.id, lead?.id), { member, live, kept } = useMemberTasks(project, info, request.seat);
+  const [chosen, choose] = useState<string | null>(null);
+  const layout = windowLayout({ live, kept, runId: request.runId, chosen }), row = layout.selected;
+  const runId = layout.pinned ? layout.runId : row && runIdOf(row);
+  const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, row.item.awaiting ?? null, !!row.item.failure]) : '';
+  const read = useRunView(project.id, runId, stamp), view = read.view && !isRemote(read.view) ? read.view : null;
+  const state = taskState(row, view), moving = isLiveState(state) || layout.tasks.some(isLiveRow);
+  const clock = useClock(moving), now = moving ? clock : Date.now();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { box.current?.querySelector<HTMLButtonElement>('[data-close]')?.focus(); }, []);
+  useEffect(() => { if (member) markSeen(project.id, member); }, [project.id, member]);
+  const name = member?.name ?? view?.seat ?? request.seat, nameId = `member-window-${project.id}`;
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') { event.preventDefault(); onClose(true); return; }
+    if (event.key !== 'Tab') return;
+    const items = [...box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []], at = items.indexOf(document.activeElement as HTMLElement);
+    if (event.shiftKey && at <= 0) { event.preventDefault(); items.at(-1)?.focus(); } else if (!event.shiftKey && at === items.length - 1) { event.preventDefault(); items[0]?.focus(); }
+  };
+  const shown = row || layout.pinned;
+  return <div className="member-window-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
+    <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
+      <WindowHead id={nameId} name={name} seat={request.seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} live={live}
+        onMention={member && !member.temporary ? () => onMention(request.seat) : undefined} onClose={() => onClose(true)} />
+      {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} now={now} onPick={key => choose(key)} />}
+      <section className="member-window-main">
+        {shown ? <RunBody key={runId ?? (row ? taskKey(row) : 'none')} row={row} runId={runId} read={read} view={view} state={state} now={now}
+          pinned={layout.pinned} name={name} />
+          : <Idle model={seatModel(info, request.seat)} />}
+      </section>
+    </div>
+  </div>;
+}
+
+function avatarOf(seat: string, row: CallRow | null, info: SeatsInfo | null) {
+  const seatModelId = (info?.current ?? info?.effective)?.[seat]?.model;
+  const family = row ? agentIdForLabel(row.call.agent) : seatModelId ? agentOfModel(seatModelId) : undefined;
+  const Mark = family ? brandIconOf(family) : roleIconOf(seat);
+  return <Mark size={20} />;
+}
+
+function WindowHead({ id, name, seat, member, row, info, live, onMention, onClose }: {
+  id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; live: readonly CallRow[];
+  onMention?: () => void; onClose: () => void;
+}) {
+  const waiting = live.filter(isAwaitingRow).length, model = row ? [row.call.agent, callModelName(row.call), row.call.effort].filter(Boolean).join(' · ') : seatModel(info, seat);
+  const status = waiting ? 'is-waiting' : live.length ? 'is-running' : '';
+  const words = waiting ? waiting === live.length ? t('{count} 个等你确认', { count: waiting }) : t('{count} 个等你确认 · 共 {total} 个进行中', { count: waiting, total: live.length })
+    : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : live.length ? t(live[0].item.state === 'starting' ? '启动中' : '处理中') : t('待命');
+  const atLabel = t('在群聊里 @ {name}', { name });
+  return <header className="member-window-head">
+    <span className="member-window-avatar" aria-hidden="true">{avatarOf(seat, row, info)}<i className={`member-window-dot ${status}`} /></span>
+    <span className="member-window-who"><b id={id}>{name}</b>{model && <small>{model}</small>}</span>
+    <span className="member-window-status" title={member?.temporary ? t('临时') : undefined}><i className={`member-window-dot ${status}`} aria-hidden="true" />{words}</span>
+    <span className="member-window-actions">
+      {onMention && <button type="button" className="icon-button" aria-label={atLabel} title={t('在群聊里 @ 它')} onClick={onMention}><At size={16} /></button>}
+      <button type="button" className="icon-button" data-close aria-label={t('关闭 {name} 的窗口', { name })} title={t('关闭（Esc）')} onClick={onClose}><X size={16} /></button>
+    </span>
+  </header>;
+}
+
+const rowState = (row: CallRow) => taskState(row, null);
+const durationOf = (startedAt: number | null, endedAt: number | null, now: number) => {
+  const start = knownTime(startedAt);
+  return start === null ? null : elapsedClock(Math.max(0, (knownTime(endedAt) ?? now) - start));
+};
+
+function TaskList({ name, tasks, selected, now, onPick }: { name: string; tasks: readonly CallRow[]; selected: CallRow | null; now: number; onPick: (key: string) => void }) {
+  return <nav className="member-window-tasks" aria-label={t('{name} 正在做的任务', { name })}>
+    <h3>{t('正在做 ({count})', { count: tasks.filter(isLiveRow).length })}</h3>
+    <ul role="tablist" aria-orientation="vertical">{tasks.map(row => {
+      const state = rowState(row), time = durationOf(row.item.startedAt, row.item.endedAt, now);
+      return <li key={taskKey(row)} role="presentation">
+        <button type="button" role="tab" aria-selected={row === selected} className="member-window-task" title={row.item.title} onClick={() => onPick(taskKey(row))}>
+        <i className={`member-window-dot ${DOT[state]}`} aria-hidden="true" /><span className="member-window-task-title">{row.item.title}</span>{time && <time>{time}</time>}
+        <span className={`member-window-task-sub ${DOT[state]}`}>{t(STATE_WORDS[state])}</span>
+      </button></li>;
+    })}</ul>
+  </nav>;
+}
+
+function Idle({ model }: { model: string | null }) {
+  return <div className="member-window-idle"><b>{t('现在没有在做的任务')}</b>{model && <span>{t('模型 {model}', { model })}</span>}</div>;
+}
+
+// The run: title, state and time, its stages, 经过 and counts on top; the report (once it ended), then the steps by stretch, below.
+function RunBody({ row, runId, read, view, state, now, pinned, name }: {
+  row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; now: number; pinned: boolean; name: string;
+}) {
+  const title = row?.item.title ?? view?.title ?? '', live = isLiveState(state);
+  const time = durationOf(row?.item.startedAt ?? view?.startedAt ?? null, live ? null : view?.endedAt ?? row?.item.endedAt ?? null, now);
+  const missing: Missing | null = !runId ? 'helper' : isRemote(read.view) ? 'remote' : view?.missing ?? null;
+  const steps = view?.steps ?? [], progress = view?.progress;
+  return <>
+    <div className="member-window-top">
+      <div className="member-window-title"><h2 title={title}>{title}</h2>
+        <span className={`member-window-tag ${DOT[state]}`}>{t(STATE_WORDS[state])}{time && <time>{time}</time>}</span></div>
+      {pinned && <p className="member-window-sub">{t('从对话里打开的这一次任务')}</p>}
+      {progress && steps.length > 0 && <Stages progress={progress} />}
+      {progress && <p className="member-window-counts">{countWords(progress.counts, t).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}
+    </div>
+    <Log row={row} runId={runId} read={read} view={view} state={state} missing={missing} name={name} time={time} />
+  </>;
+}
+
+function Stages({ progress }: { progress: NonNullable<RunView['progress']> }) {
+  const marks = stageMarks(progress, t), route = routeOf(progress, t);
+  return <>
+    <ol className="member-window-stages" style={{ '--stages': marks.length } as CSSProperties} aria-label={t('经过的阶段')}>
+      {marks.map(mark => <li key={mark.phase} className={`is-${mark.state}`} aria-current={mark.state === 'now' ? 'step' : undefined}>
+        <i aria-hidden="true" /><span>{mark.word}</span><small>{mark.note}</small></li>)}
+    </ol>
+    {route && <p className="member-window-route">{t('经过')} {route.cut && '… › '}{route.parts.map((part, index) =>
+      <span key={index}>{index > 0 && ' › '}{part.current ? <b>{part.word}</b> : part.word}</span>)}</p>}
+  </>;
+}
+
+// What the finished run left: its reason (when it did not finish), its report and its counts with the time it took.
+function Report({ view, row, state, time }: { view: RunView | null; row: CallRow | null; state: TaskState; time: string | null }) {
+  const failure = row?.item.failure, reason = failure ? [failureWord(failure), failure.detail].filter(Boolean).join(' · ')
+    : view?.failure ? [view.failure.reason, view.failure.detail].filter(Boolean).join(' · ') : null;
+  if (isLiveState(state) || !reason && !view?.report) return null;
+  const bad = state !== 'done';
+  return <section className="member-window-report">
+    <h3>{t(bad ? '最终汇报 · 没做完' : '最终汇报')}</h3>
+    {reason && <p className="member-window-reason">{reason}</p>}
+    {view?.report && <p className="member-window-report-text">{view.report}</p>}
+    {time && <p className="member-window-facts">{t('用时 {time}', { time })}</p>}
+  </section>;
+}
+
+const MARKS: Record<ReturnType<typeof stepMark>, ReactNode> = {
+  run: <i className="member-window-dot is-running" />, ok: <Check size={12} />, bad: <X size={12} />, ask: <HourglassMedium size={12} />,
+  say: null, done: <i className="member-window-dot is-plain" />,
+};
+
+// The steps under their stretch titles, the worker's terminal when it waits for the owner, and the "N 个新步骤" button while scrolled up.
+function Log({ row, runId, read, view, state, missing, name, time }: {
+  row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; missing: Missing | null; name: string; time: string | null;
+}) {
+  const steps = view?.steps ?? [], log = useRef<HTMLDivElement>(null), seen = useRef<number | null>(null);
+  const [follow, setFollow] = useState(LOG_START), [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const live = isLiveState(state);
+  useLayoutEffect(() => {
+    const node = log.current, before = seen.current;
+    if (!node || !read.loaded) return;
+    seen.current = steps.length;
+    // First sight: a running task at its latest step, a finished one at its report.
+    if (before === null) { node.scrollTop = live ? node.scrollHeight : 0; return; }
+    // Once it ended the report on top stays in view: its last steps arrive without pulling the log down or counting as new.
+    if (!live) return;
+    if (follow.following && steps.length > before) node.scrollTop = node.scrollHeight;
+    setFollow(current => logAfterSteps(current, steps.length - before));
+  }, [steps.length, read.loaded]);
+  // A run that ends while it is shown: its report or reason, now at the top, comes into view; the steps stay below it.
+  const wasLive = useRef(live);
+  useLayoutEffect(() => {
+    if (wasLive.current && !live && log.current) { log.current.scrollTop = 0; setFollow(LOG_START); }
+    wasLive.current = live;
+  }, [live]);
+  const toEnd = () => { const node = log.current; if (node) node.scrollTop = node.scrollHeight; setFollow(LOG_START); };
+  const toggle = (id: string) => setOpen(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
+  const note = missing ? missingText(missing, t) : !read.loaded ? null : !view ? { title: t('读不到这次任务的过程'), detail: t('它的记录现在打不开，过一会儿再看。') }
+    : !steps.length && state === 'starting' ? missingText('not-started', t) : null;
+  const sections = view && steps.length ? stepSections(steps, view.progress, t) : [];
+  return <div className="member-window-body">
+    <div ref={log} className="member-window-log" tabIndex={0} role="log" aria-label={t('{title} 的处理过程', { title: row?.item.title ?? view?.title ?? name })}
+      onScroll={event => { const end = atLogEnd(event.currentTarget); setFollow(current => logScrolled(current, end)); }}>
+      <Report view={view} row={row} state={state} time={time} />
+      {note && <p className="member-window-quiet"><b>{note.title}</b>{note.detail}</p>}
+      {!live && sections.length > 0 && view?.report && <h3 className="member-window-stage">{t('处理过程')}</h3>}
+      {sections.map(section => <section key={section.key}>
+        {section.title && <h3 className="member-window-stage">{section.title}</h3>}
+        <ul className="member-window-steps">{section.steps.map(step => <StepRow key={step.id} step={step} open={open.has(step.id)} onToggle={() => toggle(step.id)} />)}</ul>
+      </section>)}
+      {row && runId && isAwaitingRow(row) && <Waiting row={row} name={name} />}
+    </div>
+    {follow.unread > 0 && <button type="button" className="button small member-window-jump" onClick={toEnd}><ArrowDown size={16} />{t('{count} 个新步骤', { count: follow.unread })}</button>}
+  </div>;
+}
+
+function StepRow({ step, open, onToggle }: { step: RunStep; open: boolean; onToggle: () => void }) {
+  const mark = stepMark(step), text = stepText(step, t), more = step.items.length > 0 || !!step.detail;
+  const face = <><span className={`member-window-mark is-${mark}`} aria-hidden="true">{MARKS[mark]}</span><span className="member-window-step-text">{text}</span>
+    <time>{clockOf(step.at)}</time><span className="member-window-caret" aria-hidden="true">{more && <CaretRight size={12} />}</span></>;
+  const className = `member-window-step is-${mark}`;
+  return <li>
+    {more ? <button type="button" className={className} aria-expanded={open} onClick={onToggle}>{face}</button> : <div className={className}>{face}</div>}
+    {more && open && <div className="member-window-detail">{step.detail && <code>{step.detail}</code>}{step.items.length > 0 && <p>{step.items.join(' · ')}</p>}</div>}
+  </li>;
+}
+
+// The question waits in the worker's own terminal: answered here, keys going to that terminal only.
+function Waiting({ row, name }: { row: CallRow; name: string }) {
+  const [error, setError] = useState<string | null>(null), [gone, setGone] = useState(false);
+  return <div className="member-window-wait">
+    <p><HourglassMedium size={16} aria-hidden="true" />{t('它在等你确认。点进下面它的终端回答。')}</p>
+    {gone ? <p className="member-window-quiet">{t('它的终端现在打不开。')}</p>
+      : <div className="member-window-term"><WorkerTerminal terminalId={row.terminalId} callId={row.item.id} name={name} onError={setError} onUnavailable={() => setGone(true)} /></div>}
+    {error && <p className="member-window-error" role="alert">{error}</p>}
+  </div>;
+}

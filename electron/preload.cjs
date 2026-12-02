@@ -160,10 +160,11 @@ contextBridge.exposeInMainWorld('agentrix', {
   terminalActions: id => ipcRenderer.invoke('terminal:actions', id),
   terminalConversation: id => ipcRenderer.invoke('terminal:conversation', id),
   terminalConversationPage: (id, request) => ipcRenderer.invoke('terminal:conversationPage', id, request),
-  subagentFeed: (terminalId, callId) => ipcRenderer.invoke('terminal:subagent-feed', terminalId, callId),
   callFile: (terminalId, callId, kind) => ipcRenderer.invoke('agents:callFile', terminalId, callId, kind)
     .then(result => result.ok ? result.value : { ok: false, code: 'refused' }),
-  onSubagentFeed: callback => listen('terminal:subagent-feed', callback),
+  // One run's record, steps and progress for the member window; null when it is unknown or cannot be read now.
+  runView: (projectId, runId) => ipcRenderer.invoke('memory:run-view', projectId, runId).then(result => result.ok ? result.value : null),
+  onRunSteps: callback => listen('run-steps:changed', callback),
   interveneAgent: (terminalId, callId, text) => ipcRenderer.invoke('agents:intervene', terminalId, callId, text),
   stopAgent: (terminalId, callId) => ipcRenderer.invoke('agents:stop', terminalId, callId),
   // A dispatched worker's hidden terminal (worker-terminals): its keys reach it only while it waits for the owner.

@@ -2,7 +2,7 @@
 // Pure: no files, no clock, no Electron. Main, the dispatch helper and the window share this one copy (code-standard 7).
 // Steps carry structure only (act, phase, counts, names); the window builds the sentences with its own words.
 
-export const PHASES = ['learn', 'research', 'edit', 'command', 'check', 'look', 'ask', 'report'];
+const PHASES = ['learn', 'research', 'edit', 'command', 'check', 'look', 'ask', 'report'];
 const PHASE_OF = { read: 'learn', search: 'learn', list: 'learn', web: 'research', edit: 'edit', run: 'command', check: 'check',
   look: 'look', ask: 'ask', report: 'report', tool: 'command', say: null };
 // Small acts in a row join one step; a command, a question, a message or a report always stands alone.
@@ -38,7 +38,7 @@ function settingsOf(options = {}) {
   const { redact, areaOf = parentName, limit = 300, textLimit = 240 } = options;
   // Redaction before the cut, so a secret is never left half visible; one line, within the limit.
   const shown = value => {
-    const line = redact(text(value)).replace(/\s+/g, ' ').trim();
+    const line = redact(text(value)).replace(/[\x00-\x1f\x7f\s]+/g, ' ').trim();
     return !line ? null : line.length <= textLimit ? line : `${line.slice(0, textLimit - 1)}…`;
   };
   return { shown, area: path => path ? shown(areaOf(path)) : null, limit, itemLimit: limit * 4 };
@@ -70,7 +70,7 @@ function actOf(kind, content, path) {
 }
 
 // Passed and failed counts from the summary at the end of a test run's output (node --test, vitest, jest, pytest, mocha).
-export function testCounts(output) {
+function testCounts(output) {
   const tail = text(output).slice(-4000);
   const last = pattern => { const all = [...tail.matchAll(pattern)]; return all.length ? Number(all.at(-1)[1]) : null; };
   // Capital "Tests" only: node's own "ℹ tests 12" line counts tests, not passes.
@@ -115,7 +115,7 @@ function itemOf(id, event, settings, current) {
   const input = inputOf(content), paths = pathsOf(event.kind, content, input);
   const found = actOf(event.kind, content, paths[0] || '');
   if (!found) return null;
-  const { act, phrase } = found, domain = act === 'web' ? domainOf(text(input.url)) : null;
+  const { act, phrase: rawPhrase } = found, phrase = settings.shown(rawPhrase), domain = act === 'web' ? domainOf(text(input.url)) : null;
   const check = act === 'check' ? checkOf(phrase, content.command, content.output, settings) : null;
   const status = statusOf(act, event.status, content.exitCode, check);
   const said = act === 'say' || act === 'report' ? text(content.text) || text(input.answer) || text(input.text) : '';
@@ -207,10 +207,10 @@ function bound(fold, settings) {
   return { ...fold, items, steps, starts, omitted, floor };
 }
 
-export const emptyFold = () => ({ steps: [], omitted: 0, items: [], starts: [], floor: null, ended: null });
+const emptyFold = () => ({ steps: [], omitted: 0, items: [], starts: [], floor: null, ended: null });
 
 // One event into the fold: a new fold, the given one untouched; the same event twice changes nothing.
-export function foldEvent(fold, event, options) {
+function foldEvent(fold, event, options) {
   const settings = settingsOf(options);
   const change = event?.type === 'item.upsert' ? upsert(fold, event, settings)
     : event?.type === 'run.awaiting' ? awaiting(fold, event)
@@ -220,11 +220,11 @@ export function foldEvent(fold, event, options) {
   return bound(regroup({ ...fold, ...next }, index), settings);
 }
 
-export const foldSteps = (events, options, fold = emptyFold()) => events.reduce((state, event) => foldEvent(state, event, options), fold);
+const foldSteps = (events, options, fold = emptyFold()) => events.reduce((state, event) => foldEvent(state, event, options), fold);
 
 // An AgentEvent as a step event (null for other types). A live one also says when it arrived, which orders the updates
 // of a translator that repeats an item's first time; a replayed one has only its recorded time.
-export function stepEvent(event) {
+function stepEvent(event) {
   if (event?.type !== 'item.upsert' || !event.itemId) return null;
   const { kind, status, content } = event.payload;
   return { type: 'item.upsert', itemId: event.itemId, at: event.occurredAtMs ?? event.receivedAtMs, kind, status, content,
@@ -233,7 +233,7 @@ export function stepEvent(event) {
 
 const ENTRY_TOOLS = { read: 'Read', search: 'Grep', web: 'WebSearch', agent: 'Agent', skill: 'Skill' };
 // The reading view's entries of an in-conversation sub-agent ({ id, at, role, text } or { role: 'tool', tool }) as steps.
-export function stepsFromEntries(entries, options) {
+function stepsFromEntries(entries, options) {
   const events = entries.flatMap(entry => {
     if (!entry?.id || !Number.isFinite(entry.at)) return [];
     const base = { type: 'item.upsert', itemId: entry.id, at: entry.at };
@@ -265,7 +265,7 @@ function countsOf(steps, result) {
 
 // Where a run stands: the phases it actually went through in first-seen order (report last), the current one, the
 // stretches in time order, and up to three counts. A live run with no report yet ends with the report as its goal.
-export function progressOf(steps, { live, failed, result = null }) {
+function progressOf(steps, { live, failed, result = null }) {
   const marks = new Map(), stretches = [];
   steps.forEach((step, index) => {
     const open = stretches.at(-1);
@@ -284,3 +284,5 @@ export function progressOf(steps, { live, failed, result = null }) {
   if (live && !marks.has('report')) phases.push({ phase: 'report', state: 'end', steps: 0, visits: 0 });
   return { phases, current, stretches, counts: countsOf(steps, result), latest: steps.at(-1)?.id ?? null };
 }
+
+export { PHASES, emptyFold, foldEvent, foldSteps, stepEvent, stepsFromEntries, testCounts, progressOf };

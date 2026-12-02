@@ -1,0 +1,195 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { assertLatency } = require('./helpers/latency-budget.cjs');
+const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
+const { openMemoryDb } = require('../electron/features/memory/db.cjs');
+const { createMemoryReader } = require('../electron/features/memory/query.cjs');
+const { appendRunSteps, createMemoryWriter } = require('../electron/features/memory/write.cjs');
+const { createMainMemory, registerMemoryIpc } = require('../electron/features/memory/ipc.cjs');
+const { foldSteps, progressOf } = require('../electron/features/run-steps/run-steps.mjs');
+const { stepRedactor } = require('../electron/features/run-steps/redact.cjs');
+
+function location(t) {
+  const base = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(base, 'agentrix-run-steps-'));
+  t.after(() => {
+    assert.equal(path.dirname(path.resolve(dir)), base);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  initMemoryTestGit(dir);
+  return { dir, filename: path.join(dir, 'memory.db') };
+}
+
+const T = Date.now() + 60_000;
+const options = { redact: stepRedactor({ homes: ['/home/someone'], users: ['someone'] }) };
+const upsert = (itemId, at, kind, status, content) => ({ type: 'item.upsert', itemId, at, kind, status, content });
+const events = [
+  upsert('r1', T + 1, 'tool', 'completed', { name: 'Read', input: { file_path: 'src/app/a.ts' } }),
+  upsert('r2', T + 2, 'tool', 'completed', { name: 'Read', input: { file_path: 'src/app/b.ts' } }),
+  upsert('e1', T + 3, 'file-change', 'completed', { changes: [{ path: 'src/app/a.ts' }] }),
+  upsert('c1', T + 4, 'command', 'completed', { command: 'node --test tests/a.test.cjs', phrase: '运行测试', exitCode: 0, output: '# pass 3\n# fail 0\n' }),
+];
+const step = (id, at, act, phase, extra = {}) => ({ id, at, endedAt: at, act, phase, status: 'done', count: 1, area: null, phrase: null, check: null,
+  items: [], said: null, detail: null, ...extra });
+
+function startRun(db, runId, { started = T, confirm = true, agent = 'codex' } = {}) {
+  const writer = createMemoryWriter(db, { spoolDir: null });
+  writer.createRun({ run_id: runId, title: 'Add the member window', description: 'Brief', agent, seat: 'frontend', requested_model: 'model-a', started_at: started });
+  if (confirm) writer.confirmRun(runId, { at: started + 1, model: 'model-b' });
+  return writer;
+}
+
+test('steps written then read after reopening give the same steps and progress, and a replay is an update, not a new row', t => {
+  const { filename } = location(t);
+  const { steps } = foldSteps(events, options);
+  const edited = { ...steps.at(-1), status: 'failed', check: { ...steps.at(-1).check, passed: 2, failed: 1 } }, expected = [...steps.slice(0, -1), edited];
+  let db = openMemoryDb(filename);
+  try {
+    startRun(db, 'run-a');
+    assert.deepEqual(appendRunSteps(db, 'run-a', steps), { revision: 1, current: 'check' });
+    assert.deepEqual(appendRunSteps(db, 'run-a', steps), { revision: 1, current: 'check' }, 'an unchanged replay keeps the revision');
+    assert.deepEqual(createMemoryWriter(db, { spoolDir: null }).appendRunSteps('run-a', [edited]), { revision: 2, current: 'check' });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM run_steps WHERE run_id='run-a'").get().n, steps.length);
+  } finally { db.close(); }
+  db = openMemoryDb(filename, { readOnly: true });
+  try {
+    const view = createMemoryReader(db).runView('run-a');
+    assert.deepEqual(view.steps, expected);
+    assert.deepEqual(view.progress, progressOf(expected, { live: true, failed: false, result: null }));
+    assert.deepEqual([view.runId, view.seat, view.title, view.agent, view.model, view.state, view.revision, view.missing, view.result],
+      ['run-a', 'frontend', 'Add the member window', 'codex', 'model-b', 'running', 2, null, null]);
+    assert.deepEqual(view.steps.map(item => [item.id, item.act, item.count]), [['r1', 'read', 2], ['e1', 'edit', 1], ['c1', 'check', 1]]);
+  } finally { db.close(); }
+});
+
+test('removed ids leave the run, and a database that cannot take a batch returns null while the role keeps going', t => {
+  const { filename } = location(t);
+  const db = openMemoryDb(filename);
+  try {
+    startRun(db, 'run-b');
+    appendRunSteps(db, 'run-b', [step('a', T + 1, 'read', 'learn'), step('b', T + 2, 'say', null, { said: 'Starting' })]);
+    assert.deepEqual(appendRunSteps(db, 'run-b', [], ['b']), { revision: 2, current: 'learn' });
+    assert.deepEqual(createMemoryReader(db).runView('run-b').steps.map(item => item.id), ['a']);
+    assert.throws(() => appendRunSteps(db, 'run-b', [{ ...step('c', T + 3, 'read', 'learn'), act: 'unknown' }]), { code: 'memory.invalid_input' });
+  } finally { db.close(); }
+  assert.equal(appendRunSteps(db, 'run-b', [step('d', T + 4, 'read', 'learn')]), null, 'a closed database');
+  assert.equal(createMemoryWriter(null, { spoolDir: null }).appendRunSteps('run-b', [step('d', T + 4, 'read', 'learn')]), null);
+});
+
+test('past 300 steps the earliest neighbouring learn steps merge into one; with none left the earliest go and are counted', t => {
+  const { filename } = location(t);
+  const db = openMemoryDb(filename);
+  try {
+    startRun(db, 'run-c');
+    const learn = Array.from({ length: 20 }, (_, index) => step('l' + index, T + index, 'read', 'learn', { area: 'area' + index, items: ['f' + index + '.ts'] }));
+    const runs = Array.from({ length: 285 }, (_, index) => step('c' + index, T + 100 + index, 'run', 'command', { status: 'ok', phrase: '运行命令' }));
+    appendRunSteps(db, 'run-c', [...learn, ...runs]);
+    let view = createMemoryReader(db).runView('run-c');
+    assert.equal(view.steps.length, 300);
+    assert.deepEqual([view.steps[0].id, view.steps[0].count, view.steps[0].area, view.steps[0].items.length, view.steps[1].id], ['l0', 6, null, 6, 'l6']);
+    appendRunSteps(db, 'run-c', [step('c285', T + 900, 'run', 'command', { status: 'ok' })]);
+    view = createMemoryReader(db).runView('run-c');
+    assert.deepEqual([view.steps.length, view.steps[0].count, view.steps[1].id, view.omitted], [300, 7, 'l7', 0]);
+
+    startRun(db, 'run-d');
+    appendRunSteps(db, 'run-d', Array.from({ length: 302 }, (_, index) => step('x' + index, T + index, 'run', 'command', { status: 'ok' })));
+    view = createMemoryReader(db).runView('run-d');
+    assert.deepEqual([view.steps.length, view.steps[0].id, view.omitted], [300, 'x2', 2]);
+  } finally { db.close(); }
+});
+
+test('a finished run counts edits and checks from its handback records; old, unstarted and unknown runs say why they have no steps', t => {
+  const { filename } = location(t);
+  const db = openMemoryDb(filename);
+  try {
+    const writer = startRun(db, 'run-e');
+    appendRunSteps(db, 'run-e', foldSteps(events, options).steps);
+    writer.finalizeRun({ run_id: 'run-e', reason: 'exit', answer_text: 'Done: the window opens.', ended_at: T + 10,
+      change: { change_kind: 'worker_diff', attribution_confidence: 'proven', files: [{ file_path: 'src/app/a.ts', op: 'M' }, { file_path: 'src/app/c.ts', op: 'A' }] },
+      checks: [{ command: 'node --test tests/a.test.cjs', status: 'pass' }, { command: 'npx tsc --noEmit', status: 'fail' }] });
+    const done = createMemoryReader(db).runView('run-e');
+    assert.deepEqual([done.state, done.report, done.endedAt, done.missing, done.progress.current], ['done', 'Done: the window opens.', T + 10, null, null]);
+    assert.deepEqual(done.result, { edited: 2, checks: { passed: 1, failed: 1 } });
+    assert.deepEqual(done.progress.counts.slice(0, 2), [{ key: 'edited', value: 2, failed: 0 }, { key: 'checks', value: 2, failed: 1 }]);
+    assert.ok(done.progress.phases.every(mark => mark.state === 'passed'));
+
+    const since = db.prepare('SELECT at FROM run_steps_since').get().at;
+    startRun(db, 'run-old', { started: since - 60_000 });
+    startRun(db, 'run-waiting', { confirm: false });
+    const failed = startRun(db, 'run-failed');
+    failed.finalizeRun({ run_id: 'run-failed', reason: 'error', ended_at: T + 20 });
+    const reader = createMemoryReader(db);
+    assert.equal(reader.runView('run-old').missing, 'not-kept');
+    assert.deepEqual([reader.runView('run-waiting').missing, reader.runView('run-waiting').state], ['not-started', 'starting']);
+    assert.deepEqual([reader.runView('run-failed').state, reader.runView('run-failed').failure, reader.runView('run-failed').missing],
+      ['failed', { reason: 'error', detail: null }, null]);
+    assert.equal(reader.runView('no-such-run'), null);
+  } finally { db.close(); }
+});
+
+test('a database from before steps were kept reads as not kept, then gains the tables in place on the next writable open', t => {
+  const { filename } = location(t);
+  let db = openMemoryDb(filename);
+  startRun(db, 'run-before', { started: Date.now() - 1000 });
+  db.exec('DROP TABLE run_steps; DROP TABLE run_step_heads; DROP TABLE run_steps_since');
+  db.close();
+  db = openMemoryDb(filename, { readOnly: true });
+  try {
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='run_steps'").get(), undefined);
+    assert.deepEqual([createMemoryReader(db).runView('run-before').missing, createMemoryReader(db).runView('run-before').steps], ['not-kept', []]);
+  } finally { db.close(); }
+  db = openMemoryDb(filename);
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5);
+    assert.equal(createMemoryReader(db).runView('run-before').missing, 'not-kept');
+    startRun(db, 'run-after', { started: Date.now() + 1000 });
+    assert.deepEqual(appendRunSteps(db, 'run-after', [step('a', T, 'read', 'learn')]), { revision: 1, current: 'learn' });
+    assert.equal(createMemoryReader(db).runView('run-after').steps.length, 1);
+  } finally { db.close(); }
+});
+
+test('step batches stay within the measured write budget', t => {
+  const { filename } = location(t);
+  const db = openMemoryDb(filename, { waitForLock: false });
+  try {
+    startRun(db, 'run-f');
+    const durations = [];
+    for (let batch = 0; batch < 40; batch++) {
+      const steps = Array.from({ length: 10 }, (_, index) => {
+        const at = T + batch * 10 + index;
+        return index % 3 ? step('s' + at, at, 'read', 'learn', { area: 'a' + index, items: ['f' + at + '.ts'] })
+          : step('s' + at, at, 'check', 'check', { status: 'ok', phrase: '运行测试', check: { key: '运行测试 a.test.cjs', passed: 3, failed: 0 } });
+      });
+      const before = performance.now();
+      assert.ok(appendRunSteps(db, 'run-f', steps));
+      durations.push(performance.now() - before);
+    }
+    const p95 = durations.sort((a, b) => a - b)[Math.ceil(durations.length * 0.95) - 1];
+    assertLatency(t, '40 batches of 10 steps up to and past the 300-step limit, P95', p95, 25);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM run_steps WHERE run_id='run-f'").get().n, 300);
+  } finally { db.close(); }
+});
+
+test('the window reads a run through the main memory host; an SSH project answers that its steps stay remote', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-run-view-')), cwd = path.join(root, 'workspace');
+  fs.mkdirSync(cwd);
+  initMemoryTestGit(cwd);
+  const memory = createMainMemory({ userData: root, report: () => {} });
+  t.after(async () => { await memory.flush(); fs.rmSync(root, { recursive: true, force: true }); });
+  const db = openMemoryDb(path.join(cwd, '.git', 'agentrix', 'memory.db'));
+  try {
+    startRun(db, 'run-g');
+    appendRunSteps(db, 'run-g', [step('a', T, 'read', 'learn')]);
+  } finally { db.close(); }
+  const projects = { local: { id: 'local', kind: 'local', path: cwd }, remote: { id: 'remote', kind: 'ssh', path: '/work', ssh: { host: 'host' } } };
+  const handlers = {};
+  registerMemoryIpc({ handle: (channel, fn) => { handlers[channel] = fn; }, findProject: id => projects[id], openProjectMemory: memory.openProjectMemory });
+  const read = handlers['memory:run-view'];
+  assert.deepEqual((await read('local', 'run-g')).steps.map(item => item.id), ['a']);
+  assert.equal(await read('local', 'no-such-run'), null);
+  assert.equal(await read('local', '../bad id'), null);
+  assert.deepEqual(await read('remote', 'run-h'), { runId: 'run-h', missing: 'remote' });
+});

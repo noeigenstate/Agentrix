@@ -55,7 +55,24 @@ const packaged = process.argv.includes('--packaged'), errors = [], checks = [], 
 let app, page, terminalId = project.id, failure;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals.find(terminal => terminal.id === terminalId);
 const write = data => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id: terminalId, data });
-const physicalRows = () => page.locator(`[data-terminal-id="${terminalId}"] .xterm-rows > div`).evaluateAll(nodes => nodes.map(node => node.textContent.replace(/\u00a0/g, ' ').trimEnd()));
+// While the live terminal popup is open, xterm draws there: its rows are what the owner sees.
+const popupRows = () => page.locator(`[data-terminal-popup-id="${terminalId}"] .xterm-rows > div`).evaluateAll(nodes => nodes.map(node => node.textContent.replace(/\u00a0/g, ' ').trimEnd()));
+// Under the conversation the covered screen stops drawing (reading.css), so its rows in view come from xterm's own buffer,
+// through the existing TerminalPane ref (as workspace-smoke reads it), without test APIs. Right wherever xterm is mounted.
+const bufferRows = () => page.locator(`[data-terminal-id="${terminalId}"] .terminal-split-body > .terminal-host`).evaluate(host => {
+  const key = Object.keys(host).find(key => key.startsWith('__reactFiber$'));
+  let terminal;
+  for (let fiber = host[key]; fiber && !terminal; fiber = fiber.return) {
+    for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+      const ref = hook.memoizedState?.current;
+      if (ref?.buffer?.active && typeof ref.resize === 'function') { terminal = ref; break; }
+    }
+  }
+  if (!terminal) throw new Error('TerminalPane xterm ref was not found');
+  const buffer = terminal.buffer.active, rows = [];
+  for (let index = buffer.viewportY; index < buffer.viewportY + terminal.rows; index++) rows.push(buffer.getLine(index)?.translateToString(true) ?? '');
+  return rows;
+});
 // xterm reports focus separately when the card switches views, and answers the CLI's cursor queries when the popup refits it.
 const writes = () => app.evaluate(() => globalThis.voicePastes.filter(item => !['\x1b[I', '\x1b[O'].includes(item.data) && !/^\x1b\[\d+;\d+R$/.test(item.data)));
 const resetWrites = () => app.evaluate(() => { globalThis.voicePastes = []; });
@@ -120,7 +137,7 @@ try {
   checks.push('Claude limits: the pane shows the replacement values from the Claude Code cache without /usage; older snapshots lose and background reads never rearm completion');
   // Draw the stand-in CLI's input; the popup shows its actual xterm output.
   const idle = "Clear-Host; Show-ReadingFixtureInput\r";
-  const renderIdle = async (label, agent = 'claude') => { await write(idle); await waitForFixtureIdle(physicalRows, label, agent); };
+  const renderIdle = async (label, agent = 'claude') => { await write(idle); await waitForFixtureIdle(bufferRows, label, agent); };
   await renderIdle('initial idle');
   // Leave the first plain shell selected before it becomes hidden, so header actions must choose the visible agent.
   await plain.locator('.xterm-helper-textarea').focus();
@@ -134,7 +151,7 @@ try {
   await showRaw(); await showReading();
   assert.equal(await plain.locator('.reading-view').count(), 0, 'header reading actions leave the hidden plain shell alone');
   assert.ok(await plain.locator('.xterm').evaluate(node => node === globalThis.readingPlainXterm), 'the hidden shell stays mounted');
-  await waitForFixtureIdle(physicalRows, 'overview idle');
+  await waitForFixtureIdle(bufferRows, 'overview idle');
   await terminal.locator('.xterm').evaluate(node => { globalThis.readingXterm = node; });
   const popup = terminal.locator('.reading-terminal-popup');
   const closePopup = async (backdrop = false) => {
@@ -155,8 +172,8 @@ try {
     const sent = await writes();
     assert.ok(sent.length > 0 && sent.every(item => item.id === terminalId), `${label}: command input targets only the visible agent terminal`);
     commandTargets.push({ label, terminalId, writes: sent });
-    await waitForFixtureIdle(physicalRows, label);
-    assert.ok((await physicalRows()).some(row => row.includes('CommandNotFoundException')), `${label}: the agent stand-in executes the slash command in its real PowerShell`);
+    await waitForFixtureIdle(popupRows, label);
+    assert.ok((await popupRows()).some(row => row.includes('CommandNotFoundException')), `${label}: the agent stand-in executes the slash command in its real PowerShell`);
     const hidden = (await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals.find(item => item.id === project.id);
     assert.equal(hidden.sessionId, plainSession, 'the hidden plain shell keeps its running session');
     assert.equal(hidden.cliActive, false, 'the separate plain shell never becomes the agent fixture');
@@ -233,17 +250,17 @@ try {
   await composer.fill('!echo reading-fixture'); await resetWrites(); await composer.press('Enter');
   await popup.waitFor();
   await waitFor(async () => (await writes()).some(item => item.data === '\r'), 'shell mode submitted');
-  await waitForFixtureIdle(physicalRows, 'shell output');
-  assert.ok((await physicalRows()).some(row => row.includes('reading-fixture')));
+  await waitForFixtureIdle(popupRows, 'shell output');
+  assert.ok((await popupRows()).some(row => row.includes('reading-fixture')));
   assert.deepEqual((await writes()).map(item => item.data), ['\x15', '!echo reading-fixture', '\r']);
   await closePopup();
   await renderIdle('shell result: input after popup resize');
   await composer.fill('!true'); await resetWrites(); await composer.press('Enter');
   await popup.waitFor();
   await waitFor(async () => (await writes()).some(item => item.data === '\r'), 'silent shell command submitted');
-  await waitForFixtureIdle(physicalRows, 'silent shell result');
+  await waitForFixtureIdle(popupRows, 'silent shell result');
   assert.deepEqual((await writes()).map(item => item.data), ['\x15', '!true', '\r']);
-  assert.ok((await physicalRows()).some(row => row.includes('(Bash completed with no output)')));
+  assert.ok((await popupRows()).some(row => row.includes('(Bash completed with no output)')));
   await page.keyboard.press('Escape');
   assert.equal(await popup.count(), 1, 'Escape belongs to the CLI and keeps the popup open');
   await closePopup(true);
@@ -254,7 +271,7 @@ try {
   await settled('external /status', '/status');
   assert.equal(await composer.inputValue(), 'keep this draft');
   await write("Clear-Host; Write-Host 'Settings'; Write-Host 'Esc to close'; Start-Sleep -Seconds 4\r");
-  await waitFor(async () => (await physicalRows()).some(row => row.trim() === 'Esc to close'), 'dialog remains in the CLI');
+  await waitFor(async () => (await bufferRows()).some(row => row.trim() === 'Esc to close'), 'dialog remains in the CLI');
   await resetWrites(); await popup.waitFor(); await page.keyboard.press('Enter');
   assert.equal(await composer.inputValue(), ''); assert.deepEqual(await writes(), []);
   assert.match(await terminal.locator('.reading-outbox').innerText(), /keep this draft/);
@@ -296,7 +313,7 @@ try {
   assert.equal(await terminal.locator('.reading-content .reading-status.is-working').count(), 1, 'the working line ends the conversation, not a corner');
   await page.screenshot({ path: path.join(output, 'working.png') });
   await waitFor(async () => {
-    const rows = await physicalRows();
+    const rows = await bufferRows();
     return hasCliInput('claude', rows, parseAgentScreen('claude', rows));
   }, 'working CLI still has its input');
   await waitFor(async () => await popup.count() === 0, 'working input releases the earlier automatic popup', 500);
@@ -467,7 +484,7 @@ try {
     // The stand-in's log says it ran the line; the screen says it too, once this frame is drawn and the typed command has scrolled away.
     // Either is enough: the log can lag or miss a line when the file is held, the screen is what the reading view reads.
     await waitFor(async () => (await enteredSince(before)).includes('submitted:' + drawn)
-      || (rows => rows.some(row => row.includes(frame)) && !rows.some(row => row.includes('Show-ReadingFixtureInput')))(await physicalRows()), 'the stand-in ran the busy frame');
+      || (rows => rows.some(row => row.includes(frame)) && !rows.some(row => row.includes('Show-ReadingFixtureInput')))(await bufferRows()), 'the stand-in ran the busy frame');
     await waitFor(async () => await terminal.locator('.reading-status.is-working').count() > 0, 'working status rendered for the send check');
     await waitFor(async () => await terminal.locator('button[title="中断（Esc）"]:not([disabled])').count() === 1, 'the working composer takes messages');
   };
@@ -483,7 +500,7 @@ try {
     assert.equal(found.text.hoverText.length > 0, true, `${label}: the full words show on hover`);
     if (found.buttons.length > 1) assert.ok(found.sameRow ? found.gapBetweenButtons === 8 : found.rowGap === 8, `${label}: the buttons are 8px apart (${found.gapBetweenButtons} / ${found.rowGap})`);
   };
-  const rowsInclude = async text => (await physicalRows()).some(row => row.includes(text));
+  const rowsInclude = async (text, readRows = bufferRows) => (await readRows()).some(row => row.includes(text));
   const layout = (root, names) => root.evaluate((node, labels) => {
     const box = rect => { const r = rect.getBoundingClientRect(); return { x: +r.left.toFixed(1), y: +r.top.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1) }; };
     const buttons = labels.map(label => {
@@ -667,12 +684,12 @@ try {
     const heldByChoice = `GUI_HELD_BY_CHOICE_${theme}`; mark = (await entered()).length;
     await write('Clear-Host; ' + permissionRows.map(row => "Write-Host '" + row.replace(/'/g, "''") + "'").join('; ') + '; $global:ReadingFixtureClearOnPrompt = $true; Start-Sleep -Seconds 4\r');
     await popup.waitFor();
-    await waitFor(async () => await rowsInclude('Do you want to create hello.txt?'), 'the confirmation is drawn in the terminal');
+    await waitFor(async () => await rowsInclude('Do you want to create hello.txt?', popupRows), 'the confirmation is drawn in the terminal');
     await composer.fill(heldByChoice); await resetWrites(); await composer.press('Enter');
     await outbox.waitFor();
     assert.match(await outbox.innerText(), new RegExp(heldByChoice));
     assert.deepEqual(await writes(), [], 'not one character reached the terminal while the choice was open');
-    assert.equal(await rowsInclude(heldByChoice), false);
+    assert.equal(await rowsInclude(heldByChoice, popupRows), false);
     await shot(name('d-choice-holds'));
     await write(idle);
     await popup.waitFor({ state: 'detached', timeout: 10000 });
@@ -713,7 +730,7 @@ try {
   failure = error;
   if (page && !page.isClosed()) {
     await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
-    await physicalRows().then(async rows => {
+    await bufferRows().then(async rows => {
       await fs.writeFile(path.join(output, 'failure-terminal.txt'), rows.join('\n'));
       // CI's screenshot artifact currently includes PNGs/results.json only; keep the physical evidence in its log too.
       console.error('Reading fixture terminal rows:', JSON.stringify(rows));

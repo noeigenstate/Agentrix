@@ -3,8 +3,15 @@ const { workerOf } = require('../cli-adapters/workers.cjs');
 const { createHash, createHmac, timingSafeEqual } = require('node:crypto');
 const path = require('node:path');
 const uuid = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
-const REFUSAL_LIMIT = 20;
+const REFUSAL_LIMIT = 20, STEP_LIMIT = 50, STEP_ITEMS_LIMIT = 20, STEP_COUNT_LIMIT = 50;
+const STEP_PHASE = Object.freeze({
+  read: 'learn', search: 'learn', list: 'learn', web: 'research', edit: 'edit',
+  run: 'command', check: 'check', look: 'look', say: null, report: 'report', tool: 'command',
+});
 const line = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value);
+const nullableLine = (value, limit) => value === null || line(value, limit);
+const stepText = (value, limit) => typeof value === 'string' && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value);
+const nullableCount = value => value === null || Number.isSafeInteger(value) && value >= 0;
 const number = value => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 const validSeat = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,23})?$/.test(value);
 const routing = value => line(value?.model, 160) && (value.effort === null || line(value.effort, 32)) && (value.fast === null || typeof value.fast === 'boolean');
@@ -133,6 +140,10 @@ function validDispatch(event) {
     && (event.at === undefined || Number.isSafeInteger(event.at) && event.at >= 0)
     && (event.reason === undefined || line(event.reason, 160));
   if (event.type === 'dispatch-account') return !!dispatchAccount(event);
+  if (event.type === 'dispatch-steps') {
+    return number(event.at) && Array.isArray(event.steps) && event.steps.length > 0 && event.steps.length <= STEP_LIMIT
+      && new Set(event.steps.map(step => step?.id)).size === event.steps.length && event.steps.every(validStep);
+  }
   if (!routing(event)) return false;
   if (event.type === 'dispatch-routing') return true;
   if (event.type === 'dispatch-start') return isDispatchAgent(event.agent) && ['执行', '调查', '审查', '圆桌'].includes(event.role) &&
@@ -169,14 +180,32 @@ const validRefusals = value => Array.isArray(value) && value.length <= REFUSAL_L
 // The role's own checks by result (finish_role verification), as the dashboard records them.
 const validChecks = value => object(value) && Object.keys(value).sort().join() === 'failed,passed,skipped'
   && Object.values(value).every(count => Number.isSafeInteger(count) && count >= 0);
+const validStepCheck = value => object(value) && Object.keys(value).length === 3 && stepText(value.key, 240)
+  && nullableCount(value.passed) && nullableCount(value.failed);
+function validStep(step) {
+  if (!object(step) || Object.keys(step).length !== 13 || !line(step.id, 200) || !number(step.at)) return false;
+  if (!Object.hasOwn(STEP_PHASE, step.act) || step.phase !== STEP_PHASE[step.act]) return false;
+  const statuses = step.act === 'run' || step.act === 'check' ? ['running', 'ok', 'failed', 'done'] : ['running', 'done', 'failed'];
+  if (!statuses.includes(step.status)) return false;
+  if (step.status === 'running' ? step.endedAt !== null : !number(step.endedAt) || step.endedAt < step.at) return false;
+  if (!Number.isSafeInteger(step.count) || step.count < 1 || step.count > STEP_COUNT_LIMIT) return false;
+  if (!nullableLine(step.area, 240) || !nullableLine(step.phrase, 240) || !nullableLine(step.said, 240) || !nullableLine(step.detail, 240)) return false;
+  if (step.act === 'check' ? !validStepCheck(step.check) : step.check !== null) return false;
+  return Array.isArray(step.items) && step.items.length <= STEP_ITEMS_LIMIT && step.items.every(item => line(item, 240));
+}
 
 // calls: the session's called models (AgentCalls), present whether or not an agent runs in that terminal.
-// observeAccount: takes a running Codex call's account report as a limits payload (dispatchAccount); it may decline it.
-function acceptDispatch(session, event, calls, observeAccount, admissionKey = session?.sessionKey) {
+// observe: handles a Codex call's account report (dispatch-account) or a running call's steps (dispatch-steps).
+function acceptDispatch(session, event, calls, observe, admissionKey = session?.sessionKey) {
   if (!session || event.sessionKey !== admissionKey || event.projectId !== session.terminalId) return false;
   if (event.type === 'dispatch-account') {
     const call = envelope(event) && calls?.byId(`dispatch:${event.id}`), payload = call?.sourceAgent === 'codex' && !call.done && dispatchAccount(event);
-    return !!payload && (observeAccount?.(payload) || false);
+    return !!payload && (observe?.(payload) || false);
+  }
+  if (event.type === 'dispatch-steps') {
+    if (!validDispatch(event)) return false;
+    const call = calls?.byId(`dispatch:${event.id}`);
+    return !!call?.dispatch && !call.done && (observe?.(event.steps, call, event) || false);
   }
   if (!validDispatch(event)) return false;
   const agent = isDispatchAgent(session.agent) ? session.agent : null;
@@ -364,6 +393,6 @@ function readLeadSeat(text) {
 }
 
 module.exports = {
-  REFUSAL_LIMIT, validRefusal, validRefusals, acceptDispatch, validDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
+  REFUSAL_LIMIT, validRefusal, validRefusals, validStep, acceptDispatch, validDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
   WIRE_FIELDS, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
 };

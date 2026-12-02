@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { MAX_FRAME, jsonFrames } = require('../../oversized-record.cjs');
 const { accountKey: processAccountKey } = require('./codex-account-usage.cjs');
 const { workerOf, brokerMethods } = require('../cli-adapters/workers.cjs');
+const { diagnosticLine } = require('./start-failure.cjs');
 
 /**
  * @typedef {{operation:'read'|'edit'|'command'|'network'|'other', toolName:string, cwd:string|null,
@@ -58,6 +59,19 @@ function frames(socket, receive, disconnected) {
     queue.push(line); bytes += size; flush();
   };
   return send;
+}
+
+// A failed request's code, and for run_failed one redacted line of why: without it a role that never started cannot be told apart.
+const REASON_LIMIT = 300;
+function failedResult(error) {
+  if (error?.message === 'control_unavailable') return { error: 'control_unavailable' };
+  const reason = diagnosticLine(error?.message, { limit: REASON_LIMIT });
+  return { error: 'run_failed', ...(reason && { reason }) };
+}
+// The helper's error for a failed result: the code stays the message's start, so a result without a reason reads as before.
+function resultError({ error, reason }) {
+  const line = error !== 'control_unavailable' ? diagnosticLine(reason, { limit: REASON_LIMIT }) : '';
+  return Object.assign(new Error(line ? `${error}: ${line}` : error), { code: error, ...(line && { reason: line }) });
 }
 
 const optional = (value, test) => value === undefined || test(value);
@@ -182,7 +196,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
             onControl(fn) { client.control = fn; return () => { if (client.control === fn) client.control = null; }; },
           });
           send({ type: 'result', requestId: value.requestId, ok: true, value: result });
-        } catch (error) { send({ type: 'result', requestId: value.requestId, ok: false, error: error.message === 'control_unavailable' ? 'control_unavailable' : 'run_failed' }); }
+        } catch (error) { send({ type: 'result', requestId: value.requestId, ok: false, ...failedResult(error) }); }
         finally { request.settled = true; if (broker) client.control = null; }
       }
     };
@@ -286,7 +300,7 @@ function connectDispatchControl({ address, runId, projectId, sessionKey, capabil
       else if (registered && value.type === 'result') {
         const task = pending.get(value.requestId); if (!task) return;
         pending.delete(value.requestId);
-        if (value.ok) task.resolve(value.value); else task.reject(new Error(value.error));
+        if (value.ok) task.resolve(value.value); else task.reject(resultError(value));
       }
     }, () => {
       clearTimeout(timer);

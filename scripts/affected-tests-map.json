@@ -594,12 +594,19 @@
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
       "digest": "b0a259eb8b93cb95c7228a14a0b3c6d9040b5bb6a172690ba46f568226ef3f9c"
     },
+    "electron/features/memory/write.cjs": {
+      "targets": [
+        "electron/features/run-steps/run-steps.mjs"
+      ],
+      "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
+      "digest": "133379a46c7623d417a49226b9a671278afa09e6564ef5269bed4ac470904c57"
+    },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "f505e77f1c2a370b5fb9373b14dda43e1dab14b0a7b65d2305b34436b41cd749"
+      "digest": "72dcfcd3537bb8236253568a82f7d8840a01d15b687563aad1c590d912707943"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -676,7 +683,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "60cae7158a2ce8d64dd93920a6d9d4ca1699861dfadaa44b61bc35f6442c9ba3",
+      "digest": "3721d242e89d9e1c842db197294aa5663e49e0a5f5d98c7c0468f4182ebf5f11",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -708,9 +715,11 @@
         "electron/features/cli-adapters/worker-git.cjs",
         "electron/features/agents/dispatch-memory.cjs",
         "electron/features/agents/lead-runs.cjs",
+        "electron/features/run-steps/run-steps.mjs",
+        "electron/features/run-steps/redact.cjs",
         "electron/command-phrase.cjs"
       ],
-      "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module and signed lead role manifest. The result companion is used only by an on-disk helper."
+      "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
       "digest": "c939137270b3474a1850a2f887f80b350d0896418fdb5750a2edf0ec1ae6ed59",
@@ -758,7 +767,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "electron/features/worker-terminals/worker-terminals.cjs": {
-      "digest": "f5f3ce64d5f19876c8dd697cad70679cfa02ee82457273229ebd3af16fe8e6d0",
+      "digest": "2cf4526bf4bed095edc19e7dc4d2403618633f2c212ff0117c619d5d145314aa",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
