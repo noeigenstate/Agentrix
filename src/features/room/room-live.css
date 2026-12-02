@@ -50,6 +50,8 @@
 .room-talk-line > :last-child { flex: 1 1 auto; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .room-talk-line > b { flex: none; font-weight: 600; color: var(--text-2); }
 .room-talk-list .is-quiet { color: var(--text-3); }
+/* A role's words open the message menu (引用 / 复制) from the keyboard as a reply does, with the standard focus ring. */
+:is(.room-question-body, .room-handback-summary, .room-talk-said):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .room-said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Markdown in a room item stays as compact as a short reply: small headings, tight paragraphs and lists, nothing wider than the card. */
 :is(.room-question-body, .room-handback-summary, .room-talk-line) .reading-markdown :is(p, ul, ol, pre, blockquote, table) { margin: 4px 0; }

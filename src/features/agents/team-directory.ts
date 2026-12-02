@@ -5,6 +5,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { SeatsInfo, TeamRole } from '../../shared/types';
 import { callModelName } from '../../shared/call-model-name';
+import { knownTime } from '../../shared/time.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { callSeatRole } from './routing-seats.ts';
 import { isSplitOpen, type CallRow, type SubagentSplit } from './subagent-splits.ts';
@@ -60,9 +61,9 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
   for (const row of finished) { const member = memberOf(row); member.finished ??= row; }
   for (const member of members.values()) {
     member.unread = !!member.finished && unread(member.seat, member.finished);
-    // A failure stays on the card until the owner looks at it.
-    const failed = !member.active.length && !!member.finished?.item.failure && member.unread;
-    member.status = member.active.some(isAwaiting) ? 'awaiting' : member.active.length ? 'working' : failed ? 'failed' : 'idle';
+    // A failure shows even beside parallel work: a live call that failed, or a finished one the owner has not looked at yet.
+    const failed = member.active.some(row => !!row.item.failure) || !!member.finished?.item.failure && member.unread;
+    member.status = member.active.some(isAwaiting) ? 'awaiting' : failed ? 'failed' : member.active.length ? 'working' : 'idle';
   }
   return [...members.values()].sort((a, b) => Number(a.temporary) - Number(b.temporary) || tierOf(a) - tierOf(b) || a.order - b.order);
 }
@@ -71,31 +72,26 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
 export function memberIndicator(member: Member, now: number): { kind: 'awaiting' | 'unread' | 'elapsed' | 'time' | 'none'; at?: number } {
   if (member.status === 'awaiting') return { kind: 'awaiting' };
   if (member.unread) return { kind: 'unread' };
-  const started = member.active.map(row => row.item.startedAt).filter((at): at is number => at != null);
-  if (member.active.length && started.length) return { kind: 'elapsed', at: now - Math.min(...started) };
-  const ended = member.finished?.item.endedAt;
-  return ended != null ? { kind: 'time', at: ended } : { kind: 'none' };
+  // The time belongs to the call the card's line names: how long it has run, or when it ended.
+  const row = leadingRow(member), started = knownTime(row?.item.startedAt), ended = knownTime(row?.item.endedAt) ?? knownTime(member.finished?.item.endedAt);
+  if (row && row.item.endedAt == null && started !== null) return { kind: 'elapsed', at: now - started };
+  return ended !== null ? { kind: 'time', at: ended } : { kind: 'none' };
 }
 
-// The newest call in progress, the one a card speaks for (the one waiting for the owner first).
-export const leadingRow = (member: Member) => member.active.find(isAwaiting) ?? member.active.at(-1) ?? null;
+// What the owner most needs to know about a call: waiting for them, then failed, then running, then still starting.
+const urgency = (row: CallRow) => isAwaiting(row) ? 4 : row.item.failure ? 3 : row.item.state === 'starting' ? 1 : row.item.endedAt == null ? 2 : 0;
+const before = (a: CallRow, b: CallRow) => urgency(a) - urgency(b) || (a.item.startedAt ?? -Infinity) - (b.item.startedAt ?? -Infinity);
+// The call a card speaks for: the most pressing one in progress (the newest of its kind), and a failure the owner has not seen ahead of
+// calls that are only running or starting. The order main lists calls in says nothing about which one matters.
+export function leadingRow(member: Member) {
+  const live = member.active.reduce<CallRow | null>((best, row) => !best || before(best, row) <= 0 ? row : best, null);
+  const unseenFailure = member.unread && member.finished?.item.failure ? member.finished : null;
+  return live && (urgency(live) >= 3 || !unseenFailure) ? live : unseenFailure ?? live;
+}
 // The call a card's 分屏 opens: the leading live call, else the last finished one, when its record can be read.
 export function splitRow(member: Member) {
   const row = leadingRow(member) ?? member.finished;
   return row?.item.viewable ? row : null;
-}
-
-// How long ago something happened, in the card's short words.
-export function ago(now: number, at: number, t: Translate) {
-  const ms = Math.max(0, now - at);
-  if (ms < 60_000) return t('刚刚');
-  if (ms < 3_600_000) return t('{count} 分钟前', { count: Math.floor(ms / 60_000) });
-  return t('{count} 小时前', { count: Math.floor(ms / 3_600_000) });
-}
-// When ago's words for `at` next change: the next whole minute of its age, from an hour on the next whole hour.
-export function agoChange(now: number, at: number) {
-  const ms = Math.max(0, now - at), step = ms < 3_600_000 ? 60_000 : 3_600_000;
-  return at + (Math.floor(ms / step) + 1) * step;
 }
 
 // The idle line's model: the seat's accepted model, shortened to its catalog label.
@@ -104,16 +100,17 @@ export function seatModel(info: SeatsInfo | null | undefined, seat: string) {
   return model ? modelLabel(info?.catalog ?? [], model) : null;
 }
 
-// The newest thing the room heard from a member, for the group chat's preview: a question for the owner, a handback or a failure.
-export function latestNews(members: readonly Member[], t: Translate): { at: number; text: string } | null {
+// The newest thing the room heard from a member, for the group chat's preview: a question for the owner, a handback or a failure. A question
+// whose start main does not know has no time and sorts as the oldest.
+export function latestNews(members: readonly Member[], t: Translate): { at: number | null; text: string } | null {
   const news = members.flatMap(member => {
-    const asking = member.active.find(isAwaiting), done = member.finished;
+    const asking = member.active.find(isAwaiting), done = member.finished, ended = knownTime(done?.item.endedAt);
     return [
-      asking && { at: asking.item.startedAt ?? 0, text: t('{role} 等你确认：{title}', { role: member.name, title: asking.item.title }) },
-      done?.item.endedAt != null && { at: done.item.endedAt, text: t(done.item.failure ? '{role} 出错：{title}' : '{role} 交回：{title}', { role: member.name, title: done.item.title }) },
-    ].filter((entry): entry is { at: number; text: string } => !!entry);
+      asking && { at: knownTime(asking.item.startedAt), text: t('{role} 等你确认：{title}', { role: member.name, title: asking.item.title }) },
+      done && ended !== null && { at: ended, text: t(done.item.failure ? '{role} 出错：{title}' : '{role} 交回：{title}', { role: member.name, title: done.item.title }) },
+    ].filter((entry): entry is { at: number | null; text: string } => !!entry);
   });
-  return news.sort((a, b) => b.at - a.at)[0] ?? null;
+  return news.sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity))[0] ?? null;
 }
 
 // ---- unread replies: this window's own marks, never the project's unread count ---------------------------------------------------------

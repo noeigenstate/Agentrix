@@ -96,7 +96,7 @@ async function verifyResult(t, f, answer, reason) {
     .map(({ payload }) => [payload.content.tool, payload.status]);
   const approvals = f.events.all.filter(event => event.type === 'request.resolved').map(event => event.payload);
   const diagnostic = JSON.stringify({ end, tools, approvals, written: fs.readdirSync(f.cwd) });
-  assert.equal(end?.reason, 'permission', diagnostic);
+  assert.equal(end?.reason, 'exit', diagnostic);
   assert.equal(end.refused.first.reason, reason, diagnostic);
   assert.deepEqual([end.model, end.effort, end.routing], [MODEL, EFFORT, 'ok']);
   assert.equal(end.result.source, 'finish-role');

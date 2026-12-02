@@ -196,7 +196,7 @@ test('an owner’s message to members still says whom it went to once it is in t
 
 test('the room asks for a page only when the view lets it: not while the conversation below has earlier pages, nor while one is on its way', () => {
   const asked = [], told = [], harness = hookHarness('src/features/room/RoomHistory.tsx', {
-    '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room }, './room.css': {},
+    '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room, ROOM_PAGE: 20 }, './room.css': {},
     './ConversationFeed': { ConversationDecorations: React.createContext(null), ConversationFeed: () => null },
     './feed-parts': { TimelineStep: () => null, UserImages: () => null }, './room-entries': entries,
     './useSeatNames.ts': { useTeam: () => team }, './i18n': i18n, './role-steps.ts': load('src/shared/role-steps.ts'),
@@ -223,7 +223,7 @@ test('the room asks for a page only when the view lets it: not while the convers
 test('at the end of the view the room asks its first page once and then waits for the button; scrolled up it asks page after page', () => {
   const asked = [], elements = node => Array.isArray(node) ? node.flatMap(elements) : React.isValidElement(node) ? [node, ...elements(node.props.children)] : [];
   const harness = hookHarness('src/features/room/RoomHistory.tsx', {
-    '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room }, './room.css': {},
+    '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room, ROOM_PAGE: 20 }, './room.css': {},
     './ConversationFeed': { ConversationDecorations: React.createContext(null), ConversationFeed: () => null },
     './feed-parts': { TimelineStep: () => null, UserImages: () => null }, './room-entries': entries,
     './useSeatNames.ts': { useTeam: () => team }, './i18n': i18n, './role-steps.ts': load('src/shared/role-steps.ts'), './room-shown': { showInHistory() {} },

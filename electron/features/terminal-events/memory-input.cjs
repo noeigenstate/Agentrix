@@ -8,7 +8,7 @@ const inputFields = source => ({ kind: kinds[source], speaker_kind: source });
 // Same transport list as prompt-queue.cjs's promptText; SDK input stays unproven here, never internal.
 const HUMAN_SOURCES = ['human', 'user', 'typed', 'queued', 'interactive', 'sdk'];
 const SCHEDULED_TAG = /^\s*<(?:scheduled-task|cron-trigger|scheduled-prompt|wake-up)\b/i;
-const CI_WATCH = /^\s*\[Agentrix\] CI watch /;
+const CI_WATCH = /^\s*(?:\[Agentrix notice [\da-f-]{36}\] )?\[Agentrix\] CI watch /;
 
 // Structured provenance of an input the CLI raised by itself: a timer or queued self-check, or an automatic continuation.
 function automaticKind(record) {

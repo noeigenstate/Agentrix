@@ -13,7 +13,9 @@ const DAY = 86_400_000, MIN_TASKS = 5, WEEKLY_AFTER_DAYS = 60, ROLLING_DAYS = 7;
 const OUTCOMES = ['passed', 'failed', 'untested', 'unfinished'];
 
 function outcomeOf(run) {
-  if (!['exit', 'permission'].includes(run.reason) || run.exitCode !== 0 || run.outOfScope > 0) return 'unfinished';
+  if (run.exitCode !== 0 || run.outOfScope > 0) return 'unfinished';
+  if (run.reason === 'permission' && !run.checks) return 'unfinished';
+  if (!['exit', 'permission'].includes(run.reason)) return 'unfinished';
   return run.checks?.failed > 0 ? 'failed' : run.checks?.passed > 0 ? 'passed' : 'untested';
 }
 

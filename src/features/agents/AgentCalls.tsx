@@ -16,7 +16,7 @@ import { wakeAt } from '../../shared/useNow.ts';
 import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
 import {
   type BackgroundRow, type CallRow, type CallSource, type RowState, backgroundCallId, backgroundEnd, callSources, isSplitOpen, noticeShown,
-  openSplit, projectCalls, hasWaitTimer, isFinishedOpen, recentChange, setStopState, stopState, toggleFinished, toggleSplit, useClock, useSplits,
+  openSplit, projectCalls, hasWaitTimer, isFinishedOpen, recentChange, setStopState, startingWord, stopState, toggleFinished, toggleSplit, useClock, useSplits,
   useUiVersion, waitMore
 } from './subagent-splits.ts';
 import './activity-pane.css';
@@ -62,9 +62,12 @@ export const CALL_STATES = {
   running: { word: '运行中', icon: <CircleNotch size={14} weight="bold" className="loading-spinner" aria-hidden="true" /> },
   reviewing: { word: '审核中', icon: <RecordDot size={14} aria-hidden="true" /> },
   done: { word: '已完成', icon: <CheckCircle size={14} weight="fill" aria-hidden="true" /> },
-  // A dispatched worker the dispatcher admitted but that has not confirmed it started; after 15 s its row carries a notice.
-  starting: { word: '启动中 · 未确认', icon: <Circle size={14} aria-hidden="true" /> },
+  // A dispatched worker the dispatcher admitted but that has not confirmed it started; a row words it by `stateWord`, and after 15 s it
+  // carries a notice.
+  starting: { word: '正在启动', icon: <Circle size={14} aria-hidden="true" /> },
 } as const;
+// A row's state word: a starting call by the member list's rule (未确认 only once main marked it), every other state by its table entry.
+const stateWord = (item: CallRow['item']) => item.state === 'starting' ? startingWord(item) : CALL_STATES[item.state as RowState].word;
 const AWAITING_WORD = '等待你确认';
 const awaitingIcon = <DotsThreeCircle size={14} aria-hidden="true" />;
 const MAX_CALL_ITEMS = 4;
@@ -93,13 +96,30 @@ export function TaskList({ rows, foldKey, label, children }: { rows: ReactNode[]
   </ul>;
 }
 
+function refusalWord(code?: string) {
+  switch (code) {
+    case 'outside_scope': return t('未完成：尝试修改范围外的文件');
+    case 'outside_worktree': return t('未完成：尝试修改项目外的文件');
+    case 'read_only': return t('未完成：只读角色尝试修改');
+    case 'git_forbidden': return t('未完成：尝试执行禁止的 Git 操作');
+    case 'commands_disabled': return t('未完成：此角色不能执行命令');
+    case 'unsupported_tool':
+    case 'unknown_tool': return t('未完成：使用了不允许的工具');
+    case 'invalid_path': return t('未完成：目标路径无效');
+    case 'invalid_command': return t('未完成：命令无法验证');
+    case 'approval_required':
+    case 'needs approval': return t('未完成：操作需要你确认');
+    default: return t('未完成：操作被拒绝');
+  }
+}
+
 // A dispatched worker that did not finish cleanly, in words in the state column (skills/agent-dispatch).
 export function failureWord(failure: NonNullable<AgentCall['items'][number]['failure']>) {
   if (failure.reason === 'unconfirmed') return t('未能启动');
   if (failure.reason === 'capacity') return t('模型满载');
   if (failure.reason === 'killed') return t('已停止');
   if (failure.reason === 'scope') return t('越界');
-  if (failure.reason === 'permission') return t('角色操作被拒绝');
+  if (failure.reason === 'permission') return refusalWord(failure.refusal);
   return failure.exitCode == null ? t('出错退出') : t('出错退出（代码 {code}）', { code: failure.exitCode });
 }
 
@@ -128,7 +148,7 @@ export function lateNotice(terminalId: string, callId: string, now: number) {
 export function callItem({ row, open, now, label }: { row: CallRow; open: ReturnType<typeof useSplits>; now: number; label: boolean }) {
   const { item, terminalId, number } = row;
   const state = item.state as RowState, awaiting = item.awaiting === 'owner' && state !== 'done';
-  const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? t(awaiting ? AWAITING_WORD : CALL_STATES[state].word), opened = isSplitOpen(open, terminalId, item.id);
+  const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? t(awaiting ? AWAITING_WORD : stateWord(item)), opened = isSplitOpen(open, terminalId, item.id);
   // A dispatched worker that runs other settings than the lead declared says so in its tooltip.
   const declared = item.declared && t('分派时声明 {model} · {effort} · {mode}', { model: modelName(item.declared.model), effort: item.declared.effort ?? t('未报告'), mode: item.declared.fast == null ? t('未报告') : t(item.declared.fast ? '快速' : '普通') });
   const outside = item.failure?.files?.length ? t('改了允许范围之外的文件：{files}', { files: item.failure.files.join('、') }) : null;
@@ -207,7 +227,7 @@ function teamCallState(item: CallRow['item']) {
   const { failure } = item;
   const state = failure ? (failure.reason === 'killed' ? 'stopped' : 'failed')
     : item.awaiting === 'owner' && item.state !== 'done' ? 'awaiting' : item.state;
-  const word = failure ? failureWord(failure) : t(state === 'awaiting' ? AWAITING_WORD : CALL_STATES[item.state].word);
+  const word = failure ? failureWord(failure) : t(state === 'awaiting' ? AWAITING_WORD : stateWord(item));
   const icon = state === 'awaiting' || state === 'failed' || state === 'stopped' ? TEAM_STATUS_ICONS[state] : CALL_STATES[state].icon;
   return { state, word, icon };
 }

@@ -66,7 +66,8 @@ test('stuck streaming and resize pin instantly; a scrolled-up reader stays and c
   h.node.scrollHeight = 1200; h.resize();
   assert.equal(h.node.scrollTop, 1000); h.frame();
   h.node.scrollHeight = 1400; h.render([...list, { id: 'new' }]);
-  assert.equal(h.node.scrollTop, 1200); h.frame();
+  assert.equal(h.node.scrollTop, 1000, 'a new entry measures nothing itself: its growth is pinned when the content resizes, before paint');
+  h.resize(); assert.equal(h.node.scrollTop, 1200); h.frame();
   h.handlers.wheel({ deltaY: -20 }); h.node.scrollTop = 300; h.handlers.scroll();
   const count = h.writes.length;
   h.node.scrollHeight = 1600;
@@ -236,6 +237,30 @@ test('child Markdown mutations and late image or file-card sizes compensate befo
   const released = h.node.scrollTop;
   h.grow(300); h.notify('MutationObserver'); h.notify('ResizeObserver'); h.render();
   assert.equal(h.node.scrollTop, released, 'user input releases observers and later layout compensation');
+});
+
+test('after a page lands, a commit registers only the entries it adds above the anchor, never the whole conversation again', t => {
+  const watched = [], previous = { resize: globalThis.ResizeObserver, mutation: globalThis.MutationObserver };
+  let mutated;
+  globalThis.ResizeObserver = class { observe(target) { watched.push(target); } disconnect() {} };
+  globalThis.MutationObserver = class { constructor(callback) { mutated = callback; } observe() {} disconnect() {} };
+  // An entry above the view ends above its top; the anchor is the first one that does not.
+  const entry = (name, position) => ({ name, nodeType: 1, matches: () => true, querySelectorAll: () => [], getBoundingClientRect: () => ({ top: -20, bottom: -1 }),
+    compareDocumentPosition: other => other.position < position ? 2 : 4, position });
+  const anchor = { ...entry('anchor', 10), isConnected: true, getBoundingClientRect: () => ({ top: 0, bottom: 30 }) };
+  let queries = 0;
+  const node = { name: 'scroll', scrollTop: 150, scrollHeight: 1000, firstElementChild: { name: 'content' }, getBoundingClientRect: () => ({ top: 0 }),
+    querySelectorAll: () => { queries++; return [entry('above', 9), anchor, entry('below', 11)]; },
+    scrollTo({ top }) { this.scrollTop = top; }, addEventListener() {}, removeEventListener() {} };
+  const h = hookHarness('src/features/reading/useVisibleTail.ts');
+  t.after(() => { h.dispose(); globalThis.ResizeObserver = previous.resize; globalThis.MutationObserver = previous.mutation; });
+  h.render('useVisibleTail', blocks(entries(100)), 'session', { current: node }, false, () => {}).result.showEarlier();
+  assert.deepEqual(watched.map(target => target.name), ['content', 'above', 'anchor', 'scroll'], 'the content, the prefix up to the anchor and the view, once');
+  const wrapper = { nodeType: 1, matches: () => false, querySelectorAll: () => [entry('new above', 1), entry('new below', 20)] };
+  mutated([{ addedNodes: [wrapper, { nodeType: 3 }] }, { addedNodes: [] }]);
+  mutated([{ addedNodes: [] }]);
+  assert.equal(queries, 2, 'the conversation is searched once to find the anchor and once to watch its prefix, and never per commit');
+  assert.deepEqual(watched.slice(4).map(target => target.name), ['new above'], 'a commit adds only what landed above the anchor');
 });
 
 test('a completed prepend releases both observers after the layout settles', t => {

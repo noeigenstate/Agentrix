@@ -511,11 +511,13 @@ function elapsedSeconds(run) {
   return Math.max(0, Math.round(elapsed / 1000));
 }
 
+const ownerCalled = run => runId(run.ownerMessageId);
+
 function summarize(run) {
   const title = Array.from(run.title);
   return { id: run.id, seat: run.seat, title: title.length <= SUMMARY_TITLE_LIMIT ? run.title : title.slice(0, SUMMARY_TITLE_LIMIT - 1).join('') + '…',
     state: run.end ? 'ended' : 'running', seconds: elapsedSeconds(run), ...(run.end && { reason: run.reason }),
-    ...(run.legacy && { legacy: true }),
+    ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
     ...(!run.end && run.ownerWait && { waiting: run.ownerWait }),
     ...(!run.end && run.ownerWait && run.menu && { menu: { id: run.menu.id, kind: run.menu.kind } }),
     ...(run.needsDecision && { needsDecision: true }), refusedCount: run.refusedCount ?? run.refused?.length ?? 0 };
@@ -562,6 +564,11 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     if (!run) throw new Error(`No role run ${id} in this conversation.`);
     return run;
   };
+  const controlled = id => {
+    const run = own(id);
+    if (ownerCalled(run)) throw new Error(`Role run ${id} was called by the owner directly; only read it.`);
+    return run;
+  };
   const seenOwnerWaits = new Map();
   const describe = run => {
     const end = run.endedAt ?? run.observedEndAt;
@@ -572,7 +579,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       refused: run.refused ?? [],
       ...(run.routing && { routing: run.routing }),
       ...(run.needsDecision && { needsDecision: true }),
-      ...(run.legacy && { legacy: true }),
+      ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
       ...(run.end ? { end: run.end, reason: run.reason }
         : { activity: run.activity ?? null, ...(run.ownerWait && { waiting: run.ownerWait }), ...(run.menu && { menu: run.menu }) }) };
   };
@@ -659,7 +666,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (typeof title !== 'string' || !title.trim()) throw new Error('A role needs a non-empty title.');
       const taskFlags = taskArguments(taskId, parentTaskId, dependsOn);
       const checkout = worktree === undefined ? undefined : await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
-      let waitingId;
+      let trackedId;
       try {
         const work = checkout?.cwd ?? (folder || cwd);
         const binding = { agent, allow, readOnly, cwd: work };
@@ -667,17 +674,21 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const briefFile = path.join(artifacts.folder, 'brief.md'), out = path.join(artifacts.folder, 'answer.md');
         fs.writeFileSync(briefFile, brief, { mode: 0o600 });
         const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
+        const register = (runId, extra) => {
+          trackedId = runId;
+          const run = Object.assign(runs.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, calledAt, observedStartAt: Date.now() }, extra);
+          runs.set(runId, run);
+          return run;
+        };
         const { events, timing } = await call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
           ...(small ? ['--small'] : []), ...taskFlags,
           ...worker.roleArgs(readOnly),
           '--cwd', work, '--brief', briefFile, '--out', out, ...allow.flatMap(glob => ['--allow', glob])], {
           roleArtifacts: artifacts,
+          beforeLaunch: async runId => { await registry?.save([register(runId)]); },
           onTiming: status => {
-            if (waitingId || !(status.waiting || status.ownerWait)) return;
-            waitingId = status.id;
-            const run = { id: waitingId, seat, title, out, artifacts, ...binding, calledAt, observedStartAt: Date.now(),
-              activity: status.waiting ? renderDispatchLine(status.waiting) : status.ownerWait, ownerWait: status.ownerWait };
-            runs.set(waitingId, run);
+            if (!(status.waiting || status.ownerWait) || runs.get(status.id)?.ownerWait) return;
+            const run = register(status.id, { activity: status.waiting ? renderDispatchLine(status.waiting) : status.ownerWait, ownerWait: status.ownerWait });
             void registry?.save([run]);
           },
         });
@@ -689,19 +700,17 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           throw new Error(failure ? renderDispatchLine(failure) : 'The role did not start.');
         }
         const runId = (started ?? pending).id, status = timing.get(runId);
-        const run = runs.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, calledAt, observedStartAt: Date.now() };
-        if (status?.routing) run.routing = status.routing;
-        Object.assign(run, { startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: status?.ownerWait ?? null, ownerWait: status?.ownerWait });
-        runs.set(runId, run);
+        const run = register(runId, { ...(status?.routing && { routing: status.routing }),
+          startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: status?.ownerWait ?? null, ownerWait: status?.ownerWait });
         await registry?.save([run]);
         lastRoleCwd = work;
         return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }),
           ...(permissionNotice && { readOnly, permissionNotice }),
           ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
       } catch (error) {
-        if (waitingId) {
-          runs.delete(waitingId);
-          await registry?.save([], waitingId);
+        if (trackedId) {
+          runs.delete(trackedId);
+          await registry?.save([], trackedId);
         }
         await checkout?.rollback().catch(() => {});
         throw error;
@@ -741,7 +750,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     async answer_role({ id, wait, choice }) {
       if (ssh) throw new Error('SSH roles have no interactive menu to answer.');
       if (registry) await registry.load();
-      const run = own(id);
+      const run = controlled(id);
       if (typeof wait !== 'string' || !/^[a-f\d-]{36}$/.test(wait)) throw new Error('A current menu wait id is required.');
       if (!(Number.isInteger(choice) && choice > 0) && !(typeof choice === 'string' && choice.length > 0 && choice.length <= 512)) {
         throw new Error('Choose a listed option number or exact label.');
@@ -762,12 +771,13 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const status = describe(run);
       const settled = run.end && !run.lost && (!registry || await registry.validate(run));
       const result = settled ? await readRoleResultFile(run.artifacts.folder, id) : null;
-      const answer = settled && !result ? await readRoleAnswer(run.out) : null;
+      const answer = settled && !result?.answer?.trim() ? await readRoleAnswer(run.out) : null;
       if (result || answer !== null) {
         run.answerRead = true;
         await stampRoleArtifacts(run.artifacts, 'read');
         await registry?.save([run]);
-        return { ...status, ...(result ? roleResultFields(result) : { answer }) };
+        const answerFile = answer?.trim() ? { answer, answerSource: 'answer-file' } : null;
+        return { ...status, ...(result ? { ...roleResultFields(result), ...answerFile } : { answer }) };
       }
       if (run.end) {
         const elapsed = now() - (run.endedAt ?? run.observedEndAt);
@@ -782,7 +792,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     },
     async stop_role({ id }) {
       if (registry) await registry.load();
-      const run = own(id);
+      const run = controlled(id);
       if (run.end) return describe(run);
       const { events } = await call(['stop', id, '--cwd', run.cwd]);
       await refresh([run]);

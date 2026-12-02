@@ -9,6 +9,8 @@ const { WorkspaceStore } = require('../electron/state.cjs');
 const { BETA_AGREEMENT_VERSION, UpdateManager } = require('../electron/updates.cjs');
 const { createIpcAdapter } = require('../electron/shared/ipc.cjs');
 const { registerUpdatesIpc } = require('../electron/features/updates/ipc.cjs');
+const { runningWork } = require('../electron/app/application-ipc.cjs');
+const { CancellationToken } = require('builder-util-runtime');
 
 function fixture(t, { supported = true, channel = 'stable', betaAgreement = null } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-update-ipc-'));
@@ -94,6 +96,79 @@ test('unsupported builds persist channel changes while remaining unavailable', a
   assert.equal(stable.value.status, 'unavailable');
   assert.equal(f.checks(), 0);
   assert.equal(f.states.at(-1).channel, 'stable');
+});
+
+// A downloaded update behind the real install handler, with the app's own count of what a restart would interrupt.
+async function installFixture(t, { sessions = new Map(), terminals = 0, native = {}, response = 0 } = {}) {
+  const updater = new EventEmitter(), installs = [], dialogs = [], handlers = new Map();
+  updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.3.27' }, cancellationToken: new CancellationToken() });
+  updater.downloadUpdate = () => new Promise(() => {}); // still downloading when the downloaded event arrives
+  updater.quitAndInstall = (...args) => installs.push(args);
+  const manager = new UpdateManager({ updater, version: '1.3.26' });
+  t.after(() => manager.dispose());
+  await manager.check();
+  updater.emit('update-downloaded', { version: '1.3.27' });
+  const store = { projects: [{ id: 'alpha', name: 'Alpha', terminals: [{ id: 'alpha-2' }] }, { id: 'beta', name: 'Beta', terminals: [] }] };
+  const host = { store, sessions, AgentCalls: { forTerminal: () => null }, nativeSessions: { snapshot: id => ({ state: native[id] ?? 'idle' }) } };
+  const webContents = { mainFrame: { url: 'agentrix://app/index.html' } };
+  const event = { sender: webContents, senderFrame: webContents.mainFrame };
+  const adapter = createIpcAdapter({ ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, getWindow: () => ({ webContents }), t: text => text });
+  let quitting = false;
+  registerUpdatesIpc({ ...adapter, updateManager: manager, updateSettings() {}, getWindow: () => null, t: translate, allowEditorClose: async () => true,
+    liveTerminalCount: () => terminals, runningWork: () => runningWork(host), setQuitting: value => { quitting = value; },
+    dialog: { showMessageBox: async (_window, options) => { dialogs.push(options); return { response }; } } });
+  return { manager, installs, dialogs, quitting: () => quitting, install: () => handlers.get('updates:install')(event) };
+}
+const translate = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+const working = count => ({ status: 'codex', calls: { openDispatch: () => ({ count }) } });
+
+test('with roles at work, install first asks; Later keeps the update installable, Update now installs', async t => {
+  const sessions = new Map([['alpha', working(2)], ['alpha-2', working(1)], ['beta', working(1)]]);
+  const later = await installFixture(t, { sessions, response: 0 });
+  assert.deepEqual(await later.install(), { ok: true, value: false });
+  assert.deepEqual(later.installs, []);
+  assert.equal(later.quitting(), false);
+  assert.equal(later.manager.canInstall(), true);
+  assert.equal(later.manager.getState().status, 'ready');
+  const [asked] = later.dialogs;
+  assert.deepEqual([asked.buttons, asked.defaultId, asked.cancelId], [['稍后', '现在更新'], 0, 0]);
+  assert.match(asked.detail, /^4 个角色正在做任务（“Alpha” 3 个、“Beta” 1 个）/);
+  assert.doesNotMatch(asked.detail, /alpha-2|dispatch|terminal|undefined/);
+  assert.deepEqual(await later.install(), { ok: true, value: false }, 'a second click asks again');
+  assert.equal(later.dialogs.length, 2);
+  const now = await installFixture(t, { sessions, response: 1 });
+  assert.deepEqual(await now.install(), { ok: true, value: true });
+  assert.deepEqual(now.installs, [[true, true]]);
+  assert.equal(now.quitting(), true);
+});
+
+test('with assistants answering, terminal or native, install asks the same way and names their projects', async t => {
+  const sessions = new Map([
+    ['alpha', { status: 'codex', cliActive: true, codexActivity: 'working' }],
+    ['alpha-2', { status: 'codex', cliActive: true, nativeStructured: true }],
+    ['beta', { status: 'codex', cliActive: true, nativeStructured: true }],
+  ]);
+  const later = await installFixture(t, { sessions, native: { 'alpha-2': 'running', beta: 'idle' } });
+  assert.deepEqual(await later.install(), { ok: true, value: false });
+  assert.deepEqual(later.installs, []);
+  assert.equal(later.manager.canInstall(), true);
+  assert.match(later.dialogs[0].detail, /^2 个助手正在回答（“Alpha” 2 个），重启会打断回答。/);
+  assert.doesNotMatch(later.dialogs[0].detail, /Beta|角色/);
+  const now = await installFixture(t, { sessions, native: { beta: 'waiting' }, response: 1 });
+  assert.deepEqual(await now.install(), { ok: true, value: true });
+  assert.match(now.dialogs[0].detail, /^2 个助手正在回答（“Alpha” 1 个、“Beta” 1 个）/);
+  assert.deepEqual(now.installs, [[true, true]]);
+});
+
+test('with nothing running and no open terminal, install asks nothing; idle terminals keep the terminal question', async t => {
+  const sessions = new Map([['alpha', { status: 'codex', cliActive: true, codexActivity: 'complete' }], ['beta', { status: 'exited', ...working(0) }]]);
+  const idle = await installFixture(t, { sessions });
+  assert.deepEqual(await idle.install(), { ok: true, value: true });
+  assert.deepEqual([idle.dialogs, idle.installs], [[], [[true, true]]]);
+  const open = await installFixture(t, { sessions, terminals: 2 });
+  assert.deepEqual(await open.install(), { ok: true, value: false });
+  assert.equal(open.dialogs[0].message, '重启会关闭 2 个终端');
+  assert.deepEqual(open.installs, []);
 });
 
 test('preload forwards both set-channel arguments and returns the original IPC result', async () => {

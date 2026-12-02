@@ -1,7 +1,7 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createRpc } = require('../../shared/stdio-rpc.cjs');
+const { createRpc, SILENCE_DEADLINE } = require('../../shared/stdio-rpc.cjs');
 const { workerLocalModel: localModel, workerModelKey, ROLE_MCP_TOOLS } = require('../cli-adapters/workers.cjs');
 const { stopProcess } = require('../codex-app-server/index.cjs');
 const { cliEnvironment, supportedExecutable } = require('./locator.cjs');
@@ -13,30 +13,17 @@ const errorWithCode = (code, message = code) => Object.assign(new Error(message)
 const config = (options, id) => Array.isArray(options) ? options.find(option => option?.id === id) : undefined;
 const TRANSPORT = 'agy-acp';
 const modelKey = model => model ? workerModelKey(model, 'agy') : null;
-// agy answers its first session call only once its backend has started and signed in (about five seconds for agy 1.5.21 before
-// any reply, more on a slow network), and session/load first replays the whole conversation as notifications. Those calls fail
-// after a silence of the process, not after the short deadline of a control call; OPEN_LIMIT_MS bounds a replay that never ends.
-const SILENCE_MS = 30000;
-const OPEN_LIMIT_MS = 5 * 60000;
-
 function profileOf(dataDir, env) {
   const root = dataDir || env.AGENTRIX_DATA_DIR;
   if (!root) throw errorWithCode('agy_data_dir_required');
   return path.resolve(root, 'agy', 'role');
 }
 
-// A request answered after agy's backend is up: any message from the process restarts its silence deadline.
-function backendRequest(rpc, listeners, silenceMs, method, params) {
-  return new Promise((resolve, reject) => {
-    let timer;
-    const heard = () => { clearTimeout(timer); timer = setTimeout(() => reject(errorWithCode('rpc_timeout')), silenceMs); };
-    listeners.add(heard); heard();
-    rpc.request(method, params, OPEN_LIMIT_MS).then(resolve, reject).finally(() => { clearTimeout(timer); listeners.delete(heard); });
-  });
-}
-
+// agy answers its first session call only once its backend has started and signed in (about five seconds for agy 1.5.21 before
+// any reply, more on a slow network), and session/load first replays the whole conversation as notifications. Those calls
+// (backendRequest) use the shared silence deadline, not the short deadline of a control call.
 function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopProcess, onTreeStopFailure, launchRemote,
-  silenceMs = SILENCE_MS } = {}) {
+  silenceMs = SILENCE_DEADLINE.silenceMs } = {}) {
   async function launchLocal({ profile, cwd, env = process.env, checkOpen }) {
     const file = await resolveExecutable(env);
     if (!file) throw errorWithCode('agy_cli_required');
@@ -49,10 +36,8 @@ function createConnection({ spawnProcess = spawn, resolveExecutable = supportedE
   return async ({ spec, purpose, signal, rpcTimeoutMs, onRequest, onNotification, onDisconnect, onDropped, ...local }) => {
     const remote = spec?.kind === 'ssh';
     const launched = remote ? await launchRemote(spec, { signal, readOnly: purpose !== 'session', purpose }) : await launchLocal(local);
-    const { child } = launched, listeners = new Set();
-    const alive = handler => (...args) => { for (const heard of listeners) heard(); return handler?.(...args); };
-    const rpc = createRpc(child, { jsonrpc: true, timeout: rpcTimeoutMs, onRequest: alive(onRequest), onNotification: alive(onNotification),
-      onDisconnect, onDropped: alive(onDropped),
+    const { child } = launched;
+    const rpc = createRpc(child, { jsonrpc: true, timeout: rpcTimeoutMs, onRequest, onNotification, onDisconnect, onDropped,
       errorDetails: error => error.code === -32000 && /auth|log.?in|sign.?in/i.test(error.message || '') ? { code: 'agy_auth_required' } : {} });
     const stopProcess = async () => {
       rpc.close();
@@ -71,7 +56,7 @@ function createConnection({ spawnProcess = spawn, resolveExecutable = supportedE
     }
     let stop;
     return { ...launched, rpc, pid: child.pid, close: () => stop ??= Promise.resolve().then(stopProcess),
-      backendRequest: (method, params) => backendRequest(rpc, listeners, silenceMs, method, params) };
+      backendRequest: (method, params) => rpc.request(method, params, { ...SILENCE_DEADLINE, silenceMs }) };
   };
 }
 

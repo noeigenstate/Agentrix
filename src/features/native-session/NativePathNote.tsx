@@ -6,7 +6,7 @@
 import { Info, X } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { t } from '../../shared/i18n';
-import { dismissNote, dismissSwitchNote, resolveSwitch, terminalSwitch, useNativeEntries, useSwitchNoteShown } from './native-store.ts';
+import { dismissNote, dismissSwitchNote, resolveSwitch, terminalSwitch, useNativeEntry, useSwitchNoteShown } from './native-store.ts';
 import { isCrossCliSwitch, messageText, reasonWords, switchLine, switchNote, switchTargetWord } from './native-words';
 import { copyNativeText, nativeBridge, type SwitchState } from './native-bridge.ts';
 import { asksChoice, SwitchLine, SwitchQuestion } from './SwitchNotice';
@@ -21,7 +21,7 @@ const movedWords = (reason: string | null) => { const words = reasonWords(reason
 export function NativePathNote({ terminalId, terminalActive = true, switchState = null, sessionId = null }: {
   terminalId: string; terminalActive?: boolean; switchState?: SwitchState | null; sessionId?: string | null;
 }) {
-  const entry = useNativeEntries().get(terminalId), state = resolveSwitch(switchState, entry), shown = useSwitchNoteShown(terminalId, state), told = state && shown && switchNote(state);
+  const entry = useNativeEntry(terminalId), state = resolveSwitch(switchState, entry), shown = useSwitchNoteShown(terminalId, state), told = state && shown && switchNote(state);
   const path = terminalActive && !isCrossCliSwitch(state) ? terminalSwitch(entry) : null, moving = terminalActive ? state : null;
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<string | null>(null);

@@ -58,7 +58,7 @@ export type AgentCall = {
   // A dispatched worker that ended badly or never confirmed (skills/agent-dispatch): shown in words instead of a plain state.
   failure?: { reason: 'unconfirmed' | 'capacity' | 'killed' | 'error' | 'scope' | 'permission'; exitCode: number | null;
     // scope: files the worker changed outside the paths it was allowed (skills/agent-dispatch, --allow).
-    files?: string[] } | null;
+    files?: string[]; refusal?: string; detail?: string } | null;
   declared?: { model: string; effort: string | null; fast: boolean | null }; }[] };
 export type CallFileResult =
   | { ok: true; text: string; truncated: boolean }
@@ -184,7 +184,7 @@ type AgentActionKind = 'edit' | 'command' | 'read' | 'search' | 'web' | 'skill' 
 // role: a conductor role or project record call and the arguments it named, where its source gave them (src/shared/role-steps.ts).
 export type AgentActionBrief = { kind: AgentActionKind; tool: string; target: string; detail: string; done: boolean; failed?: boolean; output?: string;
   phrase?: string; object?: string; written?: string[]; role?: RoleCall };
-export type MainAgentTurn = { state: Project['codexActivity']; updatedAt: number; background: { text: string; summary: string; count: number; at: number } | null };
+export type MainAgentTurn = { state: Project['codexActivity']; updatedAt: number | null; background: { text: string; summary: string; count: number; at: number } | null };
 // state: delivered — the CLI has it and reads it at its next pause; queued — Agentrix still holds it, so it goes when the turn ends.
 export type PendingPrompt = { id: string; text: string; summary: string; state: 'queued' | 'delivered' | 'working'; at: number };
 export type AgentAction = AgentActionBrief & { id: string; at: number; description: string; failed: boolean; server?: string; files?: { path: string; change: 'add' | 'update' | 'delete' | 'write' }[] };

@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone } from '@phosphor-icons/react';
-import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice, Settings } from '../../shared/types';
-import { nativeTells, useNativeEntries } from '../native-session/native-store.ts';
+import type { AgentsState, Project, Result, RolePermissionsNotice, Settings } from '../../shared/types';
+import { nativeTells, useNativeValue } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
 import { terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
 import { setActiveTerminal, useActiveTerminal } from '../terminal/active-terminal';
@@ -75,7 +75,6 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [imageOpen, setImageOpen] = useState(false);
-  const natives = useNativeEntries();
   const menu = useRef<HTMLDivElement>(null);
   const activeTerminalId = useActiveTerminal(project.id);
   const terminals = visibleTerminals(project.terminals, focused);
@@ -127,8 +126,10 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
   }, [menuOpen, showHeaderActions]);
   const action = (callback: () => void) => { setMenuOpen(false); callback(); };
   // A sentence a pane already tells is not said again under the card: its native view's, or why main holds no session on it, which its conversation says.
-  const tells = (terminal: ProjectTerminal, text: string) => nativeTells(natives.get(terminal.id), text)
-    || (!terminal.sessionId && !terminal.nativeRuntimeSessionId && !terminal.ownerShell && terminal.error === text);
+  // Only that yes or no is read from the native sessions, so their news renders the card only when it changes the answer.
+  const error = project.error;
+  const nativeTold = useNativeValue(all => !!error && project.terminals.some(terminal => nativeTells(all.get(terminal.id), error)));
+  const told = nativeTold || project.terminals.some(terminal => !terminal.sessionId && !terminal.nativeRuntimeSessionId && !terminal.ownerShell && terminal.error === error);
   const showActivity = focused && activityOpen;
   const recording = useVoice().recording === currentTerminal?.id;
   return <article
@@ -182,7 +183,7 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
       onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} />
     {showActivity && <ActivityPane terminal={currentTerminal} terminals={project.terminals} projectId={project.id}
       installations={project.kind === 'ssh' ? undefined : installations} />}
-    {project.error && !project.terminals.some(terminal => tells(terminal, project.error!)) && <div className="panel-error"><Info size={13} /><span>{t(project.error)}</span></div>}
+    {error && !told && <div className="panel-error"><Info size={13} /><span>{t(error)}</span></div>}
   </article>;
 }
 

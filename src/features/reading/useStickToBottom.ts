@@ -144,11 +144,13 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     };
   }, [container, content, conversation, pin, update]);
 
+  // What grows after the first layout is pinned by the ResizeObserver before paint; only the first layout of a conversation's entries pins here,
+  // before it is revealed, so a change to the list never forces a layout of its own.
   useLayoutEffect(() => {
-    const arrived = countNewEntries(seen.current, entries);
+    const first = !seen.current.size, arrived = countNewEntries(seen.current, entries);
     seen.current = new Set(entries.map(entry => entry.id));
     if (!current.current.stuck && arrived) update({ stuck: false, unseen: current.current.unseen + arrived });
-    pin();
+    if (first) pin();
     if (entries.length) setReadyFor(() => conversation);
     else setReadyFor(null);
   }, [entries, conversation, pin, update]);

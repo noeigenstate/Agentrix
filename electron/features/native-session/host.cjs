@@ -2,7 +2,7 @@ const { remoteGuide } = require('../routing/store.cjs');
 const { canLead, support } = require('../cli-adapters/capabilities.mjs');
 const { adapters, adapterOf } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
-const { isLeadRun, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
+const { isLeadRun, isLeadRunRead, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 
 function rememberRoleInput(inputs, s, clientMessageId, release) {
@@ -33,9 +33,10 @@ function settleRoleInput(pending, { type, payload }) {
 const noticeKeyOf = ({ event, waiting, system }) => system ? { id: system.key, kind: 'system' }
   : waiting ? { id: event.id, kind: 'waiting', sequence: event.ownerWaitSequence } : { id: event.id, kind: 'finished' };
 const noticeText = ({ event, waiting, system }) => system ? system.text : waiting ? roleWaitText(event) : roleEndText(event);
+const noticeName = ({ id, kind, sequence }) => `${kind}:${id}:${sequence ?? ''}`;
 
 function createRoleDelivery(deps) {
-  const ends = new Map(), waits = new Map(), systems = new Map(), inputs = new WeakMap();
+  const ends = new Map(), waits = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap();
   const switching = id => {
     const change = deps.nativeSessions?.switchState?.(id);
     return change?.phase !== 'stable' ? change : null;
@@ -77,11 +78,22 @@ function createRoleDelivery(deps) {
     }
     if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(waiting);
     if (!system && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return release?.();
+    // A result the lead already read is told; the notice is recorded as delivered so no other lead gets it either.
+    if (!system && !waiting && s.bootstrapFile && await isLeadRunRead(s.bootstrapFile, event.id)) {
+      try { deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
+      return release?.(true);
+    }
     if (!currentWait()) return;
     const next = switching(id);
     if (deps.sessions.get(id) !== s || next) return hold(next?.fromAgent);
+    // A notice the lead still holds queued is not sent again: it is recorded once the lead takes it.
+    if (!sending.has(s)) sending.set(s, new Set());
+    const inFlight = sending.get(s), name = noticeName(key);
+    if (inFlight.has(name) || deps.hasRoleNotice?.(id, key)) return release?.(true);
+    inFlight.add(name);
     const text = noticeText(notice), clientMessageId = deps.randomUUID();
     const settle = rememberRoleInput(inputs, s, clientMessageId, replay => {
+      inFlight.delete(name);
       try { if (!replay) deps.markRoleNotice?.(id, key); else if (system) holdSystem(id, notice); }
       catch (error) { deps.report(error); }
       finally { release?.(replay); }

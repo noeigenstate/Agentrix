@@ -13,7 +13,7 @@ function mainModel(language) {
     './AgentCalls': { CALL_STATES: { running: { icon: null } }, ModelHead: () => null, TaskList: ({ children }) => children, taskRow: () => null },
     './Metric': { resetTime: () => '' },
     './action-text': { actionText: () => '' },
-    './native-store.ts': { useNativeEntries: () => new Map() },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined },
     './model-name': require('../src/shared/model-name.ts'),
     './useNow': require('../src/shared/useNow.ts'),
   });

@@ -80,8 +80,8 @@ function dialog(t, info, frame) {
   globalThis.window = { agentrix: { onRouting: () => () => {}, routingSeats: async () => info, saveRouting: async () => ({ ok: true }) },
     innerWidth: 1280, innerHeight: 900, addEventListener() {}, removeEventListener() {} };
   globalThis.document = { activeElement: null, elementFromPoint: () => null, addEventListener() {}, removeEventListener() {} };
-  const component = compile('SeatsDialog.tsx', hooks, { '../terminal/terminal-screen.ts': { useScreen: () => frame } }).SeatsDialog;
-  const props = { info, projectId: 'p1', terminalId: 't1', onClose() {}, onError() {} };
+  const component = compile('SeatsDialog.tsx', hooks, {}).SeatsDialog;
+  const props = { info, projectId: 'p1', terminalId: 't1', lead: frame, onClose() {}, onError() {} };
   const render = () => { cursor = 0; const tree = component(props); while (effects.length) effects.shift()(); return tree; };
   t.after(() => { for (const slot of slots) slot?.cleanup?.(); });
   return render;

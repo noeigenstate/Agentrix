@@ -32,7 +32,7 @@ function loadUI(name, overrides = {}) {
     if (key === 'NativeSessionView') return { NativeSessionView: () => null };
     if (key === 'NativePathNote') return { NativePathNote: () => null };
     if (key === 'NativeToast') return { NativeToast: ({ text }) => React.createElement('span', { role: 'status' }, text) };
-    if (key === 'native-store.ts') return { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} };
+    if (key === 'native-store.ts') return { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} };
     if (key === 'ReadingView') return { ReadingView: () => null };
     if (key === 'VoiceButton') return { VoiceButton: () => null };
     if (key === 'useProjectReorder') return { useReorder: () => ({}) };
@@ -157,7 +157,7 @@ test('grid visibility preserves the expanded selection and a new terminal from t
   globalThis.window = { agentrix: { addTerminal: async () => ({ ok: true, value: 'chosen' }) } };
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect: effect => effects.push(effect) },
+    react: { useRef: current => ({ current }), useMemo: make => make(), useState: initial => [initial, () => {}], useEffect: effect => effects.push(effect) },
     LeadStart: { LeadStart: () => null },
   });
   const render = focused => {
@@ -211,7 +211,7 @@ function elements(node) {
 test('an expanded project’s later split starts in its own terminal despite an earlier exited terminal', () => {
   const terminals = [terminal('first', { status: 'exited' }), terminal('chosen', { sessionId: null, status: 'stopped' })];
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} }, LeadStart: { LeadStart: leadStart },
+    react: { useRef: current => ({ current }), useMemo: make => make(), useState: initial => [initial, () => {}], useEffect() {} }, LeadStart: { LeadStart: leadStart },
   });
   const expanded = ProjectTerminals({ project: { id: 'p', terminals }, focused: true, activeId: 'chosen', setActiveId() {}, onAction: async promise => (await promise).value, onExpand: () => assert.fail('the project is already expanded') });
   const start = elements(expanded).find(node => node.type === leadStart);
@@ -223,7 +223,7 @@ test('a terminal the owner opened never starts the orchestrator: with no shell y
   globalThis.window = { agentrix: { startTerminal: async id => { calls.push(['terminal', id]); return { ok: true, value: null }; } } };
   try {
     const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-      react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} }, LeadStart: { LeadStart: leadStart },
+      react: { useRef: current => ({ current }), useMemo: make => make(), useState: initial => [initial, () => {}], useEffect() {} }, LeadStart: { LeadStart: leadStart },
     });
     const own = terminal('own', { sessionId: null, status: 'stopped', ownerShell: true }), empty = terminal('empty', { sessionId: null, status: 'stopped' });
     const props = { project: { id: 'p', terminals: [own, empty] }, activeId: 'own', setActiveId() {}, onAction: async promise => (await promise).value };
@@ -254,7 +254,7 @@ test('SSH empty cards mount the lead start told they are SSH, in place of the ol
 
 test('SSH shell-only cards retain hidden panes and expand through their running count', () => {
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} },
+    react: { useRef: current => ({ current }), useMemo: make => make(), useState: initial => [initial, () => {}], useEffect() {} },
     LeadStart: { LeadStart: leadStart },
   });
   for (const count of [1, 2]) {
@@ -282,7 +282,7 @@ test('an SSH lead start is told its project and terminal; only a new terminal as
   globalThis.window = { agentrix: { addTerminal: async () => ({ ok: true, value: 'added' }) } };
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} },
+    react: { useRef: current => ({ current }), useMemo: make => make(), useState: initial => [initial, () => {}], useEffect() {} },
     LeadStart: { LeadStart: leadStart },
   });
   for (const focused of [false, true]) {
@@ -331,7 +331,7 @@ test('the card menu restarts the whole project, and voice targets the visible ag
   const { ProjectPanel } = loadUI('workspace/ProjectPanel.tsx', {
     react: { useState: initial => [[true, false, 0][stateIndex++ % 3] ?? initial, () => {}], useRef: current => ({ current }), useEffect() {}, memo: card => card },
     'active-terminal': { useActiveTerminal: () => 'shell', setActiveTerminal() {} },
-    ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), nativeTells: () => false }, ActivityPane: { ActivityPane: () => null }, SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
+    ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeTells: () => false }, ActivityPane: { ActivityPane: () => null }, SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' },
     'voice-input': { useVoice: () => ({ recording: null }), toggleDictation: (id, session) => calls.push(['voice', id, session]) },
   });
@@ -356,8 +356,8 @@ test('a pane main left without a session is the conversation with main’s reaso
   globalThis.window = { agentrix: {} };
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect: effect => effect() }, LeadStart: { LeadStart: leadStart },
-    'native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession: (...args) => ensured.push(args) },
+    react: { useRef: current => ({ current }), useMemo: make => make(), useState: initial => [initial, () => {}], useEffect: effect => effect() }, LeadStart: { LeadStart: leadStart },
+    'native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession: (...args) => ensured.push(args) },
   });
   const failed = terminal('failed', { sessionId: null, status: 'stopped', error: '对话打不开。' });
   const live = terminal('live', { sessionId: null, status: 'codex', nativeRuntimeSessionId: 'rs1', error: null });
@@ -374,7 +374,7 @@ test('the card’s error bar leaves out the reason a session-less pane’s conve
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
   const { ProjectPanel } = loadUI('workspace/ProjectPanel.tsx', {
     react: { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, memo: card => card },
-    ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), nativeTells: () => false }, ActivityPane: { ActivityPane: () => null },
+    ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeTells: () => false }, ActivityPane: { ActivityPane: () => null },
     SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' }, 'voice-input': { useVoice: () => ({ recording: null }), toggleDictation() {} },
   });

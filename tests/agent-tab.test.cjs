@@ -270,6 +270,58 @@ test('finished work stays on the member cards, with no 最近完成 fold at the 
   splits.closeSplit('t1', 'dispatch:b1');
 });
 
+// The owner's screen after a restart: 项目群聊 said 498944 小时前, because main sends a round's time as 0 before the Orchestrator's first round.
+test('the group chat and the cards show no time when main gives none or gives 0, and a real time when it has one', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 2_000_000_000_000 });
+  const room = html => html.match(/项目群聊<\/b><span class="team-member-indicator">(.*?)<\/span><\/span><span class="team-member-preview">([^<]*)</).slice(1);
+  const view = await directory(t, 'no-time', []), lead = view.state.terminals[0];
+  Object.assign(lead, { cliActive: true, mainTurn: { state: 'unknown', updatedAt: 0, background: null }, lastCompletedAt: null });
+  assert.deepEqual(room(view.html()), ['', '总指挥待命'], 'a round time of 0 is no time: nothing counted from 1970');
+  assert.doesNotMatch(view.html(), /总指挥<\/b><span class="team-member-indicator"><time>/, 'nor on the Orchestrator’s card');
+  lead.lastCompletedAt = Date.now() - 3 * 3_600_000;
+  assert.deepEqual(room(view.html()), ['<time>3 小时前</time>', '总指挥待命'], 'a 0 round time does not hide the last completion behind it');
+  Object.assign(lead, { mainTurn: null, lastCompletedAt: -5 });
+  assert.deepEqual(room(view.html()), ['', '总指挥待命'], 'a negative time is no time either');
+  lead.mainTurn = { state: 'complete', updatedAt: Date.now() - 2 * 86_400_000, background: null };
+  assert.match(room(view.html())[0], /^<time>\d{4}\/\d{1,2}\/\d{1,2}<\/time>$/, 'long ago: its date');
+  const asking = await directory(t, 'no-start', [modelCall('claude-sonnet-5-5', [task('dispatch:ask', 'backend', { awaiting: 'owner', startedAt: null, title: '选一个' })])]);
+  assert.deepEqual(room(asking.html()), ['', '后端 等你确认：选一个'], 'a question whose start main does not know has no time');
+  assert.match(asking.html(), /后端<\/b><span class="team-member-indicator"><span class="team-member-badge">等你确认/);
+});
+
+// The owner's screen: three front-end calls, the newest just handed out and listed last by main (its model not reported yet), and a back-end
+// call a few seconds into its start. The card follows the real state, and its time runs with the clock only while something runs.
+test('a member card speaks for its most pressing call, says 未确认 only after main’s notice, and its time runs while it works', async t => {
+  // The directory's wake-ups are mocked with the clock: a real timeout armed against the mocked time would hold the test process open.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 2_000_000_000_000 });
+  const { subscribeClock } = source('features/agents/subagent-splits.ts'), subscribed = [], original = hooks.useSyncExternalStore;
+  hooks.useSyncExternalStore = (subscribe, snapshot) => { subscribed.push(subscribe); return snapshot(); };
+  t.after(() => { hooks.useSyncExternalStore = original; });
+  const at = Date.now(), done = { state: 'done', startedAt: at - 200_000, endedAt: at - 150_000 };
+  await directory(t, 'idle-clock', [modelCall('claude-sonnet-5-5', [task('dispatch:rest', 'backend', { ...done, title: '整理记录' })])]);
+  assert.ok(!subscribed.includes(subscribeClock), 'nothing runs: the directory holds no clock');
+  const calls = [
+    modelCall('gpt-6.1-sol', [task('dispatch:f2', 'frontend', { startedAt: at - 30_000, title: '新的任务' }),
+      task('dispatch:f1', 'frontend', { startedAt: at - 113_000, title: '旧的任务' })], 'Codex'),
+    { ...modelCall('gpt-6.1-sol', [task('dispatch:f3', 'frontend', { state: 'starting', startedAt: at - 2_000, title: '刚派出的任务' })], 'Codex'), modelUnconfirmed: true },
+    modelCall('claude-sonnet-5-5', [task('dispatch:b1', 'backend', { state: 'starting', startedAt: at - 5_000, title: '修复记录保存' })]),
+  ];
+  subscribed.length = 0;
+  const view = await directory(t, 'real-state', calls);
+  const card = name => view.html().match(new RegExp(`${name}</b>(?:<span class="team-member-count">×\\d+</span>)?<span class="team-member-indicator">(.*?)</span></span><span class="team-member-preview">([^<]*)<`)).slice(1);
+  assert.ok(subscribed.includes(subscribeClock), 'something runs: the directory follows the clock');
+  assert.deepEqual(card('前端'), ['<time>0:30</time>', '新的任务'], 'the newest running call and its own time, not the starting one listed last nor the oldest start');
+  assert.deepEqual(card('后端'), ['<time>0:05</time>', '正在启动 · 修复记录保存'], 'a start in its first seconds is not called unconfirmed');
+  t.mock.timers.tick(1000);
+  assert.deepEqual(card('后端')[0], '<time>0:06</time>', 'the time moves on with the clock');
+  calls[2].items[0].notice = 'unconfirmed';
+  assert.equal(card('后端')[1], '启动中 · 未确认 · 修复记录保存', 'once main says the start went unconfirmed, the card says so');
+  calls[0].items.push(task('dispatch:f4', 'frontend', { state: 'reviewing', startedAt: at - 9_000, endedAt: at, title: '修复菜单',
+    failure: { reason: 'unconfirmed', exitCode: null, detail: '角色进程在启动确认前意外退出。' } }));
+  assert.match(view.html(), /team-member is-failed[^]*?前端<\/b><span class="team-member-count">×4<\/span>/, 'a failure beside parallel work marks the card failed');
+  assert.equal(card('前端')[1], '未能启动 · 角色进程在启动确认前意外退出。 · 修复菜单', 'the failure and its reason come first');
+});
+
 // The window has no clock that redraws views: at rest the directory names the next moment its words change and is woken then, once.
 test('at rest the directory wakes itself when an age it shows moves on, and finished work leaves its card after thirty minutes', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 2_000_000_000_000 });

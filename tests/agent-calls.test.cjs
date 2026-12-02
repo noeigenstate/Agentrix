@@ -364,6 +364,21 @@ test('a seat prefix survives hook-first delivery, and unlabeled calls use the ev
   assert.equal(rows.get('dispatch:7').specialty, 'frontend');
 });
 
+test('a declared run keeps its dispatch time through the start confirmation, so its clock never restarts', t => {
+  const calls = new AgentCalls({ terminalId: 't', local: false, now: () => 9000 });
+  t.after(() => calls.dispose());
+  const event = { id: 'worker', agent: 'claude', seat: 'developer', cwd: '/worktree', title: 'Check the UI', role: 'exec' };
+  assert.equal(calls.dispatch({ ...event, type: 'dispatch-declared', at: 1000, requested: { model: 'sonnet' } }), true);
+  const row = () => calls.snapshot().flatMap(group => group.items).find(item => item.id === 'dispatch:worker');
+  assert.equal(row().startedAt, 1000);
+  assert.equal(calls.dispatch({ ...event, type: 'dispatch-start', model: 'sonnet', effort: 'high', startedAt: 8000, sessionId: 'provider' }), true);
+  assert.equal(row().state, 'running');
+  assert.equal(row().startedAt, 1000);
+  // A run that was never declared starts its clock at its start event.
+  assert.equal(calls.dispatch({ ...event, id: 'direct', type: 'dispatch-start', model: 'sonnet', effort: 'high', startedAt: 8000, sessionId: 'p2' }), true);
+  assert.equal(calls.snapshot().flatMap(group => group.items).find(item => item.id === 'dispatch:direct').startedAt, 8000);
+});
+
 test('calls retain the declared role name and membership across routing saves and terminal reuse', t => {
   let roles = [{ id: 'frontend', name: 'Frontend', enabled: true }, { id: 'x-mobile', name: 'Mobile', enabled: true },
     { id: 'developer', name: 'Developer', enabled: false }, { id: 'qa', name: 'QA', enabled: false }];

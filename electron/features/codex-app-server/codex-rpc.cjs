@@ -1,5 +1,12 @@
-const { createRpc: createStdioRpc, MAX_FRAME } = require('../../shared/stdio-rpc.cjs');
+const { createRpc: createStdioRpc, MAX_FRAME, SILENCE_DEADLINE } = require('../../shared/stdio-rpc.cjs');
 const HISTORY_READS = new Set(['thread/turns/list', 'thread/items/list']);
+// Calls answered after Codex has read its own records fail only after a silence (stdio-rpc), never after a control call's short deadline.
+// Measured with Codex 0.173 on Windows in an isolated CODEX_HOME holding a real 2.8 GB store of 981 conversations and no index yet: initialize
+// waits for the state database backfill, 14.6 s for one server and 20 to 25.5 s for five at once, then thread/resume of a 105 MB conversation
+// takes 4 to 6 s more. Codex writes nothing to stdout meanwhile (stderr only announces the backfill), and a busier computer took 32 to 43 s
+// in all. Those two calls wait 120 s of silence, about three times the slowest seen; the others the shared 30 s.
+const LOADING_DEADLINE = Object.freeze({ ...SILENCE_DEADLINE, silenceMs: 120000 });
+const OPEN_DEADLINE = SILENCE_DEADLINE;
 
 function createRpc(child, options) {
   return createStdioRpc(child, {
@@ -15,4 +22,4 @@ function createRpc(child, options) {
   });
 }
 
-module.exports = { createRpc, MAX_FRAME };
+module.exports = { createRpc, MAX_FRAME, LOADING_DEADLINE, OPEN_DEADLINE };

@@ -333,14 +333,17 @@ test("a message a model wrote is laid out as Markdown like a reply; yours with t
 test('the feed names system input as Agentrix and marks only planner text as rendered', t => {
   const UserMessage = () => null, TimelineStep = () => null, UserAvatar = () => null;
   const view = conversationView({
-    './UserAvatar': { UserAvatar }, './useReadingPaths': { useReadingPaths: () => ({}) },
+    './UserAvatar': { UserAvatar }, './useReadingPaths': { useReadingPaths: () => ({ ref: { current: null } }) },
     './Timeline': { TimelineStep }, './PendingPromptEntries': { UserMessage },
     './result-round': { latestResult: () => null }, './reply-links.ts': { generatedCopies: () => new Map() },
     './useVisibleTail': { blocks: entries => entries, conversationTurns: entries => entries.map(entry => ({ kind: 'user', entry })) },
   }, { useContext: () => null });
   t.after(() => view.dispose());
   const entries = [undefined, { kind: 'owner' }, { kind: 'planner' }, { kind: 'system' }].map((sender, id) => ({ id, sender, text: String(id) }));
-  const tree = view.render('ConversationFeed', { entries, agent: 'codex', projectId: 'p', live: false }).result;
+  // Each message is its own memoised step: draw it (it has no hooks) to read what it shows.
+  const steps = viewElements(view.render('ConversationFeed', { entries, agent: 'codex', projectId: 'p', live: false }).result)
+    .filter(node => node.type?.$$typeof === Symbol.for('react.memo'));
+  const tree = steps.map(node => node.type.type(node.props));
   assert.deepEqual(viewElements(tree).filter(node => node.type === UserMessage).map(node => node.props.rendered), [false, false, true, false]);
   assert.deepEqual(viewElements(tree).filter(node => node.type === TimelineStep).map(node => node.props.who), ['你', '你', '主模型', 'Agentrix']);
 });

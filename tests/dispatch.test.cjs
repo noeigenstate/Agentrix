@@ -278,7 +278,7 @@ test('helper constructs exact Codex/Claude argv and rejects incomplete or ambigu
   const shells = process.platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
   const git = shells.flatMap(shell => [`${shell}(git commit *)`, `${shell}(git push *)`, `${shell}(git reset *--hard*)`]);
   assert.deepEqual(commandOf(argumentsOf(['claude', ...base, '--permission', 'acceptEdits'])),
-    ['-p', '--model', 'test-model', '--effort', 'high', '--permission-mode', 'acceptEdits', '--allowedTools', shells.join(','),
+    ['-p', '--model', 'test-model', '--effort', 'high', '--permission-mode', 'acceptEdits', '--allowedTools', ['Read', 'Glob', 'Grep', 'LS', ...shells].join(','),
       '--disallowedTools', ['EnterPlanMode', 'Agent', 'Task', ...git].join(','), '--output-format', 'stream-json', '--verbose']);
   for (const seat of ['designer', 'developer/frontend', 'a' + '1'.repeat(31) + '/b' + '2'.repeat(23)]) {
     assert.equal(argumentsOf(['codex', ...base, '--seat', seat]).seat, seat);
@@ -633,7 +633,7 @@ test('worker questions and forms receive their protocol refusals and the worker 
   const answer = 'Synthetic answer after the refusals.';
   const f = await fixture(t, [...codex, ...requests.map(([method, params]) => ({ request: { method, params } })), { write: 'answer.md', text: answer }]);
   const result = await f.finished;
-  assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason permission · refused 2: question request/);
+  assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason exit · refused 2: question request/);
   assert.deepEqual(result.stdout.split('\n').flatMap(line => /^\[dispatch\] request [\w-]+ [\w-]+ (.+)$/.exec(line)?.[1] ?? []),
     requests.flatMap(([, , opened, resolution]) => [opened, 'requires owner approval; declining', resolution]));
   const capture = JSON.parse(await fs.readFile(f.capture, 'utf8'));
@@ -1362,7 +1362,7 @@ test('a read-only Claude headless role disables writing tools and detects tracke
   assert.equal(value('--permission-mode'), 'dontAsk');
   const shell = process.platform === 'win32' ? ',PowerShell' : '';
   assert.equal(value('--tools'), 'Read,Glob,Grep,LS,Bash' + shell);
-  assert.equal(value('--allowedTools'), ['Bash' + shell, ...expectedRoleTools.map(name => 'mcp__agentrix_role__' + name)].join(','));
+  assert.equal(value('--allowedTools'), ['Read,Glob,Grep,LS,Bash' + shell, ...expectedRoleTools.map(name => 'mcp__agentrix_role__' + name)].join(','));
   assert.ok(args.includes('--strict-mcp-config'));
   assert.ok(value('--disallowedTools').split(',').includes('Bash(git commit *)'));
   assert.ok(value('--disallowedTools').split(',').includes('Write'));

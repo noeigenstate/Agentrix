@@ -229,12 +229,13 @@ test('real workers load project memory and skills from the same settings sources
 });
 
 test('real SDK fork returns the parent turn while its child is still running', { skip, timeout: 60000 }, async t => {
-  let childStarted = false, childResponse, agents;
+  // The child's reply stays open until the test has seen the parent's result: a parent that waited for its child never
+  // returns. The parent's result and the child's request are separate events, awaited separately in either order.
+  let childResponse, childArrived, agents;
+  const childRequested = new Promise(resolve => { childArrived = resolve; });
   const f = await harness(t, (data, response) => {
-    const last = JSON.stringify(data.messages.at(-1));
     if ((data.messages.at(-1)?.content || []).some?.(block => block.type === 'text' && block.text.includes('FORK_CHILD') && !block.text.includes('FORK_PARENT'))) {
-      childStarted = true; childResponse = response;
-      const timer = setTimeout(() => response.end([...textBlock(0, 'CHILD_DONE'), ...finish('end_turn')].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')), 5000); timer.unref();
+      childResponse = response; childArrived();
       return { events: [opening(data)], hold: true };
     }
     if (JSON.stringify(data.messages).includes('tool_result')) return [opening(data), ...textBlock(0, 'PARENT_DONE'), ...finish('end_turn')];
@@ -242,25 +243,28 @@ test('real SDK fork returns the parent turn while its child is still running', {
       { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ subagent_type: 'fork', prompt: 'FORK_CHILD', description: 'Offline fork', run_in_background: true }) } },
       { type: 'content_block_stop', index: 0 }, ...finish('tool_use')];
   });
-  const observed = { childStarted: false, parentWhileChild: false, agents: [], toolResults: [] };
+  const observed = { childStarted: false, childRequestBeforeResult: false, parentWhileChild: false, agents: [], toolResults: [] };
   try {
-    await f.run({}, (message, query) => {
+    await f.run({}, async (message, query) => {
       if (message.type === 'system' && message.subtype === 'init') {
         // supportedAgents is the public CLI catalog, not a guess from the tool description.
         agents = query.supportedAgents().then(rows => { observed.agents = rows.map(row => row.name); });
       }
       if (message.type === 'user') observed.toolResults.push(message.message?.content);
       if (message.type === 'result') {
-        observed.childStarted = childStarted;
-        observed.parentWhileChild = childStarted && !childResponse.writableEnded;
+        observed.childRequestBeforeResult = Boolean(childResponse);
+        observed.parentWhileChild = childResponse?.writableEnded !== true;
+        // The run stops the CLI when this callback returns, so the child's request is awaited before that.
+        await childRequested;
+        observed.childStarted = !childResponse.writableEnded;
       }
     }, {}, 'FORK_PARENT');
     await agents;
   } finally { childResponse?.end(); }
   if (process.env.AGENTRIX_FORK_EVIDENCE) fs.writeFileSync(process.env.AGENTRIX_FORK_EVIDENCE, JSON.stringify(observed, null, 2));
   assert.ok(observed.toolResults.flat().some(block => JSON.stringify(block.content).includes('Async agent launched successfully')), 'fork launched asynchronously');
+  assert.equal(observed.childStarted, true, 'the background child really started and was still running');
   assert.equal(observed.parentWhileChild, true, 'the parent must return before the background child ends');
-
 });
 
 test('real terminal shell context and SDK request parity have an exact difference whitelist', { skip, timeout: 70000 }, async t => {

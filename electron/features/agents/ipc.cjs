@@ -16,7 +16,7 @@ function registerAgentsIpc({ handle, agents, openExternal, getSession, findProje
   handle('terminal:subagent-feed', async (id, callId) => {
     if (typeof id !== 'string' || id.length > 160 || typeof callId !== 'string' || !/^(?:agent|dispatch):[\w-]{1,160}$/.test(callId)) throw new Error('无效的子代理对话请求。');
     const project = findProject(id), session = getSession(id);
-    if (project.kind === 'ssh') throw new Error('unavailable');
+    if (project.kind === 'ssh') throw Object.assign(new Error('远程项目暂不支持查看角色详情。'), { code: 'unavailable' });
     if (!session?.calls || session.terminalId !== id || session.projectId !== project.id) throw new Error('gone');
     const feed = await session.calls.feed(callId);
     return { ...feed, controlReceipts: await interventions?.receipts?.(id, callId) || [] };

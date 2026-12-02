@@ -4,7 +4,7 @@
 // file: the words go back to a box, undelivered messages come back as unsent for the owner to take, and a delivered message is not in it at all.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { nativeBridge, type NativeDraft, type NativeHandoffReceipt, type SwitchState } from './native-bridge.ts';
-import { resolveSwitch, takeHandoff, useNativeEntries } from './native-store.ts';
+import { resolveSwitch, takeHandoff, useNativeEntry } from './native-store.ts';
 
 export type DraftOffer = Omit<NativeDraft, 'version'>;
 // A card nobody offers a draft for (the raw terminal has no message box) hands over this one, so its switch is never left waiting for a draft.
@@ -35,6 +35,15 @@ const carriable = (draft: DraftOffer): DraftOffer => {
   });
   return { ...draft, images, undelivered };
 };
+// Whether two drafts hold the same words, flags and pictures. A picture is a long data URL the box keeps as the same string while the owner
+// types, so comparing field by field (=== on each string) costs nothing per key, where serializing the draft copied every picture each time.
+const same = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((value, index) => same(value, b[index]));
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+};
 
 // What a view reads and calls. `offer` states the draft as it is now (call it when it changes); `incoming` is a draft waiting for this view,
 // `take` hands it over once; `locked` is true while main has the draft and the switch is still going.
@@ -46,7 +55,7 @@ const receiptOf = (value: unknown): NativeHandoffReceipt | null => {
 };
 
 export function useHandoff(terminalId: string, sessionId: string | null, switchState: SwitchState | null | undefined, surface?: SwitchState['current'] | null): Handoff {
-  const entry = useNativeEntries().get(terminalId), state = resolveSwitch(switchState, entry);
+  const entry = useNativeEntry(terminalId), state = resolveSwitch(switchState, entry);
   const changeId = state?.phase === 'preparing' ? state.changeId : null;
   // Events can arrive before the workspace broadcast changes its runtime id. Use the binding of this change,
   // and retry when that binding catches up rather than waiting for another switch-state event.
@@ -54,13 +63,17 @@ export function useHandoff(terminalId: string, sessionId: string | null, switchS
     ?? sessionId ?? entry?.model.identity?.runtimeSessionId ?? terminalId;
   // The offered draft is kept in a ref, so typing does not render the parent; each change of it is a new version (main says which it accepted),
   // and only while preparing does a change wake the sender below.
-  const offered = useRef<{ draft: DraftOffer; version: number }>({ draft: NO_DRAFT, version: 0 }), preparing = useRef(false), sent = useRef('');
+  // `given` is the draft as the view last stated it, so an unchanged one skips the picture checks in `carriable` as well.
+  const offered = useRef<{ draft: DraftOffer; given: DraftOffer; version: number }>({ draft: NO_DRAFT, given: NO_DRAFT, version: 0 });
+  const preparing = useRef(false), sent = useRef('');
   const [accepted, setAccepted] = useState<number | null>(null), [edits, edited] = useState(0);
   preparing.current = changeId !== null;
   const offer = useCallback((draft: DraftOffer) => {
-    const known = offered.current, next = carriable(draft);
-    if (JSON.stringify(known.draft) === JSON.stringify(next)) return;
-    offered.current = { draft: next, version: known.version + 1 };
+    const known = offered.current;
+    if (same(known.given, draft)) return;
+    const next = carriable(draft);
+    if (same(known.draft, next)) { offered.current = { ...known, given: draft }; return; }
+    offered.current = { draft: next, given: draft, version: known.version + 1 };
     if (preparing.current) edited(count => count + 1);
   }, []);
   // Sent once per version while preparing; one main did not accept is offered again with the next update of the switch.

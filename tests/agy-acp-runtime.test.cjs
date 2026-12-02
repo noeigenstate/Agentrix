@@ -181,7 +181,7 @@ test('agy approvals apply the shared command and file policy and recognize Searc
     ...['git commit -m fixture', 'git push', 'git reset --hard HEAD'].map(CommandLine => ['run_command', { CommandLine }, 'git_forbidden', 'git_forbidden']),
     ['find_by_name', { SearchDirectory: cwd }, null, null],
     ['find_by_name', { Pattern: '*.txt' }, null, null],
-    ['grep_search', { SearchDirectory: path.dirname(cwd) }, 'outside_worktree', 'outside_worktree'],
+    ['grep_search', { SearchDirectory: path.dirname(cwd) }, null, null],
     ['write_file', { file_path: 'allowed.txt' }, 'read_only', null],
     ['write_file', { file_path: 'other.txt' }, 'read_only', 'outside_scope'],
     ['write_file', { file_path: '../other.txt' }, 'read_only', 'outside_worktree'],
@@ -190,7 +190,7 @@ test('agy approvals apply the shared command and file policy and recognize Searc
     ['edit_file', { Path: path.join(path.dirname(cwd), 'other.txt') }, 'read_only', 'outside_worktree'],
     ['edit_file', { Target: 'old', Replacement: 'new' }, 'read_only', 'invalid_path'],
     ['read_file', { Path: path.join(cwd, 'other.txt') }, null, null],
-    ['read_file', { Path: path.join(path.dirname(cwd), 'other.txt') }, 'outside_worktree', 'outside_worktree'],
+    ['read_file', { Path: path.join(path.dirname(cwd), 'other.txt') }, null, null],
     ['unknown', {}, 'unknown_tool', 'unknown_tool'],
     ['unknown_edit', { Path: path.join(cwd, 'allowed.txt') }, 'unknown_tool', 'unknown_tool'],
   ];

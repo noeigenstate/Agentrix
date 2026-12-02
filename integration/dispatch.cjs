@@ -1044,16 +1044,30 @@ function receiptReader(store, emit) {
   };
 }
 
-function hasDecisionHeading(answer) {
+function hasHeading(answer, title) {
   let fence = '';
   for (const [, marker, rest] of answer.matchAll(/^ {0,3}(#{2}(?=[ \t])|`{3,}|~{3,})([^\r\n]*)/gm)) {
     if (fence) {
       if (marker.startsWith(fence) && !rest.trim()) fence = '';
     } else if (marker === '##') {
-      if (rest.trim().replace(/[ \t]+#+$/, '') === 'Needs decision') return true;
+      if (rest.trim().replace(/[ \t]+#+$/, '') === title) return true;
     } else if (marker[0] !== '`' || !rest.includes('`')) fence = marker;
   }
   return false;
+}
+const hasDecisionHeading = answer => hasHeading(answer, 'Needs decision');
+const hasApprovalHeading = answer => hasHeading(answer, 'Needs approval');
+
+function endReason({ unconfirmed, stopped, spawnError, capacity, killedBy, failed, code, outOfScope, refused, hasResult, approvalBlocked }) {
+  if (unconfirmed) return 'unconfirmed';
+  if (stopped) return 'killed';
+  if (spawnError) return 'error';
+  if (capacity) return 'capacity';
+  if (killedBy) return 'killed';
+  if (failed || code !== 0) return refused && !hasResult ? 'permission' : 'error';
+  if (outOfScope) return 'scope';
+  if (refused && (!hasResult || approvalBlocked)) return 'permission';
+  return 'exit';
 }
 
 async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming,
@@ -1093,7 +1107,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   } catch (error) {
     if (roleArtifacts) await require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
     const failure = startFailed(id, 'spawn', error.message);
-    await store.update(id, { settled: true, exitCode: 1, ...receiptEvent('startFailed', failure) }).catch(() => {});
+    await store.update(id, { settled: true, exitCode: 1, endedAt: Date.now(), ...receiptEvent('startFailed', failure) }).catch(() => {});
     emit(failure);
     return 1;
   } finally { fs.closeSync(descriptor); }
@@ -1119,7 +1133,8 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   let current = entry || read(id);
   if (failure && !current?.settled) {
     // Use a fresh receipt before settling an exited helper.
-    current = await store.update(id, { settled: true, exitCode: failure.code || 1 }, { unlessEnded: true }).catch(() => null)
+    const endedAt = Date.now(), crash = startFailed(id, 'helper-exit', 'helper ended before confirmation');
+    current = await store.update(id, { settled: true, exitCode: failure.code || 1, endedAt, ...receiptEvent('startFailed', crash) }, { unlessEnded: true }).catch(() => null)
       || read(id, { fresh: true }) || current;
     settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'lost', env, emit);
   }
@@ -1133,7 +1148,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     clearTimeout(settleTimer);
     const failure = startFailed(id, 'timeout', `admission not confirmed within ${timeout / 1000} s`);
     if (stopped) {
-      current = await store.update(id, { settled: true, exitCode: 1, ...receiptEvent('startFailed', failure) }, { unlessEnded: true }).catch(() => null);
+      current = await store.update(id, { settled: true, exitCode: 1, endedAt: Date.now(), ...receiptEvent('startFailed', failure) }, { unlessEnded: true }).catch(() => null);
       settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'unconfirmed', env, emit);
       if (current?.started || current?.ended || legacyLine(current, 'started')) return detachedLaunchState(current, emit, onTiming, store, announcedWait);
     } else {
@@ -1317,7 +1332,7 @@ async function run(argv, deps = {}) {
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
       if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal });
-      return await startDetached(argv, { env, emit, launch, source, onTiming, roleArtifacts });
+      return await startDetached(argv, { env, emit, launch, source, onTiming, roleArtifacts, beforeLaunch: deps.beforeLaunch });
     } catch (error) { return fail(error.message); }
   }
   return runWorker(argv, deps, emit);
@@ -1463,7 +1478,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     send({ ...assignment(), model: 'unreported', effort: null, fast: null, declared: declared(), unconfirmed: true });
     // A real timed-out process is stopped next and reports its end after it exits.
     if (child?.pid && !exited && child.exitCode === null) return;
-    send({ type: 'dispatch-end', id, model: 'unreported', effort: null, fast: null, exitCode, reason: 'unconfirmed',
+    const detail = oneLine(reason).slice(0, 300);
+    send({ type: 'dispatch-end', id, model: 'unreported', effort: null, fast: null, exitCode, reason: 'unconfirmed', ...(detail && { detail }),
       inputTokens: null, cachedTokens: null, reportedCostUsd: null, outputTokens: null, totalOutputTokens: null, activeMs: null, verdict: 'unverified', endedAt: Date.now() });
     endSent = true;
   };
@@ -2026,8 +2042,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         && ['sdk_initialization_timeout', 'sdk_startup_failed', 'native_cli_required', 'native_cli_outdated'].includes(event.payload.code))) {
         signal('transport', { path: 'claude-sdk', reason: event.payload.message });
       }
-      else if (event.type === 'error' && worker.recoversDeniedTurn && event.payload.stage === 'startup') {
-        nativeStartupFailure = diagnosticLine(event.payload.message);
+      else if (event.type === 'error' && event.payload.stage === 'startup') {
+        nativeStartupFailure ||= diagnosticLine(event.payload.message);
       }
       else if (event.type === 'item.upsert' && event.payload.kind === 'agent-message' && event.payload.status === 'completed') {
         const content = event.payload.content;
@@ -2072,15 +2088,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const outOfScope = attributable ? observedOutOfScope : null;
       rejectDeferredControls();
       const route = output.routing();
-      let reason = 'exit';
-      if (unconfirmed) reason = 'unconfirmed';
-      else if (stoppedOnRequest()) reason = 'killed';
-      else if (spawnError) reason = 'error';
-      else if (output.capacity) reason = 'capacity';
-      else if (result.killedBy) reason = 'killed';
-      else if (output.failed || result.code !== 0) reason = 'error';
-      else if (outOfScope?.length) reason = 'scope';
-      else if (refused.length) reason = 'permission';
       let answer = '';
       try { answer = fs.readFileSync(options.out, 'utf8'); } catch {}
       let roleResult;
@@ -2090,7 +2097,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       } catch (error) {
         notice('role_result_unavailable', oneLine(error.code || 'write_error'));
       }
-      const legacyDecision = !roleResult && hasDecisionHeading(answer);
+      const finalAnswer = roleResult?.source === 'finish-role' ? roleResult.answer : answer;
+      const hasResult = roleResult?.source === 'finish-role' || Boolean(finalAnswer.trim());
+      const approvalBlocked = roleResult?.source === 'finish-role'
+        ? roleResult.needsApproval.length > 0 : hasApprovalHeading(finalAnswer);
+      const reason = endReason({
+        unconfirmed, stopped: stoppedOnRequest(), spawnError, capacity: output.capacity, killedBy: result.killedBy,
+        failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
+        hasResult, approvalBlocked,
+      });
+      const legacyDecision = !roleResult && hasDecisionHeading(finalAnswer);
       const needsDecision = roleResult ? artifacts.roleNeedsDecision(roleResult) : legacyDecision || null;
       let codeState = null;
       if (memoryRun && roleResult?.verification?.ran.length) {
@@ -2101,21 +2117,23 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const findings = resultSource === 'finish-role' ? roleResult.findings : undefined;
       const checks = roleResult ? artifacts.roleChecks(roleResult) : null;
       const header = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${options.title} · ${options.agent} ${route.model} · session ${resumeSession || output.sessionId || 'unreported'}`;
-      const bookkeeping = await recordTeam({ answer, findings, header });
-      if (!team) { try { recordFindings(options, findings ?? answer, header); } catch {} }
+      const bookkeeping = await recordTeam({ answer: finalAnswer, findings, header });
+      if (!team) { try { recordFindings(options, findings ?? finalAnswer, header); } catch {} }
       const scope = scopeReport(checking, changed, outOfScope, attributable, team);
       const exitCode = Number.isInteger(result.code) ? (result.code === 0 && unconfirmed ? 1 : result.code) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
-      finishMemory({ result: roleResult, answer, reason, needsDecision }, codeState, attributable ? change : null, exitCode);
+      finishMemory({ result: roleResult, answer: finalAnswer, reason, needsDecision }, codeState, attributable ? change : null, exitCode);
       const measured = usage(), { outputTokens, activeMs } = measured;
       const rate = outputTokens !== null && activeMs > 0 ? { outputTokens, activeMs } : null;
       const stopFailure = stopFailureFor(reason);
-      const ownerMention = detectOwnerMention(answer);
+      const ownerMention = detectOwnerMention(finalAnswer);
+      const refusal = reason === 'permission' ? refused[0]?.reason : undefined;
       if (!endSent) send(reportChangedFiles({ type: 'dispatch-end', id, ...route, ...billing(), exitCode, reason, ...measured,
         ...(stopFailure && { treeStopFailure: stopFailure }),
         verdict: routeVerdict(), ...(needsDecision && { needsDecision: true }),
         ...(ownerMention && { mentionsOwner: true, ownerMentionExcerpt: ownerMention.excerpt }),
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
-        ...(outOfScope?.length ? { outOfScope: outOfScope.slice(0, 50) } : {}), ...(refused.length && { refused }), ...(checks && { checks }),
+        ...(outOfScope?.length ? { outOfScope: outOfScope.slice(0, 50) } : {}),
+        ...(refused.length && { refused }), ...(refusal && { refusal }), ...(checks && reason !== 'permission' && { checks }),
         endedAt: Date.now() },
       attributable ? null : changed));
       endSent = true;
@@ -2244,8 +2262,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             const result = value?.status ? { code: value.status === 'completed' ? 0 : 1, killedBy: value.status === 'interrupted' ? 'SIGTERM' : null } : undefined;
             if (result) settleNative?.(result);
             return result;
-          }).catch(() => {
+          }).catch(error => {
             nativeRunning = false;
+            if (!started && !nativeStartupFailure && error?.message) nativeStartupFailure = diagnosticLine(error.message);
             const failed = { code: 1, killedBy: segmentStopped || killed ? 'SIGTERM' : null };
             settleNative?.(failed); return failed;
           });
@@ -2399,7 +2418,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const stopFailure = stopFailureFor(reason);
       const bookkeeping = await recordTeam({ answer: '', header: '' });
       finishMemory({ answer: '', reason }, null, null, 1);
-      if (!endSent) send({ type: 'dispatch-end', id, ...output.routing(), exitCode: 1, reason, ...usage(),
+      const detail = oneLine(error?.message).slice(0, 300);
+      if (!endSent) send({ type: 'dispatch-end', id, ...output.routing(), exitCode: 1, reason, ...(detail && { detail }), ...usage(),
         ...(stopFailure && { treeStopFailure: stopFailure }),
         verdict: routeVerdict(), ...(refused.length && { refused }), endedAt: Date.now() });
       endSent = true;
@@ -2432,7 +2452,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
 }
 
 module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput, runtimeFiles, dispatchCompanions,
-  dispatchEvent, detachedEnd, renderDispatchLine, renderDispatchStart,
+  dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
   openDispatchMemory, readCodeFingerprint, startMemoryRun };
 if (require.main === module) {

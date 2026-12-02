@@ -107,12 +107,12 @@ function realTarget(file) {
 
 function pathRefusal(root, file, edit, allow) {
   if (typeof file !== 'string' || !file.trim() || file.includes('\0')) return 'invalid_path';
+  if (!edit) return null;
   if (file.startsWith('~') || /^[A-Za-z]:[^\\/]/.test(file)) return 'outside_worktree';
   let relative;
   try { relative = path.relative(root, realTarget(path.isAbsolute(file) ? file : root + path.sep + file)); }
   catch { return 'invalid_path'; }
   if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) return 'outside_worktree';
-  if (!edit) return null;
   const normalized = relative.replaceAll('\\', '/');
   return normalized && matches(allow, normalized) ? null : 'outside_scope';
 }
@@ -125,8 +125,10 @@ function workerRefusal({ cwd, readOnly, allow = [], commands }, { operation, com
   if (edit && readOnly) return 'read_only';
   if (!paths.length) return edit ? 'invalid_path' : null;
   let root;
-  try { root = realTarget(path.resolve(cwd)); }
-  catch { return 'invalid_path'; }
+  if (edit) {
+    try { root = realTarget(path.resolve(cwd)); }
+    catch { return 'invalid_path'; }
+  }
   for (const file of paths) {
     const reason = pathRefusal(root, file, edit, allow);
     if (reason) return reason;
@@ -145,8 +147,8 @@ function workerToolArgs(readOnly, platform = process.platform, configFile, roleT
   const permittedShells = commands ? shells : [];
   const tools = readOnly ? ['--tools', [...READ_TOOLS, ...permittedShells].join(',')] : [];
   const denied = readOnly ? READ_ONLY_DENIED.filter(tool => !configFile || tool !== 'mcp__*') : WORKER_DENIED;
-  const allowed = configFile ? [...permittedShells, ...roleTools.map(name => `mcp__agentrix_role__${name}`)] : permittedShells;
-  return [...tools, ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
+  const allowed = [...READ_TOOLS, ...permittedShells, ...(configFile ? roleTools.map(name => `mcp__agentrix_role__${name}`) : [])];
+  return [...tools, '--allowedTools', allowed.join(','),
     '--disallowedTools', [...denied, ...(commands ? gitRules : shells)].join(','),
     ...(configFile ? ['--mcp-config', configFile, '--strict-mcp-config'] : [])];
 }

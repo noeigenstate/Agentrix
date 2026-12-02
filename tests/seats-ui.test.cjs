@@ -136,7 +136,6 @@ function compile(file, hooks, stubs = {}) {
     if (name === '../../shared/model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/lead-routing-notices.ts') return require('../src/shared/lead-routing-notices.ts');
     if (name === '../cli-screens/index.ts') return require('../src/features/cli-screens/index.ts');
-    if (name === '../terminal/terminal-screen.ts') return stubs[name] ?? { useScreen: () => null };
     if (name.endsWith('.css')) return {};
     if (name in stubs) return stubs[name];
     return name.startsWith('.') ? {} : original(name);
@@ -206,9 +205,8 @@ function dialogHarness(t, info, props = {}) {
   const listeners = [];
   globalThis.document = { activeElement: null, elementFromPoint: () => null, addEventListener: (type, fn) => listeners.push([type, fn]), removeEventListener: (type, fn) => { const at = listeners.findIndex(entry => entry[0] === type && entry[1] === fn); if (at >= 0) listeners.splice(at, 1); } };
   const h = mount(t, 'SeatsDialog.tsx', 'SeatsDialog',
-    { info, projectId: 'p1', terminalId: 't1', onClose: () => closed.push(true), ...props.dialog }, {
-      language: props.language, '../terminal/terminal-screen.ts': { useScreen: () => props.frame?.() ?? null },
-    });
+    { info, projectId: 'p1', terminalId: 't1', onClose: () => closed.push(true), get lead() { return props.frame?.() ?? null; }, ...props.dialog },
+    { language: props.language });
   const outsideMouseDown = target => listeners.filter(entry => entry[0] === 'mousedown').forEach(entry => entry[1]({ target }));
   const fire = (type, event) => listeners.filter(entry => entry[0] === type).forEach(entry => entry[1](event));
   return Object.assign(h, { calls, closed, refreshes, deliver: next => { current = next; changed?.(); }, outsideMouseDown, fire });
@@ -1252,9 +1250,9 @@ test('the app seats host opens only when main supplies routing info', async t =>
   assert.equal(h.render(), null);
   show(); await settle(); assert.equal(h.render(), null, 'routing is disabled');
   answer = seatsInfo(); show(); await settle();
-  const dialog = find(h.render(), node => node.props.info);
-  assert.equal(dialog.props.info, answer);
-  assert.deepEqual([dialog.props.projectId, dialog.props.terminalId], ['p1', 't1']);
+  const { dialog } = find(h.render(), node => node.props.dialog).props;
+  assert.equal(dialog.info, answer);
+  assert.deepEqual([dialog.projectId, dialog.terminalId], ['p1', 't1']);
 });
 
 test('the activity key is a read-only summary with a row for each role, its model and setting', async t => {

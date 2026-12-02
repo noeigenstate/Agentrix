@@ -196,7 +196,7 @@ function loadPanel(overrides = {}) {
   const original = mod.require.bind(mod);
   const stands = {
     'active-terminal': { useActiveTerminal: () => null, setActiveTerminal: (...args) => overrides.calls?.push(['active', ...args]) },
-    ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), nativeTells: () => false }, ActivityPane: { ActivityPane: () => null },
+    ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeTells: () => false }, ActivityPane: { ActivityPane: () => null },
     SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' }, i18n: { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]) },
     time: { relativeTime: () => '' }, 'voice-input': { useVoice: () => ({ recording: null }), toggleDictation() {} },
@@ -259,7 +259,7 @@ test('the pane says 需要你决定 where its waiting states are, and only while
   // A native session's pane is given its terminal's wait (the reading view's is tests/reading-ui.test.cjs's).
   const given = [];
   const grid = rendererLoader({ '@phosphor-icons/react': icons, './i18n': { t: text => text },
-    './native-store.ts': { useNativeEntries: () => new Map([['t1', {}]]), nativeShown: () => true, ensureNativeSession() {} },
+    './native-store.ts': { useNativeEntries: () => new Map([['t1', {}]]), useNativeValue: select => select(new Map([['t1', {}]])), nativeShown: () => true, ensureNativeSession() {} },
     './NativeSessionView': { NativeSessionView: props => { given.push(props.decision); return null; } }, './NativePathNote': { NativePathNote: () => null },
     './reading-mode': { useRawTerminals: () => [], syncReading() {}, readingShown: () => false }, './ReadingView': { ReadingView: () => null },
     './TerminalPane': { TerminalPane: () => null }, './LeadStart': { LeadStart: () => null }, './SubagentPane': { SubagentPane: () => null },

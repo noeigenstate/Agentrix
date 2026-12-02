@@ -57,7 +57,7 @@ test('the carried SSH helper runs agy without a broker and enforces role scope i
   const rows = (await fs.promises.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.ok(events.some(event => event.type === 'dispatch.started'));
   const end = events.find(event => event.type === 'dispatch.ended');
-  assert.equal(end.reason, 'permission');
+  assert.equal(end.reason, 'exit');
   assert.equal(end.refused.first.reason, 'outside_scope', JSON.stringify(end));
   assert.equal(end.result.source, 'finish-role');
   assert.equal(rows[0].launch.autoUpdate, 'true');

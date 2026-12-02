@@ -2,24 +2,31 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { writeFileAtomic } = require('../../atomic-write.cjs');
-const { leadRunFile, readLeadRoles, readLeadRolesSync, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
+const { adoptLeadRuns, isNoticeText, leadRunFile, noticeBody, noticeTag, readLeadRoles, readLeadRolesSync, roleAnswerRead, roleEndText,
+  roleWaitText } = require('../agents/lead-runs.cjs');
 const { runId } = require('../team/inbox.cjs');
 
 const QUIET_MS = 300;
 const RECEIPT_MS = 30000;
 const TEXT_LIMIT = 1800; // Fits the command hook's full prompt, as well as the HTTP hook.
+const TAG_LENGTH = noticeTag('0'.repeat(36)).length + 1;
+const TYPED_LIMIT = TEXT_LIMIT - TAG_LENGTH;
 const watchName = (name, platform) => platform === 'win32' ? name.toLowerCase() : name;
 const threadOf = s => s.cliProviderId || s.claudeSessionId;
+// The CLI may wrap what was typed (Claude Code puts a long paste inside <pasted_content>), so a batch's echo is known by
+// the tag it starts with, at any time. A batch typed before tags existed is known by its unwrapped text close to its typing.
+const tagged = (notice, body) => body.includes(noticeTag(notice.id));
 const terminalNoticeId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id);
 const noticeKey = ({ id, kind, sequence }) => kind === 'waiting' ? `${id}:wait:${sequence}` : kind === 'system' ? `${id}:system` : `${id}:end`;
 // A system notice is one line of plain text that fits a prompt on its own.
 const systemNotice = ({ key, text } = {}) => typeof key === 'string' && /^[\w:.-]{1,160}$/.test(key) && typeof text === 'string' && !!text.trim()
-  && text.length < TEXT_LIMIT && !/[\u0000-\u001f\u007f]/.test(text);
+  && text.length < TYPED_LIMIT && !/[\u0000-\u001f\u007f]/.test(text);
 
+// A run keeps the signed entry it was first seen with (`lead`), so a restarted conversation's new manifest can take it over.
 function mergeRoles(runs, trusted, { thread, since }) {
   const known = new Set(runs.map(run => run.id));
   return [...runs, ...trusted.filter(run => !known.has(run.id) && runId(run.id) && path.isAbsolute(run.cwd ?? '') && !(run.calledAt < since))
-    .map(({ id, cwd }) => ({ id, cwd, thread }))];
+    .map(lead => ({ id: lead.id, cwd: lead.cwd, thread, lead }))];
 }
 
 function ready(s, now) {
@@ -32,10 +39,21 @@ function ready(s, now) {
     && now - Math.max(s.roleNoticeKeyAt || 0, s.roleNoticeOutputAt || 0) >= QUIET_MS;
 }
 
+// A helper that crashed never settles its detached receipt, while the run board has already ended the run (from the
+// authenticated dispatch end, or from the helper process going missing). That end is the one the lead is told.
+function boardEnd(s, id, receipt) {
+  if (receipt?.settled || receipt?.ended) return receipt;
+  const call = s.calls?.byId?.(`dispatch:${id}`);
+  if (!call?.done) return receipt;
+  const ended = call.failure ? { reason: call.failure.reason, exitCode: call.failure.exitCode ?? null } : { reason: 'exit', exitCode: 0 };
+  return { ...receipt, id, ended };
+}
+
 function noticeFor(run, receipt) {
   const { id } = run;
   if (run.finished) return null;
   if (receipt?.settled || receipt?.ended || run.end && !run.lost) {
+    if (roleAnswerRead(run)) return { id, kind: 'finished', read: true };
     const reason = receipt?.ended?.reason ?? run.reason;
     const exitCode = receipt?.ended?.exitCode ?? receipt?.exitCode;
     return { id, kind: 'finished', text: roleEndText({ id, reason: typeof reason === 'string' && /^[a-z][a-z-]{0,30}$/.test(reason) ? reason : 'unknown',
@@ -127,10 +145,15 @@ function createTerminalRoleNotices(deps) {
     const trusted = await read(s.bootstrapFile, { terminalId: s.terminalId, sessionKey: s.sessionKey });
     const observed = new Map(trusted.map(run => [run.id, run]));
     const runs = mergeRoles(data.runs, trusted, bindingOf(s));
-    const candidates = await Promise.all(runs.filter(run => run.thread === thread && !run.finished).map(async run => {
+    const open = runs.filter(run => run.thread === thread && !run.finished);
+    // This conversation was told about these runs under an earlier manifest: the current one takes them over first, so the
+    // lead can read every run it is told about.
+    const carried = open.filter(run => run.lead && !observed.has(run.id)).map(run => run.lead);
+    if (carried.length) await (deps.adoptLeadRuns ?? adoptLeadRuns)(s.bootstrapFile, carried);
+    const candidates = await Promise.all(open.map(async run => {
       let receipt;
       try { receipt = await deps.readRoleReceipt(run.cwd, run.id); } catch { /* An unreadable receipt can become readable again. */ }
-      return noticeFor({ ...observed.get(run.id), ...run }, receipt);
+      return noticeFor({ ...run.lead, ...observed.get(run.id), ...run }, boardEnd(s, run.id, receipt));
     }));
     return { runs, candidates: candidates.filter(Boolean) };
   }
@@ -145,8 +168,11 @@ function createTerminalRoleNotices(deps) {
     if (!current()) return;
     // A hook may have confirmed a prior input while the receipt reads were running.
     let latest = journal(id);
-    if (runs.length !== data.runs.length) {
-      latest = { ...latest, runs: [...latest.runs, ...runs.slice(data.runs.length)] };
+    // A result the lead already read counts as told: it is never typed, and its held completion is released below.
+    const read = new Set(candidates.filter(notice => notice.read).map(notice => notice.id));
+    if (runs.length !== data.runs.length || read.size) {
+      const added = [...latest.runs, ...runs.slice(data.runs.length)];
+      latest = { ...latest, runs: added.map(run => run.thread === thread && read.has(run.id) ? { ...run, finished: true } : run) };
       save(id, latest);
     }
     settleCompletion(s, id => checking.has(id) && !latest.runs.some(run => run.id === id && run.thread === thread && !run.finished), true);
@@ -165,20 +191,20 @@ function createTerminalRoleNotices(deps) {
     const byId = new Map(latest.runs.map(run => [run.id, run])), selected = [];
     let length = 0;
     const systems = (latest.system ?? []).map(({ key, text }) => ({ id: key, kind: 'system', text }));
-    for (const { text, ...key } of [...candidates, ...systems]) {
+    for (const { text, ...key } of [...candidates.filter(notice => !notice.read), ...systems]) {
       const run = byId.get(key.id);
       if (key.kind !== 'system' && (!run || run.finished || key.kind === 'waiting' && key.sequence <= (run.waiting || 0))) continue;
       if (hasRoleNotice(id, key, latest)) {
         if (key.kind === 'finished') settleCompletion(s, runId => runId === key.id, true);
         continue;
       }
-      if (length + text.length + 1 > TEXT_LIMIT) break;
+      if (length + text.length + 1 > TYPED_LIMIT) break;
       length += text.length + 1;
       selected.push({ ...key, text });
     }
     if (!selected.length) return;
-    const text = selected.map(notice => notice.text).join(' ');
-    const notice = { id: randomUUID(), thread, pty: s.sessionId, at: now(), text, roles: selected.map(({ text, ...key }) => key) };
+    const noticeId = randomUUID(), text = [noticeTag(noticeId), ...selected.map(notice => notice.text)].join(' ');
+    const notice = { id: noticeId, thread, pty: s.sessionId, at: now(), text, roles: selected.map(({ text, ...key }) => key) };
     save(id, { ...latest, notices: [...latest.notices, notice] });
     s.approval?.invalidate();
     // This input has its own durable receipt and must not take the owner's keyboard path.
@@ -203,9 +229,8 @@ function createTerminalRoleNotices(deps) {
     try {
       const id = s.terminalId, data = journal(id);
       if (!data) return false;
-      const notice = data.notices.find(item => item.thread === thread && item.text === body
-        && (item[channel] === key || !item[channel] && at >= item.at - 500 && at <= item.at + RECEIPT_MS
-          && (!item.observedAt || Math.abs(at - item.observedAt) <= 1000)));
+      const notice = data.notices.find(item => item.thread === thread && (item[channel] === key || !item[channel] && (tagged(item, body)
+        || item.text === noticeBody(body) && at >= item.at - 500 && at <= item.at + RECEIPT_MS && (!item.observedAt || Math.abs(at - item.observedAt) <= 1000))));
       if (!notice) return false;
       if (channel === 'hook') s.roleNoticeHookUntil = 0;
       const proof = { id: notice.id, at: notice.at };
@@ -239,7 +264,9 @@ function createTerminalRoleNotices(deps) {
       }
       loadedRecords = true;
     }
-    return records.get(thread)?.has(entry.id) ? { ...entry, sender: { kind: 'system' }, internal: true } : entry;
+    // A record typed before notices were tagged, or one whose echo was never matched, is known by its text alone.
+    const system = records.get(thread)?.has(entry.id) || isNoticeText(entry.text);
+    return system ? { ...entry, sender: { kind: 'system' }, internal: true } : entry;
   }
 
   // Queues a system notice (a CI watch result) for this pane's Claude Code lead. The role notice scan types it in once the

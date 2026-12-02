@@ -17,6 +17,7 @@ const installed = (patch = {}) => ({ npm: true, installing: null, error: '', mes
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, history = {}, native = true, startError = null,
   next = { path: 'terminal', reason: 'set_terminal' }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
+  hooks = {},
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
   if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); }
@@ -53,7 +54,7 @@ function leadStart(calls, {
     './feed-parts': { TimelineStep: props => React.createElement('div', { className: `step is-${props.kind}` }, props.children),
       UserMessage: props => React.createElement('p', { className: 'owner-words' }, props.text) },
     './UserAvatar': { UserAvatar: () => null },
-  }, {}, () => { changes++; wake?.(); });
+  }, hooks, () => { changes++; wake?.(); });
   const errors = [], props = { terminalId: 't1', projectId: 'p', kind, agents, armed, split, error,
     onNewTerminal: () => calls.push(['new terminal']),
     onAction: async promise => { const result = await promise; if (!result.ok) errors.push(result.error); return result.ok ? result.value : undefined; } };
@@ -325,4 +326,23 @@ test('no state of the pane offers a plain terminal: that is the menu’s 新建�
       assert.equal(calls.some(([kind]) => kind === 'terminal'), false);
     } finally { view.done(); }
   }
+});
+
+test('typing the first message does not redraw the room’s earlier conversations: they are a memo whose props stay the same', async () => {
+  // The room loads as a chunk of its own; here a chunk is its loader, opened by the test.
+  const calls = [], view = leadStart(calls, { armed: false, hooks: { lazy: open => ({ open }) } });
+  try {
+    await view.run();
+    const room = () => elements(view.render()).find(node => node.type?.open);
+    const before = room();
+    assert.equal((await before.type.open()).default.$$typeof, Symbol.for('react.memo'), 'the history is skipped when its props are the same');
+    for (const words of ['h', 'he', 'hel', 'hell', 'hello']) {
+      const last = room();
+      view.type(words);
+      const next = room(), keys = Object.keys(next.props);
+      const changed = keys.filter(key => !Object.is(next.props[key], last.props[key]));
+      assert.ok(keys.length === Object.keys(last.props).length && !changed.length, `typing "${words}" leaves its props the same: ${changed}`);
+    }
+    assert.equal(view.box().props.value, 'hello', 'every key reached the box');
+  } finally { view.done(); }
 });

@@ -15,7 +15,7 @@ What the history draws, the live items leave to it (`room-shown.ts`), so one thi
 ## May import
 - `src/shared/**`
 - `electron/features/cli-adapters/registry.mjs` (CLI labels for a switch line whose model main did not verify)
-- `src/features/reading/ConversationFeed.tsx` (the feed and its decorations)
+- `src/features/reading/ConversationFeed.tsx` (the feed and its decorations; `Message`, which makes a role's question, handback and talk quotable in its name)
 - `src/features/reading/feed-parts.ts` (TimelineStep, AgentMark, UserImages, UserMessage, RoomTo and ReplyQuote: the parts a room item is drawn with; roomSent, watchRoomSent and withRoomSent: the owner's bubbles sent from this window)
 - `src/features/agents/subagent-splits.ts` (a dispatch line or a question opens the role's split, as the Agent tab does)
 

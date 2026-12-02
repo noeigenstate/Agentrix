@@ -4,7 +4,7 @@ const { physicalDirectory, sameDirectory, expandShortPath } = require('../../ses
 const { spawn, execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { homedir } = require('node:os');
-const { createRpc } = require('./codex-rpc.cjs');
+const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE } = require('./codex-rpc.cjs');
 const { createEvents, itemPayload, settleReplayed, turnCompletion } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { mergeLimits, accountConnection, restrictedLimits } = require('./account.cjs');
@@ -14,7 +14,7 @@ const { codexExecutable } = require('../codex-runtime/locator.cjs');
 const { workerEnvironment } = require('./environment.cjs');
 const { statusPanel } = require('./status.cjs');
 
-const { startupDetail } = require('../agents/start-failure.cjs');
+const { startupDetail, stderrTail } = require('../agents/start-failure.cjs');
 const { routingCommand, routingPatch, routingOwned } = require('../agents/agent-command.cjs');
 const { ownerShell, ownerShellCommand } = require('../../shared/agentrix-shims.cjs');
 // A resumed conversation reads back this many of its newest generated pictures at once; older ones wait for the reader.
@@ -72,6 +72,12 @@ function permissionsFailure(error, sent) {
       : Number.isInteger(error.code) ? 'Codex 拒绝了权限更改，本会话权限未更改。'
         : sent ? '与 Codex 的连接已断开，未能确认权限是否已更改。' : '与 Codex 的连接已断开，本会话权限未更改。';
   return Object.assign(new Error(reason), { code: 'permissions_failed', cause: error });
+}
+
+// The last line Codex wrote to stderr before it ended, redacted, without its log prefix (time, level and module), or null.
+function lastError(stderr, hosts) {
+  const last = stderrTail(stderr || '', { hosts, limit: 200 }).split(' / ').pop();
+  return last.replace(/^…?\S*?\d{4}-\d\d-\d\dT[\d:.]+Z\s+[A-Z]+\s+[\w:]+:\s*/, '').trim() || null;
 }
 
 const occupied = new Map();
@@ -147,13 +153,15 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
         check(); rpc = createRpc(child);
         await child.opened;
-        assertCompatible(await rpc.request('initialize', { clientInfo: { name: 'agentrix-history', version: '1.0.0' }, capabilities: { experimentalApi: true } }));
+        assertCompatible(await rpc.request('initialize', { clientInfo: { name: 'agentrix-history', version: '1.0.0' }, capabilities: { experimentalApi: true } },
+          LOADING_DEADLINE));
         rpc.notify('initialized');
         const rows = new Map();
         // Retain threads recorded under the caller's old alias as well as new
         // threads created with the physical cwd. SSH paths stay remote-only.
         for (const directory of new Set(remote ? [cwd] : [cwd, spec.cwd, physicalDirectory(spec.cwd)])) {
-          const page = await rpc.request('thread/list', { cwd: directory, limit: 100, sortKey: 'updated_at', sortDirection: 'desc', archived: false, sourceKinds: ['cli', 'vscode'] });
+          const page = await rpc.request('thread/list', { cwd: directory, limit: 100, sortKey: 'updated_at', sortDirection: 'desc', archived: false, sourceKinds: ['cli', 'vscode'] },
+            OPEN_DEADLINE);
           if (!Array.isArray(page.data)) throw new Error('invalid_history');
           for (const row of page.data) {
             if (typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)
@@ -164,7 +172,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const ordered = [...rows.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         let thread = ordered.find(thread => thread.id === spec.providerSessionId) || ordered[0];
         if (spec.providerSessionId && thread?.id !== spec.providerSessionId) {
-          try { thread = (await rpc.request('thread/read', { threadId: spec.providerSessionId, includeTurns: false })).thread; }
+          try { thread = (await rpc.request('thread/read', { threadId: spec.providerSessionId, includeTurns: false }, OPEN_DEADLINE)).thread; }
           catch (error) { if (!error.missingThread) throw error; }
         }
         if (!thread || typeof thread.id !== 'string' || typeof thread.cwd !== 'string' || !path.isAbsolute(thread.cwd)
@@ -381,7 +389,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         // SSH resolves Codex before the handshake deadline starts.
         await child.opened;
         onStage('initialize');
-        const init = await rpc.request('initialize', { clientInfo: { name: 'agentrix', version: '1.0.0' }, capabilities: { experimentalApi: true } });
+        const init = await rpc.request('initialize', { clientInfo: { name: 'agentrix', version: '1.0.0' }, capabilities: { experimentalApi: true } },
+          LOADING_DEADLINE);
         assertOpen();
         const compatibility = assertCompatible(init);
         rpc.notify('initialized');
@@ -410,6 +419,16 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         events.publish('routing.updated', { declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: spec.fast ?? null },
           effective: { model: result.model ?? null, effort: result.reasoningEffort ?? null, fast },
           observed: { model: null, effort: null, fast: null }, reason: null });
+      }
+
+      // Why a start failed: error.detail keeps the stage, codes and stderr tail for logs; error.ended, only when Codex exited or was
+      // stopped by a signal, gives the owner's message its exit and last redacted error line.
+      async function explainFailure(error, hosts) {
+        const writeFailed = error.code === 'write_failed';
+        const diagnostics = await rpc?.diagnostics({ stop: () => close(), timers, writeFailed });
+        const ended = diagnostics?.exitCode != null || diagnostics?.signal != null;
+        error.detail = startupDetail(writeFailed && ended ? { stage: error.stage, code: 'process_exited' } : error, diagnostics, { hosts });
+        if (ended) error.ended = { exitCode: diagnostics.exitCode, signal: diagnostics.signal, lastError: lastError(diagnostics.stderr, hosts) };
       }
 
       async function open(resuming, override) {
@@ -459,7 +478,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
               : { agentrix: spec.roleServer } }) };
           const requestThread = (options, resumeId) => rpc.request(resumeId ? 'thread/resume' : 'thread/start', {
             ...options, ...(resumeId && { threadId: resumeId, excludeTurns: true }), config: { ...config, ...options.config },
-          });
+          }, resumeId ? LOADING_DEADLINE : OPEN_DEADLINE);
           let result, resumed = resuming;
           try { result = await requestThread(options, resuming && threadId); }
           catch (error) {
@@ -489,19 +508,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           return { providerSessionId: result.thread.id, runtimeSessionId: spec.runtimeSessionId, reason: compatibility.reason };
         } catch (error) {
           error.stage ||= stage;
-          const stop = () => close();
           // The reason is only added: working it out must never replace the error or skip the close below.
-          try {
-            if (!error.detail) {
-              const writeFailed = error.code === 'write_failed';
-              const diagnostics = await rpc?.diagnostics({ stop, timers, writeFailed });
-              const reason = writeFailed && (diagnostics?.exitCode != null || diagnostics?.signal != null)
-                ? { stage: error.stage, code: 'process_exited' } : error;
-              error.detail = startupDetail(reason, diagnostics, { hosts });
-            }
-          } catch { }
+          try { if (!error.detail) await explainFailure(error, hosts); } catch { }
           if (error.code === -32601 || error.code === -32602) error.code = 'unsupported_codex_capabilities';
-          try { await stop(); } catch {}
+          try { await close(); } catch {}
           setState('failed', typeof error.code === 'string' ? error.code : error.message); throw error;
         }
       }
@@ -516,7 +526,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           try {
             const page = await rpc.request('thread/turns/list', {
               threadId: events.binding.providerSessionId, cursor, limit: current, sortDirection: 'desc', itemsView: 'full',
-            });
+            }, OPEN_DEADLINE);
             if (!Array.isArray(page?.data)) throw new Error('invalid_history');
             return { page, nextLimit: Math.min(maxPageLimit, current * 2), droppedBytes: null };
           } catch (error) {
@@ -525,7 +535,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             // A single enormous turn cannot fit the display budget. Advance using metadata, keeping the session usable.
             const page = await rpc.request('thread/turns/list', {
               threadId: events.binding.providerSessionId, cursor, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
-            });
+            }, OPEN_DEADLINE);
             if (!Array.isArray(page?.data)) throw new Error('invalid_history');
             return { page, nextLimit: Math.min(maxPageLimit, 2), droppedBytes: error.bytes };
           }
@@ -924,7 +934,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           return !closed && !active && state === 'idle' && Array.isArray(page.data) && ['inProgress', 'interrupted'].includes(page.data[0]?.status);
         },
         readUsage: () => rpc.request('account/usage/read', {}),
-        history: cursor => rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50, sortDirection: 'desc', itemsView: 'full' }),
+        history: cursor => rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50, sortDirection: 'desc',
+          itemsView: 'full' }, OPEN_DEADLINE),
         historyCursor: () => historyCursor, loadOlderHistory,
         get pid() { return child?.pid; }, get threadResponse() { return threadResponse; },
       };

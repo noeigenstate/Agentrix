@@ -6,7 +6,7 @@ import {
 import { aliasTarget, modelLabel } from '../../shared/routing-command.ts';
 import { routingNotice, unverifiedSwitchWords } from '../../shared/lead-routing-notices.ts';
 import { unverifiedScreenSwitch } from '../cli-screens/index.ts';
-import { useScreen } from '../terminal/terminal-screen.ts';
+import type { Screen } from '../terminal/terminal-screen.ts';
 import { useReorder, type ReorderTarget } from '../workspace/useProjectReorder';
 import { nativeBridge } from '../native-session/native-bridge.ts';
 import type { AgentProvider } from '../../shared/agent-events';
@@ -124,8 +124,10 @@ function MenuHeader({ title, close }: { title: string; close: () => void }) {
   </div>;
 }
 
+// The CLI running in the terminal the dialog opened from, as its screen shows it.
+export type LeadScreen = Pick<Screen, 'sessionId' | 'agent' | 'agentVersion'>;
 type SeatsDialogProps = {
-  info: SeatsInfo; projectId?: string; terminalId?: string;
+  info: SeatsInfo; projectId?: string; terminalId?: string; lead?: LeadScreen | null;
   onClose: () => void;
   onError: (message: string) => void;
 };
@@ -596,7 +598,7 @@ function useDialogState(props: SeatsDialogProps) {
     if (!review.visible) return;
     popup.setMenu(null);
   }, [review.visible]);
-  const frame = useScreen(props.terminalId ?? '');
+  const frame = props.lead;
   const switchReason: SwitchReason = (slot, control, model) => {
     if (draft.scope !== 'project' || !draft.config.conductor || slot !== source.info.lead || !frame?.sessionId || !frame.agent) return;
     if (model && agentOfModel(model) !== frame.agent) return;

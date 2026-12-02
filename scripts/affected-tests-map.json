@@ -570,6 +570,13 @@
     }
   },
   "dynamicLoads": {
+    "src/features/agents/SeatsHost.tsx": {
+      "digest": "a0e617d9465b5ecabd38890e66834ccf28bd6d8153ed957521f9d1f370bccf4f",
+      "targets": [
+        "src/features/agents/SeatsDialog.tsx"
+      ],
+      "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
+    },
     "electron/app/room-launch.cjs": {
       "digest": "39aaf567ea52d135322dd28ee8da651cbab9cfc02c6cb8932f8e5d7225697659",
       "targets": [
@@ -657,18 +664,19 @@
       "reason": "Loads the external Sherpa wrapper and seeds it with the native engine chosen by the voice runtime."
     },
     "integration/agent-event.cjs": {
-      "digest": "08d79d5f5e3dcf973e5b8cf20d787c66f7b9c69e99320d519508f94421967368",
+      "digest": "4e71c198afdb26736a89b3235ed2fd9e0988f17d0e34b48fadb7c2b3f3665fe8",
       "targets": [
         "electron/features/routing/agent-seat.cjs",
         "electron/features/agents/call-seat.cjs",
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/agents/start-failure.cjs",
+        "electron/features/cli-adapters/workers.cjs",
         "electron/features/cli-adapters/manifests/worker.cjs"
       ],
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "a46027ec9c60de3b00bc9242808734da5824d2ab9d2340ba614ce700f69bb1ad",
+      "digest": "60cae7158a2ce8d64dd93920a6d9d4ca1699861dfadaa44b61bc35f6442c9ba3",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

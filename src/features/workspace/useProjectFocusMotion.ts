@@ -3,6 +3,21 @@ import { motionReduced, observeMotion } from '../../shared/motion';
 
 type Bounds = { left: number; top: number; width: number; height: number };
 type Flight = { id: string; from: Bounds; opening: boolean };
+// One leg of the flight: the slot it lands in, and where and how large it starts, kept inside the viewport.
+type Course = { target: DOMRect; left: number; top: number; width: number; height: number };
+
+// Reads only, so a leg's sizes come from one layout. null when the slot has no size to land in.
+function course(shell: HTMLElement, slot: HTMLElement, from: Bounds): Course | null {
+  const target = slot.getBoundingClientRect();
+  if (!target.width || !target.height) return null;
+  // Leaving native fullscreen can immediately make the viewport smaller.
+  // Keep the whole moving card inside that viewport while it shrinks.
+  const top = shell.querySelector('.titlebar')?.getBoundingClientRect().bottom || 0;
+  const bottom = window.innerHeight;
+  const scale = Math.min(1, window.innerWidth / from.width, Math.max(1, bottom - top) / from.height);
+  const width = from.width * scale, height = from.height * scale;
+  return { target, width, height, left: Math.max(0, Math.min(from.left, window.innerWidth - width)), top: Math.max(top, Math.min(from.top, bottom - height)) };
+}
 
 // Move the real panel between layouts. Keeping the terminal mounted preserves
 // its PTY, input, selection and live output throughout the transition.
@@ -40,16 +55,24 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     if (!shell || !flight) return;
     const panel = shell.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(flight.id)}"]`);
     const slot = panel?.parentElement;
-    if (!panel || !slot || !slot.getClientRects().length || getComputedStyle(panel).visibility === 'hidden') return;
+    if (!panel || !slot) return;
+    // The flight's marks change where the card lands (the grid stops clipping, the card lifts out of its slot), so they go on first. Every
+    // size the flight starts from is then read in one go, and only after that is anything else written: one layout for the whole start.
+    const opening = flight.opening;
+    shell.dataset.focusMotion = opening ? 'opening' : 'closing';
+    panel.classList.add('focus-motion-panel');
+    const shown = !!slot.getClientRects().length && getComputedStyle(panel).visibility !== 'hidden';
+    const first = shown ? course(shell, slot, flight.from) : null;
+    const siblings = first && !opening ? [...shell.querySelectorAll<HTMLElement>('.project-slot')].filter(item => item !== slot && item.getClientRects().length) : [];
+    const sidebar = first && opening ? shell.querySelector('.focus-sidebar') : null;
+    if (!first) { panel.classList.remove('focus-motion-panel'); delete shell.dataset.focusMotion; return; }
 
-    const duration = flight.opening ? 720 : 560;
+    const duration = opening ? 720 : 560;
     const deadline = performance.now() + duration;
     let animation: Animation | null = null;
-    let target: Bounds;
+    let target = first.target;
     let finished = false;
     const supporting: Animation[] = [];
-    shell.dataset.focusMotion = flight.opening ? 'opening' : 'closing';
-    panel.classList.add('focus-motion-panel');
 
     const clear = () => {
       if (finished) return;
@@ -65,25 +88,17 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       delete shell.dataset.focusMotion;
       if (stop.current === clear) stop.current = null;
     };
-    const animate = (from: Bounds, remaining: number) => {
-      target = slot.getBoundingClientRect();
-      if (!target.width || !target.height) { clear(); return; }
+    // Writes only: what to write was read before.
+    const fly = (leg: Course, remaining: number) => {
+      target = leg.target;
       animation?.cancel();
-      // Leaving native fullscreen can immediately make the viewport smaller.
-      // Keep the whole moving card inside that viewport while it shrinks.
-      const top = shell.querySelector('.titlebar')?.getBoundingClientRect().bottom || 0;
-      const bottom = window.innerHeight;
-      const scale = Math.min(1, window.innerWidth / from.width, Math.max(1, bottom - top) / from.height);
-      const width = from.width * scale, height = from.height * scale;
-      const left = Math.max(0, Math.min(from.left, window.innerWidth - width));
-      const y = Math.max(top, Math.min(from.top, bottom - height));
       // Freeze the surface size while the compositor moves it. Resizing the
       // native window can then retarget the flight without resizing PTYs on
       // every animation frame or clipping the card inside the destination slot.
       panel.style.setProperty('--focus-width', `${target.width}px`);
       panel.style.setProperty('--focus-height', `${target.height}px`);
       const next = panel.animate([
-        { transform: `translate3d(${left}px, ${y}px, 0) scale(${width / target.width}, ${height / target.height})` },
+        { transform: `translate3d(${leg.left}px, ${leg.top}px, 0) scale(${leg.width / target.width}, ${leg.height / target.height})` },
         { transform: `translate3d(${target.left}px, ${target.top}px, 0) scale(1, 1)` },
       ], { duration: remaining, easing: 'cubic-bezier(.32,.08,.24,1)', fill: 'both' });
       animation = next;
@@ -93,29 +108,24 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       if (finished) return;
       const next = slot.getBoundingClientRect();
       if (Math.abs(next.left - target.left) + Math.abs(next.top - target.top) + Math.abs(next.width - target.width) + Math.abs(next.height - target.height) < 1) return;
+      const leg = course(shell, slot, panel.getBoundingClientRect());
+      if (!leg) { clear(); return; }
       // A slower native fullscreen resize must not consume nearly all of the
       // visible zoom and turn the remaining motion into an abrupt snap.
-      animate(panel.getBoundingClientRect(), Math.max(flight.opening ? 380 : 280, deadline - performance.now()));
+      fly(leg, Math.max(opening ? 380 : 280, deadline - performance.now()));
     };
     const observer = new ResizeObserver(retarget);
     const stopMotion = observeMotion(() => { if (motionReduced()) clear(); });
     stop.current = clear;
-    animate(flight.from, duration);
-    if (finished) return;
+    fly(first, duration);
     observer.observe(slot);
     window.addEventListener('resize', retarget);
-    if (flight.opening) {
-      const sidebar = shell.querySelector('.focus-sidebar');
-      if (sidebar) supporting.push(sidebar.animate([
-        { opacity: 0, transform: 'translateX(-14px)' }, { opacity: 1, transform: 'translateX(0)' },
-      ], { duration: 360, delay: 120, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' }));
-    } else {
-      for (const sibling of shell.querySelectorAll<HTMLElement>('.project-slot')) {
-        if (sibling !== slot && sibling.getClientRects().length) supporting.push(sibling.animate([
-          { opacity: 0 }, { opacity: 1 },
-        ], { duration: 240, delay: 60, fill: 'both' }));
-      }
-    }
+    if (sidebar) supporting.push(sidebar.animate([
+      { opacity: 0, transform: 'translateX(-14px)' }, { opacity: 1, transform: 'translateX(0)' },
+    ], { duration: 360, delay: 120, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' }));
+    for (const sibling of siblings) supporting.push(sibling.animate([
+      { opacity: 0 }, { opacity: 1 },
+    ], { duration: 240, delay: 60, fill: 'both' }));
     return clear;
   }, [focusedId, mode]);
 

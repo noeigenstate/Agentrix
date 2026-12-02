@@ -15,6 +15,7 @@ const { seatHookOutput, observedAgentSeat } = require(path.join(runtime, 'featur
 const { deniedAction } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const { liveSeatMap, parseSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { readEnvelope, WIRE_FIELDS } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { READ_TOOLS, workerRefusal } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const shellAgents = new Set(require(path.join(runtime, 'features/cli-adapters/manifests/worker.cjs')).map(({ id }) => id));
 
 function send(socket, event) {
@@ -173,8 +174,16 @@ function workerPermission(input, projectId, sessionKey) {
   const event = claudeEvent(hook, projectId, sessionKey, 'permission');
   if (!event || ['AskUserQuestion', 'ExitPlanMode'].includes(hook.tool_name)) return { event };
   const tool = hook.tool_input;
+  const rawPaths = [tool?.file_path, tool?.path, tool?.notebook_path].filter(value => value !== undefined);
+  if (READ_TOOLS.includes(hook.tool_name)) {
+    const readPaths = hook.tool_name === 'Read' ? [tool?.file_path]
+      : [...rawPaths, ...(hook.tool_name === 'Glob' && tool?.pattern !== undefined ? [tool.pattern] : [])];
+    if (!workerRefusal({ cwd: hook.cwd || '.' }, { operation: 'read', paths: readPaths })) {
+      return { output: { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } } };
+    }
+  }
   const command = typeof tool?.command === 'string' && ['Bash', 'PowerShell'].includes(hook.tool_name) ? tool.command : null;
-  const paths = [tool?.file_path, tool?.path, tool?.notebook_path].filter(value => typeof value === 'string');
+  const paths = rawPaths.filter(value => typeof value === 'string');
   const action = deniedAction({ toolName: hook.tool_name, command, paths });
   const message = 'This action is not allowed in this role. Continue without it and record it in finish_role.needsApproval.';
   return { output: { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message, interrupt: false } } },

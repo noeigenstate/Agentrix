@@ -78,11 +78,14 @@ test('a completed parse publishes readiness even when the rows are unchanged', t
   assert.deepEqual(screen.readScreen('parsed').rows, first.rows, 'pending output never exposes a partially drawn input');
   term.paint(first.rows);
   writes.shift()();
-  assert.ok(frames.at(-1).parse > first.parse, 'a completed parse publishes immediately, with more output queued');
+  assert.equal(frames.at(-1).parse, first.parse, 'a packet with more output queued is not read on its own');
+  term.draw(first.rows);
+  assert.ok(frames.at(-1).parse > first.parse, 'the end of xterm’s batch publishes immediately, with more output queued');
   assert.equal(frames.at(-1).parsed, true);
   assert.equal(screen.readScreen('parsed').pending, true, 'approval still knows about outstanding writes');
   const second = frames.at(-1);
-  writes.shift()();
+  writes.shift()(); term.draw(first.rows);
+  assert.equal(frames.at(-1).pending, false, 'the batch that empties the queue publishes pending zero');
   assert.ok(frames.at(-1).parse > second.parse, 'identical rows are a new completed parse');
   assert.equal(frames.at(-1).revision, first.revision, 'unchanged rows retain their revision');
   assert.deepEqual(frames.at(-1).rows, first.rows);
@@ -94,19 +97,23 @@ test('a completed parse publishes readiness even when the rows are unchanged', t
 test('parse notifications see every completion while UI notifications coalesce', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const before = global.window; global.window = { setTimeout }; t.after(() => { global.window = before; });
-  const term = terminal(['────', '❯ ', '────']), ui = [], parses = [], writes = [];
+  const rows = ['────', '❯ ', '────'], term = terminal(rows), ui = [], parses = [], writes = [];
   term.write = (_data, done) => writes.push(done);
+  // As xterm: the write's callback, then the end of its parse batch.
+  const batch = () => { screen.writeScreen('burst', 'spinner'); writes.shift()(); term.draw(rows); };
   const dispose = screen.registerScreen('burst', term, 'one'); t.after(dispose);
   t.after(screen.subscribeScreen('burst', frame => ui.push(frame)));
   t.after(screen.subscribeParsed('burst', frame => parses.push(frame)));
   t.mock.timers.tick(100); ui.length = 0; parses.length = 0;
   const initial = screen.readScreen('burst');
-  for (let i = 0; i < 30; i++) { screen.writeScreen('burst', 'spinner'); writes.shift()(); }
+  for (let i = 0; i < 30; i++) batch();
   assert.equal(ui.length, 0, 'no UI work on individual completions');
   assert.equal(parses.length, 30);
-  assert.ok(parses.every(frame => frame.pending === false), 'pending zero is published inside the completion callback');
+  assert.ok(parses.every(frame => frame.pending === false), 'pending zero is published in the task of the completion callback');
   assert.equal(parses.at(-1).revision, initial.revision, 'unchanged rows do not bump the screen revision');
   assert.ok(parses.at(-1).parse > initial.parse);
   t.mock.timers.tick(99); assert.equal(ui.length, 0);
   t.mock.timers.tick(1); assert.equal(ui.length, 1);
+  for (let i = 0; i < 30; i++) batch();
+  t.mock.timers.tick(100); assert.equal(ui.length, 1, 'parses of the same screen send UI subscribers nothing new');
 });

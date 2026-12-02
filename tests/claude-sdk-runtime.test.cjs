@@ -562,10 +562,16 @@ test('worker paths resolve junctions before checking the authorized root', t => 
   const decision = createPolicy({ owner: 'dispatch', cwd: root, allow: ['**'] })('Write', { file_path: path.join(link, 'file') });
   assert.equal(decision.behavior, 'deny');
 });
-test('worker search patterns and home-relative file paths cannot escape the worktree', t => {
+// Reads outside the project are allowed; changes outside it stay refused, also through home-relative and parent paths.
+test('worker reads may leave the worktree while home-relative and parent edits cannot', t => {
   const root = directory(t), policy = createPolicy({ owner: 'dispatch', cwd: root, allow: ['**'] });
-  assert.equal(policy('Glob', { pattern: '../outside/**' }).behavior, 'deny');
-  assert.equal(policy('Read', { file_path: '~/.claude/settings.json' }).behavior, 'deny');
+  assert.equal(policy('Glob', { pattern: '../outside/**' }).behavior, 'allow');
+  assert.equal(policy('Read', { file_path: '~/.claude/settings.json' }).behavior, 'allow');
+  assert.equal(policy('Edit', { file_path: '~/.claude/settings.json' }).reasonCode, 'outside_worktree');
+  assert.equal(policy('Write', { file_path: path.join(root, '..', 'outside.txt') }).reasonCode, 'outside_worktree');
+  const readOnly = createPolicy({ owner: 'dispatch', cwd: root, allow: ['**'], readOnly: true });
+  assert.equal(readOnly('Read', { file_path: '~/.claude/settings.json' }).behavior, 'allow');
+  assert.equal(readOnly('Edit', { file_path: path.join(root, 'inside.txt') }).behavior, 'deny');
 });
 test('writable worker skill files follow the allowed patterns for project files', t => {
   const root = directory(t), policy = createPolicy({ owner: 'dispatch', cwd: root, allow: ['skills/**'] });

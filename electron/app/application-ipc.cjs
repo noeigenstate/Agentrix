@@ -50,7 +50,7 @@ function registerApplicationIpc(host) {
     startTerminal, setStartupError: (id, message) => startupErrors.set(id, message), broadcast });
   host.updatesIpc = registerUpdatesIpc({ handle, updateManager, updateSettings: patch => { updateStoreSettings(patch); broadcast(); },
     openExternal: url => shell.openExternal(url), getWindow: () => host.window, dialog, t,
-    allowEditorClose, liveTerminalCount, setQuitting: value => { host.quitting = value; } });
+    allowEditorClose, liveTerminalCount, runningWork: () => runningWork(host), setQuitting: value => { host.quitting = value; } });
   registerAppWorkspace(host, handle);
   host.filesIpc = registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell,
     getActiveFileTree: () => host.activeFileTree, setActiveFileTree: value => { host.activeFileTree = value; }, setActiveTerminal: value => { host.activeTerminal = value; }, send });
@@ -197,11 +197,34 @@ function observeOwnerTerminalWrites(listen, sessions, now = Date.now, rememberTe
   });
 }
 
+// The roles at work under a pane, counted by its run board: what a project restart or an update restart would end.
+function rolesAt({ sessions, AgentCalls }, pane) {
+  const s = sessions.get(pane), calls = s?.calls || s?.switchPreviousHost?.calls || AgentCalls.forTerminal(sessions, pane);
+  return calls?.openDispatch().count ?? 0;
+}
+
+// Whether a pane's assistant is answering: a native conversation's own state, otherwise the activity its card shows as working.
+function answering({ sessions, nativeSessions }, pane) {
+  const current = sessions.get(pane), s = current?.switchPreviousHost || current;
+  if (!s?.cliActive || s.status === 'exited') return false;
+  if (s.nativeStructured) return ['running', 'waiting'].includes(nativeSessions?.snapshot(pane)?.state);
+  return !!s.completionWork?.reading || s.codexActivity === 'working';
+}
+
+// What restarting the whole app would interrupt, by project: the roles at work and the assistants answering.
+function runningWork(host) {
+  return host.store.projects.map(project => {
+    const panes = [project.id, ...(project.terminals || []).map(item => item.id)];
+    const roles = panes.reduce((sum, pane) => sum + rolesAt(host, pane), 0);
+    return { name: project.name, roles, answering: panes.filter(pane => answering(host, pane)).length };
+  }).filter(item => item.roles || item.answering);
+}
+
 // A restart interrupts the roles at work under the panes it restarts: the owner confirms once, told how many. With none it
 // just restarts.
-async function confirmProjectRestart({ sessions, AgentCalls, dialog, findProject, t, window }, id, panes) {
-  const callsOf = pane => { const s = sessions.get(pane); return s?.calls || s?.switchPreviousHost?.calls || AgentCalls.forTerminal(sessions, pane); };
-  const count = panes.reduce((sum, pane) => sum + (callsOf(pane)?.openDispatch().count ?? 0), 0);
+async function confirmProjectRestart(host, id, panes) {
+  const { dialog, findProject, t, window } = host;
+  const count = panes.reduce((sum, pane) => sum + rolesAt(host, pane), 0);
   if (!count) return true;
   const result = await dialog.showMessageBox(window, {
     type: 'question', title: t('重启当前项目'), message: t('重启“{name}”？', { name: findProject(id).name }),
@@ -235,4 +258,4 @@ function registerAppTerminal(host, { handle, listen }) {
 }
 
 module.exports = { registerApplicationIpc, registerCallFile, registerTitlebarState, registerImageSave, registerAgentLaunch,
-  registerAppTerminal, registerAppWorkspace, removeProject, observeOwnerTerminalWrites };
+  registerAppTerminal, registerAppWorkspace, removeProject, observeOwnerTerminalWrites, runningWork };

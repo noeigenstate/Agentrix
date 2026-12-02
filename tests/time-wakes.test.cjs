@@ -87,7 +87,7 @@ test('the Orchestrator’s finished round is redrawn at midnight, when its time 
       './i18n': { currentLanguage: () => 'zh', t: fill }, '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
       './AgentCalls': { CALL_STATES: { running: { icon: null } }, ModelHead: noop, TaskList: ({ children }) => children, taskRow: props => props },
       './Metric': rendererLoader({})('src/features/agents/Metric.tsx'), './action-text': { actionText: () => '' },
-      './native-store.ts': { useNativeEntries: () => new Map() }, './model-name': require('../src/shared/model-name.ts'),
+      './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined }, './model-name': require('../src/shared/model-name.ts'),
     }, {}, () => woken++);
     t.after(() => view.dispose());
     const endedAt = Date.now() - 60_000;

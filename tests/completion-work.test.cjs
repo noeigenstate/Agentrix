@@ -52,6 +52,13 @@ test('pending work keeps the project working after main interruption without cha
   }
 });
 
+test('a running CLI with no activity record publishes no main-round time, never 0', t => {
+  const { work } = fixture(t);
+  assert.deepEqual(work.mainTurn(null), { state: 'unknown', updatedAt: null, background: null });
+  assert.equal(work.mainTurn().updatedAt, null);
+  assert.equal(work.mainTurn(complete).updatedAt, 2000);
+});
+
 test('service command table excludes persistent servers and watchers but retains finite jobs', () => {
   const services = [
     ...['npm', 'pnpm', 'yarn', 'bun'].flatMap(manager => ['dev', 'start', 'serve', 'preview', 'watch']

@@ -10,6 +10,8 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
 }) {
   const [info, setInfo] = useState<SeatsInfo | null>(null);
   const rowsRef = useRef<HTMLSpanElement>(null);
+  // Whether the list was last tightened: a list that is not, and still fits, is left as it is.
+  const tightened = useRef(false);
   useEffect(() => {
     const api = window.agentrix;
     if (!api?.routingSeats) return;
@@ -25,23 +27,25 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
     const off = api.onRouting?.(load);
     return () => { active = false; off?.(); };
   }, [projectId, terminalId, sessionId]);
+  // How tightly the list sits is worked out only when the browser reports the pane and its cards' sizes: right after it lays them out, when they
+  // first show or the roles change, and when one changes size. Never in the middle of a render, and a list that still fits as it is gets no write.
   useLayoutEffect(() => {
     const rows = rowsRef.current, pane = rows?.closest('.activity-pane');
     if (!rows || !pane) return;
+    const overflows = () => pane.scrollHeight > pane.clientHeight;
     const fit = () => {
+      if (!tightened.current && !overflows()) return;
       // Usage and wrapped labels take their measured space before the routing list changes columns.
       rows.removeAttribute('data-compact');
       rows.removeAttribute('data-dense');
-      if (rows.toggleAttribute('data-dense', pane.scrollHeight > pane.clientHeight)) {
-        rows.toggleAttribute('data-compact', pane.scrollHeight > pane.clientHeight);
-      }
+      tightened.current = rows.toggleAttribute('data-dense', overflows());
+      if (tightened.current) rows.toggleAttribute('data-compact', overflows());
     };
     const resize = new ResizeObserver(fit);
     const observe = () => {
       resize.disconnect();
       resize.observe(pane);
       for (const child of pane.children) resize.observe(child);
-      fit();
     };
     const mutation = new MutationObserver(observe);
     mutation.observe(pane, { childList: true });

@@ -13,6 +13,8 @@ export const VISIBLE_TAIL_PAGE = 40;
 // the opening window once the owner is at the end with more than this many drawn.
 export const INITIAL_VISIBLE = 16, PAGE_VISIBLE = 12, COMPACT_VISIBLE = 120;
 export const blockId = (block: ConversationBlock) => block.kind === 'message' ? block.entry.id : block.id;
+// Node.ELEMENT_NODE and Node.DOCUMENT_POSITION_PRECEDING, read without a DOM.
+const ELEMENT = 1, PRECEDING = 2;
 
 // What the main conversation leaves out: a message main sent the agent on its own (a wake-up or self-check, `internal`) and Agentrix's notice to it.
 // Neither is the owner's words; the agent's answer stays. A split keeps them.
@@ -122,9 +124,20 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
         if (entry === anchor) break;
       }
     };
+    // After that, only what a commit adds above the anchor joins (the page's entries as they land): a mutation never registers the whole
+    // conversation again.
+    const watchAbove = (entry: Element) => { if (anchor && anchor.compareDocumentPosition(entry) & PRECEDING) resize?.observe(entry); };
+    const observeAdded = (records: readonly MutationRecord[] = []) => {
+      for (const record of records) for (const added of record.addedNodes) {
+        if (added.nodeType !== ELEMENT) continue;
+        const element = added as Element;
+        if (element.matches('[data-reading-entry]')) watchAbove(element);
+        element.querySelectorAll('[data-reading-entry]').forEach(watchAbove);
+      }
+    };
     // Child-only Markdown commits need compensation before the next animation frame. A content ResizeObserver
     // alone runs after that frame's callbacks, and misses changes above/below the anchor that cancel in total height.
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => { observeSizes(); layoutChanged(); });
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(records => { observeAdded(records); layoutChanged(); });
     const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
     const pending = { adjust, cancel: () => {
       clearTimeout(idle); clearTimeout(deadline);

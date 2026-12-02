@@ -51,7 +51,7 @@ const load = makeLoader({
   '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
   // Native sessions have their own tests (native-session-ui.test.cjs); here no terminal runs one, and the usage card is not under test.
   '../native-session/NativeSessionView': { NativeSessionView: () => null }, '../native-session/NativePathNote': { NativePathNote: () => null },
-  '../native-session/native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} }, './ApiUsage': { ApiUsage: () => null },
+  '../native-session/native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} }, './ApiUsage': { ApiUsage: () => null },
 });
 const zh = run => { load('shared/i18n.ts').applyLanguage('zh'); return run(); };
 const splits = () => load('features/agents/subagent-splits.ts');
@@ -825,7 +825,12 @@ test('the hook measures the box in its own font, minus its padding, and again wh
   const canvas = { font: '', measureText: text => (fonts.add(canvas.font), { width: text.length * 10 }) };
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => canvas }) } });
   Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true, value: () => ({ font: '400 14px UI', paddingLeft: '12px', paddingRight: '12px' }) });
-  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class { constructor(run) { this.run = run; observers.push(this); } observe() {} disconnect() { this.gone = true; } } });
+  // Like the browser's, the observer reports the size once when observing starts; the hook measures only then and on later reports.
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {
+    constructor(run) { this.run = run; observers.push(this); }
+    observe() { if (!this.started) { this.started = true; this.run(); } }
+    disconnect() { this.gone = true; }
+  } });
   const node = { clientWidth: 224 }, box = { current: node }, harness = hookHarness('src/shared/useFittingHint.ts'), hints = ['x'.repeat(25), 'x'.repeat(15), 'x'.repeat(5)];
   const shown = list => harness.render('useFittingHint', box, list).result;
   try {
@@ -1007,4 +1012,13 @@ test('a running view counts its time each second; a finished or lost one holds n
   let state;
   for (state of [ok({}), ok({ state: 'done', endedAt: 120_000 }), ok({}, 'gone')]) loader('features/agents/SubagentPane.tsx').SubagentPane(paneProps());
   assert.deepEqual(live, [true, false, false]);
+}));
+
+test('SubagentPane never displays the raw internal unavailable code to the user', () => zh(() => {
+  const empty = paneMarkup({ feed: null, status: 'error', error: 'unavailable' });
+  assert.doesNotMatch(empty, /unavailable/);
+  assert.match(empty, /<p class="subagent-empty">读取失败：暂时读不到这个角色的对话记录。<\/p>/);
+  const inline = paneMarkup({ feed: feed(2), status: 'error', error: 'unavailable' });
+  assert.doesNotMatch(inline, /unavailable/);
+  assert.match(inline, /<p class="subagent-read-error" role="alert">读取失败：暂时读不到这个角色的对话记录。<\/p>/);
 }));

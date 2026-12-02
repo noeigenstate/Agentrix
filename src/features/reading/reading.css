@@ -9,6 +9,10 @@
 .terminal-split-body[data-reading="true"] { background: var(--bg-card); }
 .focus-mode .terminal-split-body[data-reading="true"] { background: var(--bg-app); }
 .terminal-split-body[data-reading="true"] > .terminal-host { visibility: hidden; }
+/* xterm stops drawing only when an IntersectionObserver finds its screen out of view, and visibility does not count, so
+   the covered screen leaves the layout: drawing pauses and xterm repaints in full when it shows again. The host keeps its
+   size for fitting, and the reading popup moves xterm out of this host, so the popup's terminal draws. */
+.terminal-split-body[data-reading="true"] > .terminal-host .xterm-screen { display: none; }
 .reading-scroll-area { position: relative; flex: 1; min-height: 0; display: flex; }
 .reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 14px var(--reading-pad-right) 8px var(--reading-pad-left); display: flex; flex-direction: column; font: 400 calc(13px * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none; outline: none; }
 .reading-content { flex: 1 0 auto; min-width: 0; display: flex; flex-direction: column; }

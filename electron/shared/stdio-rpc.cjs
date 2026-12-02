@@ -2,6 +2,9 @@ const { MAX_FRAME, jsonFrames } = require('../oversized-record.cjs');
 const STDERR_TAIL = 4096;
 const WRITE_FAILURE_GRACE_MS = 250;
 const PROCESS_ERROR_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EINVAL']);
+// A call that waits on the peer's own loading (a backend sign-in, an index rebuild, a replayed conversation) fails after the peer has sent
+// nothing for silenceMs, not after a fixed deadline; limitMs bounds a peer that keeps sending without ever answering.
+const SILENCE_DEADLINE = Object.freeze({ silenceMs: 30000, limitMs: 5 * 60000 });
 const noop = () => {};
 
 function readMessages({ pending, write, fail, isClosed }, { onNotification, onRequest, onDropped, oversizedResponseCode, errorDetails }) {
@@ -18,7 +21,7 @@ function readMessages({ pending, write, fail, isClosed }, { onNotification, onRe
         if (!task) return;
         const rejection = error && Object.assign(new Error('rpc_rejected'), { code: error.code, uncertain: false,
           serverMessage: typeof error.message === 'string' ? error.message.slice(0, 1000) : null }, errorDetails?.(error));
-        pending.delete(id); clearTimeout(task.timer);
+        pending.delete(id); task.clear();
         if (rejection) task.reject(rejection);
         else if ('result' in message) task.resolve(message.result);
         else { task.reject(Object.assign(new Error('invalid_response'), { uncertain: task.sent })); fail('invalid_response'); }
@@ -28,7 +31,7 @@ function readMessages({ pending, write, fail, isClosed }, { onNotification, onRe
     if (isClosed()) return;
     const task = pending.get(id), code = task && oversizedResponseCode?.(task.method);
     if (task && typeof method !== 'string') {
-      pending.delete(id); clearTimeout(task.timer);
+      pending.delete(id); task.clear();
       task.reject(Object.assign(new Error(code || 'frame_limit'), { code: code || 'frame_limit', bytes, uncertain: code ? false : task.sent }));
     } else if (id !== undefined && typeof method === 'string') {
       try { write({ id, error: { code: -32600, message: 'Frame too large' } }); } catch {}
@@ -66,16 +69,32 @@ function observeProcess(child, read, fail, passthroughErrorCodes) {
   };
 }
 
+// A request's deadlines: a number is a fixed deadline; { silenceMs, limitMs } restarts its silence timer whenever the peer's stdout sends
+// anything (task.heard) and ends at limitMs whatever arrives. It expires once, with how long it waited, and task.clear stops every timer.
+function armDeadlines(task, deadline, { timers, now, listening, expire }) {
+  const quiet = deadline && typeof deadline === 'object' ? { ...SILENCE_DEADLINE, ...deadline } : null;
+  let started = now(), silence, limit;
+  const timedOut = () => expire(Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout', uncertain: task.sent, waitedMs: now() - started }));
+  task.clear = () => { timers.clearTimeout(silence); timers.clearTimeout(limit); listening.delete(task); };
+  task.heard = () => { timers.clearTimeout(silence); silence = timers.setTimeout(timedOut, quiet ? quiet.silenceMs : deadline); };
+  task.arm = () => {
+    started = now(); task.heard();
+    if (!quiet) return;
+    timers.clearTimeout(limit); limit = timers.setTimeout(timedOut, quiet.limitMs); listening.add(task);
+  };
+  task.arm();
+}
+
 function createRpc(child, {
   jsonrpc = false, timeout = 8000, onNotification = noop, onRequest = noop, onDisconnect = noop, onDropped = noop,
-  oversizedResponseCode, errorDetails, passthroughErrorCodes = [],
+  oversizedResponseCode, errorDetails, passthroughErrorCodes = [], timers = globalThis, now = Date.now,
 } = {}) {
-  const pending = new Map();
+  const pending = new Map(), listening = new Set();
   let counter = 0, closed = false, blocked = false, queue = [], queuedBytes = 0;
   function fail(code = 'disconnected') {
     if (closed) return;
     closed = true;
-    for (const task of pending.values()) { clearTimeout(task.timer); task.reject(Object.assign(new Error(code), { code, uncertain: task.sent })); }
+    for (const task of pending.values()) { task.clear(); task.reject(Object.assign(new Error(code), { code, uncertain: task.sent })); }
     pending.clear(); queue = []; queuedBytes = 0;
     onDisconnect(code);
   }
@@ -87,7 +106,7 @@ function createRpc(child, {
       try {
         if (task) task.sent = true;
         blocked = !child.stdin.write(line);
-        if (task?.armDeadline && pending.has(id)) task.armDeadline();
+        if (task?.timeoutFromWrite && pending.has(id)) task.arm();
         task?.onWritten?.();
       } catch { fail('write_failed'); }
     }
@@ -100,22 +119,17 @@ function createRpc(child, {
   }
   const read = readMessages({ pending, write, fail, isClosed: () => closed }, { onNotification, onRequest, onDropped, oversizedResponseCode, errorDetails });
   const diagnostics = observeProcess(child, read, fail, passthroughErrorCodes);
-  child.stdout.on('data', read);
+  // Every chunk counts as the peer still working: a notification, a request of its own or one part of a large reply.
+  child.stdout.on('data', chunk => { for (const task of listening) task.heard(); read(chunk); });
   child.stdin.on('drain', () => { blocked = false; flush(); });
   return {
+    // deadline: milliseconds, or { silenceMs, limitMs } (SILENCE_DEADLINE fills a missing one). A timed-out request is never sent again.
     request(method, params, deadline = timeout, { onWritten, timeoutFromWrite = false } = {}) {
       return new Promise((resolve, reject) => {
-        const id = String(++counter), task = { resolve, reject, sent: false, method, onWritten };
-        const arm = () => {
-          clearTimeout(task.timer);
-          task.timer = setTimeout(() => {
-            pending.delete(id); reject(Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout', uncertain: task.sent }));
-          }, deadline);
-        };
-        if (timeoutFromWrite) task.armDeadline = arm;
-        arm();
+        const id = String(++counter), task = { resolve, reject, sent: false, method, onWritten, timeoutFromWrite };
+        armDeadlines(task, deadline, { timers, now, listening, expire: error => { pending.delete(id); task.clear(); reject(error); } });
         pending.set(id, task);
-        try { write({ id, method, params }, task); } catch (error) { pending.delete(id); clearTimeout(task.timer); reject(error); }
+        try { write({ id, method, params }, task); } catch (error) { pending.delete(id); task.clear(); reject(error); }
       });
     },
     notify: (method, params = {}) => write({ method, params }),
@@ -128,4 +142,4 @@ function createRpc(child, {
   };
 }
 
-module.exports = { createRpc, MAX_FRAME };
+module.exports = { createRpc, MAX_FRAME, SILENCE_DEADLINE };

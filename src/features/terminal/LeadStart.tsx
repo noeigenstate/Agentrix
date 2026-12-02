@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { lazy, memo, Suspense, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CircleNotch, PaperPlaneRight, Terminal as TerminalIcon } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
@@ -16,8 +16,9 @@ import { support } from '../../../electron/features/cli-adapters/capabilities.mj
 import { forgetLeadStarts, leadKeepsExiting, noteLeadStarted } from './lead-starts.ts';
 import './lead-start.css';
 
-// The room's earlier conversations load as a chunk of their own, as they do above a running conversation.
-const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: module.RoomHistory })));
+// The room's earlier conversations load as a chunk of their own, as they do above a running conversation, and are skipped while their props
+// stay the same: typing the first message does not redraw them.
+const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: memo(module.RoomHistory) })));
 
 type OnAction = <T,>(promise: Promise<Result<T>>) => Promise<T | undefined>;
 // Why the pane has no session: the sentence, the settings page that deals with it, whether Team & models does, whether trying again can help,
@@ -143,7 +144,11 @@ function statusLine(notice: Notice | null, line: string | null, starting: boolea
 // it starts one line says so; why nothing started is one sentence with the way to deal with it. A CLI that twice exited right after starting is
 // not started again until the owner asks (a message or 重试), nor is a pane main left without a session with its reason (`error`, a restart or
 // start that failed): starting it by itself would fail, retry and fail again. A plain terminal is the menu's 新建终端并分屏, never offered here.
-export function LeadStart({ terminalId, projectId, kind = 'local', agents, armed, split = false, error = null, onAction, onNewTerminal, onError = () => {}, onOpenLink, runningCount = 0, onExpand }: {
+// The default error handler is one function, so the room's history keeps the same props while the owner types.
+const ignoreError = () => {};
+export function LeadStart({
+  terminalId, projectId, kind = 'local', agents, armed, split = false, error = null, onAction, onNewTerminal, onError = ignoreError, onOpenLink, runningCount = 0, onExpand,
+}: {
   terminalId: string; projectId: string; kind?: 'local' | 'ssh'; agents: AgentsState | null; armed: boolean; split?: boolean; error?: string | null; onAction: OnAction;
   onNewTerminal: () => void; onError?: (message: string) => void; onOpenLink?: (target: string) => void; runningCount?: number; onExpand?: () => void;
 }) {

@@ -1,13 +1,25 @@
 const REMOTE_MISSING = '远端未找到 Codex 程序。请在远端登录 shell 中安装 Codex，并确认 type -P codex 能找到它。';
 const START_FAILED = 'Codex app-server 连接失败，请重试。';
+const MISSING_RESUME = '没有找到可恢复的 Codex 会话，请使用 codex 开始新会话。';
 
+// How Codex ended before it was ready, from the runtime's redacted summary (error.ended): exit code or signal and its last error line.
+function endedMessage({ exitCode, signal, lastError }) {
+  const how = signal ? `Codex 被系统终止了（信号 ${signal}）` : `Codex 启动后退出了（退出码 ${exitCode}）`;
+  return lastError ? `${how}，最后的报错：${lastError}` : `${how}，请重试。`;
+}
+
+// One sentence for the owner. error.detail keeps the stage and internal codes for logs and is never part of it.
 function startupMessage(error, spec) {
   const reason = error.code || error.message;
   // The runtime knows which sandbox it asked for and which sandbox it received.
   if (reason === 'sandbox_mismatch') return error.message;
   if (['codex_cli_required', 'ENOENT'].includes(reason)) return spec.kind === 'ssh' ? REMOTE_MISSING : '未找到 Codex 程序，请在设置中安装。';
   if (reason === 'unsupported_codex_version') return 'Codex 版本过低，请升级后重试。';
-  return START_FAILED + (error.detail ? `原因：${error.detail}` : '');
+  if (error.ended) return endedMessage(error.ended);
+  if (reason === 'rpc_timeout' && Number.isFinite(error.waitedMs)) return `Codex 等了 ${Math.max(1, Math.round(error.waitedMs / 1000))} 秒仍没有回应，请重试。`;
+  if (error.missingThread) return MISSING_RESUME;
+  if (reason === 'thread_in_use') return '该 Codex 会话正在其他终端运行。';
+  return START_FAILED;
 }
 
 async function readNativeConnection(host) {
@@ -36,7 +48,7 @@ const nativePolicy = {
   trackShellInput: true,
   launchOptions: true,
   shellHome: true,
-  missingResume: '没有找到可恢复的 Codex 会话，请使用 codex 开始新会话。',
+  missingResume: MISSING_RESUME,
   newConversationIdentity: started => started.providerSessionId,
   permissions: settings => ({ permissions: settings.codexPermissions }),
   envSeats: dispatchSnapshot => dispatchSnapshot ?? 'null',

@@ -234,16 +234,30 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
     // reflowed twice; later output then lands beside stale characters. Both sides therefore reflow
     // once, at the settled size. data-fit-pending marks the short window before that happens.
     let settle = 0;
+    // Expanding or collapsing a project moves its panel at the final size while the shell carries data-focus-motion.
+    // A fit in flight makes the CLI redraw mid-animation, so the pane fits once when the marker clears.
+    let motion: MutationObserver | undefined;
+    const settled = () => {
+      const shell = host.current?.closest('[data-focus-motion]');
+      if (!shell) { host.current?.removeAttribute('data-fit-pending'); resize(); return; }
+      if (motion) return;
+      motion = new MutationObserver(() => {
+        if (shell.hasAttribute('data-focus-motion')) return;
+        motion?.disconnect(); motion = undefined; settled();
+      });
+      motion.observe(shell, { attributes: true, attributeFilter: ['data-focus-motion'] });
+    };
     const observer = new ResizeObserver(() => {
       clearTimeout(settle); host.current?.setAttribute('data-fit-pending', '');
-      settle = window.setTimeout(() => { host.current?.removeAttribute('data-fit-pending'); resize(); }, 80);
+      settle = window.setTimeout(settled, 80);
     });
     observer.observe(host.current);
     const frame = requestAnimationFrame(resize);
     return () => {
       disposed = true; queued = [];
       clearTimeout(clipboardNoticeTimer.current);
-      unsubscribe(); offPaste(); input.dispose(); selection.dispose(); resized.dispose(); links.dispose(); clipboardWrites.dispose(); styling.dispose(); fontObserver.disconnect(); observer.disconnect(); cancelAnimationFrame(frame); clearTimeout(settle);
+      unsubscribe(); offPaste(); input.dispose(); selection.dispose(); resized.dispose(); links.dispose(); clipboardWrites.dispose(); styling.dispose();
+      fontObserver.disconnect(); observer.disconnect(); motion?.disconnect(); cancelAnimationFrame(frame); clearTimeout(settle);
       terminal.textarea?.removeEventListener('focus', focusIn); terminal.textarea?.removeEventListener('blur', focusOut); focusOut();
       terminal.element?.removeEventListener('contextmenu', contextMenu);
       terminal.element?.removeEventListener('pointerdown', rememberGesture, true);

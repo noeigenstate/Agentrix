@@ -26,6 +26,8 @@ function roomOf(node: HTMLTextAreaElement, own: number) {
   return Math.max(own, rowRoom(inner, gap, siblings));
 }
 
+// The room is read only when the browser reports the box's or its row's size, right after it lays them out (observing them counts as a first
+// report): never in the middle of a render, where reading styles would make the page lay itself out again. An unchanged answer changes nothing.
 export function useFittingHint(box: RefObject<HTMLTextAreaElement | null>, hints: string[]) {
   const [index, setIndex] = useState(0), key = hints.join('\n');
   useLayoutEffect(() => {
@@ -36,7 +38,6 @@ export function useFittingHint(box: RefObject<HTMLTextAreaElement | null>, hints
       canvas.font = style.font;
       setIndex(fittingIndex(hints, roomOf(node, node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)), text => canvas.measureText(text).width));
     };
-    fit();
     const observer = new ResizeObserver(fit);
     observer.observe(node);
     if (node.parentElement) observer.observe(node.parentElement);

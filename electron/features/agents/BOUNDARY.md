@@ -3,7 +3,7 @@
 Reads agent records and account usage for the Activity view, and presents the agent calls and background tasks in the Agent tab and the narrow header popover.
 Agent or Task routing reports its model alias and effort by tool-use ID at PreToolUse. PostToolUse reconciles the final input.
 The child's own reply or metadata takes precedence. See `tests/seat-auto.test.cjs`.
-An authenticated dispatch end with reason permission shows the refused-work state for review. The dashboard scores a run from its end and the role's own reported checks.
+An authenticated dispatch end with reason permission shows the unfinished state and refusal category for review; clean completions that record mid-run refusals remain completed. The dashboard scores a run from its end and the role's own reported checks.
 The structured lead-seat migration uses `readLeadSeat(text)` for the new sidecar. The `[seat]` Agent description prefix remains part of the tool contract.
 Reader and source-test counts are covered by `tests/self-format-guard.test.cjs`.
 `AgentCalls.tsx` exports `taskRow` for the Orchestrator and role groups' shared state, subject and time row, with an optional button to open the split.

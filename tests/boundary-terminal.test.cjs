@@ -153,7 +153,7 @@ test("typing, selecting or copying in a small card's terminal never expands the 
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }),
     './LeadStart': { LeadStart: () => null }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: () => null },
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
-    './native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} }, './draft-handoff.ts': { useHandoff: () => ({}) },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} }, './draft-handoff.ts': { useHandoff: () => ({}) },
     './ReadingView': { ReadingView: () => null },
     './SubagentPane': { SubagentPane: () => null },
     './subagent-splits.ts': { closeSplit: noop, splitsOf: () => [], useSplits: () => [] },

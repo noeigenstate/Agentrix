@@ -328,7 +328,7 @@ test('an unkeyed permission notice and the current screen recover a missing perm
   assert.deepEqual(waiting.refused, [{ reason: 'needs approval', action: 'Claude Code permission request' }]);
   f.hook('Stop', { last_assistant_message: 'Synthetic answer' });
   assert.equal(await f.result, 0, f.stdout());
-  assert.match(f.stdout(), /exit 0 reason permission/);
+  assert.match(f.stdout(), /exit 0 reason exit/);
 });
 
 test('a still-current menu can be answered once more after the injected clock fires', () => {
@@ -418,7 +418,7 @@ test("billing follows the lead's mode and no client identity is set", async t =>
   for (const flag of ['-p', '--print', '--output-format', '--input-format']) assert.ok(!args.includes(flag), `no ${flag}`);
   assert.deepEqual(args.slice(args.indexOf('--permission-mode'), args.indexOf('--permission-mode') + 2), ['--permission-mode', 'acceptEdits']);
   const shells = process.platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
-  assert.equal(args[args.indexOf('--allowedTools') + 1], [...shells, ...ROLE_MCP_TOOLS.map(name => `mcp__agentrix_role__${name}`)].join(','));
+  assert.equal(args[args.indexOf('--allowedTools') + 1], ['Read', 'Glob', 'Grep', 'LS', ...shells, ...ROLE_MCP_TOOLS.map(name => `mcp__agentrix_role__${name}`)].join(','));
   assert.ok(args.includes('--strict-mcp-config'));
   const config = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'));
   assert.deepEqual(Object.keys(config.mcpServers), ['agentrix_role']);
@@ -780,7 +780,7 @@ test('a read-only terminal role passes an exact short brief to the executable an
     if (Array.isArray(args)) {
       assert.equal(value('--permission-mode'), 'dontAsk');
       assert.equal(value('--tools'), 'Read,Glob,Grep,LS,Bash,PowerShell');
-      assert.equal(value('--allowedTools'), 'Bash,PowerShell');
+      assert.equal(value('--allowedTools'), 'Read,Glob,Grep,LS,Bash,PowerShell');
       const denied = value('--disallowedTools').split(',');
       assert.ok(denied.includes('PowerShell(git commit *)') && denied.includes('Write'));
       if (inline) assert.deepEqual(args.slice(-2), ['--', prompt]);

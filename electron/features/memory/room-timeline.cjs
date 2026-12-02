@@ -7,10 +7,13 @@ const roleScope = `kind='role_finding' AND speaker_kind='role' AND provenance='f
 const imageCount = `json_extract(${metadata}, '$.imageCount')`;
 const present = `NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes_id=timeline.id)
   AND (body<>'' OR (${inputKinds} AND ${imageCount}>0))`;
-// Older records saved wake-ups and unpaired queue rows before they were marked. Their machine prefixes identify them.
-const legacyPrefixes = ['[Agentrix] Role run ', '[Agentrix] CI watch ', "Agentrix: the owner has just switched this conversation''s mode",
-  '<task-notification', '<scheduled-task', '<cron-trigger']
-  .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).join(' OR ');
+// Older records saved wake-ups and unpaired queue rows before they were marked. Their machine prefixes identify them,
+// also when Claude Code stored a long typed notice batch inside its paste wrapper. New rows carry internalKind instead.
+const notices = ['[Agentrix] Role run ', '[Agentrix] CI watch '];
+const wrapped = prefix => `(instr(ltrim(COALESCE(body, ''), char(9, 10, 13, 32)), '<pasted_content')=1
+  AND instr(body, '>' || char(10) || '${prefix}')=instr(body, '>'))`;
+const legacyPrefixes = [...notices, "Agentrix: the owner has just switched this conversation''s mode", '<task-notification', '<scheduled-task', '<cron-trigger']
+  .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).concat(notices.map(wrapped)).join(' OR ');
 // No-change self-check replies and unpaired queue operations stay out of the room while still claiming their snapshot copy.
 const suppressed = `json_extract(${metadata}, '$.suppressedNoChange') IS 1
   OR (kind='session_input' AND turn_id IS NULL AND id GLOB 'terminal-in:claude:*:queue-operation:*')`;

@@ -56,7 +56,8 @@ class CompletionWork {
   mainTurn(snapshot = this.turn) {
     const state = snapshot?.state || 'unknown';
     const background = this.turn?.state === state && this.turn.updatedAt >= (snapshot?.updatedAt || 0) ? this.turn.background : null;
-    return { state, updatedAt: snapshot?.updatedAt || 0, background: background || null };
+    // No activity record yet (a fresh restart or resume) has no time; 0 would read as 1970.
+    return { state, updatedAt: snapshot?.updatedAt || null, background: background || null };
   }
   native(message, agent, at, parentThreadId) {
     transcriptOf(agent).nativeCompletion(this, message, at, parentThreadId);

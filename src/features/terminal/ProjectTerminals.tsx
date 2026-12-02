@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowCounterClockwise, DotsSixVertical, Terminal as TerminalIcon, X } from '@phosphor-icons/react';
 import { BackgroundPane, SubagentPane } from '../agents/SubagentPane';
 import { closeSplit, isBackgroundCall, splitsOf, useSplits } from '../agents/subagent-splits.ts';
@@ -13,16 +13,20 @@ import { NativePathNote } from '../native-session/NativePathNote';
 import { NativeToast } from '../native-session/NativeToast';
 import { NativeSessionView } from '../native-session/NativeSessionView';
 import { useHandoff, type Handoff } from '../native-session/draft-handoff.ts';
-import { ensureNativeSession, nativeShown, useNativeEntries } from '../native-session/native-store.ts';
+import { ensureNativeSession, nativeShown, useNativeValue } from '../native-session/native-store.ts';
 import { TERMINAL_SPLITS, useReorder } from '../workspace/useProjectReorder';
 import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice } from '../../shared/types';
 import { t } from '../../shared/i18n';
 
 // The draft handoff of a run-mode switch, bound to its terminal by the card whatever the card shows (the reading view, the native view or the raw terminal),
 // so a switch never waits for a view that is not there: a card without a message box hands over an empty draft. The views never reach the bridge.
+// The handoff is read again on any native session's news; it and the view under it stay the same objects until one of its own values changes (`take`
+// only hands over `incoming`), so another session's news draws nothing here.
 function WithHandoff({ terminal, children }: { terminal: ProjectTerminal; children: (handoff: Handoff) => ReactNode }) {
   const surface = terminal.sessionId ? 'terminal' : terminal.nativeMode === 'claude-sdk' ? 'api' : terminal.nativeMode ? 'native' : null;
-  return <>{children(useHandoff(terminal.id, terminal.nativeRuntimeSessionId ?? null, terminal.switchState, surface))}</>;
+  const read = useHandoff(terminal.id, terminal.nativeRuntimeSessionId ?? null, terminal.switchState, surface);
+  const handoff = useMemo(() => read, [read.locked, read.offer, read.incoming]); // eslint-disable-line react-hooks/exhaustive-deps -- take follows incoming
+  return <>{useMemo(() => children(handoff), [children, handoff])}</>;
 }
 
 function useInstalledAgents(local: boolean) {
@@ -48,7 +52,9 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
   const [width, setWidth] = useState(600);
   const terminals = project.terminals, agents = useInstalledAgents(project.kind === 'local');
   // A session without a terminal (the Claude API or Codex's app-server) has no pty to be "active" by: the native view stands where a terminal's would.
-  const nativeEntries = useNativeEntries(), isNative = (terminal: ProjectTerminal) => !terminal.sessionId && nativeShown(nativeEntries.get(terminal.id));
+  // Only which splits show one is read from the native sessions (their ids, one line each), so their news renders the grid only when that changes.
+  const nativeIds = useNativeValue(all => terminals.flatMap(terminal => !terminal.sessionId && nativeShown(all.get(terminal.id)) ? [terminal.id] : []).join('\n'));
+  const natives = useMemo(() => new Set(nativeIds.split('\n')), [nativeIds]), isNative = (terminal: ProjectTerminal) => natives.has(terminal.id);
   const base = new Set(visibleTerminals(terminals, focused).map(terminal => terminal.id));
   const visible = terminals.filter(terminal => base.has(terminal.id) || !focused && (terminal.readingHistory || isNative(terminal)));
   const visibleIds = new Set(visible.map(terminal => terminal.id));

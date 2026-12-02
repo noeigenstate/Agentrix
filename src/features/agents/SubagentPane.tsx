@@ -19,7 +19,7 @@ import { CALL_STATES, failureWord, rateValue } from './AgentCalls';
 import { SubagentInput } from './SubagentInput';
 import { WorkerTerminal } from './WorkerTerminal';
 import { type Receipt, receiptLine } from '../native-session/native-words';
-import { type FeedState, deliveredIds, unreadAfter, useSubagentFeed } from './subagent-splits.ts';
+import { type FeedState, deliveredIds, feedErrorText, unreadAfter, useSubagentFeed } from './subagent-splits.ts';
 import './activity-pane.css';
 
 // A background task opens in the same slot as a sub-agent; its view is the read-only tail of its output.
@@ -126,7 +126,7 @@ export function SubagentPane({ terminal: record, terminalId, callId, projectId, 
         {asking && noTerminal && <p className="subagent-empty">{t('这个 worker 的终端现在不能显示。')}</p>}
         {feed ? <ConversationFeed entries={feed.entries} agent={agent} projectId={projectId} role={role} model={known}
           live={feed.state === 'running' && status === 'ok'} onError={onError} onOpenLink={onOpenLink} />
-          : <p className="subagent-empty">{status === 'error' ? t('读取失败：{message}', { message: error ?? '' }) : t('正在读取…')}</p>}
+          : <p className="subagent-empty">{status === 'error' ? t('读取失败：{message}', { message: feedErrorText(error, t) }) : t('正在读取…')}</p>}
         {/* Once the conversation shows a word, it is not shown again; a refused one stays, with why. Having been read needs no saying. */}
         {sent.filter(item => !delivered.has(item.id) || receipts.get(item.id)!.status === 'rejected').map(item => <div key={item.id} className="subagent-sent">
           <span className="subagent-sent-who"><UserAvatar size={16} /><b>{t('你')}</b></span>
@@ -136,7 +136,7 @@ export function SubagentPane({ terminal: record, terminalId, callId, projectId, 
       {/* Scrolled up: the way back to the end, with how much came after. */}
       {(unread > 0 || !following && !over) && <button type="button" className="subagent-jump button" onClick={follow}><ArrowDown size={16} />{unread > 0 ? t('{count} 个新步骤', { count: unread }) : t('回到最新')}</button>}
     </div>}
-    {feed && status === 'error' && <p className="subagent-read-error" role="alert">{t('读取失败：{message}', { message: error ?? '' })}</p>}
+    {feed && status === 'error' && <p className="subagent-read-error" role="alert">{t('读取失败：{message}', { message: feedErrorText(error, t) })}</p>}
     {terminal ? <div className="subagent-input"><p className="subagent-input-note">{t('在上面的终端里输入你的回答；Esc 取消。')}</p></div>
       : direct ? <SubagentInput terminalId={terminalId} callId={callId} name={who} closed={over} receipts={receipts} onSent={item => setSent(items => [...items, item])} />
       : <div className="subagent-input"><p className="subagent-input-note">{t('会话内的子代理没有直达通道，只能通过主会话与它交流。')}</p></div>}

@@ -134,7 +134,12 @@ test('the busy card composer: the hint fits from the row, not from the textarea 
   stubGlobals(t, {
     document: { createElement: () => ({ getContext: () => ({ measureText: text => ({ width: width(text) }) }) }) },
     getComputedStyle: () => ({ paddingLeft: '0px', paddingRight: '0px', columnGap: '8px' }),
-    ResizeObserver: class { observe(node) { observed.push(node); } disconnect() {} },
+    // Like the browser's, the observer reports the size once when observing starts; the hook measures only then and on later reports.
+    ResizeObserver: class {
+      constructor(run) { this.run = run; }
+      observe(node) { observed.push(node); if (!this.started) { this.started = true; this.run(); } }
+      disconnect() {}
+    },
   });
   assert.equal(view.render('useFittingHint', box, ladder).result, ladder[fittingIndex(ladder, room317, width)]);
   assert.deepEqual(observed, [box.current, row]);

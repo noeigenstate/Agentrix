@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { IBuffer, IBufferCell, IBufferLine, Terminal } from '@xterm/xterm';
 import type { ApprovalStamp } from '../../shared/types';
 import { choiceIdentity } from '../agents/agent-screen.ts';
@@ -8,8 +8,9 @@ import { createFactsPublisher } from '../agents/agent-screen-facts.ts';
 export { cliStateFor, nextCliState } from '../agents/agent-screen-state.ts';
 
 // What a terminal shows right now, as text rows: the agent's own screen (its welcome lines, footer, mode and the
-// choices it is asking about) for the reading view to present without switching to the terminal. Each
-// UI updates coalesce over 100 ms. Delivery observes every completed parse, including the instant pending reaches zero.
+// choices it is asking about) for the reading view to present without switching to the terminal. The screen is read
+// once a batch of output has parsed, never per packet. UI updates coalesce over 100 ms and skip frames that show
+// nothing new. Delivery observes every completed parse, including the instant pending reaches zero.
 // parsed describes the cached rows, not permission to write: pending must be false before any mutation.
 export type Screen = {
   rows: string[]; sessionId: string | null; epoch?: number; revision: number; parse?: number; updatedAt: number;
@@ -21,7 +22,7 @@ type Entry = { id: string; terminal: Terminal; listeners: Set<(screen: Screen) =
   sessionId?: string; approval: ApprovalStamp | null; writes: number; pending: number; revision: number; parse: number; updatedAt: number;
   states: Partial<Record<ScreenAgent, string | null>>; stateUpdatedAt: Record<ScreenAgent, number>;
   inputShown: Record<ScreenAgent, boolean>; inputFrames: Record<ScreenAgent, number>;
-  identities: Partial<Record<ScreenAgent, string | null>>; instances: Record<ScreenAgent, number>; rowsKey: string;
+  identities: Partial<Record<ScreenAgent, string | null>>; instances: Record<ScreenAgent, number>; rowsKey: string; shown: string;
   facts: ReturnType<typeof createFactsPublisher>; factsTimer: number; observedVersion?: string };
 const entries = new Map<string, Entry>();
 // What the terminal's owner knows about it (the agent running in it, the messages main holds queued), kept by id across a remount.
@@ -123,16 +124,20 @@ function capture(entry: Entry): Screen {
   const version = activeAgent ? entry.observedVersion ?? display?.installedVersion ?? undefined : undefined;
   // State timestamps advance only when the observed state changes, never for spinner or background output.
   const rowsKey = JSON.stringify([activeAgent, version, screen.rows]);
+  // A pane whose running CLI is known is read with that CLI's rules only; an unknown one with every CLI's.
+  const kinds = activeAgent ? [activeAgent] : screenAgents;
   if (rowsKey !== entry.rowsKey) {
     entry.revision = ++frameRevision;
     entry.updatedAt = Date.now();
     entry.rowsKey = rowsKey;
     for (const kind of screenAgents) {
-      updateState(entry, kind, screen.rows, kind === activeAgent ? version : undefined);
+      if (kinds.includes(kind)) updateState(entry, kind, screen.rows, kind === activeAgent ? version : undefined);
+      // Unread rules keep no state, so a CLI read again starts from a new observation.
+      else { delete entry.states[kind]; delete entry.identities[kind]; entry.inputShown[kind] = false; }
     }
   }
   // The terminal remains mounted in raw mode. Remember input on every parse so a later identical prompt starts a new episode.
-  for (const kind of screenAgents) if (entry.inputShown[kind]) entry.inputFrames[kind]++;
+  for (const kind of kinds) if (entry.inputShown[kind]) entry.inputFrames[kind]++;
   return entry.frame = { ...screen, columns: entry.terminal.cols, agent: activeAgent, agentVersion: version, observedAgentVersion: activeAgent ? entry.observedVersion : undefined,
     sessionId: entry.sessionId ?? null, epoch: entry.epoch, revision: entry.revision, parse: ++entry.parse, updatedAt: entry.updatedAt, parsed: true,
     stateUpdatedAt: { ...entry.stateUpdatedAt }, approval: entry.pending ? null : entry.approval, instances: { ...entry.instances }, inputFrames: { ...entry.inputFrames } };
@@ -162,6 +167,10 @@ function scheduleFacts(entry: Entry) {
   }, 100);
 }
 
+// What UI subscribers can see change. Another parse of the same rows, or a higher input-frame count, is not news to them.
+const shownKey = (frame: Screen) => JSON.stringify([frame.sessionId, frame.epoch, frame.revision, frame.pending, frame.queued, frame.approval,
+  frame.instances, frame.columns, frame.inputHint, frame.observedAgentVersion]);
+
 function publish(entry: Entry) {
   capture(entry);
   const frame = snapshot(entry);
@@ -171,7 +180,9 @@ function publish(entry: Entry) {
   entry.timer = window.setTimeout(() => {
     entry.timer = 0;
     if (entries.get(entry.id) !== entry) return;
-    const current = snapshot(entry);
+    const current = snapshot(entry), shown = shownKey(current);
+    if (shown === entry.shown) return;
+    entry.shown = shown;
     entry.listeners.forEach(listener => listener(current));
   }, 100);
 }
@@ -183,10 +194,12 @@ export function registerScreen(id: string, terminal: Terminal, sessionId?: strin
   const entry: Entry = { id, terminal, listeners, parses, timer: 0, dispose: () => {}, epoch: ++incarnation, sessionId, approval: null, writes: 0, pending: 0, parse: 0,
     inputShown: perAgent(() => false), inputFrames: perAgent(() => 0),
     revision: ++frameRevision, updatedAt: Date.now(), states: {}, stateUpdatedAt: perAgent(() => 0), identities: {}, instances: perAgent(() => ++incarnation), rowsKey: '',
-    facts: createFactsPublisher(facts => window.agentrix.screenFacts(id, facts)), factsTimer: 0 };
+    shown: '', facts: createFactsPublisher(facts => window.agentrix.screenFacts(id, facts)), factsTimer: 0 };
   const notify = () => {
     if (entries.get(id) === entry) publish(entry);
   };
+  // xterm parses queued writes in batches and reports each batch after its write callbacks: the screen is read once per
+  // batch. The batch that empties the queue is read in the same task as its last callback, the instant delivery acts on.
   const written = terminal.onWriteParsed(notify), resized = terminal.onResize(notify);
   entry.dispose = () => { written.dispose(); resized.dispose(); clearTimeout(entry.timer); clearTimeout(entry.factsTimer); };
   capture(entry);
@@ -236,7 +249,7 @@ export function writeScreen(id: string, data: string, approval?: ApprovalStamp) 
     if (entries.get(id) !== entry) return;
     entry.pending--;
     if (serial === entry.writes && approval && approval.sessionId === entry.sessionId) entry.approval = { ...approval };
-    publish(entry);
+    // No read per packet: the end of xterm's batch reads the screen once, with this count and stamp.
   });
 }
 
@@ -296,6 +309,22 @@ export function useScreen(id: string, sessionId?: string | null) {
     return subscribeScreen(id, screen => setValue({ id, screen }));
   }, [id, sessionId]);
   return value.id === id && (sessionId === undefined || value.screen?.sessionId === sessionId) ? value.screen : null;
+}
+
+// One value read from the screen. The caller redraws only when that value changes, not on every screen update.
+// select runs on each render with the current screen too, so it may read the caller's props.
+export function useScreenValue<T>(id: string, sessionId: string | null | undefined, select: (screen: Screen | null) => T,
+  equal: (a: T, b: T) => boolean = Object.is): T {
+  const [, redraw] = useState(0);
+  const pick = (screen: Screen | null) => select(screen && (sessionId === undefined || screen.sessionId === sessionId) ? screen : null);
+  const value = pick(readScreen(id));
+  const latest = useRef({ value, pick, equal });
+  latest.current = { value, pick, equal };
+  useEffect(() => subscribeScreen(id, screen => {
+    const { value, pick, equal } = latest.current;
+    if (!equal(value, pick(screen))) redraw(count => count + 1);
+  }), [id, sessionId]);
+  return value;
 }
 
 // A permission choice carries the screen's approval stamp and the agent's instance, so a stale card cannot answer a newer prompt.

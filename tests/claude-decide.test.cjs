@@ -15,12 +15,12 @@ test('CLI roles at both access levels allow shells and deny three Git operations
   const bash = 'Bash(git commit *),Bash(git push *),Bash(git reset *--hard*)';
   const powershell = 'PowerShell(git commit *),PowerShell(git push *),PowerShell(git reset *--hard*)';
   assert.deepEqual(workerToolArgs(true, 'win32'), ['--tools', 'Read,Glob,Grep,LS,Bash,PowerShell',
-    '--allowedTools', 'Bash,PowerShell', '--disallowedTools', [denied, bash, powershell].join(',')]);
+    '--allowedTools', 'Read,Glob,Grep,LS,Bash,PowerShell', '--disallowedTools', [denied, bash, powershell].join(',')]);
   assert.deepEqual(workerToolArgs(true, 'linux'), ['--tools', 'Read,Glob,Grep,LS,Bash',
-    '--allowedTools', 'Bash', '--disallowedTools', [denied, bash].join(',')]);
-  assert.deepEqual(workerToolArgs(false, 'win32'), ['--allowedTools', 'Bash,PowerShell',
+    '--allowedTools', 'Read,Glob,Grep,LS,Bash', '--disallowedTools', [denied, bash].join(',')]);
+  assert.deepEqual(workerToolArgs(false, 'win32'), ['--allowedTools', 'Read,Glob,Grep,LS,Bash,PowerShell',
     '--disallowedTools', ['EnterPlanMode,Agent,Task', bash, powershell].join(',')]);
-  assert.deepEqual(workerToolArgs(false, 'linux'), ['--allowedTools', 'Bash', '--disallowedTools', ['EnterPlanMode,Agent,Task', bash].join(',')]);
+  assert.deepEqual(workerToolArgs(false, 'linux'), ['--allowedTools', 'Read,Glob,Grep,LS,Bash', '--disallowedTools', ['EnterPlanMode,Agent,Task', bash].join(',')]);
 });
 
 test('PowerShell defaults on for Windows CLI workers when the environment has no preference', () => {

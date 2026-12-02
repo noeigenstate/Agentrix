@@ -209,6 +209,11 @@ function createDispatchIntake(deps) {
           }
           return AgentCalls.alive(pid);
         },
+        dispatchLost: event => {
+          const session = current(), active = session?.switchPreviousHost || session;
+          if (!active || active.calls !== calls) return calls.dispatch(event);
+          return applyDispatchEvent(active, project, { ...event, projectId: active.terminalId, sessionKey: active.sessionKey }, active.sessionKey);
+        },
         codexHome: () => current()?.codexHome || current()?.usageEnv?.CODEX_HOME || path.join(os.homedir(), '.codex'),
         claudeHome: () => current()?.usageEnv?.CLAUDE_CONFIG_DIR || claudeConfigDir(),
         feedChanged: event => { if (current()?.calls === calls) send('terminal:subagent-feed', { terminalId: id, ...event }); } });

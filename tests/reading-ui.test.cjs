@@ -142,7 +142,7 @@ function projectHeaderHarness(t) {
   const { ProjectPanel } = loadUI('features/workspace/ProjectPanel.tsx', {
     react: hooks,
     './ProjectTerminals': { ProjectTerminals: () => null },
-    './native-store.ts': { useNativeEntries: () => new Map(), nativeTells: () => false },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeTells: () => false },
     './ActivityPane': { ActivityPane: () => null },
     './SubagentChip': { SubagentChip: () => null },
     './BackgroundBadge': { BackgroundBadge: () => null },
@@ -909,7 +909,7 @@ for (const agent of ['claude', 'codex']) {
     assert.equal(quote.disabled, null); quote.pick(agent, 'earlier reply'); h.render();
     assert.equal(elements(h.tree()).find(element => element.type?.name === 'QuoteChip').props.quote.excerpt, 'earlier reply');
     h.edit('@src/main.ts please fix'); h.press('Enter'); await h.tick(0);
-    assert.deepEqual(h.pasted.map(item => item.text), ['> earlier reply\n\n@src/main.ts please fix']);
+    assert.deepEqual(h.pasted.map(item => item.text), [`> **${agent}**：\n> earlier reply\n\n@src/main.ts please fix`], 'the quote names whose words it carries');
   });
 
   test(agent + ': @ a member goes to main’s room at once while the lead works, never to the terminal; a refusal brings back the words, the mark and the quote', async t => {
@@ -931,11 +931,11 @@ for (const agent of ['claude', 'codex']) {
     mention.onTargets([backend]); h.render();
     elements(h.tree()).find(element => element.props.value?.quote).props.value.quote.pick(agent, 'earlier reply'); h.render();
     h.edit('again'); h.press('Enter'); await h.tick(0);
-    assert.equal(talks.at(-1)[2].text, '> earlier reply\n\nagain');
+    assert.equal(talks.at(-1)[2].text, `> **${agent}**：\n> earlier reply\n\nagain`, 'a member is told whose words the quote carries');
     assert.deepEqual([h.node.value, marks(), errors], ['again', ['backend'], ['room closed']]);
     assert.equal(elements(h.tree()).find(element => element.type?.name === 'QuoteChip').props.quote.excerpt, 'earlier reply');
     mention.onTargets([]); h.render(); h.edit('/status'); h.edit('to the lead'); h.press('Enter'); await h.tick(0);
-    assert.deepEqual([talks.length, h.pasted.map(item => item.text)], [2, ['> earlier reply\n\nto the lead']], 'without a mark it goes to the lead as before');
+    assert.deepEqual([talks.length, h.pasted.map(item => item.text)], [2, [`> **${agent}**：\n> earlier reply\n\nto the lead`]], 'without a mark it goes to the lead as before');
   });
 
   // One send to the lead and a role is one owner message: the lead's, with both marks; main's room records the role's copy as part of it (withLead),
@@ -1453,7 +1453,7 @@ test('codex: a delivered receipt with retained input never causes another Enter 
   assert.deepEqual(h.written.map(item => item.text), ['\r']);
   assert.deepEqual(h.pasted.map(item => item.text), ['already delivered']);
   assert.equal(h.view.draft, 'already delivered'); assert.equal(h.node.value, '');
-  assert.deepEqual(outboxTexts(h), ['> keep this quote\n\nnext message'], 'the waiting message carries its quote');
+  assert.deepEqual(outboxTexts(h), ['> **Codex**：\n> keep this quote\n\nnext message'], 'the waiting message carries its quote');
   assert.equal(elements(h.tree()).some(element => element.type?.name === 'QuoteChip'), false);
   assert.equal(h.popup(), undefined); assert.deepEqual(errors, []);
   assert.equal(elements(h.tree()).find(element => element.props.queued).props.prompts.length, 0);
@@ -1463,7 +1463,7 @@ test('codex: a delivered receipt with retained input never causes another Enter 
   notice.actions[en['清空它，再发送新消息']].onClick(); await h.tick(80); h.render(); await h.tick(0);
   for (let step = 0; step < 4; step++) await h.tick(700);
   assert.deepEqual(h.written.map(item => item.text), ['\r', '\x15', '\r'], 'only the clear and the waiting message are written');
-  assert.deepEqual(h.pasted.map(item => item.text), ['already delivered', '> keep this quote\n\nnext message']);
+  assert.deepEqual(h.pasted.map(item => item.text), ['already delivered', '> **Codex**：\n> keep this quote\n\nnext message']);
   assert.deepEqual(outboxTexts(h), []); assert.equal(leftoverNotice(h), undefined);
 });
 
@@ -1827,7 +1827,7 @@ test('the terminal surface follows reading intent even before the reading subtre
   const { ProjectTerminals } = loadUI('features/terminal/ProjectTerminals.tsx', {
     './reading-mode': mode,
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
-    './native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} },
     './ReadingView': { ReadingView: () => null },
     './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: props => React.createElement('div', { className: 'terminal-host', 'data-focused': props.focused }) },
     './LeadStart': { LeadStart: () => null }, './VoiceButton': { VoiceButton: () => null },
@@ -1850,7 +1850,7 @@ test('the terminal grid forwards project visibility to the reader without focusi
   const { ProjectTerminals } = loadUI('features/terminal/ProjectTerminals.tsx', {
     './reading-mode': mode,
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
-    './native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} },
     './ReadingView': { ReadingView: props => { seen.push(props); return null; } }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: () => null },
     './LeadStart': { LeadStart: () => null }, './useProjectReorder': { useReorder: () => ({}) },
   });
@@ -1864,7 +1864,7 @@ test('the terminal grid forwards project visibility to the reader without focusi
 test('a restored preview and live splits keep the same order and fallback selection in small and expanded cards', () => {
   const mode = readingMode(), { ProjectTerminals } = loadUI('features/terminal/ProjectTerminals.tsx', {
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
-    './native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession() {} },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} },
     './reading-mode': mode, './ReadingView': { ReadingView: () => null }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: () => null },
     './LeadStart': { LeadStart: () => null }, './useProjectReorder': { useReorder: () => ({}) },
   });
@@ -2356,9 +2356,11 @@ test('an expanded "!" card keeps its component state through rolling eviction an
     const visit = (node, path = '') => {
       if (!node || typeof node !== 'object') return;
       if (Array.isArray(node)) { node.forEach(child => visit(child, path)); return; }
-      const key = path + '/' + String(node.key ?? (typeof node.type === 'function' ? node.type.name : node.type));
-      if (node.type?.name === 'ToolGroup') found = { key, node: run(key, node.type, node.props) };
-      else if (['ConversationFeed', 'StepsBlock'].includes(node.type?.name)) visit(run(key, node.type, node.props), key);
+      // A memoised turn is drawn through the component it wraps.
+      const type = node.type?.$$typeof === Symbol.for('react.memo') ? node.type.type : node.type;
+      const key = path + '/' + String(node.key ?? (typeof type === 'function' ? type.name : type));
+      if (type?.name === 'ToolGroup') found = { key, node: run(key, type, node.props) };
+      else if (['ConversationFeed', 'AgentTurnStep', 'StepsBlock'].includes(type?.name)) visit(run(key, type, node.props), key);
       else if (node.props?.value && 'start' in node.props.value) { const previous = decorations; decorations = node.props.value; visit(node.props.children, key); decorations = previous; }
       else visit(node.props?.children, key);
     };
@@ -3609,7 +3611,7 @@ test('ConversationFeed works without a terminal or composer and forwards project
   const html = renderToStaticMarkup(React.createElement(ConversationFeed, { entries, agent: 'codex', projectId: 'fixture', live: false, onError: assert.fail }));
   assert.match(html, /conversation-feed/); assert.equal((html.match(/class="reading-step is-/g) || []).length, 2);
   assert.match(html, /Inspect the fixture/); assert.match(html, /reading-tools/); assert.doesNotMatch(html, /textarea|reading-composer|reading-choice-option/);
-  const links = [], hooks = { useMemo: make => make(), useRef: value => ({ current: value }), useContext: () => null };
+  const links = [], hooks = { useMemo: make => make(), useRef: value => ({ current: value }), useContext: () => null, useLayoutEffect() {} };
   const component = loadUI('features/reading/ConversationFeed.tsx', { ...common, ...noTeam, react: hooks }).ConversationFeed;
   const root = component({ entries: [], agent: 'codex', projectId: 'fixture', live: false, onError: assert.fail, onOpenLink: target => links.push(target) });
   let prevented = false;
@@ -3654,7 +3656,7 @@ test('a quote goes before the words of the next ordinary message once, and the p
   pick('Codex', 'the plan:\n\nstep one\nstep two');
   assert.deepEqual(chip().props.quote, { who: 'Codex', excerpt: 'the plan:\n\nstep one\nstep two' });
   h.edit('please fix'); h.press('Enter'); await h.tick(0);
-  assert.deepEqual(h.pasted.map(item => item.text), ['> the plan:\n>\n> step one\n> step two\n\nplease fix']);
+  assert.deepEqual(h.pasted.map(item => item.text), ['> **Codex**：\n> the plan:\n>\n> step one\n> step two\n\nplease fix']);
   assert.equal(h.echoed[0].text, h.pasted[0].text);
   assert.equal(chip(), undefined);
 });
@@ -3914,6 +3916,15 @@ test('a sent message shows its quote as a block, in the timeline and while pendi
   assert.match(html, /<blockquote class="reading-user-quote"><div class="reading-markdown">pending quote<\/div><\/blockquote>/);
   assert.match(html, /my question/); assert.match(html, /my echo/);
   assert.doesNotMatch(html, /&gt; quoted|&gt; pending/);
+});
+
+test('a sent message read back from the conversation shows whose words its quote carries, a role’s as the lead’s', t => {
+  const { render } = readingHarness(t, [readingEntry('u1', 'user', 10, { text: '> **前端**：\n> 按钮已完成。\n\n那就合并吧' }),
+    readingEntry('u2', 'user', 11, { text: '> **Codex**：\n> the plan\n\nplease fix' })]);
+  const html = render();
+  assert.match(html, /<blockquote class="reading-user-quote"><cite class="reading-user-quote-who">前端(?:：|: )<\/cite><div class="reading-markdown">按钮已完成。<\/div><\/blockquote>/);
+  assert.match(html, /<blockquote class="reading-user-quote"><cite class="reading-user-quote-who">Codex(?:：|: )<\/cite><div class="reading-markdown">the plan<\/div><\/blockquote>/);
+  assert.doesNotMatch(html, /\*\*前端\*\*|\*\*Codex\*\*/, 'the speaker line is never shown raw');
 });
 
 test('a sent quote is laid out as Markdown: inline code and lists are not shown raw', t => {
@@ -4379,10 +4390,10 @@ test('claude: a new terminal draft holds the outgoing quote exactly once', async
   h.edit('first message'); h.press('Enter'); await h.tick(0);
   h.view.draft = 'typed while output was parsing'; h.view.pending = false; h.parsed(false);
   await h.tick(0); assert.deepEqual(h.pasted, []);
-  assert.deepEqual(outboxTexts(h), ['> quote for one message\n\nfirst message']);
+  assert.deepEqual(outboxTexts(h), ['> **Claude Code**：\n> quote for one message\n\nfirst message']);
   assert.equal(quoteChip(h), undefined);
   h.edit('second message'); h.press('Enter'); await h.tick(0);
-  assert.deepEqual(outboxTexts(h), ['> quote for one message\n\nfirst message', 'second message']);
+  assert.deepEqual(outboxTexts(h), ['> **Claude Code**：\n> quote for one message\n\nfirst message', 'second message']);
 });
 
 test('claude: what the owner writes and quotes while a message waits stays when that message is held', async t => {

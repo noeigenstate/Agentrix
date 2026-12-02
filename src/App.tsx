@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, Circle, CirclesFour } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, Project, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
@@ -74,6 +74,11 @@ export function App() {
     setDisplayedRoleNotice(roleNotice);
     api.acknowledgeRolePermissionsNotice?.(roleNotice.terminalId);
   }, [roleNotice]);
+  // The notice its project's card shows, one object while it stays the same: a card whose props did not change skips its render.
+  const cardNotice = useMemo(() => roleNotice ? {
+    ...roleNotice, onShown: displayedRoleNotice ? undefined : acknowledgeRoleNotice,
+    dismiss: () => { if (!displayedRoleNotice) acknowledgeRoleNotice(); setDisplayedRoleNotice(false); },
+  } : undefined, [roleNotice, displayedRoleNotice, acknowledgeRoleNotice]);
   useWorkspaceAppearance(workspace);
   const [agents, setAgents] = useState<AgentsState | null>(null);
   // Native full screen (F11, ⌃⌘F or an expanded project): the title bar auto-hides there.
@@ -398,10 +403,7 @@ export function App() {
                 const hidden = focusedId ? focusedId !== project.id : !visibleIds.has(project.id);
                 return <div key={project.id} className={`project-slot ${reorder.drag?.id === project.id ? 'drag-placeholder' : ''}`} data-project-slot={project.id} style={{ display: hidden ? 'none' : undefined }}><ProjectCard project={project} index={index}
                   hidden={hidden} focused={focusedId === project.id && !previewFile} installations={agents}
-                  roleNotice={roleNotice && roleNotice.projectId === project.id ? {
-                    ...roleNotice, onShown: displayedRoleNotice ? undefined : acknowledgeRoleNotice,
-                    dismiss: () => { if (!displayedRoleNotice) acknowledgeRoleNotice(); setDisplayedRoleNotice(false); },
-                  } : undefined}
+                  roleNotice={cardNotice?.projectId === project.id ? cardNotice : undefined}
                   navTarget={projectSwitch?.id === project.id ? projectSwitch.sequence : undefined}
                   navPosition={projectSwitch?.id === project.id && switchPosition > 0 ? t('{position} / {total}', { position: switchPosition, total: navigation.current.length }) : undefined}
                   fontSize={settings.fontSize} language={settings.language} shortcuts={settings.shortcuts} activityOpen={settings.activityPane} onFocus={focusProject} onAction={perform} onError={reportError} onOpenLink={openLinkInPopup} onRevealProject={revealProject}

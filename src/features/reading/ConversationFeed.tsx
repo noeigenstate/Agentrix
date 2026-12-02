@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { CaretDown, CaretUp, Robot } from '@phosphor-icons/react';
 import type { AgentActionBrief, ConversationEntry, GeneratedPicture } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
@@ -19,7 +19,7 @@ import { generatedCopies, openReplyLink, replyLinkPath } from './reply-links.ts'
 import { pathTooltip } from './reading-paths';
 import { UserMessage, type MessageEntry } from './PendingPromptEntries';
 import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
-import { MessageCard } from './MessageMenu';
+import { MessageCard, type MessageQuoteAction } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
 import { groupSummary, ImageProgress, RunningStatus, StepState } from './ResultCard';
 import { failureReason, latestResult, unconfirmed, writtenBy, type RoundAsk } from './result-round';
@@ -35,13 +35,49 @@ import './reading-flow.css';
 // ended: the latest result's state, drawn in the name line of the turn that holds it; while that turn runs, the line says since when.
 // hasEarlier: the conversation has more before what is shown (the window's own, main's pages, or none shown yet), so the room's older items wait with it.
 // asks: what the latest round answers, quoted at the head of the turn that holds its result, before anything the agent said in that round.
-export const ConversationDecorations = createContext<{
+type Decorations = {
   start: number; hasEarlier?: boolean; status: ReactNode; running: boolean; anchor?: string; ended?: ReactNode; beforeResult: ReactNode; afterResult: ReactNode;
   asks?: readonly RoundAsk[];
   notices?: ReadonlyMap<string, LeadRoutingNotice | null>;
-  quote?: { disabled: string | null; pick: (who: string, text: string) => void };
+  quote?: MessageQuoteAction;
   frame?: { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; before: ReactNode };
-} | null>(null);
+};
+export const ConversationDecorations = createContext<Decorations | null>(null);
+// The 引用 action a feed's messages take, drawn from its decorations under one identity (useQuote): a message reads this, never the decorations, so
+// a reader's new decorations object redraws no message. Undefined: the feed offers no menu.
+const FeedQuote = createContext<MessageQuoteAction | undefined>(undefined);
+
+// A function of one identity that always runs the caller's newest one, for props a memoised turn compares: a parent's new callback redraws no turn.
+function useSteady<A extends unknown[], R>(run: (...args: A) => R) {
+  const latest = useRef(run);
+  latest.current = run;
+  return useMemo(() => (...args: A) => latest.current(...args), []);
+}
+const noPick = () => {};
+function useQuote(quote: MessageQuoteAction | undefined) {
+  const pick = useSteady(quote?.pick ?? noPick), offered = !!quote, disabled = quote?.disabled ?? null;
+  return useMemo(() => offered ? { disabled, pick } : undefined, [offered, disabled, pick]);
+}
+
+// The rail runs from a step down to the next one in its column, so the column's last step draws none. That step is marked here whenever the
+// column's children change, in place of a later-sibling selector the style engine checks again for every step on each change of a long
+// conversation. An attribute, not a class: React rewrites a step's class names whenever its own change, and would drop the mark.
+function useRailEnd(column: RefObject<HTMLDivElement | null>) {
+  useLayoutEffect(() => {
+    const node = column.current;
+    if (!node || typeof MutationObserver === 'undefined') return;
+    let end: Element | null = null;
+    const mark = () => {
+      const steps = node.querySelectorAll(':scope > .reading-step'), last = steps[steps.length - 1] ?? null;
+      if (last === end) return;
+      end?.removeAttribute('data-rail-end'); last?.setAttribute('data-rail-end', ''); end = last;
+    };
+    mark();
+    const observer = new MutationObserver(mark);
+    observer.observe(node, { childList: true });
+    return () => observer.disconnect();
+  }, [column]);
+}
 
 // Where a generated picture's copy in the project is, as a path a click shows in the file tree (a modifier click previews
 // it), or the line on that copy: being made, or why it could not be.
@@ -104,29 +140,31 @@ function DeferredPicture({ picture, projectId, result, onError }: { picture: Gen
 // The full path a reply's file link opens, for its right-click 复制路径 (replyLinkPath, with the feed's project and copies).
 type PathOf = (target: string) => Promise<string | null>;
 
-// A message card with the right-click menu (引用 / 复制, and 复制路径 on a reply's file link when pathOf is given). A message
-// with words of its own can be quoted; one that was left out for size, or holds only a picture, has no menu.
-function Message({ entry, text = entry.text, who, className, pathOf, onError, children }: { entry: ConversationEntry; text?: string; who: string; className: string; pathOf?: PathOf; onError: (message: string) => void; children: ReactNode }) {
-  const quote = useContext(ConversationDecorations)?.quote;
-  return <MessageCard id={entry.id} className={className} text={entry.omitted ? undefined : text} who={who} quote={quote} pathOf={pathOf} onError={onError}>{children}</MessageCard>;
+// A message card with the right-click menu (引用 / 复制, and 复制路径 on a reply's file link when pathOf is given), with the feed's 引用 action: any
+// speaker's words in the feed, the room's roles included (who names them), are quoted the one way. A message with words of its own can be quoted;
+// one that was left out for size (text undefined), or holds only a picture, has no menu.
+export function Message(props: Omit<Parameters<typeof MessageCard>[0], 'quote'>) {
+  return <MessageCard {...props} quote={useContext(FeedQuote)} />;
 }
 
 // A reply card inside its agent's turn, with the local pictures, pages and videos it names shown under it
 // (the agents are told they can show one this way: reading-note.cjs). progress: a line said on the way to the round's answer, drawn quieter than it.
-export function AssistantReply({ entry, agent, who, projectId, result = false, progress = false, pathOf, onError }: {
-  entry: ConversationEntry; agent: AgentProvider; who: string; projectId: string; result?: boolean; progress?: boolean; pathOf?: PathOf; onError: (message: string) => void;
+// growing: the reply the agent is still writing, whose words are laid out again at Markdown's pace.
+export function AssistantReply({ entry, agent, who, projectId, result = false, progress = false, growing = false, pathOf, onError }: {
+  entry: ConversationEntry; agent: AgentProvider; who: string; projectId: string; result?: boolean; progress?: boolean; growing?: boolean; pathOf?: PathOf;
+  onError: (message: string) => void;
 }) {
   // The closing 【交付】 block is read by the homework card, not shown here; what is shown is also what 复制 and 引用 take.
   const shown = useMemo(() => withoutDelivery(entry.text || ''), [entry.text]);
   // File cards come from the whole reply: agents name their deliverables in the block's 结果.
   const named = useMemo(() => entry.text ? replyFiles(entry.text) : [], [entry.text]);
-  const words = shown ? <Markdown text={entry.omitted ? t('此条对话过大，未在此显示。') : shown} ownerAsk={entry.mentionsOwner === true && !entry.omitted} /> : null;
+  const words = shown ? <Markdown text={entry.omitted ? t('此条对话过大，未在此显示。') : shown} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing} /> : null;
   // The latest result shows its picture first with the words under it; anywhere else the words come first. A picture
   // waiting to be read back shows its button in place of the words that say so.
   const deferred = !entry.images?.[0] && entry.generated?.deferred;
   const picture = entry.generated && entry.images?.[0] ? <GeneratedImage src={entry.images[0]} picture={entry.generated} projectId={projectId} result={result} onError={onError}>{result && words}</GeneratedImage>
     : deferred ? <DeferredPicture picture={entry.generated!} projectId={projectId} result={result} onError={onError} /> : null;
-  return <Message entry={entry} text={shown} who={who} className={`reading-assistant is-${agent}${progress ? ' is-progress' : ''}`} pathOf={pathOf} onError={onError}>
+  return <Message id={entry.id} text={entry.omitted ? undefined : shown} who={who} className={`reading-assistant is-${agent}${progress ? ' is-progress' : ''}`} pathOf={pathOf} onError={onError}>
       {result && picture}{!(result && picture) && !deferred && words}
       {entry.generated && !picture && <GeneratedCopy picture={entry.generated} projectId={projectId} onError={onError} />}
       {named.length > 0 && <FileCards projectId={projectId} files={named} excludeImages={picture && entry.generated ? [entry.generated.path] : []} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet />}
@@ -229,6 +267,86 @@ function turnModels(turns: ReturnType<typeof conversationTurns>, known: string |
   return models;
 }
 
+type Turn = ReturnType<typeof conversationTurns>[number];
+type AgentTurn = Extract<Turn, { kind: 'agent' }>;
+const Reply = memo(AssistantReply);
+
+// Your message, or a planner's or Agentrix's on your side of the rail.
+const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, onError }: {
+  entry: ConversationEntry; lead: string | null; members: readonly string[]; latest: boolean; onError: (message: string) => void;
+}) {
+  const speaker = userSpeaker(entry.sender, lead, t), { who } = speaker, planner = speaker.kind === 'planner';
+  const mark = planner && speaker.agent ? <AgentMark agent={speaker.agent} model={speaker.model} /> : speaker.kind === 'owner' ? <UserAvatar /> : <Robot size={18} />;
+  return <TimelineStep at={entry.at} kind="user" who={who} detail={speaker.detail} latest={latest} mark={mark}>
+    <Message id={entry.id} text={entry.omitted ? undefined : entry.text} who={who} className={`reading-user${entry.answer ? ' is-answer' : ''}`} onError={onError}>
+      {entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
+      <UserMessage text={entry.text || ''} images={entry.images} imagesOmitted={(entry as MessageEntry).imagesOmitted} rendered={planner}
+        to={(entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} /></Message>
+  </TimelineStep>;
+});
+
+// main: the main conversation (the reader's decorations are there). round: those decorations, given to the newest agent turn of the main conversation
+// only, which draws the live line, the result row and the round's quote; anchor: the entry that holds the latest result, given to the newest turn only.
+// liveTools: the turn ends on the conversation's last block, which may still run; growing: that block is a reply the agent is still writing.
+// runs: the role calls' names, given only to a turn that draws a role call. Every prop is always passed, so sameAgentTurn compares them all.
+type AgentTurnProps = {
+  turn: AgentTurn; agent: AgentProvider; who: string; detail: string | null; model: string | null; projectId: string; main: boolean; latest: boolean;
+  round: Decorations | null; anchor: string | undefined; liveTools: boolean; growing: boolean; runs: RoleRuns | undefined; pathOf: PathOf;
+  onError: (message: string) => void;
+};
+const NO_RUNS: RoleRuns = new Map();
+function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, latest, round, anchor, liveTools, growing, runs = NO_RUNS, pathOf, onError }: AgentTurnProps) {
+  const liveStatus = round?.status ?? null, tail = turn.blocks.at(-1);
+  const tools = turn.blocks.flatMap(block => block.kind === 'tools' ? block.entries : []);
+  const state = liveStatus && round?.running || tools.some(entry => !entry.tool?.done) ? 'running' : tools.some(entry => entry.tool?.failed) ? 'failed' : null;
+  const holdsAnchor = turn.blocks.some(block => holds(block, anchor));
+  // The main conversation leaves out a turn that was steps alone: nothing it keeps of them, no result on them and nothing live in it.
+  const shown = main ? turn.blocks.filter(block => block.kind === 'message' || holds(block, anchor) || keepsAnswer(block.entries)) : turn.blocks;
+  if (!shown.length && !liveStatus) return null;
+  // The name line says when the first thing shown under it came, so a step left out gives it no time of its own.
+  const headAt = shown[0] ? atOf(shown[0]) : turn.at;
+  let shownTime = stepTime(headAt);
+  const headStatus = !round ? undefined : holdsAnchor && round.ended ? round.ended : state === 'running' ? <RunningStatus at={turn.at} /> : undefined;
+  // What the round answers comes first; in the main conversation what the agent said before its last words is progress, and all of it while it still works.
+  const quoted = holdsAnchor ? quotedAsks(round?.asks ?? []) : [], working = !!liveStatus && !!round?.running;
+  const lastWords = shown.map(block => block.kind).lastIndexOf('message');
+  return <TimelineStep at={headAt} kind="agent" agent={agent} who={who} detail={detail} status={headStatus} state={state} latest={latest} mark={<AgentMark agent={agent} model={model} />}>
+    <div className="reading-turn">
+      {quoted.length > 0 && <AgentTurnItem at={headAt} showTime={false} kind="message"><ReplyQuote asks={quoted} projectId={projectId} /></AgentTurnItem>}
+      {shown.map((block, order) => {
+        const at = atOf(block), time = stepTime(at), showTime = time !== shownTime;
+        shownTime = time;
+        if (block.kind === 'tools') return <StepsBlock key={block.id} block={block} main={main} live={liveTools && block === tail} showTime={showTime}
+          projectId={projectId} runs={runs} onError={onError} result={holds(block, anchor) && <div className="result-block">{round?.beforeResult}{round?.afterResult}</div>} />;
+        const holdsResult = holds(block, anchor);
+        // The status row says when the round ended: the result's own entry needs no stamp of its own.
+        return <AgentTurnItem key={block.entry.id} at={at} showTime={showTime && !holdsResult} kind="message">
+          {holdsResult && round?.beforeResult}
+          <Reply entry={block.entry} agent={agent} who={who} projectId={projectId} result={holdsResult} pathOf={pathOf} onError={onError}
+            progress={main && (working || order < lastWords)} growing={growing && block === tail} />
+          {holdsResult && round?.afterResult}
+        </AgentTurnItem>;
+      })}
+      {liveStatus}
+    </div>
+  </TimelineStep>;
+}
+
+const sameBlock = (a: Block, b: Block) => a.kind === 'message' ? b.kind === 'message' && a.entry === b.entry
+  : b.kind === 'tools' && a.id === b.id && a.entries.length === b.entries.length && a.entries.every((entry, index) => entry === b.entries[index]);
+// A turn draws again only when what it shows changed: its records by identity (each change regroups the conversation, so the same records come in
+// new turn objects) and every other prop by value.
+function sameAgentTurn(before: AgentTurnProps, after: AgentTurnProps) {
+  const { turn: a, ...rest } = before, b = after.turn;
+  return a.id === b.id && a.at === b.at && a.blocks.length === b.blocks.length && a.blocks.every((block, index) => sameBlock(block, b.blocks[index]))
+    && (Object.keys(rest) as (keyof AgentTurnProps)[]).every(key => Object.is(before[key], after[key]));
+}
+const AgentTurnView = memo(AgentTurnStep, sameAgentTurn);
+
+// Whether a turn draws a role call, whose lines read the conversation's runs: a split draws every step, the main conversation only the owner's "!" lines.
+const drawsRoles = (turn: AgentTurn, main: boolean) =>
+  turn.blocks.some(block => block.kind === 'tools' && block.entries.some(entry => (!main || ownerShell(entry)) && !!entry.tool && !!roleOf(entry.tool)));
+
 // Something said outside this conversation that goes into it by time (the room's roles, src/features/room): before the first turn that began after it,
 // else after the last turn; a turn is never split. One older than the shown part waits with the earlier pages, unless the view keeps it (a message not
 // in the conversation yet, a run in progress). With earlier pages and no time in the shown part, only the newest few go in. It is no turn, so the
@@ -274,7 +392,10 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   const turns = useMemo(() => conversationTurns(grouped, decorations?.start ?? 0, decorations?.notices, main), [grouped, decorations?.start, decorations?.notices, main]);
   const result = useMemo(() => decorations ? null : latestResult(entries, { idle: !live, interrupted: false }), [entries, live, decorations]);
   const copies = useMemo(() => generatedCopies(entries), [entries]);
-  const pathOf = useMemo(() => (target: string) => replyLinkPath(projectId, target, copies), [projectId, copies]);
+  // The turns take these under one identity, so a new error handler or a new picture copy redraws no finished turn; a link reads the copies when clicked.
+  const pathOf = useSteady((target: string) => replyLinkPath(projectId, target, copies)), report = useSteady(onError);
+  const quote = useQuote(decorations?.quote);
+  useRailEnd(pathLinks.ref);
   const team = useTeam(projectId), members = useMemo(() => memberNames(team, t), [team]);
   const cli = adapterOf(kind)!.manifest.label, lead = leadName(team, t), speaking = role === undefined ? lead : role;
   const models = useMemo(() => turnModels(turns, model ?? null), [turns, model]);
@@ -283,6 +404,7 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   // The role calls' names and tasks come from the whole conversation: a stop or a wait names only a run id that an earlier call told.
   const runs = useMemo(() => roleRuns(entries.flatMap(entry => entry.tool ? [entry.tool] : [])), [entries]);
   // The newest round is the one after your last message; earlier ones keep their words but speak more quietly.
+  const last = grouped.at(-1);
   let latestUser = -1, latestAgent = -1;
   for (let index = turns.length - 1; index >= 0; index--) {
     if (turns[index].kind === 'user') { latestUser = index; break; }
@@ -297,56 +419,17 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
     const link = (event.target as Element).closest<HTMLAnchorElement>('.reading-markdown a');
     if (link) { event.preventDefault(); const href = link.getAttribute('data-reading-path') || link.getAttribute('href') || ''; if (href) void openReplyLink(projectId, href, copies, onOpenLink, onError); }
   }}>
+    <FeedQuote.Provider value={quote}>
       {decorations?.frame?.before}
       {interleave(turns.map((turn, index) => {
         if (turn.kind === 'routing') return <p key={turn.id} data-reading-entry={turn.id} className="reading-status reading-routing-notice">{routingNotice(turn.notice, t)}</p>;
-        if (turn.kind === 'user') {
-          const speaker = userSpeaker(turn.entry.sender, lead, t), { who } = speaker, planner = speaker.kind === 'planner';
-          const mark = planner && speaker.agent ? <AgentMark agent={speaker.agent} model={speaker.model} /> : speaker.kind === 'owner' ? <UserAvatar /> : <Robot size={18} />;
-          return <TimelineStep key={turn.entry.id} at={turn.entry.at} kind="user" who={who} detail={speaker.detail} latest={index === latestUser} mark={mark}>
-            <Message entry={turn.entry} who={who} className={`reading-user${turn.entry.answer ? ' is-answer' : ''}`} onError={onError}>
-              {turn.entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
-              <UserMessage text={turn.entry.text || ''} images={turn.entry.images} imagesOmitted={(turn.entry as MessageEntry).imagesOmitted} rendered={planner}
-                to={(turn.entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} /></Message>
-          </TimelineStep>;
-        }
-        const liveStatus = index === latestAgent ? decorations?.status : null;
-        const tools = turn.blocks.flatMap(block => block.kind === 'tools' ? block.entries : []);
-        const state = liveStatus && decorations?.running || tools.some(entry => !entry.tool?.done) ? 'running' : tools.some(entry => entry.tool?.failed) ? 'failed' : null;
-        const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent;
-        const anchor = latest ? decorations ? decorations.anchor : result?.anchor : undefined, holdsAnchor = turn.blocks.some(block => holds(block, anchor));
-        // The main conversation leaves out a turn that was steps alone: nothing it keeps of them, no result on them and nothing live in it.
-        const shown = decorations ? turn.blocks.filter(block => block.kind === 'message' || holds(block, anchor) || keepsAnswer(block.entries)) : turn.blocks;
-        if (!shown.length && !liveStatus) return null;
-        // The name line says when the first thing shown under it came, so a step left out gives it no time of its own.
-        const headAt = shown[0] ? atOf(shown[0]) : turn.at;
-        let shownTime = stepTime(headAt);
-        const headStatus = !latest || !decorations ? undefined : holdsAnchor && decorations.ended ? decorations.ended : state === 'running' ? <RunningStatus at={turn.at} /> : undefined;
-        // What the round answers comes first; in the main conversation what the agent said before its last words is progress, and all of it while it still works.
-        const quoted = holdsAnchor ? quotedAsks(decorations?.asks ?? []) : [], working = !!liveStatus && !!decorations?.running;
-        const lastWords = shown.map(block => block.kind).lastIndexOf('message');
-        return <TimelineStep key={turn.id} at={headAt} kind="agent" agent={kind} who={speaker.name} detail={speaker.detail} status={headStatus} state={state} latest={latest}
-          mark={<AgentMark agent={kind} model={spoke} />}>
-          <div className="reading-turn">
-            {quoted.length > 0 && <AgentTurnItem at={headAt} showTime={false} kind="message"><ReplyQuote asks={quoted} projectId={projectId} /></AgentTurnItem>}
-            {shown.map((block, order) => {
-              const at = atOf(block), time = stepTime(at), showTime = time !== shownTime;
-              shownTime = time;
-              if (block.kind === 'tools') return <StepsBlock key={block.id} block={block} main={!!decorations} live={block === grouped.at(-1) && (live || decorations !== null)} showTime={showTime}
-                projectId={projectId} runs={runs} onError={onError} result={holds(block, anchor) && <div className="result-block">{decorations?.beforeResult}{decorations?.afterResult}</div>} />;
-              const holdsResult = holds(block, anchor);
-              // The status row says when the round ended: the result's own entry needs no stamp of its own.
-              return <AgentTurnItem key={block.entry.id} at={at} showTime={showTime && !holdsResult} kind="message">
-                {holdsResult && decorations?.beforeResult}
-                <AssistantReply entry={block.entry} agent={kind} who={speaker.name} projectId={projectId} result={holdsResult} pathOf={pathOf} onError={onError}
-                  progress={!!decorations && (working || order < lastWords)} />
-                {holdsResult && decorations?.afterResult}
-              </AgentTurnItem>;
-            })}
-            {liveStatus}
-          </div>
-        </TimelineStep>;
+        if (turn.kind === 'user') return <UserTurnStep key={turn.entry.id} entry={turn.entry} lead={lead} members={members} latest={index === latestUser} onError={report} />;
+        const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent, tail = turn.blocks.at(-1) === last;
+        return <AgentTurnView key={turn.id} turn={turn} agent={kind} who={speaker.name} detail={speaker.detail} model={spoke} projectId={projectId} main={main}
+          latest={latest} round={latest ? decorations : null} anchor={latest ? decorations ? decorations.anchor : result?.anchor : undefined}
+          liveTools={tail && (live || main)} growing={tail && live} runs={drawsRoles(turn, main) ? runs : undefined} pathOf={pathOf} onError={report} />;
       }))}
       {children}
+    </FeedQuote.Provider>
   </div>;
 }

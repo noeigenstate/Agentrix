@@ -1,6 +1,18 @@
 const { BETA_AGREEMENT_VERSION, assertUpdateChannel } = require('../../updates.cjs');
 
-function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, setQuitting }) {
+// The interruption in the owner's words: how many roles and answering assistants stop, and in which projects.
+function interruptionText(work, t) {
+  const total = key => work.reduce((sum, item) => sum + item[key], 0);
+  const projects = key => work.filter(item => item[key]).map(item => t('“{name}” {count} 个', { name: item.name, count: item[key] })).join(t('、'));
+  const roles = total('roles'), answering = total('answering');
+  return [
+    roles && t('{count} 个角色正在做任务（{projects}），重启会终止它们，做了一半的改动会留在文件里。', { count: roles, projects: projects('roles') }),
+    answering && t('{count} 个助手正在回答（{projects}），重启会打断回答。', { count: answering, projects: projects('answering') }),
+    t('选“稍后”不会安装，下载好的更新会保留，之后可以再点更新。'),
+  ].filter(Boolean).join('\n');
+}
+
+function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [], setQuitting }) {
   let installingUpdate = false;
   handle('updates:state', () => updateManager.getState());
   handle('updates:check', () => updateManager.check());
@@ -17,21 +29,28 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     if (!Object.hasOwn(pages, page)) throw new Error('未知的页面。');
     return openExternal(`https://github.com/noeigenstate/Agentrix/${pages[page]}`);
   });
+  // Restarting ends every project's roles at work and answering assistants: the owner hears what stops and chooses, later by
+  // default. With none, open terminals alone get the terminal question as before.
+  async function confirmRestart() {
+    const work = runningWork();
+    const count = work.length ? 0 : liveTerminalCount();
+    if (!work.length && !count) return true;
+    const result = await dialog.showMessageBox(getWindow(), work.length ? {
+      type: 'question', title: t('重启并安装更新'), message: t('现在更新会打断正在进行的工作'),
+      detail: interruptionText(work, t), buttons: [t('稍后'), t('现在更新')], defaultId: 0, cancelId: 0,
+    } : {
+      type: 'question', title: t('重启并安装更新'), message: t('重启会关闭 {count} 个终端', { count }),
+      detail: t('请先确认任务已经完成。取消后，下载好的更新会继续保留。'),
+      buttons: [t('继续工作'), t('关闭终端并更新')], defaultId: 0, cancelId: 0,
+    });
+    return result.response === 1;
+  }
   async function installUpdate() {
     if (installingUpdate) return false;
     if (!updateManager.canInstall()) throw new Error('更新尚未下载完成。');
     installingUpdate = true;
     try {
-      if (!await allowEditorClose()) { installingUpdate = false; return false; }
-      const count = liveTerminalCount();
-      if (count) {
-        const result = await dialog.showMessageBox(getWindow(), {
-          type: 'question', title: t('重启并安装更新'), message: t('重启会关闭 {count} 个终端', { count }),
-          detail: t('请先确认任务已经完成。取消后，下载好的更新会继续保留。'),
-          buttons: [t('继续工作'), t('关闭终端并更新')], defaultId: 0, cancelId: 0,
-        });
-        if (result.response !== 1) { installingUpdate = false; return false; }
-      }
+      if (!await allowEditorClose() || !await confirmRestart()) { installingUpdate = false; return false; }
       setQuitting(true);
       updateManager.install();
       return true;

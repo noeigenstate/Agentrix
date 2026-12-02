@@ -88,7 +88,7 @@ test('Claude workers from every project terminal remain visible across terminal 
   assert.ok(card(lone).includes('Task x'), 'a row whose record cannot be read is plain, not a button');
 });
 
-test('a starting row shows 启动中 · 未确认, and a finished one is counted in 最近完成 N 个', () => {
+test('a starting row shows 正在启动 until main marks it unconfirmed, then 启动中 · 未确认, and a finished one is counted in 最近完成 N 个', () => {
   const splits = files('features/agents/subagent-splits.ts'), now = Date.now(), minutes = count => now - count * 60000;
   const starting = item('dispatch:s', { state: 'starting', notice: 'unconfirmed', title: '写属性测试', startedAt: now - 16000 });
   const terminals = [terminal('t1', [{ ...call('gpt-6.1-sol', [starting], 'Codex'), rate: { samples: 0, outputTokens: 0, activeMs: 0 } }])];
@@ -103,7 +103,8 @@ test('a starting row shows 启动中 · 未确认, and a finished one is counted
   assert.doesNotMatch(card(terminals), /已等 15 秒/, '再等等 hides the notice');
   assert.ok(splits.noticeShown('t1', starting, Date.now() + 16000), 'and it returns after another 15 s');
   const plain = card([terminal('t1', [call('gpt-6.1-sol', [item('dispatch:p', { state: 'starting', title: '刚准入' })], 'Codex')])]);
-  assert.ok(plain.includes('启动中 · 未确认') && !plain.includes('已等 15 秒'), 'before the notice, only the word');
+  assert.ok(plain.includes('正在启动') && !plain.includes('未确认') && !plain.includes('已等 15 秒'),
+    'before main marks the start unconfirmed, the row says 正在启动, as the member list does');
 
   // 继续 and 自启动 tags, and a row waiting for the owner.
   const tagged = card([terminal('t1', [call('claude-sonnet-5-5', [item('a', { resumed: true }), item('b', { source: 'intercepted' }), item('c', { awaiting: 'owner' })])])]);
@@ -155,7 +156,7 @@ test('background tasks are listed with their terminal and age, and 后台 N 个�
   const noop = () => null;
   const panel = hookHarness('src/features/workspace/ProjectPanel.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
-    './native-store.ts': { useNativeEntries: () => new Map() }, './ProjectTerminals': { ProjectTerminals: noop },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined }, './ProjectTerminals': { ProjectTerminals: noop },
     './terminal-visibility.ts': require('../src/features/terminal/terminal-visibility.ts'),
     './active-terminal': { useActiveTerminal: noop }, './ActivityPane': { ActivityPane: noop }, './SubagentChip': { SubagentChip: noop },
     './BackgroundBadge': { BackgroundBadge }, './voice-input': { useVoice: () => ({}) },
@@ -189,7 +190,7 @@ test('background tasks are listed with their terminal and age, and 后台 N 个�
 
   // Every new sentence has its English.
   const english = JSON.parse(read('electron/locales/en.json'));
-  const used = ['已等 15 秒仍未确认，可能没有启动。', '启动中 · 未确认', '最近完成 {count} 个', '后台任务', '{count} 个运行中', '后台 {count} 个运行中', '最后输出 {count} 秒前', '终端 {number}', '继续', '自启动'];
+  const used = ['已等 15 秒仍未确认，可能没有启动。', '正在启动', '启动中 · 未确认', '最近完成 {count} 个', '后台任务', '{count} 个运行中', '后台 {count} 个运行中', '最后输出 {count} 秒前', '终端 {number}', '继续', '自启动'];
   assert.deepEqual(used.filter(text => !english[text]), []);
 });
 

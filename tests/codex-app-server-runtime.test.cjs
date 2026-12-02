@@ -438,3 +438,70 @@ test('a failed start carries its stage, exit code and redacted stderr tail, and 
   assert.match(secrets, /&key=<secret> failed; Authorization: Basic <secret> \/ x-api-key: <secret> \//);
   assert.match(secrets, /open ssh <host> failed for <user> in <home>$/, 'a hyperlink keeps its text; host, user and home are named only by kind');
 });
+
+// Codex 0.173 waited 14.6 to 25.5 s, silent, before answering initialize on a cold index (more on a busier computer), then took seconds more
+// to resume a 105 MB conversation: the eight-second control deadline gave up on real long conversations.
+test('resuming a long conversation waits for a silent Codex past the control deadline and fails once, in words, after its silence', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { nativePolicy } = require('../electron/features/codex-app-server/adapter.cjs');
+  const resume = () => {
+    const held = Promise.withResolvers(), written = [];
+    const child = memoryServer(({ id, method, params }, send) => {
+      written.push(params.threadId ? method : 'probe');
+      if (method === 'initialize') send({ id, result: { userAgent: 'codex/0.166.0' } });
+      else if (method === 'thread/resume' && params.threadId) held.resolve(() => send({ id, result: { thread: { id: 'long-thread', status: { type: 'idle' } } } }));
+      else if (method === 'thread/turns/list') send({ id, result: { data: [] } });
+      else send({ id, error: { code: -32602, message: 'Required threadId' } });
+    });
+    const factory = createCodexRuntime({ resolveExecutable: async () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
+    const session = factory.create({ cwd: os.tmpdir(), env: {} }, () => {});
+    t.after(() => session.close());
+    return { session, held: held.promise, written, resumed: session.resume({ providerSessionId: 'long-thread' }) };
+  };
+  const slow = resume();
+  const answer = await slow.held;
+  t.mock.timers.tick(60000);
+  answer();
+  assert.equal((await slow.resumed).providerSessionId, 'long-thread', 'a minute of loading is not a failure');
+  await slow.session.close();
+
+  const silent = resume();
+  await silent.held;
+  let settled = false;
+  silent.resumed.catch(() => {}).finally(() => { settled = true; });
+  t.mock.timers.tick(119999);
+  for (let step = 0; step < 20; step++) await null;
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  const error = await silent.resumed.then(() => assert.fail('a silent Codex must fail'), failure => failure);
+  assert.equal(error.code, 'rpc_timeout');
+  assert.equal(silent.written.filter(method => method === 'thread/resume').length, 1, 'no second attempt');
+  assert.equal(nativePolicy.startupMessage(error, {}), 'Codex 等了 120 秒仍没有回应，请重试。');
+});
+
+test('a Codex that exits or is stopped while starting is described by its exit and last error, never by stage or internal code', async t => {
+  const lifetime = resources(t);
+  const { nativePolicy } = require('../electron/features/codex-app-server/adapter.cjs');
+  const internal = /initialize|capability_probe|thread_resume|rpc_timeout|process_exited|disconnected|write_failed|原因|stderr/;
+  for (const [code, signal, stderr, expected] of [
+    [3, null, 'early line\n\x1b[2m2026-12-02T07:59:23.729011Z\x1b[0m \x1b[31mERROR\x1b[0m codex_core::config: invalid config token=abcdefsecret123\n',
+      'Codex 启动后退出了（退出码 3），最后的报错：invalid config token=<secret>'],
+    [1, null, '', 'Codex 启动后退出了（退出码 1），请重试。'],
+    [null, 'SIGKILL', 'killed\n', 'Codex 被系统终止了（信号 SIGKILL），最后的报错：killed'],
+  ]) {
+    const child = new EventEmitter(), initialized = Promise.withResolvers();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.exitCode = null; child.signalCode = null;
+    child.stdin = new Writable({ write(_bytes, _encoding, done) { initialized.resolve(); done(); } });
+    const factory = createCodexRuntime({ resolveExecutable: async () => 'synthetic-only', spawnProcess: () => lifetime.child(child) });
+    const runtime = factory.create({ projectId: 'project', terminalId: 'terminal', cwd: os.tmpdir(), env: { PATH: '' } }, () => {});
+    lifetime.defer('close runtime', () => runtime.close());
+    const failed = runtime.resume({ providerSessionId: 'thread' }).then(() => assert.fail('the start must fail'), error => error);
+    await initialized.promise;
+    if (stderr) child.stderr.emit('data', stderr);
+    child.exitCode = code; child.signalCode = signal; child.emit('exit', code, signal); child.emit('close', code, signal);
+    const error = await failed, message = nativePolicy.startupMessage(error, {});
+    assert.match(error.detail, /^initialize: /, 'the diagnostic detail keeps the stage for logs');
+    assert.equal(message, expected);
+    assert.doesNotMatch(message, internal);
+  }
+});

@@ -17,7 +17,9 @@ import './pending-prompts.css';
 import './room-mentions.css';
 
 // What the user wrote, folded to three lines when it runs longer (a pasted log, a long brief), with a button to read
-// all of it. Whether it runs longer is measured on the laid-out text, so a long line that wraps counts too.
+// all of it. Whether it runs longer is measured on the laid-out text, so a long line that wraps counts too. It is read
+// right after the browser lays the text out (when it shows, its width changes or its words change), never in the middle
+// of a render, so a page of earlier messages loading at once makes the page lay itself out only the once it must.
 
 // rendered: a model wrote it (a lead's brief to a worker), so it is laid out as Markdown like an agent's reply; yours stays plain.
 // before: what opens the words on their own line (the marks of whom it went to).
@@ -25,10 +27,9 @@ export function UserText({ text, rendered = false, before = null }: { text: stri
   const node = useRef<HTMLDivElement & HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false), [long, setLong] = useState(false);
   useLayoutEffect(() => {
-    const element = node.current; if (!element) return;
-    const measure = () => { if (!element.classList.contains('is-folded')) return; setLong(element.scrollHeight > element.clientHeight + 1); };
-    measure();
-    const observer = new ResizeObserver(measure); observer.observe(element);
+    const element = node.current; if (!element || open) return;
+    const observer = new ResizeObserver(() => setLong(element.scrollHeight > element.clientHeight + 1));
+    observer.observe(element);
     return () => observer.disconnect();
   }, [text, open]);
   return <>
@@ -38,7 +39,7 @@ export function UserText({ text, rendered = false, before = null }: { text: stri
   </>;
 }
 
-// A message's quote (the "> " lines it began with), words and pictures; the path of a picture pasted for an SSH project
+// A message's quote (the "> " lines it began with, under whose words they are), words and pictures; the path of a picture pasted for an SSH project
 // shows as that picture. Only the words fold: the quote is bounded when it is made.
 // imagesOmitted: the message had pictures the session's record could not keep; the words are all there is, and it says so.
 // A CLI's "[Image #N]" words go where their picture shows under them, and stay where it cannot, so the owner still sees there was one.
@@ -54,11 +55,11 @@ const showable = (src: string) => !!src && src !== omittedPicture && src !== una
 export function UserMessage({ text, images, imagesOmitted = false, rendered = false, to = [], lead, members }: {
   text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean; to?: readonly string[]; lead?: string | null; members?: readonly string[];
 }) {
-  const { quote, rest } = splitQuote(text), shown = withPictures(rest, images);
+  const { quote, who, rest } = splitQuote(text), shown = withPictures(rest, images);
   const marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead, members);
   const names = [...marked.names, ...to.filter(name => !marked.names.includes(name))], words = marked.rest;
   const marks = names.length > 0 && <><RoomTo names={names} />{words && ' '}</>;
-  return <>{quote && <blockquote className="reading-user-quote"><Markdown text={quote} /></blockquote>}
+  return <>{quote && <blockquote className="reading-user-quote">{who && <cite className="reading-user-quote-who">{who}{t('：')}</cite>}<Markdown text={quote} /></blockquote>}
     {(words || marks) && <UserText text={words} rendered={rendered} before={marks} />}{shown.images.length > 0 && <UserImages images={shown.images} />}
     {imagesOmitted && !shown.images.length && <small className="reading-user-note" role="note">{t('图片已省略，文字仍然保留。')}</small>}</>;
 }

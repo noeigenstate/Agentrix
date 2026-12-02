@@ -5,13 +5,19 @@ export const QUOTE_CHARS = 400;
 
 export type MessageQuote = { who: string; excerpt: string };
 
-// The leading "> " block of a message and the words after it. A message that does not begin with one has no quote.
-export function splitQuote(text: string): { quote: string | null; rest: string } {
+// The first line of a quote names who said it ("**前端**："), so the lead or a role it goes to knows whose words they are, and the sent message
+// shows it after a restart. A quote that does not open with one (an older message) has no speaker.
+const SPEAKER = /^\*\*([^*\n]+)\*\*[:：]$/;
+const speakerLine = (who: string) => `**${who.replace(/[*\r\n]+/g, ' ').trim()}**：`;
+
+// The leading "> " block of a message (its speaker line apart), and the words after it. A message that does not begin with one has no quote.
+export function splitQuote(text: string): { quote: string | null; who: string | null; rest: string } {
   const lines = text.split(/\r?\n/);
   let count = 0;
   while (count < lines.length && /^>(?: |$)/.test(lines[count])) count++;
-  if (!count) return { quote: null, rest: text };
-  return { quote: lines.slice(0, count).map(line => line.slice(2)).join('\n'), rest: lines.slice(count).join('\n').replace(/^\s*\n/, '') };
+  if (!count) return { quote: null, who: null, rest: text };
+  const quoted = lines.slice(0, count).map(line => line.slice(2)), who = quoted.length > 1 ? SPEAKER.exec(quoted[0])?.[1] ?? null : null;
+  return { quote: quoted.slice(who === null ? 0 : 1).join('\n'), who, rest: lines.slice(count).join('\n').replace(/^\s*\n/, '') };
 }
 
 // What of a message is quoted: its own words (a quote it carries is dropped, so quotes never nest). One blank line stays
@@ -46,5 +52,9 @@ export function placePictures(text: string, images: readonly string[], shown: (s
 }
 
 // Only an ordinary message carries a quote: a slash command or shell line is typed as it is and keeps the quote for the next one.
-export const withQuote = (excerpt: string | undefined, text: string) =>
-  excerpt ? `${excerpt.split('\n').map(line => line ? `> ${line}` : '>').join('\n')}\n\n${text}` : text;
+// who: whose words the excerpt is, written as the quote's first line.
+export const withQuote = (excerpt: string | undefined, text: string, who?: string) => {
+  if (!excerpt) return text;
+  const lines = [...who?.trim() ? [speakerLine(who)] : [], ...excerpt.split('\n')];
+  return `${lines.map(line => line ? `> ${line}` : '>').join('\n')}\n\n${text}`;
+};

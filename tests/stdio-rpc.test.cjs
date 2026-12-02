@@ -2,7 +2,34 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
-const { createRpc } = require('../electron/shared/stdio-rpc.cjs');
+const { createRpc, SILENCE_DEADLINE } = require('../electron/shared/stdio-rpc.cjs');
+
+// A manual clock: timers run only on tick, in due order, and live() counts the timers still armed.
+function manualClock() {
+  let time = 0, next = 0;
+  const due = new Map();
+  const timers = {
+    setTimeout(fn, ms) { due.set(++next, { fn, at: time + ms }); return next; },
+    clearTimeout(id) { due.delete(id); },
+  };
+  function tick(ms) {
+    const end = time + ms;
+    for (;;) {
+      const [id, timer] = [...due].filter(([, entry]) => entry.at <= end).sort((a, b) => a[1].at - b[1].at)[0] || [];
+      if (!timer) break;
+      due.delete(id); time = timer.at; timer.fn();
+    }
+    time = end;
+  }
+  return { timers, now: () => time, tick, live: () => due.size };
+}
+
+function watch(promise) {
+  const state = { settled: false };
+  promise.then(value => Object.assign(state, { settled: true, value }), error => Object.assign(state, { settled: true, error }));
+  return state;
+}
+const flush = async () => { for (let step = 0; step < 10; step++) await null; };
 
 function fixture(t, options) {
   const writes = [];
@@ -76,4 +103,54 @@ test('process exit rejects written and queued requests with their delivery statu
   assert.deepEqual(writes, [{ id: '1', method: 'written', params: {} }]);
   assert.deepEqual(written, ['written']);
   assert.deepEqual(disconnects, ['process_exited']);
+});
+
+test('a silence deadline waits while the peer keeps sending and fails once, after the silence, without sending again', async t => {
+  const clock = manualClock();
+  const { child, rpc, writes } = fixture(t, { timers: clock.timers, now: clock.now });
+  const peer = text => child.stdout.emit('data', Buffer.from(text));
+  const loading = watch(rpc.request('thread/resume', {}, SILENCE_DEADLINE));
+  for (let step = 0; step < 4; step++) {
+    clock.tick(20000);
+    peer(JSON.stringify({ method: 'session/update', params: { step } }) + '\n');
+  }
+  // Half of a large frame is the peer still sending too.
+  clock.tick(20000); peer('{"method":"progress","params":{"text":"');
+  clock.tick(29999); await flush();
+  assert.equal(loading.settled, false, 'a peer that keeps sending is still working after 129 seconds');
+  clock.tick(1); await flush();
+  assert.equal(loading.error.code, 'rpc_timeout');
+  assert.equal(loading.error.uncertain, true);
+  assert.equal(loading.error.waitedMs, 130000, 'the error says how long it waited in all');
+  clock.tick(600000); await flush();
+  assert.equal(writes.filter(row => row.method === 'thread/resume').length, 1, 'never sent again');
+  assert.equal(clock.live(), 0, 'no timer stays armed after the timeout');
+});
+
+test('a silence deadline ends at its limit, and a reply, a close or a fixed deadline leaves no timer behind', async t => {
+  const clock = manualClock();
+  const { child, rpc } = fixture(t, { timers: clock.timers, now: clock.now });
+  const peer = text => child.stdout.emit('data', Buffer.from(text));
+  const busy = watch(rpc.request('busy', {}, { silenceMs: 30000, limitMs: 60000 }));
+  for (let step = 0; step < 3; step++) { clock.tick(20000); peer('{"method":"tick","params":{}}\n'); }
+  await flush();
+  assert.equal(busy.error.code, 'rpc_timeout');
+  assert.equal(busy.error.waitedMs, 60000, 'the limit holds even while the peer keeps sending');
+  assert.equal(clock.live(), 0);
+
+  const answered = watch(rpc.request('answered', {}, SILENCE_DEADLINE));
+  clock.tick(25000); peer('{"id":"2","res');
+  clock.tick(25000); peer('ult":{"ok":true}}\n'); await flush();
+  assert.deepEqual(answered.value, { ok: true }, 'a reply sent in parts arrives after more than one silence period');
+  assert.equal(clock.live(), 0, 'the reply cleared both timers');
+
+  const fixed = watch(rpc.request('fixed', {}, 100));
+  clock.tick(99); peer('{"method":"tick","params":{}}\n'); clock.tick(1); await flush();
+  assert.equal(fixed.error.code, 'rpc_timeout', 'a fixed deadline is not restarted by the peer');
+  assert.equal(fixed.error.waitedMs, 100);
+
+  const open = watch(rpc.request('open', {}, SILENCE_DEADLINE));
+  rpc.close(); await flush();
+  assert.equal(open.error.code, 'closed');
+  assert.equal(clock.live(), 0, 'closing cleared every timer');
 });

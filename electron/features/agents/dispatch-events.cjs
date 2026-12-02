@@ -118,7 +118,7 @@ function validDispatch(event) {
     && line(event.title, 1024) && line(event.cwd, 4096) && line(event.worktree, 4096) && routing(event.requested)
     && (event.expected == null || routing(event.expected) && event.expected.effort !== null && typeof event.expected.fast === 'boolean')
     && Number.isSafeInteger(event.helperPid) && event.helperPid > 0 && ['dispatch', 'intercepted'].includes(event.source)
-    && (event.parentId == null) && (event.leadMode == null || ['native', 'terminal', 'codex'].includes(event.leadMode))
+    && (event.parentId == null) && (event.leadMode == null || ['native', 'terminal', 'codex', 'native-independent'].includes(event.leadMode))
     && (event.resumed == null || typeof event.resumed === 'boolean') && number(event.at)
     && (event.kind == null || TASK_KINDS.includes(event.kind)) && (event.seat == null || validSeat(event.seat))
     && (event.meeting == null || typeof event.meeting === 'string' && /^[\w.-]{1,64}$/.test(event.meeting));
@@ -148,8 +148,11 @@ function validDispatch(event) {
     (event.needsDecision === undefined || typeof event.needsDecision === 'boolean') &&
     (event.mentionsOwner === undefined || typeof event.mentionsOwner === 'boolean') &&
     (event.ownerMentionExcerpt === undefined || typeof event.ownerMentionExcerpt === 'string' && event.ownerMentionExcerpt.length <= 300 && !/[\0\r\n]/.test(event.ownerMentionExcerpt)) &&
-    (event.refused === undefined || validRefusals(event.refused)) && (event.checks === undefined || validChecks(event.checks)) &&
+    (event.refused === undefined || validRefusals(event.refused)) &&
+    (event.refusal === undefined || event.reason === 'permission' && validRefusalReason(event.refusal)) &&
+    (event.checks === undefined || validChecks(event.checks)) &&
     (event.treeStopFailure === undefined || event.reason === 'killed' && line(event.treeStopFailure, 160)) &&
+    (event.detail === undefined || line(event.detail, 300)) &&
     (event.outOfScope === undefined || Array.isArray(event.outOfScope) && event.outOfScope.length <= 50 && event.outOfScope.every(file => line(file, 4096))) &&
     (event.exitCode === null || Number.isSafeInteger(event.exitCode) && Math.abs(event.exitCode) <= 0xffffffff) && number(event.endedAt) &&
     (event.outputTokens === null || Number.isSafeInteger(event.outputTokens) && event.outputTokens >= 0) &&
@@ -160,8 +163,8 @@ function validDispatch(event) {
     (event.verdict === undefined || ['ok', 'mismatch', 'unverified'].includes(event.verdict));
 }
 
-const validRefusal = entry => line(entry?.action, 160) && typeof entry.reason === 'string' &&
-  (entry.reason === 'needs approval' || /^[a-z_]{1,40}$/.test(entry.reason)) && Object.keys(entry).length === 2;
+const validRefusalReason = value => typeof value === 'string' && (value === 'needs approval' || /^[a-z_]{1,40}$/.test(value));
+const validRefusal = entry => line(entry?.action, 160) && validRefusalReason(entry.reason) && Object.keys(entry).length === 2;
 const validRefusals = value => Array.isArray(value) && value.length <= REFUSAL_LIMIT && value.every(validRefusal);
 // The role's own checks by result (finish_role verification), as the dashboard records them.
 const validChecks = value => object(value) && Object.keys(value).sort().join() === 'failed,passed,skipped'

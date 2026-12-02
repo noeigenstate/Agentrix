@@ -997,7 +997,7 @@ function sessionView(events, bridge, base = {}) {
     // The @ list draws each member's mark.
     './Timeline': { AgentMark() {} },
     './native-entries.ts': load('features/native-session/native-entries.ts'), './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast }, './panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
-    './native-store.ts': { dismissNative: id => dismissed.push(id), refreshNativeSession: id => refreshed.push(id), nativeItem: (terminal, id) => entry.model.items[id], nativeShown: () => true, useNativeEntries: () => new Map(), resolveSwitch: terminal => terminal },
+    './native-store.ts': { dismissNative: id => dismissed.push(id), refreshNativeSession: id => refreshed.push(id), nativeItem: (terminal, id) => entry.model.items[id], nativeShown: () => true, useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, resolveSwitch: terminal => terminal },
     './native-composer.ts': load('features/native-session/native-composer.ts'),
     './native-notices.ts': load('features/native-session/native-notices.ts'),
     // The hook of the Claude commands runs on the same hooks as the view (the harness is made just below).
@@ -1257,7 +1257,7 @@ test('a quoted message waits above the box and goes before the words of the next
   try {
     const quote = () => view.find(node => node.type === view.parts.QuoteChip)?.props.quote;
     assert.equal(view.decorations().quote.disabled, null);
-    const words = ['the plan', 'is this'].join('\n'), sent = ['> the plan', '> is this', '', 'ok'].join('\n');
+    const words = ['the plan', 'is this'].join('\n'), sent = ['> **Claude Code**：', '> the plan', '> is this', '', 'ok'].join('\n');
     view.decorations().quote.pick('Claude Code', words); view.tree();
     assert.deepEqual(quote(), { who: 'Claude Code', excerpt: words });
     view.type('ok'); view.press(); await settle();
@@ -1698,7 +1698,7 @@ function gridMarkup(terminals, { focused = false, native = [], moved = [], hando
     '../reading/reading-mode': { readingShown: () => false, syncReading() {}, useRawTerminals: () => [] }, '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
     '../native-session/NativeSessionView': { NativeSessionView: props => marker('native-stub', props) }, '../native-session/NativePathNote': { NativePathNote: props => marker('note-stub', props) },
     '../native-session/draft-handoff.ts': { useHandoff: (id, session, state) => { handoffs.push([id, session, state?.phase ?? null]); return {}; } },
-    '../native-session/native-store.ts': { useNativeEntries: () => new Map(native.map(id => [id, { shown: true }])), nativeShown: entry => !!entry?.shown, ensureNativeSession() {} },
+    '../native-session/native-store.ts': { useNativeValue: select => select(new Map(native.map(id => [id, { shown: true }]))), nativeShown: entry => !!entry?.shown, ensureNativeSession() {} },
   });
   return renderToStaticMarkup(React.createElement(load('features/terminal/ProjectTerminals.tsx').ProjectTerminals, { project: { id: 'p', name: 'P', kind: 'local', terminals }, focused, fontSize: 13, activeId: null, setActiveId() {}, onExpand() { throw new Error('expanded'); }, onAction: async () => {}, onError() {}, onOpenLink() {} }));
 }
@@ -1743,7 +1743,7 @@ test('terminal fallback exposes unsent text for copying without submitting it or
   const entry = { model, dismissed: null, noteDismissed: false, handoff: null };
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {},
-    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), terminalSwitch: load('features/native-session/native-store.ts').terminalSwitch, dismissNote: id => dismissed.push(id),
+    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined), terminalSwitch: load('features/native-session/native-store.ts').terminalSwitch, dismissNote: id => dismissed.push(id),
       resolveSwitch: load('features/native-session/native-store.ts').resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
     './native-words': words(), './native-bridge.ts': { copyNativeText: async value => { copied.push(value); return { ok: true }; } }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
   });
@@ -2231,7 +2231,7 @@ function noticeView(bridge) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge } }) });
   const harness = hookHarness('src/features/native-session/SwitchNotice.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-store.ts': { resolveSwitch: (terminal, entry) => terminal ?? entry?.model.switchState ?? null, useNativeEntries: () => new Map() },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-store.ts': { resolveSwitch: (terminal, entry) => terminal ?? entry?.model.switchState ?? null, useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined },
     './native-words': words(), './native-bridge.ts': { nativeBridge: () => bridge },
   });
   const question = (state, sessionId = 'rs1') => elements(harness.render('SwitchQuestion', { terminalId: 't1', sessionId, state }).result);
@@ -2380,7 +2380,7 @@ function handoffHook(bridge, current) {
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge } }) });
   const harness = hookHarness('src/features/native-session/draft-handoff.ts', {
     './native-bridge.ts': { nativeBridge: () => bridge },
-    './native-store.ts': { resolveSwitch: terminal => terminal, useNativeEntries: () => new Map([['t1', { model: { identity: current.identity, switchState: current.eventState }, handoff: current.incoming ? { changeId: current.incomingChange ?? 9, draft: current.incoming } : null }]]), takeHandoff: id => { taken.push(id); const draft = current.incoming; current.incoming = null; return draft; } },
+    './native-store.ts': { resolveSwitch: terminal => terminal, useNativeEntry: id => (id === 't1' ? { model: { identity: current.identity, switchState: current.eventState }, handoff: current.incoming ? { changeId: current.incomingChange ?? 9, draft: current.incoming } : null } : undefined), takeHandoff: id => { taken.push(id); const draft = current.incoming; current.incoming = null; return draft; } },
   });
   return { render: () => harness.render('useHandoff', 't1', current.runtimeId ?? null, current.state, current.surface).result, taken, set(patch) { Object.assign(current, patch); }, done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
 }
@@ -2471,6 +2471,25 @@ test('the draft goes to main once per version when a switch prepares, only an ac
   } finally { hook.done(); }
 });
 
+test('typing beside a picture never serializes the picture: an unchanged draft is no new version, and main gets the same draft', async t => {
+  const answers = [], picture = `data:image/png;base64,${'A'.repeat(4 * 1024 * 1024)}`;
+  const refused = { ok: true, value: { changeId: 3, version: 0, accepted: false } };
+  const hook = handoffHook({ answer: async (...args) => { answers.push(args); return refused; } }, { state: switchState({ phase: 'waiting-turn' }) });
+  const stringify = JSON.stringify; let copied = 0;
+  t.mock.method(JSON, 'stringify', (...args) => { const text = stringify(...args); if (typeof text === 'string' && text.includes(picture)) copied++; return text; });
+  try {
+    const handoff = hook.render();
+    // The box hands a new draft object on every key, its picture the same string.
+    for (const text of ['h', 'he', 'hel', 'hell', 'hello']) handoff.offer({ text, images: [picture], undelivered: [] });
+    handoff.offer({ text: 'hello', images: [picture], undelivered: [] });
+    assert.equal(copied, 0, 'no key copies the picture into a string');
+    t.mock.restoreAll();
+    hook.set({ state: switchState({ phase: 'preparing' }) }); hook.render(); await settle();
+    assert.equal(answers.length, 1);
+    assert.deepEqual(answers[0][3].handoff.draft, { version: 5, text: 'hello', images: [picture], undelivered: [] }, 'five changes, five versions; the repeat is none');
+  } finally { hook.done(); }
+});
+
 test('a receipt for an older version shuts nothing, and a refused or throwing answer is offered again with the next update of the switch', async () => {
   const pending = [], offer = text => ({ text, images: [], undelivered: [] }), accepted = version => ({ ok: true, value: { changeId: 3, version, accepted: true } });
   const hook = handoffHook({ answer: (...args) => new Promise(resolve => pending.push({ version: args[3].handoff.draft.version, resolve })) }, { state: switchState({ phase: 'waiting-turn' }) });
@@ -2506,7 +2525,7 @@ test('a failed switch is told in the path note whichever transport the card is o
   const entry = { model, dismissed: null, noteDismissed: false, handoff: null }, dismissed = []; let shown = true;
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(), './native-bridge.ts': { copyNativeText: async () => ({ ok: true }) }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
-    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), terminalSwitch: store.terminalSwitch, dismissNote: () => dismissed.push('path'), resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => shown, dismissSwitchNote: (id, state) => dismissed.push([id, state.changeId]) },
+    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined), terminalSwitch: store.terminalSwitch, dismissNote: () => dismissed.push('path'), resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => shown, dismissSwitchNote: (id, state) => dismissed.push([id, state.changeId]) },
   });
   const note = props => harness.render('NativePathNote', { terminalId: 't1', ...props }).result;
   const text = props => { const result = note(props); return result && elements(result).find(node => node.type === 'span')?.props.children; };
@@ -2546,7 +2565,7 @@ test('over a terminal card the path note carries the switch line and the questio
   const store = load('features/native-session/native-store.ts'), SwitchLine = () => null, SwitchQuestion = () => null;
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(), './native-bridge.ts': { copyNativeText: async () => ({ ok: true }) },
-    './native-store.ts': { useNativeEntries: () => new Map(), terminalSwitch: store.terminalSwitch, dismissNote() {}, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, terminalSwitch: store.terminalSwitch, dismissNote() {}, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
     './SwitchNotice': { asksChoice: state => state?.phase === 'awaiting-choice' && !!state.requestId, SwitchLine, SwitchQuestion },
   });
   const frame = props => harness.render('NativePathNote', { terminalId: 't1', ...props }).result;
@@ -2569,7 +2588,7 @@ test('a switch to another CLI that went as chosen shows no note (the room draws 
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(),
     './native-bridge.ts': { nativeBridge: () => bridge }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
-    './native-store.ts': { useNativeEntries: () => new Map(), terminalSwitch: store.terminalSwitch, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, terminalSwitch: store.terminalSwitch, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true },
   });
   const state = switchState({ phase: 'stable', outcome: 'switched', fromAgent: 'codex', toAgent: 'agy', previousSession: { agent: 'codex', providerSessionId: 'original' } });
   const nodes = (patch = {}) => elements(harness.render('NativePathNote', { terminalId: 't1', switchState: { ...state, ...patch } }).result);
@@ -2863,7 +2882,7 @@ test('a switch that worked with a warning, one restored and one stopped tell the
   const entry = { model: applyEvents(emptyModel(), [ev('session.state', { state: 'idle' })]).model, dismissed: null, noteDismissed: false, handoff: null };
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(), './native-bridge.ts': { copyNativeText: async () => ({ ok: true }) }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
-    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), terminalSwitch: store.terminalSwitch, dismissNote() {}, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
+    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined), terminalSwitch: store.terminalSwitch, dismissNote() {}, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
   });
   const text = patch => { const result = harness.render('NativePathNote', { terminalId: 't1', terminalActive: false, switchState: switchState({ phase: 'stable', ...patch }) }).result; return result && elements(result).find(node => node.type === 'span')?.props.children; };
   try {

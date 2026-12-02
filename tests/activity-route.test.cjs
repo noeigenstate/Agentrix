@@ -55,7 +55,7 @@ function compileFile(filename, language, hooks, overrides = {}) {
     if (name === './ResetCountdown') return loadAgentsFile('ResetCountdown.tsx', language);
     if (name === './action-text') return loadAgentsFile('action-text.ts', language);
     if (name === '../native-session/native-bridge.ts') return { nativeBridge: () => null };
-    if (name === '../native-session/native-store.ts') return { useUsageRevision: () => 0, useNativeEntries: () => nativeTurns };
+    if (name === '../native-session/native-store.ts') return { useUsageRevision: () => 0, useNativeEntries: () => nativeTurns, useNativeValue: select => select(nativeTurns), useNativeEntry: id => nativeTurns.get(id) };
     if (name === '../native-session/native-billing-link.ts') return loadFeatureFile('native-session/native-billing-link.ts', language);
     if (name === './native-bridge.ts') return { openProjectLink: () => Promise.resolve({ ok: true }) };
     if (name === './native-words') return loadFeatureFile('native-session/native-words.ts', language);
@@ -235,7 +235,7 @@ test('grouped call rows show the status icon and the state word on the task line
     ['failed', 'Circle', '出错退出', { state: 'reviewing', endedAt, failure: { reason: 'error' }, declared: { model: 'not-opus' } }],
     ['stopped', 'Stop', '已停止', { state: 'reviewing', endedAt, failure: { reason: 'killed' } }],
     ['done', 'CheckCircle', '已完成', { state: 'done', endedAt, declared: { model: 'opus' } }],
-    ['starting', 'Circle', '启动中 · 未确认', { state: 'starting' }],
+    ['starting', 'Circle', '正在启动', { state: 'starting' }],
     ['preparing', 'Circle', '准备中', { state: 'preparing' }],
     ['reviewing', 'Record', '审核中', { state: 'reviewing', endedAt, declared: { model: 'opus' } }],
   ];

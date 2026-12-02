@@ -6,7 +6,7 @@ import { modelLabel, modelName } from '../../shared/model-name';
 import { useNow, wakeAt } from '../../shared/useNow';
 import { readScreen, subscribeScreen, cliStateFor, nextCliState } from '../terminal/terminal-screen.ts';
 import { screenAgent, screenLabel, screenOf } from '../cli-screens/index.ts';
-import { useNativeEntries } from '../native-session/native-store.ts';
+import { useNativeEntry } from '../native-session/native-store.ts';
 import { actionText } from './action-text';
 import { CALL_STATES, ModelHead, TaskList, taskRow } from './AgentCalls';
 import { resetTime } from './Metric';
@@ -109,11 +109,12 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   const live = prompts.length > 0 || !!background, now = useNow(Date.now, live);
   const unknownEnd = activity === 'unknown' && terminal.mainTurn?.state === 'unknown';
   // Native turns distinguish a failure from an interruption only for their own runtime session.
-  const native = useNativeEntries().get(terminal.id)?.model;
+  const native = useNativeEntry(terminal.id)?.model;
   const failedEnd = activity === 'interrupted' && !!terminal.nativeRuntimeSessionId
     && native?.identity?.runtimeSessionId === terminal.nativeRuntimeSessionId && native.turn.status === 'failed';
   const action = terminal.action, running = !!action && !action.done && activity === 'working';
-  const endedAt = terminal.mainTurn?.updatedAt ?? terminal.lastCompletedAt;
+  // A round with no time (null, or 0 from an older main) falls back to the last completion.
+  const endedAt = terminal.mainTurn?.updatedAt || terminal.lastCompletedAt || null;
   // The finished round's time is written without its date while it is today's: at midnight the row draws itself again to add the date.
   const midnight = !live && activity === 'complete' && ended && endedAt ? new Date().setHours(24, 0, 0, 0) : null, [woken, wake] = useState(0);
   useEffect(() => wakeAt(midnight, () => wake(count => count + 1)), [midnight, woken]);

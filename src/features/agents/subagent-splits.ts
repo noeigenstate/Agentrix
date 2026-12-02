@@ -119,6 +119,9 @@ const waited = new Map<string, number>();
 export const noticeKey = (terminalId: string, callId: string) => feedKey(terminalId, callId);
 export const waitMore = (terminalId: string, callId: string, now = Date.now()) => { waited.set(noticeKey(terminalId, callId), now + WAIT_MORE_MS); };
 export const noticeShown = (terminalId: string, item: RowItem, now: number) => item.state === 'starting' && item.notice === 'unconfirmed' && now >= (waited.get(noticeKey(terminalId, item.id)) ?? 0);
+// A starting call says 正在启动 until main marks its start unconfirmed (fifteen seconds without a confirmation); only then 启动中 · 未确认.
+// The member list and the Agent tab's model list both word a starting call by this one rule (the key; callers translate it).
+export const startingWord = (item: Pick<RowItem, 'notice'>) => item.notice === 'unconfirmed' ? '启动中 · 未确认' : '正在启动';
 
 // A terminal has one view beside its conversation, at any width: opening another sub-agent replaces it (and drops the feed kept for it).
 export function openSplit(terminalId: string, callId: string) {
@@ -148,6 +151,12 @@ export const useSplits = () => useSyncExternalStore(subscribeSplits, getSplits, 
 // error: a read failed; the view keeps what it has and tries again at the next change.
 export type FeedState = { feed: SubagentFeed | null; status: 'loading' | 'ok' | 'gone' | 'error'; error: string | null };
 export const FEED_LOADING: FeedState = { feed: null, status: 'loading', error: null };
+const FEED_ERROR_WORDS: Record<string, string> = {
+  unavailable: '暂时读不到这个角色的对话记录。',
+  gone: '这个角色的记录已不可用。',
+};
+export const feedErrorText = (error: string | null, translate: (key: string) => string = value => value) =>
+  !error ? '' : FEED_ERROR_WORDS[error] ? translate(FEED_ERROR_WORDS[error]) : error;
 
 type FeedBridge = { subagentFeed(terminalId: string, callId: string): Promise<Result<SubagentFeed>>; onSubagentFeed(listener: (event: SubagentFeedEvent) => void): () => void };
 

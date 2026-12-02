@@ -77,8 +77,8 @@ for (const [code, words] of [['codex_cli_required', '未找到 Codex'], ['unsupp
     t.after(() => router.close());
     const error = await router.start('t', { agent: 'codex' }).then(() => assert.fail('the start must fail'), error => error);
     assert.match(error.message, new RegExp(words));
-    // Only the general sentence names no cause, so only it carries the runtime's reason; the specific ones already say it.
-    assert.equal(error.message.endsWith(`原因：initialize: ${code}`), code === 'rpc_timeout');
+    // The runtime's diagnostic detail stays in logs: no stage name or internal code reaches the owner's sentence.
+    assert.doesNotMatch(error.message, /initialize|rpc_timeout|codex_cli_required|unsupported_codex_version|原因/);
     // The failed start says why once and leaves no session on the pane: the pane goes back to its conversation.
     const last = emitted.findLast(event => event.type === 'session.state').payload;
     assert.equal(last.state, 'failed'); assert.equal(last.reason, error.message);

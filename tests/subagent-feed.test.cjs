@@ -209,7 +209,7 @@ test('preparing and missing transcripts are not viewable; late metadata makes th
   const f = await fixture(t);
   f.calls.apply(start('late', f.cwd)); await f.calls.work;
   assert.equal(f.calls.snapshot()[0].items[0].viewable, false);
-  await assert.rejects(f.calls.feed('agent:late'), /^Error: unavailable$/);
+  await assert.rejects(f.calls.feed('agent:late'), { code: 'unavailable' });
   await fs.writeFile(path.join(f.folder, 'agent-late.meta.json'), JSON.stringify({ toolUseId: 'late', model: 'sonnet' }));
   await fs.writeFile(path.join(f.folder, 'agent-late.jsonl'), lines(childRecords()));
   const feed = await f.calls.feed('agent:late');
@@ -261,7 +261,7 @@ test('dispatched Claude workers use dispatch cwd rather than the parent cwd and 
   assert.ok((await f.calls.feed('dispatch:claude')).entries.some(entry => entry.text === 'Synthetic finding.'));
   assert.equal(await findClaudeSession(f.cwd, sessionId, f.claudeHome, { strict: true }), null);
   dispatch(f, 'wrong-project', 'claude', sessionId);
-  await assert.rejects(f.calls.feed('dispatch:wrong-project'), /^Error: unavailable$/);
+  await assert.rejects(f.calls.feed('dispatch:wrong-project'), { code: 'unavailable' });
 });
 
 test('contained files keep their trusted root spelling across aliases and repeated handle checks', async t => {
@@ -323,12 +323,12 @@ test('an aliased trusted root still rejects redirected descendants in exact mode
 test('rollout discovery rejects another session, another cwd, ambiguous identities and traversal-like session ids', async t => {
   const f = await fixture(t), directory = path.join(f.codexHome, 'sessions');
   dispatch(f, 'wrong-id'); await rollout(f, 'session-wrong-id', { id: 'different' });
-  await assert.rejects(f.calls.feed('dispatch:wrong-id'), /unavailable/);
+  await assert.rejects(f.calls.feed('dispatch:wrong-id'), { code: 'unavailable' });
   dispatch(f, 'wrong-cwd'); await rollout(f, 'session-wrong-cwd', { cwd: path.join(f.root, 'other-project') });
-  await assert.rejects(f.calls.feed('dispatch:wrong-cwd'), /unavailable/);
+  await assert.rejects(f.calls.feed('dispatch:wrong-cwd'), { code: 'unavailable' });
   dispatch(f, 'duplicate'); const duplicate = await rollout(f, 'session-duplicate');
   await fs.copyFile(duplicate, path.join(directory, 'rollout-second-session-duplicate.jsonl'));
-  await assert.rejects(f.calls.feed('dispatch:duplicate'), /unavailable/);
+  await assert.rejects(f.calls.feed('dispatch:duplicate'), { code: 'unavailable' });
   for (const id of ['../escape', '..\\escape', '/absolute', 'C:\\absolute']) {
     assert.equal(await findRolloutSession(directory, id, f.cwd), null);
     assert.equal(await findClaudeSession(f.cwd, id, f.claudeHome, { strict: true }), null);
@@ -344,13 +344,13 @@ test('junction escapes are rejected for dispatched Claude and Task subagents bef
   dispatch(f, 'escape', 'claude', 'escape-session', escapedCwd);
   const open = fs.open, opened = [];
   t.mock.method(fs, 'open', (...args) => { opened.push(args[0]); return open(...args); });
-  await assert.rejects(f.calls.feed('dispatch:escape'), /unavailable/);
+  await assert.rejects(f.calls.feed('dispatch:escape'), { code: 'unavailable' });
   await fs.rename(f.folder, `${f.folder}-original`);
   await fs.writeFile(path.join(outside, 'agent-escaped.meta.json'), JSON.stringify({ toolUseId: 'escaped' }));
   await fs.writeFile(path.join(outside, 'agent-escaped.jsonl'), lines(childRecords()));
   await fs.symlink(outside, f.folder, process.platform === 'win32' ? 'junction' : 'dir');
   f.calls.apply(start('escaped', f.cwd)); await f.calls.work;
-  await assert.rejects(f.calls.feed('agent:escaped'), /unavailable/);
+  await assert.rejects(f.calls.feed('agent:escaped'), { code: 'unavailable' });
   assert.equal(opened.some(filename => String(filename).includes(`${path.sep}outside${path.sep}`)), false);
   assert.equal(f.calls.snapshot().flatMap(group => group.items).some(item => item.viewable), false);
 });
@@ -358,13 +358,13 @@ test('junction escapes are rejected for dispatched Claude and Task subagents bef
 test('SSH and unspecified CLI homes never probe local dispatch transcripts', async t => {
   const f = await fixture(t, { local: false }), open = t.mock.method(fs, 'open'), readdir = t.mock.method(fs, 'readdir');
   f.calls.apply(start('remote-task', f.cwd)); dispatch(f, 'remote-dispatch');
-  await assert.rejects(f.calls.feed('agent:remote-task'), /unavailable/);
-  await assert.rejects(f.calls.feed('dispatch:remote-dispatch'), /unavailable/);
+  await assert.rejects(f.calls.feed('agent:remote-task'), { code: 'unavailable' });
+  await assert.rejects(f.calls.feed('dispatch:remote-dispatch'), { code: 'unavailable' });
   assert.equal(open.mock.callCount(), 0); assert.equal(readdir.mock.callCount(), 0);
   assert.ok(f.calls.snapshot().flatMap(group => group.items).every(item => !item.viewable));
   const unbound = new AgentCalls(); t.after(() => unbound.dispose());
   dispatch({ ...f, calls: unbound }, 'unbound');
-  await assert.rejects(unbound.feed('dispatch:unbound'), /unavailable/);
+  await assert.rejects(unbound.feed('dispatch:unbound'), { code: 'unavailable' });
   assert.equal(open.mock.callCount(), 0); assert.equal(readdir.mock.callCount(), 0);
 });
 
@@ -634,7 +634,7 @@ test('the IPC validates terminal ownership, rejects cross-terminal call capabili
   const invoke = (id, callId) => handlers.get('terminal:subagent-feed')({ sender: webContents, senderFrame: webContents.mainFrame }, id, callId);
   assert.equal((await invoke('one', 'agent:worker')).ok, true);
   assert.deepEqual(await invoke('two', 'agent:worker'), { ok: false, error: 'gone' });
-  assert.deepEqual(await invoke('remote', 'agent:worker'), { ok: false, error: 'unavailable' });
+  assert.deepEqual(await invoke('remote', 'agent:worker'), { ok: false, error: '远程项目暂不支持查看角色详情。' });
   assert.equal((await invoke('one', 'agent:../escape')).ok, false);
   sessions.set('two', { terminalId: 'two', projectId: 'different-project', calls: f.calls });
   assert.deepEqual(await invoke('two', 'agent:worker'), { ok: false, error: 'gone' });
@@ -654,4 +654,33 @@ test('preload exposes read-only feed fetch and unsubscribable notifications, wit
   listeners.get('terminal:subagent-feed')({}, event); assert.deepEqual(events, [event]);
   unsubscribe(); assert.equal(listeners.size, 0);
   for (const name of ['answerNativeApproval', 'answerNativeQuestion', 'managedPrompt']) assert.equal(name in bridge, false);
+});
+
+test('unreadable subagent feeds return a plain reason instead of the raw unavailable code', async t => {
+  const f = await fixture(t);
+  f.calls.dispatch({
+    type: 'dispatch-declared', id: 'starting-run', agent: 'codex', role: '审查', title: 'Starting',
+    cwd: f.cwd, worktree: f.cwd, requested: { model: 'gpt-test', effort: 'high', fast: false },
+    helperPid: 1111, source: 'dispatch', at: BASE,
+  });
+  await assert.rejects(f.calls.feed('dispatch:starting-run'), error => error.code === 'unavailable' && error.message !== 'unavailable' && /启动/.test(error.message));
+
+  f.calls.dispatch({
+    type: 'dispatch-end', id: 'starting-run', model: 'unreported', effort: null, fast: null,
+    exitCode: 1, reason: 'unconfirmed', outputTokens: null, activeMs: null, endedAt: BASE + 1000,
+  });
+  await assert.rejects(f.calls.feed('dispatch:starting-run'), error => error.code === 'unavailable' && error.message !== 'unavailable' && /未能启动/.test(error.message));
+
+  dispatch(f, 'agy-run', 'agy', 'agy-session');
+  await assert.rejects(f.calls.feed('dispatch:agy-run'), error => error.code === 'unavailable' && error.message !== 'unavailable' && /CLI/.test(error.message));
+
+  f.calls.dispatch({
+    type: 'dispatch-end', id: 'agy-run', model: 'agy:gemini-4-neon', effort: 'high', fast: false,
+    exitCode: null, reason: 'killed', outputTokens: null, activeMs: null, endedAt: BASE + 2000,
+  });
+  await assert.rejects(f.calls.feed('dispatch:agy-run'), error => error.code === 'unavailable' && error.message !== 'unavailable' && /异常结束/.test(error.message));
+
+  const remote = await fixture(t, { local: false });
+  dispatch(remote, 'remote-run');
+  await assert.rejects(remote.calls.feed('dispatch:remote-run'), error => error.code === 'unavailable' && error.message !== 'unavailable' && /远程项目/.test(error.message));
 });

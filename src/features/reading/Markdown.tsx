@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import createDOMPurify, { type Config } from 'dompurify';
 import { readingMarked } from './markdown-escape';
 import { allowReadingMath, mathDisplayClass, mathSourceAttribute, readingMathAttributes } from './markdown-math-sanitize.ts';
@@ -60,9 +60,25 @@ function finish(parsed: string, nested = false): string {
 }
 
 const safely = (make: () => string) => { try { return make(); } catch { return null; } };
+
+// While an answer is still being written, its words are laid out again at most this often (ms), as a terminal's screen is read.
+export const PACE = 100;
+// The text to lay out: while growing, the newest words wait until PACE has passed since the last layout, and the latest text then goes in one layout;
+// once the answer stops growing, all of it at once, so its last words are never left out.
+export function usePaced(text: string, growing: boolean) {
+  const [paced, setPaced] = useState(() => ({ text, at: Date.now() }));
+  useEffect(() => {
+    if (paced.text === text) return;
+    if (!growing) { setPaced({ text, at: paced.at }); return; }
+    const timer = setTimeout(() => setPaced({ text, at: Date.now() }), Math.max(0, paced.at + PACE - Date.now()));
+    return () => clearTimeout(timer);
+  }, [text, growing, paced]);
+  return growing ? paced.text : text;
+}
 // ownerAsk: main marked the message as calling the owner (mentionsOwner); its paragraph that opens with the owner's @ is set apart, the @ drawn as
-// the members' @ is in a message, and the rest of the message reads as before.
-export function Markdown({ text, softBreaks = false, ownerAsk = false }: { text: string; softBreaks?: boolean; ownerAsk?: boolean }) {
+// the members' @ is in a message, and the rest of the message reads as before. growing: an answer still being written, laid out at usePaced's pace.
+export function Markdown({ text: whole, softBreaks = false, ownerAsk = false, growing = false }: { text: string; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean }) {
+  const text = usePaced(whole, growing);
   const parts = useMemo(() => ownerAsk ? ownerAskParts(text) : null, [text, ownerAsk]);
   if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} />;
   return <>{parts.filter(part => part.token || part.text.trim()).map((part, index) => part.token

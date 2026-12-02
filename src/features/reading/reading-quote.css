@@ -16,6 +16,7 @@
 /* A quote inside a sent message: the lines it quoted, set apart by a rule at their side. */
 .reading-user-quote { margin: 0; padding: 0 0 0 12px; border-left: 2px solid var(--border); color: var(--text-2); font-size: calc(12px * var(--reading-text)); overflow-wrap: anywhere; }
 .reading-user-quote .reading-markdown p { margin: 0; }
+.reading-user-quote-who { display: block; font-style: normal; font-weight: 600; color: var(--text-1); }
 
 /* What the latest answer answers, quoted above it the way a sent message carries a quote: no fill, a 2px rule at its side, smaller and quieter words, on the
    reply's edge. It has no heading line: each line starts with whose it is, and 展开 sits at the end. A pointer over it gives the hover fill, a message that

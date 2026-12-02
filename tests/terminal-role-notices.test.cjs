@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createTerminalRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
-const { leadRunRegistry, roleWaitText } = require('../electron/features/agents/lead-runs.cjs');
+const { leadRunRegistry, roleEndText, roleWaitText } = require('../electron/features/agents/lead-runs.cjs');
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-role-notices-'));
@@ -30,6 +30,9 @@ function fixture(t) {
 
 const finished = { settled: true, ended: { reason: 'exit', exitCode: 0 } };
 const prompt = data => data.slice('\x1b[200~'.length, -'\x1b[201~\r'.length);
+// What Claude Code records for a long paste: the typed text inside its paste block.
+const pasted = text => `\n\n<pasted_content id="9f5e">\n${text}\n</pasted_content id="9f5e">\n`;
+const TAG = /^\[Agentrix notice [\da-f-]{36}\] /;
 
 test('reading old owner messages in a fresh profile needs no terminal role notice directory', t => {
   const f = fixture(t), delivery = f.create();
@@ -73,7 +76,7 @@ test('terminal role notices accumulate while busy and wait for both terminal and
   assert.ok(receipt);
   assert.deepEqual(delivery.terminalRolePrompt(f.s, 'thread', text, f.now(), 'record', 'entry'), receipt);
   assert.deepEqual(delivery.roleNoticeSender('thread', { role: 'user', id: 'u:entry' }).sender, { kind: 'system' });
-  assert.equal(delivery.roleNoticeSender('thread', { role: 'user', id: 'u:owner', text }).sender, undefined);
+  assert.equal(delivery.roleNoticeSender('thread', { role: 'user', id: 'u:owner', text: `Why did this arrive twice? ${text}` }).sender, undefined);
   f.frame(); await poll();
   assert.equal(f.inputs.length, 1);
 });
@@ -93,8 +96,9 @@ test('a CI notice waits for a clear Claude Code prompt, is typed once and stays 
   assert.deepEqual(f.inputs, []);
   f.s.cliState.state = 'idle'; f.frame();
   await delivery.pollTerminalRoles(f.s, f.project);
-  assert.deepEqual(f.inputs.map(prompt), [notice.text]);
-  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', notice.text, f.now(), 'record', 'ci'));
+  assert.equal(f.inputs.length, 1);
+  assert.equal(prompt(f.inputs[0]).replace(TAG, ''), notice.text);
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', prompt(f.inputs[0]), f.now(), 'record', 'ci'));
   assert.deepEqual(delivery.roleNoticeSender('thread', { role: 'user', id: 'u:ci' }), { role: 'user', id: 'u:ci', sender: { kind: 'system' }, internal: true });
   assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, notice), true, 'a repeat is already delivered');
   const restarted = f.create({ store });
@@ -129,7 +133,7 @@ test('a new terminal host does not repeat a notice already accepted by the nativ
   f.receipts.set(waiting, { ownerWait: 'question', ownerWaitSequence: 2 });
   await terminal.pollTerminalRoles(f.s, f.project);
   assert.equal(f.inputs.length, 1);
-  assert.equal(prompt(f.inputs[0]), roleWaitText({ id: waiting }));
+  assert.equal(prompt(f.inputs[0]).replace(TAG, ''), roleWaitText({ id: waiting }));
 });
 
 test('Claude Code the owner runs in a terminal of their own never gets a role notice typed into it', async t => {
@@ -188,4 +192,63 @@ test('restart resumes pending roles in their original thread and reconciles a su
   f.advance(); await poll(recovered);
   assert.equal(f.inputs.length, 1);
   assert.deepEqual(f.create().roleNoticeSender('thread', { role: 'user', id: 'u:entry' }).sender, { kind: 'system' });
+});
+
+test('a long batch Claude Code echoes inside its paste block is received once, is the system’s and is never typed again', async t => {
+  const f = fixture(t), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  const ids = Array.from({ length: 10 }, () => f.add(finished));
+  const ci = { key: 'ci:watch-2', text: '[Agentrix] CI watch 9a50ac5 completed: passed 0, failed 1, skipped 0. Check it with sync_ci and report to the owner.' };
+  assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, ci), true);
+  f.frame(); await poll();
+  assert.equal(f.inputs.length, 1);
+  const text = prompt(f.inputs[0]);
+  assert.match(text, TAG, 'the batch starts with the id of its durable record');
+  for (const id of ids) assert.ok(text.includes(roleEndText({ id, reason: 'exit', exitCode: 0 })));
+  assert.ok(text.endsWith(ci.text));
+  const echo = pasted(text);
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', echo, f.now(), 'hook', 'prompt'), 'the hook echo inside the paste block is the notice');
+  // A transcript read after a restart can reach the same echo long after it was typed.
+  for (let i = 0; i < 120; i++) f.advance();
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', echo, f.now(), 'record', 'entry'));
+  assert.deepEqual(delivery.roleNoticeSender('thread', { role: 'user', id: 'u:entry', text: echo }).sender, { kind: 'system' });
+  for (let i = 0; i < 3; i++) { f.frame(); await poll(); }
+  assert.equal(f.inputs.length, 1, 'no role end and no CI result is typed a second time');
+  const later = f.add(finished);
+  f.frame(); await poll();
+  assert.equal(f.inputs.length, 2);
+  assert.equal(prompt(f.inputs[1]).replace(TAG, ''), roleEndText({ id: later, reason: 'exit', exitCode: 0 }), 'a later batch holds only the new end');
+  assert.ok(f.create().terminalRolePrompt(f.s, 'thread', pasted(prompt(f.inputs[1])), f.now() + 3600000, 'record', 'late'),
+    'a restarted host still knows the batch by its tag');
+});
+
+test('a role whose result the lead already read is told without typing, and only once', async t => {
+  const f = fixture(t), delivery = f.create(), releases = [];
+  const read = f.add(finished), unread = f.add(finished);
+  f.roles.find(role => role.id === read).answerRead = true;
+  delivery.holdTerminalRoleCompletion(f.s, f.project, read, replay => releases.push(replay));
+  f.frame(); await delivery.pollTerminalRoles(f.s, f.project);
+  assert.equal(f.inputs.length, 1);
+  assert.equal(prompt(f.inputs[0]).replace(TAG, ''), roleEndText({ id: unread, reason: 'exit', exitCode: 0 }));
+  assert.deepEqual(releases, [true], 'its held completion goes on without waiting for a notice');
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', prompt(f.inputs[0]), f.now(), 'hook', 'prompt'));
+  f.frame(); await delivery.pollTerminalRoles(f.s, f.project);
+  assert.equal(f.inputs.length, 1);
+});
+
+test('a batch typed by an older version is reconciled from its paste block, and old notice text reads as the system’s', async t => {
+  const f = fixture(t), first = f.add(finished), second = f.add(finished);
+  const text = [first, second].map(id => roleEndText({ id, reason: 'exit', exitCode: 0 })).join(' ');
+  fs.mkdirSync(path.join(f.directory, 'terminal-role-notices'));
+  fs.writeFileSync(path.join(f.directory, 'terminal-role-notices', 'pane.json'), JSON.stringify({ version: 1,
+    runs: [first, second].map(id => ({ id, cwd: f.directory, thread: 'thread' })),
+    notices: [{ id: randomUUID(), thread: 'thread', pty: 'pty', at: f.now(), text, roles: [first, second].map(id => ({ id, kind: 'finished' })) }] }));
+  const delivery = f.create();
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', pasted(text), f.now() + 100, 'record', 'entry'));
+  for (let i = 0; i < 40; i++) f.advance();
+  f.frame(); await delivery.pollTerminalRoles(f.s, f.project);
+  assert.deepEqual(f.inputs, [], 'the old batch is not typed again');
+  const sender = entry => delivery.roleNoticeSender('thread', { role: 'user', id: 'u:' + randomUUID(), ...entry }).sender;
+  assert.deepEqual(sender({ text: pasted(text) }), { kind: 'system' }, 'an old unmatched batch in its paste block');
+  assert.deepEqual(sender({ text: roleEndText({ id: first, reason: 'exit', exitCode: 0 }) }), { kind: 'system' });
+  assert.equal(sender({ text: `${text} — why twice?` }), undefined, 'owner words around a notice stay the owner’s');
 });

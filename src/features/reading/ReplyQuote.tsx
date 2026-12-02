@@ -57,15 +57,19 @@ function AskRow({ ask, who, many }: { ask: RoundAsk; who: string; many: boolean 
 // Each line starts with whose it is: 我 for the owner, the lead's or role's name, Agentrix 通知; a quote with any non-owner message has a dashed rule.
 // A click on the words goes back to that message; a click on a picture shows it large.
 export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]; projectId: string }) {
-  const lead = leadName(useTeam(projectId), t), items = useRef<HTMLDivElement>(null), asks = quotedAsks(all);
+  const lead = leadName(useTeam(projectId), t), items = useRef<HTMLDivElement>(null), asks = quotedAsks(all), shown = asks.length > 0;
   const [open, setOpen] = useState(false), [long, setLong] = useState(false);
+  // Whether the folded lines hold more than they show is read only right after the browser has laid the quote out: when it first shows, when its width
+  // changes, and when its words or pictures change. A render that changes neither reads nothing, so it never makes the page lay itself out again.
   useLayoutEffect(() => {
     const element = items.current; if (!element || open) return;
     const measure = () => setLong([...element.querySelectorAll('.reply-quote-text > span')].some(line => line.scrollHeight > line.clientHeight + 1));
-    measure();
-    const observer = new ResizeObserver(measure); observer.observe(element);
-    return () => observer.disconnect();
-  }, [all, open]);
+    const sized = new ResizeObserver(measure); sized.observe(element);
+    // Folded words that change can keep the box's size; observing it anew asks for one more reading after the next layout.
+    const changed = new MutationObserver(() => { sized.unobserve(element); sized.observe(element); });
+    changed.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+    return () => { sized.disconnect(); changed.disconnect(); };
+  }, [open, shown]);
   if (!asks.length) return null;
   const speakers = asks.map(ask => userSpeaker(ask.sender, lead, t)), owner = speakers.every(speaker => speaker.kind === 'owner');
   const names = speakers.map(({ kind, who }) => kind === 'owner' ? t('我') : kind === 'system' ? t('Agentrix 通知') : who);

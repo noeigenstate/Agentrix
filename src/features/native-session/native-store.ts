@@ -140,6 +140,13 @@ function subscribe(listener: () => void) {
 
 // Every terminal's entry; the map is replaced, never changed, so a component re-renders when it does.
 export const useNativeEntries = () => useSyncExternalStore(subscribe, () => entries, () => entries);
+// A value read from the entries: the component re-renders only when the value changes (Object.is), so another session's news leaves it alone. The
+// value is read again on every change of any entry, so `select` stays cheap and gives a primitive or an object it did not make.
+export function useNativeValue<T>(select: (all: ReadonlyMap<string, NativeEntry>) => T) {
+  return useSyncExternalStore(subscribe, () => select(entries), () => select(entries));
+}
+// One terminal's entry: an entry is replaced only when its own session changes.
+export const useNativeEntry = (terminalId: string) => useNativeValue(all => all.get(terminalId));
 // The window-wide revision, plus the project's own when one is named: each only ever grows, so their sum changes exactly when either does.
 const revisionOf = (projectId?: string) => usageRevision + (projectId ? projectRevisions.get(projectId) ?? 0 : 0);
 export const useUsageRevision = (projectId?: string) => useSyncExternalStore(subscribe, () => revisionOf(projectId), () => revisionOf(projectId));

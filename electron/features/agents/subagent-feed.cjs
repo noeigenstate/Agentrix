@@ -20,6 +20,19 @@ const ownsRecord = (call, record) => call.agent === 'Codex'
     path.isAbsolute(record.payload.cwd) && sameDirectory(record.payload.cwd, call.cwd)
   : record?.sessionId == null || record.sessionId === call.sessionId;
 
+function unavailableReason(call, local) {
+  if (!local) return '远程项目暂不支持查看角色详情。';
+  if (call.done) {
+    if (call.failure?.reason === 'unconfirmed') return '角色未能启动，没有可查看的对话记录。';
+    if (call.failure) return '角色已异常结束，没有可查看的对话记录。';
+    return '角色已结束，没有可查看的对话记录。';
+  }
+  if (call.dispatch && !adapterOf(call.sourceAgent)?.transcript) return '当前角色的 CLI 暂不支持查看实时对话详情。';
+  if (call.starting || call.dispatch && !call.sessionId) return '角色正在启动，暂时还没有对话记录。';
+  return '暂时读不到这个角色的对话记录，可能尚未生成或已不可访问。';
+}
+const unavailableError = (call, local) => Object.assign(new Error(unavailableReason(call, local)), { code: 'unavailable' });
+
 // Logs stay separate from the parent conversation. Task records share its existing tail; dispatches
 // get their own read-only tail, bound to a registered call and the terminal's explicitly supplied CLI root.
 class SubagentFeeds {
@@ -225,10 +238,10 @@ class SubagentFeeds {
     this.prune();
     const entry = this.entries.get(id);
     if (!entry) throw new Error('gone');
-    if (!this.local) throw new Error('unavailable');
+    if (!this.local) throw unavailableError(entry.call, false);
     if (entry.completedAt == null) await this.read(entry.call);
     if (this.entries.get(id) !== entry) throw new Error('gone');
-    if (!entry.call.viewable) throw new Error('unavailable');
+    if (!entry.call.viewable) throw unavailableError(entry.call, true);
     return structuredClone(entry.snapshot);
   }
   async location(call) {

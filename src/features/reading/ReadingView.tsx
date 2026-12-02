@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { ArrowDown, Image as ImageIcon, Info, PaperPlaneRight, Stop } from '@phosphor-icons/react';
 import type { AgentCommand, ProjectTerminal } from '../../shared/types';
 import { leadRoutingFailure, leadRoutingNotices, leadRoutingPending, leadRoutingScope, leadRoutingSnapshot, pendingRoutingWords,
@@ -53,14 +53,22 @@ import { latestResult, turnOpen } from './result-round';
 import { AgentCommandRun } from './AgentCommandRun';
 import { QuoteChip } from './ReadingQuote';
 import { quoteExcerpt, withQuote, type MessageQuote } from './message-quote';
+import { offerKey } from './reading-draft.ts';
 
 import { ConversationDecorations, ConversationFeed, StepLabel, latestModel, useLeadSpeaker, type FeedInsert } from './ConversationFeed';
 export { Markdown } from './Markdown';
 export { groupSummary } from './ResultCard';
 
 // The room's earlier conversations load as a chunk of their own, so the history never stands between a new session and its message box.
-const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: module.RoomHistory })));
-const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ default: module.RoomLiveSource })));
+// Both are skipped while their props stay the same: typing in the box redraws neither.
+const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: memo(module.RoomHistory) })));
+const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ default: memo(module.RoomLiveSource) })));
+
+// A handler that keeps its identity and runs the latest render's code: what the conversation is handed stays the same while the box is typed in.
+function useSteady<A extends unknown[], R>(run: (...args: A) => R) {
+  const latest = useRef(run); latest.current = run;
+  return useRef((...args: A) => latest.current(...args)).current;
+}
 
 // The draft's way across a run-mode switch, bound to this terminal by the grid (this view never reaches the bridge): `offer` states the draft as it
 // is now, `incoming` is a draft the previous session left for this one and `take` hands it over once, `locked` is main holding the draft while
@@ -80,8 +88,9 @@ let nextWaitingMessage = 0;
 // Retain actual message text across reading/terminal switches, bounded to this terminal's current conversation.
 const sentMessages = new Map<string, { session: string | null; thread?: string; texts: string[] }>();
 // A picture waits in this box, saved as a file where the agent runs, until its message is sent. original: the picture
-// itself for a run-mode switch (src is its thumbnail).
-type Picture = { generation: number; src: string; original?: string; path?: string; error?: string; ready?: Promise<void>; sent?: boolean };
+// itself for a run-mode switch (src is its thumbnail); id: this picture among all (offerKey).
+type Picture = { id: number; generation: number; src: string; original?: string; path?: string; error?: string; ready?: Promise<void>; sent?: boolean };
+let nextPicture = 0;
 // The entries on screen when /clear (or Codex's /new) was sent from here, per conversation. The agent starts a new
 // conversation at once, but its file only appears with the next message; until then these stay hidden.
 const cleared = new Map<string, ReadonlySet<string>>();
@@ -182,7 +191,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const run = { session: terminal.sessionId, thread, start: terminal.agentStartedAt, active: terminal.cliActive };
   const preview = !!terminal.readingHistory && !cliReady(terminal.id, run, inputShown);
   useEffect(() => rememberReady(terminal.id, run, inputShown));
-  const screen = preview ? { ...parsedScreen, choice: null, waiting: null } : parsedScreen;
+  const screen = useMemo(() => preview ? { ...parsedScreen, choice: null, waiting: null } : parsedScreen, [preview, parsedScreen]);
   const latestSignal = useRef<CliState | null>(null);
   const latestTerminal = useRef(terminal); latestTerminal.current = terminal;
   const signal = latestSignal.current = nextCliState(latestSignal.current, terminal);
@@ -286,16 +295,15 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   };
   // The terminal popup on the owner's word (a button here, or the decision page's): over a waiting prompt it is that
   // prompt's popup, the way the waiting card opens it; otherwise the live terminal as it is.
-  const openTerminal = () => {
+  const openTerminal = useSteady(() => {
     if (!terminal.sessionId) return;
     cancelSend();
     if (hasChoice && dialogInstance.current) { startDialog(terminal.id, dialogInstance.current, true); setTerminalPopup({ command: '', prompt: dialogInstance.current }); }
     else setTerminalPopup({ command: '' });
-  };
-  const openRequested = useRef(openTerminal); openRequested.current = openTerminal;
+  });
   useEffect(() => {
     if (typeof window.addEventListener !== 'function') return;
-    const requested = (event: Event) => { if ((event as CustomEvent<{ terminalId?: string }>).detail?.terminalId === terminal.id) openRequested.current(); };
+    const requested = (event: Event) => { if ((event as CustomEvent<{ terminalId?: string }>).detail?.terminalId === terminal.id) openTerminal(); };
     window.addEventListener(SHOW_TERMINAL_EVENT, requested);
     return () => window.removeEventListener(SHOW_TERMINAL_EVENT, requested);
   }, [terminal.id]);
@@ -413,9 +421,9 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       || waitingMessages.get(ownHistory)?.some(message => awaitsReceipt(message) && inputMatches(visibleScreen?.rows ?? [], message.text)))) return;
     setDraft(current => !current || current === previous ? text : current);
   }, [conversation, visibleScreen, state.canDeliver]);
-  const complete = (command: AgentCommand) => {
+  const complete = useSteady((command: AgentCommand) => {
     caret.current = command.name.length + 1; edit(command.name + ' '); input.current?.focus();
-  };
+  });
   // The members the next message goes to (none: the lead), and the messages sent to members from this terminal's box.
   const [targets, setTargets] = useState<MentionTarget[]>([]);
   const mentions = useMentions({ projectId, terminalId: terminal.id, draft, input, disabled: inputBlocked || /^\/[^\s]*$/.test(draft), edit, onError, targets, onTargets: setTargets,
@@ -434,12 +442,13 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // The room's history above waits while the CLI starts or the conversation's first page is still on its way, and while the conversation has earlier
   // pages of its own; the room's items older than what is shown wait with those pages.
   const restoring = !!terminal.agentStarting || historyPage.paged && historyPage.loading && !conversationEntries.length, earlier = restoring || tail.hasEarlier;
+  const showEarlier = useSteady(() => void tail.showEarlier());
   useEffect(() => {
     const node = scroller.current, sentinel = node?.querySelector('.conversation-feed > .reading-earlier');
     if (!node || !sentinel || !tail.hasEarlier || historyPage.loading || stuck || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void tail.showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
     observer.observe(sentinel); return () => observer.disconnect();
-  }, [conversation, tail.showEarlier, tail.hasEarlier, tail.earlier, historyPage.loading, stuck]);
+  }, [conversation, tail.hasEarlier, tail.earlier, historyPage.loading, stuck]);
   // Returning from session A to B to A must not revive an earlier send's delayed keys.
   const ownsSend = (owner: number) => mounted.current && sendCounter.current === owner;
   const ownsPicture = (generation: number) => mounted.current && pictureGeneration.current === generation;
@@ -504,7 +513,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (!lead) { edit(''); holdQuote(null); }
     toBottom();
     const talk = async () => {
-      const sent = await sendToRoom({ projectId, terminalId: terminal.id, text: withQuote(quoted?.excerpt, text), targets: roles, withLead: lead });
+      const sent = await sendToRoom({ projectId, terminalId: terminal.id, text: withQuote(quoted?.excerpt, text, quoted?.who), targets: roles, withLead: lead });
       const said = sent.error ?? (sent.missed.length ? missedWords(sent.missed) : null);
       if (said) onError(said);
       return sent.delivered;
@@ -522,7 +531,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // A view that went away meanwhile (the raw terminal, another session) keeps it in that outbox, shown when the
   // conversation is, and the owner is told. mark: the marks its words go with (toLead).
   const hold = (text: string, own: boolean, quote = own && !isTypedCommand(text) ? quoteRef.current : null, place = ++nextWaitingMessage, mark: readonly string[] = []) => {
-    const messages = [...(waitingMessages.get(ownHistory) ?? []), { id: place, text: withQuote(quote?.excerpt, leadMarked(mark, text)), at: Date.now() }].sort((a, b) => a.id - b.id);
+    const messages = [...(waitingMessages.get(ownHistory) ?? []), { id: place, text: withQuote(quote?.excerpt, leadMarked(mark, text), quote?.who), at: Date.now() }].sort((a, b) => a.id - b.id);
     if (!mounted.current || identity.current.epoch !== epoch) {
       waitingMessages.set(ownHistory, messages); onError(t('视图已切换，这条消息还没写进终端，已留在原会话的待发消息里。'));
       return;
@@ -646,7 +655,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     // The quote goes only with the owner's own ordinary message: a command is typed as it is and leaves it for the next
     // message, and a message sent again (own = false) already carries its quote.
     const carried = own && words && !isTypedCommand(words) ? quoteRef.current : null;
-    const text = withQuote(carried?.excerpt, leadMarked(mark, words));
+    const text = withQuote(carried?.excerpt, leadMarked(mark, words), carried?.who);
     if ((!text && !pictureSend) || !terminal.sessionId) return;
     const remember = () => {
       if (!ownsSend(owner)) return;
@@ -961,7 +970,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const retries = useRef({ conversation, counts: new Map<string, number>() });
   if (retries.current.conversation !== conversation) retries.current = { conversation, counts: new Map() };
   const resent = retries.current.counts;
-  const [idleSince, setIdleSince] = useState(() => Date.now()), [, setTick] = useState(0);
+  const [idleSince, setIdleSince] = useState(() => Date.now()), [tick, setTick] = useState(0);
   useEffect(() => { if (!working) setIdleSince(Date.now()); }, [working]);
   // A message in Claude Code's queue has arrived: it is taken up when the current step is done, never sent again.
   const stalled = pending.filter(prompt => !prompt.sending && !queued(prompt) && !outbox.some(message => message.uncertain && sameMessage(message.text, prompt.text))), idle = !preview && !working && terminalPopup === null && !hasChoice && Date.now() - idleSince >= 5000;
@@ -980,15 +989,15 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   });
   const undelivered = (prompt: PendingPrompt) => !!prompt.undelivered || (idle && !prompt.sending && !queued(prompt)
     && (receiptOnScreen || !!prompt.imageCount || (resent.get(prompt.id) ?? 0) >= 2));
-  const resend = (prompt: PendingPrompt) => {
+  const resend = useSteady((prompt: PendingPrompt) => {
     if (prompt.imageCount) { onError(t('图片是否送达尚未确认。请先在终端中检查对话，再决定是否重新发送。')); return; }
     if (prompt.undelivered) { retryUndelivered(prompt); return; }
     cancelEcho(prompt.id); void send(prompt.text, false, true);
-  };
-  const discard = (prompt: PendingPrompt) => {
+  });
+  const discard = useSteady((prompt: PendingPrompt) => {
     if (prompt.undelivered) { dismissUndelivered(prompt.id); setTick(tick => tick + 1); }
     else cancelEcho(prompt.id);
-  };
+  });
   // Dictation into this terminal lands here while the reading view shows: the words appear at the cursor as
   // soon as they are recognised. Enter (or the shortcut again) allows a second to edit before sending normally.
   const voiceInput = useRef({ inputBlocked, edit });
@@ -1002,7 +1011,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   }, { available: () => !voiceInput.current.inputBlocked, sessionId: terminal.sessionId ?? undefined }), [terminal.id, terminal.sessionId]);
   // src: a picture carried over a run-mode switch, shown and carried on as it came.
   const attachPicture = (file: Blob, src = '') => {
-    const generation = pictureGeneration.current, picture: Picture = { generation, src, ...(src && { original: src }) };
+    const generation = pictureGeneration.current, picture: Picture = { id: ++nextPicture, generation, src, ...(src && { original: src }) };
     pictures.current.push(picture);
     setPictureTick(tick => tick + 1);
     const retained = () => ownsPicture(generation) && (picture.sent || pictures.current.includes(picture));
@@ -1066,9 +1075,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (left.length) setLeftImages(list => [...list, ...left]);
   };
   const unwritten = [...kept, ...outbox.filter(message => !message.uncertain).map(message => ({ clientMessageId: `waiting-${message.id}`, text: message.text }))];
-  const handoffImages = pictures.current.map(picture => picture.original || picture.src).filter(Boolean);
   const awaitingOutbox = outbox.some(message => !message.uncertain);
-  const offering = JSON.stringify([draft, handoffImages, unwritten, awaitingOutbox]);
+  const offering = offerKey(draft, pictures.current, unwritten, awaitingOutbox);
   // Only a CLI whose screen tells main its facts takes role notices typed into it (src/features/cli-screens: the facet's facts).
   const roleNoticeSession = !remote && !!screenOf(kind)?.facts && terminal.sessionId;
   const composerBlocked = !!(draft || quote || attachedCount || leftImages.length || outbox.length || unwritten.length || pending.some(message => message.sending));
@@ -1079,7 +1087,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (roleNoticeSession) return () => window.agentrix.screenFacts?.(terminal.id, { sessionId: roleNoticeSession, composerBlocked: false });
   }, [terminal.id, roleNoticeSession]);
   useEffect(() => {
-    handoff?.offer({ text: draft, images: handoffImages, undelivered: unwritten, ...(awaitingOutbox && { queuedInput: true }) });
+    const images = pictures.current.map(picture => picture.original || picture.src).filter(Boolean);
+    handoff?.offer({ text: draft, images, undelivered: unwritten, ...(awaitingOutbox && { queuedInput: true }) });
   }, [offering, handoff?.offer]);
   useEffect(() => {
     const arrived = !inputBlocked && handoff?.incoming ? handoff.take() : null;
@@ -1111,61 +1120,83 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // held shownWorking, so a half-drawn redraw does not blink them, and a round's result waits out the hold. Notifications and
   // confirmations are the main process's and never read this.
   // The line speaks as the conversation's turns do: the lead's role and the model's mark, the model of its latest reply (else the one it was started with).
-  const speaker = useLeadSpeaker(projectId, kind, latestModel(entries) ?? terminal.agentSettings?.model ?? null);
-  const status = hasChoice && screen.choice?.kind === 'question' ? <div className="reading-status is-waiting" role="status">{t('等待你回答问题')}</div>
+  // Everything handed to the conversation below is made again only when what it shows changes, never by the message box: typing redraws the box alone.
+  const leadModel = useMemo(() => latestModel(entries), [entries]) ?? terminal.agentSettings?.model ?? null;
+  const speaker = useLeadSpeaker(projectId, kind, leadModel);
+  const choiceKind = screen.choice?.kind, choiceShown = !!screen.choice;
+  const status = useMemo(() => hasChoice && choiceKind === 'question' ? <div className="reading-status is-waiting" role="status">{t('等待你回答问题')}</div>
     // Without a choice to answer here (one the reading view cannot lay out), the terminal is a click away.
     : hasChoice && state.message != null ? <div className="reading-status is-waiting" role="status"><span>{t('等待你确认：{message}', { message: state.message })}</span>
-      {!screen.choice && <button type="button" className="text-button" onClick={openTerminal}>{t('打开终端小窗')}</button>}</div>
+      {!choiceShown && <button type="button" className="text-button" onClick={openTerminal}>{t('打开终端小窗')}</button>}</div>
     // A role call names its role and task here as in the feed (a wait or stop names only the run, which earlier calls told).
     : shownWorking ? <WorkingLine key={terminal.sessionId} agent={kind}
       label={terminal.action ? <StepLabel tool={terminal.action} projectId={projectId} steps={steps} /> : t('正在思考')} />
     // A message that calls the owner (@主人) and has no answer yet; the box stays open for the answer.
     : terminal.awaitingDecision ? <OwnerDecisionLine projectId={projectId} decision={terminal.awaitingDecision ?? null} />
-    : null;
+    : null, [hasChoice, choiceKind, state.message, choiceShown, shownWorking, terminal.sessionId, kind, terminal.action, projectId, steps, terminal.awaitingDecision]);
   // The latest round once it has ended gets its status above the result and its actions under it; nothing while the agent
   // works or waits, and nothing for earlier rounds.
   const settled = !shownWorking && terminal.cliActive && !cards.prompts.length && !hasChoice, interrupted = terminal.codexActivity === 'interrupted';
   const result = useMemo(() => latestResult(roundEntries, { idle: settled, interrupted }), [roundEntries, settled, interrupted]);
   // Only the owner's click on a message's 引用 gets here, so only it moves the keyboard to the message box.
-  const quoteMessage = (who: string, text: string) => {
+  const quoteMessage = useSteady((who: string, text: string) => {
     const excerpt = quoteExcerpt(text);
     if (excerpt) { holdQuote({ who, excerpt }); input.current?.focus(); }
-  };
-  const continueWith = (prefill?: string) => {
+  });
+  const continueWith = useSteady((prefill?: string) => {
     if (prefill && !draft.trim()) { caret.current = prefill.length; edit(prefill); }
     input.current?.focus();
-  };
-  const resultStatus = result && <ResultStatus result={result} taskTitle={terminal.taskTitle} />;
-  const resultActions = result && <>
+  });
+  const canSend = !inputBlocked && !!terminal.sessionId;
+  const resultStatus = useMemo(() => result && <ResultStatus result={result} taskTitle={terminal.taskTitle} />, [result, terminal.taskTitle]);
+  const resultLead = useMemo(() => result && <ResultLead result={result} />, [result]);
+  const resultActions = useMemo(() => result && <>
     {result.kind === 'code' && <ResultChecks result={result} />}
-    <ResultActions result={result} projectId={projectId} canSend={!inputBlocked && !!terminal.sessionId} onContinue={continueWith} onRetry={() => void send(result.request, false)}
+    <ResultActions result={result} projectId={projectId} canSend={canSend} onContinue={continueWith} onRetry={() => void sendRef.current(result.request, false)}
       onShowTerminal={openTerminal} onError={onError} />
-  </>;
+  </>, [result, projectId, canSend, onError]);
   const statusInTurn = turnOpen(roundEntries) && pending.every(queued);
   const unplacedRoute = failedRoute && !tail.visible.some(block => block.kind === 'message' && notices.get(block.entry.id) === failedRoute.notice);
-  const routeWait = pendingRoute && !failedRoute && <p className="reading-status reading-routing-notice" role="status">{pendingRoutingWords(pendingRoute, t)}</p>;
-  const shownPrompts = cards.prompts.filter(prompt => !prompt.undelivered || !undeliveredDismissed(prompt.id) && !outbox.some(message => message.retryOf === prompt.id));
+  const routeWait = useMemo(() => pendingRoute && !failedRoute && <p className="reading-status reading-routing-notice" role="status">{pendingRoutingWords(pendingRoute, t)}</p>,
+    [pendingRoute, failedRoute]);
+  const shownPrompts = useMemo(() => cards.prompts.filter(prompt => !prompt.undelivered || !undeliveredDismissed(prompt.id) && !outbox.some(message => message.retryOf === prompt.id)),
+    [cards.prompts, outbox, tick]);
   const showWelcome = !terminal.agentCommand && !entries.length && !shownPrompts.length;
   // The messages not in the conversation yet go between its turns by the time they were sent, with the room's items; the working line stays last.
-  const inserts = [...roomInserts, ...shownPrompts.map(prompt => ({ key: `pending:${prompt.id}`, at: prompt.at, keep: true, node: <PendingPromptEntries prompts={[prompt]}
-    queued={queued} queuedNote={t('已送达，它会在当前工作结束后读到')} unconfirmedNote={receiptOnScreen ? reasonWords('term.receipt_missing') : undefined}
-    lead={speaker.lead} members={speaker.members}
-    undelivered={undelivered} resendBlocked={inputBlocked || !terminal.sessionId} onResend={resend} onDiscard={discard} onOpenTerminal={openTerminal} /> }))];
-  const afterFeed = <>
+  // A card reads whether it waits or was lost through steady handlers, so their answers are what makes its insert again.
+  const queuedPrompt = useSteady(queued), lostPrompt = useSteady(undelivered);
+  const promptStates = shownPrompts.map(prompt => `${prompt.id}:${+queued(prompt)}${+undelivered(prompt)}`).join('\n');
+  const unconfirmedNote = receiptOnScreen ? reasonWords('term.receipt_missing') : undefined;
+  const inserts = useMemo(() => [...roomInserts, ...shownPrompts.map(prompt => ({ key: `pending:${prompt.id}`, at: prompt.at, keep: true, node: <PendingPromptEntries
+    prompts={[prompt]} queued={queuedPrompt} queuedNote={t('已送达，它会在当前工作结束后读到')} unconfirmedNote={unconfirmedNote} lead={speaker.lead} members={speaker.members}
+    undelivered={lostPrompt} resendBlocked={!canSend} onResend={resend} onDiscard={discard} onOpenTerminal={openTerminal} /> }))],
+  [roomInserts, shownPrompts, promptStates, unconfirmedNote, speaker.lead, speaker.members, canSend]);
+  const lastAt = pending.at(-1)?.at ?? entries.at(-1)?.at;
+  const afterFeed = useMemo(() => <>
     {unplacedRoute && <p className="reading-status reading-routing-notice" role="status">{formatRoutingNotice(failedRoute.notice, t)}</p>}
     {!showWelcome && routeWait}
-    {status && !statusInTurn && <TimelineStep at={pending.at(-1)?.at ?? entries.at(-1)?.at} kind="agent" who={speaker.name} detail={speaker.detail} state={shownWorking ? 'running' : null} agent={kind} mark={speaker.mark}>{status}</TimelineStep>}</>;
-  const beforeFeed = terminal.agentCommand ? <AgentCommandRun agent={kind} command={terminal.agentCommand} rows={visibleScreen?.rows ?? []} onShowTerminal={openTerminal} />
-    : showWelcome ? <><ReadingWelcome agent={kind} commands={commands} complete={complete} disabled={inputBlocked} screen={screen} starting={welcomeIsStarting} />{routeWait}</> : <>
-    {tail.hasEarlier && <button type="button" className="text-button reading-earlier" disabled={historyPage.loading} onClick={() => void tail.showEarlier()}>{historyPage.paged ? t('显示更早的对话') : t('显示更早的对话（{count}）', { count: tail.earlier })}</button>}
-    {historyPage.error && <p role="status">{t(historyPage.error)}</p>}</>;
-  const body = <ConversationDecorations.Provider value={{ start: tail.earlier, hasEarlier: earlier, status: statusInTurn ? status : null, running: shownWorking, anchor: result?.anchor,
-    ended: resultStatus, asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions, notices,
-    quote: { disabled: inputBlocked ? t('输入框暂时不可用，等它可用后再引用') : null, pick: quoteMessage },
-    frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: beforeFeed } }}>
+    {status && !statusInTurn && <TimelineStep at={lastAt} kind="agent" who={speaker.name} detail={speaker.detail} state={shownWorking ? 'running' : null} agent={kind}
+      mark={speaker.mark}>{status}</TimelineStep>}</>,
+  [unplacedRoute, failedRoute, showWelcome, routeWait, status, statusInTurn, lastAt, speaker.name, speaker.detail, shownWorking, kind, leadModel]);
+  // The screen reaches only what draws it: the command's run and the welcome, so its frames do not make the rest again.
+  const commandRows = terminal.agentCommand ? visibleScreen?.rows : undefined, welcomeScreen = showWelcome ? screen : null;
+  const beforeFeed = useMemo(() => terminal.agentCommand ? <AgentCommandRun agent={kind} command={terminal.agentCommand} rows={commandRows ?? []} onShowTerminal={openTerminal} />
+    : welcomeScreen ? <><ReadingWelcome agent={kind} commands={commands} complete={complete} disabled={inputBlocked} screen={welcomeScreen} starting={welcomeIsStarting} />{routeWait}</> : <>
+    {tail.hasEarlier && <button type="button" className="text-button reading-earlier" disabled={historyPage.loading} onClick={showEarlier}>
+      {historyPage.paged ? t('显示更早的对话') : t('显示更早的对话（{count}）', { count: tail.earlier })}</button>}
+    {historyPage.error && <p role="status">{t(historyPage.error)}</p>}</>,
+  [terminal.agentCommand, kind, commandRows, welcomeScreen, commands, inputBlocked, welcomeIsStarting, routeWait, tail.hasEarlier, historyPage.loading, historyPage.paged,
+    tail.earlier, historyPage.error]);
+  const quoting = useMemo(() => ({ disabled: inputBlocked ? t('输入框暂时不可用，等它可用后再引用') : null, pick: quoteMessage }), [inputBlocked]);
+  const veiled = !!entries.length && !ready;
+  const decorations = useMemo(() => ({ start: tail.earlier, hasEarlier: earlier, status: statusInTurn ? status : null, running: shownWorking, anchor: result?.anchor,
+    ended: resultStatus, asks: result?.asks, beforeResult: resultLead, afterResult: resultActions, notices, quote: quoting,
+    frame: { ref: content, style: { visibility: veiled ? 'hidden' as const : undefined }, before: beforeFeed } }),
+  [tail.earlier, earlier, statusInTurn, status, shownWorking, result, resultStatus, resultLead, resultActions, notices, quoting, veiled, beforeFeed]);
+  const body = useMemo(() => <ConversationDecorations.Provider value={decorations}>
       <ConversationFeed entries={terminal.agentCommand ? [] : entries} agent={kind} projectId={projectId} live={!settled} inserts={inserts} onError={onError}
         onOpenLink={onOpenLink}>{afterFeed}</ConversationFeed>
-    </ConversationDecorations.Provider>;
+    </ConversationDecorations.Provider>, [decorations, terminal.agentCommand, entries, kind, projectId, settled, inserts, onError, onOpenLink, afterFeed]);
   // The hint, longest first: the box shows the first that fits its width, so a narrow composer gets a short hint instead of a cut-off one.
   // The first is the full hint: when the box shows a shorter one (or none), it is the box's tooltip and accessible description.
   const commandReason = blockedCommand(draft, visibleScreen);
@@ -1176,7 +1207,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const head = shownOutbox[0];
   const pasteRejected = head?.attempt?.phase === 'rejected' && head.attempt.paste?.status !== 'refused' && (head.recoveries ?? 0) >= 1;
   const waitingForParse = head?.attempt?.paste?.status === 'pending' && !!head.attempt.paste.waiting;
-  const outboxReason = pasteRejected ? 'term.paste_rejected' : waitingForParse ? 'term.cli_not_ready' : sending.current ? null : awaitsReceipt(head) ? 'term.receipt_missing'
+  // Why the outbox waits is read only while it shows: the last reason reads the CLI's input, which a keystroke must not do.
+  const outboxReason = !head ? null : pasteRejected ? 'term.paste_rejected' : waitingForParse ? 'term.cli_not_ready' : sending.current ? null : awaitsReceipt(head) ? 'term.receipt_missing'
     : parsedScreen.choice?.kind === 'question' ? 'term.waiting_question'
     : parsedScreen.choice?.kind === 'permission' ? 'term.waiting_permission'
     : hasChoice && !cliDialogShown(kind, visibleScreen?.rows ?? [], parsedScreen) ? 'term.reported_waiting'

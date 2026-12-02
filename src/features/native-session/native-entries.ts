@@ -2,7 +2,7 @@
 // conversation become pending prompts, and the reading view's own components draw both. Pure: the same model gives the same entries. A field no
 // event carried stays empty (no time is 0, no output is made up); a thinking summary is not part of the reading view's conversation.
 import type { AgentActionBrief, ConversationEntry } from '../../shared/types';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { roleCallOf } from '../../shared/role-steps.ts';
 import { opensRound, splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
 import { isOver, type NativeItem, type NativeModel } from './native-model.ts';
@@ -84,35 +84,53 @@ const held = (model: NativeModel, item: NativeItem) => refused(model, item) || m
 // took it (one it held in its queue), so it stays above what was said after it.
 const earliest = (at: number, sentAt: number | undefined) => sentAt && sentAt > 0 && (!at || sentAt < at) ? sentAt : at;
 
+// One item's entry, or null when it shows none. held: the runtime has not taken the message (only a user message reads it); own: the message as
+// sent from here (only a user message reads it); settled: its turn is over (only a step reads it).
+function entryOf(item: NativeItem, held: boolean, own: SentMessage | undefined, settled: boolean): MessageEntry | null {
+  const at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
+  if (internal(item)) return item.kind === 'user-message' && !held ? { id: item.id, at, role: 'user', text: userText(item), internal: true } : null;
+  if (item.kind === 'user-message') {
+    const text = userText(item), pictures = picturesOf(item) ?? (own?.images?.length ? own.images : undefined);
+    const omitted = item.content.imagesOmitted === true && !pictures, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
+    return !held && (text || pictures || omitted) ? { id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}) } : null;
+  }
+  if (item.kind === 'agent-message' || item.kind === 'plan') {
+    const text = item.kind === 'plan' ? planText(item) : messageText(item), generated = generatedOf(item), pictures = picturesOf(item);
+    // A drawn picture is drawn by the feed only with a picture to show; its words may be none. Its project copy's line
+    // shows with or without the picture.
+    // Main marks a message or plan that calls the owner (@主人) on its content; the reading view marks that paragraph.
+    const asks = item.content.mentionsOwner === true ? { mentionsOwner: true as const } : {};
+    return text || generated && pictures ? { id: item.id, at, role: 'assistant', text, ...spoke, ...asks, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) } : null;
+  }
+  if (line) return { id: item.id, at, role: 'assistant', text: line };
+  const tool = stepOf(item, settled);
+  return tool ? { id: item.id, at, role: 'tool', tool, ...spoke } : null;
+}
+
+// The entry made for an item, with what it was made from: the model keeps an unchanged item's object from batch to batch, so the same item read
+// the same way gives back the same entry and the feed's finished turns see nothing new.
+// Its words are written in the language of the moment it was made.
+type Made = { held: boolean; own: SentMessage | undefined; settled: boolean; language: string; entry: MessageEntry | null };
+const made = new WeakMap<NativeItem, Made>();
+function cachedEntry(model: NativeModel, item: NativeItem, own: SentMessage | undefined, settled: boolean) {
+  // Only what the item's kind reads is part of the key, so a turn's end remakes its steps and not its messages.
+  const user = item.kind === 'user-message', step = !user && item.kind !== 'agent-message' && item.kind !== 'plan' && !noticeText(item);
+  const key = { held: user && held(model, item), own: user ? own : undefined, settled: step && settled, language: currentLanguage() }, known = made.get(item);
+  if (known && known.held === key.held && known.own === key.own && known.settled === key.settled && known.language === key.language) return known.entry;
+  const entry = entryOf(item, key.held, key.own, key.settled);
+  made.set(item, { ...key, entry });
+  return entry;
+}
+
 // sent: the messages sent from here, by id: the pictures that went with one (a record that carries none has them here) and when it was sent.
 export function nativeEntries(model: NativeModel, sent: readonly SentMessage[] = []): ConversationEntry[] {
   // A step with no result once its turn is over (the session ended, or is idle with no turn running) is cut off, not running.
   const settled = isOver(model) || model.session?.state === 'idle' && !model.turn.running;
-  const entries: MessageEntry[] = [], mine = new Map(sent.map(message => [message.id, message]));
-  for (const id of model.order) {
-    const item = model.items[id], at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
-    if (item.content.discarded === true) continue;
-    if (internal(item)) {
-      if (item.kind === 'user-message' && !held(model, item)) entries.push({ id: item.id, at, role: 'user', text: userText(item), internal: true });
-    } else if (item.kind === 'user-message') {
-      const own = mine.get(idOf(item)), text = userText(item), pictures = picturesOf(item) ?? (own?.images?.length ? own.images : undefined);
-      const omitted = item.content.imagesOmitted === true && !pictures, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
-      if (!held(model, item) && (text || pictures || omitted)) entries.push({ id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}) });
-    } else if (item.kind === 'agent-message' || item.kind === 'plan') {
-      const text = item.kind === 'plan' ? planText(item) : messageText(item), generated = generatedOf(item), pictures = picturesOf(item);
-      // A drawn picture is drawn by the feed only with a picture to show; its words may be none. Its project copy's line
-      // shows with or without the picture.
-      // Main marks a message or plan that calls the owner (@主人) on its content; the reading view marks that paragraph.
-      const asks = item.content.mentionsOwner === true ? { mentionsOwner: true as const } : {};
-      if (text || generated && pictures) entries.push({ id: item.id, at, role: 'assistant', text, ...spoke, ...asks, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) });
-    } else if (line) {
-      entries.push({ id: item.id, at, role: 'assistant', text: line });
-    } else {
-      const tool = stepOf(item, settled);
-      if (tool) entries.push({ id: item.id, at, role: 'tool', tool, ...spoke });
-    }
-  }
-  return entries;
+  const mine = new Map(sent.map(message => [message.id, message]));
+  return model.order.flatMap(id => {
+    const item = model.items[id];
+    return item.content.discarded === true ? [] : cachedEntry(model, item, mine.get(idOf(item)), settled) ?? [];
+  });
 }
 
 export type SentMessage = { id: string; text: string; images?: string[]; at: number };

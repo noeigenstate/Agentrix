@@ -23,7 +23,9 @@
 .reading-step { position: relative; display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); align-items: start; }
 .reading-step::before { content: ''; position: absolute; left: calc(var(--step-node) / 2 - 1px); top: var(--step-node); bottom: calc(-1 * var(--step-space)); width: 2px;
   border-radius: 1px; background: var(--flow-rail); }
-.reading-step:not(:has(~ .reading-step))::before { display: none; }
+/* The last step of a column draws no rail: the conversation marks its own last step (data-rail-end), and a column of steps alone (a room item) ends on
+   its last child. */
+.reading-step:last-child::before, .reading-step[data-rail-end]::before { display: none; }
 /* A room item in the rail holds two messages (the lead's order and the role's answer): they stand as far apart as any two messages. */
 .room-live { gap: var(--step-space); }
 /* The head line stands level with the node (28px): the speaker in the label style, the time small and muted beside it. */

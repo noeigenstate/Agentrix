@@ -3,6 +3,12 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "对话都能接回", text: "重新打开后接回 Antigravity 的旧对话时，只要它还在加载就一直等下去，不会再因为等了 8 秒就判定接不上、只能开新对话。", highlight: true },
+  { title: "对话都能接回", text: "重新打开后接回 Antigravity 或 Codex 的旧对话时，只要它还在加载就一直等下去，不会再因为等了 8 秒就判定接不上、只能开新对话。", highlight: true },
   { title: "失败不再卡死", text: "助手没能启动或接回对话时，窗格回到可以直接打字的对话界面，用一句话说明原因并可以重试，不再锁住输入框。" },
+  { title: "通知只来一次", text: "角色做完的通知只送给总指挥一次，并显示为系统通知，不再显示成你发的消息，也不再反复出现。" },
+  { title: "被拒不等于失败", text: "角色读取项目外的文件不再被拦；正常做完的任务不会因为中途一次被拒而显示成失败，真的没做完才说明原因。" },
+  { title: "更新前先问一句", text: "有角色在做任务或助手正在回答时点「重启并安装更新」，会先说明会打断什么，由你决定现在更新还是稍后。" },
+  { title: "角色的话可以引用", text: "角色的汇报、提问和回答可以像总指挥的回答一样引用，引用里写着是谁说的。" },
+  { title: "成员状态跟得上", text: "成员列表显示这位成员最要紧的那个任务，计时从派出那一刻连续走；没有可信的时间时不再显示离谱的数字。" },
+  { title: "少做无用的重画", text: "打字、接收回答和展开收起项目时只重画变化的部分，被对话遮住的终端不再绘制。" },
 ];

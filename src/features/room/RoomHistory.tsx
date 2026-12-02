@@ -2,7 +2,7 @@
 // reading view's own feed, with a quiet switch line between them. It asks main for a page only when the top of the conversation comes near
 // (its first page once the view below is shown and has no earlier pages of its own, the next ones by its button or once the owner scrolls up), and holds the view still while a page lands above it. It draws no
 // tool step, result card, action or notice, writes to no terminal and expands nothing.
-import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Question } from '@phosphor-icons/react';
 import { t } from '../../shared/i18n';
 import { roleName } from '../../shared/role-steps.ts';
@@ -10,7 +10,7 @@ import { useTeam } from '../../shared/useSeatNames.ts';
 import { ConversationDecorations, ConversationFeed } from '../reading/ConversationFeed';
 import { TimelineStep, UserImages } from '../reading/feed-parts';
 import { historyEntry, seamWords, segmentParts, type RoomGroup } from './room-entries';
-import { useRoomHistory } from './useRoomHistory';
+import { ROOM_PAGE, useRoomHistory } from './useRoomHistory';
 import { showInHistory } from './room-shown';
 import './room.css';
 
@@ -47,6 +47,19 @@ export function keepPlace(node: HTMLElement, scroller: RefObject<HTMLElement | n
   return () => observer.disconnect();
 }
 
+// Back at the end with more than this many pages of records drawn, the history draws its newest page only, as the conversation below keeps its
+// newest blocks (useVisibleTail): what leaves stays loaded, and comes back a page at a time before main is asked for more.
+const ROOM_COMPACT_PAGES = 6;
+
+// The newest `count` records of the loaded groups; a group cut at the top keeps its newest records and its switch line.
+function newestRecords(groups: readonly RoomGroup[], count: number): readonly RoomGroup[] {
+  let left = count, start = groups.length;
+  while (start > 0 && left > 0) left -= groups[--start].entries.length;
+  if (left >= 0) return start ? groups.slice(start) : groups;
+  const cut = groups[start];
+  return [{ ...cut, entries: cut.entries.slice(-left) }, ...groups.slice(start + 1)];
+}
+
 // held: the conversation below is not shown yet (still starting or restoring) or still has earlier pages of its own to show first, so the history
 // waits above it and asks nothing. autoLoad: the owner has scrolled up from the end; only then does the top coming near ask page after page. At
 // the end (or on an empty view, whose top is always in view) only the first page is asked by itself, and the next ones by the button.
@@ -56,23 +69,30 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
 }) {
   const room = useRoomHistory(projectId, terminalId, session), { more, loading, done, pages } = room;
   const root = useRef<HTMLDivElement>(null), top = useRef<HTMLSpanElement>(null);
+  // The oldest loaded records left undrawn; a new room (no page yet) draws all it loads.
+  const [undrawn, setUndrawn] = useState(0), total = useMemo(() => room.groups.reduce((sum, group) => sum + group.entries.length, 0), [room.groups]);
+  const hidden = pages ? Math.min(undrawn, total) : 0;
+  useLayoutEffect(() => { if (!pages) setUndrawn(0); }, [pages]);
+  const drawn = useMemo(() => hidden ? newestRecords(room.groups, total - hidden) : room.groups, [room.groups, total, hidden]);
+  const reveal = () => { if (hidden) setUndrawn(Math.max(0, hidden - ROOM_PAGE)); else more(); };
+  useLayoutEffect(() => { if (!autoLoad && total - hidden > ROOM_COMPACT_PAGES * ROOM_PAGE) setUndrawn(total - ROOM_PAGE); }, [autoLoad, total, hidden]);
   useEffect(() => {
-    if (held || loading || done || !autoLoad && pages > 0) return;
-    if (typeof IntersectionObserver === 'undefined') { more(); return; }
+    if (held || loading || done && !hidden || !autoLoad && pages > 0) return;
+    if (typeof IntersectionObserver === 'undefined') { reveal(); return; }
     const area = scroller.current, edge = top.current;
     if (!area || !edge) return;
     // A new observer after each page: one whose edge is still in view asks for the next page at once.
-    const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) more(); }, { root: area, rootMargin: '200px 0px 0px' });
+    const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) reveal(); }, { root: area, rootMargin: '200px 0px 0px' });
     observer.observe(edge);
     return () => observer.disconnect();
-  }, [held, autoLoad, loading, done, pages, more, scroller]);
+  }, [held, autoLoad, loading, done, pages, hidden, more, scroller]);
   useLayoutEffect(() => root.current && typeof ResizeObserver !== 'undefined' ? keepPlace(root.current, scroller) : undefined, [scroller]);
-  // What the history draws, the live items leave to it: one entry is drawn once.
+  // What the history holds (drawn, or loaded a page up), the live items leave to it: one entry is drawn once.
   useEffect(() => { showInHistory(projectId, terminalId, room.groups.flatMap(group => group.entries.filter(entry => historyEntry(entry)).map(entry => entry.id))); },
     [projectId, terminalId, room.groups]);
   return <div ref={root} className={`room-history${room.groups.length ? ' has-history' : ''}`}>
     <span ref={top} className="room-edge" aria-hidden="true" />
-    {!held && !done && pages > 0 && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={more}>{t('显示更早的对话')}</button>}
-    {room.groups.length > 0 && <RoomGroups groups={room.groups} projectId={projectId} onError={onError} onOpenLink={onOpenLink} />}
+    {!held && (!done || hidden > 0) && pages > 0 && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{t('显示更早的对话')}</button>}
+    {drawn.length > 0 && <RoomGroups groups={drawn} projectId={projectId} onError={onError} onOpenLink={onOpenLink} />}
   </div>;
 }

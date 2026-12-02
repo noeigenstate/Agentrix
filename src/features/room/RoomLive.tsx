@@ -14,7 +14,7 @@ import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { openSplit } from '../agents/subagent-splits';
-import { AssistantReply, type FeedInsert } from '../reading/ConversationFeed';
+import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
 import { AgentMark, FileCards, Markdown, ReplyQuote, replyFiles, RoomTo, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
 import { withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type TalkItem } from './room-live';
 import { historyShown, subscribeShown } from './room-shown';
@@ -58,10 +58,11 @@ function RunClock({ item, terminalId }: { item: RunItem; terminalId: string }) {
 // What the role says under its state when it has no question or handback to show: it took the task, or how the run ended.
 const ENDED: Partial<Record<RunState, string>> = { running: '收到，开始处理。', done: '已完成。', failed: '执行失败。', stopped: '已停止。' };
 
-function Question({ item, terminalId }: { item: RunItem; terminalId: string }) {
+// A role's question, report and talk are its words in the conversation: each is quoted in its name the way a reply is (Message).
+function Question({ item, name, terminalId, onError }: { item: RunItem; name: string } & Omit<Props, 'projectId'>) {
   const { block: { text, awaiting }, mentionsOwner } = item.question!;
   return <div className={`room-question is-${awaiting}`} role="note">
-    <div className="room-question-body"><Markdown text={text} ownerAsk={mentionsOwner} /></div>
+    <Message id={`${item.key}:question`} className="room-question-body" text={text} who={name} onError={onError}><Markdown text={text} ownerAsk={mentionsOwner} /></Message>
     {awaiting === 'owner' ? <button type="button" className="button small" onClick={() => openRun(terminalId, item.runId)}>{t('去回答')}</button>
       : <span className="room-question-wait">{t('等总指挥回答')}</span>}
   </div>;
@@ -70,10 +71,11 @@ function Question({ item, terminalId }: { item: RunItem; terminalId: string }) {
 // A handback (Markdown) is shown whole (the summary is main's opening of the answer, 600 characters at most); its whole work is in its split,
 // opened from the role's state above it. The pictures, pages and videos it names show as cards under the summary, so a role's picture is seen
 // without opening a link.
-function Handback({ item, projectId, onError }: { item: RunItem } & Omit<Props, 'terminalId'>) {
+function Handback({ item, name, projectId, onError }: { item: RunItem; name: string } & Omit<Props, 'terminalId'>) {
   const { summary, changedFiles, checks, needsDecision } = item.handback!.block, named = useMemo(() => replyFiles(summary), [summary]);
   return <div className="room-handback">
-    {summary && <div className="room-handback-summary"><Markdown text={summary} ownerAsk={item.handback!.mentionsOwner} /></div>}
+    {summary && <Message id={`${item.key}:handback`} className="room-handback-summary" text={summary} who={name} onError={onError}>
+      <Markdown text={summary} ownerAsk={item.handback!.mentionsOwner} /></Message>}
     {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet />}
     <p className="room-handback-facts">{t('改动 {files} 个文件', { files: changedFiles })}<Dot />
       <span className={checks.failed ? 'has-failed' : undefined}>{t('检查通过 {passed} 失败 {failed}', checks)}</span>
@@ -101,21 +103,25 @@ function RunEntry({ item, projectId, terminalId, onError }: { item: RunItem } & 
     {item.dispatch && <Order item={item} name={name} team={team} />}
     <TimelineStep at={item.at} kind="agent" agent={item.speaker?.agent} who={name} detail={model && modelName(model)} state={node} mark={markOf(item.speaker, <Robot size={18} />)}>
       {taking ? <div className="room-run-line">{said}{clock}</div> : clock}
-      {item.question ? <Question item={item} terminalId={terminalId} /> : item.handback ? <Handback item={item} projectId={projectId} onError={onError} /> : !taking && said}
+      {item.question ? <Question item={item} name={name} terminalId={terminalId} onError={onError} />
+        : item.handback ? <Handback item={item} name={name} projectId={projectId} onError={onError} /> : !taking && said}
     </TimelineStep>
   </>;
 }
 
 // The roles' talk: "前端 问 后端 · 2 条", its questions and answers on 展开; talk that calls the owner (@主人) comes open, so its question is seen.
-function TalkEntry({ item, projectId }: { item: TalkItem; projectId: string }) {
+function TalkEntry({ item, projectId, onError }: { item: TalkItem } & Omit<Props, 'terminalId'>) {
   const team = useTeam(projectId), [open, setOpen] = useState(item.talks.some(talk => talk.mentionsOwner));
-  const words = t('{from} 问 {to} · {count} 条', { from: nameOf(team, item.from.seatId, item.from), to: nameOf(team, item.to.seatId, item.to), count: item.talks.length });
+  const from = nameOf(team, item.from.seatId, item.from), to = nameOf(team, item.to.seatId, item.to);
+  const words = t('{from} 问 {to} · {count} 条', { from, to, count: item.talks.length });
   return <TimelineStep at={item.at} kind="agent" mark={<ChatsCircle size={16} />} showTime={false}>
     <button type="button" className="room-talk-head" aria-expanded={open} onClick={() => setOpen(!open)}>
       <span>{words}</span>{open ? <CaretUp size={12} aria-hidden="true" /> : <CaretDown size={12} aria-hidden="true" />}</button>
     {open && <ul className="room-talk-list">{item.talks.map(talk => <li key={talk.askId}>
-      <div className="room-talk-line"><b>{t('问')}</b><Markdown text={talk.question} ownerAsk={talk.mentionsOwner} /></div>
-      <div className="room-talk-line"><b>{t('答')}</b>{talk.answer === null ? <p className="is-quiet">{t('还没有回答')}</p> : <Markdown text={talk.answer} ownerAsk={talk.mentionsOwner} />}</div>
+      <div className="room-talk-line"><b>{t('问')}</b><Message id={`talk:${talk.askId}:question`} className="room-talk-said" text={talk.question} who={from} onError={onError}>
+        <Markdown text={talk.question} ownerAsk={talk.mentionsOwner} /></Message></div>
+      <div className="room-talk-line"><b>{t('答')}</b>{talk.answer === null ? <p className="is-quiet">{t('还没有回答')}</p>
+        : <Message id={`talk:${talk.askId}:answer`} className="room-talk-said" text={talk.answer} who={to} onError={onError}><Markdown text={talk.answer} ownerAsk={talk.mentionsOwner} /></Message>}</div>
     </li>)}</ul>}
   </TimelineStep>;
 }
@@ -146,7 +152,7 @@ export function RoomLiveItem({ item, projectId, terminalId, onError }: { item: L
   const current = item.kind === 'run' && item.current;
   return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}`} data-room-entry={item.key}>
     {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} />
-      : item.kind === 'talk' ? <TalkEntry item={item} projectId={projectId} /> : <SayEntry item={item} projectId={projectId} onError={onError} />}
+      : item.kind === 'talk' ? <TalkEntry item={item} projectId={projectId} onError={onError} /> : <SayEntry item={item} projectId={projectId} onError={onError} />}
   </div>;
 }
 

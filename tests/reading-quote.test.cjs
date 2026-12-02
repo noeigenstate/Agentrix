@@ -42,7 +42,7 @@ test('a paragraph after a list stays its own block in the sent quote, so it neve
   const excerpt = quoteExcerpt('读取分块：\n- 保留偏移量\n- 补上换行\n\n文件结束时冲刷剩余内容。');
   const sent = withQuote(excerpt, '继续');
   assert.equal(sent, '> 读取分块：\n> - 保留偏移量\n> - 补上换行\n>\n> 文件结束时冲刷剩余内容。\n\n继续');
-  assert.deepEqual(splitQuote(sent), { quote: excerpt, rest: '继续' });
+  assert.deepEqual(splitQuote(sent), { quote: excerpt, who: null, rest: '继续' });
   assert.match(readingMarked.parse(excerpt), /<\/ul>\s*<p>文件结束时冲刷剩余内容。<\/p>/, 'the paragraph is outside the list');
   assert.doesNotMatch(readingMarked.parse(excerpt.replace('\n\n', '\n')), /<\/ul>\s*<p>/, 'without the blank line it would be a lazy continuation');
 });
@@ -60,14 +60,14 @@ test('a quote is "> " lines, a blank line, then the words; a message without one
 });
 
 test('the leading quote block is read back exactly', () => {
-  assert.deepEqual(splitQuote(withQuote('x\ny', 'z')), { quote: 'x\ny', rest: 'z' });
-  assert.deepEqual(splitQuote('> a\n> b\n\nhi'), { quote: 'a\nb', rest: 'hi' });
-  assert.deepEqual(splitQuote('> a\r\n\r\nhi'), { quote: 'a', rest: 'hi' });
-  assert.deepEqual(splitQuote('> a\nthen'), { quote: 'a', rest: 'then' });
-  assert.deepEqual(splitQuote('>\n> b\n\nhi'), { quote: '\nb', rest: 'hi' });
-  assert.deepEqual(splitQuote('plain words'), { quote: null, rest: 'plain words' });
-  assert.deepEqual(splitQuote('>=5 items\n> later'), { quote: null, rest: '>=5 items\n> later' }, 'only "> " opens a quote, and only at the start');
-  assert.deepEqual(splitQuote('words\n> not leading'), { quote: null, rest: 'words\n> not leading' });
+  assert.deepEqual(splitQuote(withQuote('x\ny', 'z')), { quote: 'x\ny', who: null, rest: 'z' });
+  assert.deepEqual(splitQuote('> a\n> b\n\nhi'), { quote: 'a\nb', who: null, rest: 'hi' });
+  assert.deepEqual(splitQuote('> a\r\n\r\nhi'), { quote: 'a', who: null, rest: 'hi' });
+  assert.deepEqual(splitQuote('> a\nthen'), { quote: 'a', who: null, rest: 'then' });
+  assert.deepEqual(splitQuote('>\n> b\n\nhi'), { quote: '\nb', who: null, rest: 'hi' });
+  assert.deepEqual(splitQuote('plain words'), { quote: null, who: null, rest: 'plain words' });
+  assert.deepEqual(splitQuote('>=5 items\n> later'), { quote: null, who: null, rest: '>=5 items\n> later' }, 'only "> " opens a quote, and only at the start');
+  assert.deepEqual(splitQuote('words\n> not leading'), { quote: null, who: null, rest: 'words\n> not leading' });
 });
 
 test('the quote styles use theme tokens and the spacing scale only', () => {
@@ -148,6 +148,27 @@ test('the quote block is laid out by the Markdown renderer and the chip is one l
   })('src/features/reading/PendingPromptEntries.tsx');
   const block = elements(UserMessage({ text: '> quoted\n\nwords' })).find(node => node.type === 'blockquote');
   assert.equal(block.props.className, 'reading-user-quote');
-  assert.equal(block.props.children.type, Markdown);
-  assert.equal(block.props.children.props.text, 'quoted');
+  const [who, words] = block.props.children;
+  assert.equal(who, null, 'a quote with no speaker line names nobody');
+  assert.equal(words.type, Markdown);
+  assert.equal(words.props.text, 'quoted');
+  // A message read back from its record shows whose words its quote carries, above them.
+  const said = elements(UserMessage({ text: withQuote('用主色。', '好的', '前端') })).find(node => node.type === 'blockquote');
+  const [cite, quoted] = said.props.children;
+  assert.deepEqual([cite.type, cite.props.className, cite.props.children], ['cite', 'reading-user-quote-who', ['前端', '：']]);
+  assert.equal(quoted.props.text, '用主色。');
+  assertRule(css, '.reading-user-quote-who', { display: 'block', 'font-weight': '600', color: 'var(--text-1)' });
+});
+
+test('a quote names whose words it carries on its first line, and is read back with the speaker apart; an older quote has none', () => {
+  const sent = withQuote('第一行\n- 第二行', '继续', '前端');
+  assert.equal(sent, '> **前端**：\n> 第一行\n> - 第二行\n\n继续', 'the lead or the member it goes to reads who said it');
+  assert.deepEqual(splitQuote(sent), { quote: '第一行\n- 第二行', who: '前端', rest: '继续' });
+  assert.equal(quoteExcerpt(sent), '继续', 'quoting it again takes its own words, never the speaker or the quote');
+  assert.deepEqual(splitQuote('> **Frontend**:\n> words\n\nok'), { quote: 'words', who: 'Frontend', rest: 'ok' }, 'either colon reads back');
+  assert.deepEqual(splitQuote('> a\n> b\n\nhi'), { quote: 'a\nb', who: null, rest: 'hi' }, 'an older quote has no speaker');
+  assert.deepEqual(splitQuote('> **只有粗体**：\n\nhi'), { quote: '**只有粗体**：', who: null, rest: 'hi' }, 'a lone bold line is the quote itself');
+  assert.equal(withQuote('x', 'y', '  '), '> x\n\ny', 'no name, no speaker line');
+  assert.equal(withQuote('x', 'y', '**前*端**\n'), '> **前 端**：\n> x\n\ny', 'a name cannot break the speaker line or the block');
+  assert.equal(withQuote(undefined, 'y', '前端'), 'y', 'no quote, nothing added');
 });

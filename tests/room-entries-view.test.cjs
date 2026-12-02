@@ -170,7 +170,7 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   const back = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, long)]);
   const card = html(React.createElement(view.RoomLiveItem, { item: back[0], projectId: 'p', terminalId: 't', onError() {} }));
   assert.match(card, /改动 3 个文件<i[^>]*>·<\/i><span class="has-failed">检查通过 5 失败 1<\/span>/, 'only the failed checks are red');
-  assert.match(card, /<div class="room-handback-summary">/, 'a long handback is not folded');
+  assert.match(card, /<div data-reading-entry="run:run-f:handback" class="room-handback-summary">/, 'a long handback is not folded');
   assert.match(card, /第 8 行结论/, 'its last line is shown');
   assert.doesNotMatch(card, /is-folded|展开|收起|aria-expanded/, 'no fold and no button to open or close it');
   assert.doesNotMatch(card, />打开分屏</, 'the handback has no button of its own to open the split');
@@ -182,13 +182,14 @@ test('a handback, a question and the roles’ talk are laid out as Markdown, nev
   const md = text => `<div class="md">${text.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>`;
   const draw = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
   const back = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, summary)])[0]);
-  assert.ok(back.includes(`<div class="room-handback-summary">${md(summary)}</div>`), 'the summary goes to Markdown whole, not folded');
+  const summaryCard = text => `<div data-reading-entry="run:run-f:handback" class="room-handback-summary">${md(text)}</div>`;
+  assert.ok(back.includes(summaryCard(summary)), 'the summary goes to Markdown whole, not folded');
   assert.doesNotMatch(back, /<p[^>]*>## 前端改动摘要/, 'no raw heading in a paragraph');
   const short = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '**已完成**')])[0]);
-  assert.ok(short.includes(`<div class="room-handback-summary">${md('**已完成**')}</div>`), 'a short summary is not folded');
+  assert.ok(short.includes(summaryCard('**已完成**')), 'a short summary is not folded');
   const asked = { ...question('run-f', 'frontend', 3), blocks: [{ kind: 'role-question', runId: 'run-f', text: ask, awaiting: 'owner' }] };
   const card = draw(live.liveItems([dispatch('run-f', 'frontend', 'waiting'), asked])[0]);
-  assert.ok(card.includes(`<div class="room-question-body">${md(ask)}</div>`), 'the question goes to Markdown');
+  assert.ok(card.includes(`<div data-reading-entry="run:run-f:question" class="room-question-body">${md(ask)}</div>`), 'the question goes to Markdown');
   assert.doesNotMatch(card, /<p>## 选哪种/, 'no raw question in a paragraph');
   const css = readCss('src/features/room/room-live.css');
   assert.ok(!css.blocks.some(block => block.selectors.some(name => name.includes('.room-handback-summary.is-folded'))), 'no fold rule is left for the handback');
@@ -216,8 +217,9 @@ test('the roles’ talk, once its 展开 button is pressed, lays each question a
   walk(talkEntry.type(talkEntry.props)).find(node => node.type === 'button').props.onClick();
   const open = draw(), md = text => `<div class="md">${text}</div>`;
   assert.match(open, /aria-expanded="true"/);
-  assert.ok(open.includes(`<div class="room-talk-line"><b>问</b>${md('接口叫什么？')}</div>`), 'the talk’s question goes to Markdown');
-  assert.ok(open.includes(`<div class="room-talk-line"><b>答</b>${md('叫 `room.send`')}</div>`), 'an answer goes to Markdown');
+  const said = (id, text) => `<div data-reading-entry="talk:${id}" class="room-talk-said">${md(text)}</div>`;
+  assert.ok(open.includes(`<div class="room-talk-line"><b>问</b>${said('a1:question', '接口叫什么？')}</div>`), 'the talk’s question goes to Markdown');
+  assert.ok(open.includes(`<div class="room-talk-line"><b>答</b>${said('a1:answer', '叫 `room.send`')}</div>`), 'an answer goes to Markdown');
   assert.ok(open.includes('<div class="room-talk-line"><b>答</b><p class="is-quiet">还没有回答</p></div>'), 'no answer yet is said plainly');
 });
 
@@ -228,7 +230,7 @@ test('a picture a handback names shows as its card under the summary; a handback
   const back = draw(live.liveItems([dispatch('run-d', 'designer', 'done'), handback('run-d', 'designer', 6, summary)])[0]);
   const [above, after] = back.split('<div class="file-cards">');
   assert.ok(after, 'the handback carries the file cards');
-  assert.match(above, /<div class="room-handback-summary">/, 'the summary is whole above the cards');
+  assert.match(above, /<div data-reading-entry="run:run-d:handback" class="room-handback-summary">/, 'the summary is whole above the cards');
   assert.match(after, /class="file-card is-image"/, 'an image card');
   assert.ok(after.includes(`data-reading-path="${picture}"`), 'the card asks main for the picture by the path the role named');
   assert.match(after.split('room-handback-facts')[0], /exec-1\.png/, 'the cards come before the counts');
@@ -286,6 +288,39 @@ const feed = inserts => renderToStaticMarkup(React.createElement(ConversationDec
   React.createElement(ConversationFeed, { entries: feedEntries, agent: 'claude', projectId: 'p', live: false, onError() {}, inserts },
     React.createElement('p', { className: 'after-feed' }, 'pending'))));
 const marker = (key, minute) => ({ key, at: minute === null ? null : at(minute), node: React.createElement('p', { className: 'inserted' }, key) });
+
+// The owner quotes a role as a reply is quoted: the feed's one 引用 action reaches every word a role says in it (its handback, its question, its answer to the
+// owner, the roles' talk), under the role's name, and the quote sent with the next message names it, so the lead or the member reads whose words they are.
+test('a role’s handback, question, answer and talk are quoted the way the lead’s reply is, in the role’s name, and the sent quote names it', () => {
+  const cards = [], picked = [];
+  const MessageCard = ({ children, ...props }) => { cards.push(props); return React.createElement('div', { 'data-reading-entry': props.id }, children); };
+  const spied = rendererLoader({ ...stands, './MessageMenu': { MessageCard } }, relative);
+  spied('src/shared/i18n.ts').applyLanguage('zh');
+  const spiedView = spied('src/features/room/RoomLive.tsx'), spiedFeed = spied('src/features/reading/ConversationFeed.tsx');
+  const quote = { disabled: null, pick: (who, text) => picked.push([who, text]) };
+  const items = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '按钮已完成。'),
+    dispatch('run-b', 'backend', 'waiting', 2), question('run-b', 'backend', 3),
+    entry('s:room:reply:r1', 7, fe, { kind: 'text', text: '用主色。' }),
+    talk('a1', fe, be, 8, '叫 room.send'), { ...talk('a2', fe, be, 9), mentionsOwner: true }]);
+  const inserts = items.map(item => ({ key: item.key, at: item.at, node: React.createElement(spiedView.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }) }));
+  renderToStaticMarkup(React.createElement(spiedFeed.ConversationDecorations.Provider, { value: { ...decorations, quote } },
+    React.createElement(spiedFeed.ConversationFeed, { entries: feedEntries, agent: 'claude', projectId: 'p', live: false, onError() {}, inserts })));
+  const said = cards.map(card => [card.id, card.who, card.text]);
+  for (const expected of [['run:run-f:handback', '前端', '按钮已完成。'], ['run:run-b:question', '后端', '用哪种颜色？'], ['s:room:reply:r1', '前端', '用主色。'],
+    ['talk:a1:question', '前端', '接口叫什么？'], ['talk:a1:answer', '后端', '叫 room.send']]) assert.ok(said.some(card => JSON.stringify(card) === JSON.stringify(expected)), `${expected[0]} can be quoted`);
+  assert.ok(said.some(([, who, text]) => who === '总指挥' && text === '我派前端去做。'), 'the lead’s reply is quoted as before');
+  const actions = new Set(cards.map(card => card.quote));
+  assert.equal(actions.size, 1, 'one 引用 action for every speaker'); assert.ok([...actions][0], 'and the feed offers it');
+  [...actions][0].pick('前端', '按钮已完成。');
+  assert.deepEqual(picked, [['前端', '按钮已完成。']], 'the composer takes the role’s words under its name');
+  const { withQuote, splitQuote, quoteExcerpt } = require('../src/features/reading/message-quote.ts');
+  const sent = withQuote(quoteExcerpt(picked[0][1]), '那就合并吧', picked[0][0]);
+  assert.equal(sent, '> **前端**：\n> 按钮已完成。\n\n那就合并吧');
+  assert.deepEqual(splitQuote(sent), { quote: '按钮已完成。', who: '前端', rest: '那就合并吧' }, 'read back from its record, it still names the role');
+  cards.length = 0;
+  renderToStaticMarkup(React.createElement(spiedView.RoomLiveItem, { item: items[0], projectId: 'p', terminalId: 't', onError() {} }));
+  assert.deepEqual(cards.map(card => card.quote), [undefined], 'outside a conversation that quotes (a split) a role’s words offer no menu');
+});
 
 test('the conversation takes the room’s items between its turns by time, before what follows the feed; the latest round and its result stay the owner’s and the lead’s', () => {
   const plain = feed(undefined), mixed = feed([marker('late', 7), marker('dispatch', 2), marker('unknown', null)]);

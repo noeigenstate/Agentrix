@@ -181,8 +181,8 @@ test('a denied SDK tool reaches the dispatch end and leaves a successful process
   f.sdk.finish();
   assert.equal(await f.result, 0);
   const end = await f.endEvent;
-  assert.equal(end.reason, 'permission');
-  assert.equal(f.calls.snapshot().flatMap(group => group.items).find(item => item.id === f.target.callId).failure.reason, 'permission');
+  assert.equal(end.reason, 'exit');
+  assert.equal(f.calls.snapshot().flatMap(group => group.items).find(item => item.id === f.target.callId).failure, null);
   assert.equal(end.refused.length, 20);
   assert.deepEqual(end.refused[0], { action: 'Edit: outside.txt', reason: 'outside_scope' });
   assert.deepEqual(end.refused[1], { action: 'Edit: <secret>.txt', reason: 'outside_scope' });
@@ -190,8 +190,22 @@ test('a denied SDK tool reaches the dispatch end and leaves a successful process
   assert.deepEqual(end.refused[3], { action: 'WebSearch', reason: 'unsupported_tool' });
   assert.deepEqual(end.refused[4], { action: 'PowerShell: 推送到远程仓库', reason: 'git_forbidden' });
   assert.deepEqual(end.refused[5], { action: 'Bash: 推送到远程仓库', reason: 'git_forbidden' });
-  assert.match(f.stdout(), /exit 0 reason permission · scope ok · refused 20: Edit: outside\.txt/);
+  assert.match(f.stdout(), /exit 0 reason exit · scope ok · refused 20: Edit: outside\.txt/);
   assert.doesNotMatch(fs.readFileSync(f.out + '.log', 'utf8'), /synthetic private file contents|synthetic-private-env|synthetic-secret/);
+});
+
+test('a denied SDK tool that leaves no result ends with reason permission and its refusal category', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  await f.started;
+  const [preTool] = f.sdk.calls[0].options.hooks.PreToolUse[0].hooks;
+  await preTool({ tool_name: 'Edit', tool_input: { file_path: 'outside.txt' } });
+  f.sdk.fail();
+  assert.equal(await f.result, 1);
+  const end = await f.endEvent;
+  assert.equal(end.reason, 'permission');
+  assert.equal(end.refusal, 'outside_scope');
+  assert.deepEqual(f.calls.snapshot().flatMap(group => group.items).find(item => item.id === f.target.callId).failure,
+    { reason: 'permission', exitCode: 1, refusal: 'outside_scope' });
 });
 
 test('bookkeeping denied by the SDK hook leaves a successful dispatch without refusals', { timeout: 15000 }, async t => {

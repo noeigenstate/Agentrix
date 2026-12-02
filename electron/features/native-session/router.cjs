@@ -8,6 +8,7 @@ const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, su
 const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
 const { hasOwnerMention } = require('../agents/owner-mention.mjs');
+const { isNoticeText } = require('../agents/lead-runs.cjs');
 const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256, MAX_INPUT_RECEIPTS = 2048;
 const UNFINISHED_STATUS = new Set(['running', 'in-progress', 'pending']);
 const initialReplayPatch = (spec, nativePolicy) => nativePolicy?.structuredHistory && spec.owner !== 'dispatch' && spec.initialReplayLimit === undefined
@@ -15,19 +16,15 @@ const initialReplayPatch = (spec, nativePolicy) => nativePolicy?.structuredHisto
 const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, spec.kind);
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
-const ROLE_UUID = '[a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12}';
-// Complete system envelopes Agentrix itself sends to a lead session, matched strictly so owner prose is never hidden on replay.
+// Provider history replays without Agentrix's own sender flag. Only there are complete system envelopes recognised
+// by their text, matched strictly so owner prose is never hidden; role and CI notices have one reader in lead-runs.cjs.
 const INTERNAL_ENVELOPES = [
-  new RegExp(`^\\[Agentrix\\] Role run ${ROLE_UUID} has lost its receipt\\. Check it with role_result and report to the owner\\.$`, 'i'),
-  new RegExp(`^\\[Agentrix\\] Role run ${ROLE_UUID} has ended \\([^\\r\\n()]+\\)\\. Read it with role_result and report to the owner\\.$`, 'i'),
-  new RegExp(`^\\[Agentrix\\] Role run ${ROLE_UUID} is waiting for an answer\\. Check roles_status and answer its menu with answer_role if available\\.$`, 'i'),
-  /^\[Agentrix\] CI watch (?:[a-f\d]{4,40}|unknown) [^\r\n:]{1,40}: [^\r\n]+\. Check it with sync_ci and report to the owner\.$/i,
   new RegExp("^Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before\\. "
     + 'Agentrix runs this session in (?:native|conductor) mode: [^\\r\\n]+$'),
   new RegExp('^Agentrix: the owner changed model routing\\. These seats replace the ones you were told before, '
     + 'including the table in the routing guide: [^\\r\\n]+$'),
 ];
-const isInternalEnvelope = text => typeof text === 'string' && INTERNAL_ENVELOPES.some(pattern => pattern.test(text.trim()));
+const isInternalEnvelope = text => isNoticeText(text) || typeof text === 'string' && INTERNAL_ENVELOPES.some(pattern => pattern.test(text.trim()));
 function boundMap(map, key, value) {
   map.set(key, value);
   while (map.size > SNAPSHOT_ENTRIES) map.delete(map.keys().next().value);

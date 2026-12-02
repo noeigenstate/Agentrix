@@ -21,7 +21,7 @@ function cardHarness(t, redraw) {
   stubGlobals(t, { window: { agentrix: {} } });
   const view = hookHarness('src/features/workspace/ProjectPanel.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
-    './native-store.ts': { useNativeEntries: () => new Map() }, './ProjectTerminals': { ProjectTerminals: noop },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined }, './ProjectTerminals': { ProjectTerminals: noop },
     './terminal-visibility.ts': require('../src/features/terminal/terminal-visibility.ts'),
     './active-terminal': { useActiveTerminal: noop }, './ActivityPane': { ActivityPane: noop }, './SubagentChip': { SubagentChip: noop },
     './BackgroundBadge': { BackgroundBadge: noop }, './voice-input': { useVoice: () => ({}) },
@@ -136,7 +136,7 @@ test('an idle Orchestrator holds no clock; a prompt or a background command star
   const load = rendererLoader({
     './i18n': { currentLanguage: () => 'zh', t: text => text }, '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
     './AgentCalls': { CALL_STATES: { running: { icon: null } }, ModelHead: noop, TaskList: ({ children }) => children, taskRow: noop },
-    './Metric': { resetTime: () => '' }, './action-text': { actionText: () => '' }, './native-store.ts': { useNativeEntries: () => new Map() },
+    './Metric': { resetTime: () => '' }, './action-text': { actionText: () => '' }, './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined },
     './model-name': require('../src/shared/model-name.ts'), './useNow': { useNow: (initial, on) => { live.push(on); return 0; }, useWakeAt: () => {} },
   });
   const { MainModel } = load('src/features/agents/MainModel.tsx');

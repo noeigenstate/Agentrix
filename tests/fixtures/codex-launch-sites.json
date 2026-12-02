@@ -1012,8 +1012,8 @@
     "id": "src/features/settings/AgentRuntimeSettings.tsx:5a1ee8ae53a834a55f100eb6"
   },
   {
-    "text": "entry.terminal.write(data, () => {\n    if (entries.get(id) !== entry) return;\n    entry.pending--;\n    if (serial === entry.writes && approval && approval.sessionId === entry.sessionId) entry.approval = { ...approval };\n    publish(entry);\n  })",
-    "id": "src/features/terminal/terminal-screen.ts:1383c5db210645a6d9b7bc25"
+    "text": "entry.terminal.write(data, () => {\n    if (entries.get(id) !== entry) return;\n    entry.pending--;\n    if (serial === entry.writes && approval && approval.sessionId === entry.sessionId) entry.approval = { ...approval };\n    // No read per packet: the end of xterm's batch reads the screen once, with this count and stamp.\n  })",
+    "id": "src/features/terminal/terminal-screen.ts:a36e13abc17ffedc4a76b198"
   },
   {
     "text": "terminal.input(terminalColorReply(slot), false)",

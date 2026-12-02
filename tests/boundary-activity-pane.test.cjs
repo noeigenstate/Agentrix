@@ -134,7 +134,8 @@ test('the API usage card only reads the main process, and the parent relay can n
   const ApiUsage = () => null;
   const view = hookHarness('src/features/agents/ActivityPane.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: text => text }, './cli-names': { cliNames: () => 'Claude Code、Antigravity 或 Codex' },
-    './terminal-screen.ts': { useScreen: () => null, cliStateFor: () => ({ working: false }) }, './ApiUsage': { ApiUsage }, './RoutingKeyCard': { RoutingKeyCard: () => null }, './SeatsHost': {},
+    './terminal-screen.ts': { useScreenValue: (_id, _session, select) => select(null), cliStateFor: () => ({ working: false }) },
+    './ApiUsage': { ApiUsage }, './RoutingKeyCard': { RoutingKeyCard: () => null }, './SeatsHost': {},
   });
   const terminal = { id: 'terminal', cliActive: true, agent: 'codex' };
   const installations = { agy: { installed: false } };

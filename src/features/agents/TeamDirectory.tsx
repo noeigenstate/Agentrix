@@ -9,6 +9,7 @@ import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
+import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
 import { modelName } from '../../shared/model-name';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
@@ -21,10 +22,10 @@ import { useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
   callSources, closeSplit, hasWaitTimer, isSplitOpen, noticeShown, openSplit, projectCalls, recentChange,
-  splitsOf, toggleSplit, useClock, useSplits, useUiVersion,
+  splitsOf, startingWord, toggleSplit, useClock, useSplits, useUiVersion,
 } from './subagent-splits.ts';
 import {
-  type Member, ago, agoChange, directoryMembers, isUnread, latestNews, leadingRow, markSeen, memberIndicator, roomMention, seatModel, splitRow,
+  type Member, directoryMembers, isUnread, latestNews, leadingRow, markSeen, memberIndicator, roomMention, seatModel, splitRow,
   teamRoles, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
 import './team-directory.css';
@@ -59,7 +60,7 @@ function indicatorOf(kind: ReturnType<typeof memberIndicator>, now: number) {
   if (kind.kind === 'awaiting') return <span className="team-member-badge">{t('等你确认')}</span>;
   if (kind.kind === 'unread') return <i className="team-member-unread" aria-hidden="true" />;
   if (kind.kind === 'elapsed') return <time>{elapsedClock(kind.at!)}</time>;
-  return kind.kind === 'time' ? <time>{ago(now, kind.at!, t)}</time> : null;
+  return kind.kind === 'time' ? <time>{relativeTime(kind.at, now)}</time> : null;
 }
 
 // The member's mark: the maker of the model it runs (its live call's, else its seat's), else its role's icon.
@@ -72,10 +73,13 @@ function memberAvatar(member: Member, info: SeatsInfo | null) {
   return <Mark size={20} />;
 }
 
+// The reason main gives for a failure (a start that never confirmed says why), when it gives one.
+const failureDetail = (failure: object) => { const detail = (failure as { detail?: unknown }).detail; return typeof detail === 'string' ? detail : null; };
+
 function memberPreview(member: Member, info: SeatsInfo | null) {
-  const row = leadingRow(member), finished = member.finished?.item;
-  if (row) return row.item.state === 'starting' ? `${t('启动中 · 未确认')} · ${row.item.title}` : row.item.title;
-  if (member.status === 'failed' && finished?.failure) return `${failureWord(finished.failure)} · ${finished.title}`;
+  const row = leadingRow(member), finished = member.finished?.item, failure = row?.item.failure;
+  if (row && failure) return [failureWord(failure), failureDetail(failure), row.item.title].filter(Boolean).join(' · ');
+  if (row) return row.item.state === 'starting' ? `${t(startingWord(row.item))} · ${row.item.title}` : row.item.title;
   if (member.unread && finished) return t('已交回：{title}', { title: finished.title });
   const model = seatModel(info, member.seat) ?? (member.finished && callModelName(member.finished.call));
   return model ? t('待命 · {model}', { model }) : t('待命');
@@ -96,7 +100,7 @@ function taskList(member: Member, now: number, open: ReturnType<typeof useSplits
   return <ul className="team-member-tasks" aria-label={t('{role} 的任务', { role: member.name })}>
     {member.active.map(row => {
       const { item } = row, opened = isSplitOpen(open, row.terminalId, item.id), waiting = item.awaiting === 'owner';
-      const time = item.startedAt == null ? '' : elapsedClock(Math.max(0, now - item.startedAt));
+      const started = knownTime(item.startedAt), time = started === null ? '' : elapsedClock(Math.max(0, now - started));
       return <li key={JSON.stringify([row.terminalId, item.id])} className={waiting ? 'is-awaiting' : 'is-working'}>
         <button type="button" aria-pressed={opened} disabled={!item.viewable} title={item.title} onClick={() => toggleSplit(row.terminalId, item.id)}>
           <i className="team-member-dot" aria-hidden="true" /><span>{item.title}</span><time>{time}</time>
@@ -160,7 +164,7 @@ function LeadCard({ terminal, now, onOpen, seat, act }: {
     : terminal?.action && !terminal.action.done ? actionText(terminal.action) : t('正在处理');
   const preview = !turn ? t('未启动') : status === 'awaiting' ? turn.cli.message || t('等待你确认')
     : status === 'working' ? doing + (queued ? t('（另有 {count} 条排队）', { count: queued }) : '') : name ? t('待命 · {model}', { model: name }) : t('待命');
-  const since = turn?.working?.at, ended = terminal?.mainTurn?.updatedAt ?? terminal?.lastCompletedAt;
+  const since = knownTime(turn?.working?.at), ended = leadEndedAt(terminal);
   const indicator = status === 'awaiting' ? { kind: 'awaiting' as const } : status === 'working' && since ? { kind: 'elapsed' as const, at: now - since }
     : status === 'idle' && ended ? { kind: 'time' as const, at: ended } : { kind: 'none' as const };
   const rate = rateValue(usage?.rate);
@@ -172,18 +176,21 @@ function LeadCard({ terminal, now, onOpen, seat, act }: {
     onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && <MentionButton member={seat} act={act} />} />;
 }
 
+// When the Orchestrator's last round ended, when main knows it: its round's time, else the last completion; a missing one is no time.
+const leadEndedAt = (terminal: ProjectTerminal | undefined) => knownTime(terminal?.mainTurn?.updatedAt) ?? knownTime(terminal?.lastCompletedAt);
+
 // The group chat: the room's newest news (a question, a handback, a failure), else what the Orchestrator does.
 function leadNews(terminal: ProjectTerminal | undefined) {
   const working = terminal?.prompts?.find(prompt => prompt.state === 'working');
-  if (working) return { at: working.at ?? null, text: t('总指挥处理中：{summary}', { summary: working.summary }) };
-  return { at: terminal?.mainTurn?.updatedAt ?? terminal?.lastCompletedAt ?? null, text: t('总指挥待命') };
+  if (working) return { at: knownTime(working.at), text: t('总指挥处理中：{summary}', { summary: working.summary }) };
+  return { at: leadEndedAt(terminal), text: t('总指挥待命') };
 }
 
 function RoomAnchor({ active, news, now, onOpen }: { active: boolean; news: { at: number | null; text: string }; now: number; onOpen: () => void }) {
   return <button type="button" className="team-room" aria-current={active ? 'page' : undefined} title={t('回到项目群聊：关闭文件预览和右侧分屏')} onClick={onOpen}>
     <span className="team-room-avatar" aria-hidden="true"><UsersThree size={20} /></span>
     <span className="team-member-line"><b className="team-member-name">{t('项目群聊')}</b>
-      <span className="team-member-indicator">{news.at != null && <time>{ago(now, news.at, t)}</time>}</span></span>
+      <span className="team-member-indicator">{news.at !== null && <time>{relativeTime(news.at, now)}</time>}</span></span>
     <span className="team-member-preview">{news.text}</span>
   </button>;
 }
@@ -235,8 +242,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   const live = moving || hasWaitTimer(Date.now()), clock = useClock(live), now = live ? clock : Date.now();
   const { groups, background, recent } = projectCalls(sources, open, now), labels = sources.length > 1;
   // At rest nothing ticks: the tab draws itself again when an age it shows (刚刚, N 分钟前) moves on or a call ages out of 最近完成.
-  const ended = lead?.mainTurn?.updatedAt ?? lead?.lastCompletedAt;
-  const ages = [...recent.map(entry => entry.at), ended].map(at => at == null ? null : agoChange(now, at));
+  const ages = [...recent.map(entry => entry.at), leadEndedAt(lead)].map(at => { const wait = relativeTimeChange(at, now); return wait === null ? null : now + wait; });
   const due = live ? null : nextOf(now, [recentChange(recent), ...ages]), [woken, wake] = useState(0);
   useEffect(() => wakeAt(due, () => wake(count => count + 1)), [due, woken]);
   const finished = recent.flatMap(entry => entry.call ? [entry.call] : []);

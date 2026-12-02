@@ -17,7 +17,7 @@ The helper puts one standing-rules section before every brief and tells roles to
 code standards when the base and extensions fit the 8 KiB source budget. Small or oversized briefs keep the path references.
 Claude roles can run commands and tests. They decide whether to run tests and which ones the task needs.
 The CLI permission rules and SDK worker policy deny explicit Git commit, push and reset --hard operations.
-Both CLI paths allow Bash, plus PowerShell on Windows. Writable roles use acceptEdits and follow their assigned file scope.
+Both CLI paths allow the read tools and Bash, plus PowerShell on Windows. Writable roles use acceptEdits and follow their assigned file scope.
 Read-only roles leave project files untouched and use dontAsk with editing, planning, questions and MCP tools disabled.
 Codex roles with commands disabled keep the command tool for reads, run in a verified read-only sandbox and receive explicit limits in the brief and launch result.
 Read-only role briefs include Git inspection instructions or a bounded status and diff excerpt when commands are restricted.
@@ -34,7 +34,7 @@ A wait returns immediately while a selected role has an active owner wait. Summa
 Wait returns full details for roles whose lifecycle or owner-wait state changed during the call, including the reason when they end. Other selected roles get one-line summaries.
 For a recognised hidden Claude menu, the wait line also reports the menu id, kind, title and offered options. The conversation's
 `answer_role` uses that id through the authenticated control channel. The worker checks the current PTY sequence and choice.
-The helper retains up to 20 worker refusals in receipts and the authenticated end event. A successful run with refusals ends with reason `permission` and its original exit code.
+The helper retains up to 20 worker refusals in receipts and the authenticated end event. A run that exits cleanly with a result and without self-reported approval blocks ends with reason `exit` while retaining its refusals; a run blocked from finishing (failed without a result, exit 0 without a result, or self-reported approval block) ends with reason `permission` and its refusal category.
 The hidden worker's permission hook never waits on the event endpoint to send its decision. On Windows Node reads Claude's
 input directly and hands the report off to a separate process with its own stdio. The bridge forwards the first decision
 line, terminates the decision child and exits. Node and the PowerShell status hooks bound connect and write together to
@@ -53,6 +53,7 @@ All briefs ask roles to report blocked actions under Needs approval. Claude brie
 Roles defer choices affecting scope, reversibility or product behavior under Needs decision. On settlement, that answer heading adds a fixed end-line note and a boolean to detached role status and results.
 `roles_status` shows full running roles and the ten newest endings first observed in the last ten minutes. Each ending is summarized on one line with its reason and refusal count.
 `earlierEnded` counts endings past the ten-minute window. `omittedRecentEnded` counts recent endings beyond the cap. `role_result` gives full details.
+A run the owner called from the room carries `calledBy: 'owner'`: the lead reads it with `role_result` but cannot stop or answer it. A result whose answer is empty returns the answer file's text with `answerSource: 'answer-file'` — test: `tests/lead-notified-runs.test.cjs`.
 A writable `start_role` may create a local Git worktree and returns its branch and folder after confirmation.
 It returns the abbreviated base commit. A same-project `cwd` uses its own HEAD by default and when `from` is explicitly `HEAD`.
 Other explicit refs resolve in the project repository.

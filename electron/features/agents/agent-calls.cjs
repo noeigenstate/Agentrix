@@ -92,11 +92,11 @@ class AgentCalls {
   }
   constructor({ terminalId = null, changed = () => {}, finished = () => {}, feedChanged = () => {}, local = true,
     codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => helperAlive(call.helperPid),
-    dispatchReplay = null, roles = () => null, facts, awaitingChanged = () => {} } = {}) {
+    dispatchReplay = null, dispatchLost = null, roles = () => null, facts, awaitingChanged = () => {} } = {}) {
     this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
     this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set(); this.awaitingEarly = new Map();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
-    this.dispatchReplay = dispatchReplay; this.roles = roles; this.awaitingChanged = awaitingChanged;
+    this.dispatchReplay = dispatchReplay; this.dispatchLost = dispatchLost; this.roles = roles; this.awaitingChanged = awaitingChanged;
     this.background = new BackgroundTasks(terminalId, { now });
     this.feeds = new SubagentFeeds({ changed: feedChanged, retired: () => this.changed(), local, codexHome, claudeHome, now, facts, terminalId,
       plannerOf: id => this.calls?.get(id)?.planner || null,
@@ -434,7 +434,9 @@ class AgentCalls {
       roomOwner: call?.roomOwner === true || event.roomOwner === true,
       artifacts: this.local ? { brief: event.brief && bindArtifact(event.brief, true),
         log: event.log && event.log === `${event.out}.log` ? bindArtifact(event.log, false) : null } : null,
-      startedAt: time(event.startedAt), helperPid: Number.isSafeInteger(event.helperPid) && event.helperPid > 0 ? event.helperPid : null,
+      // A declared run keeps the time it was dispatched, so its clock runs on from there through the start confirmation.
+      startedAt: call?.startedAt ?? time(event.startedAt),
+      helperPid: Number.isSafeInteger(event.helperPid) && event.helperPid > 0 ? event.helperPid : null,
       done: false, rate: null, meter: new TokenRates(event.agent) };
     if (call) {
       clearTimeout(call.startNotice);
@@ -505,8 +507,11 @@ class AgentCalls {
     call.model = event.model; call.effort = event.effort; call.fast = event.fast;
     call.rate = event.outputTokens === null || event.activeMs === null ? null
       : call.meter.totals(call.model, event.outputTokens, event.activeMs, event.endedAt);
+    const refusal = event.reason === 'permission' ? (event.refusal ?? event.refused?.[0]?.reason) : undefined;
     call.failure = event.reason === 'exit' && event.exitCode === 0 ? null
-      : { reason: event.reason === 'exit' ? 'error' : event.reason, exitCode: event.exitCode, ...(event.outOfScope ? { files: event.outOfScope } : {}) };
+      : { reason: event.reason === 'exit' ? 'error' : event.reason, exitCode: event.exitCode,
+        ...(refusal ? { refusal } : {}), ...(event.detail ? { detail: event.detail } : {}),
+        ...(event.outOfScope ? { files: event.outOfScope } : {}) };
     call.pendingReview = !!call.failure;
     this.feeds.update(call); this.refresh(event.id);
     if (!this.local) this.feeds.finish(call);
@@ -826,8 +831,17 @@ class AgentCalls {
         if (this.calls !== calls || calls.get(id) !== call) return;
         if (alive !== false) call.missingSince = null;
         else call.missingSince ??= this.now();
-        if (alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) this.dispatch({ type: 'dispatch-end', id, reason: 'killed', exitCode: null,
-          model: call.model, effort: call.effort, fast: call.fast, endedAt: this.now(), outputTokens: null, activeMs: null });
+        if (alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
+          const starting = call.starting === true;
+          const event = {
+            type: 'dispatch-end', id, reason: 'killed',
+            detail: starting ? '角色进程在启动确认前意外退出。' : '角色进程已意外退出。',
+            exitCode: null, model: call.model, effort: call.effort, fast: call.fast,
+            endedAt: this.now(), outputTokens: null, activeMs: null,
+          };
+          if (this.dispatchLost) this.dispatchLost(event);
+          else this.dispatch(event);
+        }
         await this.feeds.readDispatch(call);
       }
       if (this.calls !== calls) return;
