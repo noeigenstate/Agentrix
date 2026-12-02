@@ -60,6 +60,8 @@
 .status-badge.is-review { color: var(--success); box-shadow: inset 0 0 0 1px var(--success); }
 .status-badge.is-review .status-dot { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
 .status-badge.is-error { color: var(--danger); }
+/* An agent's message waits on the owner's decision (@主人): the warning colour of the other waiting states, ringed, with a full dot (a finished round's is hollow). */
+.status-badge.is-decide { color: var(--warning); box-shadow: inset 0 0 0 1px var(--warning); }
 .status-badge.is-error .status-dot { border-radius: 2px; }
 @container (max-width: 460px) { .panel-meta, .panel-action > span { display: none; } }
 @container (max-width: 380px) { .panel-name small { display: none; } .panel-header { gap: 4px; padding-left: 8px; } }

@@ -46,7 +46,7 @@ The next owner prompt carries the pane's pending room note to the provider. The 
 - `electron/codex-permissions.cjs` (`CODEX_PERMISSIONS`, the three Codex permissions choices Settings hold)
 - `electron/features/cli-adapters/registry.cjs` (registered CLIs for usage observations)
 - `electron/features/cli-adapters/registry.mjs` (provider and token input semantics)
-- `electron/features/cli-adapters/workers.cjs` and `electron/features/agents/lead-runs.cjs` (shared worker approval rules and inherited role identity)
+- `electron/features/cli-adapters/workers.cjs`, `electron/features/agents/lead-runs.cjs`, `electron/features/agents/owner-mention.mjs` and `electron/app/owner-decisions.cjs` (shared worker approval rules, inherited role identity and owner-decision tracking)
 - `electron/features/cli-adapters/capabilities.mjs` (owner session eligibility and SSH native availability)
 
 ## Invariants

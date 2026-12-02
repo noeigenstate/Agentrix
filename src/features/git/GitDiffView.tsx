@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowClockwise, ArrowCounterClockwise, Check, GitDiff as GitDiffIcon, PencilSimple, SpinnerGap, Terminal, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowCounterClockwise, Check, GitDiff as GitDiffIcon, PencilSimple, SpinnerGap, ChatsCircle, X } from '@phosphor-icons/react';
 import type { GitDiff, GitHunk } from '../../shared/types';
 import { t } from '../../shared/i18n';
 
@@ -53,7 +53,7 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   if (loading && !diff) body = <div className="file-preview-message"><SpinnerGap size={22} className="loading-spinner" />{t('正在读取更改…')}</div>;
   else if (error) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{error}</p><button className="button secondary small" onClick={() => setRevision(value => value + 1)}>{t('重试')}</button></div>;
   else if (diff?.binary) body = <div className="file-preview-message" role="status"><GitDiffIcon size={28} /><p>{t('二进制文件，无法按行显示更改。')}</p><button className="button secondary small" onClick={onOpenFile}>{t('打开文件')}</button></div>;
-  else if (!hunks.length) body = <div className="file-preview-message" role="status"><Check size={28} /><p>{staged ? t('这个文件没有已暂存的更改了。') : t('这个文件没有待处理的更改了。')}</p><button className="button secondary small" onClick={onClose}>{t('返回终端')}</button></div>;
+  else if (!hunks.length) body = <div className="file-preview-message" role="status"><Check size={28} /><p>{staged ? t('这个文件没有已暂存的更改了。') : t('这个文件没有待处理的更改了。')}</p><button className="button secondary small" onClick={onClose}>{t('返回对话')}</button></div>;
   else body = <div className="git-diff-body" role="list" aria-label={t('文件更改')}>
     {!diff?.text && <p className="git-diff-note" role="status">{t('这个文件不是 UTF-8 文本，只能查看，不能逐块保留或还原。')}</p>}
     {hunks.map((hunk, index) => <HunkView key={`${hunk.header}:${index}`} hunk={hunk} index={index} disabled={busy || !diff?.text} keepLabel={keepLabel} keepTitle={keepTitle} revertTitle={revertTitle}
@@ -61,7 +61,7 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   </div>;
 
   return <section className="file-preview git-diff-view" aria-label={t('文件更改')}>
-    <div className="file-tabs"><button className="terminal-tab" onClick={onClose}><Terminal size={15} />{t('返回终端')}</button><div className="selected-file-tab"><GitDiffIcon size={15} /><span>{name}</span><button className="icon-button" title={t('关闭更改视图')} aria-label={t('关闭更改视图')} onClick={onClose}><X size={14} /></button></div><span className="preview-readonly" role="status">{t('更改 · 逐块保留或还原')}</span></div>
+    <div className="file-tabs"><button className="terminal-tab" onClick={onClose}><ChatsCircle size={15} />{t('返回对话')}</button><div className="selected-file-tab"><GitDiffIcon size={15} /><span>{name}</span><button className="icon-button" title={t('关闭更改视图')} aria-label={t('关闭更改视图')} onClick={onClose}><X size={14} /></button></div><span className="preview-readonly" role="status">{t('更改 · 逐块保留或还原')}</span></div>
     <div className="file-preview-toolbar"><span title={filePath}>{filePath.split('/').join('  /  ')}</span><div>
       <span className="git-diff-summary">{staged ? t('已暂存') : untracked ? t('新文件') : t('工作区更改')}{diff && !diff.binary ? ` · +${diff.added} −${diff.removed}` : ''}</span>
       {hunks.length > 1 && diff?.text && <>

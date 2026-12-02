@@ -1,5 +1,6 @@
 const { acceptDispatch, dispatchDirectory, roomMessageOf } = require('./dispatch-events.cjs');
 const { DispatchInbox } = require('./dispatch-inbox.cjs');
+const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -146,6 +147,13 @@ function createDispatchIntake(deps) {
       if (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)) {
         const updated = calls.byId(`dispatch:${event.id}`);
         if (!ending) observeRoleWait(s, project, updated);
+        if (ending && event.mentionsOwner === true) {
+          ownerDecisionsOf(deps.sessions)?.observe(project, s.terminalId, {
+            key: `role:handback:${event.id}`, at: event.endedAt || Date.now(), excerpt: event.ownerMentionExcerpt ?? '',
+            speaker: { kind: 'agent', role: 'role', seatId: updated?.seat ?? null, seatName: updated?.seatName ?? null,
+              agent: updated?.sourceAgent ?? null, model: updated?.model ?? null, runId: event.id },
+          });
+        }
         void deps.roomHost?.observe(project, s, updated, event)?.catch(deps.report);
       }
       broadcast();

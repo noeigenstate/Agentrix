@@ -84,7 +84,7 @@ function mainFixture(platform = 'darwin') {
     process: { platform }, Menu: { buildFromTemplate: items => items, setApplicationMenu: menu => menus.push(menu) },
     send: (...args) => messages.push(args),
     window: { close: () => calls.close++, isDestroyed: () => false, isMinimized: () => false, show: () => calls.show++, focus() {} },
-    tray: { isDestroyed: () => false, setContextMenu: () => calls.tray++ }, dashboardWindow: null, labWindow: null, desktopGlassActive: false, windowZoom: undefined, macTitlebar: null,
+    tray: { isDestroyed: () => false, setContextMenu: () => calls.tray++ }, dashboardWindow: null, labWindow: null, windowZoom: undefined, macTitlebar: null,
     updateManager: { getState: () => update }, updatesIpc: { onStateChange: () => calls.updates++ },
     requestQuit: async () => { calls.quit++; }, report: assert.fail,
   };

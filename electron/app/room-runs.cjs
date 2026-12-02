@@ -1,6 +1,7 @@
 const { agentOfModel } = require('../features/routing/seat-rules.mjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { readLeadRoles, readLeadRolesSync } = require('../features/agents/lead-runs.cjs');
+const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
 
 const modelObserved = model => typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
 
@@ -68,9 +69,12 @@ function handback(result, event) {
   let decisions;
   try { decisions = JSON.parse(run?.needs_decision_json ?? 'null'); } catch { decisions = null; }
   const count = status => result?.checks?.find(check => check.status === status)?.count ?? 0;
+  const mention = detectOwnerMention(run?.answer_text ?? '');
+  const mentionsOwner = !!(mention || event?.mentionsOwner === true);
   return { summary: run?.answer_text ?? '', changedFiles: Math.max(result?.files ?? 0, event?.filesChangedCount ?? 0),
     checks: { passed: event?.checks?.passed ?? count('pass'), failed: event?.checks?.failed ?? (count('fail') + count('error')) },
     ...(decisions?.[0]?.question && { decisionText: decisions[0].question.slice(0, 600) }),
+    ...(mentionsOwner && { mentionsOwner: true, ownerMentionExcerpt: mention?.excerpt ?? event?.ownerMentionExcerpt ?? '' }),
     needsDecision: decisions?.length ?? (event?.needsDecision || run?.answer_source === 'legacy-heading' ? 1 : 0) };
 }
 

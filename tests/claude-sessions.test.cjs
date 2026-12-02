@@ -372,7 +372,7 @@ test('Claude restore keeps the same read-only preview in broadcasts until its CL
     terminalIds: () => ['terminal'], shownTerminalIds: () => ['terminal'], startupErrors: new Map(),
     dispatchedOnly: () => null, getBranch: () => '', t: text => text, localShell: () => ({ kind: 'powershell' }),
     process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: f.home } }, app: { getVersion: () => 'test' },
-    desktopGlassBackend: null, desktopGlassWindow: false, desktopGlassActive: false, windowZoom: null, macTitlebar: null,
+    windowZoom: null, macTitlebar: null,
   });
   h.store.settings = {};
   h.project.primaryTerminalClosed = true;

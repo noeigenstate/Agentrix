@@ -32,6 +32,7 @@ function compileFile(filename, language, hooks, overrides = {}) {
     if (name === '../../electron/locales/en.json') return { default: en };
     if (name === '../../shared/i18n' || name === './i18n') return language === 'en' ? loadFeatureFile('../shared/i18n.ts', language)
       : { currentLanguage: () => language, t: (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? '') };
+    if (name === '../../shared/cli-names') return compileFile(path.join(__dirname, '../src/shared/cli-names.ts'), language);
     if (name === '../../shared/routing-command.ts') return compileFile(path.join(__dirname, '../src/shared/routing-command.ts'), language);
     if (name === './routing-seats.ts' || name === './routing-seats') return require('../src/features/agents/routing-seats.ts');
     if (name === './RoutingKeyCard') return loadAgentsFile('RoutingKeyCard.tsx', language);
@@ -739,7 +740,8 @@ test('the lead shows the current prompt while Codex usage lists its channel, lim
 
 test('the inactive pane shows its usage and routing hint; only the sidebar lists can scroll', () => {
   const html = rightMarkup({ cliActive: false }, 'en');
-  assert.ok(html.includes('class="activity-empty"') && html.includes('model route and usage here'));
+  assert.ok(html.includes('class="activity-empty"') && html.includes('its run mode, usage and model routing show here'));
+  for (const name of ['Claude Code', 'Codex', 'Antigravity']) assert.ok(html.includes(name), `the empty hint names ${name}`);
   assert.doesNotMatch(html, /activity-main|activity-calls|activity-tasks|No task yet/);
   const css = readCss('src/features/agents/activity-pane.css');
   // Expanded tasks and called model groups can scroll in the sidebar.

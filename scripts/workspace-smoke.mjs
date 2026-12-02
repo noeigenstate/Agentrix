@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import './clipboard-guard.mjs';
 import { guiCodexEnvironment, markStandIn } from './gui-codex-env.mjs';
 import { testRun } from './test-output.mjs';
@@ -113,14 +114,14 @@ try {
   await page.getByRole('button', { name: '使用指南', exact: true }).click();
   // From Settings the tutorial runs in the window itself: a bubble at the place to act, the rest blocked.
   const tour = page.locator('.tour-bubble'); await tour.waitFor();
-  await tour.getByRole('heading', { name: '启动编码助手', exact: true }).waitFor();
-  await tour.getByText('点一下方框，模型路由里的总指挥就会启动；有开发记录时接着上次继续。').waitFor();
+  await tour.getByRole('heading', { name: '启动总指挥', exact: true }).waitFor();
+  await tour.getByText(/^在输入框发出第一条消息，总指挥就会启动.*Claude Code.*Antigravity.*Codex/).waitFor();
   assert.equal(await page.locator('.tour-shade').count(), 4, 'everything but the step\'s target is shaded');
   await page.screenshot({ path: path.join(output, 'guide-step.png') });
   const brand = await page.locator('.titlebar-brand').boundingBox();
   await page.mouse.click(brand.x + brand.width / 2, brand.y + brand.height / 2);
   assert.equal(await page.locator('dialog.settings-dialog[open], [role="menu"]').count(), 0, 'the rest of the window cannot be used during a step');
-  for (const title of ['下达指令', '放大查看', '设置与更多']) { await tour.getByRole('button', { name: '下一步', exact: true }).click(); await tour.getByRole('heading', { name: title, exact: true }).waitFor(); }
+  for (const title of ['下达指令', '展开项目', '团队与模型', '设置与更多']) { await tour.getByRole('button', { name: '下一步', exact: true }).click(); await tour.getByRole('heading', { name: title, exact: true }).waitFor(); }
   const ring = await page.locator('.tour-ring').boundingBox();
   assert.ok(ring.width < brand.width + 20 && Math.abs(ring.x + ring.width / 2 - (brand.x + brand.width / 2)) < 4, 'the last step points at the app menu button');
   await page.screenshot({ path: path.join(output, 'guide-last-step.png') });
@@ -128,7 +129,7 @@ try {
   await openSettings(page); await page.getByRole('button', { name: '使用指南', exact: true }).click();
   await tour.waitFor(); await page.keyboard.press('Escape'); await tour.waitFor({ state: 'detached' });
   console.log('PASS: the usage guide opens on what is new after an update, pages through the steps and shortcuts, and reopens from settings');
-  await page.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, project.id);
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].shellReady, 'terminal ready');
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const panel = page.locator(`[data-project-id="${project.id}"]`), shell = panel.locator(`[data-terminal-id="${project.id}"]`);
@@ -164,17 +165,19 @@ try {
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   assert.equal(await shell.isVisible(), true, 'the running count expands to show the shell');
   await grid();
-  await panel.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, project.id);
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   assert.equal((await projectState()).terminals[0].sessionId, shellSession, 'plain-launch reuses the existing shell and expands');
   assert.equal((await projectState()).terminals.length, 1);
   await grid();
-  // A card with only a shell starts nothing by itself; the owner's first click in it starts the orchestrator seat's CLI
-  // (the fixture Claude Code) in a new terminal of its own, and the card stays small.
+  // A card with only a shell is the conversation and starts nothing by itself; the owner's first message in it starts the orchestrator seat's
+  // CLI (the fixture Claude Code) in a new terminal of its own, which is sent that message, and the card stays small.
   const start = panel.locator('.lead-start');
   await start.waitFor();
-  assert.equal((await projectState()).terminals.length, 1, 'opening the card starts no CLI');
-  await start.click({ position: { x: 8, y: 8 } });
+  assert.equal(await start.getByText('只打开终端').count(), 0, 'the conversation offers no plain terminal');
+  await start.locator('textarea').click(); await start.locator('textarea').fill('hello');
+  assert.equal((await projectState()).terminals.length, 1, 'opening the card, a click and typing start no CLI');
+  await start.locator('textarea').press('Enter');
   await waitFor(async () => (await projectState()).terminals.some(terminal => terminal.cliActive), 'the lead starts the fixture agent in a new dedicated terminal');
   assert.equal(await page.locator('.focus-mode').count(), 0, 'starting from a small card never expands it');
   const agentId = (await projectState()).terminals.find(terminal => terminal.cliActive).id;
@@ -315,9 +318,9 @@ try {
     throw error;
   }
   console.log('PASS: compact explorer, create/rename/delete, native Explorer copy-out and clipboard paste-in');
-  if (await page.getByRole('button', { name: '返回终端', exact: true }).count()) await page.getByRole('button', { name: '返回终端', exact: true }).click();
+  if (await page.getByRole('button', { name: '返回对话', exact: true }).count()) await page.getByRole('button', { name: '返回对话', exact: true }).click();
   // Voice input is in the card's ⋯ menu; while it records, the microphone over the card shows it.
-  const showActivity = page.getByRole('button', { name: '显示活动栏：它正在做什么', exact: true });
+  const showActivity = page.getByRole('button', { name: '显示活动栏：用量与模型路由', exact: true });
   if (await showActivity.count()) await showActivity.click();
   assert.equal(await page.locator('.panel-header .voice-button').count(), 0, 'the card header has no microphone of its own');
   const voiceItem = async name => { await page.locator('.project-panel.is-focused').getByRole('button', { name: `${project.name} 的更多操作`, exact: true }).click(); await page.getByRole('menuitem', { name, exact: false }).click(); };
@@ -372,9 +375,9 @@ try {
   await entry.click();
   await page.locator('dialog.project-dialog').waitFor({ state: 'detached' });
   await waitFor(async () => { const state = (await page.evaluate(() => window.agentrix.getState())).value; return state.projects.length === 1 && state.projects[0].name === project.name; }, 'recent project is added again');
-  // A project added again waits on its small card for the owner's touch; no terminal starts by itself.
-  await page.locator('.lead-start').waitFor();
-  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals[0].sessionId, null, 'no terminal before the owner touches the card');
+  // A project added again waits on its small card, the conversation's message box ready, for the owner's first message; no terminal starts by itself.
+  await page.locator('.lead-start textarea').waitFor();
+  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals[0].sessionId, null, 'no terminal before the owner sends a message');
   await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press('Control+Shift+N');
   await page.locator('dialog.project-dialog').waitFor();
   assert.deepEqual((await page.evaluate(() => window.agentrix.getRecentProjects())).value, [], 'an open project is not listed as recent');
@@ -417,7 +420,8 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
   assert.equal(await page.locator('.status-badge').first().innerText(), 'Not started');
-  await waitFor(async () => /^Click here to start with /.test(await page.locator('.lead-start-line').innerText()), 'the lead start line is in English');
+  const english = 'Message it · Enter to send, Shift+Enter for a new line';
+  await waitFor(async () => await page.locator('.lead-start textarea').getAttribute('placeholder') === english, 'the conversation’s message box is in English');
   await chooseFromAppMenu(page, 'Settings');
   await page.getByRole('heading', { name: 'Workspace settings', exact: true }).waitFor();
   assert.equal(await picked(page.getByRole('combobox', { name: 'Language', exact: true })), 'en');

@@ -1,3 +1,4 @@
+import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 import './clipboard-guard.mjs';
 import { guiCodexEnvironment, markStandIn } from './gui-codex-env.mjs';
 import { testRun } from './test-output.mjs';
@@ -52,7 +53,7 @@ async function restoreClipboard() {
 }
 try {
   await launch();
-  await page.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, await firstProjectId(page));
   await waitFor(async () => (await state()).shellReady, 'first terminal');
   const primarySession = (await state()).sessionId;
   // Ctrl+Shift+T adds a split to the project being typed in and focuses it (the SSH project below uses the menu).
@@ -198,7 +199,7 @@ try {
   await editor.fill('<h1>Draft</h1>');
   await page.screenshot({ path: path.join(output, 'file-editor.png') });
   await answer(2); const canceled = await page.evaluate(() => window.agentrix.quit()); assert.equal(canceled.value, false);
-  await answer(1); await page.getByRole('button', { name: '返回终端', exact: true }).click();
+  await answer(1); await page.getByRole('button', { name: '返回对话', exact: true }).click();
   await waitFor(async () => (await state()).terminals.every(item => item.shellReady), 'shells still ready after editing');
   console.log('PASS: path copy, text/HTML edits, Ctrl+S, unsaved navigation/quit and save-conflict protection');
 
@@ -275,7 +276,7 @@ try {
   await page.getByRole('treeitem', { name: 'remote.txt', exact: true }).click();
   await page.getByRole('textbox', { name: '文件编辑器', exact: true }).fill('saved over SSH\n远程编辑'); await page.keyboard.press('Control+s');
   await waitFor(async () => (await fs.readFile(path.join(ssh.project, 'remote.txt'), 'utf8')).includes('远程编辑'), 'SSH editor save');
-  await page.getByRole('button', { name: '返回终端', exact: true }).click();
+  await page.getByRole('button', { name: '返回对话', exact: true }).click();
   const remoteFirst = page.locator('section.terminal-split[aria-label="SSH 分屏验证 终端 1"]');
   const remoteRestart = remoteFirst.getByRole('button', { name: '重启 SSH 分屏验证 终端 1', exact: true });
   const remoteClose = remoteFirst.getByRole('button', { name: '关闭 SSH 分屏验证 终端 1', exact: true });

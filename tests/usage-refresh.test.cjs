@@ -42,7 +42,7 @@ function runtime(overrides = {}) {
     codexProvider: async () => id => id, claudeProvider: async () => 'Anthropic', claudeConfigDir: () => '',
     followClaude() {}, applyActivity() {}, broadcast() {}, startSkillSession() {}, endSkillSession() {}, isLocalAgentCommand: (_agent, text) => text.startsWith('/'),
     localShell: () => ({ kind: 'pwsh' }), t: value => value, getBranch: () => '', startupErrors: new Map(),
-    desktopGlassBackend: null, desktopGlassActive: false, desktopGlassWindow: false, windowZoom: null, macTitlebar: null, app: { getVersion: () => 'test' },
+    windowZoom: null, macTitlebar: null, app: { getVersion: () => 'test' },
     ...overrides,
   };
   const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');

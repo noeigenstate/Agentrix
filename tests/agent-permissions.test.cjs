@@ -190,7 +190,7 @@ test('public state exposes waiting messages and null for terminals without a not
     dispatchedOnly: () => null, store: { projects: [{ id: 'waiting', terminals: [{ id: 'stopped' }] }], settings: { language: 'zh' } }, sessions: new Map([['waiting', { needsInput: { message: 'Approve tool' } }]]),
     terminalIds: () => ['waiting', 'stopped'], shownTerminalIds: () => ['waiting', 'stopped'], getBranch: () => undefined, startupErrors: new Map(), t: text => text, localShell: () => ({ kind: 'powershell' }),
     process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'isolated' } }, app: { getVersion: () => '1' },
-    desktopGlassBackend: null, desktopGlassWindow: false, desktopGlassActive: false, windowZoom: null, macTitlebar: null,
+    windowZoom: null, macTitlebar: null,
   });
   Object.assign(context, createPublicState(context));
   const terminals = context.publicState().projects[0].terminals;

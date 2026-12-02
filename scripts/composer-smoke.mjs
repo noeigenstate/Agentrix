@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import './clipboard-guard.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
@@ -53,7 +54,7 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
   await page.waitForSelector('.project-panel');
   const first = page.locator(`[data-project-id="${projects[0].id}"]`);
-  await first.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, projects[0].id);
   await waitFor(async () => (await state()).projects[0].shellReady, 'shell ready');
   await first.getByRole('button', { name: `${projects[0].name} 的更多操作`, exact: true }).click(); await first.getByRole('menuitem', { name: '新建终端并分屏', exact: true }).click();
   await waitFor(async () => (await state()).projects[0].terminals.length === 2 && (await state()).projects[0].terminals.every(terminal => terminal.shellReady), 'independent split ready');

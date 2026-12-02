@@ -1,3 +1,5 @@
+const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
+
 const DONE = new Set(['done', 'failed', 'stopped']);
 const HANDBACK_SUMMARY_LIMIT = 16000;
 const excerpt = (text, limit) => String(text ?? '').trim().slice(0, limit);
@@ -43,7 +45,7 @@ function entryFor(room, key, at, speaker, block) {
     at, speaker, provenance: 'runtime_event', blocks: [block] };
 }
 
-function createRoomEntries({ save, load, publish, deferReply, deferredReplies = () => [], said = () => {} }) {
+function createRoomEntries({ save, load, publish, deferReply, deferredReplies = () => [], said = () => {}, ownerMention = () => {} }) {
   const pending = new Map();
   function serialize(room, action) {
     const key = room.terminalId;
@@ -70,8 +72,16 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
     if (question?.text) await put(room, entryFor(room, `question:${id}:${question.id ?? question.at ?? startedAt}`, question.at ?? startedAt, speaker,
       { kind: 'role-question', runId: id, text: question.text, awaiting: question.awaiting }));
     if (DONE.has(state) && handback) {
-      await put(room, entryFor(room, `handback:${id}`, endedAt, speaker,
-        { kind: 'handback', runId: id, ...handback, summary: handbackSummary(handback.summary) }), source);
+      const { mentionsOwner: flagged, ownerMentionExcerpt, ...handbackBody } = handback;
+      const summary = handbackSummary(handbackBody.summary);
+      const mention = detectOwnerMention(summary);
+      const mentionsOwner = !!(flagged || mention);
+      const entry = { ...entryFor(room, `handback:${id}`, endedAt, speaker,
+        { kind: 'handback', runId: id, ...handbackBody, summary }), ...(mentionsOwner && { mentionsOwner: true }) };
+      if (await put(room, entry, source) && mentionsOwner) {
+        ownerMention(room, { key: `role:handback:${id}`, at: endedAt, text: mention ? summary : undefined,
+          excerpt: mention?.excerpt ?? ownerMentionExcerpt ?? '', speaker });
+      }
     }
   }
 
@@ -80,9 +90,12 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
     const { id, kind, at, text, replyTo } = event;
     if (kind === 'role-ask' && to?.runId && to.runId !== from.runId) {
       if ((await load(room, { key: `talk:${id}` })).length) return false;
-      const entry = entryFor(room, `talk:${id}`, at, from, { kind: 'role-talk', askId: id, from, to, question: text, answer: null });
+      const mention = detectOwnerMention(text);
+      const entry = { ...entryFor(room, `talk:${id}`, at, from, { kind: 'role-talk', askId: id, from, to, question: text, answer: null }),
+        ...(mention && { mentionsOwner: true }) };
       if (!await put(room, entry, event)) throw new Error('角色发言暂时无法保存。');
       said(room, { id, at, from, to, text });
+      if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
       for (const deferred of await deferredReplies(room, id)) await message(room, deferred.event, deferred.from, deferred.to);
       return true;
     }
@@ -91,9 +104,11 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
       if (!previous) return deferReply?.(room, { event, from, to }) ?? false;
       const block = previous?.blocks[0];
       if (block?.kind !== 'role-talk' || block.to.runId !== from.runId || block.from.runId !== to.runId || block.answer !== null) return false;
-      const updated = { ...previous, blocks: [{ ...block, answer: text }] };
+      const mention = detectOwnerMention(text);
+      const updated = { ...previous, ...(mention && { mentionsOwner: true }), blocks: [{ ...block, answer: text }] };
       if (!await put(room, updated, event)) throw new Error('角色回答暂时无法保存。');
       said(room, { id, at, from, to, text });
+      if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
       return true;
     }
     if (kind === 'owner-reply' && replyTo && to?.kind === 'owner') {
@@ -101,10 +116,13 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
       if ((await load(room, { key: replyKey })).length || (await load(room, { key: `reply:${id}` })).length) return false;
       const [previous] = await load(room, { key: replyTo });
       if (previous?.speaker.kind !== 'owner' || previous.delivery === 'failed' || !await room.provesTarget?.(replyTo, from.runId, previous)) return false;
+      const mention = detectOwnerMention(text);
       const entry = { ...entryFor({ ...room, segmentId: previous.segmentId }, replyKey, at, from, { kind: 'text', text }),
+        ...(mention && { mentionsOwner: true }),
         replyTo: { entryId: previous.id, excerpt: excerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
       if (!await put(room, entry, event)) throw new Error('角色答复暂时无法保存。');
       said(room, { id, at, from, to, text });
+      if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
       return true;
     }
     return false;

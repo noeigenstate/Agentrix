@@ -1,24 +1,25 @@
-// A pane with no session starts the orchestrator seat's CLI: no picker, no second choice, and nothing until the pane is in use.
+// A pane with no session is the conversation already, with its message box: no picker, no plain-terminal entry, and the orchestrator seat's CLI
+// starts when the pane is in use or with the owner's first message, which the conversation that takes the pane over sends.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const starts = require('../src/features/terminal/lead-starts.ts');
+const first = require('../src/shared/first-message.ts');
 
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
 const elements = node => Array.isArray(node) ? node.flatMap(elements)
   : React.isValidElement(node) ? [node, ...elements(node.props.children)] : [];
 const routingOf = (model, conductor = true) => ({ conductor, lead: 'orchestrator', leadAgent: null, effective: { orchestrator: { model, effort: 'high' } } });
 const installed = (patch = {}) => ({ npm: true, installing: null, error: '', message: '', claude: { installed: true }, codex: { installed: true }, agy: { installed: true }, ...patch });
-const outside = { target: { closest: () => null } };
 
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, history = {}, native = true, startError = null,
   next = { path: 'terminal', reason: 'set_terminal' }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false,
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
-  if (!kept) for (const id of ['t1', 'new']) starts.forgetLeadStarts(id);
+  if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); }
   const success = value => ({ ok: true, value });
   const bridge = {
     usage: async () => success({ agents: { claude: { next }, codex: { next: { path: 'native', reason: null } }, agy: { next: { path: 'native', reason: null } } } }),
@@ -44,15 +45,27 @@ function leadStart(calls, {
   } });
   let wake;
   const harness = hookHarness('src/features/terminal/LeadStart.tsx', {
-    '@phosphor-icons/react': { CircleNotch: () => null, Terminal: () => null }, './i18n': { t: fill },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
     './native-bridge.ts': { nativeBridge: () => window.agentrix.nativeSession ?? null },
     './native-store.ts': { refreshNativeSession: id => calls.push(['refresh', id]) },
+    // The conversation's own parts: the room's history above, and the owner's words as the reading view draws them.
+    './RoomHistory': { RoomHistory: props => React.createElement('div', { className: 'room-stub', 'data-terminal': props.terminalId }) },
+    './feed-parts': { TimelineStep: props => React.createElement('div', { className: `step is-${props.kind}` }, props.children),
+      UserMessage: props => React.createElement('p', { className: 'owner-words' }, props.text) },
+    './UserAvatar': { UserAvatar: () => null },
   }, {}, () => { changes++; wake?.(); });
-  const errors = [], props = { terminalId: 't1', projectId: 'p', kind, agents, armed, split, onOpenTerminal: id => calls.push(['open', id]),
+  const errors = [], props = { terminalId: 't1', projectId: 'p', kind, agents, armed, split,
     onNewTerminal: () => calls.push(['new terminal']),
     onAction: async promise => { const result = await promise; if (!result.ok) errors.push(result.error); return result.ok ? result.value : undefined; } };
   const render = (patch = {}) => { Object.assign(props, patch); return harness.render('LeadStart', props).result; };
   const button = text => elements(render()).find(node => node.type === 'button' && React.Children.toArray(node.props.children).includes(text));
+  const box = () => elements(render()).find(node => node.type === 'textarea');
+  const type = words => { box().props.onChange({ target: { value: words } }); render(); };
+  const press = (patch = {}) => {
+    let taken = 0;
+    box().props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault: () => { taken++; }, ...patch }); render();
+    return taken;
+  };
   async function waitFor(predicate) {
     for (;;) {
       const update = new Promise(resolve => { wake = resolve; });
@@ -63,7 +76,7 @@ function leadStart(calls, {
   const run = () => waitFor(text => !text.includes('正在读取总指挥的设置'));
   const started = () => waitFor(() => calls.some(([kind]) => kind === 'refresh'));
   const settled = () => waitFor(() => readAt !== null && changes > readAt);
-  return { render, run, started, settled, waitFor, button, errors, text: () => renderToStaticMarkup(render()),
+  return { render, run, started, settled, waitFor, button, box, type, press, errors, text: () => renderToStaticMarkup(render()),
     done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
 }
 
@@ -74,38 +87,94 @@ test('a pane with no session starts the orchestrator seat’s CLI, continuing it
       try {
         await view.started();
         assert.deepEqual(calls, [['start', 't1', { agent, resume: !!history[agent] }], ['refresh', 't1']], `${model} ${conductor}`);
-        assert.doesNotMatch(view.text(), /选择助手|开始新开发|继承开发历史|只打开终端/);
+        assert.doesNotMatch(view.text(), /选择助手|开始新开发|继承开发历史|只打开终端|点一下这里/);
         assert.match(view.text(), new RegExp(`正在启动 ${agent === 'claude' ? 'Claude Code' : 'Codex'}…`));
       } finally { view.done(); }
     }
   }
 });
 
-test('a pane not in use starts nothing until the owner presses or types in it; focus, Tab and its own buttons do not count', async () => {
-  for (const [handler, key] of [['onPointerDown'], ['onKeyDown', 'a'], ['onKeyDown', 'Enter']]) {
-    const calls = [], view = leadStart(calls, { armed: false });
-    try {
-      await view.run();
-      assert.deepEqual(calls, [], 'opening the app starts no CLI');
-      assert.match(view.text(), /点一下这里，用 Claude Code 开始/);
-      elements(view.render())[0].props[handler]({ key, target: { closest: selector => selector === 'button' ? {} : null } });
-      view.render();
-      assert.deepEqual(calls, [], `${handler} on a button`);
-      elements(view.render())[0].props[handler]({ ...outside, key }); await view.started();
-      assert.deepEqual(calls, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']], handler);
-    } finally { view.done(); }
-  }
-});
-
-test('Tab moving the focus through small cards starts no CLI: only a click or typing in the pane does', async () => {
+test('a pane not in use is the conversation: pressing, typing and Tab start nothing; the first message starts the orchestrator’s CLI and waits for the view that takes over', async () => {
   const calls = [], view = leadStart(calls, { armed: false });
   try {
     await view.run();
+    const text = view.text();
+    assert.doesNotMatch(text, /点一下这里|只打开终端/, 'no start screen and no plain-terminal entry');
+    const room = elements(view.render()).find(node => node.props?.scroller && node.props.terminalId === 't1');
+    assert.equal(room?.props.session, null, 'the pane’s earlier conversations are shown above');
+    assert.match(text, /<textarea[^>]*aria-label="给 Claude Code 发消息"[^>]*placeholder="给它发消息 · Enter 发送，Shift\+Enter 换行"/);
     const pane = elements(view.render())[0];
-    assert.equal(pane.props.onFocus, undefined, 'focus alone is no touch');
-    for (const key of ['Tab', 'Shift', 'Escape', 'ArrowDown']) pane.props.onKeyDown({ ...outside, key });
-    view.render();
-    assert.deepEqual(calls, []);
+    assert.equal(pane.props.onPointerDown, undefined, 'a press is no start');
+    assert.equal(pane.props.onFocus, undefined, 'focus is no start');
+    view.type('  做个登录页  ');
+    view.press({ shiftKey: true }); view.press({ nativeEvent: { isComposing: true } });
+    for (const key of ['Tab', 'Escape', 'ArrowDown', 'a']) view.press({ key });
+    assert.deepEqual(calls, [], 'opening the app and typing start no CLI');
+    assert.equal(view.press(), 1, 'Enter is taken'); await view.started();
+    assert.deepEqual(calls, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']]);
+    assert.equal(first.heldFirstMessage('t1')?.text, '做个登录页', 'the trimmed words wait for the conversation that takes the pane over');
+    assert.equal(view.box().props.value, '', 'the box emptied');
+    assert.match(view.text(), /<div class="step is-user">[\s\S]*<p class="owner-words">做个登录页<\/p>[\s\S]*正在启动 Claude Code…/, 'the words show as the owner’s, then one line while the CLI starts');
+  } finally { view.done(); }
+});
+
+test('an empty box sends nothing, and the send button sends the words as Enter does', async () => {
+  const calls = [], view = leadStart(calls, { armed: false });
+  try {
+    await view.run();
+    const send = () => elements(view.render()).find(node => node.type === 'button' && node.props['aria-label'] === '发送');
+    assert.equal(send().props.disabled, true);
+    view.type('   '); view.press(); assert.deepEqual(calls, []);
+    view.type('hello'); assert.equal(send().props.disabled, false);
+    send().props.onClick(); await view.started();
+    assert.equal(first.heldFirstMessage('t1')?.text, 'hello');
+  } finally { view.done(); }
+});
+
+test('a small card’s first message waits for the split it starts in', async () => {
+  const calls = [], view = leadStart(calls, { armed: false, native: false, split: true, terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }] });
+  try {
+    await view.run();
+    view.type('hello'); view.press(); await view.waitFor(() => calls.some(([kind]) => kind === 'launch'));
+    assert.deepEqual(calls, [['add', 'p', false], ['launch', 'new', 'claude', 'new']]);
+    assert.deepEqual([first.heldFirstMessage('new')?.text, first.heldFirstMessage('t1')], ['hello', null]);
+  } finally { view.done(); }
+});
+
+test('a start that fails gives the first message back to the box, with the reason in one sentence', async () => {
+  const calls = [], view = leadStart(calls, { armed: false, kind: 'ssh', agents: null, routing: routingOf('gpt-6.2-sol'), startError: '远端未找到 Codex 程序。' });
+  try {
+    await view.run();
+    view.type('hello'); view.press();
+    await view.waitFor(text => text.includes('远端未找到 Codex 程序。'));
+    assert.equal(first.heldFirstMessage('t1'), null, 'nothing is left waiting for a conversation that did not start');
+    assert.equal(view.box().props.value, 'hello', 'the words are back');
+    assert.doesNotMatch(view.text(), /owner-words/, 'and no longer shown as sent');
+  } finally { view.done(); }
+});
+
+test('words left waiting by a start whose CLI went away come back to the box', async () => {
+  starts.forgetLeadStarts('t1'); first.holdFirstMessage('t1', 'left over');
+  const calls = [], view = leadStart(calls, { armed: false, kept: true });
+  try {
+    await view.run();
+    assert.equal(view.box().props.value, 'left over');
+    assert.equal(first.heldFirstMessage('t1'), null);
+  } finally { view.done(); }
+});
+
+test('with no CLI that can lead, the conversation says so in one sentence with the ways to install one and to Team & models; nothing starts and no plain terminal is offered', async () => {
+  const calls = [], view = leadStart(calls, { routing: { conductor: true, lead: 'orchestrator', leadAgent: null, effective: { orchestrator: {} } } });
+  try {
+    await view.run();
+    assert.match(view.text(), /<p class="lead-start-notice" role="alert">还没有可以做总指挥的编码助手：请安装 Claude Code、Codex 或 Antigravity，再到「团队与模型」里选总指挥。<\/p>/);
+    assert.doesNotMatch(view.text(), /只打开终端|点一下这里/);
+    view.button('打开智能体设置').props.onClick();
+    view.button('团队与模型').props.onClick();
+    assert.deepEqual(calls, [['event', 'agentrix:open-settings', { section: 'agents' }], ['event', 'agentrix:open-seats', { projectId: 'p', terminalId: 't1' }]]);
+    view.type('hello'); view.press();
+    assert.deepEqual(calls.length, 2, 'a message starts nothing that cannot start');
+    assert.equal(view.box().props.value, 'hello', 'and stays in the box');
   } finally { view.done(); }
 });
 
@@ -119,7 +188,7 @@ test('a CLI that twice exits right after starting is not started again by itself
   try {
     await halted.waitFor(text => text.includes('连续两次一启动就退出了'));
     assert.deepEqual(calls, [], 'no third start by itself');
-    assert.equal(halted.button('只打开终端'), undefined);
+    assert.doesNotMatch(halted.text(), /只打开终端/);
     halted.button('新建终端').props.onClick();
     halted.button('打开智能体设置').props.onClick();
     assert.deepEqual(calls, [['new terminal'], ['event', 'agentrix:open-settings', { section: 'agents' }]]);
@@ -131,6 +200,13 @@ test('a CLI that twice exits right after starting is not started again by itself
   starts.noteLeadStarted('t1', Date.now() - 60_000);
   const lasted = [], later = remount(lasted, { armed: true });
   try { await later.started(); assert.equal(lasted.filter(([kind]) => kind === 'start').length, 1, 'a run that lasted resets the count'); } finally { later.done(); }
+  for (const id of ['t1']) { starts.forgetLeadStarts(id); starts.noteLeadStarted(id, Date.now() - 1000); starts.leadKeepsExiting(id); starts.noteLeadStarted(id, Date.now() - 1000); }
+  const asked = [], message = remount(asked, { armed: false });
+  try {
+    await message.waitFor(text => text.includes('连续两次一启动就退出了'));
+    message.type('hello'); message.press(); await message.started();
+    assert.equal(asked.filter(([kind]) => kind === 'start').length, 1, 'the owner’s message is the owner asking: it starts again');
+  } finally { message.done(); }
 });
 
 test('a seat CLI that is not installed is said in the pane with the settings button, and starts once it is installed', async () => {
@@ -221,15 +297,13 @@ test('a pane’s own start leaves a pane that a restore or the owner took meanwh
   }
 });
 
-test('只打开终端 starts only the plain terminal and opens it, beside the start and beside a reason nothing started', async () => {
-  for (const agents of [installed(), installed({ claude: { installed: false } })]) {
-    const calls = [], view = leadStart(calls, { armed: false, agents });
+test('no state of the pane offers a plain terminal: that is the menu’s 新建终端并分屏', async () => {
+  for (const options of [{ armed: false }, { armed: false, agents: installed({ claude: { installed: false } }) }, { armed: true }, { startError: 'no' }]) {
+    const calls = [], view = leadStart(calls, options);
     try {
-      await view.run();
-      view.button('只打开终端').props.onClick(); await view.waitFor(() => calls.some(([kind]) => kind === 'open'));
-      assert.deepEqual(calls, [['terminal', 't1'], ['open', 't1']], 'the lead is not started by the plain terminal');
+      await (options.armed === false ? view.run() : view.started());
+      assert.doesNotMatch(view.text(), /只打开终端|点一下这里/, JSON.stringify(options));
+      assert.equal(calls.some(([kind]) => kind === 'terminal'), false);
     } finally { view.done(); }
   }
-  const calls = [], starting = leadStart(calls);
-  try { await starting.started(); assert.equal(starting.button('只打开终端'), undefined, 'no second start while the lead starts'); } finally { starting.done(); }
 });

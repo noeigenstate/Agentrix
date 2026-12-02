@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -57,7 +58,7 @@ try {
   });
   await page.waitForSelector('.project-panel');
   const card = page.locator(`[data-project-id="${project.id}"]`);
-  await card.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, project.id);
   await waitFor(async () => (await state()).projects[0].shellReady, 'terminal ready');
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'GIT_DRAFT_STAYS'"), project.id);
@@ -75,7 +76,7 @@ try {
   await page.locator('.editor-gutter span.git-modified').first().waitFor();
   assert.equal(await page.locator('.editor-gutter span.git-modified').count(), 1, 'the changed line of app.ts is marked');
   await page.screenshot({ path: path.join(output, 'editor-git.png') });
-  await page.getByRole('button', { name: '返回终端', exact: true }).click();
+  await page.getByRole('button', { name: '返回对话', exact: true }).click();
   await page.getByRole('button', { name: 'Git 历史', exact: true }).click();
   const panel = page.getByLabel('Git 历史与更改', { exact: true });
   await panel.getByRole('button', { name: /查看提交.*合并工具栏功能/ }).waitFor();
@@ -86,7 +87,7 @@ try {
   await panel.getByRole('button', { name: '已删除 obsolete.txt', exact: true }).click();
   await page.locator('.git-diff-view').waitFor(); assert.equal(await page.locator('.git-diff-view .git-line-removed pre').first().textContent(), 'old');
   assert.equal(await page.locator('.git-diff-view .git-line-added').count(), 0);
-  await page.locator('.git-diff-view').getByRole('button', { name: '返回终端', exact: true }).first().click();
+  await page.locator('.git-diff-view').getByRole('button', { name: '返回对话', exact: true }).first().click();
   await panel.getByRole('button', { name: /查看提交.*合并工具栏功能/ }).click();
   await panel.locator('.git-commit-detail').getByText('feature.txt', { exact: true }).waitFor();
   assert.ok(await panel.locator('.git-graph path').count() > 4, 'history includes actual merge edges');
@@ -130,7 +131,7 @@ try {
   await panel.getByRole('button', { name: '已修改 src/app.ts', exact: true }).click();
   await changes.getByRole('button', { name: '取消暂存 第 1 处', exact: true }).click();
   await waitFor(async () => !(await git(project.path, 'diff', '--cached', '--name-only')).includes('src/app.ts'), 'unstaged hunk returns to the working tree');
-  await changes.getByRole('button', { name: '返回终端', exact: true }).first().click();
+  await changes.getByRole('button', { name: '返回对话', exact: true }).first().click();
   await waitFor(async () => !await changes.count(), 'changes view closed');
   // The sidebar no longer collapses: switching tabs keeps the tree, and the overview (no sidebar) pauses polling below.
   assert.equal(await page.getByRole('button', { name: '收起目录栏', exact: true }).count(), 0, 'the sidebar has no collapse control');

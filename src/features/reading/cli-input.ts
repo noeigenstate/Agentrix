@@ -50,14 +50,17 @@ export function useCliInput({ owner, terminalId, sessionId, agent, onParsed, blo
   });
   const settle = (owns: () => boolean, limit = 500) => awaitInput(owns, limit);
   // True once the input is empty; false when it went away (a dialog took its place), would not clear, or the caller let go.
-  const clearInput = async (owns: () => boolean, epoch = readScreen(terminalId)?.epoch, expected = readInput()?.text) => {
+  // wrote: the caller pasted into the input itself, and a CLI may take those keys without drawing them, so an input that
+  // looks empty still gets one Ctrl+U: otherwise the keys stay in it and in main's record of the line, ahead of the next
+  // message.
+  const clearInput = async (owns: () => boolean, epoch = readScreen(terminalId)?.epoch, expected = readInput()?.text, wrote = false) => {
     let previous = normalizePrompt(expected ?? '');
     for (let tries = 0; owns(); tries++) {
       if (parsing()) await settle(owns);
       const current = owns() ? readInput() : null;
       if (!current || current.epoch !== epoch) return false;
       const text = normalizePrompt(current.text);
-      if (!text) return true;
+      if (!text && !(wrote && tries === 0)) return true;
       // Ctrl+U may erase one line at a time. Continue only after a strict reduction of the text we last checked.
       const expectedChange = tries === 0 ? text === previous : text.length < previous.length && previous.startsWith(text);
       if (tries === 30 || !expectedChange) return false;

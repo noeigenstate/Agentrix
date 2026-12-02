@@ -43,10 +43,6 @@ dialog { color: var(--text-1); }
 .agents-error { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agents-warning > span { flex: 1; min-width: 0; }
 .agents-warning > svg, .agents-warning > .button { flex-shrink: 0; }
-.glass-transparency-control { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; flex: 0 1 220px; }
-.glass-transparency-control input[type="range"] { flex: 1; width: 160px; min-width: 80px; height: 20px; }
-.glass-transparency-control output { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
-.glass-transparency-endpoints { width: 100%; text-align: right; }
 
 /* Keyboard shortcuts: one row per action, the key shown as a key cap you click to record a new one. */
 .shortcut-settings { padding: 16px 0; border-bottom: 1px solid var(--divider); }

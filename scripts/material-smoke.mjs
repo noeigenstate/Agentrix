@@ -110,7 +110,7 @@ try {
   await first.locator('.activity-pane').waitFor({ state: 'detached' });
   assert.equal(await first.locator('.status-badge, .panel-header > .icon-button, .panel-menu-anchor').count(), 0, 'the focused header actions disappear with the activity pane');
   assert.deepEqual(await checkGaps('focused without activity'), focusedLayout, 'hiding the activity pane leaves the header and content at the same height');
-  await page.getByRole('button', { name: '显示活动栏：它正在做什么', exact: true }).click();
+  await page.getByRole('button', { name: '显示活动栏：用量与模型路由', exact: true }).click();
   await first.locator('.activity-pane').waitFor();
   assert.equal(await first.locator('.status-badge, .panel-menu-anchor').count(), 2, 'the focused header actions return with the activity pane');
   assert.equal(await first.getByRole('menu').count(), 0, 'the more menu stays closed when the activity pane returns');

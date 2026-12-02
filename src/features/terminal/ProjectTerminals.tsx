@@ -111,15 +111,16 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
             agentActive={terminal.cliActive} agentStartedAt={terminal.agentStartedAt} installedVersion={terminal.agent ? agents?.[terminal.agent]?.version : null}
             queue={terminal.cliState?.queue ?? 0} fontSize={fontSize} focused={focused && selected === terminal.id && !reading && !terminal.agentStarting}
             onError={onError} onOpenLink={(_id, target) => onOpenLink(project.id, target)} remote={project.kind === 'ssh'} />
-            : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} switchState={terminal.switchState} handoff={handoff} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />
+            : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} switchState={terminal.switchState} handoff={handoff} decision={terminal.awaitingDecision ?? null} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />
             : reading ? null
             // The owner's own terminal is only ever a terminal: with no shell yet it offers to open one, never the orchestrator's CLI.
-            : terminal.ownerShell ? <div className="lead-start"><div className="lead-start-actions">
+            : terminal.ownerShell ? <div className="owner-terminal-start">
               <button type="button" className="text-button" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}><TerminalIcon size={13} />{t('打开终端')}</button>
-            </div></div>
-            // No session yet: the orchestrator seat's CLI starts here once this split is the one in use of an expanded project, or on the owner's first touch.
+            </div>
+            // No session yet: the conversation with its message box. The orchestrator seat's CLI starts here once this split is the one in use of an
+            // expanded project, or with the owner's first message.
             : <LeadStart terminalId={terminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={projectVisible && focused && selected === terminal.id}
-              onAction={onAction} onOpenTerminal={openTerminal} onNewTerminal={() => void newTerminal()} />}
+              onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
           {projectVisible && visibleIds.has(terminal.id) && roleNotice?.terminalId === terminal.id
             && <NativeToast text={roleNotice.message} onDismiss={roleNotice.dismiss} onShown={roleNotice.onShown} />}
         </div>}</WithHandoff>
@@ -132,8 +133,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
         : <SubagentPane terminal={records.get(view.terminalId)} terminalId={view.terminalId}
           callId={view.callId} projectId={project.id} onClose={() => closeSplit(view.terminalId, view.callId)} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
     </div>)}
-    {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner touches one. */}
+    {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner sends one a message. */}
     {!focused && !visible.length && <LeadStart key={launcherTerminal.id} terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split
-      onAction={onAction} onOpenTerminal={openTerminal} onNewTerminal={() => void newTerminal()} runningCount={runningCount} onExpand={onExpand} />}
+      onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} runningCount={runningCount} onExpand={onExpand} />}
   </div>;
 }

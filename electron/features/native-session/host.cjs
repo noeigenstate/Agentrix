@@ -1,8 +1,9 @@
 const { remoteGuide } = require('../routing/store.cjs');
 const { canLead, support } = require('../cli-adapters/capabilities.mjs');
-const { adapters } = require('../cli-adapters/registry.cjs');
+const { adapters, adapterOf } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { isLeadRun, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
+const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 
 function rememberRoleInput(inputs, s, clientMessageId, release) {
   if (!inputs.has(s)) inputs.set(s, new Map());
@@ -373,7 +374,12 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       chooseSwitchTarget: deps.leadSwitchTarget, checkSwitchTarget: deps.checkLeadSwitch, switchOptions: deps.switchOptions }),
     rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory,
     rooms: deps.rooms, roomError: deps.report, claimRoomNote: (...args) => deps.roomHost?.claimNote(...args),
+    onOwnerReply: (id, info) => ownerDecisionsOf(deps.sessions)?.clear(id, { forget: info?.forget === true }),
     roomRoles: (spec, host) => deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId ?? host?.skillSessionId ?? spec.sessionId)?.roles ?? [],
+    roomNoticeSender: deps.roleNoticeSender
+      ? (spec, entry) => (deps.adapterOf ?? adapterOf)(spec.agent)?.terminal?.hookSession && spec.providerSessionId
+        ? deps.roleNoticeSender(spec.providerSessionId, entry) : entry
+      : null,
     roomTerminal: id => {
       const host = deps.sessions.get(id), found = deps.store.findTerminal(id);
       if (!found || !host?.cliActive || host.nativeStructured || host.switchPreviousHost || !host.agent) return null;
@@ -500,15 +506,35 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     emit: event => deps.send('native:event', event), changed: (id, event) => {
       if (!event) { deps.scheduleState(); return; }
       const staged = deps.sessions.get(id), source = staged?.switchPreviousHost;
+      const observeDecision = () => {
+        if (event.replay) return;
+        const decisions = ownerDecisionsOf(deps.sessions);
+        if (!decisions) return;
+        if (event.type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(event.payload?.state)) {
+          decisions.clear(id, { forget: true });
+          return;
+        }
+        if (event.type === 'item.upsert' && ['agent-message', 'plan'].includes(event.payload?.kind)
+          && event.payload.status === 'completed' && event.payload.content?.mentionsOwner === true) {
+          const project = deps.store?.findTerminal?.(id)?.project;
+          const live = deps.sessions.get(id), session = live?.switchPreviousHost || live;
+          decisions.observe(project, id, {
+            key: `native:${event.runtimeSessionId}:${event.itemId}`, at: event.occurredAtMs ?? event.receivedAtMs,
+            text: event.payload.content.text,
+            speaker: { kind: 'agent', role: 'lead', agent: event.provider, model: session?.nativeObservedModel ?? session?.agentSettings?.model ?? null },
+          });
+        }
+      };
       if (!source || source.nativeRuntimeSessionId !== event.runtimeSessionId) {
         deps.structuredEvent(id, event);
+        observeDecision();
         // The renderer needs the replacement binding now. Ordinary workspace updates are batched.
         if (event.type === 'switch.updated' && event.payload.fromAgent && ['switched', 'restored'].includes(event.payload.outcome)) deps.broadcast();
         return;
       }
       // Terminal startup owns the shell slot. A native source keeps receiving its own turn events until commit.
       deps.sessions.set(id, source);
-      try { deps.structuredEvent(id, event); }
+      try { deps.structuredEvent(id, event); observeDecision(); }
       finally { if (deps.sessions.get(id) === source) deps.sessions.set(id, staged); }
     },
     saveSession: (id, saved) => deps.store.setRestore(id, { terminal: true, codex: true, agent: saved.agent, threadId: saved.providerSessionId,

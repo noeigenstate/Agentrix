@@ -15,7 +15,8 @@ import './reading-quote.css';
 const SHOWN = 4, FLASH_MS = 1200;
 // A cell with no picture to show, and why: left out for size, gone from disk, or never kept by the record ('').
 const REASONS = new Map([[omittedPicture, '图片较大，未在此显示'], [unavailablePicture, '图片文件已不存在或无法读取'], ['', '图片未保留']]);
-const hasContent = (ask: RoundAsk) => !!ask.text.trim() || !!ask.images?.length;
+// The messages a quote has something to show of: words or pictures.
+export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!ask.text.trim() || !!ask.images?.length);
 
 // The message a quote answers, in the feed it sits in: scrolled into view and lit for a moment, so the eye finds it.
 function jumpTo(from: Element, id: string) {
@@ -56,7 +57,7 @@ function AskRow({ ask, who, many }: { ask: RoundAsk; who: string; many: boolean 
 // Each line starts with whose it is: 我 for the owner, the lead's or role's name, Agentrix 通知; a quote with any non-owner message has a dashed rule.
 // A click on the words goes back to that message; a click on a picture shows it large.
 export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]; projectId: string }) {
-  const lead = leadName(useTeam(projectId), t), items = useRef<HTMLDivElement>(null), asks = all.filter(hasContent);
+  const lead = leadName(useTeam(projectId), t), items = useRef<HTMLDivElement>(null), asks = quotedAsks(all);
   const [open, setOpen] = useState(false), [long, setLong] = useState(false);
   useLayoutEffect(() => {
     const element = items.current; if (!element || open) return;
@@ -79,12 +80,11 @@ export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]
   </div>;
 }
 
-// What goes above the latest result: the quote, the sentence its source gave for a round that did not complete, and the step a failed round ended on with
-// why, in a well where the answer would be (the conversation shows no step of its own).
-export function ResultLead({ result, projectId }: { result: LatestResult; projectId: string }) {
+// What goes above the latest result: the sentence its source gave for a round that did not complete, and the step a failed round ended on with why, in a
+// well where the answer would be (the conversation shows no step of its own). The quote heads the round's turn (ConversationDecorations.asks).
+export function ResultLead({ result }: { result: LatestResult }) {
   const step = result.failedStep;
   return <>
-    <ReplyQuote asks={result.asks} projectId={projectId} />
     {result.facts?.message && <p className="result-sub">{result.facts.message}</p>}
     {step && <p className="result-failure" role="note">{step.reason ? t('{step} 失败：{reason}', { step: step.target, reason: step.reason }) : t('{step} 失败', { step: step.target })}</p>}
   </>;

@@ -82,6 +82,7 @@ function settingsDialogFixture(t, props = {}) {
     '../agents/AgentsSettings': { AgentsSettings: empty }, './TerminalFontSettings': { TerminalFontSettings: empty },
     './UserAvatarSetting': { UserAvatarSetting: Avatar }, './ThemeSetting': { ThemeSetting: empty },
     './ProjectImagesSettings': { ProjectImagesSettings: List }, './AboutSettings': { AboutSettings: empty },
+    '../../shared/cli-names': { cliNames: () => 'Claude Code、Antigravity 和 Codex' },
   };
   mod.require = name => name === 'react' ? hooks : name === '@phosphor-icons/react' ? new Proxy({}, { get: () => empty })
     : name === '../../shared/i18n' ? { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_match, key) => values[key]), currentLanguage: () => 'zh' }
@@ -89,7 +90,7 @@ function settingsDialogFixture(t, props = {}) {
     : name === '../../shared/platform' ? { isMac: false, isLinux: false, commandShortcut: key => 'Ctrl+' + key }
     : name === '../shortcuts/shortcuts' ? { shortcut: () => 'Ctrl+Shift+V' } : components[name] || original(name);
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, filename);
-  const settings = { language: 'zh', surface: 'solid', glassTransparency: null, uiZoom: null, terminalFontWeight: 400, userAvatar: '', shortcuts: {} };
+  const settings = { language: 'zh', uiZoom: null, terminalFontWeight: 400, userAvatar: '', shortcuts: {} };
   const render = () => { cursor = 0; return mod.exports.SettingsDialog({ settings, initialSection: 'appearance', localShell: null, agents: null, updates: null, update: patch => updates.push(patch), close: empty, quit: empty, onGuide: empty, onAgents: empty, onCheckUpdate: empty, onInstallUpdate: empty, onDownloadPage: empty, projects, ...props }); };
   const find = predicate => nodes(render()).find(predicate);
   return { render, updates, List, Avatar, find,
@@ -163,7 +164,7 @@ test('interface zoom row follows the language row and offers automatic plus 80-1
 
 test('interface zoom shows the current-percent hint only for automatic zoom and defaults to 100 before a snapshot', t => {
   for (const uiZoom of [90, 150]) {
-    const explicit = settingsDialogFixture(t, { uiZoom, settings: { language: 'zh', surface: 'solid', uiZoom, userAvatar: '', shortcuts: {} } });
+    const explicit = settingsDialogFixture(t, { uiZoom, settings: { language: 'zh', uiZoom, userAvatar: '', shortcuts: {} } });
     const select = explicit.find(node => node.props.label === '界面缩放').props;
     assert.equal(select.value, String(uiZoom));
     assert.equal(select.options[0].label, '自动');

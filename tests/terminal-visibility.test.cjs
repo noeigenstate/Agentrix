@@ -150,15 +150,19 @@ test('a small card starts no CLI by itself; an expanded project starts only the 
   }
 });
 
-test('grid visibility preserves the expanded selection and plain-launch keeps its requested terminal through delayed expansion', async () => {
+test('grid visibility preserves the expanded selection and a new terminal from the lead start keeps its requested terminal through delayed expansion', async t => {
   const effects = [], terminals = [terminal('first'), terminal('chosen'), terminal('agent', { cliActive: true })];
-  let activeId = 'chosen', expanded = false, expansion;
+  let activeId = 'chosen', expanded = false, expand;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { agentrix: { addTerminal: async () => ({ ok: true, value: 'chosen' }) } };
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
     react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect: effect => effects.push(effect) },
     LeadStart: { LeadStart: () => null },
   });
   const render = focused => {
-    const tree = ProjectTerminals({ project: { id: 'p', terminals }, focused, activeId, setActiveId: id => { activeId = id; }, onExpand: () => { expansion = Promise.resolve().then(() => { expanded = true; }); } });
+    const tree = ProjectTerminals({ project: { id: 'p', terminals }, focused, activeId, setActiveId: id => { activeId = id; }, onExpand: () => { expand = () => { expanded = true; }; },
+      onAction: async promise => (await promise).value });
     effects.splice(0).forEach(effect => effect());
     return elements(tree);
   };
@@ -171,11 +175,11 @@ test('grid visibility preserves the expanded selection and plain-launch keeps it
   const start = render(false).find(node => node.props?.terminalId === 'chosen');
   assert.deepEqual([start.props.armed, start.props.projectId], [false, 'p'], 'a small card’s start waits for the owner');
   terminals[1].sessionId = 'session-chosen';
-  start.props.onOpenTerminal('chosen');
+  start.props.onNewTerminal(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(expanded, false);
   render(false);
-  assert.equal(activeId, 'chosen', 'an intervening grid render must not clear the requested plain terminal');
-  await expansion;
+  assert.equal(activeId, 'chosen', 'an intervening grid render must not clear the requested terminal');
+  expand();
   assert.equal(render(expanded).find(node => node.props?.id === 'chosen').props.focused, true);
 });
 
@@ -272,7 +276,10 @@ test('SSH shell-only cards retain hidden panes and expand through their running 
   }
 });
 
-test('an SSH lead start is told its project and terminal; only opening the plain terminal from a small card expands it', () => {
+test('an SSH lead start is told its project and terminal; only a new terminal asked for from a small card expands it', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { agentrix: { addTerminal: async () => ({ ok: true, value: 'added' }) } };
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
     react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect() {} },
     LeadStart: { LeadStart: leadStart },
@@ -284,8 +291,8 @@ test('an SSH lead start is told its project and terminal; only opening the plain
     const start = elements(tree).filter(node => node.type === leadStart).at(-1), id = focused ? 'chosen' : 'first';
     assert.deepEqual([start.props.kind, start.props.terminalId, start.props.projectId, start.props.armed], ['ssh', id, 'p', focused]);
     assert.deepEqual(calls, [], 'typing, selecting and copying in a small card never expand it');
-    start.props.onOpenTerminal(id);
-    assert.deepEqual(calls, [['active', id], ...(!focused ? ['expand'] : [])], 'opening the plain terminal does');
+    start.props.onNewTerminal(); await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [['active', 'added'], ...(!focused ? ['expand'] : [])], 'a new terminal of the owner’s does');
   }
 });
 

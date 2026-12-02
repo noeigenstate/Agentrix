@@ -59,9 +59,9 @@ function RunClock({ item, terminalId }: { item: RunItem; terminalId: string }) {
 const ENDED: Partial<Record<RunState, string>> = { running: '收到，开始处理。', done: '已完成。', failed: '执行失败。', stopped: '已停止。' };
 
 function Question({ item, terminalId }: { item: RunItem; terminalId: string }) {
-  const { text, awaiting } = item.question!.block;
+  const { block: { text, awaiting }, mentionsOwner } = item.question!;
   return <div className={`room-question is-${awaiting}`} role="note">
-    <div className="room-question-body"><Markdown text={text} /></div>
+    <div className="room-question-body"><Markdown text={text} ownerAsk={mentionsOwner} /></div>
     {awaiting === 'owner' ? <button type="button" className="button small" onClick={() => openRun(terminalId, item.runId)}>{t('去回答')}</button>
       : <span className="room-question-wait">{t('等总指挥回答')}</span>}
   </div>;
@@ -73,7 +73,7 @@ function Question({ item, terminalId }: { item: RunItem; terminalId: string }) {
 function Handback({ item, projectId, onError }: { item: RunItem } & Omit<Props, 'terminalId'>) {
   const { summary, changedFiles, checks, needsDecision } = item.handback!.block, named = useMemo(() => replyFiles(summary), [summary]);
   return <div className="room-handback">
-    {summary && <div className="room-handback-summary"><Markdown text={summary} /></div>}
+    {summary && <div className="room-handback-summary"><Markdown text={summary} ownerAsk={item.handback!.mentionsOwner} /></div>}
     {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet />}
     <p className="room-handback-facts">{t('改动 {files} 个文件', { files: changedFiles })}<Dot />
       <span className={checks.failed ? 'has-failed' : undefined}>{t('检查通过 {passed} 失败 {failed}', checks)}</span>
@@ -106,16 +106,16 @@ function RunEntry({ item, projectId, terminalId, onError }: { item: RunItem } & 
   </>;
 }
 
-// The roles' talk: "前端 问 后端 · 2 条", its questions and answers on 展开.
+// The roles' talk: "前端 问 后端 · 2 条", its questions and answers on 展开; talk that calls the owner (@主人) comes open, so its question is seen.
 function TalkEntry({ item, projectId }: { item: TalkItem; projectId: string }) {
-  const team = useTeam(projectId), [open, setOpen] = useState(false);
+  const team = useTeam(projectId), [open, setOpen] = useState(item.talks.some(talk => talk.mentionsOwner));
   const words = t('{from} 问 {to} · {count} 条', { from: nameOf(team, item.from.seatId, item.from), to: nameOf(team, item.to.seatId, item.to), count: item.talks.length });
   return <TimelineStep at={item.at} kind="agent" mark={<ChatsCircle size={16} />} showTime={false}>
     <button type="button" className="room-talk-head" aria-expanded={open} onClick={() => setOpen(!open)}>
       <span>{words}</span>{open ? <CaretUp size={12} aria-hidden="true" /> : <CaretDown size={12} aria-hidden="true" />}</button>
     {open && <ul className="room-talk-list">{item.talks.map(talk => <li key={talk.askId}>
-      <div className="room-talk-line"><b>{t('问')}</b><Markdown text={talk.question} /></div>
-      <div className="room-talk-line"><b>{t('答')}</b>{talk.answer === null ? <p className="is-quiet">{t('还没有回答')}</p> : <Markdown text={talk.answer} />}</div>
+      <div className="room-talk-line"><b>{t('问')}</b><Markdown text={talk.question} ownerAsk={talk.mentionsOwner} /></div>
+      <div className="room-talk-line"><b>{t('答')}</b>{talk.answer === null ? <p className="is-quiet">{t('还没有回答')}</p> : <Markdown text={talk.answer} ownerAsk={talk.mentionsOwner} />}</div>
     </li>)}</ul>}
   </TimelineStep>;
 }
@@ -136,7 +136,7 @@ function SayEntry({ item, projectId, onError }: { item: SayItem; projectId: stri
     <div className="reading-turn">
       {asks.length > 0 && <ReplyQuote asks={asks} projectId={projectId} />}
       <div className="reading-turn-message"><div className="reading-turn-item-body">
-        <AssistantReply entry={{ id: item.key, at: item.at ?? 0, role: 'assistant', text: item.text }} agent={agent} who={name} projectId={projectId} onError={onError} />
+        <AssistantReply entry={{ id: item.key, at: item.at ?? 0, role: 'assistant', text: item.text, ...(item.mentionsOwner ? { mentionsOwner: true } : {}) }} agent={agent} who={name} projectId={projectId} onError={onError} />
       </div></div>
     </div>
   </TimelineStep>;

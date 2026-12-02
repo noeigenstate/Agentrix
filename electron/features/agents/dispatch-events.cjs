@@ -146,6 +146,8 @@ function validDispatch(event) {
     (event.skipMeeting == null || line(event.skipMeeting, 1024));
   return event.type === 'dispatch-end' && ['exit', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission'].includes(event.reason) &&
     (event.needsDecision === undefined || typeof event.needsDecision === 'boolean') &&
+    (event.mentionsOwner === undefined || typeof event.mentionsOwner === 'boolean') &&
+    (event.ownerMentionExcerpt === undefined || typeof event.ownerMentionExcerpt === 'string' && event.ownerMentionExcerpt.length <= 300 && !/[\0\r\n]/.test(event.ownerMentionExcerpt)) &&
     (event.refused === undefined || validRefusals(event.refused)) && (event.checks === undefined || validChecks(event.checks)) &&
     (event.treeStopFailure === undefined || event.reason === 'killed' && line(event.treeStopFailure, 160)) &&
     (event.outOfScope === undefined || Array.isArray(event.outOfScope) && event.outOfScope.length <= 50 && event.outOfScope.every(file => line(file, 4096))) &&

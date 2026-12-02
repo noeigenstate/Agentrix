@@ -32,6 +32,7 @@ export function historyEntry(entry: RoomEntry, names?: TargetNames): HistoryEntr
   const agent = entry.speaker.kind === 'agent' ? entry.speaker : null, model = agent && verifiedModel(agent), generated = pictures.find(picture => picture.generated)?.generated;
   return { id: entry.id, at: entry.at ?? 0, role: agent ? 'assistant' : 'user', text, ...(pictures.length ? { images: pictures.map(picture => picture.src) } : {}),
     ...(agent && generated ? { generated: { path: generated.path, prompt: generated.prompt } } : {}), ...(model ? { model } : {}),
+    ...(agent && entry.mentionsOwner === true ? { mentionsOwner: true as const } : {}),
     ...(entry.speaker.kind === 'owner' ? { sender: { kind: 'owner' as const } } : {}), ...(omitted ? { imagesOmitted: true } : {}),
     ...(entry.speaker.kind === 'owner' && entry.targets?.length && names ? { to: names(entry.targets) } : {}) };
 }
@@ -51,7 +52,9 @@ export function segmentParts({ segment, entries, switchAfter }: RoomGroup, names
   let feed: Feed | null = null;
   for (const record of entries) {
     const entry = historyEntry(record, names), speaker = record.speaker;
-    if (!entry || speaker.kind === 'system') continue;
+    if (!entry) continue;
+    // Agentrix's notice to the agent is never drawn, but it stays in the feed as main's own message, where the answer to it may begin a round (opensRound).
+    if (speaker.kind === 'system') { feed?.entries.push({ ...entry, sender: { kind: 'system' }, internal: true }); continue; }
     if (speaker.kind === 'unconfirmed_input') { parts.push({ kind: 'unconfirmed', key: entry.id, entry }); feed = null; continue; }
     if (speaker.kind === 'owner') { feed ??= open(segment.speaker, entry.id); feed.entries.push(entry); continue; }
     // The owner's words alone do not fix who answers them: the first agent to speak takes the feed; another agent opens its own.

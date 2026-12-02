@@ -84,8 +84,9 @@ async function startSource(page, projectId, paneId) {
     const result = await window.agentrix.nativeSession.setSettings({ claudePath: 'terminal-only' });
     if (!result.ok) throw new Error(result.error);
   }, { projectId, paneId });
-  // The small card starts the orchestrator seat's CLI (Claude Code, saved above) at the owner's first click.
-  await page.locator('.lead-start').click({ position: { x: 8, y: 8 } });
+  // The small card is the conversation: the owner's first message starts the orchestrator seat's CLI (Claude Code, saved above) and goes to it.
+  const first = page.locator('.lead-start textarea');
+  await first.fill('Start the conversation'); await first.press('Enter');
   return runningClaude(page, paneId);
 }
 

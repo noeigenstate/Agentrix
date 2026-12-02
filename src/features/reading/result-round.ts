@@ -8,24 +8,43 @@ type Round = { goal: string; reply: string; written: string[] };
 function lastWhere<T>(items: readonly T[], test: (item: T) => unknown): T | undefined {
   for (let index = items.length - 1; index >= 0; index--) if (test(items[index])) return items[index];
 }
-// The last thing you asked: an answer you gave the agent's question, a message still queued and one main sent the agent on its own (`internal`: a wake-up
-// or self-check) do not start a round.
-const asked = (entry: ConversationEntry) => entry.role === 'user' && !entry.answer && !entry.queued && (entry as { internal?: boolean }).internal !== true;
+// Something asked of the agent that a round answers: an answer you gave the agent's question, a message still queued and one main sent the agent on its
+// own (`internal`: a role's or CI's notice, a wake-up) are not.
+const internal = (entry: ConversationEntry) => entry.role === 'user' && entry.internal === true;
+const asked = (entry: ConversationEntry) => entry.role === 'user' && !entry.answer && !entry.queued && !internal(entry);
+// The records carry no turn end, so an answer in words is taken as the end of the round before (a message still queued is not in the conversation yet).
+function endedBefore(entries: readonly ConversationEntry[], index: number) {
+  for (let before = index - 1; before >= 0; before--) if (!entries[before].queued) return entries[before].role === 'assistant' && !!entries[before].text;
+  return false;
+}
+// Where a round begins: at a message asked of the agent, or at one main sent on its own once the round before it has ended. One main sent while the agent
+// still worked joins that round. The main conversation, its result and the quote all split the rounds by this one rule, so an answer to a notice is never
+// drawn as part of, or quoted as the answer to, the owner's message before it.
+export const opensRound = (entries: readonly ConversationEntry[], index: number) =>
+  asked(entries[index]) || internal(entries[index]) && !entries[index].queued && endedBefore(entries, index);
 function startOf(entries: readonly ConversationEntry[]) {
-  for (let index = entries.length - 1; index >= 0; index--) if (asked(entries[index])) return index;
+  for (let index = entries.length - 1; index >= 0; index--) if (opensRound(entries, index)) return index;
   return -1;
 }
+// Whether the agent's turn is still open at the end: the newest entry is the agent's, or a message main sent that joined its round.
+export const turnOpen = (entries: readonly ConversationEntry[]) => {
+  const last = entries.length - 1;
+  return last >= 0 && (entries[last].role !== 'user' || internal(entries[last]) && !opensRound(entries, last));
+};
 // A step whose end its source could not confirm (a native session's "unknown": a lost frame, a "!" command of uncertain result) is neither done nor failed.
 // The flag is set only by that source; a failed step is a failure whatever else it says.
 export const unconfirmed = (tool?: ConversationEntry['tool']) => !!tool && !tool.failed && (tool as { unconfirmed?: boolean }).unconfirmed === true;
 export const writtenBy = (round: readonly ConversationEntry[]) => [...new Set(round.flatMap(entry => entry.tool?.done && !entry.tool.failed && !unconfirmed(entry.tool) ? entry.tool.written ?? [] : []))];
 const replyOf = (round: readonly ConversationEntry[]) => lastWhere(round, entry => entry.role === 'assistant' && entry.text);
 
+// What the round was asked: nothing for a round a message main sent began, whose words are not the owner's to show or send again.
+const requestOf = (entries: readonly ConversationEntry[], start: number) => start >= 0 && asked(entries[start]) ? entries[start].text ?? '' : '';
+
 // What the round did, from the agent's own conversation: the last thing you asked, the answer it ended on, and the
 // files its steps wrote.
 export function lastRound(entries: readonly ConversationEntry[]): Round {
   const start = startOf(entries), round = entries.slice(start + 1);
-  return { goal: start >= 0 ? entries[start].text ?? '' : '', reply: replyOf(round)?.text ?? '', written: writtenBy(round) };
+  return { goal: requestOf(entries, start), reply: replyOf(round)?.text ?? '', written: writtenBy(round) };
 }
 
 const STATE: Record<string, string> = { M: '修改', A: '新增', D: '删除', R: '重命名', C: '复制', U: '冲突', '?': '新文件' };
@@ -42,10 +61,11 @@ export type ResultFacts = { durationMs?: number | null; spend?: string; tokens?:
 // A message the round answers, as its record has it: the owner's, Agentrix's notice or a planner's (sender), with its pictures. inserted: sent while the round ran.
 export type RoundAsk = { id: string; text: string; images?: string[]; imagesOmitted?: boolean; at: number; sender?: ConversationEntry['sender']; inserted: boolean };
 // The messages since the last answer in words, oldest first: a message sent while the agent still worked joins the round it went into. Without a turn end in
-// the records, an answer in words is taken as the end of the round before, so an earlier round's message is never quoted as this one's.
+// the records, an answer in words is taken as the end of the round before, so an earlier round's message is never quoted as this one's. A round a message
+// main sent began quotes nothing.
 function asksOf(entries: readonly ConversationEntry[], start: number): RoundAsk[] {
-  const found = [start];
-  for (let index = start - 1; index >= 0 && !(entries[index].role === 'assistant' && entries[index].text); index--) if (asked(entries[index])) found.unshift(index);
+  const found: number[] = [];
+  for (let index = start; index >= 0 && !(entries[index].role === 'assistant' && entries[index].text); index--) if (asked(entries[index])) found.unshift(index);
   return found.map((index, order) => {
     const { id, text = '', images, at, sender } = entries[index], omitted = (entries[index] as { imagesOmitted?: boolean }).imagesOmitted;
     return { id, text, ...(images ? { images } : {}), ...(omitted ? { imagesOmitted: true } : {}), at, ...(sender ? { sender } : {}), inserted: order > 0 };
@@ -81,7 +101,7 @@ export function latestResult(entries: readonly ConversationEntry[], { idle, inte
   const tools = round.filter(entry => entry.tool);
   const reply = replyOf(round);
   const base = {
-    request: entries[start].text ?? '', startedAt: entries[start].at, endedAt: last.at, asks: asksOf(entries, start), reply: reply?.text ?? '', written: writtenBy(round),
+    request: requestOf(entries, start), startedAt: entries[start].at, endedAt: last.at, asks: asksOf(entries, start), reply: reply?.text ?? '', written: writtenBy(round),
     checks: tools.filter(entry => entry.tool!.kind === 'command' && entry.tool!.phrase && CHECKS.has(entry.tool!.phrase))
       .map(({ id, tool }) => ({ id, phrase: tool!.phrase!, target: tool!.target, done: tool!.done, failed: tool!.failed, ...(unconfirmed(tool) ? { unconfirmed: true } : {}) })),
     ...(facts ? { facts } : {}),

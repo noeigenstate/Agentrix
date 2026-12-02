@@ -17,6 +17,7 @@ The application shell supplies the signed worker events, project memory and send
 - `electron/features/cli-adapters/registry.cjs` and `electron/features/cli-adapters/registry.mjs` (provider and billing selection)
 - `electron/features/routing/seat-rules.mjs` and `electron/features/cli-adapters/workers.cjs` (role launch and roster choices)
 - `electron/features/native-session/validate.cjs` (image input validation)
+- `electron/features/agents/owner-mention.mjs` (owner-decision mention detection and room entry tagging)
 
 ## Invariants
 - A role reply links to proved owner delivery in its pane and supplies the lead's next input note — test: `tests/room-role-tools.test.cjs` › "a running role answers the owner through the inbox and signed outbox, with a quote and a note for the next lead turn"

@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const { agentIds } = require('../features/cli-adapters/registry.mjs');
 const { createRoomSegments, sameProvider } = require('./room-segments.cjs');
+const { annotateRoomEntry, hasOwnerMention } = require('../features/agents/owner-mention.mjs');
 
 const agents = new Set(agentIds());
 const token = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
@@ -37,23 +38,25 @@ function roomEntry(roomId, segment, id, at, turnId, speaker, provenance, blocks)
 function timelineEntry(roomId, segment, row) {
   const durableOwner = row.kind === 'owner_ask' && row.speaker_kind === 'owner' && ['ipc_send', 'hook_user_prompt'].includes(row.provenance);
   const role = row.kind === 'role_finding';
-  const system = row.kind === 'system_notice' && row.speaker_kind === 'system';
+  const system = row.is_internal === 1 || row.kind === 'system_notice' && row.speaker_kind === 'system';
   const input = row.kind === 'owner_ask' || row.kind === 'session_input' || row.kind === 'system_notice';
   const seatId = row.speaker_seat ?? (!role && !input ? segment.seatId : null);
   const speaker = input ? durableOwner ? owner : system ? systemNotice : unconfirmed
     : agentSpeaker(row.speaker_agent, seatId, segment.seatNames[seatId], row.speaker_model, role ? 'role' : 'lead', row.run_id);
   const blocks = row.body ? [{ kind: 'text', text: row.body }] : [];
   if (input && row.image_count > 0) blocks.push({ kind: 'images', items: [], omitted: true });
-  return roomEntry(roomId, segment, `record:${row.id}`, row.occurred_at, row.turn_id, speaker,
+  const entry = roomEntry(roomId, segment, `record:${row.id}`, row.occurred_at, row.turn_id, speaker,
     speaker === unconfirmed ? 'unconfirmed' : provenanceOf[row.provenance] ?? 'memory', blocks);
+  return speaker.kind === 'agent' && hasOwnerMention(row.body) ? { ...entry, mentionsOwner: true } : entry;
 }
 
 function snapshotEntry(roomId, segment, item) {
-  // A wake-up Agentrix sent is not an input of unknown origin; it is left out of the room.
-  if (item.internal === true) return null;
+  // A wake-up or notice Agentrix sent stays as an unshown system marker so the reply to it starts its own round.
   const speaker = item.actor === 'agent' ? agentSpeaker(segment.agent, segment.seatId, segment.seatName, item.model)
-    : item.actor === 'owner' ? owner : unconfirmed;
-  return roomEntry(roomId, segment, `snapshot:${item.id}`, item.at, item.turnId, speaker, item.provenance, item.blocks);
+    : item.actor === 'owner' ? owner : item.actor === 'system' || item.internal === true ? systemNotice : unconfirmed;
+  const entry = roomEntry(roomId, segment, `snapshot:${item.id}`, item.at, item.turnId, speaker, item.provenance, item.blocks);
+  return item.actor === 'agent' && (item.mentionsOwner === true || item.blocks.some(block => block.kind === 'text' && hasOwnerMention(block.text)))
+    ? { ...entry, mentionsOwner: true } : entry;
 }
 
 function mergePage(terminalId, segment, snapshot, timeline, before) {
@@ -170,7 +173,7 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     let remaining = limit, timelineAvailable = true;
     const activeRecords = active && (!cursor || start.activeBefore) ? await roomRecords(project, terminalId, active, start?.activeBefore, 101) : null;
     const activeRows = activeRecords?.rows ?? [];
-    const activeEntries = activeRows.slice(0, 100).map(row => row.entry).reverse();
+    const activeEntries = activeRows.slice(0, 100).map(row => annotateRoomEntry(row.entry)).reverse();
     const activeBefore = activeRows.length > 100 ? { at: activeRows[99].at, seq: activeRows[99].seq } : null;
     if (activeRecords) timelineAvailable &&= activeRecords.available === true;
     for (; !activeBefore && index >= 0 && remaining > 0; index--, before = null) {
@@ -184,7 +187,8 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
       const current = historyScope(projectId, terminalId);
       if (current.project !== project || room.revision !== revision || (current.active?.id ?? null) !== activeId) throw new Error('房间历史已变化，请刷新后重试。');
       timelineAvailable &&= timeline.available && records?.available === true;
-      const items = mergePage(terminalId, segment, snapshot, timeline, before).concat(records?.rows ?? []).sort((a, b) => order(b, a));
+      const items = mergePage(terminalId, segment, snapshot, timeline, before)
+        .concat((records?.rows ?? []).map(row => ({ ...row, entry: annotateRoomEntry(row.entry) }))).sort((a, b) => order(b, a));
       const chosen = items.slice(0, remaining);
       const next = room.segments[index + 1] ?? active;
       groups.unshift({ segment: publicSegment(segment), entries: chosen.map(item => item.entry).reverse(),

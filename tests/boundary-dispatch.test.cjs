@@ -160,9 +160,11 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   assert.equal(carried['features/agy-acp/index.cjs'], read('electron/features/agy-acp/index.cjs'));
   assert.equal(carried['features/agy-acp/usage-reader.cjs'], read('electron/features/agy-acp/usage-reader.cjs'));
   assert.equal(carried['features/agents/role-definition.cjs'], read('electron/features/agents/role-definition.cjs'));
+  assert.equal(carried['features/agents/owner-mention.cjs'],
+    read('electron/features/agents/owner-mention.mjs').replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;'));
   assert.ok(count <= limit('DISPATCH_MODULE_COUNT') * 0.75, `${count} runtime modules leave under 25% of DISPATCH_MODULE_COUNT`);
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
-  assert.ok(count === 58, `SSH carries ${count} runtime modules; expected 58`);
+  assert.ok(count === 59, `SSH carries ${count} runtime modules; expected 59`);
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);

@@ -9,6 +9,7 @@ import { beginScreenPaste, bindApproval, readScreen, useScreen } from '../termin
 import { parseAgentScreen, waitingTitle } from '../agents/agent-screen';
 import { hasImageLabel, inputImageLabels, isPasteSummary, screenAgent, screenLabel, screenOf, signInScreen, unverifiedScreenCommand } from '../cli-screens/index.ts';
 import { autoTrusted } from '../terminal/folder-trust.ts';
+import { takeFirstMessage } from '../../shared/first-message.ts';
 import { cliDialogShown, cliInputAvailable, cliInputDraft, isAtPrompt, isCliWorking } from './cli-panel';
 import { readingState, nextCliState, type CliState } from './reading-state.ts';
 import { cliReady, dismissDialog, endDialog, observeDialog, rearmDialog, rememberReady, startDialog } from './reading-ready';
@@ -46,9 +47,9 @@ import { isTypedCommand, matchesPrompt, normalizePrompt, pendingPromptCards, rec
 import { usePendingPrompts } from './usePendingPrompts';
 import { PendingPromptEntries, UserImages } from './PendingPromptEntries';
 import { TimelineStep } from './Timeline';
-import { ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
+import { OwnerDecisionLine, ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
 import { ResultLead } from './ReplyQuote';
-import { latestResult } from './result-round';
+import { latestResult, turnOpen } from './result-round';
 import { AgentCommandRun } from './AgentCommandRun';
 import { QuoteChip } from './ReadingQuote';
 import { quoteExcerpt, withQuote, type MessageQuote } from './message-quote';
@@ -799,7 +800,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     restoreQuote();
     if (own && !input.current?.value) edit(words);
     pictureNotSent();
-    void native.clearInput(() => ownsSend(owner) && !choiceVisible.current);
+    void native.clearInput(() => ownsSend(owner) && !choiceVisible.current, undefined, undefined, true);
   };
   const pasteAndSubmit = async (message: MessageSend, readyInput: () => Delivery, pendingId: string | null, restoreQuote: () => void) => {
     const { text, words, own, owner, automatic, place, pictureSend, uploads, carried, mark, remember } = message;
@@ -934,6 +935,12 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
         : messages.map(message => message.id === head.id ? { ...message, uncertain: attempt.resuming || sent !== false } : message));
     });
   };
+  // The owner's first message, written in the pane before its CLI ran (src/shared/first-message.ts), waits in this conversation's outbox and goes
+  // as any held message does, once the CLI's input is there.
+  useEffect(() => {
+    const first = terminal.sessionId ? takeFirstMessage(terminal.id) : null;
+    if (first) hold(first.text, false);
+  }, [terminal.id, terminal.sessionId]); // eslint-disable-line react-hooks/exhaustive-deps -- taken once per conversation
   useEffect(() => { drainOutbox.current(); });
   // A command another part of the window sends this agent (the activity pane's limit reset) goes as one typed here
   // would, its popup showing what the agent answers.
@@ -1023,7 +1030,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (!item) return;
     event.preventDefault();
     if (sending.current || inputBlocked) return;
-    if (!terminal.cliActive || !terminal.sessionId) { onError(t('启动 Codex 或 Claude Code 后才能粘贴图片。')); return; }
+    if (!terminal.cliActive || !terminal.sessionId) { onError(t('助手启动后才能粘贴图片。')); return; }
     const file = item.getAsFile();
     if (!file) return;
     if (file.size > 25 * 1024 * 1024) { onError(t('图片太大（超过 25 MB），请压缩后再粘贴。')); return; }
@@ -1109,6 +1116,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     // A role call names its role and task here as in the feed (a wait or stop names only the run, which earlier calls told).
     : shownWorking ? <WorkingLine key={terminal.sessionId} agent={kind}
       label={terminal.action ? <StepLabel tool={terminal.action} projectId={projectId} steps={steps} /> : t('正在思考')} />
+    // A message that calls the owner (@主人) and has no answer yet; the box stays open for the answer.
+    : terminal.awaitingDecision ? <OwnerDecisionLine projectId={projectId} decision={terminal.awaitingDecision ?? null} />
     : null;
   // The latest round once it has ended gets its status above the result and its actions under it; nothing while the agent
   // works or waits, and nothing for earlier rounds.
@@ -1129,8 +1138,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     <ResultActions result={result} projectId={projectId} canSend={!inputBlocked && !!terminal.sessionId} onContinue={continueWith} onRetry={() => void send(result.request, false)}
       onShowTerminal={openTerminal} onError={onError} />
   </>;
-  const lastEntry = roundEntries.at(-1);
-  const statusInTurn = !!lastEntry && lastEntry.role !== 'user' && pending.every(queued);
+  const statusInTurn = turnOpen(roundEntries) && pending.every(queued);
   const unplacedRoute = failedRoute && !tail.visible.some(block => block.kind === 'message' && notices.get(block.entry.id) === failedRoute.notice);
   const routeWait = pendingRoute && !failedRoute && <p className="reading-status reading-routing-notice" role="status">{pendingRoutingWords(pendingRoute, t)}</p>;
   const shownPrompts = cards.prompts.filter(prompt => !prompt.undelivered || !undeliveredDismissed(prompt.id) && !outbox.some(message => message.retryOf === prompt.id));
@@ -1148,7 +1156,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     {tail.hasEarlier && <button type="button" className="text-button reading-earlier" disabled={historyPage.loading} onClick={() => void tail.showEarlier()}>{historyPage.paged ? t('显示更早的对话') : t('显示更早的对话（{count}）', { count: tail.earlier })}</button>}
     {historyPage.error && <p role="status">{t(historyPage.error)}</p>}</>;
   const body = <ConversationDecorations.Provider value={{ start: tail.earlier, hasEarlier: earlier, status: statusInTurn ? status : null, running: shownWorking, anchor: result?.anchor,
-    ended: resultStatus, beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions, notices,
+    ended: resultStatus, asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions, notices,
     quote: { disabled: inputBlocked ? t('输入框暂时不可用，等它可用后再引用') : null, pick: quoteMessage },
     frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: beforeFeed } }}>
       <ConversationFeed entries={terminal.agentCommand ? [] : entries} agent={kind} projectId={projectId} live={!settled} inserts={inserts} onError={onError}

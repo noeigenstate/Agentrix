@@ -1,3 +1,4 @@
+import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -175,7 +176,7 @@ async function launch() {
   await page.waitForSelector('.project-panel');
   // Record spoken completion notices instead of playing them aloud during the test.
   await page.evaluate(() => { window.spokenNotices = []; window.speechSynthesis.speak = utterance => { window.spokenNotices.push({ text: utterance.text, lang: utterance.lang, voice: utterance.voice?.name || null }); setTimeout(() => utterance.onend?.(), 0); }; });
-  await page.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, await firstProjectId(page));
   await waitFor(async () => (await state()).shellReady, 'shell ready');
   bootstrap = await terminalBootstrap(dataDir, (await state()).terminals[0].id);
   // The agent is started by typing it at the prompt, as a user does: the wrapper runs the stand-in with Claude Code's hooks.
@@ -285,6 +286,8 @@ try {
   await waitFor(async () => /\.png/.test((await typed()).slice(typedBeforeSend)), 'Send pastes the picture path into the stand-in Claude Code');
   const notSent = page.locator('.error-toast');
   await waitFor(async () => (await notSent.count()) > 0 && (await notSent.innerText()).includes('图片没有交给'), 'an unconfirmed picture send keeps the picture');
+  // The stand-in took the path without drawing it. The send still clears it (Ctrl+U), or it would lead the next prompt.
+  await waitFor(async () => /\.png[^]*\x15/.test((await typed()).slice(typedBeforeSend)), 'the stopped send clears the path it pasted');
   await notSent.getByRole('button', { name: '关闭提示', exact: true }).click();
   assert.ok((await attachments.innerText()).includes('已附加 1 张图片'), 'the picture waits for the next send');
   const keysBeforeRemove = (await receivedKeys()).length;
@@ -302,7 +305,7 @@ try {
   await checkRoutingKey(page, key);
   await checkPaneWindowSizes(pane);
   await page.getByRole('button', { name: '隐藏活动栏', exact: true }).click(); await waitFor(async () => !await pane.count(), 'activity pane can be hidden');
-  await page.getByRole('button', { name: '显示活动栏：它正在做什么', exact: true }).click(); await pane.waitFor();
+  await page.getByRole('button', { name: '显示活动栏：用量与模型路由', exact: true }).click(); await pane.waitFor();
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.screenshot({ path: path.join(output, 'parent-running.png') });
   // The agent's own record confirms it took up this prompt in the current round.

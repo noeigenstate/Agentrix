@@ -18,6 +18,7 @@ The owner chose this format on 2026-11-15 after comparing five formats rendered 
 ## Rules shared with every format
 - Use no internal codes: no lane letters, round or wave numbers, worker nicknames or module jargon. Write the plain description instead, such as "the automatic Codex search".
 - Omit file paths, file lists, test filenames, commands, function/variable/interface names, code blocks, and JSON from the reply body (except local image, webpage, or video paths meant for the owner to preview). Put handoff locating details in `finish_role.findings` instead.
+- When something needs the owner's decision, put it in a separate paragraph starting with `@主人` (or `@Owner` in English), stating what to decide, the options, your recommendation, and why; do not `@` when no owner decision is needed.
 - Avoid jargon like "boundary", "contract", "invariant", or "interface"; say it plainly (such as "what this role may change" or "the agreed data format").
 - Say what happens in everyday words; do not coin names for things. The owner (2026-11-25, after replies used "权限回归", "钩子" and "门控" without explanation): "请解释直白，不允许每次自己造专有名词". Write "the permission dialog Agentrix should answer by itself now pops up and the role waits" instead of "permission regression". A real product or tool name the owner already uses (Claude Code, SSH) is fine; any other technical word is explained in the same sentence the first time.
 - Use no bold for labels. Bold is allowed only for something the owner must do.

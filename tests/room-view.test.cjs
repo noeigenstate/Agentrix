@@ -157,6 +157,17 @@ test('the history speaks as the live conversation does: the lead by role and mod
   assert.doesNotMatch(html, /result-block|<button/, 'no result card and no action');
 });
 
+test('the answer to Agentrix’s notice is a message of its own in the history: its own name line, and the notice is never drawn', () => {
+  team = lead;
+  const notice = record('n1', 3, { kind: 'system', source: 'notice' }, [text('[Agentrix] Role run r1 has ended.')]);
+  const recorded = [record('u1', 1, owner, [text('发布了吗')]), record('a1', 2, fable, [text('还没发布')]), notice, record('a2', 4, fable, [text('通知都处理过了')])];
+  const [feed] = entries.segmentParts(group(recorded));
+  assert.deepEqual(feed.entries.map(entry => [entry.id, !!entry.internal]), [['u1', false], ['a1', false], ['n1', true], ['a2', false]], 'one feed, the notice in it as main’s own');
+  const html = groups({ groups: [group(recorded)] });
+  assert.deepEqual(heads(html).map(head => head.name), ['你', '总指挥', '总指挥'], 'two answers, two name lines');
+  assert.doesNotMatch(html, /Role run r1/);
+});
+
 test('a reply with a picture keeps it, and an owner’s left-out picture says so', () => {
   team = lead;
   const html = groups({ groups: [group([record('u1', 1, owner, [text('draw'), { kind: 'images', items: [], omitted: true }]),

@@ -7,7 +7,7 @@ function conversationView(overrides = {}, hooks = {}) {
     './action-text': {}, './file-popup.ts': {}, './delivery.ts': require('../../src/features/home/delivery.ts'),
     './Markdown': { Markdown: () => null }, './PathText': {}, './useReadingPaths': {},
     './reply-links.ts': {}, './reading-paths': {}, './PendingPromptEntries': {}, './MessageMenu': {}, './Timeline': {},
-    './ResultCard': {}, './result-round': {}, './FileCards': {}, './reply-files': require('../../src/features/reading/reply-files.ts'),
+    './ResultCard': {}, './result-round': {}, './ReplyQuote': {}, './FileCards': {}, './reply-files': require('../../src/features/reading/reply-files.ts'),
     './useVisibleTail': {}, './useSeatNames.ts': { useSeatNames: () => new Map(), useTeam: () => ({ names: new Map(), conductor: false, lead: null }) }, ...overrides,
   }, hooks);
 }

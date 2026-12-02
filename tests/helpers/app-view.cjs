@@ -26,7 +26,7 @@ function appView(t, { project = { id: 'p', name: 'Fixture', terminals: [] }, bri
     './terminal-popup': { pruneReadingCli: noop }, './reading-mode': {},
     './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId: project.id, focus: noop }) },
     './useWorkspaceAppearance': { useWorkspaceAppearance: noop }, './VoiceButton': { VoiceOverlay: noop },
-    './i18n': { t: text => text, applyLanguage: noop }, './platform': {}, './shortcuts': { applyShortcuts: noop, shortcut: noop },
+    './i18n': { t: text => text, applyLanguage: noop }, './cli-names': { cliNames: () => 'Claude Code、Antigravity 或 Codex' }, './platform': {}, './shortcuts': { applyShortcuts: noop, shortcut: noop },
     './grid-navigation': { gridColumns: () => 1 }, './voice-input': {}, './UsageGuide': {}, './GuideTour': {},
     './AppMenu': { AppMenu: noop }, './native-style': { useNativeTitlebarStyle: noop }, './IconButton': { IconButton: noop },
     './file-popup': { usePopup: noop }, './ProjectPanel': { ProjectPanel: noop },

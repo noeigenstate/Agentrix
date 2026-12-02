@@ -87,6 +87,9 @@
 /* The agent's answer: plain text on the page, no card; the spacing, the weight and the node on the rail set it apart. It keeps the 16px the card's text began at, so the column
    holds its left edge. Pictures and cards it names sit under it. */
 .reading-assistant { padding: 0 16px 0 var(--turn-pad); color: var(--flow-ink); }
+/* What the agent said on the way to a round's answer is told apart at a glance: in the secondary ink, its answer in the primary. */
+.reading-assistant.is-progress { color: var(--flow-muted); }
+.reading-assistant.is-progress .reading-markdown :is(strong, a) { color: inherit; }
 .reading-assistant .reading-markdown > :first-child { margin-top: 0; }
 .reading-assistant > :not(:first-child) { margin-top: 12px; }
 /* What a turn's steps wrote (documents, pages, videos), on the answer's edge: part of the answer in the main conversation, which shows no step. */

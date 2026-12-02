@@ -17,14 +17,15 @@ export type LiveEntry = Omit<RoomEntry, 'blocks'> & { blocks: ReadonlyArray<Room
 export type RoomEntriesPacket = { projectId: string; terminalId: string; entries: LiveEntry[] };
 
 type Of<K extends LiveBlock['kind']> = Extract<LiveBlock, { kind: K }>;
-type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeaker | null; at: number | null };
+// mentionsOwner: main marked the entry as calling the owner (@主人); the view marks that paragraph.
+type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeaker | null; at: number | null; mentionsOwner: boolean };
 // others: the role's other runs in progress, drawn on this one item; current: the newest item in progress, the one a small card shows.
 export type RunItem = { kind: 'run'; key: string; at: number | null; runId: string; seat: string | null; dispatch: Of<'dispatch'> | null; lead: RoomAgentSpeaker | null;
   question: Said<'role-question'> | null; handback: Said<'handback'> | null; speaker: RoomAgentSpeaker | null; others: number; current: boolean };
-export type TalkItem = { kind: 'talk'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker; talks: Of<'role-talk'>[] };
+export type TalkItem = { kind: 'talk'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker; talks: Array<Of<'role-talk'> & { mentionsOwner: boolean }> };
 // to: the seats the owner's message went to (null for a run main named whose seat is not in the room's entries); images and imagesOmitted as the record keeps them.
 export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null;
-  to: Array<string | null>; images: string[]; imagesOmitted: boolean };
+  to: Array<string | null>; images: string[]; imagesOmitted: boolean; mentionsOwner: boolean };
 export type LiveItem = RunItem | TalkItem | SayItem;
 
 export const paneKey = (projectId: string, terminalId: string) => JSON.stringify([projectId, terminalId]);
@@ -64,8 +65,9 @@ function runItems(entries: readonly LiveEntry[]): RunItem[] {
     // The role sent answers from the start in its own name; its own question or handback, when it speaks, names it after that.
     if (block.kind === 'dispatch') { run.dispatch = block; run.lead = speaker; run.seat = block.seat; run.speaker ??= block.speaker ?? null; continue; }
     run.speaker = speaker ?? run.speaker; run.seat ??= speaker?.seatId ?? null;
-    if (block.kind === 'handback') run.handback = { block, speaker, at: entry.at };
-    else if (!run.question || (entry.at ?? 0) >= (run.question.at ?? 0)) run.question = { block, speaker, at: entry.at };
+    const said = { speaker, at: entry.at, mentionsOwner: entry.mentionsOwner === true };
+    if (block.kind === 'handback') run.handback = { block, ...said };
+    else if (!run.question || (entry.at ?? 0) >= (run.question.at ?? 0)) run.question = { block, ...said };
   }
   for (const run of runs.values()) if (run.handback || run.dispatch && run.dispatch.state !== 'waiting') run.question = null;
   return [...runs.values()];
@@ -97,8 +99,9 @@ function talkItems(entries: readonly LiveEntry[]): TalkItem[] {
     const block = liveBlock(entry);
     if (block?.kind !== 'role-talk') continue;
     const last = items.at(-1), pair = (item: TalkItem) => item.from.seatId === block.from.seatId && item.to.seatId === block.to.seatId;
-    if (last && pair(last)) last.talks.push(block);
-    else items.push({ kind: 'talk', key: `talk:${block.askId}`, at: entry.at, from: block.from, to: block.to, talks: [block] });
+    const talk = { ...block, mentionsOwner: entry.mentionsOwner === true };
+    if (last && pair(last)) last.talks.push(talk);
+    else items.push({ kind: 'talk', key: `talk:${block.askId}`, at: entry.at, from: block.from, to: block.to, talks: [talk] });
   }
   return items;
 }
@@ -113,7 +116,7 @@ function sayItems(entries: readonly LiveEntry[]): SayItem[] {
     if (!text && !pictures.length && !imagesOmitted || liveBlock(entry) || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
     const replyTo = entry.replyTo ? { ...entry.replyTo, at: at.get(entry.replyTo.entryId) ?? entry.at } : null;
     const to = (entry.targets ?? []).map(target => 'seat' in target ? target.seat : seats.get(target.runId) ?? null);
-    return [{ kind: 'say' as const, key: entry.id, at: entry.at, speaker, text, replyTo, to, images: pictures, imagesOmitted }];
+    return [{ kind: 'say' as const, key: entry.id, at: entry.at, speaker, text, replyTo, to, images: pictures, imagesOmitted, mentionsOwner: speaker.kind === 'agent' && entry.mentionsOwner === true }];
   });
 }
 

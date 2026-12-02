@@ -1,3 +1,4 @@
+import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 import './clipboard-guard.mjs';
 // macOS desktop check: the app starts a Bash (the default) or zsh terminal through the integration, runs a command,
 // keeps macOS window buttons, copies terminal text with ⌘C, and hands a typed codex to native mode: the host starts the
@@ -58,7 +59,7 @@ try {
   assert.deepEqual(await application.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map(item => item.label)), ['Agentrix'], 'the menu bar');
   await page.locator('.titlebar').screenshot({ path: path.join(output, 'titlebar.png') });
 
-  await page.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, await firstProjectId(page));
   await waitFor(async () => { const value = await state(); return value.terminals[0].status === 'shell' && value.terminals[0].shellReady && value.codexAvailable === true; }, `${shellName} reports its prompt with codex available`);
   assert.equal((await state()).terminals[0].shell, shellName);
   const terminal = page.locator('.project-panel .xterm');

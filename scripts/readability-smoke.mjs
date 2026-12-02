@@ -1,3 +1,4 @@
+import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -13,7 +14,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), r
 const { desktopGlassKind } = require('../electron/desktop-glass.cjs');
 const backend = desktopGlassKind(), output = await testRun('readability'), profile = path.join(output, 'profile'), project = path.join(output, 'project');
 await fs.mkdir(profile); await fs.mkdir(project);
-await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [{ id: 'readability', name: '字体对照', path: project, kind: 'local', restore: { terminal: false, codex: false } }], settings: { language: 'zh', surface: 'glass', glassBackground: backend ? 'desktop' : 'theme', glassTransparency: 0, fontSize: 16, terminalFontWeight: 400, terminalRenderer: 'gpu', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false } }));
+await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [{ id: 'readability', name: '字体对照', path: project, kind: 'local', restore: { terminal: false, codex: false } }], settings: { language: 'zh', surface: 'glass', glassBackground: backend ? 'desktop' : 'theme', fontSize: 16, terminalFontWeight: 400, terminalRenderer: 'gpu', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false } }));
 const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(profile), 'codex-home-')) }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
 let app, page; const errors = [], results = { backend, fonts: [], checks: [] };
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
@@ -50,7 +51,7 @@ async function capture(name) {
 }
 try {
   await launch();
-  await page.getByRole('button', { name: '只打开终端', exact: true }).click(); await waitFor(async () => (await state()).projects[0].shellReady, 'real shell');
+  await openPlainTerminal(page, await firstProjectId(page)); await waitFor(async () => (await state()).projects[0].shellReady, 'real shell');
   const session = (await state()).projects[0].sessionId;
   const marker = path.join(output, 'sample.done').replaceAll("'", "''");
   await write("Clear-Host; Write-Host 'AGENTRIX / Readability'; Write-Host ''; Write-Host '这是正文与代码：清晰、明显、稳定。中文字体和 English 0123456789'; Write-Host 'const needsAttention = unread || waitingForInput;'; Write-Host 'ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz'; Write-Host ''; Write-Host '普通文字保持不透明，背景透明度独立调节。'; [System.IO.File]::WriteAllText('" + marker + "', 'done')\r");
@@ -64,10 +65,7 @@ try {
     await page.locator('.xterm').evaluate(node => node.classList.add('enable-mouse-events')); assert.equal(await page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor), 'default');
     await page.locator('.xterm').evaluate(node => { node.classList.remove('enable-mouse-events'); node.classList.add('xterm-cursor-pointer'); }); assert.equal(await page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor), 'pointer');
     await page.locator('.xterm').evaluate(node => node.classList.remove('xterm-cursor-pointer'));
-    await page.evaluate(() => window.agentrix.settings({ surface: 'solid' })); await page.waitForFunction(() => document.documentElement.dataset.surface === 'solid');
-    assert.ok((await page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor)).includes('data:image/svg+xml'), 'native window keeps its color cursor while showing solid surfaces');
-    await page.evaluate(() => window.agentrix.settings({ surface: 'glass', glassBackground: 'desktop' })); await page.waitForFunction(() => document.documentElement.dataset.surface === 'desktop-glass');
-    results.checks.push('opaque outlined cursor bitmap retained through surface changes; terminal mouse protocol and links retain original cursors');
+    results.checks.push('opaque outlined cursor bitmap; terminal mouse protocol and links retain original cursors');
   }
   console.log('cursor verified'); await app.evaluate(() => { readabilityWindow.setAlwaysOnTop(true); readabilityWindow.showInactive(); });
   for (const renderer of ['gpu', 'dom']) {
@@ -124,25 +122,21 @@ try {
   const latinInput = page.getByLabel('终端西文字体', { exact: true }), chineseInput = page.getByLabel('终端中文字体', { exact: true });
   await latinInput.fill('Consolas'); await latinInput.press('Enter'); await chineseInput.fill('Noto Sans SC'); await chineseInput.press('Enter');
   await page.waitForFunction(() => document.documentElement.dataset.terminalFontFamily.startsWith("'Consolas'") && document.documentElement.dataset.terminalFontFamily.includes("'Noto Sans SC'"));
-  await page.getByText('0% 不透明 · 100% 最透明', { exact: true }).waitFor();
-  for (const value of [0, 100, 25]) {
-    await page.getByRole('slider', { name: '背景透明度', exact: true }).fill(String(value));
-    await page.waitForFunction(value => document.documentElement.style.getPropertyValue('--glass-alpha') === String(1 - value / 100), value);
-    assert.equal(await page.locator('.project-panel').evaluate(node => getComputedStyle(node).opacity), '1');
-  }
+  assert.equal(await page.getByRole('slider', { name: '背景透明度', exact: true }).count(), 0, 'the opaque page offers no transparency slider');
+  assert.equal(await page.locator('.project-panel').evaluate(node => getComputedStyle(node).opacity), '1');
   await page.getByRole('button', { name: '关闭设置', exact: true }).click(); assert.equal((await state()).projects[0].sessionId, session);
   assert.ok((await page.evaluate(() => window.agentrix.attachTerminal('readability'))).value.data.includes('READABILITY_UNSENT_DRAFT'));
   const host = await page.locator('.xterm').elementHandle(); await page.evaluate(() => window.agentrix.settings({ terminalFontWeight: 500 })); await page.waitForFunction(() => document.documentElement.dataset.terminalWeight === '500');
   assert.ok(await host.evaluate(node => node.isConnected), 'weight change must preserve the terminal host');
   await page.evaluate(() => window.agentrix.settings({ terminalFontWeight: 600 })); await write('\x03');
-  results.checks.push('GPU/DOM weight 400/500/600 actual raster and standard restoration; live setting preserves session, host and unsent draft; 0 opaque/100 transparent; content opacity stays 1');
+  results.checks.push('GPU/DOM weight 400/500/600 actual raster and standard restoration; live setting preserves session, host and unsent draft; content opacity stays 1');
   await app.close(); app = null; await launch();
-  assert.equal((await state()).settings.terminalFontFamily, 'Consolas'); assert.equal((await state()).settings.terminalCjkFontFamily, 'Noto Sans SC'); assert.equal((await state()).settings.terminalFontWeight, 600); assert.equal((await state()).settings.glassTransparency, 25); await page.waitForFunction(() => document.documentElement.dataset.terminalWeight === '600');
-  results.checks.push('font families, weight and transparency persist on restart');
+  assert.equal((await state()).settings.terminalFontFamily, 'Consolas'); assert.equal((await state()).settings.terminalCjkFontFamily, 'Noto Sans SC'); assert.equal((await state()).settings.terminalFontWeight, 600); await page.waitForFunction(() => document.documentElement.dataset.terminalWeight === '600');
+  results.checks.push('font families and weight persist on restart');
   if (backend === 'windows-compat') {
     await page.evaluate(() => window.agentrix.settings({ surface: 'glass', glassBackground: 'theme' })); await app.close(); app = null; await launch();
     assert.equal((await state()).desktopGlass.active, false);
-    await page.getByRole('button', { name: '只打开终端', exact: true }).click(); await waitFor(async () => (await state()).projects[0].shellReady, 'ordinary window shell');
+    await openPlainTerminal(page, await firstProjectId(page)); await waitFor(async () => (await state()).projects[0].shellReady, 'ordinary window shell');
     assert.equal(await page.locator('.xterm').evaluate(node => getComputedStyle(node).cursor), 'text');
     results.checks.push('ordinary windows keep the stock system text cursor');
   }

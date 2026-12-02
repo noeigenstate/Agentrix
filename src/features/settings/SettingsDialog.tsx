@@ -6,6 +6,7 @@ import {
 import type { AgentsState, AppUpdateState, Project, Settings, Workspace } from '../../shared/types';
 import { VoiceModelSetting } from '../voice/VoiceButton';
 import { currentLanguage, t } from '../../shared/i18n';
+import { cliNames } from '../../shared/cli-names';
 import { shortcut } from '../shortcuts/shortcuts';
 import { ShortcutSettings } from '../shortcuts/ShortcutSettings';
 import { AgentsSettings } from '../agents/AgentsSettings';
@@ -19,9 +20,9 @@ import { ProjectImagesSettings } from './ProjectImagesSettings';
 import { AboutSettings } from './AboutSettings';
 import { steps as ZOOM_STEPS } from '../../../electron/window-zoom.json';
 
-export function SettingsDialog({ settings, projects = [], projectId, desktopGlass, uiZoom, localShell, agents, onAgents, initialSection, focusOnOpen = false, updates, onCheckUpdate, onInstallUpdate, onDownloadPage, onGuide, close, update, quit }: {
+export function SettingsDialog({ settings, projects = [], projectId, uiZoom, localShell, agents, onAgents, initialSection, focusOnOpen = false, updates, onCheckUpdate, onInstallUpdate, onDownloadPage, onGuide, close, update, quit }: {
   localShell: Workspace['localShell']; agents: AgentsState | null; onAgents: (state: AgentsState) => void; initialSection: string; focusOnOpen?: boolean;
-  projects?: Project[]; projectId?: string; desktopGlass?: Workspace['desktopGlass']; uiZoom?: Workspace['uiZoom']; settings: Settings; close: () => void; update: (patch: Partial<Settings>) => void; quit: () => void; onGuide: () => void;
+  projects?: Project[]; projectId?: string; uiZoom?: Workspace['uiZoom']; settings: Settings; close: () => void; update: (patch: Partial<Settings>) => void; quit: () => void; onGuide: () => void;
   updates: AppUpdateState | null; onCheckUpdate: () => void; onInstallUpdate: () => void; onDownloadPage: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -30,10 +31,10 @@ export function SettingsDialog({ settings, projects = [], projectId, desktopGlas
   const [projectImages, setProjectImages] = useState(false);
   // One category at a time: the sidebar chooses it and the pane beside it shows only that category.
   const sections = [
-    { id: 'appearance', title: t('外观'), hint: t('主题、语言、材质与动画'), icon: <Palette size={17} /> },
+    { id: 'appearance', title: t('外观'), hint: t('主题、语言、缩放与动画'), icon: <Palette size={17} /> },
     { id: 'notifications', title: t('提醒'), hint: t('系统通知与提示音'), icon: <Bell size={17} /> },
     { id: 'terminal', title: t('终端与编辑'), hint: t('终端、会话恢复与编辑器'), icon: <TerminalIcon size={17} /> },
-    { id: 'agents', title: t('编码助手'), hint: t('Codex 与 Claude Code'), icon: <Robot size={17} /> },
+    { id: 'agents', title: t('编码助手'), hint: cliNames('and'), icon: <Robot size={17} /> },
     { id: 'runtime', title: t('运行方式'), hint: t('Claude 的 API key 与原生模式'), icon: <Cpu size={17} /> },
     { id: 'shortcuts', title: t('键盘快捷键'), hint: t('查看和修改快捷键'), icon: <Keyboard size={17} /> },
     { id: 'about', title: t('更新与关于'), hint: t('版本信息、应用更新与相关资源'), icon: <Info size={17} /> },
@@ -68,15 +69,10 @@ export function SettingsDialog({ settings, projects = [], projectId, desktopGlas
       <label className="setting-row"><span><MagnifyingGlassPlus size={19} /><span><b>{t('界面缩放')}</b><small>{t('界面和文字按同一比例缩放；自动：按当前显示器调整')}</small></span></span><Select label={t('界面缩放')} value={settings.uiZoom === null ? 'auto' : String(settings.uiZoom)} onChange={value => update({ uiZoom: value === 'auto' ? null : Number(value) })} options={[{ value: 'auto', label: settings.uiZoom === null ? t('自动（当前 {n}%）', { n: uiZoom ?? 100 }) : t('自动') }, ...ZOOM_STEPS.map(step => ({ value: String(step), label: `${step}%` }))]} /></label>
       <UserAvatarSetting avatar={settings.userAvatar} update={userAvatar => update({ userAvatar })} />
       <div className="setting-row" data-project-images-setting><span><ImageSquare size={19} /><span><b>{t('项目缩略图')}</b><small>{t('自动选择、固定图片与原有编号')}</small></span></span><button type="button" className="button secondary" data-project-images-open onClick={() => { setProjectImages(true); pane.current?.scrollTo({ top: 0 }); }}>{t('管理…')}</button></div>
-      <label className="setting-row"><span><Monitor size={19} /><span><b>{t('界面材质')}</b><small>{t('实色：面板不透明，文字用 ClearType 渲染，最锐利，也更省显卡；玻璃：透出壁纸')}</small></span></span><Select label={t('界面材质')} value={settings.surface} onChange={value => update({ surface: value as Settings['surface'] })} options={[{ value: 'glass', label: t('液态玻璃') }, { value: 'solid', label: t('实色（更清晰）') }]} /></label>
-      {settings.surface === 'glass' && <label className="setting-row"><span><Monitor size={19} /><span><b>{t('玻璃背景')}</b><small>{t('主题背景使用应用内壁纸；桌面背景模糊窗口背后的内容')}</small></span></span><Select label={t('玻璃背景')} value={settings.glassBackground} onChange={value => update({ glassBackground: value as Settings['glassBackground'] })} options={[{ value: 'theme', label: t('主题背景') }, { value: 'desktop', label: t('桌面背景'), disabled: !desktopGlass?.supported }]} /></label>}
-      {settings.surface === 'glass' && settings.glassBackground === 'desktop' && <p className="settings-note">{t(desktopGlass?.restart ? '重新打开应用后启用桌面磨玻璃；切换设置不会中断当前会话。' : desktopGlass?.active ? '窗口背后的内容由系统模糊；每个面板只叠加可调的透明底色。' : '系统磨玻璃暂不可用，继续使用应用内背景。')}{desktopGlass?.compatibility && <> {t('此系统的实验材质支持最大化，暂不支持系统全屏。')}</>}</p>}
-      <label className="setting-row"><span><Monitor size={19} /><span><b>{t('玻璃透明度')}</b><small>{t('越高越通透；只影响背景，文字保持清晰')}</small></span></span><Select label={t('玻璃透明度模式')} value={settings.glassTransparency === null ? 'theme' : 'custom'} onChange={value => update({ glassTransparency: value === 'theme' ? null : 50 })} options={[{ value: 'theme', label: t('跟随主题') }, { value: 'custom', label: t('自定义') }]} disabled={settings.surface === 'solid'} /></label>
-      {settings.glassTransparency !== null && <label className="setting-row glass-transparency-row"><span><b>{t('背景透明度')}</b></span><span className="glass-transparency-control"><input aria-label={t('背景透明度')} type="range" min="0" max="100" step="1" value={settings.glassTransparency} disabled={settings.surface === 'solid'} onChange={event => update({ glassTransparency: Number(event.target.value) })} /><output>{settings.glassTransparency}%</output><small className="glass-transparency-endpoints">{t('0% 不透明 · 100% 最透明')}</small></span></label>}
       <label className="setting-row"><span><Cpu size={19} /><span><b>{t('终端渲染')}</b><small>{t('GPU 加速：用显卡绘制终端文字，助手工作时处理器占用低得多；如果终端显示异常，改用兼容模式')}</small></span></span><Select label={t('终端渲染')} value={settings.terminalRenderer} onChange={value => update({ terminalRenderer: value as Settings['terminalRenderer'] })} options={[{ value: 'gpu', label: t('GPU 加速') }, { value: 'dom', label: t('兼容模式') }]} /></label>
       <label className="setting-row"><span><ArrowsOutSimple size={19} /><span><b>{t('界面动画')}</b><small>{t('窗口平滑放大；默认不受 Windows“动画效果”开关影响')}</small></span></span><Select label={t('界面动画')} value={settings.focusAnimation} onChange={value => update({ focusAnimation: value as Settings['focusAnimation'] })} options={[{ value: 'smooth', label: t('开启') }, { value: 'system', label: t('跟随系统') }, { value: 'off', label: currentLanguage() === 'en' ? 'Off' : '关闭' }]} /></label>
       <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端字号')}</b><small>{t('全屏与网格共用字号')}</small></span></span><Select label={t('终端字号')} value={String(settings.fontSize)} onChange={value => update({ fontSize: Number(value) })} options={[10, 11, 12, 13, 14, 16, 18, 20].map(n => ({ value: String(n), label: `${n} px` }))} /></label>
-      <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端字重')}</b><small>{t('背景透明时可提高字重；不改变终端内容和字号')}</small></span></span><Select label={t('终端字重')} value={String(settings.terminalFontWeight)} onChange={value => update({ terminalFontWeight: Number(value) as Settings['terminalFontWeight'] })} options={[{ value: '400', label: t('标准') }, { value: '500', label: t('中等') }, { value: '600', label: t('更醒目') }]} /></label>
+      <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端字重')}</b><small>{t('文字偏细时可提高字重；不改变终端内容和字号')}</small></span></span><Select label={t('终端字重')} value={String(settings.terminalFontWeight)} onChange={value => update({ terminalFontWeight: Number(value) as Settings['terminalFontWeight'] })} options={[{ value: '400', label: t('标准') }, { value: '500', label: t('中等') }, { value: '600', label: t('更醒目') }]} /></label>
       <TerminalFontSettings settings={settings} update={update} />
       </section>
       <section className="settings-section" id="settings-project-images" aria-label={t('项目缩略图')} hidden={current.id !== 'appearance' || !projectImages}>
@@ -85,14 +81,14 @@ export function SettingsDialog({ settings, projects = [], projectId, desktopGlas
       <section className="settings-section" id="settings-notifications" aria-label={t('提醒')} hidden={current.id !== 'notifications'}>
       <label className="setting-row"><span><Bell size={19} /><span><b>{t('桌面通知')}</b><small>{t('一轮结束时发送系统通知')}</small></span></span><input type="checkbox" checked={settings.notifications} onChange={e => update({ notifications: e.target.checked })} /></label>
       <label className="setting-row"><span><SpeakerHigh size={19} /><span><b>{t('通知声音')}</b><small>{t('播放系统默认提示音')}</small></span></span><input type="checkbox" checked={settings.sound} onChange={e => update({ sound: e.target.checked })} /></label>
-      <div className="settings-note"><Info size={15} /><p>{t('主轮次、后台子代理与命令、排队消息和其他终端的工作都结束，方框才亮起白色呼吸光，直到查看；在终端发送新指令也算已查看。看过后不发光，没有新指令时不会重复提醒。')}</p></div>
+      <div className="settings-note"><Info size={15} /><p>{t('总指挥、它派出的角色和子代理、排队消息和其他终端的工作都结束，卡片才亮起白色呼吸光，直到查看；发送新指令也算已查看。看过后不发光，没有新指令时不会重复提醒。')}</p></div>
       </section>
       <section className="settings-section" id="settings-terminal" aria-label={t('终端与编辑')} hidden={current.id !== 'terminal'}>
       {(localShell || !isMac) && <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端')}</b><small>{t('新开或重启的本地终端使用；SSH 项目始终使用 Bash')}</small></span></span>
         <Select label={t('终端')} value={localShell ? localShell.kind : settings.shell} onChange={value => update({ shell: value as Settings['shell'] })} options={localShell
           ? [{ value: 'bash', label: 'Bash' }, { value: 'zsh', label: localShell.zsh ? 'zsh' : t('zsh（未安装）'), disabled: !localShell.zsh }]
           : [{ value: 'powershell', label: 'PowerShell' }, { value: 'cmd', label: t('命令提示符 (cmd)') }]} /></label>}
-      <label className="setting-row"><span><ArrowCounterClockwise size={19} /><span><b>{t('启动时恢复工作')}</b><small>{t('恢复 Codex 与 Claude Code 的最近会话，被中断的任务自动发送“继续”')}</small></span></span><input type="checkbox" checked={settings.restoreSessions} onChange={event => update({ restoreSessions: event.target.checked })} /></label>
+      <label className="setting-row"><span><ArrowCounterClockwise size={19} /><span><b>{t('启动时恢复工作')}</b><small>{t('重新打开上次的项目，助手接着最近的对话；被中断的任务自动发送“继续”')}</small></span></span><input type="checkbox" checked={settings.restoreSessions} onChange={event => update({ restoreSessions: event.target.checked })} /></label>
       <label className="setting-row"><span><Monitor size={19} /><span><b>{t('关闭到托盘')}</b><small>{t('关闭窗口后，终端和任务继续运行')}</small></span></span><input type="checkbox" checked={settings.closeToTray} onChange={e => update({ closeToTray: e.target.checked })} /></label>
       <label className="setting-row">
         <span><FloppyDisk size={19} /><span><b>{t('自动保存')}</b>
@@ -100,7 +96,7 @@ export function SettingsDialog({ settings, projects = [], projectId, desktopGlas
         </span></span>
         <input type="checkbox" checked={settings.autoSave} onChange={event => update({ autoSave: event.target.checked })} />
       </label>
-      <div className="setting-row"><span><Microphone size={19} /><span><b>{t('本地语音输入')}</b><small>{t('按 {key} 或点击终端上的麦克风说话，按回车识别并插入输入框，Esc 取消', { key: shortcut('voice') })}</small></span></span><VoiceModelSetting choice={settings.voiceModel} onChoose={voiceModel => update({ voiceModel })} /></div>
+      <div className="setting-row"><span><Microphone size={19} /><span><b>{t('本地语音输入')}</b><small>{t('按 {key} 或点击输入框旁的麦克风说话，按回车识别并插入输入框，Esc 取消', { key: shortcut('voice') })}</small></span></span><VoiceModelSetting choice={settings.voiceModel} onChoose={voiceModel => update({ voiceModel })} /></div>
       </section>
       <section className="settings-section" id="settings-agents" aria-label={t('编码助手')} hidden={current.id !== 'agents'}>
       <AgentsSettings agents={agents} onChange={onAgents} visible={current.id === 'agents'} />

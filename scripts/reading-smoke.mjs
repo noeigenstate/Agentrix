@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -74,7 +75,7 @@ try {
   });
   await page.waitForSelector('.project-panel');
   const card = page.locator(`[data-project-id="${project.id}"]`), plain = page.locator(`[data-terminal-id="${project.id}"]`);
-  await card.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, project.id);
   await waitFor(async () => (await state()).shellReady, 'isolated plain PowerShell ready');
   const plainSession = (await state()).sessionId;
   await plain.locator('.xterm').evaluate(node => { globalThis.readingPlainXterm = node; });

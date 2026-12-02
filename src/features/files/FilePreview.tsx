@@ -1,6 +1,6 @@
 import { commandShortcut } from '../../shared/platform';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowClockwise, CaretLeft, CaretRight, Copy, FileText, FilmStrip, Globe, Image as ImageIcon, MagnifyingGlassMinus, MagnifyingGlassPlus, PencilSimple, SpinnerGap, Terminal, X } from '@phosphor-icons/react';
+import { ArrowClockwise, CaretLeft, CaretRight, Copy, FileText, FilmStrip, Globe, Image as ImageIcon, MagnifyingGlassMinus, MagnifyingGlassPlus, PencilSimple, SpinnerGap, ChatsCircle, X } from '@phosphor-icons/react';
 import type { FilePreview as Preview, GitDiff, Result } from '../../shared/types';
 import { CodeEditor, findConflicts, resolveConflict, type Conflict } from './CodeEditor';
 import { runEditorKey } from './editor-commands';
@@ -250,7 +250,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       : t(preview?.kind === 'image' ? '图片预览' : preview?.kind === 'video' ? '视频预览' : preview?.kind === 'html' ? '网页预览' : '文本预览');
   return <section className="file-preview" aria-label={t('文件预览')} onKeyDown={event => { if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); } }}>
     <div className="file-tabs">
-      <button className="terminal-tab" onClick={onClose}><Terminal size={15} />{t('返回终端')}</button>
+      <button className="terminal-tab" onClick={onClose}><ChatsCircle size={15} />{t('返回对话')}</button>
       <div className="selected-file-tab"><Icon size={15} /><span>{filePath.split('/').at(-1)}{dirty ? ' •' : ''}</span>
         <button className="icon-button" title={t('关闭文件预览')} aria-label={t('关闭文件预览')} onClick={onClose}><X size={14} /></button>
       </div>
@@ -281,6 +281,6 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       <button type="button" className="icon-button" aria-label={t('下一页')} disabled={textPage.index === textPage.count - 1 || loading || saving} onClick={() => void navigate(() => setPageIndex(textPage.index + 1))}><CaretRight size={15} /></button>
       <button type="button" className="preview-option" disabled={textPage.index === textPage.count - 1 || loading || saving} onClick={() => void navigate(() => setPageIndex(textPage.count - 1))}>{t('末页')}</button>
     </form>}
-    <div className="file-preview-footer"><span>{preview ? fileSize(preview.size) : ''}{preview?.kind === 'image' && dimensions.width > 0 ? ` · ${dimensions.width} × ${dimensions.height}` : ''}{showingText && textPage ? ` · ${textPage.encoding.toUpperCase()}` : ''}{markdown ? ' · Markdown' : ''}</span><span>{markdown && mode === 'preview' && dirty ? t('正在预览未保存的修改') : t('查看与编辑文件时，终端任务继续运行')}</span></div>
+    <div className="file-preview-footer"><span>{preview ? fileSize(preview.size) : ''}{preview?.kind === 'image' && dimensions.width > 0 ? ` · ${dimensions.width} × ${dimensions.height}` : ''}{showingText && textPage ? ` · ${textPage.encoding.toUpperCase()}` : ''}{markdown ? ' · Markdown' : ''}</span><span>{markdown && mode === 'preview' && dirty ? t('正在预览未保存的修改') : t('查看与编辑文件时，对话里的任务继续运行')}</span></div>
   </section>;
 }

@@ -70,6 +70,7 @@
     "tests/project-reorder-release.test.cjs",
     "tests/project-svg.test.cjs",
     "tests/question-appearance.test.cjs",
+    "tests/readme.test.cjs",
     "tests/reason-words.test.cjs",
     "tests/release-notes.test.cjs",
     "tests/review-grade.test.cjs",
@@ -129,6 +130,13 @@
     ],
     "tests/role-definition.test.cjs": [
       "electron/features/cli-adapters/BOUNDARY.md",
+      "electron/features/routing/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
+    "tests/owner-mention.test.cjs": [
+      "electron/app/BOUNDARY.md",
+      "electron/app/room/BOUNDARY.md",
+      "electron/features/native-session/BOUNDARY.md",
       "electron/features/routing/BOUNDARY.md",
       "integration/BOUNDARY.md"
     ],
@@ -661,7 +669,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "811dd155b9eb621b3a6bec80d58a6923ddd59894dd77f08948862b414e4365c6",
+      "digest": "d4a406e2f3f3509e93a38c26849f9f291fcf14b9396e855d32065abad791ad35",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -675,6 +683,7 @@
         "electron/features/routing/agent-seat.cjs",
         "electron/features/agents/call-seat.cjs",
         "electron/features/agents/role-definition.cjs",
+        "electron/features/agents/owner-mention.mjs",
         "electron/features/codex-app-server/index.cjs",
         "electron/features/agy-acp/index.cjs",
         "electron/features/agy-acp/usage-reader.cjs",
@@ -695,6 +704,13 @@
         "electron/command-phrase.cjs"
       ],
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module and signed lead role manifest. The result companion is used only by an on-disk helper."
+    },
+    "electron/features/agents/role-definition.cjs": {
+      "digest": "f91f5ccf6fa1f36616ba558900c20ada5cd00873ebf8f44014b3a5f76d13d4c5",
+      "targets": [
+        "electron/features/agents/owner-mention.mjs"
+      ],
+      "reason": "Loads the carried CJS projection of owner-mention beside packaged/SSH workers, or the shared ESM module from source."
     },
     "electron/updates.cjs": {
       "digest": "06cf6481c911ae83aa814e3a80a2e3a572c59e6dfac0de86d47c24926438251d",

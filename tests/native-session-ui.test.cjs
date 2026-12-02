@@ -807,9 +807,27 @@ test('a message main sent the agent on its own (internal) is no bubble, no pendi
   const model = applyEvents(emptyModel(), [user('c1', '改按钮'), user('w1', '角色已交回，请查看', { internal: true }), user('w2', 'CI 跑完了', { internal: true }),
     ev('input.receipt', { clientMessageId: 'w2', status: 'queued' }), ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '已看过' } }, { itemId: 'a1' })]).model;
   const entries = nativeEntries(model), pending = nativePending(model, []);
-  assert.deepEqual(entries.map(entry => [entry.role, entry.text]), [['user', '改按钮'], ['assistant', '已看过']]);
+  assert.deepEqual(entries.map(entry => [entry.role, entry.text, !!entry.internal]), [['user', '改按钮', false], ['user', '角色已交回，请查看', true], ['assistant', '已看过', false]],
+    'the wake-up stays an entry marked internal, as in a terminal conversation; the queued one is not in it yet');
+  const { blocks, conversationTurns } = load('features/reading/useVisibleTail.ts');
+  const drawn = list => conversationTurns(blocks(list, true), 0, undefined, true).map(turn => turn.kind === 'user' ? turn.entry.text : turn.blocks.map(block => block.entry.text));
+  assert.deepEqual(drawn(entries), ['改按钮', ['已看过']], 'no bubble for it');
   assert.deepEqual(pending.prompts, [], 'a queued wake-up is no card of the owner’s');
   assert.deepEqual(sentTexts(entries, pending.prompts), ['改按钮']);
+});
+
+test('a wake-up after the round ended begins a round of its own: its answer is its own turn and the result quotes and resends nothing', () => {
+  const { nativeEntries, shellRound } = load('features/native-session/native-entries.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
+  const { latestResult, turnOpen } = load('features/reading/result-round.ts'), { blocks, conversationTurns } = load('features/reading/useVisibleTail.ts');
+  const user = (id, text, content = {}) => ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text, clientMessageId: id, ...content } }, { itemId: id });
+  const reply = (id, text) => ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text } }, { itemId: id });
+  const model = applyEvents(emptyModel(), [user('c1', '发布了吗'), reply('a1', '还没发布'), user('w1', '[Agentrix] Role run r1 has ended.', { internal: true })]).model;
+  assert.equal(turnOpen(nativeEntries(model)), false, 'the working line after it starts a turn of its own');
+  const entries = nativeEntries(applyEvents(model, [reply('a2', '通知说的都处理过了')]).model);
+  const turns = conversationTurns(blocks(entries, true), 0, undefined, true);
+  assert.deepEqual(turns.map(turn => turn.kind === 'user' ? turn.entry.text : turn.blocks.map(block => block.entry.text)), ['发布了吗', ['还没发布'], ['通知说的都处理过了']]);
+  const result = latestResult(entries, { idle: true, interrupted: false });
+  assert.deepEqual([result.anchor, result.asks, result.request, shellRound(entries)], ['a2', [], '', false]);
 });
 
 test('Codex: a command reads its phrase from main, and its plan and diff are no entries', () => {
@@ -934,7 +952,8 @@ function sessionView(events, bridge, base = {}) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge, room: base.room } }) });
   const build = list => ({ model: model.applyEvents(model.emptyModel(), list).model, dismissed: null, noteDismissed: false, handoff: null });
-  const parts = { AgentMark() {}, PendingPromptEntries() {}, QuoteChip() {}, quoteExcerpt: load('features/reading/message-quote.ts').quoteExcerpt, withQuote: load('features/reading/message-quote.ts').withQuote, ResultActions() {}, ResultChecks() {}, ResultLead() {}, ResultStatus() {}, TimelineStep() {}, UserImages() {}, WorkingLine() {}, pastedPicture: load('features/reading/image-input.ts').pastedPicture, latestResult: load('features/reading/result-round.ts').latestResult, useStickToBottom: () => ({ stuck: true, unseen: 0, toBottom: () => toBottom.push(true), ready: true }) };
+  const parts = { turnOpen: load('features/reading/result-round.ts').turnOpen,
+    AgentMark() {}, PendingPromptEntries() {}, QuoteChip() {}, quoteExcerpt: load('features/reading/message-quote.ts').quoteExcerpt, withQuote: load('features/reading/message-quote.ts').withQuote, ResultActions() {}, ResultChecks() {}, ResultLead() {}, ResultStatus() {}, TimelineStep() {}, UserImages() {}, WorkingLine() {}, pastedPicture: load('features/reading/image-input.ts').pastedPicture, latestResult: load('features/reading/result-round.ts').latestResult, useStickToBottom: () => ({ stuck: true, unseen: 0, toBottom: () => toBottom.push(true), ready: true }) };
   // The message box's helpers are the reading view's real ones, run on the same hooks as the view (the harness is made just below).
   const readingFile = file => harness.load(`src/features/reading/${file}`);
   Object.defineProperties(parts, {
@@ -3095,4 +3114,25 @@ test('what a setting was changed to is a note of two seconds in the place of the
     view.type('/context'); view.press(); await settle(); view.tree();
     assert.deepEqual([view.toasts(), view.panel().state.state], [[], 'ready'], 'a panel and a note are never both there');
   } finally { view.done(); }
+});
+
+// The owner's first message, written in a pane before its agent ran (the terminal module's LeadStart), waits for the session that takes the pane over.
+test('the owner’s first message sent before this session ran goes once the session takes messages, once; a refusal puts the words back in the box', async () => {
+  const first = require('../src/shared/first-message.ts');
+  for (const ok of [true, false]) {
+    first.holdFirstMessage('t1', '做个登录页');
+    // A session in a state that takes no messages is not sent the words yet.
+    const sends = [], send = async (...args) => { sends.push(args); return ok ? { ok: true, value: {} } : { ok: false, error: 'refused' }; };
+    const view = sessionView(ev => [ev('session.state', { state: 'stopping', reason: null })], { send });
+    try {
+      view.tree(); await settle();
+      assert.deepEqual(sends, [], 'not while the session cannot take it');
+      view.show(idle(view.ev)); view.tree(); await settle(); view.tree();
+      assert.deepEqual(sends.map(args => [args[0], args[1], args[3]]), [['t1', 'rs1', '做个登录页']]);
+      assert.equal(first.heldFirstMessage('t1'), null, 'taken once');
+      assert.equal(view.box().props.value, ok ? '' : '做个登录页', ok ? 'nothing put in the box' : 'the refused words are back in the box');
+      view.show([...idle(view.ev), ...idle(view.ev)]); view.tree(); await settle();
+      assert.equal(sends.length, 1, 'never sent twice');
+    } finally { view.done(); }
+  }
 });

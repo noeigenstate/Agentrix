@@ -4,6 +4,7 @@
 // view with what the agent did (its own terminal screen and the window's state) and records how long the answer
 // took to reach the reading view after the terminal showed it. It spends a few tokens.
 // Run: node scripts/reading-live.mjs [claude|codex]
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -45,7 +46,7 @@ for (const agent of agents) {
     const screenText = async () => (await terminal.locator('.xterm-rows > div').allTextContents()).join('\n');
     const readingText = async () => (await terminal.locator('.reading-content').innerText().catch(() => ''));
     const shot = async name => page.screenshot({ path: path.join(output, agent, `${name}.png`) }).catch(() => {});
-    await card.getByRole('button', { name: '只打开终端', exact: true }).click();
+    await openPlainTerminal(page, project.id);
     for (let i = 0; i < 150 && !(await state()).shellReady; i++) await sleep(200);
     if (!await page.locator('.focus-mode').count()) await card.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
     await page.evaluate(({ id, agent }) => window.agentrix.writeTerminal(id, agent + '\r'), { id: project.id, agent });

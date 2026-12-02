@@ -22,7 +22,8 @@ import { leadName, userSpeaker } from './user-speaker.ts';
 import { MessageCard } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
 import { groupSummary, ImageProgress, RunningStatus, StepState } from './ResultCard';
-import { failureReason, latestResult, unconfirmed, writtenBy } from './result-round';
+import { failureReason, latestResult, unconfirmed, writtenBy, type RoundAsk } from './result-round';
+import { quotedAsks, ReplyQuote } from './ReplyQuote';
 import { FileCards, previewable } from './FileCards';
 import { replyFiles } from './reply-files';
 import { blocks, conversationTurns } from './useVisibleTail';
@@ -33,8 +34,10 @@ import './reading-flow.css';
 // quote: the reader's 引用 action, offered in a message's right-click menu (disabled holds the reason it cannot be used now); a feed without it offers none.
 // ended: the latest result's state, drawn in the name line of the turn that holds it; while that turn runs, the line says since when.
 // hasEarlier: the conversation has more before what is shown (the window's own, main's pages, or none shown yet), so the room's older items wait with it.
+// asks: what the latest round answers, quoted at the head of the turn that holds its result, before anything the agent said in that round.
 export const ConversationDecorations = createContext<{
   start: number; hasEarlier?: boolean; status: ReactNode; running: boolean; anchor?: string; ended?: ReactNode; beforeResult: ReactNode; afterResult: ReactNode;
+  asks?: readonly RoundAsk[];
   notices?: ReadonlyMap<string, LeadRoutingNotice | null>;
   quote?: { disabled: string | null; pick: (who: string, text: string) => void };
   frame?: { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; before: ReactNode };
@@ -109,21 +112,21 @@ function Message({ entry, text = entry.text, who, className, pathOf, onError, ch
 }
 
 // A reply card inside its agent's turn, with the local pictures, pages and videos it names shown under it
-// (the agents are told they can show one this way: reading-note.cjs).
-export function AssistantReply({ entry, agent, who, projectId, result = false, pathOf, onError }: {
-  entry: ConversationEntry; agent: AgentProvider; who: string; projectId: string; result?: boolean; pathOf?: PathOf; onError: (message: string) => void;
+// (the agents are told they can show one this way: reading-note.cjs). progress: a line said on the way to the round's answer, drawn quieter than it.
+export function AssistantReply({ entry, agent, who, projectId, result = false, progress = false, pathOf, onError }: {
+  entry: ConversationEntry; agent: AgentProvider; who: string; projectId: string; result?: boolean; progress?: boolean; pathOf?: PathOf; onError: (message: string) => void;
 }) {
   // The closing 【交付】 block is read by the homework card, not shown here; what is shown is also what 复制 and 引用 take.
   const shown = useMemo(() => withoutDelivery(entry.text || ''), [entry.text]);
   // File cards come from the whole reply: agents name their deliverables in the block's 结果.
   const named = useMemo(() => entry.text ? replyFiles(entry.text) : [], [entry.text]);
-  const words = shown ? <Markdown text={entry.omitted ? t('此条对话过大，未在此显示。') : shown} /> : null;
+  const words = shown ? <Markdown text={entry.omitted ? t('此条对话过大，未在此显示。') : shown} ownerAsk={entry.mentionsOwner === true && !entry.omitted} /> : null;
   // The latest result shows its picture first with the words under it; anywhere else the words come first. A picture
   // waiting to be read back shows its button in place of the words that say so.
   const deferred = !entry.images?.[0] && entry.generated?.deferred;
   const picture = entry.generated && entry.images?.[0] ? <GeneratedImage src={entry.images[0]} picture={entry.generated} projectId={projectId} result={result} onError={onError}>{result && words}</GeneratedImage>
     : deferred ? <DeferredPicture picture={entry.generated!} projectId={projectId} result={result} onError={onError} /> : null;
-  return <Message entry={entry} text={shown} who={who} className={`reading-assistant is-${agent}`} pathOf={pathOf} onError={onError}>
+  return <Message entry={entry} text={shown} who={who} className={`reading-assistant is-${agent}${progress ? ' is-progress' : ''}`} pathOf={pathOf} onError={onError}>
       {result && picture}{!(result && picture) && !deferred && words}
       {entry.generated && !picture && <GeneratedCopy picture={entry.generated} projectId={projectId} onError={onError} />}
       {named.length > 0 && <FileCards projectId={projectId} files={named} excludeImages={picture && entry.generated ? [entry.generated.path] : []} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet />}
@@ -267,7 +270,7 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   const decorations = useContext(ConversationDecorations);
   const pathLinks = useReadingPaths(projectId, onError, decorations?.frame?.ref);
   const main = decorations !== null, grouped = useMemo(() => blocks(entries, main), [entries, main]);
-  const turns = useMemo(() => conversationTurns(grouped, decorations?.start ?? 0, decorations?.notices), [grouped, decorations?.start, decorations?.notices]);
+  const turns = useMemo(() => conversationTurns(grouped, decorations?.start ?? 0, decorations?.notices, main), [grouped, decorations?.start, decorations?.notices, main]);
   const result = useMemo(() => decorations ? null : latestResult(entries, { idle: !live, interrupted: false }), [entries, live, decorations]);
   const copies = useMemo(() => generatedCopies(entries), [entries]);
   const pathOf = useMemo(() => (target: string) => replyLinkPath(projectId, target, copies), [projectId, copies]);
@@ -317,10 +320,14 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
         const headAt = shown[0] ? atOf(shown[0]) : turn.at;
         let shownTime = stepTime(headAt);
         const headStatus = !latest || !decorations ? undefined : holdsAnchor && decorations.ended ? decorations.ended : state === 'running' ? <RunningStatus at={turn.at} /> : undefined;
+        // What the round answers comes first; in the main conversation what the agent said before its last words is progress, and all of it while it still works.
+        const quoted = holdsAnchor ? quotedAsks(decorations?.asks ?? []) : [], working = !!liveStatus && !!decorations?.running;
+        const lastWords = shown.map(block => block.kind).lastIndexOf('message');
         return <TimelineStep key={turn.id} at={headAt} kind="agent" agent={kind} who={speaker.name} detail={speaker.detail} status={headStatus} state={state} latest={latest}
           mark={<AgentMark agent={kind} model={spoke} />}>
           <div className="reading-turn">
-            {shown.map(block => {
+            {quoted.length > 0 && <AgentTurnItem at={headAt} showTime={false} kind="message"><ReplyQuote asks={quoted} projectId={projectId} /></AgentTurnItem>}
+            {shown.map((block, order) => {
               const at = atOf(block), time = stepTime(at), showTime = time !== shownTime;
               shownTime = time;
               if (block.kind === 'tools') return <StepsBlock key={block.id} block={block} main={!!decorations} live={block === grouped.at(-1) && (live || decorations !== null)} showTime={showTime}
@@ -329,7 +336,8 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
               // The status row says when the round ended: the result's own entry needs no stamp of its own.
               return <AgentTurnItem key={block.entry.id} at={at} showTime={showTime && !holdsResult} kind="message">
                 {holdsResult && decorations?.beforeResult}
-                <AssistantReply entry={block.entry} agent={kind} who={speaker.name} projectId={projectId} result={holdsResult} pathOf={pathOf} onError={onError} />
+                <AssistantReply entry={block.entry} agent={kind} who={speaker.name} projectId={projectId} result={holdsResult} pathOf={pathOf} onError={onError}
+                  progress={!!decorations && (working || order < lastWords)} />
                 {holdsResult && decorations?.afterResult}
               </AgentTurnItem>;
             })}

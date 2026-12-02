@@ -2066,6 +2066,19 @@ test('the main conversation is the agents’ words and what they made: no tool s
   }
 });
 
+test('a reply that calls the owner keeps its @主人 paragraph marked in history, and the pane says 需要你决定 only while main waits on it', t => {
+  const ask = '已经查完。\n\n@主人 超时选 30 秒还是 60 秒？';
+  const { state, render } = readingHarness(t, [readingEntry('u1', 'user', 10, { text: 'check it' }), readingEntry('a1', 'assistant', 11, { text: ask, mentionsOwner: true })]);
+  Object.assign(state.terminal, { agent: 'claude', codexActivity: 'complete', awaitingDecision: null });
+  const history = render();
+  assert.match(history, /<div class="reading-owner-ask"><span class="reading-room-mark">@主人<\/span>/, 'a reopened history keeps the mark');
+  assert.doesNotMatch(history, /Needs your decision|reading-decision/, 'and never the waiting state');
+  state.terminal.awaitingDecision = { id: 'terminal:session:a1', at: 1, excerpt: '@主人 超时选 30 秒还是 60 秒？' };
+  const waiting = render();
+  assert.match(waiting, /class="reading-status is-waiting reading-decision" role="status"><button type="button" class="text-button" title="@主人 超时选 30 秒还是 60 秒？">Needs your decision<\/button>/);
+  assert.match(waiting, /<textarea(?![^>]*disabled)/, 'waiting on a decision locks nothing: the box stays open for the answer');
+});
+
 test('a sub-agent step names its role on one line with an ellipsis and the whole role in its title, never broken letter by letter', t => {
   readingHarness(t);
   const { ConversationFeed } = loadUI('features/reading/ConversationFeed.tsx', { './action-text': { stepVerb: step => step.kind }, './Markdown': { Markdown: ({ text }) => text },
@@ -2587,6 +2600,9 @@ for (const agent of ['claude', 'codex']) {
     assert.equal(h.node.value, 'describe this'); assert.equal(h.previews().length, 1);
     assert.equal(errors.length, 1); assert.match(errors[0], /^The pictures did not reach .*still here/);
     assert.ok(h.written.every(({ text }) => text !== '\r'));
+    // The CLI took the pasted paths without drawing them: they are cleared all the same, or they would lead the next
+    // line typed into it (and main's record of that line).
+    assert.deepEqual(h.written.map(item => item.text), ['\x15'], 'what the send pasted is cleared even when the CLI never drew it');
   });
 
   test(agent + ': a failed word paste keeps pictures and words here and clears what it put in the CLI input', async t => {
@@ -3138,12 +3154,14 @@ test('only your last message starts the round: an answer to a question and a que
 });
 
 test('the main conversation leaves out a message main sent the agent on its own and Agentrix’s notice; a split keeps them, and the answer stays', () => {
-  const { blocks } = require('../src/features/reading/useVisibleTail.ts');
+  const { blocks, conversationTurns, shownBlock } = require('../src/features/reading/useVisibleTail.ts');
   const entries = [readingEntry('u', 'user', 1, { text: 'build it', sender: { kind: 'owner' } }), readingEntry('w', 'user', 2, { text: 'CI done', internal: true }),
     readingEntry('n', 'user', 3, { text: '角色「执行」已结束', sender: { kind: 'system' } }), readingEntry('a', 'assistant', 4, { text: 'seen' })];
-  const ids = list => list.map(block => block.entry.id);
-  assert.deepEqual(ids(blocks(entries, true)), ['u', 'a']);
+  const ids = list => list.map(block => block.entry.id), drawn = turns => turns.map(turn => turn.kind === 'user' ? turn.entry.id : turn.blocks.map(block => block.entry.id));
+  assert.deepEqual(drawn(conversationTurns(blocks(entries, true), 0, undefined, true)), ['u', ['a']]);
+  assert.deepEqual(ids(blocks(entries, true).filter(shownBlock)), ['u', 'a'], 'a notice is no message the window counts');
   assert.deepEqual(ids(blocks(entries)), ['u', 'w', 'n', 'a'], 'a split keeps every message');
+  assert.deepEqual(drawn(conversationTurns(blocks(entries))), ['u', 'w', 'n', ['a']]);
 });
 
 test('a message main sent the agent on its own (internal) starts no round: the result still answers the owner’s', () => {
@@ -3152,6 +3170,46 @@ test('a message main sent the agent on its own (internal) starts no round: the r
   assert.equal(latestResult(entries, idle).request, 'build it');
   assert.deepEqual(latestResult(entries, idle).asks.map(ask => ask.id), ['u1']);
   assert.equal(lastRound(entries).goal, 'build it');
+});
+
+// The owner's screen: the answer to 发布了吗 (two progress lines and the table) and the answer to a role's notice that came after it in one message,
+// with 我：发布了吗 quoted between them. A notice main typed in once the round had ended is a round of its own.
+const releaseRound = () => [readingEntry('u', 'user', 27, { text: '发布了吗', sender: { kind: 'owner' } }), readingTool('git log', 27),
+  readingEntry('p1', 'assistant', 27, { text: '还没发布：最后一项刚交回' }), readingTool('npm test', 28),
+  readingEntry('p2', 'assistant', 30, { text: '检查全过，现在提交并推送。' }), readingTool('git push', 30),
+  readingEntry('a1', 'assistant', 31, { text: '还没发布：1.6.10 已提交并推送' })];
+const roleNotice = (id, minute) => readingEntry(id, 'user', minute, { text: '[Agentrix] Role run r1 has ended.', sender: { kind: 'system' }, internal: true });
+
+test('a notice main typed in after the round ended begins a round of its own: its answer is its own turn, quoting and resending nothing', () => {
+  const { blocks, conversationTurns } = require('../src/features/reading/useVisibleTail.ts');
+  const entries = [...releaseRound(), roleNotice('w', 31), readingEntry('a2', 'assistant', 31, { text: '这五条通知说的都是已经处理过的任务' })];
+  const result = latestResult(entries, idle);
+  assert.equal(result.anchor, 'a2');
+  assert.deepEqual(result.asks, [], 'the owner’s question is not quoted over the answer to a notice');
+  assert.equal(result.request, '', 'nothing to send again: the notice is not the owner’s words');
+  assert.deepEqual(lastRound(entries), { goal: '', reply: '这五条通知说的都是已经处理过的任务', written: [] });
+  const turns = conversationTurns(blocks(entries, true), 0, undefined, true);
+  assert.deepEqual(turns.map(turn => turn.kind === 'agent' ? turn.blocks.filter(block => block.kind === 'message').map(block => block.entry.id) : turn.kind),
+    ['user', ['p1', 'p2', 'a1'], ['a2']], 'the owner’s question, its answer, then the answer to the notice, each its own turn; the notice draws nothing');
+  const notices = [roleNotice('w1', 31), roleNotice('w2', 31)];
+  assert.deepEqual(conversationTurns(blocks([...releaseRound(), ...notices, readingEntry('a2', 'assistant', 32, { text: 'seen' })], true), 0, undefined, true).length, 3,
+    'two notices typed in together begin one round');
+});
+
+test('the reading view draws each answer as its own message: the notice’s answer has its own name line and no quote, and the owner’s question heads its round', t => {
+  const { state, render } = readingHarness(t, [...releaseRound(), roleNotice('w', 31), readingEntry('a2', 'assistant', 31, { text: '这五条通知说的都是已经处理过的任务' })]);
+  state.terminal.agent = 'claude';
+  let html = render();
+  assert.equal((html.match(/class="reading-step is-agent/g) || []).length, 2, 'two answers, two name lines');
+  assert.doesNotMatch(html, /reply-quote/, 'the answer to a notice quotes nobody');
+  assert.doesNotMatch(html, /Role run r1/, 'the notice itself is never drawn');
+  state.entries = releaseRound();
+  html = render();
+  const quote = html.indexOf('class="reply-quote"'), progress = html.indexOf('还没发布：最后一项刚交回'), answer = html.indexOf('还没发布：1.6.10');
+  assert.ok(html.indexOf('发布了吗') < quote && quote < progress && progress < answer, 'the question, then everything said in answer to it');
+  assert.equal((html.match(/reading-assistant is-claude is-progress/g) || []).length, 2, 'the two lines on the way are progress');
+  assert.match(html, /class="reading-assistant is-claude"[^>]*>(?:(?!is-progress)[\s\S])*还没发布：1\.6\.10/, 'the answer is drawn in full ink');
+  assertRule(readCss('src/features/reading/reading-flow.css'), '.reading-assistant.is-progress', { color: 'var(--flow-muted)' });
 });
 
 test('a result carries the messages it answers: one sent mid-turn joins the round, one an answer in words came after does not', () => {
@@ -4507,4 +4565,17 @@ test('the terminal buttons open the terminal popup, and what only the command li
   listeners.at(-1)({ detail: { terminalId: h.props.terminal.id } }); h.render(); assert.ok(h.popup());
   h.view.frame = {}; h.props.terminal = { ...h.props.terminal, cliActive: false, shellReady: true, readingHistory: { key: 'k', agent: 'claude', threadId: 't' } }; h.render();
   assert.equal(JSON.parse(notice().props.text).atShell, true, 'a CLI back at its shell is said');
+});
+
+// The owner's first message, written in a pane before its CLI ran (the terminal module's LeadStart), is this conversation's to send.
+test('the owner’s first message written before the CLI ran waits in the outbox and goes once the input is there, once', async t => {
+  const first = require('../src/shared/first-message.ts');
+  first.holdFirstMessage('working-claude', '做个登录页');
+  const h = workingComposerHarness(t, 'claude');
+  h.render(); h.render(); await h.tick(0); await h.tick(400); await h.tick(700);
+  assert.equal(first.heldFirstMessage('working-claude'), null, 'taken once');
+  assert.deepEqual(h.view.records.map(record => record.text), ['做个登录页']);
+  assert.deepEqual(outboxTexts(h), []);
+  h.remount(); h.render(); h.render(); await h.tick(0); await h.tick(700);
+  assert.deepEqual(h.view.records.map(record => record.text), ['做个登录页'], 'a remount sends nothing again');
 });

@@ -7,10 +7,10 @@ function settingsView(t) {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: text => text, currentLanguage: () => 'en' },
     './VoiceButton': {}, './shortcuts': { shortcut: () => '' }, './ShortcutSettings': {}, './AgentsSettings': {},
     './AgentRuntimeSettings': { AgentRuntimeSettings }, './platform': { commandShortcut: key => '⌘' + key }, './TerminalFontSettings': {}, './UserAvatarSetting': {},
-    './ThemeSetting': {}, './Select': {}, './ProjectImagesSettings': {}, './AboutSettings': {},
+    './ThemeSetting': {}, './Select': {}, './ProjectImagesSettings': {}, './AboutSettings': {}, './cli-names': { cliNames: () => 'Claude Code, Antigravity and Codex' },
   });
   t.after(() => view.dispose());
-  const render = props => elements(view.render('SettingsDialog', { ...props, settings: { glassTransparency: null, ...props.settings } }).result);
+  const render = props => elements(view.render('SettingsDialog', { ...props, settings: props.settings }).result);
   return { render, AgentRuntimeSettings };
 }
 

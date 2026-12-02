@@ -8,6 +8,7 @@
 //   --profile-idle     the window's JavaScript time by function while the terminals stream
 //   --profile, --trace where the time goes while a project opens and closes (JavaScript; rendering by kind)
 //   --gap              a trace of the first open after launch, every event of 20 ms or more
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -33,8 +34,7 @@ try {
   await page.waitForSelector('.project-panel');
   const css = process.argv.find(arg => arg.startsWith('--css='))?.slice(6); if (css) await page.addStyleTag({ content: css });
   const state = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects;
-  const start = page.getByRole('button', { name: '只打开终端', exact: true });
-  while (await start.count()) { await start.first().click(); await page.waitForTimeout(300); }
+  for (const project of await state()) { await openPlainTerminal(page, project.id); await page.waitForTimeout(300); }
   await waitFor(async () => (await state()).every(project => project.shellReady), 'all shells ready', 60000);
   // Three terminals print a line every 40 ms, like a build streaming its log; with --tui four of them redraw an
   // agent's interface instead (tests/fixtures/tui-redraw.cjs), which is what a working Codex or Claude Code does.

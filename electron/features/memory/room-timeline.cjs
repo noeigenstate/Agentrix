@@ -11,13 +11,15 @@ const present = `NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes
 const legacyPrefixes = ['[Agentrix] Role run ', '[Agentrix] CI watch ', "Agentrix: the owner has just switched this conversation''s mode",
   '<task-notification', '<scheduled-task', '<cron-trigger']
   .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).join(' OR ');
-const internal = `json_extract(${metadata}, '$.internalKind') IS NOT NULL OR json_extract(${metadata}, '$.suppressedNoChange') IS 1
-  OR (kind='session_input' AND turn_id IS NULL AND id GLOB 'terminal-in:claude:*:queue-operation:*')
-  OR (kind IN ('session_input','system_notice') AND (${legacyPrefixes}))`;
-// Internal rows stay in the record and still claim their live snapshot copy, but the room does not show them.
-const visible = `${present} AND NOT (${internal})`;
+// No-change self-check replies and unpaired queue operations stay out of the room while still claiming their snapshot copy.
+const suppressed = `json_extract(${metadata}, '$.suppressedNoChange') IS 1
+  OR (kind='session_input' AND turn_id IS NULL AND id GLOB 'terminal-in:claude:*:queue-operation:*')`;
+// System wake-ups and notices stay as hidden system markers so replies to them start a separate round.
+const internalNotice = `(${inputKinds}) AND (json_extract(${metadata}, '$.internalKind') IS NOT NULL
+  OR (kind IN ('session_input','system_notice') AND (${legacyPrefixes})))`;
+const visible = `${present} AND NOT (${suppressed})`;
 const columns = `id, seq, kind, speaker_kind, speaker_agent, speaker_model, speaker_seat, turn_id, run_id, body, provenance,
-  occurred_at, ${imageCount} AS image_count`;
+  occurred_at, ${imageCount} AS image_count, CASE WHEN ${internalNotice} THEN 1 ELSE 0 END AS is_internal`;
 
 function readRoomTimeline(db, { segment, terminalId, before, limit, matches = [] }) {
   const params = [segment.providerSessionId, segment.agent, terminalId];
@@ -31,6 +33,7 @@ function readRoomTimeline(db, { segment, terminalId, before, limit, matches = []
 const MATCH_WINDOW_MS = 2000;
 const matchSpeaker = `CASE ? WHEN 'agent' THEN kind='orchestrator_reply'
   WHEN 'owner' THEN kind='owner_ask' AND speaker_kind='owner'
+  WHEN 'system' THEN kind IN ('session_input','system_notice') AND speaker_kind IN ('system','unknown')
   ELSE ${inputKinds} AND speaker_kind IN ('owner','unknown','system') END`;
 
 function matchSnapshot(db, params, matches) {

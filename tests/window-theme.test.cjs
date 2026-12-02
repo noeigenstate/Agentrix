@@ -1,29 +1,44 @@
-const { createMainWindow, applyWindowBackdrop } = require('../electron/app/window-startup.cjs');
+const { createMainWindow, openMainWindow } = require('../electron/app/window-startup.cjs');
 const { createWindowHost } = require('../electron/app/window-host.cjs');
+const { createPublicState } = require('../electron/app/public-state.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { WorkspaceStore } = require('../electron/state.cjs');
-const { desktopGlassOptions } = require('../electron/desktop-glass.cjs');
 const { minWidth, minHeight } = require('../electron/window-zoom.json');
 
-function fixture(t, theme, glass = false) {
+class FakeBrowserWindow {
+  constructor(options) { this.options = options; this.backgrounds = []; this.appDetails = null; }
+  isDestroyed() { return !!this.destroyed; }
+  setBackgroundColor(color) { this.backgrounds.push(color); }
+  setAppDetails(details) { this.appDetails = details; }
+}
+
+function fixture(t, settings, { platform = 'win32', root, open = false, extra = {} } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-window-theme-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const file = path.join(directory, 'workspace.json'), store = new WorkspaceStore(file);
-  store.updateSettings({ theme });
-  const context = { store: new WorkspaceStore(file), desktopGlassActive: glass, desktopGlassWindow: glass,
-    desktopGlassBackend: 'windows', desktopGlassOptions, minWidth, minHeight, path, root: directory, __dirname: directory, t: text => text,
-    process: { platform: 'win32' }, macTitlebar: null, registerMacTitlebar: () => null, send() {}, broadcast() {},
-    BrowserWindow: class {
-      constructor(options) { this.options = options; this.backgrounds = []; }
-      isDestroyed() { return !!this.destroyed; }
-      setBackgroundColor(color) { this.backgrounds.push(color); }
-    } };
-  Object.assign(context, createWindowHost(context));
-  context.window = createMainWindow(context);
+  const file = path.join(directory, 'workspace.json');
+  const saved = typeof settings === 'string' ? { theme: settings } : settings;
+  fs.writeFileSync(file, JSON.stringify({ version: 2, projects: [], settings: saved }));
+  const noop = () => {};
+  const context = {
+    store: new WorkspaceStore(file), minWidth, minHeight, path, root: root || directory, __dirname: directory, integrationDir: directory,
+    app: { isPackaged: false, getVersion: () => '1.0.0' }, appUserModelId: 'agentrix.test', relaunchDisplayName: 'Agentrix',
+    t: text => text, process: { platform, execPath: 'electron', env: { AGENTRIX_DATA_DIR: directory } },
+    nativeTheme: { shouldUseDarkColors: true, themeSource: 'system' }, macTitlebar: null, registerMacTitlebar: () => null,
+    windowZoom: null, registerWindowZoom: () => ({ percent: 100 }), createDashboard: () => null, createLab: () => null,
+    registerWindowContents: noop, registerWindowLifecycle: noop, screen: {}, ipcMain: {}, devUrl: null, dashboard: {},
+    Menu: {}, clipboard: {}, previewResources: {}, pictureFrom: noop, requestQuit: noop, report: assert.fail,
+    updateIndicators: noop, showRendererFailure: noop, send: noop, broadcast: noop, sessions: new Map(),
+    readingHistory: { summary: () => null }, startupErrors: new Map(), restorePlans: new Map(),
+    getBranch: () => '', localShell: () => ({ kind: 'bash', zsh: false }), dispatchedOnly: () => null,
+    BrowserWindow: FakeBrowserWindow, ...extra,
+  };
+  Object.assign(context, createWindowHost(context), createPublicState(context));
+  if (open) context.openResult = openMainWindow(context, 'shell.ico');
+  else context.window = createMainWindow(context);
   return context;
 }
 
@@ -47,16 +62,29 @@ test('window construction uses the saved theme and live updates use sanitized se
   }
 });
 
-test('active desktop glass keeps transparency and failed glass uses the saved theme background', async t => {
-  const context = fixture(t, 'mono', true);
-  assert.equal(context.window.options.backgroundColor, '#00000000');
-  context.updateStoreSettings({ theme: 'light' });
-  assert.deepEqual(context.window.backgrounds, []);
-  context.desktopGlassActive = false;
-  context.runtimeDir = '';
-  context.applyDesktopGlass = async () => { throw new Error('Backdrop unavailable'); };
-  await applyWindowBackdrop(context);
-  assert.deepEqual(context.window.backgrounds, ['#f8f9fb']);
+test('saved legacy desktop-glass settings produce the exact same solid window options as clean settings', t => {
+  const root = path.join(os.tmpdir(), 'agentrix-shared-root');
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const extra = {
+      desktopGlassBackend: platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows-compat' : null,
+      desktopGlassOptions: () => assert.fail('desktop glass options must not be used'),
+      applyDesktopGlass: () => assert.fail('desktop glass backdrop must not be applied'),
+    };
+    for (const [theme, background, nextTheme, nextBackground] of [['mono', '#181818', 'light', '#f8f9fb'], ['light', '#f8f9fb', 'mono', '#181818']]) {
+      const legacy = fixture(t, { theme, surface: 'glass', glassBackground: 'desktop', glassTransparency: 60 }, { platform, root, open: true, extra });
+      const plain = fixture(t, { theme }, { platform, root, open: true });
+      assert.equal(legacy.openResult, undefined);
+      assert.deepEqual(legacy.window.options, plain.window.options);
+      assert.equal(legacy.window.options.backgroundColor, background);
+      assert.equal(legacy.window.options.transparent, undefined);
+      assert.equal(legacy.window.options.backgroundMaterial, undefined);
+      assert.equal(legacy.window.options.vibrancy, undefined);
+      assert.equal(Object.hasOwn(legacy.publicState(), 'desktopGlass'), false);
+      assert.deepEqual(legacy.store.warnings, []);
+      legacy.updateStoreSettings({ theme: nextTheme });
+      assert.deepEqual(legacy.window.backgrounds, [nextBackground]);
+    }
+  }
 });
 
 test('the first launch reads the system theme, treating an unreadable one as light, before macOS overrides it', t => {

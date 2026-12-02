@@ -1,5 +1,7 @@
 const { remoteGuide } = require('../features/routing/store.cjs');
 const { leadRunFile } = require('../features/agents/lead-runs.cjs');
+const { hasOwnerMention } = require('../features/agents/owner-mention.mjs');
+const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // always: ask even with nothing running (removing a project by its shortcut).
@@ -316,7 +318,18 @@ function registerTerminalSession(deps, s, project) {
     const at = (entry?.receivedAt ?? entry?.at) + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
     if (entry?.cancelled) s.promptQueue.cancel(entry.original ?? entry.text, at, entry.id);
     else if (entry?.role === 'user' && entry.queued && s.cliActive && at >= (s.activitySince || 0) - 1000) s.promptQueue.enqueue(entry.original ?? entry.text, at, entry.id);
-    if (entry?.role === 'assistant' && s.cliActive) s.promptQueue.reply({ ...entry, at });
+    if (entry?.role === 'assistant' && s.cliActive) {
+      s.promptQueue.reply({ ...entry, at });
+      if (!s.conversation.loading && at >= (s.activitySince || 0) - 1000 && hasOwnerMention(entry.text)) {
+        ownerDecisionsOf(deps.sessions)?.observe(project, id, {
+          key: `terminal:${s.sessionId}:${entry.id}`, at, text: entry.text,
+          speaker: { kind: 'agent', role: 'lead', agent: s.agent || null, model: entry.model || s.agentSettings?.model || null },
+        });
+      }
+    }
+    if (!s.conversation.loading && entry?.role === 'user' && !entry.internal && !entry.cancelled && s.cliActive && at >= (s.activitySince || 0) - 1000) {
+      ownerDecisionsOf(deps.sessions)?.clear(id, { at });
+    }
     // An answer to the agent's own question is not a prompt: it goes on with the round it answered.
     if (entry?.role === 'user' && !entry.answer && !entry.queued && s.cliActive) {
       const localCommand = deps.isLocalAgentCommand(s.agent, entry.text);
@@ -416,6 +429,7 @@ function bindTerminalEvents(deps, s, project, env) {
     if (!deps.quitting && !exitCode) deps.store.setRestore(id, { terminal: false, codex: false });
     if (bootstrapFile || skillNoteFile) cleanupTerminalFiles(deps, s);
     s.calls?.endSession();
+    ownerDecisionsOf(deps.sessions)?.clear(id, { forget: true });
     deps.broadcast();
   });
   deps.captureBranch(project);
@@ -480,6 +494,7 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (preserveCalls && !preserveSwitch) (s?.calls || s?.switchPreviousHost?.calls || deps.AgentCalls.forTerminal(deps.sessions, id))?.endSession();
   if (!preserveNative && !preserveSwitch) void deps.nativeSessions?.forget(id).catch(deps.report);
   if (!preserveSwitch && !preserveCalls) {
+    ownerDecisionsOf(deps.sessions)?.clear(id, { forget: true });
     deps.discardRoleEnds?.(id);
     deps.ciWatch?.cancelTerminal(id);
     deps.discardTerminalRoleNotices?.(id);

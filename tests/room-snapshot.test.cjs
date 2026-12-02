@@ -11,6 +11,14 @@ const { readRoomTimeline } = require('../electron/features/memory/room-timeline.
 const { registerQuit } = require('../electron/app/process-lifecycle.cjs');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
+
+const loadPure = rendererLoader({}, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
+const { segmentParts } = loadPure('src/features/room/room-entries.ts');
+const { blocks, conversationTurns } = loadPure('src/features/reading/useVisibleTail.ts');
+const { opensRound } = loadPure('src/features/reading/result-round.ts');
+const { splitQuote } = loadPure('src/features/reading/message-quote.ts');
+const { sentTexts } = rendererLoader({ './feed-parts': { opensRound, splitQuote } }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/native-session/native-entries.ts');
 
 const at = 1780000000000;
 const spec = { owner: 'gui', kind: 'local', projectId: 'fixture', terminalId: 'pane', agent: 'codex', providerSessionId: 'source', runtimeSessionId: 'source-runtime' };
@@ -147,7 +155,7 @@ test('switched terminal history keeps durable speakers, repeated owner messages 
   } finally { await room.flush(); }
 });
 
-test('switched history leaves out internal wake-ups, self-check answers and older machine rows, but keeps unproved owner input', async t => {
+test('switched history keeps system wake-ups as hidden markers, drops suppressed self-check answers and unpaired queues, and keeps unproved owner input', async t => {
   using db = openMemoryDb(':memory:');
   const add = timelineFixtures(db, 'claude');
   add('wake', 'system', 'Lead, a role has finished', 1000, { metadata: { internalKind: 'role_wake' } });
@@ -167,25 +175,115 @@ test('switched history leaves out internal wake-ups, self-check answers and olde
     { id: 'live-wake', role: 'user', text: 'Lead, a role has finished', at: at + 900, internal: true },
     { id: 'live-quiet', role: 'assistant', text: 'No changes.', at: at + 2100 },
   ]);
-  assert.deepEqual(snapshot.entries.map(entry => entry.id), ['live-check', 'live-quiet']);
+  assert.deepEqual(snapshot.entries.map(entry => [entry.id, entry.actor, !!entry.internal]), [
+    ['live-wake', 'system', true], ['live-check', 'unconfirmed_input', false], ['live-quiet', 'agent', false],
+  ]);
   const room = roomWithTimeline(t, db, source, snapshot);
   try {
     const { segments: [{ entries }] } = await room.history(spec.projectId, spec.terminalId);
     assert.deepEqual(entries.map(entry => [entry.id.replace('source-runtime:', ''), entry.speaker.kind]), [
-      ['record:old-owner', 'unconfirmed_input'], ['record:notice', 'system'], ['record:report', 'agent'],
+      ['record:wake', 'system'], ['record:check', 'system'], ['record:old-wake', 'system'], ['record:old-ci', 'system'],
+      ['record:old-mode', 'system'], ['record:old-task', 'system'], ['record:old-owner', 'unconfirmed_input'],
+      ['record:notice', 'system'], ['record:report', 'agent'],
     ]);
   } finally { await room.flush(); }
 });
 
-test('a native wake-up Agentrix sent stays out of the room snapshot', () => {
+test('snapshot keeps system notices as hidden markers so reply, notice and reply-to-notice stay two separate answers in the view', async t => {
   const source = nativeSource({ count: 0 });
-  source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: '[Agentrix] Role run finished', clientMessageId: 'wake', internal: true } }, { itemId: 'wake' });
+  source.record.roomInputs = new Map([['ask-1', { text: '发布了吗' }]]);
+  source.stream.turn('t1');
+  source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: '发布了吗', clientMessageId: 'ask-1' } },
+    { itemId: 'ask-1', occurredAtMs: at + 100 });
+  source.stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '还没发布' } },
+    { itemId: 'reply-1', occurredAtMs: at + 200 });
+  source.stream.turn('t2');
+  source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed',
+    content: { text: '[Agentrix] Role run r1 has ended (exit, exit 0). Read it with role_result and report to the owner.', clientMessageId: 'wake-1', internal: true } },
+    { itemId: 'wake-1', occurredAtMs: at + 300 });
+  source.stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '通知都处理过了' } },
+    { itemId: 'reply-2', occurredAtMs: at + 400 });
+  source.stream.turn('t3');
   source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed',
     content: { text: '[Agentrix] CI watch 2a8b84f completed: passed 1, failed 0, skipped 0. Check it with sync_ci and report to the owner.', internal: true } },
-    { itemId: 'ci-replay', replay: true });
-  source.stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'Real owner ask' } }, { itemId: 'owner-ask' });
-  source.stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'The role finished; here is the result.' } }, { itemId: 'report' });
-  assert.deepEqual(captureRoomSnapshot(source, source.stream).entries.map(entry => [entry.id, entry.actor]), [['owner-ask', 'unconfirmed_input'], ['report', 'agent']]);
+    { itemId: 'ci-replay', replay: true, occurredAtMs: at + 500 });
+  source.stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'CI 已全部通过' } },
+    { itemId: 'reply-3', occurredAtMs: at + 600 });
+
+  const snapshot = captureRoomSnapshot(source, source.stream);
+  assert.deepEqual(snapshot.entries.map(entry => [entry.id, entry.actor, !!entry.internal]), [
+    ['ask-1', 'owner', false], ['reply-1', 'agent', false], ['wake-1', 'system', true],
+    ['reply-2', 'agent', false], ['ci-replay', 'system', true], ['reply-3', 'agent', false],
+  ]);
+  const project = { id: spec.projectId }, emptyMemory = { openProjectMemory: () => ({ available: true, rows: [], matches: [] }) };
+  const room = createRoomHistory({
+    userData: roomDirectory(t), findTerminal: () => ({ project }), getSession: () => null, report: assert.fail, memory: emptyMemory,
+  });
+  room.commit(source, { ...source.spec, agent: 'agy', providerSessionId: 'target', runtimeSessionId: 'target-runtime' },
+    at + 20_000, { snapshot, sourceRoles: [], targetRoles: [] });
+  try {
+    const { segments: [group] } = await room.history(spec.projectId, spec.terminalId);
+    assert.deepEqual(group.entries.map(entry => [entry.id.replace('source-runtime:snapshot:', ''), entry.speaker]), [
+      ['ask-1', { kind: 'owner' }], ['reply-1', group.entries[1].speaker], ['wake-1', { kind: 'system', source: 'notice' }],
+      ['reply-2', group.entries[3].speaker], ['ci-replay', { kind: 'system', source: 'notice' }], ['reply-3', group.entries[5].speaker],
+    ]);
+    assert.equal(group.entries[2].mentionsOwner, undefined);
+    const [feed] = segmentParts(group);
+    assert.deepEqual(feed.entries.map(entry => [entry.id.replace('source-runtime:snapshot:', ''), !!entry.internal]), [
+      ['ask-1', false], ['reply-1', false], ['wake-1', true], ['reply-2', false], ['ci-replay', true], ['reply-3', false],
+    ]);
+    const turns = conversationTurns(blocks(feed.entries, true), 0, undefined, true);
+    assert.deepEqual(turns.map(turn => turn.kind === 'user' ? ['user', turn.entry.text] : ['agent', turn.blocks.map(block => block.entry.text)]), [
+      ['user', '发布了吗'], ['agent', ['还没发布']], ['agent', ['通知都处理过了']], ['agent', ['CI 已全部通过']],
+    ]);
+    assert.deepEqual(sentTexts(feed.entries, []), ['发布了吗']);
+  } finally { await room.flush(); }
+});
+
+test('terminal snapshot with roleNoticeSender and reopened timeline-only history both keep notice replies separate', async t => {
+  const noticeText = '[Agentrix] Role run r1 has ended (exit, exit 0). Read it with role_result and report to the owner.';
+  const terminalSource = { spec: { ...spec, agent: 'claude' }, identity: { activitySince: at, conversation: { snapshot: () => [
+    { id: 'a1', role: 'assistant', text: '先回答这一句', at: at + 100 },
+    { id: 'u:notice', role: 'user', text: noticeText, at: at + 200 },
+    { id: 'a2', role: 'assistant', text: '再汇报角色结果', at: at + 300 },
+  ] } } };
+  const mapEntry = entry => entry.id === 'u:notice' ? { ...entry, sender: { kind: 'system' }, internal: true } : entry;
+  const terminalSnap = captureRoomSnapshot(terminalSource, null, [], mapEntry);
+  assert.deepEqual(terminalSnap.entries.map(entry => [entry.id, entry.actor, !!entry.internal]), [
+    ['a1', 'agent', false], ['u:notice', 'system', true], ['a2', 'agent', false],
+  ]);
+
+  using db = openMemoryDb(':memory:');
+  const add = timelineFixtures(db, 'claude');
+  add('a1', 'orchestrator', '先回答这一句', 100);
+  add('wake', 'system', noticeText, 200, { metadata: { internalKind: 'role_wake' } });
+  add('a2', 'orchestrator', '再汇报角色结果', 300);
+  const userData = roomDirectory(t), project = { id: spec.projectId };
+  const commitRoom = createRoomHistory({
+    userData, findTerminal: () => ({ project }), getSession: () => null, report: assert.fail,
+    memory: { openProjectMemory: () => ({ available: true, rows: [], matches: [] }) },
+  });
+  commitRoom.commit(terminalSource, { ...terminalSource.spec, agent: 'agy', providerSessionId: 'target', runtimeSessionId: 'target-runtime' },
+    at + 20_000, { snapshot: terminalSnap, sourceRoles: [], targetRoles: [] });
+  let fromSnapshot;
+  try { fromSnapshot = await commitRoom.history(spec.projectId, spec.terminalId); }
+  finally { await commitRoom.flush(); }
+
+  const reopened = createRoomHistory({
+    userData, findTerminal: () => ({ project }), getSession: () => null, report: assert.fail,
+    memory: { openProjectMemory: (_project, _operation, data) => readRoomTimeline(db, data) },
+  });
+  let fromTimeline;
+  try { fromTimeline = await reopened.history(spec.projectId, spec.terminalId); }
+  finally { await reopened.flush(); }
+
+  for (const [label, page] of [['snapshot', fromSnapshot], ['reopened timeline', fromTimeline]]) {
+    const [feed] = segmentParts(page.segments[0]);
+    const turns = conversationTurns(blocks(feed.entries, true), 0, undefined, true);
+    assert.deepEqual(turns.map(turn => turn.kind === 'agent' ? turn.blocks.map(block => block.entry.text) : turn.entry.text),
+      [['先回答这一句'], ['再汇报角色结果']], label);
+    assert.deepEqual(sentTexts(feed.entries, []), [], label);
+  }
 });
 
 test('switched native history matches a system input and consumes each durable reply once', async t => {

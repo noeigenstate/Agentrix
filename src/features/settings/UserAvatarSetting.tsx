@@ -16,7 +16,7 @@ export function UserAvatarSetting({ avatar, update }: { avatar: string; update: 
   return <div className="setting-row user-avatar-row">
     <span>
       {avatar ? <img className="user-avatar user-avatar-preview" src={avatar} alt="" /> : <UserCircle size={19} />}
-      <span><b>{t('用户头像')}</b><small>{error || t('显示在阅读版面等所有出现你的地方；图片只在本机处理')}</small></span>
+      <span><b>{t('用户头像')}</b><small>{error || t('显示在对话等所有出现你的地方；图片只在本机处理')}</small></span>
     </span>
     <span className="user-avatar-actions">
       <input ref={input} type="file" accept={AVATAR_TYPES.join(',')} hidden aria-label={t('上传图片')} onChange={event => { void pick(event.target.files?.[0]); event.target.value = ''; }} />

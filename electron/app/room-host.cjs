@@ -4,6 +4,7 @@ const { createRoomLaunch } = require('./room-launch.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, handback, ownerRunBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, deferredRoomReply, roomRunRecord } = require('../features/memory/room-records.cjs');
 const { scrubText } = require('../features/agents/skill-privacy.cjs');
+const { annotateRoomEntry } = require('../features/agents/owner-mention.mjs');
 
 const accepted = result => result?.available === true || result?.spooled === true;
 const label = speaker => speaker.kind === 'owner' ? '主人' : speaker.seatName ?? speaker.seatId ?? '未知角色';
@@ -60,7 +61,7 @@ function createRoomNotes(history) {
   };
 }
 
-function createRoomStorage(memory, send, { say }) {
+function createRoomStorage(memory, send, { say }, getObserver) {
   const recent = new Map(), deferred = new Map();
   const read = (room, op, data) => memory.openProjectMemory(room.project, op, { terminalId: room.terminalId, ...data }, room.cwd);
   const write = async (room, row) => accepted(await memory.openProjectMemory(room.project, 'write', { entries: [row] }, room.cwd));
@@ -79,6 +80,7 @@ function createRoomStorage(memory, send, { say }) {
       return (await read(room, 'room-records', { key }))?.entries ?? [];
     },
     publish: packet => send('room:entries', packet), said: say,
+    ownerMention: (room, info) => getObserver()?.observe?.(room.project, room.terminalId, info),
     async deferReply(room, reply) {
       if (!await write(room, deferredRoomReply(room.terminalId, reply))) throw new Error('暂时无法保存提前到达的角色回答。');
       bounded(deferred, reply.event.id, { terminalId: room.terminalId, reply }, 256);
@@ -98,14 +100,15 @@ function createRoomStorage(memory, send, { say }) {
     const stored = await read(room, 'room-records', { segmentId: room.segmentId });
     const entries = new Map(stored?.rows?.map(row => [row.entry.id, row.entry]) ?? []);
     for (const { entry } of recent.values()) if (entry.roomId === room.terminalId && entry.segmentId === room.segmentId) entries.set(entry.id, entry);
-    return [...entries.values()].sort((a, b) => a.at - b.at);
+    return [...entries.values()].sort((a, b) => a.at - b.at).map(annotateRoomEntry);
   }
   return { feed, read, write, entries };
 }
 
-function createRoomHost({ history, memory, routing, integrationDir, send, intervene, report }) {
+function createRoomHost({ history, memory, routing, integrationDir, send, intervene, report, ownerDecision = null }) {
+  let decisionObserver = ownerDecision;
   const ownerRuns = new Map(), messages = new Map(), notes = createRoomNotes(history);
-  const { feed, read, write, entries } = createRoomStorage(memory, send, notes);
+  const { feed, read, write, entries } = createRoomStorage(memory, send, notes, () => decisionObserver);
   const context = (projectId, terminalId) => {
     const room = history.context(projectId, terminalId);
     return { ...room, ...teamFor(room, routing()), provesTarget: async (messageId, runId, entry) => {
@@ -147,6 +150,7 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
       if (!await feed.put(room, entry)) return false;
       const id = entry.id;
       bounded(messages, id, { room, at: entry.at, targets: new Set() }, 512);
+      decisionObserver?.clear?.(room.terminalId);
       return true;
     },
     intervene, authorize, launch,
@@ -163,6 +167,7 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
   return { ...api, ...createRoomObservations({ context, read, write, feed, ownerRun, report }),
     entries: (projectId, terminalId) => entries(context(projectId, terminalId)), claimNote: notes.claimNote,
     isOwnerRun: (id, session) => !!ownerRun(id, session),
+    setOwnerDecisionObserver(next) { decisionObserver = next; },
   };
 }
 
@@ -198,7 +203,7 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
         const replyTo = direct?.ownerMessageId;
         if (answer && row.state === 'done' && replyTo) {
           const replied = await feed.message(room, { id: row.id, at: row.endedAt, kind: 'owner-reply', replyTo, text: answer,
-            runId: row.id, from: { runId: row.id, seat: row.seat } }, row.speaker, { kind: 'owner' });
+            runId: row.id, decisionKey: `role:handback:${row.id}`, from: { runId: row.id, seat: row.seat } }, row.speaker, { kind: 'owner' });
           if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
         }
       }

@@ -14,12 +14,14 @@ import { roleOf, roleRuns } from '../../shared/role-steps.ts';
 import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
-import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, MentionTargets, pastedPicture, PendingPromptEntries, QuoteChip, quoteExcerpt,
-  ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, TimelineStep, useCommandPalette, useComposerHistory, useMentions,
+import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, MentionTargets, OwnerDecisionLine, pastedPicture, PendingPromptEntries, QuoteChip, quoteExcerpt,
+  ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type MentionTarget, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
 import type { RoomMember } from '../../shared/room-types.ts';
+import type { OwnerDecision } from '../../shared/types';
 import { nativeBridge, type NativePendingInput, type SwitchState } from './native-bridge.ts';
 import type { Handoff } from './draft-handoff.ts';
+import { takeFirstMessage } from '../../shared/first-message.ts';
 import { nativeEntries, nativePending, nextQueued, runningStep, sentTexts, shellRound, type SentMessage } from './native-entries.ts';
 import { composerAction, type ListLine } from './native-composer.ts';
 import { isNotice } from './native-notices.ts';
@@ -45,11 +47,13 @@ const NO_PICTURES: string[] = [];
 
 type SessionProps = {
   terminalId: string; projectId: string; entry: NativeEntry; autoFocus: boolean; switchState?: SwitchState | null; handoff: Handoff;
+  // The agent's message that waits on the owner's decision (@主人), from main's state of the terminal.
+  decision?: OwnerDecision | null;
   onError: (message: string) => void; onOpenLink: (target: string) => void;
 };
 
 // The view of a known session (exported for its tests); NativeSessionView below finds the terminal's session and shows this.
-export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, onError, onOpenLink }: SessionProps) {
+export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, onError, onOpenLink }: SessionProps) {
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
   const [text, setText] = useState(''), [sent, setSent] = useState<SentMessage[]>([]), [discarded, setDiscarded] = useState<ReadonlySet<string>>(new Set()), [error, setError] = useState<string | null>(null);
@@ -138,6 +142,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (!result.ok) { setSent(list => list.filter(message => message.id !== id)); setError(result.error); }
     return result.ok;
   };
+  // The owner's first message, written in the pane before this session ran (src/shared/first-message.ts), goes once the session takes messages;
+  // one refused comes back to the box.
+  useEffect(() => {
+    const first = open ? takeFirstMessage(terminalId) : null;
+    if (first) void post(first.text, NO_PICTURES).then(sent => { if (!sent) setText(current => current || first.text); });
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- taken once, when the box opens
   // The box empties at once. The lead gets the message when nobody or @总指挥 is marked (then with "@总指挥 " before the words, as the box showed them),
   // and the marked roles get it through main's room at once, even while the lead works; each way goes on its own. When neither took it, the words,
   // pictures, quote and marks come back, unless something new was put there meanwhile. Pictures alone are a message too.
@@ -221,7 +231,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The working line and a request card speak as the conversation's turns do: the lead's role and the model's mark.
   const speaker = useLeadSpeaker(projectId, kind, model.model ?? latestModel(entries));
   const status = waiting ? <div className="reading-status is-waiting" role="status">{t('等你确认')}</div>
-    : working ? <WorkingLine key={sessionId} agent={kind} label={model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : t('正在思考'))} /> : null;
+    : working ? <WorkingLine key={sessionId} agent={kind} label={model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : t('正在思考'))} />
+    : decision ? <OwnerDecisionLine projectId={projectId} decision={decision} /> : null;
   // The latest round, once it has ended, gets its status above the result and its actions under it; a turn that failed says how.
   const settled = !over && model.session?.state === 'idle' && !model.turn.running && !pending.prompts.length && !model.requests.length && !asksChoice(change);
   // How the turn ended is the provider's own: its status draws the row (a turn that did not complete is never drawn as done) and the sentence main wrote for
@@ -246,7 +257,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     {result.kind === 'code' && <ResultChecks result={result} />}
     <ResultActions result={result} projectId={projectId} canSend={open} onContinue={continueWith} onRetry={() => void post(result.request, NO_PICTURES)} onError={setError} />
   </>;
-  const last = entries.at(-1), statusInTurn = !!last && last.role !== 'user' && pending.prompts.every(prompt => pending.queued.has(prompt.id));
+  const last = entries.at(-1), statusInTurn = turnOpen(entries) && pending.prompts.every(prompt => pending.queued.has(prompt.id));
   // An error the result card does not carry (the round is still going, or left nothing to show) is a line of its own.
   // A turn that was stopped is told in a quiet line; one that failed, or an error while it runs, is an alert. The provider's notice that a limit was reached
   // comes with when it recovers, only if the provider says when.
@@ -280,7 +291,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
         <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={sessionId} scroller={scroller} held={earlier} autoLoad={!stuck}
           onError={onError} onOpenLink={onOpenLink} /></Suspense>
         <ConversationDecorations.Provider value={{ start: tail.earlier, hasEarlier: earlier, status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
-          beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions,
+          asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
           quote: { disabled: open ? null : t('输入框暂时不可用，等它可用后再引用'), pick: quoteMessage },
           frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: <>
             {tail.hasEarlier && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={() => void tail.showEarlier()}>{t('显示更早的对话')}</button>}
@@ -321,8 +332,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   </div>;
 }
 
-export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, onError, onOpenLink }: Omit<SessionProps, 'entry'>) {
+export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, decision = null, onError, onOpenLink }: Omit<SessionProps, 'entry'>) {
   const entry = useNativeEntries().get(terminalId);
   return nativeShown(entry) ? <NativeSession key={entry.model.identity!.runtimeSessionId} terminalId={terminalId} projectId={projectId} entry={entry} autoFocus={autoFocus}
-    switchState={switchState} handoff={handoff} onError={onError} onOpenLink={onOpenLink} /> : null;
+    switchState={switchState} handoff={handoff} decision={decision} onError={onError} onOpenLink={onOpenLink} /> : null;
 }

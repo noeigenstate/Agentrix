@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -152,7 +153,7 @@ try {
 
   for (const project of projects) {
     const card = projectCard(project.id);
-    await card.getByRole('button', { name: '只打开终端', exact: true }).click();
+    await openPlainTerminal(page, project.id);
     await page.waitForSelector('.focus-mode');
     await card.locator('.terminal-host').waitFor();
     await waitFor(async () => {
@@ -164,7 +165,7 @@ try {
     await page.getByRole('button', { name: '返回总览', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
   }
-  console.log('PASS: 只打开终端 opens plain PowerShell and expands the card');
+  console.log('PASS: a project’s first pane opens plain PowerShell and the project expands to show it');
 
   await page.locator(`[data-project-id="${projects[0].id}"] .panel-name`).click();
   await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
@@ -398,13 +399,13 @@ try {
   assert.ok((await page.getByLabel('文件编辑器', { exact: true }).inputValue()).includes('<h1>HTML 页面已渲染</h1>'));
   await page.getByRole('button', { name: '页面', exact: true }).click();
   await htmlFrame.getByRole('heading', { name: 'HTML 页面已渲染' }).waitFor();
-  await page.getByRole('button', { name: '返回终端', exact: true }).click();
+  await page.getByRole('button', { name: '返回对话', exact: true }).click();
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].sessionId, sessionBefore);
   console.log('PASS: PNG fit/original size/refresh and isolated HTML with CSS, modules, images, JSON and source toggle');
 
   await page.getByRole('treeitem', { name: 'image-without-extension', exact: true }).click();
   await waitFor(async () => page.locator('img.preview-image').evaluate(image => image.complete && image.naturalWidth === 256), 'image signature loads without an extension');
-  await page.getByRole('button', { name: '返回终端', exact: true }).click();
+  await page.getByRole('button', { name: '返回对话', exact: true }).click();
   await page.getByRole('treeitem', { name: 'large.log', exact: true }).click();
   // Large text opens straight into the editor, one page at a time, with only the visible line numbers drawn.
   const largeEditor = page.getByRole('textbox', { name: '文件编辑器', exact: true });
@@ -422,13 +423,13 @@ try {
   await page.getByRole('button', { name: '跳转', exact: true }).click();
   await waitFor(async () => page.getByRole('spinbutton', { name: '文件页码', exact: true }).inputValue().then(value => value === '2'), 'jump to large text page');
   await page.screenshot({ path: path.join(output, 'large-file.png') });
-  await page.getByRole('button', { name: '返回终端', exact: true }).click();
+  await page.getByRole('button', { name: '返回对话', exact: true }).click();
   await page.getByRole('treeitem', { name: 'large.html', exact: true }).click();
   await page.frameLocator('iframe[title="HTML 页面预览"]').getByRole('heading', { name: '大 HTML 页面' }).waitFor();
   await page.getByRole('button', { name: '源码', exact: true }).click();
   await page.getByRole('button', { name: '末页', exact: true }).click();
   await waitFor(async () => (await page.getByLabel('文件编辑器', { exact: true }).inputValue()).includes('LARGE_HTML_END'), 'last HTML source page is editable');
-  await page.getByRole('button', { name: '返回终端', exact: true }).click();
+  await page.getByRole('button', { name: '返回对话', exact: true }).click();
   console.log('PASS: large text and HTML use bounded, Unicode-safe pages with virtual scrolling and page navigation');
 
   for (const filename of ['preview.webm', 'preview.mp4']) {
@@ -450,7 +451,7 @@ try {
     const rangeStatus = await application.evaluate(async ({ net }, url) => { const response = await net.fetch(url, { headers: { Range: 'bytes=0-15' } }); const data = await response.arrayBuffer(); return { status: response.status, length: data.byteLength }; }, videoUrl);
     assert.deepEqual(rangeStatus, { status: 206, length: 16 });
     await page.screenshot({ path: path.join(output, filename.replace('.', '-') + '.png') });
-    await page.getByRole('button', { name: '返回终端', exact: true }).click();
+    await page.getByRole('button', { name: '返回对话', exact: true }).click();
   }
   console.log('PASS: actual WebM and MP4 decoding, playback, pause, seeking and partial-content protocol responses');
 

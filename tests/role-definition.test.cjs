@@ -162,6 +162,9 @@ test('orchestrator uses the single report rule and default roles omit file lists
   assert.equal(factory.orchestrator.en.output, REPORT_RULE.en);
   assert.equal(factoryDefinition(entry, 'orchestrator', 'zh').output, REPORT_RULE.zh);
   assert.equal(factoryDefinition(entry, 'orchestrator', 'en').output, REPORT_RULE.en);
+  assert.ok([...REPORT_RULE.zh].length <= 600 && [...REPORT_RULE.en].length <= 600, 'unified report rules stay within the 600-char limit');
+  assert.match(REPORT_RULE.zh, /单独成段.*@主人.*选项.*建议和理由.*不需要主人决定时不要 @/);
+  assert.match(REPORT_RULE.en, /separate paragraph.*@Owner.*options.*recommendation.*never @ otherwise/i);
   assert.ok(text.replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
   const pathTemplate = new RegExp([
     '## 改动文件', '## Changed Files', '改动文件：', 'Changed Files:', '<路径>', '<path>',

@@ -380,7 +380,7 @@ test('legacy theme values fall back to the first theme on load and on settings u
 test('settings reject invalid layout and font values', () => {
   assert.deepEqual(cleanSettings({ columns: 999, fontSize: -2, notifications: 'yes', sound: false }), {
     startView: 'decisions', fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
-    focusAnimation: 'smooth', uiZoom: null, language: 'en', theme: 'mono', surface: 'glass', glassBackground: 'theme', glassTransparency: null,
+    focusAnimation: 'smooth', uiZoom: null, language: 'en', theme: 'mono',
     terminalRenderer: 'gpu', shortcuts: {}, guideVersion: '', rolePermissionsNoticeSeen: false, shell: 'powershell', notifications: true, sound: false,
     closeToTray: true, explorerCollapsed: false, hideTreeNoise: false, restoreSessions: true, autoSave: true, activityPane: true,
     voiceModel: 'sensevoice', updateChannel: 'stable', betaAgreement: null, codexPermissions: 'full', agyPermissions: 'full', claudeBackgroundTasks: false,
@@ -390,7 +390,6 @@ test('settings reject invalid layout and font values', () => {
   assert.equal('announce' in old || 'announcePhrase' in old || 'summary' in old, false);
   assert.equal(cleanSettings({ autoSave: false }).autoSave, false);
   assert.equal(cleanSettings({ voiceModel: 'toString' }).voiceModel, 'sensevoice', 'only a listed recognizer can be chosen');
-  assert.equal(cleanSettings({ surface: 'solid' }).surface, 'solid'); assert.equal(cleanSettings({ surface: 'paper' }).surface, 'glass');
   assert.equal(cleanSettings({ terminalRenderer: 'dom' }).terminalRenderer, 'dom'); assert.equal(cleanSettings({ terminalRenderer: 'canvas' }).terminalRenderer, 'gpu');
   assert.equal(cleanSettings({ language: 'fr' }).language, 'en');
   assert.equal(cleanSettings({ shell: 'cmd' }).shell, 'cmd');
@@ -539,21 +538,22 @@ test('only a local pane with a matching pending lead switch restores that intent
   assert.equal(pending(split), undefined);
 });
 
-test('glass transparency is optional, validated and preserved across material changes and restart', t => {
-  const { store, file } = fixture(t);
-  assert.equal(store.settings.glassTransparency, null);
-  for (const value of [0, 37, 100]) {
-    store.updateSettings({ glassTransparency: value });
-    assert.equal(new WorkspaceStore(file).settings.glassTransparency, value);
-  }
-  store.updateSettings({ surface: 'solid', glassTransparency: 72 });
-  store.updateSettings({ surface: 'glass' });
-  assert.equal(new WorkspaceStore(file).settings.glassTransparency, 72);
-  store.updateSettings({ glassTransparency: null });
-  assert.equal(new WorkspaceStore(file).settings.glassTransparency, null);
-  for (const value of [-1, 101, 0.5, '50', true, NaN, Infinity, undefined]) {
-    assert.equal(cleanSettings({ glassTransparency: value }).glassTransparency, null);
-  }
+test('retired glass settings load without error, are dropped and are not persisted', t => {
+  const { file } = fixture(t);
+  const legacy = { surface: 'glass', glassBackground: 'desktop', glassTransparency: 72 };
+  const cleaned = cleanSettings(legacy);
+  for (const key of Object.keys(legacy)) assert.equal(Object.hasOwn(cleaned, key), false, key);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.settings = { ...saved.settings, ...legacy, theme: 'light' };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const store = new WorkspaceStore(file);
+  assert.deepEqual(store.warnings, []);
+  assert.equal(store.settings.theme, 'light');
+  for (const key of Object.keys(legacy)) assert.equal(Object.hasOwn(store.settings, key), false, key);
+  store.updateSettings({ ...legacy, fontSize: 14 });
+  const written = JSON.parse(fs.readFileSync(file, 'utf8')).settings;
+  assert.equal(written.fontSize, 14);
+  for (const key of Object.keys(legacy)) assert.equal(Object.hasOwn(written, key), false, key);
 });
 
 test('interface zoom defaults to auto and preserves only supported percentages across restart', t => {
@@ -575,18 +575,6 @@ test('interface zoom defaults to auto and preserves only supported percentages a
     store.updateSettings({ uiZoom: value });
     assert.equal(new WorkspaceStore(file).settings.uiZoom, null);
   }
-});
-
-test('desktop glass is opt-in and persisted across surface changes', t => {
-  const { store, file } = fixture(t);
-  assert.equal(store.settings.surface, 'glass');
-  store.updateSettings({ glassBackground: 'desktop' });
-  const saved = new WorkspaceStore(file);
-  assert.equal(saved.settings.surface, 'glass'); assert.equal(saved.settings.glassBackground, 'desktop');
-  saved.updateSettings({ surface: 'solid' }); assert.equal(new WorkspaceStore(file).settings.glassBackground, 'desktop');
-  saved.updateSettings({ surface: 'glass' }); assert.equal(saved.settings.glassBackground, 'desktop');
-  saved.updateSettings({ glassBackground: 'theme' }); assert.equal(new WorkspaceStore(file).settings.glassBackground, 'theme');
-  assert.equal(cleanSettings({ glassBackground: 'unknown' }).glassBackground, 'theme');
 });
 
 test('terminal weight is optional, validated and persisted without changing font size', t => {

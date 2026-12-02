@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ConversationEntry } from '../../shared/types';
 import type { LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
 import { timelineIdentity } from './reading-timeline-identity.ts';
+import { opensRound } from './result-round.ts';
 import { conversationBlocks } from '../../../electron/conversation-blocks.mjs';
 
 type ConversationBlock = { kind: 'message'; entry: ConversationEntry } | { kind: 'tools'; id: string; entries: ConversationEntry[] };
@@ -15,24 +16,26 @@ export const blockId = (block: ConversationBlock) => block.kind === 'message' ? 
 
 // What the main conversation leaves out: a message main sent the agent on its own (a wake-up or self-check, `internal`) and Agentrix's notice to it.
 // Neither is the owner's words; the agent's answer stays. A split keeps them.
-export const mainHides = (entry: ConversationEntry) => entry.role === 'user' && ((entry as { internal?: boolean }).internal === true || entry.sender?.kind === 'system');
+export const mainHides = (entry: ConversationEntry) => entry.role === 'user' && (entry.internal === true || entry.sender?.kind === 'system');
 
-// Slice after grouping: consecutive tools count as one reading block. main: the main conversation, which leaves out what mainHides names.
+// Slice after grouping: consecutive tools count as one reading block. main: the main conversation, where what mainHides names stays only where it begins a
+// round (opensRound), as the turn's edge it draws nothing for; one that joined the round in hand goes.
 export function blocks(entries: readonly ConversationEntry[], main = false): ConversationBlock[] {
-  return conversationBlocks(main ? entries.filter(entry => !mainHides(entry)) : entries).map(group => group[0].role === 'tool'
+  return conversationBlocks(main ? entries.filter((entry, index) => !mainHides(entry) || opensRound(entries, index)) : entries).map(group => group[0].role === 'tool'
     ? { kind: 'tools', id: timelineIdentity(group[0])?.tools?.id ?? group[0].id, entries: group }
     : { kind: 'message', entry: group[0] });
 }
 
 // Page by content blocks, then nest the visible ones in turns. Read the prefix only for parent identity/time:
 // revealing earlier content in the same turn must not remount its tools or change the agent's timestamp.
-export function conversationTurns(grouped: readonly ConversationBlock[], start = 0, notices?: ReadonlyMap<string, LeadRoutingNotice | null>): ConversationTurn[] {
+// main: the main conversation, whose hidden messages end the agent's turn and are drawn as nothing.
+export function conversationTurns(grouped: readonly ConversationBlock[], start = 0, notices?: ReadonlyMap<string, LeadRoutingNotice | null>, main = false): ConversationTurn[] {
   const result: ConversationTurn[] = [];
   let agent: AgentTurn | undefined;
   grouped.forEach((block, index) => {
     if (block.kind === 'message' && block.entry.role === 'user') {
       agent = undefined;
-      if (index < start) return;
+      if (index < start || main && mainHides(block.entry)) return;
       const notice = notices?.get(block.entry.id);
       if (notice) result.push({ kind: 'routing', id: block.entry.id, notice });
       else result.push({ kind: 'user', entry: block.entry });
@@ -52,7 +55,7 @@ export function conversationTurns(grouped: readonly ConversationBlock[], start =
 }
 
 // The main conversation draws a group of steps only for the answer cards it keeps (ConversationFeed), so a window counts its messages.
-export const shownBlock = (block: ConversationBlock) => block.kind === 'message';
+export const shownBlock = (block: ConversationBlock) => block.kind === 'message' && !mainHides(block.entry);
 
 // counts: the items the window counts (all by default); the ones between them come along uncounted.
 export function visibleTail<T>(items: readonly T[], count = VISIBLE_TAIL_PAGE, anchor?: (item: T) => boolean, counts?: (item: T) => boolean) {

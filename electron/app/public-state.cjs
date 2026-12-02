@@ -1,5 +1,6 @@
 const { projectSvgForTheme } = require('../project-svg.cjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
+const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 
 // A slash command the CLI recorded is shown as the command line it ran, never as the record's tags.
 const typedInput = (s, text) => adapterOf(s.agent)?.transcript?.commandLine?.(text) || text;
@@ -26,8 +27,9 @@ function createPublicState(host) {
   // The folder a terminal's conversations belong to: where its restored session ran, else its project's folder.
   function folderOf(id) { return host.store.findTerminal(id)?.record.restore?.cwd || findProject(id).path; }
   function publicState() {
-    const { store, app, process = globalThis.process, windowZoom, macTitlebar, desktopGlassBackend, desktopGlassActive, desktopGlassWindow,
+    const { store, app, process = globalThis.process, windowZoom, macTitlebar,
       getBranch, t, sessions, localShell, startupErrors, restorePlans, readingHistory, dispatchedOnly } = host;
+    const decisions = ownerDecisionsOf(sessions);
     return {
       projects: store.projects.map(p => {
         const opened = terminalIds(p);
@@ -50,7 +52,7 @@ function createPublicState(host) {
             // A run of the CLI that is no conversation (update, --version, login), for the reading view to say so.
             agentCommand: s?.cliActive ? s.agentCommand || null : null,
             codexActivity: s?.completionWork?.reading ? 'working' : s?.codexActivity || 'unknown',
-            needsInput: s?.needsInput?.message || null, shellReady: !!s?.ready && !s?.inputDirty, codexAvailable: s?.codexAvailable ?? null,
+            needsInput: s?.needsInput?.message || null, awaitingDecision: decisions?.get(id) ?? null, shellReady: !!s?.ready && !s?.inputDirty, codexAvailable: s?.codexAvailable ?? null,
             mainTurn: s?.cliActive ? s.completionWork?.mainTurn(s.activitySnapshot) || null : null,
             cliState: s?.cliActive ? s.cliState || null : null,
             lastCompletedAt: s?.lastCompletedAt || null, error: s?.error || startupErrors.get(id) || null,
@@ -70,6 +72,7 @@ function createPublicState(host) {
         const status = activeCodex.length ? 'codex' : terminals.some(item => item.status === 'shell') ? 'shell' : terminals.some(item => item.status === 'starting') ? 'starting' : first.status;
         return {
           id: p.id, name: p.name, path: p.path, unread: p.unread, lastCompletedAt: p.lastCompletedAt,
+          awaitingDecision: decisions?.forProject(terminals.map(item => item.id)) ?? null,
           kind: p.kind || 'local', ssh: p.ssh || null,
           ...(p.image ? { image: projectSvgForTheme(p.image, store.settings.theme) } : {}),
           ...(p.imageMode ? { imageMode: p.imageMode } : {}),
@@ -83,9 +86,6 @@ function createPublicState(host) {
       }),
       settings: store.settings,
       uiZoom: windowZoom?.percent ?? 100,
-      desktopGlass: { supported: !!desktopGlassBackend, compatibility: desktopGlassBackend === 'windows-compat', active: desktopGlassActive,
-        restart: store.settings.surface === 'glass' && store.settings.glassBackground === 'desktop' && !!desktopGlassBackend && !desktopGlassWindow,
-        failed: desktopGlassWindow && !desktopGlassActive },
       warning: store.warnings?.map(message => t(message)).join(' ') || null,
       platform: process.platform,
       nativeTitlebar: macTitlebar?.attached === true,

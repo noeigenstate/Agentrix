@@ -4,11 +4,12 @@ import { shortcut } from '../shortcuts/shortcuts';
 import { t } from '../../shared/i18n';
 import { isMac } from '../../shared/platform';
 import { observeBounds, type Bounds } from '../../shared/observeBounds';
+import { cliNames } from '../../shared/cli-names';
 type Step = {
   id: string; title: string; body: string[];
   // The part of the window this step is about; everything else is dimmed and cannot be used.
   target: () => Element | null;
-  // Whether the target itself can be used (type in the terminal, click the button) or is only pointed at.
+  // Whether the target itself can be used (type in the conversation, click the button) or is only pointed at.
   interactive: boolean;
   // The step moves on by itself once the user has done what it asks.
   done?: () => boolean;
@@ -19,9 +20,13 @@ const visible = (selector: string) => [...document.querySelectorAll<HTMLElement>
 // What the last step says about the app menu: the logo menu on Windows and Linux; on macOS the menu bar, with the page buttons after the traffic lights.
 // The native buttons read 总览 / 工作台, as the page's own nav does.
 function settingsText() {
-  if (!isMac) return t('标志和标题是应用菜单：新建项目、返回项目、全屏，以及设置（主题、提醒、快捷键，一键安装 Codex 和 Claude Code，还能再看一遍这个教程）。');
-  return t('功能在屏幕顶部的菜单栏：Agentrix 菜单里有新建项目和设置（主题、提醒、快捷键，一键安装 Codex 和 Claude Code，还能再看一遍这个教程）；总览和工作台在窗口左上角红绿灯之后，全屏时把鼠标移到屏幕顶端，它们随系统标题条出现。');
+  const agents = cliNames('and');
+  if (!isMac) return t('标志和标题是应用菜单：新建项目、返回项目、全屏、虚拟实验室、数据看板，以及设置（主题、提醒、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）。', { agents });
+  return t('功能在屏幕顶部的菜单栏：Agentrix 菜单里有新建项目、虚拟实验室、数据看板和设置（主题、提醒、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）；总览和工作台在窗口左上角红绿灯之后，全屏时把鼠标移到屏幕顶端，它们随系统标题条出现。', { agents });
 }
+
+// The lead runs in a terminal (Claude Code by subscription) or without one (Codex, Antigravity, Claude by API).
+const leadStarted = (project?: Project) => !!project && (project.cliActive || project.terminals.some(item => !!item.nativeRuntimeSessionId));
 
 // The tutorial happens in the window itself: one step at a time, a bubble points at the place to act,
 // that place stays usable and the rest of the window is blocked until the step is done or skipped.
@@ -32,23 +37,31 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
   const steps: Step[] = [
     ...(withAdd ? [{
       id: 'add', title: t('添加项目'), interactive: true,
-      body: [t('点击这里，选择你的项目文件夹（可以多选）。每个项目会得到一个方框和一个真实终端。'), t('之后按 {key} 可以继续添加，也支持 SSH 远程项目。', { key: shortcut('addProject') })],
+      body: [t('点击这里，选择你的项目文件夹（可以多选）。每个文件夹是一张项目卡片，打开就进入这个项目的群聊。'), t('之后按 {key} 可以继续添加，也支持 SSH 远程项目。', { key: shortcut('addProject') })],
       target: () => visible('.empty-workspace .button.primary'), done: () => projects.length > 0,
     }] : []),
     {
-      id: 'start', title: t('启动编码助手'), interactive: true,
-      body: [project?.terminals[0]?.sessionId ? t('在这个终端里输入 codex 或 claude，按回车启动。') : t('点一下方框，模型路由里的总指挥就会启动；有开发记录时接着上次继续。'), t('还没有安装？稍后可在设置的「编码助手」里一键安装。')],
-      target: () => visible('.project-panel .panel-terminal-area'), done: () => !!project?.cliActive,
+      id: 'start', title: t('启动总指挥'), interactive: true,
+      body: [t('在输入框发出第一条消息，总指挥就会启动，用的是「团队与模型」里为它选定的 CLI 和模型（{agents} 都可以）；这个文件夹有对话时接着上次继续。', { agents: cliNames() }),
+        t('还没有安装？稍后可在设置的「编码助手」里查看和安装。')],
+      target: () => visible('.project-panel .panel-terminal-area'), done: () => leadStarted(project),
     },
     {
       id: 'prompt', title: t('下达指令'), interactive: true,
-      body: [t('直接写下要做的事，按回车发送；按 {key} 可以用说的。', { key: shortcut('voice') }), t('全部做完后，方框亮起白色呼吸光并语音提醒，你不必盯着。')],
-      target: () => visible('.project-panel'), done: () => !!project?.cliActive && project.codexActivity === 'working',
+      body: [t('直接写下要做的事，按回车发送；按 {key} 可以用说的。', { key: shortcut('voice') }), t('全部做完后，卡片亮起白色呼吸光，你不必盯着；开启桌面通知时还会提醒你。')],
+      target: () => visible('.project-panel'), done: () => leadStarted(project) && project?.codexActivity === 'working',
     },
     {
-      id: 'expand', title: t('放大查看'), interactive: true,
-      body: [t('点击标题栏进入这个项目：左边是调用的 Agent、文件和 Git 更改，可以逐块保留或还原；右边的活动栏列出它的每一步。'), t('按 {key} 返回总览。', { key: shortcut('overview') })],
+      id: 'expand', title: t('展开项目'), interactive: true,
+      body: [t('点击标题栏展开这个项目：中间是项目群聊，你、总指挥和团队成员都在这里说话；在消息里输入 @ 选成员，就能把活直接派给它。'),
+        t('左栏的 Agent 页签列出总指挥和成员在做什么，文件和 Git 页签可以预览文件、逐块保留或还原改动。'), t('按 {key} 返回总览。', { key: shortcut('overview') })],
       target: () => visible('.project-panel .panel-header'), done: () => !!focusedId,
+    },
+    {
+      id: 'team', title: t('团队与模型'), interactive: false,
+      body: [t('在这里给总指挥和每个角色选 CLI 和模型，{agents} 可以混用。', { agents: cliNames('and') }),
+        t('打开「指挥家模式」后，总指挥只做规划，把任务派给团队里的角色；关闭时它自己完成所有任务。')],
+      target: () => visible('.team-config'),
     },
     {
       id: 'settings', title: t('设置与更多'), interactive: false,
@@ -116,10 +129,10 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
   // What the step asks for has happened: move on.
   const done = step.done?.() === true;
   useEffect(() => { if (done) { const timer = setTimeout(next, 500); return () => clearTimeout(timer); } }, [done, index]);
-  // A step about the terminal puts the cursor there, ready to type.
+  // A step about the conversation puts the cursor in its message box, ready to type.
   useEffect(() => {
     if (paused || !['start', 'prompt'].includes(step.id)) return;
-    const timer = setTimeout(() => visible('.project-panel .xterm-helper-textarea')?.focus(), 150);
+    const timer = setTimeout(() => visible('.project-panel .reading-composer textarea')?.focus(), 150);
     return () => clearTimeout(timer);
   }, [step.id, paused, hasTarget]);
   // Keys reach only the step's target and the bubble; Escape leaves the tutorial.

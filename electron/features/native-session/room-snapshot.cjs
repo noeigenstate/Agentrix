@@ -1,3 +1,5 @@
+const { hasOwnerMention } = require('../agents/owner-mention.mjs');
+
 const SNAPSHOT_ENTRIES = 120;
 const SNAPSHOT_BYTES = 1024 * 1024;
 const previews = new Map([['claude-sdk', 64 * 1024], ['codex-app-server', 256 * 1024]]);
@@ -20,11 +22,11 @@ function tools(kind, label, status, detail, output) {
 
 function nativeItem(event, record) {
   const { payload: { kind, status, content = {} }, itemId, turnId, transport } = event;
-  const user = kind === 'user-message';
-  const inputId = content.clientMessageId || itemId, owner = user && record.roomInputs?.get(inputId);
-  if (content.discarded || content.unsent || content.internal === true || user && ['queued', 'rejected'].includes(record.inputs.get(inputId))) return null;
+  const user = kind === 'user-message', internal = content.internal === true;
+  const inputId = content.clientMessageId || itemId, owner = user && !internal && record.roomInputs?.get(inputId);
+  if (content.discarded || content.unsent || internal && !user || user && ['queued', 'rejected'].includes(record.inputs.get(inputId))) return null;
   const body = text(content.text, previews.get(transport) ?? 262144);
-  const images = imageBlock(content.images?.length ? content.images : owner?.images, content.imagesOmitted || owner?.imagesOmitted, content.generated);
+  const images = internal ? null : imageBlock(content.images?.length ? content.images : owner?.images, content.imagesOmitted || owner?.imagesOmitted, content.generated);
   let blocks;
   if (user || kind === 'agent-message' || kind === 'plan') {
     blocks = [body && { kind: 'text', text: body }, images].filter(Boolean);
@@ -35,28 +37,35 @@ function nativeItem(event, record) {
   } else return null;
   if (!blocks.length) return null;
   const proved = owner && (owner.text === body || body.length && owner.text.startsWith(body) && body.length === previews.get(transport));
+  const mentionsOwner = !user && (kind === 'agent-message' || kind === 'plan') && (content.mentionsOwner === true || hasOwnerMention(body));
   return { id: itemId, inputId, at: event.occurredAtMs ?? event.receivedAtMs, turnId, blocks,
-    actor: user ? proved ? 'owner' : 'unconfirmed_input' : 'agent', model: record.roomModels?.get(itemId) ?? null,
-    provenance: user ? proved ? 'owner_ipc' : 'unconfirmed' : event.replay ? 'transcript' : 'runtime_event',
-    match: user || kind === 'agent-message' && !content.generated && !!body };
+    actor: user ? internal ? 'system' : proved ? 'owner' : 'unconfirmed_input' : 'agent', model: record.roomModels?.get(itemId) ?? null,
+    provenance: user && !internal ? proved ? 'owner_ipc' : 'unconfirmed' : event.replay ? 'transcript' : 'runtime_event',
+    match: user || kind === 'agent-message' && !content.generated && !!body,
+    ...(internal && { internal: true }), ...(mentionsOwner && { mentionsOwner: true }) };
 }
 
 function terminalItem(entry) {
-  if (entry.cancelled || entry.queued || entry.ignored || entry.internal === true) return null;
+  if (entry.cancelled || entry.queued || entry.ignored) return null;
   const { role, tool, id, at } = entry;
+  const internal = role === 'user' && (entry.internal === true || entry.sender?.kind === 'system');
+  if (!internal && entry.internal === true) return null;
   const body = text(entry.text, 262144);
   const match = role === 'user' || role === 'assistant' && !!body && !entry.generated;
   const original = typeof entry.original === 'string' && entry.original.length <= 262144 ? entry.original : null;
   const blocks = role === 'tool' && tool
     ? [tools(tool.kind, tool.target || tool.tool, tool.failed ? 'failed' : tool.done ? 'completed' : 'interrupted', tool.detail, tool.output)]
-    : [body && { kind: 'text', text: body }, imageBlock(entry.images, entry.imagesOmitted, entry.generated)].filter(Boolean);
+    : [body && { kind: 'text', text: body }, !internal && imageBlock(entry.images, entry.imagesOmitted, entry.generated)].filter(Boolean);
   if (!blocks.length || !['user', 'assistant', 'tool'].includes(role)) return null;
-  return { id, inputId: null, at, turnId: null, blocks, model: knownModel(entry.model), actor: role === 'user' ? 'unconfirmed_input' : 'agent',
-    provenance: role === 'user' ? 'unconfirmed' : 'transcript', match,
+  const mentionsOwner = role === 'assistant' && (entry.mentionsOwner === true || hasOwnerMention(body));
+  return { id, inputId: null, at, turnId: null, blocks, model: knownModel(entry.model),
+    actor: role === 'user' ? internal ? 'system' : 'unconfirmed_input' : 'agent',
+    provenance: role === 'user' && !internal ? 'unconfirmed' : 'transcript', match,
+    ...(internal && { internal: true }), ...(mentionsOwner && { mentionsOwner: true }),
     ...(match && original !== null && original !== body && { matchText: original }) };
 }
 
-function captureRoomSnapshot(session, stream, loaded = []) {
+function captureRoomSnapshot(session, stream, loaded = [], mapEntry = null) {
   const { record, identity, spec } = session;
   let source = record ? stream?.snapshot().events ?? [] : identity.conversation?.snapshot() ?? [];
   if (!record && loaded.length) {
@@ -68,7 +77,8 @@ function captureRoomSnapshot(session, stream, loaded = []) {
   let bytes = 0, model = record?.roomModel ?? null;
   for (let i = source.length - 1; i >= 0 && entries.length < SNAPSHOT_ENTRIES; i--) {
     const item = source[i];
-    const entry = record ? item.type === 'item.upsert' && item.itemId && item.providerSessionId === spec.providerSessionId && nativeItem(item, record) : terminalItem(item);
+    const entry = record ? item.type === 'item.upsert' && item.itemId && item.providerSessionId === spec.providerSessionId && nativeItem(item, record)
+      : terminalItem(mapEntry ? mapEntry(item) : item);
     if (!entry) continue;
     model ||= entry.model;
     if (entry.blocks.some(block => block.kind === 'images' && block.items.some(item => item.src.length > SNAPSHOT_BYTES))) break;

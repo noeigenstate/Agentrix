@@ -1,0 +1,11 @@
+/* A paragraph that calls the owner (it opens with the owner's @): a light wash and a rule at its side in the warning colour the other waiting states
+   use, with the @ drawn as the members' @ is in a message (.reading-room-mark) hanging before the words; the rest of the message reads as before. The
+   @ word and the rule say it without the colour. */
+.reading-owner-ask { display: flex; align-items: baseline; gap: 6px; margin: 8px 0; padding: 6px 10px; border-radius: 8px;
+  background: rgb(from var(--warning) r g b / .1); box-shadow: inset 3px 0 0 var(--warning); }
+.reading-owner-ask:first-child { margin-top: 0; }
+.reading-owner-ask:last-child { margin-bottom: 0; }
+.reading-owner-ask > .reading-room-mark { flex: none; }
+.reading-owner-ask > :is(.reading-markdown, .reading-plain) { flex: 1; min-width: 0; margin: 0; }
+/* The message 需要你决定 goes to, lit for a moment (as a quote's jump lights the message it answers). */
+:is(.reading-assistant, .room-live).is-flash { border-radius: 8px; background: var(--bg-selected); }

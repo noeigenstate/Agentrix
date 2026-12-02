@@ -1,10 +1,12 @@
 const { buildMacMenuTemplate } = require('./mac-menu.cjs');
 const { translate } = require('../i18n.cjs');
+const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 
 const createTranslator = getStore => (text, values) => translate(getStore()?.settings.language, text, values);
 
 function createWindowHost(host) {
   const platform = () => host.process?.platform ?? process.platform;
+  const decisions = ownerDecisionsOf(host.sessions);
 
   function windowBackgroundColor() { return host.store.settings.theme === 'light' ? '#f8f9fb' : '#181818'; }
   // A first launch (no workspace file) follows this; read before applyNativeTheme, which overrides it on macOS.
@@ -12,7 +14,7 @@ function createWindowHost(host) {
   // macOS draws its own window parts (the full-screen title strip, menus, dialogs) in the system appearance unless given the theme's.
   function applyNativeTheme() { if (platform() === 'darwin') host.nativeTheme.themeSource = host.store.settings.theme === 'light' ? 'light' : 'dark'; }
   function updateStoreSettings(patch) {
-    const { store, sessions, updateBootstrapBackground, RemoteConnection, report, window, desktopGlassActive, windowZoom, macTitlebar } = host;
+    const { store, sessions, updateBootstrapBackground, RemoteConnection, report, window, windowZoom, macTitlebar } = host;
     const { theme, uiZoom, language, shortcuts, claudeBackgroundTasks } = store.settings || {};
     store.updateSettings(patch);
     if (claudeBackgroundTasks !== store.settings?.claudeBackgroundTasks) for (const session of sessions.values()) {
@@ -23,8 +25,7 @@ function createWindowHost(host) {
       remote?.setBackgroundTasks?.(store.settings?.claudeBackgroundTasks).catch(error => report(error));
     }
     if (theme !== store.settings.theme) applyNativeTheme();
-    // An active system backdrop needs its transparent ground, including when the theme changes.
-    if (theme !== store.settings.theme && window && !window.isDestroyed() && !desktopGlassActive) window.setBackgroundColor(windowBackgroundColor());
+    if (theme !== store.settings.theme && window && !window.isDestroyed()) window.setBackgroundColor(windowBackgroundColor());
     // The settings IPC broadcasts after applying the window's new zoom.
     if (uiZoom !== store.settings.uiZoom) windowZoom?.update();
     const languageChanged = language !== store.settings.language;
@@ -36,7 +37,7 @@ function createWindowHost(host) {
   }
   function updateIndicators() {
     const { store, window, tray, t } = host;
-    const unread = store.projects.filter(p => p.unread > 0).length;
+    const unread = store.projects.filter(p => p.unread > 0 || decisions?.hasForProject(p)).length;
     if (window && !window.isDestroyed()) {
       window.setTitle(platform() === 'darwin' && window.isFullScreen() ? '' : `${unread ? `(${unread}) ` : ''}${t('Agentrix')}`);
       if (!unread) window.flashFrame(false);
@@ -125,6 +126,12 @@ function createWindowHost(host) {
       }
     };
   }
+
+  decisions?.bindHost({
+    get window() { return host.window; }, get store() { return host.store; }, get Notification() { return host.Notification; },
+    get t() { return host.t; }, get path() { return host.path; }, get root() { return host.root; },
+    get attentionTimer() { return host.attentionTimer; }, set attentionTimer(value) { host.attentionTimer = value; }, showWindow,
+  });
 
   return { windowBackgroundColor, systemTheme, applyNativeTheme, updateStoreSettings, updateIndicators,
       trayImage, macMenu, rebuildMacMenu, trayMenu, showWindow, notifyCompletion, updateListener };

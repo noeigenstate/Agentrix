@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -87,7 +88,7 @@ try {
   assert.equal(await page.locator('.panel-header .panel-index:visible').count(), 4);
   assert.ok((await state()).projects.every(project => !project.image && (project.imageMode || 'auto') === 'auto'));
   await capture('original.png');
-  await panel(0).getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, projects[0].id);
   await waitFor(async () => (await projectState(0)).shellReady, 'isolated shell ready');
   const session = (await projectState(0)).sessionId;
   await panel(0).locator('.xterm').evaluate(node => { globalThis.projectImageOriginalTerminal = node; });

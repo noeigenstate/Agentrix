@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowCounterClockwise, ArrowsOutSimple, CheckCircle, ChatCircle, CopySimple, DotsThree, DownloadSimple, FileText, PencilSimple, Question, Stop, TerminalWindow,
   XCircle } from '@phosphor-icons/react';
-import type { ConversationEntry } from '../../shared/types';
+import type { ConversationEntry, OwnerDecision } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { t } from '../../shared/i18n';
 import { roleLines, rolePart, type RoleRuns, type SeatNames } from '../../shared/role-steps.ts';
@@ -14,6 +14,7 @@ import { resultActions, type LatestResult, type ResultAction } from './result-ro
 import { PathText } from './PathText';
 import { markdownTitle } from './markdown-escape';
 import { isTypedCommand } from './pending-prompts.ts';
+import { revealDecision } from '../../shared/owner-mention.ts';
 
 const MENU_WIDTH = 224, MENU_GAP = 4, EDGE = 8;
 // The slash command a line runs ("/effort" of "/effort high"), or '' for anything else.
@@ -174,6 +175,15 @@ export function StepState({ running, failed, filled = false, unconfirmed = false
   if (unconfirmed && !failed) return <Question size={17} weight={filled ? 'fill' : 'regular'} className="reading-step-state is-unknown" aria-label={t('结果未能确认')} />;
   return failed ? <XCircle size={17} weight="fill" className="reading-step-state is-failed" aria-label={t('失败')} />
     : <CheckCircle size={17} weight={filled ? 'fill' : 'regular'} className="reading-step-state" aria-label={t('已完成')} />;
+}
+
+// 需要你决定 at the end of a pane's conversation, where its other waiting states are, while main waits on the owner's answer to an agent's message
+// (@主人); a click goes to that message. It locks nothing: the message box stays open. History never carries it (main sets it for live messages only).
+export function OwnerDecisionLine({ projectId, decision }: { projectId: string; decision: OwnerDecision | null }) {
+  if (!decision) return null;
+  return <div className="reading-status is-waiting reading-decision" role="status">
+    <button type="button" className="text-button" title={decision.excerpt || undefined} onClick={() => revealDecision(projectId, decision)}>{t('需要你决定')}</button>
+  </div>;
 }
 
 // The agent at work, as its CLI shows it: a live mark, what it is doing, how long the round has run and how to stop it.

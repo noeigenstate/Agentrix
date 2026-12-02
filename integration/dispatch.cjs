@@ -31,6 +31,8 @@ const { dispatchDirectory, dispatchKeyId, validSeat, REFUSAL_LIMIT, validRefusal
 const { launchSeat, liveSeatMap, launchSeatMap, parseSeatMap } =
   require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { REPORT_RULES_SECTION } = require(path.join(runtime, 'features/agents/role-definition.cjs'));
+const ownerMentionCjs = path.join(runtime, 'features/agents/owner-mention.cjs');
+const { detectOwnerMention } = require(fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
 const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
 const { diagnosticLine, deniedAction } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const outboxFile = path.join(__dirname, fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
@@ -54,9 +56,18 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
 const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs', 'features/agents/lead-runs.cjs'];
 
+function carriedOwnerMention() {
+  if (fs.existsSync(ownerMentionCjs)) return fs.readFileSync(ownerMentionCjs, 'utf8');
+  const source = fs.readFileSync(path.join(runtime, 'features/agents/owner-mention.mjs'), 'utf8');
+  const projected = source.replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;');
+  if (projected === source) throw new Error('Expected export block in owner-mention.mjs');
+  return projected;
+}
+
 function runtimeFiles() {
   const shared = {
     ...Object.fromEntries(RUNTIME_FILES.map(file => [file, fs.readFileSync(path.join(runtime, file), 'utf8')])),
+    'features/agents/owner-mention.cjs': carriedOwnerMention(),
     'dispatch-outbox.cjs': fs.readFileSync(outboxFile, 'utf8'),
     ...shimRuntimeFiles(),
   };
@@ -2098,9 +2109,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const measured = usage(), { outputTokens, activeMs } = measured;
       const rate = outputTokens !== null && activeMs > 0 ? { outputTokens, activeMs } : null;
       const stopFailure = stopFailureFor(reason);
+      const ownerMention = detectOwnerMention(answer);
       if (!endSent) send(reportChangedFiles({ type: 'dispatch-end', id, ...route, ...billing(), exitCode, reason, ...measured,
         ...(stopFailure && { treeStopFailure: stopFailure }),
         verdict: routeVerdict(), ...(needsDecision && { needsDecision: true }),
+        ...(ownerMention && { mentionsOwner: true, ownerMentionExcerpt: ownerMention.excerpt }),
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
         ...(outOfScope?.length ? { outOfScope: outOfScope.slice(0, 50) } : {}), ...(refused.length && { refused }), ...(checks && { checks }),
         endedAt: Date.now() },

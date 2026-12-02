@@ -17,6 +17,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/app/project-previews.cjs`
 - `electron/app/window-host.cjs`
 - `electron/app/window-startup.cjs`
+- `electron/app/owner-decisions.cjs`
 - `electron/features/agents/usage-host.cjs`
 
 ## Interface
@@ -35,6 +36,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `createRunFacts` (`electron/app/run-facts.cjs`) — combine recent authenticated facts with the bounded project record lookup and read known role sessions.
 
 - `createUsageHost` (`electron/features/agents/usage-host.cjs`) — usage meters, account watchers, CLI checks and model probes
+- `ownerDecisionsOf` (`electron/app/owner-decisions.cjs`) — per-pane awaiting-decision state and waiting-owner notification helper
 
 ## May import
 - `electron/features/routing/store.cjs` (remote guide payload)
@@ -46,7 +48,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/i18n.cjs` (main-process translation)
 - `electron/features/agents/handoff.cjs` and `electron/atomic-write.cjs` (startup notes and bounded, atomically published handoff files)
 - `electron/features/agents/project-memory.cjs` (legacy round archive)
-- `electron/features/agents/skill-privacy.cjs` and `electron/features/agents/lead-runs.cjs` (project skill scrubbing and the current pane's role list and cleanup path)
+- `electron/features/agents/skill-privacy.cjs`, `electron/features/agents/lead-runs.cjs` and `electron/features/agents/owner-mention.mjs` (project skill scrubbing, pane role list and owner-decision mention detection)
 - `electron/features/memory/db.cjs` and `electron/features/terminal-events/memory-input.cjs` (read and reconcile input receipts after restart)
 - `electron/conversation.cjs` (remote transcript records for the legacy archive)
 

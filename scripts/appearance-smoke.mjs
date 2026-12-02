@@ -1,3 +1,4 @@
+import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -6,19 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
 import { testRun } from './test-output.mjs';
-import { pick, picked } from './select-helper.mjs';
 import { openSettings } from './app-menu-helper.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), require = createRequire(import.meta.url);
-const { desktopGlassKind } = require('../electron/desktop-glass.cjs'), backend = desktopGlassKind();
 const output = await testRun('appearance'), profile = path.join(output, 'profile'), project = path.join(output, 'project'), home = path.join(output, 'codex-home');
 for (const folder of [profile, project, home]) await fs.mkdir(folder);
 await fs.writeFile(path.join(project, 'README.md'), '# 海岛暮蓝\n\n中文与 English 0123456789。\n\n```ts\nconst appearance = "catalina";\n```\n');
-await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [{ id: 'appearance', name: '主题与字体', path: project, kind: 'local', restore: { terminal: false, codex: false } }], settings: { language: 'zh', surface: 'glass', glassBackground: backend ? 'desktop' : 'theme', terminalRenderer: 'dom', fontSize: 16, terminalFontFamily: 'Cascadia Code', terminalCjkFontFamily: 'Noto Sans SC', glassTransparency: 25, restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false, shortcuts: { search: 'Ctrl+K' } } }));
+await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects: [{ id: 'appearance', name: '主题与字体', path: project, kind: 'local', restore: { terminal: false, codex: false } }], settings: { language: 'zh', terminalRenderer: 'dom', fontSize: 16, terminalFontFamily: 'Cascadia Code', terminalCjkFontFamily: 'Noto Sans SC', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false, shortcuts: { search: 'Ctrl+K' } } }));
 const env = { ...process.env, AGENTRIX_DATA_DIR: profile, CODEX_HOME: home }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
 const theme = 'catalina';
-const modes = [{ surface: 'glass', glassBackground: 'theme', visual: 'glass' }, ...(backend ? [{ surface: 'glass', glassBackground: 'desktop', visual: 'desktop-glass' }] : []), { surface: 'solid', glassBackground: 'desktop', visual: 'solid' }];
-const errors = [], fontRequests = [], results = { backend, cases: [] }; let app, page;
+const errors = [], fontRequests = [], results = { cases: [] }; let app, page;
 const state = async () => (await page.evaluate(() => window.agentrix.getState())).value;
 async function launch() {
   const packaged = process.env.AGENTRIX_APPEARANCE_EXE;
@@ -58,37 +56,33 @@ async function capture(name) {
   }
 }
 try {
-  await launch(); if (backend) assert.ok((await state()).desktopGlass.active);
-  await page.getByRole('button', { name: '只打开终端', exact: true }).click(); await waitFor(async () => (await state()).projects[0].shellReady, 'real terminal');
+  await launch();
+  await openPlainTerminal(page, await firstProjectId(page)); await waitFor(async () => (await state()).projects[0].shellReady, 'real terminal');
   const session = (await state()).projects[0].sessionId;
   await page.evaluate(() => window.agentrix.writeTerminal('appearance', "Clear-Host; Write-Host 'APPEARANCE / THEME MATRIX'; Write-Host '中文清晰与 English 0123456789'; Write-Host 'const attention = unread || waitingForInput;'; Write-Host (([string][char]27)+'[48;2;30;30;30m'+([string][char]27)+'[38;2;255;255;255mTRUECOLOR_SURFACE'+([string][char]27)+'[0m')\r"));
   await waitFor(() => page.locator('.xterm-rows').innerText().then(text => text.includes('TRUECOLOR_SURFACE')), 'terminal sample');
   const terminal = await page.locator('.terminal-host').elementHandle();
-  for (const renderer of ['gpu', 'dom']) for (const mode of modes) {
-    await settings({ terminalRenderer: renderer, surface: mode.surface, glassBackground: mode.glassBackground, glassTransparency: 25 });
-    await page.waitForFunction(mode => document.documentElement.dataset.surface === mode, mode.visual);
+  for (const renderer of ['gpu', 'dom']) {
+    await settings({ terminalRenderer: renderer });
     if (renderer === 'gpu') assert.ok(await page.locator('.xterm canvas').count()); else {
       await page.locator('.xterm-rows').waitFor();
       await waitFor(() => page.evaluate(() => [...document.querySelectorAll('.xterm-rows span')].some(node => node.textContent === 'TRUECOLOR_SURFACE' && getComputedStyle(node).backgroundColor === 'rgb(30, 30, 30)' && getComputedStyle(node).color === 'rgb(255, 255, 255)')), 'truecolor after renderer redraw');
       await waitFor(() => page.evaluate(() => [...document.querySelectorAll('.xterm-rows')].some(node => getComputedStyle(node).fontFamily.includes('Noto Sans SC'))), 'font after renderer redraw');
     }
     const sample = await page.locator('.project-panel').evaluate(node => ({ ink: getComputedStyle(node).color, background: getComputedStyle(node).backgroundColor, opacity: getComputedStyle(node).opacity, backdrop: getComputedStyle(node).backdropFilter }));
-    assert.equal(sample.opacity, '1'); if (mode.visual !== 'glass') assert.equal(sample.backdrop, 'none');
+    assert.equal(sample.opacity, '1'); assert.equal(sample.backdrop, 'none');
     assert.equal(sample.ink, 'rgb(242, 242, 242)');
     assert.equal((await state()).projects[0].sessionId, session); assert.ok(await terminal.evaluate(node => node.isConnected));
-    results.cases.push({ theme, renderer, mode: mode.visual, ...sample });
-    if (mode.surface === 'solid' && renderer === 'dom') await capture('grey-solid.png');
+    results.cases.push({ theme, renderer, ...sample });
+    if (renderer === 'dom') await capture('grey-solid.png');
   }
   await page.evaluate(() => window.agentrix.writeTerminal('appearance', "Write-Output 'APPEARANCE_UNSENT_DRAFT'"));
-  await settings({ fontSize: 18, terminalFontWeight: 600, terminalFontFamily: 'Consolas', terminalCjkFontFamily: 'Noto Sans SC', surface: 'glass', glassBackground: backend ? 'desktop' : 'theme' });
+  await settings({ fontSize: 18, terminalFontWeight: 600, terminalFontFamily: 'Consolas', terminalCjkFontFamily: 'Noto Sans SC' });
   assert.equal((await state()).settings.fontSize, 18);
   await openSettings(page);
   await capture('grey-settings.png');
-  const material = page.getByRole('combobox', { name: '界面材质', exact: true });
-  await material.click(); assert.deepEqual(await page.locator('.select-menu [role="option"]').evaluateAll(options => options.map(option => option.dataset.value)), ['glass', 'solid']); await page.keyboard.press('Escape');
-  const background = page.getByRole('combobox', { name: '玻璃背景', exact: true }); assert.equal(await picked(background), backend ? 'desktop' : 'theme');
-  await pick(page, material, 'solid'); await background.waitFor({ state: 'detached' });
-  await pick(page, material, 'glass'); await background.waitFor(); assert.equal(await picked(background), backend ? 'desktop' : 'theme');
+  // The page is opaque in every theme: no material, glass background or transparency setting is offered.
+  for (const name of ['界面材质', '玻璃背景', '玻璃透明度模式']) assert.equal(await page.getByRole('combobox', { name, exact: true }).count(), 0, name);
   assert.equal((await state()).settings.fontSize, 18); assert.equal((await state()).settings.terminalFontWeight, 600);
   assert.equal((await state()).settings.notifications, false); assert.equal((await state()).settings.restoreSessions, false); assert.deepEqual((await state()).settings.shortcuts, { search: 'Ctrl+K' });
   assert.equal((await state()).projects[0].sessionId, session);
@@ -102,11 +96,11 @@ try {
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click(); await page.locator('.file-preview').waitFor();
   assert.equal(await page.locator('.file-preview').evaluate(node => getComputedStyle(node).opacity), '1'); await page.getByRole('button', { name: '返回总览', exact: true }).click();
   await settings({ language: 'en' }); await openSettings(page, 'Settings');
-  await page.getByRole('combobox', { name: 'Glass background', exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Interface zoom', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Close settings', exact: true }).click(); await settings({ language: 'zh' });
-  await app.close(); app = null; await launch(); await page.waitForSelector('.project-panel'); assert.equal((await state()).settings.glassBackground, backend ? 'desktop' : 'theme');
+  await app.close(); app = null; await launch(); await page.waitForSelector('.project-panel');
   assert.deepEqual(fontRequests, [], 'installed fonts must not trigger font downloads'); assert.deepEqual(errors, []);
-  results.checks = ['grey design × renderers × linked materials', 'native/theme background selection remembered through solid mode', 'truecolor program surfaces preserved', 'font, session, host and draft preserved', 'file preview on the grey canvas', 'English settings', 'restart and no font downloads'];
+  results.checks = ['grey design × renderers', 'no material or transparency settings','truecolor program surfaces preserved', 'font, session, host and draft preserved', 'file preview on the grey canvas', 'English settings', 'restart and no font downloads'];
   await fs.writeFile(path.join(output, 'results.json'), JSON.stringify(results, null, 2)); console.log('PASS ' + results.cases.length + ' appearance combinations: ' + output);
 } catch (error) { await fs.writeFile(path.join(output, 'results.json'), JSON.stringify(results, null, 2)); if (app) await capture('failure.png').catch(() => {}); throw error; }
 finally { if (app) await app.close(); }

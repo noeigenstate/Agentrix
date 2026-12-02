@@ -58,6 +58,8 @@ export type RoomEntry = {
   blocks: RoomBlock[];
   targets?: RoomTarget[];
   replyTo?: { entryId: string; excerpt: string };
+  // An agent's entry with a paragraph that opens with the owner's @ (@主人 / @Owner): the window marks that paragraph.
+  mentionsOwner?: true;
 };
 
 export type RoomSegment = {

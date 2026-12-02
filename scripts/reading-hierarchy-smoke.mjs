@@ -1,4 +1,5 @@
 // A real reading view with fixture conversations, isolated from the owner's sessions and clipboard.
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { testRun } from './test-output.mjs';
 import { waitFor } from './wait.mjs';
 import fs from 'node:fs/promises';
@@ -51,7 +52,7 @@ try {
   }, entries);
   await page.waitForSelector('.project-panel');
   const card = page.locator(`[data-project-id="${project.id}"]`);
-  await card.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, project.id);
   const state = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals[0];
   await waitFor(async () => (await state()).shellReady, 'isolated shell ready');
   await page.evaluate(({ id, prompt }) => window.agentrix.writeTerminal(id, prompt + "Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), { id: project.id, prompt: fixturePrompt });

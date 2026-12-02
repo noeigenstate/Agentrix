@@ -1,8 +1,12 @@
-/* A pane before its session: one quiet line (or why nothing started) centred where the conversation will be. */
-.lead-start { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 8px; height: 100%; padding: 16px; overflow: auto; outline: none; cursor: pointer; }
-.lead-start-line { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--text-2); }
-.lead-start-notice { max-width: 520px; margin: 0; font-size: 12px; line-height: 20px; font-weight: 600; color: var(--text-1); white-space: pre-wrap; text-align: center; overflow-wrap: anywhere; }
-.lead-start-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; }
+/* A pane before its session is the conversation (the reading view's own layout): the room's earlier conversations, the owner's first message
+   and one line while the orchestrator's CLI starts, or why it did not with what to do, above the message box. */
+.lead-start-status { margin: 8px 0 0; }
+.lead-start-line { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.lead-start-notice { max-width: 520px; margin: 0; font-size: 12px; line-height: 20px; font-weight: 600; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+.lead-start-actions { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 4px; }
 .lead-start-actions .text-button { display: inline-flex; align-items: center; gap: 4px; }
 .lead-start-actions .text-button, .lead-start-running { font-size: 12px; }
-.lead-start-running { color: var(--text-2); }
+.lead-start-running { align-self: center; color: var(--text-2); }
+/* The owner's own terminal before its shell: its one button, centred where the terminal will be. */
+.owner-terminal-start { box-sizing: border-box; display: flex; align-items: center; justify-content: safe center; height: 100%; padding: 16px; }
+.owner-terminal-start .text-button { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }

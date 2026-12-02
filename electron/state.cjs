@@ -89,7 +89,7 @@ const DEFAULT_START = process.env.AGENTRIX_DATA_DIR && process.env.AGENTRIX_TEST
 // display would otherwise shrink every layout under test).
 const DEFAULT_ZOOM = process.env.AGENTRIX_DATA_DIR && process.env.AGENTRIX_TEST_ZOOM !== 'auto' ? 100 : null;
 const defaults = {
-  startView: DEFAULT_START, surface: 'glass', glassBackground: 'theme', glassTransparency: null, terminalRenderer: 'gpu', autoSave: true, activityPane: true,
+  startView: DEFAULT_START, terminalRenderer: 'gpu', autoSave: true, activityPane: true,
   notifications: true, sound: true, language: 'en', theme: 'mono', shortcuts: {}, guideVersion: '', shell: 'powershell', closeToTray: true,
   explorerCollapsed: false, hideTreeNoise: false, fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
   restoreSessions: true, focusAnimation: 'smooth', uiZoom: DEFAULT_ZOOM, voiceModel: DEFAULT_VOICE_MODEL, updateChannel: 'stable', betaAgreement: null,
@@ -143,12 +143,6 @@ function cleanSettings(input = {}) {
     language: ['zh', 'en'].includes(input.language) ? input.language : defaults.language,
     // Ids of src/shared/themes.ts; a profile that holds a removed theme gets the first.
     theme: ['mono', 'light'].includes(input.theme) ? input.theme : defaults.theme,
-    // glass: translucent panes over the wallpaper. solid: opaque panes, on which Windows draws text with
-    // ClearType and nothing is blurred behind them.
-    surface: input.surface === 'solid' ? 'solid' : 'glass',
-    // Kept when toggling solid/glass.
-    glassBackground: input.glassBackground === 'desktop' ? 'desktop' : 'theme',
-    glassTransparency: Number.isInteger(input.glassTransparency) && input.glassTransparency >= 0 && input.glassTransparency <= 100 ? input.glassTransparency : defaults.glassTransparency,
     terminalRenderer: input.terminalRenderer === 'dom' ? 'dom' : 'gpu',
     // The offline recognizer for dictation (voice.cjs).
     voiceModel: Object.hasOwn(VOICE_MODELS, input.voiceModel) ? input.voiceModel : defaults.voiceModel,

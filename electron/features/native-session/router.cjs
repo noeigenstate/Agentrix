@@ -7,6 +7,7 @@ const { captureRoomSnapshot, modelOf, rememberRoomInput, SNAPSHOT_ENTRIES } = re
 const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
 const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
+const { hasOwnerMention } = require('../agents/owner-mention.mjs');
 const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256;
 const UNFINISHED_STATUS = new Set(['running', 'in-progress', 'pending']);
 const initialReplayPatch = (spec, nativePolicy) => nativePolicy?.structuredHistory && spec.owner !== 'dispatch' && spec.initialReplayLimit === undefined
@@ -97,6 +98,17 @@ function markInternalItem(record, event) {
     },
   };
 }
+function markOwnerMentionItem(event) {
+  if (event.type !== 'item.upsert' || !['agent-message', 'plan'].includes(event.payload?.kind)) return event;
+  const content = event.payload.content;
+  if (!content || content.discarded === true) return event;
+  const mentions = hasOwnerMention(content.text);
+  if (mentions === (content.mentionsOwner === true)) return event;
+  const next = { ...content };
+  if (mentions) next.mentionsOwner = true;
+  else delete next.mentionsOwner;
+  return { ...event, payload: { ...event.payload, content: next } };
+}
 const switchStartReasons = {
   cli_not_installed: '本机未安装目标命令行工具。',
   api_unavailable: 'Claude API 路径当前不可用，请检查 API 密钥和额度。',
@@ -122,7 +134,7 @@ function createRouter({
   terminalSessions = () => [], observeTerminal = () => ({ state: 'unknown' }), prepareTerminal, activateNative = () => {},
   prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
-  rooms, roomRoles = () => [], roomTerminal = () => null, roomError = () => {}, claimRoomNote = () => null,
+  rooms, roomRoles = () => [], roomTerminal = () => null, roomNoticeSender = null, roomError = () => {}, claimRoomNote = () => null, onOwnerReply,
   retireTerminal = () => {}, switchOptions = {}, ...providers
 }) {
   const nativeAdapterOf = bindNativeAdapters(providers);
@@ -244,7 +256,7 @@ function createRouter({
       }
     }
     // An Agentrix wake-up must not be shown or remembered as the owner's message.
-    event = markInternalItem(record, event);
+    event = markOwnerMentionItem(markInternalItem(record, event));
     record.epoch = event.connectionEpoch; record.sequence = event.sequence;
     if (event.providerSessionId) record.providerSessionId = event.providerSessionId;
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
@@ -511,7 +523,8 @@ function createRouter({
     let snapshot, sourceRoles;
     try {
       const loaded = !session.record && rooms.readingEntries(session.identity, spec) || [];
-      snapshot = transition.recovering ? null : captureRoomSnapshot(source, session.record?.stream, loaded);
+      const mapEntry = !session.record && roomNoticeSender ? entry => roomNoticeSender(spec, entry) : null;
+      snapshot = transition.recovering ? null : captureRoomSnapshot(source, session.record?.stream, loaded, mapEntry);
       sourceRoles = roomRoles(spec, session.identity);
     } catch (error) { roomError(error); }
     return { source, at, snapshot, sourceRoles };
@@ -835,6 +848,7 @@ function createRouter({
         const captured = captureRoom({ spec: previous.spec, record: previous }, transition);
         await activateNative(spec, null, { newConversation: true });
         sessions.set(id, next); switches.forget(id);
+        onOwnerReply?.(id, { projectId: previous.spec.projectId, runtimeSessionId: previous.spec.runtimeSessionId, forget: true });
         commitRoom(captured, spec, transition, next);
         if (!remoteNative(spec) || next.nativePolicy.rememberModelOptions) {
           saveSession(id, { agent: spec.agent, providerSessionId: newConversationIdentity ? spec.providerSessionId : null });
@@ -904,6 +918,9 @@ function createRouter({
         if (receipt.status === 'rejected') {
           note?.restore();
           if (automatic) clearPendingInternal(record, message.clientMessageId);
+        }
+        if (ownerMessage && ['queued', 'delivered', 'consumed'].includes(receipt.status)) {
+          onOwnerReply?.(id, { projectId: record.spec.projectId, runtimeSessionId });
         }
         if (ownerMessage && ['delivered', 'consumed'].includes(receipt.status)) {
           record.confirmedInputAt = Math.max(now(), (record.confirmedInputAt || 0) + 1);
@@ -981,7 +998,7 @@ function createRouter({
         let event = record.stream.historyEvent(item.type, item.payload, {
           itemId: item.itemId ?? null, turnId: item.turnId ?? null, providerSessionId: providerId, occurredAtMs: item.occurredAtMs ?? null,
         });
-        event = settleHistoryEvent(markInternalItem(record, event));
+        event = settleHistoryEvent(markOwnerMentionItem(markInternalItem(record, event)));
         if (validEvent(event)) events.push(event);
       }
       const nextToken = registerExternalCursor(record, loaded?.nextCursor);

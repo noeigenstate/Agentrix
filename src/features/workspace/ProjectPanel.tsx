@@ -14,6 +14,7 @@ import { t } from '../../shared/i18n';
 import { shortcut } from '../shortcuts/shortcuts';
 import { ProjectImageDialog } from './ProjectImageDialog';
 import { agentShortLabel } from '../../shared/agent-label.ts';
+import { decisionTerminal, revealDecision } from '../../shared/owner-mention.ts';
 
 const api = window.agentrix;
 
@@ -22,6 +23,8 @@ import { relativeTime } from '../../shared/time';
 
 
 function statusText(project: Project) {
+  // An agent's message that calls the owner (@主人) and has no answer yet comes first: it is what the project waits on.
+  if (project.awaitingDecision) return t('需要你决定');
   if (project.cliActive && project.codexActivity === 'working') return t('正在处理');
   if (project.unread) return t('等待你查看');
   if (project.error) return t('需要检查');
@@ -36,7 +39,7 @@ function statusText(project: Project) {
 
 
 function isRoundComplete(project: Project) {
-  return project.cliActive && project.codexActivity === 'complete' && !project.unread && !project.error;
+  return project.cliActive && project.codexActivity === 'complete' && !project.unread && !project.error && !project.awaitingDecision;
 }
 
 export function ProjectPanel({ project, index, hidden, focused, navTarget, navPosition, fontSize, now, activityOpen, installations, onFocus, onAction, onError,
@@ -75,11 +78,20 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
   const roundComplete = isRoundComplete(project);
   // A new turn starts the edge and dot together; ordinary renders keep their clock.
   const signalKey = `${working ? 'working' : 'rest'}:${project.lastCompletedAt}`;
-  const badgeClass = `status-badge ${working ? 'is-working' : roundComplete ? 'is-complete' : project.unread ? 'is-review' : project.error ? 'is-error' : ''}`;
+  const decision = project.awaitingDecision ?? null;
+  const badgeClass = `status-badge ${decision ? 'is-decide' : working ? 'is-working' : roundComplete ? 'is-complete' : project.unread ? 'is-review' : project.error ? 'is-error' : ''}`;
   const meta = working ? '' : project.lastCompletedAt ? t('{time}完成', { time: relativeTime(project.lastCompletedAt, now) }) : '';
   const status = statusText(project);
   const Brand = project.cliActive && project.agent ? brandIconOf(project.agent) : null;
   const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={14} />}<span>{status}</span></>;
+  // 需要你决定 is the way to the message: it expands a small card (an explicit action, as the header is), picks the pane it is in and goes to it.
+  const showDecision = () => {
+    if (!decision) return;
+    if (!focused) onFocus(project.id);
+    const terminal = decisionTerminal(project);
+    if (terminal) setActiveTerminal(project.id, terminal.id);
+    revealDecision(project.id, decision);
+  };
   useEffect(() => {
     if (!menuOpen) return;
     if (!showHeaderActions) { setMenuOpen(false); return; }
@@ -111,7 +123,9 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
       {!!meta && <span className="panel-meta" title={focused ? project.path : undefined}>{meta}</span>}
       {/* Background commands still running, so a reply that says it is complete is not taken for a finished project; the small card shows it in the same place. */}
       <BackgroundBadge terminals={project.terminals} />
-      {showHeaderActions && (!!project.unread && !focused && !working
+      {showHeaderActions && (decision
+        ? <button type="button" className={`${badgeClass} status-button`} title={decision.excerpt || status} onClick={showDecision} aria-label={t('{name} 需要你决定', { name: project.name })}>{badge}</button>
+        : !!project.unread && !focused && !working
         ? <button type="button" className={`${badgeClass} status-button`} title={status} onClick={() => onFocus(project.id)} aria-label={t('查看 {name} 的完成结果', { name: project.name })}>{badge}</button>
         : <span className={badgeClass} title={status}>{badge}</span>)}
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}

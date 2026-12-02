@@ -138,7 +138,8 @@ function nativeView(t, { count = 300, hasEarlier = true, session = 'idle' } = {}
   globalThis.IntersectionObserver = class { constructor(callback) { this.callback = callback; observers.push(this); } observe() {} disconnect() {} };
   const none = () => null, feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, RoleStepLabel() {}, latestModel: () => null,
     useLeadSpeaker: () => ({ name: 'lead', detail: null, mark: null, lead: null }) };
-  const parts = { AgentMark: none, PendingPromptEntries: none, QuoteChip: none, quoteExcerpt: text => text, withQuote: (quote, text) => text, ResultActions: none, ResultChecks: none,
+  const parts = { turnOpen: () => false,
+    AgentMark: none, PendingPromptEntries: none, QuoteChip: none, quoteExcerpt: text => text, withQuote: (quote, text) => text, ResultActions: none, ResultChecks: none,
     ResultLead: none, ResultStatus: none, TimelineStep: none, UserImages: none, WorkingLine: none, pastedPicture: none, latestResult: none, MentionPalette: none, MentionTargets: none,
     commandList: none, composerAria: () => ({}), isCommandDraft: () => false, leadMarked: (name, text) => text, sendToRoom: async () => ({ delivered: false }),
     useCommandPalette: () => ({ open: false, keys: () => false, dismiss() {} }), useComposerHistory: () => ({ keys: () => false, forget() {}, recalled: false }),

@@ -1,8 +1,12 @@
-import { useEffect, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
-import { CircleNotch, Terminal as TerminalIcon } from '@phosphor-icons/react';
+import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { CircleNotch, PaperPlaneRight, Terminal as TerminalIcon } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { openSeats } from '../../shared/routing-command.ts';
+import { holdFirstMessage, takeFirstMessage } from '../../shared/first-message.ts';
+import { UserAvatar } from '../../shared/UserAvatar';
+import { TimelineStep, UserMessage } from '../reading/feed-parts';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
 import { reasonWords } from '../native-session/native-words.ts';
@@ -11,10 +15,13 @@ import { support } from '../../../electron/features/cli-adapters/capabilities.mj
 import { forgetLeadStarts, leadKeepsExiting, noteLeadStarted } from './lead-starts.ts';
 import './lead-start.css';
 
+// The room's earlier conversations load as a chunk of their own, as they do above a running conversation.
+const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ default: module.RoomHistory })));
+
 type OnAction = <T,>(promise: Promise<Result<T>>) => Promise<T | undefined>;
-// Why the pane has no session: the sentence, the settings page that deals with it, whether trying again can help, and
-// whether the CLI keeps exiting (then a new terminal of the owner's is offered in place of this pane's).
-type Notice = { text: string; section?: 'agents' | 'runtime'; retry?: true; exits?: true };
+// Why the pane has no session: the sentence, the settings page that deals with it, whether Team & models does, whether trying again can help,
+// and whether the CLI keeps exiting (then a new terminal of the owner's is offered for running it by hand).
+type Notice = { text: string; section?: 'agents' | 'runtime'; seats?: true; retry?: true; exits?: true };
 type Seat = AgentProvider | null | 'unreadable';
 
 const labelOf = (agent: AgentProvider) => adapterOf(agent)!.manifest.label;
@@ -67,17 +74,25 @@ async function startNative(bridge: NativeBridge, id: string, agent: AgentProvide
 
 // A start that fails is told in the pane it leaves, in main's words: not again as a message in the corner. Only a small card's
 // start (`split`) opens a split of its own when its pane is taken. A pane's own start starts nothing in a pane that is the
-// owner's terminal or gained a session meanwhile (a restore that came after the start screen): no second split for it.
-async function startLead(terminalId: string, projectId: string, agent: AgentProvider, remote: boolean, split: boolean, onAction: OnAction): Promise<Notice | null> {
+// owner's terminal or gained a session meanwhile (a restore that came after this pane was drawn): no second split for it.
+// words: the owner's first message, held under the split that starts for the conversation that takes it over (src/shared/first-message.ts);
+// `id` is that split, where a failed start takes the words back.
+async function startLead(terminalId: string, projectId: string, agent: AgentProvider, remote: boolean, split: boolean, onAction: OnAction,
+  words: string | null): Promise<{ notice: Notice | null; id: string }> {
   const state = await onAction(window.agentrix.getState());
   const terminals = state?.projects.find(project => project.id === projectId)?.terminals ?? [], terminal = terminals.find(item => item.id === terminalId);
   const free = !!terminal && !terminal.ownerShell && (!terminal.sessionId || terminal.status === 'exited');
-  if (terminal && !free && !split) return null;
+  if (terminal && !free && !split) {
+    // The conversation a restore brought into this pane takes the words; the owner's own terminal takes none, and they come back to the box.
+    if (words !== null && !terminal.ownerShell) { holdFirstMessage(terminalId, words); return { notice: null, id: terminalId }; }
+    return { notice: words === null ? null : failed(), id: terminalId };
+  }
   const id = free ? terminalId : terminal ? await onAction(window.agentrix.addTerminal(projectId, false)) : undefined;
-  if (!id) return failed();
+  if (!id) return { notice: failed(), id: terminalId };
+  if (words !== null) holdFirstMessage(id, words);
   const notice = await startIn(id, projectId, agent, remote, terminals, onAction);
   if (!notice) noteLeadStarted(id);
-  return notice;
+  return { notice, id };
 }
 
 async function startIn(id: string, projectId: string, agent: AgentProvider, remote: boolean, terminals: ProjectTerminal[], onAction: OnAction): Promise<Notice | null> {
@@ -96,54 +111,99 @@ async function startIn(id: string, projectId: string, agent: AgentProvider, remo
   return started.ok ? null : { text: reasonWords(started.error) ?? started.error, section: 'agents', retry: true };
 }
 
-// A pane with no session starts the orchestrator seat's CLI and model, continuing its latest conversation. It starts when `armed`
-// (the selected pane of an expanded project) or as the owner clicks or starts typing in it (Tab moving through the cards does
-// not), so opening the app starts nothing. A CLI that twice exited right after starting is not started again until the owner
-// asks. 只打开终端 stays beside it, and is the way to work when the seat's CLI cannot start.
-export function LeadStart({ terminalId, projectId, kind = 'local', agents, armed, split = false, onAction, onOpenTerminal, onNewTerminal, runningCount = 0, onExpand }: {
+// Why the seat cannot start yet: routing unreadable, no CLI that can lead, or this computer's installation; undefined while it is not known.
+function seatBlock(seat: Seat | undefined, agents: AgentsState | null, remote: boolean): Notice | null | undefined {
+  if (seat === 'unreadable') return { text: t('读不到模型路由里的总指挥，暂时无法启动。'), seats: true };
+  if (seat === null) return { text: t('还没有可以做总指挥的编码助手：请安装 Claude Code、Codex 或 Antigravity，再到「团队与模型」里选总指挥。'), section: 'agents', seats: true };
+  return seat ? blocked(seat, agents, remote) : undefined;
+}
+
+// The one line under the conversation: why nothing started with the ways to deal with it (none while a start is on its way), or what is going on.
+// Drawn in place (no component of its own), so its buttons are the pane's.
+function statusLine(notice: Notice | null, line: string | null, starting: boolean, actions: { retry: () => void; seats: () => void; newTerminal: () => void }) {
+  if (!notice) return line && <p className="lead-start-status lead-start-line" role="status">{starting && <CircleNotch size={14} className="loading-spinner" />}{line}</p>;
+  const settings = () => window.dispatchEvent(new CustomEvent('agentrix:open-settings', { detail: { section: notice.section } }));
+  return <div className="lead-start-status">
+    <p className="lead-start-notice" role="alert">{notice.text}</p>
+    {!starting && <div className="lead-start-actions">
+      {notice.section && <button type="button" className="text-button" onClick={settings}>{t('打开智能体设置')}</button>}
+      {notice.seats && <button type="button" className="text-button" onClick={actions.seats}>{t('团队与模型')}</button>}
+      {notice.retry && <button type="button" className="text-button" onClick={actions.retry}>{t('重试')}</button>}
+      {notice.exits && <button type="button" className="text-button" onClick={actions.newTerminal}><TerminalIcon size={13} />{t('新建终端')}</button>}
+    </div>}
+  </div>;
+}
+
+// A pane with no session is already the conversation: the room's earlier conversations above, and the message box. The orchestrator seat's CLI and
+// model (Team & models) start, continuing its latest conversation, when the pane is `armed` (the selected pane of an expanded project) or with the
+// owner's first message, which the conversation that takes the pane over sends; opening the app, a press, focus or typing start nothing. While
+// it starts one line says so; why nothing started is one sentence with the way to deal with it. A CLI that twice exited right after starting is
+// not started again until the owner asks (a message or 重试). A plain terminal is the menu's 新建终端并分屏, never offered here.
+export function LeadStart({ terminalId, projectId, kind = 'local', agents, armed, split = false, onAction, onNewTerminal, onError = () => {}, onOpenLink, runningCount = 0, onExpand }: {
   terminalId: string; projectId: string; kind?: 'local' | 'ssh'; agents: AgentsState | null; armed: boolean; split?: boolean; onAction: OnAction;
-  onOpenTerminal: (id: string) => void; onNewTerminal: () => void; runningCount?: number; onExpand?: () => void;
+  onNewTerminal: () => void; onError?: (message: string) => void; onOpenLink?: (target: string) => void; runningCount?: number; onExpand?: () => void;
 }) {
   const remote = kind === 'ssh', seat = useSeat(projectId);
-  const [touched, setTouched] = useState(false);
-  const [opening, setOpening] = useState(false);
+  const [wanted, setWanted] = useState(false);
   const [halted, setHalted] = useState(() => leadKeepsExiting(terminalId));
   const [attempt, setAttempt] = useState<{ terminalId: string; notice: Notice | null } | null>(null);
+  const [text, setText] = useState('');
+  const [asked, setAsked] = useState<{ text: string; at: number } | null>(null);
+  // Words a start left waiting for a conversation that never took them (its CLI went away) come back to the box.
+  useEffect(() => { const back = takeFirstMessage(terminalId); if (back) setText(current => current || back.text); }, [terminalId]);
+  const scroller = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
   const agent = seat === 'unreadable' ? null : seat;
-  const block = seat === 'unreadable' ? { text: t('读不到模型路由里的总指挥，暂时无法启动。') }
-    : seat === null ? { text: t('还没有安装可以做总指挥的助手，请在智能体设置里安装。'), section: 'agents' as const }
-      : seat ? blocked(seat, agents, remote) : undefined;
+  const block = seatBlock(seat, agents, remote);
   const tried = attempt?.terminalId === terminalId ? attempt : null, starting = !!tried && !tried.notice;
-  const ready = (armed || touched) && !!agent && block === null && !tried && !opening && !halted;
+  const begin = (current: AgentProvider, words: string | null) => {
+    setAttempt({ terminalId, notice: null });
+    void startLead(terminalId, projectId, current, remote, split, onAction, words).then(({ notice, id }) => {
+      // A failed start gives the words back, also ones sent while a start of the pane's own was on its way.
+      const back = notice ? takeFirstMessage(id) ?? (words === null ? null : { text: words }) : null;
+      if (back) { setText(current => current || back.text); setAsked(null); }
+      setAttempt({ terminalId, notice });
+    });
+  };
+  const ready = (armed || wanted) && !!agent && block === null && !tried && !halted;
   useEffect(() => {
     if (!ready || !agent) return;
-    setAttempt({ terminalId, notice: null });
-    void startLead(terminalId, projectId, agent, remote, split, onAction).then(notice => setAttempt({ terminalId, notice }));
+    setWanted(false); begin(agent, null);
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps -- one start per arming
-  const touch = (event: SyntheticEvent) => { if (!(event.target as Element).closest?.('button')) setTouched(true); };
-  const typed = (event: KeyboardEvent) => { if (event.key.length === 1 || event.key === 'Enter') touch(event); };
-  const retry = () => { forgetLeadStarts(terminalId); setHalted(false); setTouched(true); setAttempt(null); };
-  const openTerminal = async () => {
-    setOpening(true);
-    // Main answers a started terminal with no value ({ ok: true, value: undefined }), so success is read from the receipt, not from a value.
-    const started = window.agentrix.startTerminal(terminalId).then(result => result.ok ? { ok: true as const, value: true } : result);
-    if (await onAction(started)) onOpenTerminal(terminalId);
-    setOpening(false);
+  useEffect(() => { if (armed) box.current?.focus(); }, [armed]);
+  const sendable = !!text.trim() && !asked && !!agent && block === null;
+  // The owner's message is the owner asking: it starts the CLI also after it kept exiting. One sent while the pane's own start is on its way waits for it.
+  const send = () => {
+    const words = text.trim();
+    if (!sendable || !agent) return;
+    setText(''); setAsked({ text: words, at: Date.now() });
+    if (starting) { holdFirstMessage(terminalId, words); return; }
+    forgetLeadStarts(terminalId); setHalted(false);
+    begin(agent, words);
   };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.key !== 'Enter' || event.shiftKey) return;
+    event.preventDefault(); send();
+  };
+  const retry = () => { forgetLeadStarts(terminalId); setHalted(false); setAttempt(null); setWanted(true); };
   const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
   const notice = tried?.notice ?? block ?? exits;
-  const line = starting ? t('正在启动 {name}…', { name: labelOf(agent!) }) : agent ? t('点一下这里，用 {name} 开始', { name: labelOf(agent) }) : t('正在读取总指挥的设置…');
-  return <div className="lead-start" tabIndex={0} onPointerDown={touch} onKeyDown={typed}>
-    {notice ? <p className="lead-start-notice" role="alert">{notice.text}</p>
-      : <p className="lead-start-line">{starting && <CircleNotch size={14} className="loading-spinner" />}{line}</p>}
-    {!starting && <div className="lead-start-actions">
-      {notice?.section && <button type="button" className="text-button"
-        onClick={() => window.dispatchEvent(new CustomEvent('agentrix:open-settings', { detail: { section: notice.section } }))}>{t('打开智能体设置')}</button>}
-      {notice?.retry && <button type="button" className="text-button" onClick={retry}>{t('重试')}</button>}
-      {notice?.exits ? <button type="button" className="text-button" onClick={onNewTerminal}><TerminalIcon size={13} />{t('新建终端')}</button>
-        : <button type="button" className="text-button" disabled={opening} onClick={() => void openTerminal()}><TerminalIcon size={13} />{t('只打开终端')}</button>}
-    </div>}
+  const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…') : null;
+  const name = agent ? labelOf(agent) : t('总指挥');
+  return <div className="reading-view lead-start">
+    <div className="reading-scroll-area">
+      <div className="reading-scroll" ref={scroller} tabIndex={0}>
+        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={null} scroller={scroller} autoLoad onError={onError} onOpenLink={onOpenLink} /></Suspense>
+        {asked && <TimelineStep at={asked.at} kind="user" who={t('你')} mark={<UserAvatar />}>
+          <div className="reading-user reading-pending is-sending"><UserMessage text={asked.text} /></div></TimelineStep>}
+        {statusLine(notice, line, starting, { retry, seats: () => openSeats({ projectId, terminalId }), newTerminal: onNewTerminal })}
+      </div>
+    </div>
     {runningCount > 0 && <button type="button" className="text-button lead-start-running" onClick={onExpand}>{t('{count} 个终端运行中 · 点击展开', { count: runningCount })}</button>}
+    <div className="reading-composer">
+      <textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={t('给它发消息 · Enter 发送，Shift+Enter 换行')}
+        onChange={event => setText(event.target.value)} onKeyDown={onKeyDown} />
+      <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!sendable} onClick={send}><PaperPlaneRight size={15} weight="fill" /></button>
+    </div>
   </div>;
 }

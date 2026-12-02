@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -54,7 +55,7 @@ try {
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); });
   await page.waitForSelector('.project-panel');
   const panel = page.locator(`[data-project-id="${project.id}"]`);
-  await panel.getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, project.id);
   await waitFor(async () => (await state()).shellReady, 'initial terminal');
   const first = await prove(project.id, 'initial');
   await panel.getByRole('button', { name: `${project.name} 的更多操作`, exact: true }).click(); await panel.getByRole('menuitem', { name: '新建终端并分屏', exact: true }).click();

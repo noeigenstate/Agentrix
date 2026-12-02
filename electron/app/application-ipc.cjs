@@ -1,4 +1,6 @@
 const { canLead } = require('../features/cli-adapters/capabilities.mjs');
+const { annotateConversationEntry } = require('../features/agents/owner-mention.mjs');
+const { ownerDecisionsOf, notifyOwnerWaiting } = require('./owner-decisions.cjs');
 
 function registerApplicationIpc(host) {
   const { createIpcAdapter, ipcMain, devUrl, t, report, nativeSessions, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
@@ -6,6 +8,12 @@ function registerApplicationIpc(host) {
     registerSshIpc, getSSHInfo, sshAuth, startTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
     allowEditorClose, liveTerminalCount, registerFilesIpc, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
     send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc, registerWindowIpc, requestQuit } = host;
+  const decisions = ownerDecisionsOf(sessions);
+  decisions?.bindHost(host);
+  host.roomHost?.setOwnerDecisionObserver?.({
+    observe: (project, terminalId, info) => decisions?.observe(project, terminalId, info),
+    clear: terminalId => decisions?.clear(terminalId),
+  });
   const { handle, listen } = createIpcAdapter({ ipcMain, getWindow: () => host.window, devUrl, t, report });
   host.registerMemoryIpc?.({ handle, findProject, openProjectMemory: host.openProjectMemory, broadcast });
   if (host.rooms) handle('room:history', host.rooms.history);
@@ -27,9 +35,12 @@ function registerApplicationIpc(host) {
     },
     readingPage: async (id, request) => {
       const page = await readingHistory.page(id, request.key, request.cursor), summary = readingHistory.summary(id);
-      if (summary?.key === page.key) host.rooms?.rememberReadingPage(id, summary, page.entries);
-      return summary?.key === page.key && summary.agent === 'claude' && host.roleNoticeSender
-        ? { ...page, entries: page.entries.map(entry => host.roleNoticeSender(summary.threadId, entry)) } : page;
+      const mapEntry = summary?.key === page.key && summary.agent === 'claude' && host.roleNoticeSender
+        ? entry => annotateConversationEntry(host.roleNoticeSender(summary.threadId, entry))
+        : annotateConversationEntry;
+      const entries = page.entries.map(mapEntry);
+      if (summary?.key === page.key) host.rooms?.rememberReadingPage(id, summary, entries);
+      return { ...page, entries };
     },
     // The legacy reply IPC remains inert; no planner relay requests are emitted.
     listAgentCommands, interventions, relayResult() {}, t });
@@ -68,8 +79,9 @@ function registerTitlebarState(host, listen) {
   if ((host.process || process).platform === 'darwin') listen('titlebar:state', state => host.macTitlebar?.update(state));
 }
 
-function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch }, id) {
+function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch, sessions }, id) {
   ciWatch?.cancelProject(id);
+  ownerDecisionsOf(sessions)?.clearProject(store.projects?.find(project => project.id === id), true);
   projectAccounts.close(id);
   codexAccounts.closeProject(id);
   clearDispatchAccount(id);
@@ -99,7 +111,7 @@ function registerAppWorkspace(host, handle) {
 
 function registerReadingIpc(host, handle) {
   const { fileCard, findProject, folderOf, remoteImage, remoteFor, registerImageIpc, app, sessions, clipboard,
-    nativeImage, isGeneratedImage, documentText, previewResources, store, Notification, t, path, root, showWindow, send } = host;
+    nativeImage, isGeneratedImage, documentText, previewResources, showWindow, send } = host;
   // A new project's card offers Claude Code and Codex, fresh or continuing this folder's latest conversation.
   handle('project:card', (id, file) => fileCard(findProject(id), file, folderOf(id)));
   const remoteProjectImage = (id, file) => remoteImage(remoteFor(id), file);
@@ -111,21 +123,9 @@ function registerReadingIpc(host, handle) {
   // A decision waits on the reader (a permission, a question, a sign-in): with the window in the background, a short
   // notice names the project and what kind of thing it is, never the command or the answers; a click opens the
   // decisions. The window itself shows it on the home page and the count beside its tab.
-  handle('decision:notify', (id, title, kind) => {
-    const project = findProject(id), { window } = host;
-    if (!window || window.isDestroyed() || window.isFocused()) return false;
-    window.flashFrame(true); clearTimeout(host.attentionTimer);
-    host.attentionTimer = setTimeout(() => { if (host.window && !host.window.isDestroyed()) host.window.flashFrame(false); }, 9000);
-    host.attentionTimer.unref?.();
-    if (store.settings.notifications && Notification.isSupported()) {
-      const note = new Notification({ title: t('{name} · {kind}', { name: project.name, kind: String(kind).slice(0, 20) }),
-        body: String(title).slice(0, 120), icon: path.join(root, 'assets/icon-alert.png'), silent: !store.settings.sound });
-      note.on('click', () => { showWindow(); send('decision:show'); });
-      note.on('failed', () => {});
-      note.show();
-    }
-    return true;
-  });
+  handle('decision:notify', (id, title, kind) => notifyOwnerWaiting(host, findProject(id), {
+    title, kind, onClick: () => { showWindow(); send('decision:show'); },
+  }));
 }
 
 function registerImageSave(host, handle, remoteProjectImage) {
@@ -182,6 +182,7 @@ function observeOwnerTerminalWrites(listen, sessions, now = Date.now, rememberTe
     const sent = s?.submissions?.sent;
     if (s && !s.submissions?.hasText) s.memoryMixedInput = false;
     if (!s?.cliActive || s.nativeStructured || answer === true || !sent?.length || previous === sent || mixed) return result;
+    ownerDecisionsOf(sessions)?.clear(id);
     const at = now();
     s.memoryOwnerSubmissions = (s.memoryOwnerSubmissions ?? []).filter(item => item.at >= at - 30000);
     for (const text of sent) if (text && text.length < 4000) {

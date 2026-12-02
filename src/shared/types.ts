@@ -21,7 +21,14 @@ export type Project = {
   action: AgentActionBrief | null;
   cliActive: boolean; agent: AgentProvider | null; codexActivity: 'unknown' | 'working' | 'complete' | 'interrupted'; shellReady: boolean; codexAvailable: boolean | null; error: string | null;
   terminals: ProjectTerminal[];
+  // The newest message of its terminals that waits on the owner (see OwnerDecision).
+  awaitingDecision?: OwnerDecision | null;
 };
+// A message an agent opened with the owner's @ (@主人 / @Owner) that the owner has not answered yet (electron/app/owner-decisions.cjs): its id
+// (terminal:<pty>:<entry>, native:<session>:<item>, role:handback:<run> or role:message:<id>), when it came, its paragraph and who said it. Main
+// sets it only for a live message, never for history, and clears it once the owner replies. It is no input prompt: the message box stays open.
+export type OwnerDecision = { id: string; at: number; excerpt: string;
+  speaker?: { kind: 'agent'; role: string; seatId?: string | null; seatName?: string | null; agent?: string | null; model?: string | null; runId?: string | null } };
 // A document, page or video an agent wrote, as its card in the reading view shows it.
 export type FileCard = { kind: 'markdown'; path: string; excerpt: string; outside?: boolean } | { kind: 'html'; path: string; picture: string | null } | { kind: 'video'; path: string; url: string } | { kind: 'image'; path: string; picture: string; remote?: boolean };
 // The model, effort, fast mode and Ultracode an agent's records show (electron/features/agents/agent-settings.cjs); null: not shown yet.
@@ -98,6 +105,8 @@ export type ProjectTerminal = {
   agent: Project['agent'];
   codexActivity: Project['codexActivity'];
   needsInput: string | null;
+  // This terminal's message that waits on the owner's decision, or null (see OwnerDecision).
+  awaitingDecision?: OwnerDecision | null;
   shellReady: boolean;
   codexAvailable: boolean | null;
   lastActivityAt: number | null;
@@ -106,9 +115,6 @@ export type ProjectTerminal = {
 };
 export type Settings = {
   startView: 'decisions' | 'workspace';
-  surface: 'glass' | 'solid';
-  glassBackground: 'theme' | 'desktop';
-  glassTransparency: number | null;
   terminalRenderer: 'gpu' | 'dom';
   autoSave: boolean;
   activityPane: boolean;
@@ -202,6 +208,8 @@ export type ConversationEntry = {
   internal?: true;
   // The model an agent's reply or step was spoken by, as its record names it; absent when the record names none.
   model?: string;
+  // Main found a paragraph that opens with the owner's @ (@主人 / @Owner) in this reply: the window marks that paragraph.
+  mentionsOwner?: true;
 };
 export type ConversationPacket = { id: string; sessionId?: string; historyKey?: string; list?: ConversationEntry[]; changes?: ConversationEntry[] };
 export type ReadingHistoryScope = { key: string; agent: AgentProvider; threadId: string };

@@ -4,7 +4,7 @@
 import type { AgentActionBrief, ConversationEntry } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { roleCallOf } from '../../shared/role-steps.ts';
-import { splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
+import { opensRound, splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
 import { isOver, type NativeItem, type NativeModel } from './native-model.ts';
 import { noticeText } from './native-notices.ts';
 import { changedPaths, commandOf, fieldOf, generatedOf, itemState, messageText, picturesOf, planText, shortPath, toolOf, type StepMark } from './native-words';
@@ -18,8 +18,8 @@ type Step = AgentActionBrief & { failed: boolean; output?: string; unconfirmed?:
 const ROOM_NOTE = /(?:^|\n\n)你不在场时的对话(?:\n(?:[^\n]* 对 [^\n]*：[^\n]*|另有 \d+ 条，请查项目记录。))+$/;
 export const ownerWords = (text: string) => text.replace(ROOM_NOTE, '');
 const userText = (item: NativeItem) => ownerWords(messageText(item));
-// A message main sent the agent on its own (a wake-up or self-check after a role or a CI run ended): never the owner's words, so neither a bubble nor
-// a line of the ↑↓ history.
+// A message main sent the agent on its own (a wake-up or self-check after a role or a CI run ended): never the owner's words, so no bubble, no pending
+// card and no line of the ↑↓ history. It stays an entry marked internal, as in a terminal conversation, because it may begin a round of its own (opensRound).
 const internal = (item: NativeItem) => item.content.internal === true;
 const idOf = (item: NativeItem) => (typeof item.content.clientMessageId === 'string' && item.content.clientMessageId ? item.content.clientMessageId : item.id);
 
@@ -91,8 +91,10 @@ export function nativeEntries(model: NativeModel, sent: readonly SentMessage[] =
   const entries: MessageEntry[] = [], mine = new Map(sent.map(message => [message.id, message]));
   for (const id of model.order) {
     const item = model.items[id], at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
-    if (item.content.discarded === true || internal(item)) continue;
-    if (item.kind === 'user-message') {
+    if (item.content.discarded === true) continue;
+    if (internal(item)) {
+      if (item.kind === 'user-message' && !held(model, item)) entries.push({ id: item.id, at, role: 'user', text: userText(item), internal: true });
+    } else if (item.kind === 'user-message') {
       const own = mine.get(idOf(item)), text = userText(item), pictures = picturesOf(item) ?? (own?.images?.length ? own.images : undefined);
       const omitted = item.content.imagesOmitted === true && !pictures, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
       if (!held(model, item) && (text || pictures || omitted)) entries.push({ id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}) });
@@ -100,7 +102,9 @@ export function nativeEntries(model: NativeModel, sent: readonly SentMessage[] =
       const text = item.kind === 'plan' ? planText(item) : messageText(item), generated = generatedOf(item), pictures = picturesOf(item);
       // A drawn picture is drawn by the feed only with a picture to show; its words may be none. Its project copy's line
       // shows with or without the picture.
-      if (text || generated && pictures) entries.push({ id: item.id, at, role: 'assistant', text, ...spoke, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) });
+      // Main marks a message or plan that calls the owner (@主人) on its content; the reading view marks that paragraph.
+      const asks = item.content.mentionsOwner === true ? { mentionsOwner: true as const } : {};
+      if (text || generated && pictures) entries.push({ id: item.id, at, role: 'assistant', text, ...spoke, ...asks, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) });
     } else if (line) {
       entries.push({ id: item.id, at, role: 'assistant', text: line });
     } else {
@@ -142,8 +146,13 @@ export function nativePending(model: NativeModel, sent: readonly SentMessage[], 
 // The message the runtime sends next once the turn in hand ends: the oldest it holds.
 export const nextQueued = ({ prompts, queued }: NativePending) => prompts.find(prompt => queued.has(prompt.id))?.id ?? null;
 
-// Whether the latest round (after the owner's last message) holds a "!" line: it has no message of its own, so the message above it is not the round's to send again.
-export const shellRound = (entries: readonly ConversationEntry[]) => entries.slice(entries.map(entry => entry.role).lastIndexOf('user') + 1).some(entry => entry.id.startsWith('shell:'));
+// Whether the latest round (after the last message that began one) holds a "!" line: it has no message of its own, so the message above it is not the round's
+// to send again.
+export function shellRound(entries: readonly ConversationEntry[]) {
+  let start = entries.length - 1;
+  while (start >= 0 && !opensRound(entries, start)) start--;
+  return entries.slice(start + 1).some(entry => entry.id.startsWith('shell:'));
+}
 
 // The step the agent is on now, for the line that says what it is doing; null when no step runs.
 export const runningStep = (entries: readonly ConversationEntry[]) => entries.filter(entry => entry.tool && !entry.tool.done).at(-1)?.tool ?? null;
@@ -152,7 +161,8 @@ export const runningStep = (entries: readonly ConversationEntry[]) => entries.fi
 // run-mode switch included), the "!" lines among them, and those not echoed yet, each without the quote it carried, as the reading view keeps what was typed. The last 50.
 export const SENT_KEPT = 50;
 // What the owner typed for an entry: a message, or the command of a "!" line (its card is the item shell:<id> main publishes), written with its "!" as it was typed.
-const said = (entry: ConversationEntry) => entry.role === 'user' ? entry.text ?? '' : entry.role === 'tool' && entry.id.startsWith('shell:') && entry.tool?.target ? `!${entry.tool.target}` : '';
+const said = (entry: ConversationEntry) => entry.role === 'user' ? entry.internal ? '' : entry.text ?? ''
+  : entry.role === 'tool' && entry.id.startsWith('shell:') && entry.tool?.target ? `!${entry.tool.target}` : '';
 export const sentTexts = (entries: readonly ConversationEntry[], pending: readonly PendingPrompt[]): string[] =>
   [...entries.map(said), ...pending.map(prompt => prompt.text)]
     .map(text => splitQuote(text).rest.trim()).filter(Boolean).slice(-SENT_KEPT);

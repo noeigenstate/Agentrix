@@ -405,7 +405,7 @@ test('main keeps the short lastTask and long card task across bare follow-ups in
       s.promptQueue.finish(2300 + index * 200);
     }
     Object.assign(context, { terminalIds: () => [s.terminalId], shownTerminalIds: () => [s.terminalId], getBranch: () => '', localShell: () => ({ kind: 'powershell' }),
-      t: text => text, briefAction: value => value, desktopGlassBackend: null, desktopGlassActive: false, desktopGlassWindow: false, windowZoom: null, macTitlebar: null,
+      t: text => text, briefAction: value => value, windowZoom: null, macTitlebar: null,
       startupErrors: new Map(), restorePlans: new Map(), readingHistory: { summary: () => null },
       process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'synthetic' } }, app: { getVersion: () => '0.0.0' } });
     context.publicState = createPublicState(context).publicState;

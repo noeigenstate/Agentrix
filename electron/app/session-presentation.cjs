@@ -1,5 +1,6 @@
 const { remoteGuide } = require('../features/routing/store.cjs');
 const { conversationBatchDelay } = require('../conversation-timing.cjs');
+const { annotateConversationEntry } = require('../features/agents/owner-mention.mjs');
 
 function createSessionPresentation(host) {
   function prepareReading(id, restore, filename) {
@@ -32,7 +33,7 @@ function createSessionPresentation(host) {
       const latest = new Map();
       for (const item of changes) if (item.entry) latest.set(item.entry.id, item.entry);
       const scope = { id: s.terminalId, sessionId: s.sessionId, historyKey: readingHistory.summary(s.terminalId)?.key };
-      const sender = entry => host.roleNoticeSender?.(s.claudeSessionId, entry) ?? entry;
+      const sender = entry => annotateConversationEntry(host.roleNoticeSender?.(s.claudeSessionId, entry) ?? entry);
       send('terminal:conversation', latest.size > 40 || changes.some(item => item.reset)
         ? { ...scope, list: s.conversation.snapshot().map(sender) } : { ...scope, changes: [...latest.values()].map(sender) });
     }, delay);

@@ -129,7 +129,7 @@ The wire contract and its baseline are checked by `tests/wire-format.test.cjs` a
 - `electron/boundaries.cjs`
 - `electron/features/team/*.cjs` (Team's board, context, explicit ledger and inbox interfaces)
 - `electron/features/dashboard/records-routing.cjs`
-- `electron/features/routing/agent-seat.cjs` and `electron/features/agents/call-seat.cjs` (Claude Agent and Task hook seat routing, model family and launch seat resolution)
+- `electron/features/routing/agent-seat.cjs`, `electron/features/agents/call-seat.cjs`, `electron/features/agents/owner-mention.mjs` and `electron/app/owner-decisions.cjs` (Claude Agent and Task hook seat routing, owner-decision detection and pane waiting state)
 - `electron/features/cli-adapters/workers.cjs` and `electron/features/cli-adapters/worker-git.cjs` (worker approvals, terminal answers and linked worktree detection)
 - `electron/features/memory/*.cjs` (project memory reader, writer and database connection)
 

@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -113,7 +114,7 @@ try {
   report.svgHeader = await svgPixels(panel(6).locator('.panel-header .project-image'), 'svg-header-24.png', 24);
   await panel(6).screenshot({ path: path.join(output, 'svg-card.png') }); report.screenshots.push('svg-card.png');
 
-  await panel(0).getByRole('button', { name: '只打开终端', exact: true }).click();
+  await openPlainTerminal(page, projects[0].id);
   await waitFor(async () => (await state(0)).shellReady, 'isolated shell ready');
   const session = (await state(0)).sessionId;
   await panel(0).locator('.xterm').evaluate(node => { globalThis.candidatesOriginalTerminal = node; });

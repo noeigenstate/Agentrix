@@ -1,3 +1,4 @@
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { guiCodexEnvironment, markStandIn } from './gui-codex-env.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -165,7 +166,7 @@ try {
   await page.waitForSelector('.project-panel');
   for (const index of [0, 1]) {
     await grid();
-    await panel(index).getByRole('button', { name: '只打开终端', exact: true }).click();
+    await openPlainTerminal(page, projects[index].id);
     await agent(projects[index].id, 'claude');
   }
   await grid();
@@ -221,7 +222,7 @@ try {
   assert.ok(rawFrames.some(frame => frame.splits.some(split => split.xtermVisible)), 'the detector sees a raw terminal');
   assert.ok(results.at(-1).terminalPixelFrames > 0, 'the compositor detector sees the magenta terminal marker');
   assert.equal(await terminal(ownerId).locator('.reading-view').count(), 0, 'an owner terminal stays raw when focused');
-  const showActivity = page.getByRole('button', { name: '显示活动栏：它正在做什么', exact: true });
+  const showActivity = page.getByRole('button', { name: '显示活动栏：用量与模型路由', exact: true });
   if (await showActivity.count()) await showActivity.click();
   assert.ok(await terminal(projects[0].id).locator('.reading-view').isVisible());
   for (const [mode, reduced] of [['off', 'no-preference'], ['system', 'reduce'], ['system', 'no-preference'], ['smooth', 'reduce']]) {

@@ -12,20 +12,11 @@ export function useWorkspaceAppearance(workspace: Workspace | null) {
   useLayoutEffect(() => { setUserAvatar(settings?.userAvatar ?? ''); }, [settings?.userAvatar]);
   useEffect(() => { applyMotion(settings?.focusAnimation || 'smooth'); }, [settings?.focusAnimation]);
   useEffect(() => { applyTheme(settings?.theme); }, [settings?.theme]);
-  // The surface (glass or solid) is a mode of the whole stylesheet, like the theme.
-  useEffect(() => {
-    const surface = settings?.surface || 'glass';
-    document.documentElement.dataset.surface = surface === 'glass' && settings?.glassBackground === 'desktop' && desktopGlass?.active ? 'desktop-glass' : surface;
-  }, [settings?.surface, settings?.glassBackground, desktopGlass?.active]);
+  // The page is opaque in every theme (themes.css); there is no glass or transparency setting. Main may still open a Windows 10
+  // transparent window for an older saved desktop-glass choice, and that window needs the opaque colour cursors (styles.css).
   useEffect(() => {
     document.documentElement.dataset.desktopGlassCompatibility = String(!!desktopGlass?.compatibility && (!!desktopGlass?.active || !!desktopGlass?.failed));
   }, [desktopGlass?.compatibility, desktopGlass?.active, desktopGlass?.failed]);
-  useEffect(() => {
-    const value = settings?.glassTransparency;
-    document.documentElement.dataset.glassTransparency = value == null ? 'theme' : 'custom';
-    if (settings?.surface !== 'solid' && value != null) document.documentElement.style.setProperty('--glass-alpha', String(1 - value / 100));
-    else document.documentElement.style.removeProperty('--glass-alpha');
-  }, [settings?.glassTransparency, settings?.surface]);
   useEffect(() => { setTerminalRenderer(settings?.terminalRenderer || 'gpu'); }, [settings?.terminalRenderer]);
   useEffect(() => { document.documentElement.dataset.terminalWeight = String(settings?.terminalFontWeight || 400); }, [settings?.terminalFontWeight]);
   useEffect(() => {

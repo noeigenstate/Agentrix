@@ -83,7 +83,7 @@ async function mainStartup(t, engineFactory) {
   const context = { path, root: '/fixture/app', __dirname: '/fixture/app/electron', integrationDir: '/fixture/integration',
     app: { getPath: () => '/unused' }, process: { platform: 'darwin' }, minWidth: 820, minHeight: 560,
     store: { projects: [], settings: { theme: 'dark', language: 'zh', uiZoom: 100, shortcuts: {} } },
-    t: value => value, windowBackgroundColor: () => '#181818', desktopGlassWindow: false,
+    t: value => value, windowBackgroundColor: () => '#181818',
     BrowserWindow: class extends Window {
       constructor(options) { super(options); created.push(this); }
       async loadURL(url) { await super.loadURL(url); this.emit('ready-to-show'); }

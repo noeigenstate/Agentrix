@@ -90,7 +90,6 @@ const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, Notificati
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const { desktopGlassKind, desktopGlassOptions, applyDesktopGlass } = require('./desktop-glass.cjs');
 const { execFile, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const pty = require('node-pty');
@@ -150,8 +149,6 @@ setConversationTranslator(t);
 let window, tray, store, eventServer, hookServer, sshAuth, updateManager, quitting = false, updatesIpc, projectImageAuto, windowZoom, dashboardWindow = null, labWindow = null;
 let sessionStore;
 let macTitlebar = null;
-const desktopGlassBackend = desktopGlassKind();
-let desktopGlassWindow = false, desktopGlassActive = false;
 const sessions = new Map();
 const readingHistory = new ReadingHistory(() => { if (window && store && !quitting) broadcast(); });
 const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
@@ -180,9 +177,8 @@ const projectGit = new ProjectGit(id => remoteFor(id));
 const startupErrors = new Map();
 const restorePlans = new Map();
 const { findProject, folderOf, publicState: readPublicState, reorderTerminals, disposeProjectTerminals } = createPublicState({
-  app, t, sessions, readingHistory, startupErrors, restorePlans, getBranch, desktopGlassBackend,
+  app, t, sessions, readingHistory, startupErrors, restorePlans, getBranch,
   get store() { return store; }, get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; },
-  get desktopGlassActive() { return desktopGlassActive; }, get desktopGlassWindow() { return desktopGlassWindow; },
   get localShell() { return localShell; }, get dispatchedOnly() { return dispatchedOnly; }, get disposeTerminal() { return disposeTerminal; },
 });
 const previewResources = new PreviewResources({ remote: project => remoteFor(project.id), getProjects: () => store?.projects || [] });
@@ -227,7 +223,7 @@ const { windowBackgroundColor, systemTheme, applyNativeTheme, updateStoreSetting
   nativeTheme, nativeImage, app, Menu, Notification, path, root, t, send, updateBootstrapBackground, RemoteConnection, sessions, report,
   get store() { return store; }, get window() { return window; }, get tray() { return tray; }, get updatesIpc() { return updatesIpc; },
   get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; }, get updateManager() { return updateManager; },
-  get desktopGlassActive() { return desktopGlassActive; }, get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
+  get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
   get requestQuit() { return requestQuit; }, get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
 });
 const { inspectClaude, checkClaude, checkCodex, checkManualInstalls } = createCliChecks({
@@ -515,23 +511,21 @@ if (!app.requestSingleInstanceLock()) {
       get activeFileTree() { return activeFileTree; }, set activeFileTree(value) { activeFileTree = value; },
     });
     const windowStartup = {
-      store, desktopGlassBackend, desktopGlassOptions, applyDesktopGlass, applyNativeTheme, runtimeDir, registerMacTitlebar,
+      store, applyNativeTheme, registerMacTitlebar,
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, createLab, integrationDir, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
       showRendererFailure: () => dialog.showErrorBox(t('Agentrix 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Agentrix。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
       get window() { return window; }, set window(value) { window = value; },
-      get desktopGlassWindow() { return desktopGlassWindow; }, set desktopGlassWindow(value) { desktopGlassWindow = value; },
-      set desktopGlassActive(value) { desktopGlassActive = value; }, set macTitlebar(value) { macTitlebar = value; },
+      set macTitlebar(value) { macTitlebar = value; },
       get windowZoom() { return windowZoom; }, set windowZoom(value) { windowZoom = value; },
       set dashboardWindow(value) { dashboardWindow = value; }, set labWindow(value) { labWindow = value; },
       get tray() { return tray; }, set tray(value) { tray = value; },
       get activeTerminal() { return activeTerminal; }, get activeFileTree() { return activeFileTree; },
       get quitting() { return quitting; }, get attentionTimer() { return attentionTimer; },
     };
-    const backdrop = openMainWindow(windowStartup, shellIcon);
-    if (backdrop) await backdrop;
+    openMainWindow(windowStartup, shellIcon);
     const installPages = new Set(adapters().flatMap(({ manifest: { install } }) =>
       install.commands && install.page.startsWith('https://') ? [install.page] : []));
     if (installPages.size) window.webContents.setWindowOpenHandler(({ url }) => {

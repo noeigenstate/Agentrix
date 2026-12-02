@@ -3,6 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "回答各自成条", text: "同一个助手先后几次回答会分成几条消息，各带头像和时间，你的提问显示在对应回答的上面；重开项目时上方的历史也是这样。", group: "new" },
+  { title: "需你拍板", text: "角色或总指挥需要你做决定时，会单独写一段以 @主人 开头的话并在对话里高亮，项目卡片和标题上显示「需要你决定」，你回复后就消失。", group: "new" },
+  { title: "窗格直接对话", text: "没有助手在运行的窗格不再显示「点一下这里，用 … 开始 / 只打开终端」，直接就是对话和输入框；发出第一条消息时按「团队与模型」的设置自动启动。", group: "new" },
+  { title: "图片不再串条", text: "图片没能交给 Claude Code 时，它的路径不会再跟着你的下一条消息一起发出去。", group: "new" },
+  { title: "说明跟上产品", text: "操作教程、空状态提示和「返回对话」页签（原「返回终端」）都按现在的样子重写，三种 CLI 都会列出；早已不起作用的玻璃材质设置也去掉了。", group: "new" },
   { title: "重开不再滚屏", text: "继续一个项目时画面不会再自己一直往下滚，Antigravity 的历史消息也重新显示当初的发送时间。", highlight: true },
   { title: "概念画师角色", text: "角色库多了一位「概念画师」，借助 Codex 自带的画图能力边聊边出概念图，大图直接显示在群聊里。" },
   { title: "老项目免复认", text: "从历史里重新打开没改过的老项目，会直接沿用你上次确认过的模型分工，不再反复让你确认；左侧 Agent 页签在任何模式下都能找到「团队与模型」。" },

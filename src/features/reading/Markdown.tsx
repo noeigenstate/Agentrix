@@ -6,6 +6,8 @@ import { QUICK, useLongMarkdown } from './useLongMarkdown';
 import { currentLanguage, t } from '../../shared/i18n';
 import { markReadingPaths } from './reading-paths';
 import { PathText } from './PathText';
+import { ownerAskParts } from '../../shared/owner-mention.ts';
+import './owner-ask.css';
 
 const purifier = createDOMPurify(window);
 let mathPurifier: typeof purifier | undefined;
@@ -58,7 +60,17 @@ function finish(parsed: string, nested = false): string {
 }
 
 const safely = (make: () => string) => { try { return make(); } catch { return null; } };
-export function Markdown({ text, softBreaks = false }: { text: string; softBreaks?: boolean }) {
+// ownerAsk: main marked the message as calling the owner (mentionsOwner); its paragraph that opens with the owner's @ is set apart, the @ drawn as
+// the members' @ is in a message, and the rest of the message reads as before.
+export function Markdown({ text, softBreaks = false, ownerAsk = false }: { text: string; softBreaks?: boolean; ownerAsk?: boolean }) {
+  const parts = useMemo(() => ownerAsk ? ownerAskParts(text) : null, [text, ownerAsk]);
+  if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} />;
+  return <>{parts.filter(part => part.token || part.text.trim()).map((part, index) => part.token
+    ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span><MarkdownText text={part.text} softBreaks={softBreaks} /></div>
+    : <MarkdownText key={index} text={part.text} softBreaks={softBreaks} />)}</>;
+}
+
+function MarkdownText({ text, softBreaks }: { text: string; softBreaks: boolean }) {
   const language = currentLanguage(), short = text.length <= QUICK;
   const quick = useMemo(() => short ? safely(() => finish(readingMarked.parse(text, { breaks: !softBreaks }) as string)) : undefined, [text, language, short, softBreaks]);
   const long = useLongMarkdown(text, short, softBreaks);
