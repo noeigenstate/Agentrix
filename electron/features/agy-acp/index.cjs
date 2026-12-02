@@ -1,8 +1,10 @@
+const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
-const { createEvents, turnItems } = require('./events.cjs');
+const { createEvents, turnItems, parseTimestamp, normalizeMatchText } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { readActualModel, isCatalogModel, observedModel, probeModels } = require('./models.cjs');
 const { profileOf, createConnection, projectExtensions, initialize, openSession, configure, effectiveOptions, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
@@ -10,7 +12,70 @@ const { listHistory } = require('./history.cjs');
 const { TurnQueue } = require('./turns.cjs');
 
 const occupied = new Set();
+const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
+const TRANSCRIPT_EVENT_CAP = 4000;
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
+
+function sessionBrainDir(profile, sessionId) {
+  if (typeof profile !== 'string' || !profile || typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return null;
+  const brainRoot = path.resolve(profile, 'antigravity-cli', 'brain');
+  const dir = path.resolve(brainRoot, sessionId);
+  const relative = path.relative(brainRoot, dir);
+  return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? dir : null;
+}
+
+async function readTranscriptFile(file, stat) {
+  const start = stat.size > TRANSCRIPT_TAIL_BYTES ? stat.size - TRANSCRIPT_TAIL_BYTES : 0;
+  const source = fsSync.createReadStream(file, { encoding: 'utf8', start });
+  const lines = createInterface({ input: source, crlfDelay: Infinity });
+  const events = [];
+  let firstAt = null, lastAt = null, skipFirst = start > 0;
+  const push = entry => {
+    events.push(entry);
+    if (events.length >= TRANSCRIPT_EVENT_CAP + 2000) events.splice(0, events.length - TRANSCRIPT_EVENT_CAP);
+  };
+  try {
+    for await (const line of lines) {
+      if (skipFirst) { skipFirst = false; continue; }
+      if (!line.trim()) continue;
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
+      const at = parseTimestamp(row?.created_at ?? row?.createdAt ?? row?.timestamp ?? row?.at);
+      if (at === null) continue;
+      if (firstAt === null || at < firstAt) firstAt = at;
+      if (lastAt === null || at > lastAt) lastAt = at;
+      if (row.type === 'USER_INPUT') push({ kind: 'user-message', at, text: normalizeMatchText(row.content) });
+      else if (row.type === 'PLANNER_RESPONSE') {
+        if (Array.isArray(row.tool_calls)) {
+          for (const call of row.tool_calls) push({ kind: 'tool', at, tool: typeof call?.name === 'string' ? call.name : '' });
+        }
+        if (typeof row.content === 'string' && row.content.trim()) push({ kind: 'agent-message', at, text: normalizeMatchText(row.content) });
+      }
+    }
+  } catch { return { events: [], firstAt: null, lastAt: null }; }
+  finally { lines.close(); source.destroy(); }
+  return { events, firstAt, lastAt };
+}
+
+async function readReplayTranscript(profile, sessionId) {
+  const dir = sessionBrainDir(profile, sessionId);
+  if (!dir) return null;
+  const dirStat = await fs.lstat(dir).catch(() => null);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+  const logsDir = path.join(dir, '.system_generated', 'logs');
+  let fallbackStat = dirStat;
+  for (const name of ['transcript.jsonl', 'transcript_full.jsonl']) {
+    const file = path.join(logsDir, name);
+    const stat = await fs.lstat(file).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
+    if (fallbackStat === dirStat) fallbackStat = stat;
+    const parsed = await readTranscriptFile(file, stat);
+    if (parsed.events.length || parsed.firstAt !== null) {
+      return { ...parsed, mtimeMs: stat.mtimeMs, birthtimeMs: stat.birthtimeMs };
+    }
+  }
+  return { events: [], firstAt: null, lastAt: null, mtimeMs: fallbackStat.mtimeMs, birthtimeMs: fallbackStat.birthtimeMs };
+}
 
 function configChoices(options, id, map = value => value) {
   return (config(options, id)?.options ?? []).filter(option => typeof option?.value === 'string')
@@ -25,7 +90,7 @@ class AgySession {
 
   constructor(spec, emit, { connect, dataDir, clientVersion, now, remoteContext }) {
     this.spec = { ...spec, agent: 'agy' };
-    Object.assign(this, { connect, dataDir, clientVersion, remoteContext });
+    Object.assign(this, { connect, dataDir, clientVersion, now, remoteContext });
     this.events = createEvents(this.spec, emit, now);
     this.turns = new TurnQueue({ events: this.events, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
       beforeTurn: () => this.applyPendingRouting(),
@@ -50,9 +115,9 @@ class AgySession {
   notification = (method, params) => {
     if (this.closing || this.disconnected || method !== 'session/update' || !params?.update || params.sessionId !== this.sessionId) return;
     if (params.update.sessionUpdate === 'usage_update') {
-      if (this.historyItems) this.historyContext = params.update;
+      if (this.state === 'starting') this.historyContext = params.update;
       else this.events.context(params.update);
-    } else if (this.historyItems) this.historyItems.update(params.update);
+    } else if (this.historyItems) this.historyItems.update(params.update, params);
     else this.turns.update(params.update);
   };
 
@@ -87,7 +152,9 @@ class AgySession {
       const local = remote ? {} : await this.prepareLocal(spec, owner);
       this.connection = await this.connect({ spec, ...local, purpose: 'session', signal: this.startup.signal, rpcTimeoutMs: spec.rpcTimeoutMs, checkOpen: this.checkOpen,
         onNotification: this.notification, onDisconnect: this.disconnect, onRequest: message => this.requests?.open(message),
-        onDropped: bytes => this.events.publish('item.dropped', { reason: 'too_large', bytes }) });
+        onDropped: bytes => this.historyItems
+          ? this.historyItems.drop(bytes)
+          : this.events.publish('item.dropped', { reason: 'too_large', bytes }, { replay: this.state === 'starting' }) });
       const { rpc } = this.connection;
       if (remote) {
         spec.cwd = this.connection.cwd;
@@ -149,9 +216,15 @@ class AgySession {
     this.events.provider(this.sessionId);
     this.events.turn(id);
     this.historyItems = turnItems(this.events, id, true);
+    const transcriptPromise = this.profile
+      ? readReplayTranscript(this.profile, this.sessionId).catch(() => null)
+      : Promise.resolve(null);
     try {
       const session = await openSession(rpc, spec, true);
-      this.historyItems.finish('completed');
+      const transcript = await transcriptPromise;
+      this.checkOpen();
+      const sessionEndMs = parseTimestamp(session?.updatedAt ?? session?.createdAt ?? session?.timestamp ?? spec.historyAt);
+      this.historyItems.finish('completed', { transcript, sessionEndMs, nowMs: this.now() });
       return session;
     } finally {
       this.historyItems = null;

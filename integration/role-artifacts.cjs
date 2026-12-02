@@ -62,7 +62,8 @@ const finishRole = {
     answer: { ...string, minLength: 1, maxLength: ANSWER_BYTES, description: 'Final Markdown answer, at most 200 KiB in UTF-8.' },
     needsDecision: list(object({ question: string, options: list(object({ label: string, effect: string })), recommendation: string })),
     needsApproval: list(object({ action: string, reason: string })),
-    findings: list({ ...string, maxLength: 1000 }, 20),
+    findings: { ...list({ ...string, maxLength: 1000 }, 20),
+      description: 'Handoff details for the lead and other roles (files, line numbers, commands, data formats); up to 20 items, 1000 chars each.' },
     verification: object({
       ran: list(object({ command: string, result: { ...string, enum: ['pass', 'fail', 'skipped'] }, note: string })),
       unverified: list(string),

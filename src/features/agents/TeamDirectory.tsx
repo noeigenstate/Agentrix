@@ -15,7 +15,7 @@ import { modelLabel, openSeats } from '../../shared/routing-command.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
-import { backgroundItem, failureWord, lateNotice, rateValue } from './AgentCalls';
+import { TeamButton, backgroundItem, failureWord, lateNotice, rateValue } from './AgentCalls';
 import { useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
@@ -184,15 +184,6 @@ function RoomAnchor({ active, news, now, onOpen }: { active: boolean; news: { at
     <span className="team-member-line"><b className="team-member-name">{t('项目群聊')}</b>
       <span className="team-member-indicator">{news.at != null && <time>{ago(now, news.at, t)}</time>}</span></span>
     <span className="team-member-preview">{news.text}</span>
-  </button>;
-}
-
-// 团队与模型 opens the model-routing dialog; a routing file waiting for confirmation or in error puts an amber dot on it.
-function TeamButton({ projectId, terminalId, info }: { projectId: string; terminalId?: string; info: SeatsInfo | null }) {
-  const pending = info?.routing?.state === 'pending' || info?.routing?.state === 'invalid' || !!info?.routing?.error;
-  const label = pending ? `${t('团队与模型')} · ${t('路由文件待确认')}` : t('团队与模型');
-  return <button type="button" className="team-config" aria-label={label} title={label} aria-haspopup="dialog" onClick={() => openSeats({ projectId, terminalId })}>
-    <GearSix size={16} aria-hidden="true" /><span>{t('团队与模型')}</span>{pending && <i className="team-config-dot" aria-hidden="true" />}
   </button>;
 }
 

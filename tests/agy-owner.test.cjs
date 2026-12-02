@@ -249,5 +249,42 @@ test('agy replay buffers multi-chunk messages and publishes each item once on fi
     ['command', 'unknown', null, true],
     ['agent-message', 'completed', 'Done now', true],
   ]);
+  assert.deepEqual(published.map(event => event.occurredAtMs), [95, 96, 97, 98, 99]);
+});
+
+test('agy owner resume recovers transcript timestamps and leaks no replay events through the router', { timeout: 10000 }, async t => {
+  const restartAt = Date.parse('2026-11-27T12:00:00Z');
+  const qAt = Date.parse('2026-11-26T16:30:00Z'), aAt = Date.parse('2026-11-26T16:31:00Z');
+  const { spec, factory } = await fixture(t, { now: () => restartAt });
+  const logsDir = path.join(spec.geminiDir, 'antigravity-cli', 'brain', sessionId, '.system_generated', 'logs');
+  await fs.promises.mkdir(logsDir, { recursive: true });
+  await fs.promises.writeFile(path.join(logsDir, 'transcript.jsonl'), [
+    'not-valid-json',
+    JSON.stringify({ type: 'USER_INPUT', created_at: '2026-11-26T16:30:00Z', content: '<USER_REQUEST>\nPrevious question\n</USER_REQUEST>' }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: '2026-11-26T16:31:00Z', content: 'Previous answer' }),
+  ].join('\n') + '\n');
+  const emitted = [];
+  const router = createRouter({ agy: factory, claude: { usage: { summary: () => ({}) } }, settings: { get: () => ({}) }, now: () => restartAt,
+    resolveSpec: () => ({ ...spec, providerSessionId: sessionId }), emit: event => emitted.push(event) });
+  try {
+    await router.start(spec.terminalId, { agent: agy, resume: true });
+    const replayed = router.snapshot(spec.terminalId).events.filter(event => event.type === 'item.upsert');
+    assert.deepEqual(replayed.map(event => [event.payload.kind, event.payload.content.text, event.occurredAtMs, event.receivedAtMs]), [
+      ['user-message', 'Previous question', qAt, restartAt],
+      ['agent-message', 'Previous answer', aAt, restartAt],
+    ]);
+    assert.equal(emitted.some(event => event.replay), false);
+    assert.equal(emitted.some(event => event.type.startsWith('item.') || event.type.startsWith('turn.') || event.type === 'limits.updated'), false);
+    assert.deepEqual(emitted.filter(event => event.type === 'session.state').map(event => event.payload.state), ['starting', 'idle']);
+    assert.deepEqual(emitted.map(event => event.type), ['session.state', 'routing.updated', 'usage.updated', 'session.state', 'path.changed']);
+  } finally { await router.close(); }
+
+  const noTranscript = await fixture(t, { now: () => 50000 });
+  const fallbackRuntime = noTranscript.factory.create({ ...noTranscript.spec, providerSessionId: sessionId }, noTranscript.events.emit);
+  try {
+    await fallbackRuntime.resume();
+    const fallbackTimes = fallbackRuntime.snapshot().events.filter(event => event.type === 'item.upsert').map(event => event.occurredAtMs);
+    assert.deepEqual(fallbackTimes, [49998, 49999]);
+  } finally { await fallbackRuntime.close(); }
 });
 

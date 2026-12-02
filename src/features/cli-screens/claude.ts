@@ -1,5 +1,4 @@
 import { parseSignIn } from './sign-in.ts';
-import { imageRemoval } from './image-input.ts';
 import { closingKeyHint } from './rows.ts';
 import type { AgentSettings } from '../../shared/types';
 import { modelName } from '../../shared/model-name.ts';
@@ -439,7 +438,6 @@ export const claude: CliScreen = {
     && rows.some(row => /^Paste the authorization code below:/.test(row.trim()))),
   workerPlan: choice => choice.kind === 'permission' && choice.title === 'Exit plan mode?',
   folderTrust,
-  removeImage: (text, index, rows) => imageRemoval(false, text, index, rows),
   pasteSummary: text => /^\[Pasted text #\d+[^\]]*\]$/.test(text),
   input, working, atPrompt: rows => !!cliInputArea(rows),
   dialog, status, receiptOnScreen: true, clears: text => /^\/clear(?:\s|$)/.test(text.trim()),

@@ -7,7 +7,7 @@ import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { beginScreenPaste, bindApproval, readScreen, useScreen } from '../terminal/terminal-screen';
 import { parseAgentScreen, waitingTitle } from '../agents/agent-screen';
-import { hasImageLabel, isPasteSummary, screenAgent, screenLabel, screenOf, signInScreen, unverifiedScreenCommand } from '../cli-screens/index.ts';
+import { hasImageLabel, inputImageLabels, isPasteSummary, screenAgent, screenLabel, screenOf, signInScreen, unverifiedScreenCommand } from '../cli-screens/index.ts';
 import { autoTrusted } from '../terminal/folder-trust.ts';
 import { cliDialogShown, cliInputAvailable, cliInputDraft, isAtPrompt, isCliWorking } from './cli-panel';
 import { readingState, nextCliState, type CliState } from './reading-state.ts';
@@ -17,7 +17,7 @@ import { WaitingCard } from './WaitingCard';
 import { ReadingWelcome } from './ReadingWelcome';
 import { typeReadingCommand } from './reading-command';
 import { dataUrl, thumbnail } from '../../shared/image-thumbnail';
-import { useNativePictures } from './useNativePictures';
+import { useCliInput, type CliInput } from './cli-input';
 import { rememberPicture } from './pasted-pictures';
 import { useWelcomeStarting } from './reading-welcome';
 import { ReadingTerminalPopup } from './ReadingTerminalPopup';
@@ -78,7 +78,9 @@ const waitingMessages = new WeakMap<object, WaitingMessage[]>();
 let nextWaitingMessage = 0;
 // Retain actual message text across reading/terminal switches, bounded to this terminal's current conversation.
 const sentMessages = new Map<string, { session: string | null; thread?: string; texts: string[] }>();
-type ServerPicture = { generation: number; src: string; path?: string; error?: string; ready?: Promise<void>; sent?: boolean };
+// A picture waits in this box, saved as a file where the agent runs, until its message is sent. original: the picture
+// itself for a run-mode switch (src is its thumbnail).
+type Picture = { generation: number; src: string; original?: string; path?: string; error?: string; ready?: Promise<void>; sent?: boolean };
 // The entries on screen when /clear (or Codex's /new) was sent from here, per conversation. The agent starts a new
 // conversation at once, but its file only appears with the next message; until then these stay hidden.
 const cleared = new Map<string, ReadonlySet<string>>();
@@ -245,16 +247,15 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   };
   // The composer's draft a send in flight took, until the composer changes: another Enter on it is that same message.
   const sendingDraft = useRef<string | null>(null);
-  const interaction = useRef(0), pictureGeneration = useRef(0);
-  const native = useNativePictures({ owner: conversation, terminalId: terminal.id, sessionId: readingSession, agent: kind, sending, interaction,
+  const pictureGeneration = useRef(0);
+  const native = useCliInput({ owner: conversation, terminalId: terminal.id, sessionId: readingSession, agent: kind,
     onParsed: () => drainOutbox.current(true),
     blocked: frame => choiceVisible.current || !!frame && readingState(kind, frame.rows, parseAgentScreen(kind, frame.rows, frame.agentVersion), latestTerminal.current,
-      nextCliState(latestSignal.current, latestTerminal.current), frame).waiting, preserveDraft: ownInput, onError });
-  const images = native.images;
+      nextCliState(latestSignal.current, latestTerminal.current), frame).waiting });
   // Reserve file-backed slots before saving, so Send can await them in order.
-  const serverPictures = useRef<ServerPicture[]>([]), [, setPictureTick] = useState(0);
-  const clearPictures = () => { native.clear(); serverPictures.current = []; setPictureTick(tick => tick + 1); };
-  useLayoutEffect(() => { pictureGeneration.current++; serverPictures.current = []; setPictureTick(tick => tick + 1); }, [conversation]);
+  const pictures = useRef<Picture[]>([]), [, setPictureTick] = useState(0);
+  const clearPictures = () => { pictures.current = []; setPictureTick(tick => tick + 1); };
+  useLayoutEffect(() => { pictureGeneration.current++; clearPictures(); }, [conversation]);
   // One quoted message waits for the next message; the newest wins. The ref is what a send in flight reads.
   const [quote, setQuote] = useState<MessageQuote | null>(null), quoteRef = useRef<MessageQuote | null>(null);
   const holdQuote = (next: MessageQuote | null) => { quoteRef.current = next; setQuote(next); };
@@ -277,7 +278,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const focusAfterPopup = useRef(false);
   const popupReady = useRef<(() => void) | null>(null);
   const readyPopup = () => { popupReady.current?.(); popupReady.current = null; };
-  const cancelSend = () => { sendCounter.current++; interaction.current++; sending.current = false; directPaste.current = null; readyPopup(); };
+  const cancelSend = () => { sendCounter.current++; sending.current = false; directPaste.current = null; readyPopup(); };
   const closePopup = (restoreFocus = true, implicit = false) => {
     if (terminalPopup?.prompt) (implicit ? rearmDialog : dismissDialog)(terminal.id, terminalPopup.prompt);
     cancelSend(); focusAfterPopup.current = restoreFocus; setTerminalPopup(null);
@@ -403,7 +404,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // Reflect terminal edits only when they replace the last reflected draft. A separate reading draft wins a conflict.
   useEffect(() => {
     if (lastNativeDraft.current.conversation !== conversation) { lastNativeDraft.current = { conversation, text: '' }; setDraft(''); }
-    if (!state.canDeliver || sending.current || images.length || serverPictures.current.length) return;
+    if (!state.canDeliver || sending.current || pictures.current.length) return;
     const text = cliInputDraft(kind, visibleScreen?.rows ?? [], parsedScreen);
     const previous = lastNativeDraft.current.text;
     lastNativeDraft.current.text = text;
@@ -429,8 +430,11 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const grouped = useMemo(() => blocks(entries, true), [entries]);
   const tail = useVisibleTail(grouped, conversation, scroller, stuck, holdPosition, historyPage.paged ? historyPage : undefined);
   // Reaching the top while scrolled up draws a page more, whichever way the history is held; never at the end, where a short conversation shows its top too.
+  // The room's history above waits while the CLI starts or the conversation's first page is still on its way, and while the conversation has earlier
+  // pages of its own; the room's items older than what is shown wait with those pages.
+  const restoring = !!terminal.agentStarting || historyPage.paged && historyPage.loading && !conversationEntries.length, earlier = restoring || tail.hasEarlier;
   useEffect(() => {
-    const node = scroller.current, sentinel = node?.querySelector('.reading-earlier');
+    const node = scroller.current, sentinel = node?.querySelector('.conversation-feed > .reading-earlier');
     if (!node || !sentinel || !tail.hasEarlier || historyPage.loading || stuck || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void tail.showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
     observer.observe(sentinel); return () => observer.disconnect();
@@ -438,7 +442,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // Returning from session A to B to A must not revive an earlier send's delayed keys.
   const ownsSend = (owner: number) => mounted.current && sendCounter.current === owner;
   const ownsPicture = (generation: number) => mounted.current && pictureGeneration.current === generation;
-  const pictureNotAccepted = () => onError(t('图片未发送。请在输入框中移除后重新粘贴。'));
+  const pictureNotSent = () => onError(t('图片没有交给 {agent}：它的输入框这会儿接不了。图片和文字都还在这里，稍后再发送即可。', { agent }));
   const routeCommand = (text: string, own: boolean) => {
     if (!isRoutingCommand(text) || !routingOwned.current) return false;
     if (own) edit('');
@@ -451,7 +455,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     return true;
   };
   const send = async (text = draft.trim(), own = true, automatic = false, attempt?: WaitingAttempt, retryId?: string) => {
-    if (inputBlocked || !text && !images.length && !serverPictures.current.length) return false;
+    if (inputBlocked || !text && !pictures.current.length) return false;
     // A command keeps the marks for the next message.
     if (own && targets.length && !isTypedCommand(text)) return mentioned(text);
     return toLead(text, own, automatic, attempt, retryId);
@@ -465,7 +469,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     // for the input itself. A dialog, a menu or the popup holds it at once.
     if (shownBlocked && !automatic || outbox.length && !automatic || sending.current) {
       if (automatic || own && sendingDraft.current === text) return false;
-      if (images.length || serverPictures.current.length) return false; // Native chips stay with the draft until their CLI input returns.
+      // Pictures stay in the box with the words; only words wait in the outbox.
+      if (pictures.current.length) { if (own) pictureNotSent(); return false; }
       hold(text, own, undefined, undefined, mark);
       return false;
     }
@@ -474,7 +479,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     try {
       const sent = await deliver(text, own, owner, automatic, place, attempt, retryId, mark);
       // The input went away between this render and the write (a dialog came up): the message waits, as one sent then would.
-      if (sent === false && !automatic && ownsSend(owner) && !images.length && !serverPictures.current.length && (!own || input.current?.value.trim() === text)) {
+      if (sent === false && !automatic && ownsSend(owner) && !pictures.current.length && (!own || input.current?.value.trim() === text)) {
         hold(text, own, undefined, undefined, mark);
       }
       return sent;
@@ -483,14 +488,14 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     }
   };
   // A message with marks: main's room takes it for the marked roles at once, never waiting on the lead (no outbox, no terminal), and @总指挥
-  // sends it the box's own way as well, each way on its own. Pictures here are already pasted into the CLI's input, so they can only go to the
-  // lead. With the lead marked its way owns the box and the quote: words it did not take stay there. What a way did not take comes back to the
+  // sends it the box's own way as well, each way on its own. Pictures go only through the lead's CLI, so they can only go to the lead.
+  // With the lead marked its way owns the box and the quote: words it did not take stay there. What a way did not take comes back to the
   // box with its marks (the roles' words and quote too when the lead was not marked). The lead's words carry its mark ("@总指挥 帮我看下"); pictures
   // alone carry none, since a bare "@…" left last in the CLI's input would open its file list under the Enter.
   const mentioned = async (text: string) => {
     const to = targets, { lead, roles } = splitTargets(to), quoted = quoteRef.current, mark = text ? to.find(target => target.lead)?.name ?? null : null;
-    if (roles.length && (images.length || serverPictures.current.length)) {
-      onError(t('图片已贴进终端的输入框，只能随发给总指挥的消息发送。请先移除图片，或去掉 @。')); return false;
+    if (roles.length && pictures.current.length) {
+      onError(t('图片只能随发给总指挥的消息发送。请先移除图片，或去掉 @。')); return false;
     }
     setTargets([]);
     if (!lead) { edit(''); holdQuote(null); }
@@ -593,7 +598,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     onError(t('终端输入框中还有先前发送的消息。为避免丢失或重复发送，请先在终端中处理；本次输入已保留。'));
   };
   const typeCommand = async (text: string, own: boolean, owner: number, remember: () => void) => {
-    if (own) { edit(''); clearPictures(); }
+    if (own) edit('');
     remember();
     const ready = new Promise<void>(resolve => { popupReady.current = resolve; });
     setTerminalPopup({ command: text });
@@ -610,10 +615,10 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (sent && facet?.clears?.(text)) { const ids = new Set(conversationEntries.map(entry => entry.id)); cleared.set(conversation, ids); setHidden(ids); }
     return sent ? true : undefined; // A cancelled command may already have written keys.
   };
-  type Delivery = ReturnType<typeof native.readInput>;
+  type Delivery = CliInput | null;
   type MessageSend = {
     text: string; words: string; own: boolean; owner: number; automatic: boolean; place: number; attempt?: WaitingAttempt; retryId?: string;
-    batch: typeof images; uploads: ServerPicture[]; pictureSend: boolean; attached: string[]; carried: MessageQuote | null; mark: string | null; remember: () => void;
+    uploads: Picture[]; pictureSend: boolean; attached: string[]; carried: MessageQuote | null; mark: string | null; remember: () => void;
   };
   // The CLI recognises slash commands and shell mode from typed keys, not bracketed paste.
   // own: written in the composer here (it is cleared, with its pictures); otherwise a message sent again, which leaves
@@ -623,34 +628,32 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     const unavailable = blockedCommand(words);
     if (unavailable) { if (!automatic) onError(unavailable); return; }
     if (routeCommand(words, own)) return true;
-    if (!own && images.length) { onError(t('请先发送或移除输入框中的图片，再发送这条消息。')); return; }
-    const batch = own ? images : [], uploads = own ? serverPictures.current.slice() : [];
-    const pictureSend = !!(batch.length || uploads.length);
-    if (uploads.length) {
+    const uploads = own ? pictures.current.slice() : [], pictureSend = uploads.length > 0;
+    // A command is typed key by key and cannot carry a picture; the pictures wait for an ordinary message.
+    if (pictureSend && isTypedCommand(words)) { onError(t('请先发送或移除输入框中的图片，再发送这条消息。')); return; }
+    if (pictureSend) {
       await Promise.all(uploads.map(picture => picture.ready));
-      if (!ownsSend(owner) || choiceVisible.current) return;
+      if (!ownsSend(owner)) return;
+      if (choiceVisible.current) { pictureNotSent(); return; }
       const failed = uploads.find(picture => !ownsPicture(picture.generation) || !picture.path);
       if (failed) { onError(failed.error ?? t('未送达：助手没有收到这条消息')); return; }
     }
-    const attached = batch.map(image => image.src).filter(Boolean), pictures = uploads.map(picture => picture.path!);
-    const marked = leadMarked(mark, words), plain = pictures.length ? (isTypedCommand(words) ? [words, ...pictures] : [...pictures, marked]).filter(Boolean).join(' ') : marked;
+    const attached = uploads.map(picture => picture.src).filter(Boolean);
     // The quote goes only with the owner's own ordinary message: a command is typed as it is and leaves it for the next
     // message, and a message sent again (own = false) already carries its quote.
     const carried = own && words && !isTypedCommand(words) ? quoteRef.current : null;
-    const text = withQuote(carried?.excerpt, plain);
-    if ((!text && !batch.length) || !terminal.sessionId) return;
-    // Commands clear the native input; they cannot silently consume pictures waiting for a normal message.
-    if (batch.length && isTypedCommand(text)) { onError(t('请先发送或移除输入框中的图片，再发送这条消息。')); return; }
+    const text = withQuote(carried?.excerpt, leadMarked(mark, words));
+    if ((!text && !pictureSend) || !terminal.sessionId) return;
     const remember = () => {
       if (!ownsSend(owner)) return;
       if (words) history.set(terminal.id, [...(history.get(terminal.id) || []), words].slice(-50));
       if (text && !isTypedCommand(text)) ownHistory.texts = [...ownHistory.texts, text].slice(-50);
     };
     if (isTypedCommand(text)) return typeCommand(text, own, owner, remember);
-    return deliverMessage({ text, words, own, owner, automatic, place, attempt, retryId, batch, uploads, pictureSend, attached, carried, mark, remember });
+    return deliverMessage({ text, words, own, owner, automatic, place, attempt, retryId, uploads, pictureSend, attached, carried, mark, remember });
   };
   const deliverMessage = async (message: MessageSend) => {
-    const { text, words, own, owner, automatic, place, batch, pictureSend, attached, carried, mark } = message;
+    const { text, words, own, owner, automatic, place, uploads, pictureSend, attached, carried, mark } = message;
     // The screen may have changed since this render, and a busy agent's redraw can leave the input out for a moment.
     // The owner's text echoes while waiting for input; an automatic attempt echoes only after the paste so retries under
     // heavy output do not add and cancel a card without typing anything.
@@ -659,7 +662,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (textOnly) { toBottom(); if (own) edit(''); }
     const initialInput = native.readInput(true) ?? await native.awaitInput(() => ownsSend(owner) && !choiceVisible.current, 2000, true);
     if (!initialInput || !ownsSend(owner) || choiceVisible.current) {
-      if (!textOnly) return false;
+      if (!textOnly) { if (ownsSend(owner)) pictureNotSent(); return false; }
       if (pendingId) cancelEcho(pendingId);
       if (automatic) return false;
       hold(words, own, carried, place, mark);
@@ -669,29 +672,20 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       const current = ownsSend(owner) && !choiceVisible.current ? native.readInput() : null;
       return current && current.epoch === initialInput.epoch ? current : null;
     };
-    if (batch.length) {
-      await native.prepare(batch);
-      for (let attempt = 0; ; attempt++) {
-        if (!ownsSend(owner) || choiceVisible.current) return;
-        if (native.observe(batch)) break;
-        if (attempt === 10) { pictureNotAccepted(); return; }
-        await new Promise(resolve => setTimeout(resolve, 80));
-      }
-    }
-    if (!textOnly && (text || batch.length)) pendingId = echo(text, attached, batch.length);
+    if (!textOnly) pendingId = echo(text, attached, uploads.length);
     if (pendingId) toBottom();
     if (native.parsing()) await native.settle(() => ownsSend(owner), 2000);
     if (!readyInput()) {
       if (pendingId) cancelEcho(pendingId);
       if (automatic) return false;
-      if (!pictureSend) hold(words, own, carried, place, mark);
+      if (pictureSend) { if (ownsSend(owner)) pictureNotSent(); } else hold(words, own, carried, place, mark);
       return;
     }
     return submitFromInput(message, readyInput, pendingId, initialInput.epoch);
   };
   const submitFromInput = async (message: MessageSend, readyInput: () => Delivery, pendingId: string | null, inputEpoch?: number) => {
-    const { text, words, own, automatic, place, attempt, batch, pictureSend, carried, mark } = message;
-    const currentInput = text && !batch.length ? readyInput() : null;
+    const { text, words, own, automatic, place, attempt, pictureSend, carried, mark } = message;
+    const currentInput = text || pictureSend ? readyInput() : null;
     const left = currentInput?.text ?? '';
     const hasPictureInput = pictureSend || hasImageLabel(left);
     const matchesInput = (current: Delivery) => !!current?.text && (receiptOnScreen && !hasPictureInput
@@ -708,7 +702,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     const returnedQueued = receiptOnScreen && ownedLeft && !queuedLeft && cancelledInput(left)
       && currentInput !== null && isAtPrompt(kind, currentInput.rows, parseAgentScreen(kind, currentInput.rows, currentInput.version));
     const unsent = sameMessage(text, left) && (attempt?.resuming || !queuedLeft && !receivedInput(left) && (automatic || pending.some(prompt => sameMessage(prompt.text, left))));
-    if (ownedLeft && !returnedQueued && !unsent) {
+    // Pictures never join words of ours already in the input: the owner settles those in the terminal first.
+    if (ownedLeft && (pictureSend || !returnedQueued && !unsent)) {
       if (pendingId && (own || !automatic)) cancelEcho(pendingId);
       if (automatic) {
         if (outbox[0]?.text !== words) return;
@@ -723,7 +718,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     }
     if (unsent && !automatic && pendingId) cancelEcho(pendingId); // Its earlier card stands for it.
     if (carried && quoteRef.current === carried) holdQuote(null);
-    if (left && (attempt?.resuming || !queuedLeft || returnedQueued) && matchingInput) {
+    if (left && !pictureSend && (attempt?.resuming || !queuedLeft || returnedQueued) && matchingInput) {
       if (!matchesInput(readyInput())) return false;
       return submitMatchingInput(message, returnedQueued, hasPictureInput, inputEpoch);
     }
@@ -767,7 +762,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     } else if (left && !hasImageLabel(left) && !await native.clearInput(() => ownsSend(owner) && !choiceVisible.current, inputEpoch, left)) {
       if (pendingId) cancelEcho(pendingId);
       if (automatic) return false;
-      if (pictureSend) { restoreQuote(); return; }
+      if (pictureSend) { restoreQuote(); pictureNotSent(); return; }
       hold(words, own, carried, place, mark);
       return;
     }
@@ -775,15 +770,44 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (!readyInput()) {
       if (pendingId) cancelEcho(pendingId);
       if (automatic) return false;
+      if (pictureSend) { restoreQuote(); if (ownsSend(owner)) pictureNotSent(); return; }
       hold(words, own, carried, place, mark); return;
     }
     return pasteAndSubmit(message, readyInput, pendingId, restoreQuote);
   };
+  // Each picture goes to the CLI as the path of its saved file, pasted on its own: Claude Code and Codex turn a paste that
+  // holds only picture paths into attachments ([Image #1]) whatever their version, and the clipboard is never used. A CLI
+  // that keeps the paths as words still sends them, and its model opens the files. Gives back the check that the input
+  // still holds them, or null when it never showed them.
+  const attachPictures = async ({ uploads, owner }: MessageSend, readyInput: () => Delivery) => {
+    const before = readyInput();
+    if (!before || !terminal.sessionId) return null;
+    const paths = uploads.map(picture => /\s/.test(picture.path!) ? `"${picture.path}"` : picture.path!).join(' ');
+    const labels = inputImageLabels(before.text).length + uploads.length, words = paths.replace(/\s+/g, '');
+    const holds = (current: Delivery) => !!current && (inputImageLabels(current.text).length >= labels || current.text.replace(/\s+/g, '').includes(words));
+    if (!(await window.agentrix.pasteTerminal(terminal.id, paths, terminal.sessionId)).ok) return null;
+    for (let waited = 0; waited < 5000 && ownsSend(owner); waited += 80) {
+      if (holds(readyInput())) return holds;
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    return null;
+  };
+  // A picture send that stopped short: its pictures and words stay in the box, and what it put in the CLI's input goes.
+  const keepPictureSend = ({ own, owner, words }: MessageSend, pendingId: string | null, restoreQuote: () => void) => {
+    if (pendingId) cancelEcho(pendingId);
+    if (!ownsSend(owner)) return;
+    restoreQuote();
+    if (own && !input.current?.value) edit(words);
+    pictureNotSent();
+    void native.clearInput(() => ownsSend(owner) && !choiceVisible.current);
+  };
   const pasteAndSubmit = async (message: MessageSend, readyInput: () => Delivery, pendingId: string | null, restoreQuote: () => void) => {
-    const { text, words, own, owner, automatic, place, pictureSend, batch, uploads, carried, mark, remember } = message;
+    const { text, words, own, owner, automatic, place, pictureSend, uploads, carried, mark, remember } = message;
     let attempt = message.attempt;
     const before = readyInput();
     if (!before || !terminal.sessionId) return false;
+    const attached = pictureSend ? await attachPictures(message, readyInput) : null;
+    if (pictureSend && !attached) { keepPictureSend(message, pendingId, restoreQuote); return; }
     const tracked = receiptOnScreen && !pictureSend;
     if (tracked && before.text) {
       if (pendingId) cancelEcho(pendingId);
@@ -816,11 +840,12 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       if (attempt) attempt.phase = pasted.ok ? 'pasted' : 'rejected';
       if (!ownsSend(owner)) return;
       if (attempt?.paste?.status === 'refused') { if (pendingId) cancelEcho(pendingId); return; }
+      if (!pasted.ok && pictureSend) { keepPictureSend(message, pendingId, restoreQuote); return; }
       if (!pasted.ok) {
         if (pendingId) cancelEcho(pendingId);
         if (tracked) { onError(pasted.error); return; }
         restoreQuote();
-        if (own && !pictureSend && !input.current?.value) edit(words);
+        if (own && !input.current?.value) edit(words);
         onError(pasted.error); return;
       }
       if (automatic || waiting) { pendingId = echo(text, [], 0, message.retryId); if (attempt && pendingId) attempt.echo = pendingId; }
@@ -834,6 +859,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (native.parsing()) await native.settle(() => ownsSend(owner), 2000);
     if (attempt?.paste?.status === 'refused') { if (pendingId) cancelEcho(pendingId); return; }
     const current = readyInput();
+    if (attached && !attached(current)) { keepPictureSend(message, pendingId, restoreQuote); return; }
     if (!current || tracked && (attempt?.paste?.status !== 'accepted' || !current.text || !inputMatches(current.rows, text)
       && !(isPasteSummary(current.text, kind) && sameMessage(text, current.text)))) {
       if (pendingId) cancelEcho(pendingId);
@@ -841,12 +867,6 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       restoreQuote();
       if (ownsSend(owner) && own && !input.current?.value) edit(words);
       return;
-    }
-    if (batch.length && !native.observe(batch)) {
-      if (pendingId) cancelEcho(pendingId);
-      restoreQuote();
-      if (own && !input.current?.value) edit(words);
-      pictureNotAccepted(); return;
     }
     uploads.forEach(picture => { picture.sent = true; });
     if (own) clearPictures();
@@ -878,7 +898,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   });
   drainOutbox.current = (parsed = false) => {
     const messages = waitingMessages.get(ownHistory) ?? [], head = messages[0];
-    if (!active || inputBlocked || !head || isTypedCommand(head.text) && !visible || sending.current || choiceVisible.current || leftoverClearing.current || images.length || serverPictures.current.length) return;
+    if (!active || inputBlocked || !head || isTypedCommand(head.text) && !visible || sending.current || choiceVisible.current || leftoverClearing.current || pictures.current.length) return;
     const input = native.readInput(true);
     if (!input) return;
     const held = input.text;
@@ -936,7 +956,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // A message in Claude Code's queue has arrived: it is taken up when the current step is done, never sent again.
   const stalled = pending.filter(prompt => !prompt.sending && !queued(prompt) && !outbox.some(message => message.uncertain && sameMessage(message.text, prompt.text))), idle = !preview && !working && terminalPopup === null && !hasChoice && Date.now() - idleSince >= 5000;
   useEffect(() => {
-    if (preview || !stalled.length || working || terminalPopup !== null || hasChoice || images.length) return;
+    if (preview || !stalled.length || working || terminalPopup !== null || hasChoice) return;
     const wait = idleSince + 5000 - Date.now();
     if (wait > 0) { const timer = setTimeout(() => setTick(tick => tick + 1), wait + 50); return () => clearTimeout(timer); }
     for (const prompt of stalled) {
@@ -951,9 +971,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const undelivered = (prompt: PendingPrompt) => !!prompt.undelivered || (idle && !prompt.sending && !queued(prompt)
     && (receiptOnScreen || !!prompt.imageCount || (resent.get(prompt.id) ?? 0) >= 2));
   const resend = (prompt: PendingPrompt) => {
-    if (prompt.imageCount || images.length) {
-      onError(prompt.imageCount ? t('图片是否送达尚未确认。请先在终端中检查对话，再决定是否重新发送。') : t('请先发送或移除输入框中的图片，再发送这条消息。')); return;
-    }
+    if (prompt.imageCount) { onError(t('图片是否送达尚未确认。请先在终端中检查对话，再决定是否重新发送。')); return; }
     if (prompt.undelivered) { retryUndelivered(prompt); return; }
     cancelEcho(prompt.id); void send(prompt.text, false, true);
   };
@@ -972,11 +990,12 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     const next = value.slice(0, at) + text + value.slice(end);
     caret.current = at + text.length; voiceInput.current.edit(next); node?.focus();
   }, { available: () => !voiceInput.current.inputBlocked, sessionId: terminal.sessionId ?? undefined }), [terminal.id, terminal.sessionId]);
-  const attachFilePicture = (file: Blob, src = '') => {
-    const generation = pictureGeneration.current, picture: ServerPicture = { generation, src };
-    serverPictures.current.push(picture);
+  // src: a picture carried over a run-mode switch, shown and carried on as it came.
+  const attachPicture = (file: Blob, src = '') => {
+    const generation = pictureGeneration.current, picture: Picture = { generation, src, ...(src && { original: src }) };
+    pictures.current.push(picture);
     setPictureTick(tick => tick + 1);
-    const retained = () => ownsPicture(generation) && (picture.sent || serverPictures.current.includes(picture));
+    const retained = () => ownsPicture(generation) && (picture.sent || pictures.current.includes(picture));
     picture.ready = file.arrayBuffer().then(bytes => window.agentrix.saveImage(terminal.id, bytes, file.type)).then(saved => {
       if (!retained()) return;
       if (!saved.ok) throw new Error(saved.error);
@@ -984,6 +1003,10 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       if (picture.src) rememberPicture(saved.value, picture.src);
     }).catch(error => { if (retained()) { picture.error = String(error instanceof Error ? error.message : error); if (!sending.current) onError(picture.error); } });
     if (src) return;
+    // What a switch to a native session carries: the picture itself, when that session can take it.
+    if (/^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= 5 * 1024 * 1024) {
+      void dataUrl(file).then(original => { if (retained()) picture.original = original; }).catch(() => {});
+    }
     void thumbnail(file).catch(() => dataUrl(file)).then(small => {
       if (!retained()) return;
       picture.src = small;
@@ -991,36 +1014,27 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       setPictureTick(tick => tick + 1);
     }).catch(() => { if (retained()) onError(t('无法读取这张图片。')); });
   };
-  // SSH receives a saved file; the native-picture hook stages local attachments in the CLI.
+  // A pasted picture waits here, saved as a file where the agent runs (this computer, or the SSH host), and nothing reaches
+  // the CLI until the message is sent: removing it is local, and the clipboard is read only by this paste.
   const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const data = event.clipboardData;
     if (data.getData('text/plain')) return;
     const item = [...data.items].find(item => item.kind === 'file' && item.type.startsWith('image/'));
     if (!item) return;
     event.preventDefault();
-    if (sending.current) return;
-    if (inputBlocked || choiceVisible.current) { onError(t('图片未能附加，已从输入框移除。请等终端准备好后重新粘贴。')); return; }
+    if (sending.current || inputBlocked) return;
     if (!terminal.cliActive || !terminal.sessionId) { onError(t('启动 Codex 或 Claude Code 后才能粘贴图片。')); return; }
-    const held = native.readInput()?.text;
-    if (held && ownInput(held)) { keepNativeInput(); return; }
     const file = item.getAsFile();
     if (!file) return;
-    if (!remote && file.size > 25 * 1024 * 1024) { onError(t('图片太大（超过 25 MB），请压缩后再粘贴。')); return; }
-    // A fifth native paste would leave an invisible attachment behind when the four-preview window rolls over.
-    if (images.length + serverPictures.current.length >= 4) { onError(t('最多附加 4 张图片，请先移除一张。')); return; }
-    // Over SSH the CLI cannot reach this computer's clipboard: the picture goes over as a file on that computer, whose
-    // path joins the message when it is sent (serverPictures).
-    if (remote) attachFilePicture(file);
-    else native.paste(file);
+    if (file.size > 25 * 1024 * 1024) { onError(t('图片太大（超过 25 MB），请压缩后再粘贴。')); return; }
+    if (pictures.current.length >= 4) { onError(t('最多附加 4 张图片，请先移除一张。')); return; }
+    attachPicture(file);
   };
-  const shownImages = [...images.map(image => image.src), ...serverPictures.current.map(picture => picture.src)];
-  const imageNumbers = native.numbers;
-  const attachedCount = images.length + serverPictures.current.length;
-  const removeImage = async (index: number) => {
+  const shownImages = pictures.current.map(picture => picture.src), attachedCount = pictures.current.length;
+  const removeImage = (index: number) => {
     input.current?.focus();
     if (sending.current) return;
-    if (index >= images.length) { serverPictures.current.splice(index - images.length, 1); setPictureTick(tick => tick + 1); return; }
-    await native.remove(index);
+    pictures.current.splice(index, 1); setPictureTick(tick => tick + 1);
   };
   // What a switch carries: the draft's words, its pictures and the messages not yet written — the waiting ones (one whose delivery is
   // unconfirmed may be in the CLI already, so it is not offered) and those that came unsent from an earlier switch; and what arrives with this
@@ -1031,18 +1045,18 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const recoverPictures = (sources: string[]) => {
     const left: string[] = [];
     for (const src of sources) {
-      if (serverPictures.current.some(picture => picture.src === src)) continue;
+      if (pictures.current.some(picture => picture.src === src || picture.original === src)) continue;
       const header = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(src);
-      if (!header || images.length + serverPictures.current.length >= 4) { left.push(src); continue; }
+      if (!header || pictures.current.length >= 4) { left.push(src); continue; }
       try {
         const bytes = Uint8Array.from(atob(src.slice(header[0].length)), char => char.charCodeAt(0));
-        attachFilePicture(new Blob([bytes], { type: header[1] }), src);
+        attachPicture(new Blob([bytes], { type: header[1] }), src);
       } catch { left.push(src); }
     }
     if (left.length) setLeftImages(list => [...list, ...left]);
   };
   const unwritten = [...kept, ...outbox.filter(message => !message.uncertain).map(message => ({ clientMessageId: `waiting-${message.id}`, text: message.text }))];
-  const handoffImages = [...images.map(image => image.original || image.src), ...serverPictures.current.map(picture => picture.src)].filter(Boolean);
+  const handoffImages = pictures.current.map(picture => picture.original || picture.src).filter(Boolean);
   const awaitingOutbox = outbox.some(message => !message.uncertain);
   const offering = JSON.stringify([draft, handoffImages, unwritten, awaitingOutbox]);
   // Only a CLI whose screen tells main its facts takes role notices typed into it (src/features/cli-screens: the facet's facts).
@@ -1124,7 +1138,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // The messages not in the conversation yet go between its turns by the time they were sent, with the room's items; the working line stays last.
   const inserts = [...roomInserts, ...shownPrompts.map(prompt => ({ key: `pending:${prompt.id}`, at: prompt.at, keep: true, node: <PendingPromptEntries prompts={[prompt]}
     queued={queued} queuedNote={t('已送达，它会在当前工作结束后读到')} unconfirmedNote={receiptOnScreen ? reasonWords('term.receipt_missing') : undefined} lead={speaker.lead}
-    undelivered={undelivered} resendBlocked={inputBlocked || !terminal.sessionId} onResend={resend} onDiscard={discard} /> }))];
+    undelivered={undelivered} resendBlocked={inputBlocked || !terminal.sessionId} onResend={resend} onDiscard={discard} onOpenTerminal={openTerminal} /> }))];
   const afterFeed = <>
     {unplacedRoute && <p className="reading-status reading-routing-notice" role="status">{formatRoutingNotice(failedRoute.notice, t)}</p>}
     {!showWelcome && routeWait}
@@ -1133,7 +1147,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     : showWelcome ? <><ReadingWelcome agent={kind} commands={commands} complete={complete} disabled={inputBlocked} screen={screen} starting={welcomeIsStarting} />{routeWait}</> : <>
     {tail.hasEarlier && <button type="button" className="text-button reading-earlier" disabled={historyPage.loading} onClick={() => void tail.showEarlier()}>{historyPage.paged ? t('显示更早的对话') : t('显示更早的对话（{count}）', { count: tail.earlier })}</button>}
     {historyPage.error && <p role="status">{t(historyPage.error)}</p>}</>;
-  const body = <ConversationDecorations.Provider value={{ start: tail.earlier, status: statusInTurn ? status : null, running: shownWorking, anchor: result?.anchor,
+  const body = <ConversationDecorations.Provider value={{ start: tail.earlier, hasEarlier: earlier, status: statusInTurn ? status : null, running: shownWorking, anchor: result?.anchor,
     ended: resultStatus, beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions, notices,
     quote: { disabled: inputBlocked ? t('输入框暂时不可用，等它可用后再引用') : null, pick: quoteMessage },
     frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: beforeFeed } }}>
@@ -1164,8 +1178,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     {noticeText && <CliNotice text={noticeText} onOpenTerminal={terminal.sessionId ? openTerminal : undefined} onNewTerminal={onNewTerminal} />}
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
-        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminal.id} session={thread ?? readingSession ?? null} scroller={scroller} held={tail.hasEarlier}
-          onError={onError} onOpenLink={onOpenLink} /></Suspense>
+        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminal.id} session={thread ?? readingSession ?? null} scroller={scroller} held={earlier}
+          autoLoad={!stuck} onError={onError} onOpenLink={onOpenLink} /></Suspense>
         {body}
         <Suspense fallback={null}><RoomLiveSource projectId={projectId} terminalId={terminal.id} onError={onError} onInserts={setRoomInserts} /></Suspense>
       </div>
@@ -1176,7 +1190,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       {routingNotice && <div className="native-toast" role="status"><Info size={16} aria-hidden="true" />{routingNotice.text}</div>}
       {terminalPopup !== null && <ReadingTerminalPopup key={sendCounter.current} terminalId={terminal.id} sessionId={terminal.sessionId} command={terminalPopup.command} focus={terminalPopup.focus} onReady={readyPopup} onClose={closePopup} onError={onError} />}
     </div>
-    {attachedCount > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: attachedCount })}<UserImages images={shownImages} numbers={imageNumbers} onRemove={index => void removeImage(index)} /></div>}
+    {attachedCount > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />
+      {t('已附加 {count} 张图片，随下一条消息发送', { count: attachedCount })}<UserImages images={shownImages} onRemove={removeImage} /></div>}
     {leftImages.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('有 {count} 张图片没有带过来，请重新粘贴', { count: leftImages.length })}<UserImages images={leftImages} onRemove={index => setLeftImages(list => list.filter((_, at) => at !== index))} /></div>}
     {kept.length > 0 && <div className="reading-outbox" role="status"><span>{t('未发送的消息')}</span><ul>{kept.map(message => <li key={message.clientMessageId}><span className="reading-notice-text" title={message.text}>{message.text}</span>
       <div className="reading-notice-actions"><button type="button" className="button small" disabled={!!draft.trim() || inputBlocked}

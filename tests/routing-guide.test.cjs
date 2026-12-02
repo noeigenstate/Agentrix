@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { guideMetadata } = require('../electron/features/routing/guide-format.cjs');
 const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
+const { REPORT_RULE } = require('../electron/features/agents/role-definition.cjs');
 const { launchNote, modeNote } = require('../electron/features/routing/mode-notes.cjs');
 const { MAX_BYTES } = require('../electron/shared/front-matter.cjs');
 const modelSeats = require('../electron/features/routing/model-seats.cjs');
@@ -42,12 +43,12 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /Never wait, sleep, or poll just to keep a turn open\./);
     assert.match(rendered, /Ask implementation roles for simple functional checks only\. Assign comprehensive\s+testing separately to a testing role\./);
     assert.doesNotMatch(rendered, /the files changed/i);
-    assert.match(rendered, /without\s+boilerplate summary headings or a changed-files list/i);
-    assert.match(rendered, /Focus on the direct outcome\s+so teammates in the room can understand at a glance—skip thought process and internal implementation details/i);
-    assert.match(rendered, /Do not clutter replies with unnecessary code, variable\/function\/field\/interface\s+names, long shell commands, or file paths/i);
-    assert.match(rendered, /local image\/webpage\/video preview paths meant for the\s+owner or external contract changes/i);
+    assert.ok(rendered.replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
     assert.match(rendered, /without listing changed files/i);
   }
+  const staleGuide = text.replace(/\r\n/g, '\n').replace(REPORT_RULE.en, 'Outdated report wording.');
+  assert.ok(renderRoutingGuide(staleGuide, { roles: resolveTeam(entry, { roles: {} }, defaults).roles, map: defaults, leadAgent: 'claude', installed, catalog })
+    .replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
   for (const { global, project, cells } of Object.values(fixtures)) {
     const table = render({ roles: { ...global, ...project } }).split('<!-- agentrix:team -->')[1].split('<!-- /agentrix:team -->')[0];
     const rendered = Object.fromEntries(table.trim().split(/\r?\n/).slice(2).map(line => {
@@ -91,6 +92,23 @@ test('routing renderer moves enabled library roles into the team and frames cust
   assert.doesNotMatch(table, /\| qa \|/);
   assert.doesNotMatch(library, /\| frontend \|/);
   assert.match(library, /\| backend \|/);
+  assert.match(library, /\| concept-art \| Concept Artist \|.*\| read-only, commands disabled \|/);
+});
+
+test('enabling concept-art moves it from the library into the team table with Codex defaults', () => {
+  const text = fs.readFileSync(guideFile, 'utf8');
+  const { cleanConfig, resolveTeam } = require('../electron/features/routing/team-roles.cjs');
+  const entry = guideMetadata(text, 'model-routing'), installed = { claude: true, codex: true };
+  const catalog = modelSeats.catalog(installed, [{ model: 'gpt-6.2-sol', fast: true }]);
+  const defaults = modelSeats.defaultsFor(installed, catalog, entry.seats);
+  assert.ok(!entry.seats.includes('concept-art') && entry.library.includes('concept-art'));
+  const { config } = cleanConfig({ roles: { 'concept-art': { enabled: true } } }, entry, catalog);
+  const team = resolveTeam(entry, config, defaults);
+  const rendered = renderRoutingGuide(text, { roles: team.roles, map: team.effective, leadAgent: 'claude', installed, catalog });
+  const table = rendered.split('<!-- agentrix:team -->')[1].split('<!-- /agentrix:team -->')[0];
+  const library = rendered.split('<!-- agentrix:library -->')[1].split('<!-- /agentrix:library -->')[0];
+  assert.match(table, /\| concept-art \| Concept Artist \|.*\| read-only, commands disabled \| gpt-6\.2-sol · high · fast \| start_role seat concept-art \|/);
+  assert.doesNotMatch(library, /\| concept-art \|/);
 });
 
 test('rendered routing writes safe summaries and exposes role freshness changes', () => {

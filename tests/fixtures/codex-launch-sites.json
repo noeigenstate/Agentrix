@@ -968,6 +968,10 @@
     "id": "src/features/native-session/NativeSessionView.tsx:409e012e8b374b9bebef2ae1"
   },
   {
+    "text": "window.agentrix.writeTerminal(terminalId, '\\x15')",
+    "id": "src/features/reading/cli-input.ts:7dadf1631b36c230bf1f58b8"
+  },
+  {
     "text": "run(() => quote.pick(who, words))",
     "id": "src/features/reading/MessageMenu.tsx:11292c5f5c2980856559de56"
   },
@@ -998,18 +1002,6 @@
   {
     "text": "item.run()",
     "id": "src/features/reading/ResultCard.tsx:d752574e26551d6ab3c89f0b"
-  },
-  {
-    "text": "window.agentrix.writeTerminal(terminalId, '\\x15')",
-    "id": "src/features/reading/useNativePictures.ts:7dadf1631b36c230bf1f58b8"
-  },
-  {
-    "text": "window.agentrix.writeTerminal(terminalId, agent === 'claude' && isWindows ? '\\x1bv' : '\\x16')",
-    "id": "src/features/reading/useNativePictures.ts:f8c363f5158cf8248f0cf099"
-  },
-  {
-    "text": "window.agentrix.writeTerminal(terminalId, removal.keys)",
-    "id": "src/features/reading/useNativePictures.ts:c13df2d9c1978783d3bcebf8"
   },
   {
     "text": "run()",

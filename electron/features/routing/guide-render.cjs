@@ -1,7 +1,7 @@
 const { outsideFences, region } = require('./guide-format.cjs');
 const { defaultsFor, resolveSeat } = require('./model-seats.cjs');
 const { retiredRole } = require('./role-defaults.cjs');
-const { permissionWords } = require('../agents/role-definition.cjs');
+const { permissionWords, REPORT_RULE } = require('../agents/role-definition.cjs');
 
 const modelWords = seat => [seat.model, seat.effort, seat.fast && 'fast', seat.ultracode && 'ultracode'].filter(Boolean).join(' · ');
 
@@ -68,6 +68,8 @@ function renderRoutingGuide(text, spec) {
   const otherPreset = roles.filter(role => role.source === 'library' && !active.has(role.id) && originalTeam.has(role.id))
     .map(role => originalTeam.get(role.id).split('|').slice(0, 7).join('|') + '|');
   update(library, [...libraryRows.filter(line => !active.has(rowId(line))), ...otherPreset]);
+  const reportRule = region(visible, 'report-rule');
+  if (reportRule) update(reportRule, REPORT_RULE.en.split('\n'));
   for (const { bounds, rows } of updates.sort((a, b) => b.bounds.start - a.bounds.start)) {
     parts.splice(bounds.start * 2 + 2, (bounds.end - bounds.start - 1) * 2, ...rows.flatMap(line => [line, newline]));
   }

@@ -21,8 +21,8 @@ function checkSend({ text, images = [], targets } = {}) {
     || images.reduce((size, image) => size + image.length, 0) > 12 * 1024 * 1024 || !text.trim() && !images.length) {
     throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
   }
-  if (!Array.isArray(targets) || targets.length < 1 || targets.length > 3 || targets.some(target => !target || typeof target !== 'object'
-    || Object.keys(target).length !== 1 || !token(target.seat ?? target.runId))) throw new Error('请选择 1 至 3 个角色。');
+  if (!Array.isArray(targets) || targets.length < 1 || targets.some(target => !target || typeof target !== 'object'
+    || Object.keys(target).length !== 1 || !token(target.seat ?? target.runId))) throw new Error('请至少选择 1 个角色。');
   return { text, images, targets };
 }
 

@@ -1,7 +1,7 @@
 const modelSeats = require('./model-seats.cjs');
 const { roleLocks, validRoleId, validCustomRoleId, normalizeRoleText, checkTeamRules, orderRoles, compactOrder } = require('./role-rules.mjs');
 const { normalizeRoleDefinition, ROLE_DEFINITION_LIMITS } = require('./role-definition.mjs');
-const { factoryDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
+const { factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
 const { adapterOfModel, agentOfModel } = require('./seat-rules.mjs');
 const { agentIds, canonicalModelId } = require('../cli-adapters/registry.mjs');
 const { outsideFences, region } = require('./guide-format.cjs');
@@ -11,6 +11,7 @@ const roleKeys = [...seatKeys, 'enabled', 'fresh', 'from', 'name', 'duty', 'outp
 const textKeys = ['name', 'duty', 'outputs'];
 const movedToLibrary = new Set(['devops', 'security']);
 const developerSpecialties = new Set(['frontend', 'backend', 'performance', 'desktop', 'database', 'ai']);
+const codexLibraryRoles = new Set(['concept-art']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const emptyConfig = () => ({ roles: {} });
 const fail = (code, role, field) => { throw Object.assign(new Error(field ?? code), { code, role, ...(field && { field }) }); };
@@ -130,6 +131,7 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     if (stored && !rejectIgnored && raw.preset === undefined && fields.enabled === undefined && configured && (retired || movedToLibrary.has(id))) {
       fields.enabled = true;
     }
+    if (stored && fields.definition && isLegacyDefaultDefinition(id, fields.definition)) delete fields.definition;
     return [[id, fields]];
   }));
   const config = { roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }) };
@@ -168,6 +170,12 @@ function libraryDefault(defaults, lead) {
   return lead && (Object.values(defaults).some(seat => agentOfModel(seat.model) === provider) ? { model, effort: 'high' } : lead);
 }
 
+function codexDefault(defaults) {
+  const provider = agentOfModel('gpt-6.1-sol');
+  const seat = Object.values(defaults).find(item => item?.model && agentOfModel(item.model) === provider);
+  return seat && { ...seat };
+}
+
 function definedKind(id, lead, definition, fresh) {
   if (id === lead) return 'lead';
   if (definition.tools.write === 'scoped') return 'author';
@@ -187,13 +195,16 @@ function customRow(entry, id, value, inherited, defaultFresh) {
 function resolveTeam(entry, config, defaults) {
   const builtIn = baseRows(entry, config), overrides = config.roles;
   const librarySeat = libraryDefault(defaults, defaults[entry.seats[0]]);
+  const codexSeat = codexDefault(defaults);
   const rows = new Map(builtIn.map(row => [row.id, row]));
   const picks = new Map();
   const chosen = id => {
     if (picks.has(id)) return picks.get(id);
     const row = rows.get(id), override = Object.hasOwn(overrides, id) ? overrides[id] : {};
     const inherits = row.source === 'library' && developerSpecialties.has(id) && rows.has('developer') ? 'developer' : undefined;
-    const defaultSeat = id === 'docs' || id === 'a11y' ? librarySeat : defaults[id] ?? (row.source === 'library' ? librarySeat : undefined);
+    const defaultSeat = id === 'docs' || id === 'a11y' ? librarySeat
+      : codexLibraryRoles.has(id) && codexSeat ? codexSeat
+        : defaults[id] ?? (row.source === 'library' ? librarySeat : undefined);
     const inherited = inherits ? chosen(inherits).seat : defaultSeat;
     const definition = override.definition ?? row.definition, fresh = override.fresh ?? row.defaultFresh;
     const kind = definedKind(id, entry.seats[0], definition, fresh);

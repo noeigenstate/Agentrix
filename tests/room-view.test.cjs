@@ -202,6 +202,55 @@ test('the room asks for a page only when the view lets it: not while the convers
   } finally { harness.dispose(); room = null; }
 });
 
+// A resumed session's view stays at its end (or is empty, its top always in view) while it restores: the room asks its first page once, never one
+// page after another; further pages come from the button or once the owner scrolls up.
+test('at the end of the view the room asks its first page once and then waits for the button; scrolled up it asks page after page', () => {
+  const asked = [], elements = node => Array.isArray(node) ? node.flatMap(elements) : React.isValidElement(node) ? [node, ...elements(node.props.children)] : [];
+  const harness = hookHarness('src/features/room/RoomHistory.tsx', {
+    '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room }, './room.css': {},
+    './ConversationFeed': { ConversationDecorations: React.createContext(null), ConversationFeed: () => null },
+    './feed-parts': { TimelineStep: () => null, UserImages: () => null }, './room-entries': entries,
+    './useSeatNames.ts': { useTeam: () => team }, './i18n': i18n, './role-steps.ts': load('src/shared/role-steps.ts'), './room-shown': { showInHistory() {} },
+  });
+  const show = (state, props = {}) => { room = { groups: [], loading: false, done: false, pages: 0, more: () => asked.push(state.pages), ...state };
+    return elements(harness.render('RoomHistory', { projectId: 'p', terminalId: 't', session: 's', scroller: { current: null }, onError() {}, ...props }).result)
+      .find(element => element.type === 'button'); };
+  try {
+    assert.equal(show({ pages: 0 }, { held: true }), undefined, 'a view still restoring holds the room: no request and no button');
+    assert.deepEqual(asked, []);
+    show({ pages: 0 });
+    assert.deepEqual(asked, [0], 'at the end, the first page once');
+    const button = show({ pages: 1 });
+    assert.deepEqual(asked, [0], 'no second page by itself while the view stays at its end');
+    assert.ok(button, 'the button asks for more');
+    button.props.onClick(); assert.deepEqual(asked, [0, 1]);
+    show({ pages: 1 }, { autoLoad: true });
+    assert.deepEqual(asked, [0, 1, 1], 'scrolled up, the top coming near asks the next page');
+    assert.equal(show({ pages: 2, done: true }), undefined, 'the last page ends the button');
+  } finally { harness.dispose(); room = null; }
+});
+
+// A resumed session shows only its newest messages while main keeps its earlier pages (start 0, hasEarlier): the room's items older than the first one
+// shown wait with those pages, so a hundred of them never land on the first screen; a run in progress and what is newer stay.
+test('with earlier pages to come, the room’s items older than the shown part wait, and a conversation without times takes only the newest few', () => {
+  const { ConversationDecorations, ConversationFeed } = load('src/features/reading/ConversationFeed.tsx');
+  const marker = (key, time, keep) => ({ key, at: time, keep, node: React.createElement('p', { className: 'inserted' }, key) });
+  const drawn = (entriesOf, inserts, hasEarlier) => renderToStaticMarkup(React.createElement(ConversationDecorations.Provider,
+    { value: { start: 0, hasEarlier, status: null, running: false, beforeResult: null, afterResult: null } },
+    React.createElement(ConversationFeed, { entries: entriesOf, agent: 'claude', projectId: 'p', live: false, onError() {}, inserts })));
+  const shown = [{ id: 'u1', at: at(50), role: 'user', text: 'newest ask', sender: { kind: 'owner' } }, { id: 'a1', at: at(51), role: 'assistant', text: 'on it' }];
+  const old = Array.from({ length: 100 }, (_, index) => marker(`old-${index}`, at(0) + index * 1000));
+  const inserts = [...old, marker('running', at(1), true), marker('newer', at(52))], count = html => (html.match(/class="inserted"/g) ?? []).length;
+  const paged = drawn(shown, inserts, true);
+  assert.equal(count(paged), 2, 'none of the hundred older items');
+  assert.match(paged, />running</); assert.match(paged, />newer</);
+  assert.equal(count(drawn(shown, inserts, false)), 102, 'with nothing earlier to come, every item is placed by time');
+  const untimed = shown.map(({ at: _, ...entry }) => entry);
+  const few = drawn(untimed, inserts, true);
+  assert.equal(count(few), 13, 'without times in the shown part, the newest twelve and the run in progress');
+  assert.match(few, />newer</); assert.match(few, />old-99</); assert.doesNotMatch(few, />old-88</);
+});
+
 test('a page landing above moves the scroll by its height, also when the view’s scroll was not known yet as the history mounted', () => {
   const { keepPlace } = load('src/features/room/RoomHistory.tsx'), observers = [], previous = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class { constructor(run) { this.run = run; observers.push(this); } observe() {} disconnect() { this.gone = true; } };

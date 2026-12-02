@@ -504,7 +504,9 @@ test('a grouped Agent tab card opens its worker session directly and an unavaila
     item(callId, { seat: 'developer', awaiting: 'owner', brief: true, log: true }),
     item('dispatch:unavailable', { seat: 'developer', viewable: false }),
   ])];
-  const scope = CallsCard({ calls, terminalId, terminals: [{ id: terminalId, agentUsage: { calls } }] });
+  // The card wraps the team groups in their own scope and follows them with the standing 团队与模型 foot.
+  const [scope, foot] = CallsCard({ calls, terminalId, terminals: [{ id: terminalId, agentUsage: { calls } }] }).props.children;
+  assert.equal(typeof foot.props.children, 'function', 'the foot comes after the team groups');
   const team = scope.props.children('p-team-open');
   // The role's task list is the Orchestrator's TaskList; its task lines are the shared taskRow.
   const [list] = elements(team.type(team.props)).filter(node => node.props.foldKey);

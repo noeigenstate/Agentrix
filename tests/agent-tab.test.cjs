@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { identifiers } = require('./helpers/source-structure.cjs');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const fixture = require('./fixtures/team-seats.json');
 const { callSeatRole, roleGroups, routeVerdict } = require('../src/features/agents/routing-seats.ts');
 
@@ -291,4 +292,44 @@ test('a single model keeps the detailed view, and 团队与模型 opens the rout
   button.props.onClick();
   assert.deepEqual(events.map(event => [event.type, event.detail]), [['agentrix:open-seats', { projectId: 'team', terminalId: 't1' }]]);
   seats = team();
+});
+
+// The Agent tab without a team, as App gives it (inside the tab's project scope), or as the narrow window's chip (no scope).
+async function soloTab(projectId, routing) {
+  seats = team({ conductor: false, routing });
+  slots.length = 0;
+  const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), { CallsCard, AgentTabScope } = source('features/agents/AgentCalls.tsx');
+  let given;
+  AgentSidebar({ project: { id: projectId, name: 'Agentrix', terminals: [workTerminal([])] }, children: agent => { given = agent; return null; } });
+  const calls = given.panel.props.children.find(node => node.type === CallsCard);
+  // deep, with the tab's scope handed to its consumers.
+  const walk = scope => node => Array.isArray(node) ? node.flatMap(walk(scope)) : React.isValidElement(node) ? [node, ...walk(scope)(
+    node.type === AgentTabScope.Consumer ? node.props.children(scope) : typeof node.type === 'function' ? node.type(node.props) : node.props.children)] : [];
+  const nodes = (scope = projectId) => { cursor = 0; return walk(scope)(CallsCard(calls.props)); };
+  nodes(); await settled();
+  const button = (scope = projectId) => nodes(scope).find(node => node.type === 'button' && node.props.className === 'team-config');
+  return { nodes, button };
+}
+
+test('without a team the Agent tab keeps 团队与模型 at its foot, and an unconfirmed routing file is marked there', async t => {
+  stubWindow(t);
+  const trusted = await soloTab('solo', { state: 'trusted' });
+  assert.ok(trusted.nodes().some(node => node.props?.className === 'activity-empty'), 'the empty line stays');
+  assert.equal(trusted.button().props['aria-label'], '团队与模型', 'conductor mode off: the button is still there');
+  assert.equal(deep(trusted.button()).some(node => node.props?.className === 'team-config-dot'), false, 'a trusted routing file: no dot');
+  assert.equal(trusted.button(null), undefined, 'the narrow window\'s chip keeps only its list');
+
+  for (const state of ['pending', 'invalid']) {
+    const view = await soloTab(`solo-${state}`, { state }), button = view.button();
+    assert.equal(button.props['aria-label'], '团队与模型 · 路由文件待确认', `${state}: the button is marked`);
+    assert.ok(deep(button).some(node => node.props?.className === 'team-config-dot'), `${state}: the amber dot`);
+    const hint = view.nodes().find(node => node.props?.id === button.props['aria-describedby']);
+    assert.equal(hint.props.children, '路由文件待确认：点「团队与模型」查看并确认。', `${state}: the reason in words, tied to the button`);
+    events.length = 0;
+    button.props.onClick();
+    assert.deepEqual(events.map(event => [event.type, event.detail]), [['agentrix:open-seats', { projectId: `solo-${state}`, terminalId: 't1' }]]);
+  }
+  seats = team();
+  const css = readCss('src/features/agents/team-directory.css');
+  assertRule(css, '.agent-team-foot', { position: 'sticky', bottom: '0', flex: 'none' });
 });

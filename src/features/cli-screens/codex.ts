@@ -1,5 +1,4 @@
 import { parseSignIn } from './sign-in.ts';
-import { imageRemoval } from './image-input.ts';
 import { closingKeyHint } from './rows.ts';
 import { codexQuestion } from './questions.ts';
 import type { AgentScreen, CliScreen, ScreenBanner, ScreenChoice, ScreenOption, ScreenStatus } from './types.ts';
@@ -190,6 +189,5 @@ export const codex: CliScreen = {
     field: /Paste or type your API key/i, input: 'key',
   }),
   pasteSummary: text => /^\[Pasted Content \d+ chars\]$/.test(text),
-  removeImage: (text, index, rows) => imageRemoval(true, text, index, rows),
   receiptOnScreen: false, clears: text => /^\/(?:clear|new)(?:\s|$)/.test(text.trim()),
 };

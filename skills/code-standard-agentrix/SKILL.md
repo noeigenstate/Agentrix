@@ -23,3 +23,12 @@ read and follow it first. This extension adds only what is particular to this re
 7. **Share seat and other cross-process rules.** Keep each rule used by main and renderer in one shared `.mjs` module.
 8. **Remove compatibility members.** Remove a deprecated or compatibility member within one release of the change that replaced it.
 9. **Keep changes short.** Changed lines stay under 200 characters. New or changed functions stay under 80 lines.
+10. **Fix at the root.** Every fix removes the mechanism that produces the failure, not the place it shows.
+    - Name the cause first: the one design choice or line that makes the failure possible, stated in the report.
+    - Not a fix: a new button or message beside the failure, a wider version allowlist, a retry, a longer timeout,
+      a special case for the reported input, or hiding the error.
+    - Search for every other place the same cause produces a failure and fix them in the same change.
+    - Add a test that fails while the cause exists, not only on the reported symptom.
+    - When the root lies outside the task's scope, stop and report it with what it needs. Do not hand back a patch.
+    - Example: removing an attached picture typed keys into the CLI's input, allowed for one CLI version only, so
+      it failed on every other version. The fix kept pictures in the app until Send; it did not add a version.

@@ -151,13 +151,15 @@ export function RoomLiveItem({ item, projectId, terminalId, onError }: { item: L
 }
 
 // A pane's live items as the conversation takes them between its turns, with the owner's messages this window sent to members as its own bubbles
-// (withRoomSent); the error handler is read when used, so a view's new one redraws nothing.
+// (withRoomSent); the error handler is read when used, so a view's new one redraws nothing. A run in progress is kept even when it began before the
+// part of the conversation shown: it is never left to the earlier pages.
 export function useRoomInserts(projectId: string, terminalId: string, onError: (message: string) => void): readonly FeedInsert[] {
   const items = useRoomLive(projectId, terminalId), report = useRef(onError);
   const sent = useSyncExternalStore(watchRoomSent, () => roomSent(terminalId), () => roomSent(terminalId));
   const above = useSyncExternalStore(subscribeShown, () => historyShown(projectId, terminalId), () => historyShown(projectId, terminalId));
   report.current = onError;
   return useMemo(() => withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at,
+    keep: item.kind === 'run' && !!item.dispatch && IN_PROGRESS.has(item.dispatch.state),
     node: <RoomLiveItem item={item} projectId={projectId} terminalId={terminalId} onError={message => report.current(message)} /> })), sent, above),
   [items, sent, above, projectId, terminalId]);
 }

@@ -63,5 +63,10 @@
 .team-config { flex: none; margin-top: auto; }
 .team-config-dot { width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--warning); }
 
+/* Without a team (AgentCalls.tsx's foot): 团队与模型 held at the bottom of the Agent tab, with the unsettled routing file's reason above it. */
+.agent-team-foot { position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column; gap: 2px; margin: auto -8px 0;
+  padding: 4px 0 0; border-top: 1px solid var(--divider); background: var(--bg-sidebar); }
+.team-config-hint { margin: 0 8px; color: var(--text-2); font-size: 12px; line-height: 16px; }
+
 /* The card's right-click menu, where the pointer or the card is. */
 .team-menu { position: fixed; top: auto; right: auto; width: max-content; min-width: 182px; }

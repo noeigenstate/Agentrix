@@ -9,7 +9,7 @@ const path = require('node:path');
 const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
 const { briefOf, argumentsOf, commandOf } = require('../integration/dispatch.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
-const { roleDefinitionText, roleCardKey } = require('../electron/features/agents/role-definition.cjs');
+const { roleDefinitionText, roleCardKey, REPORT_RULE, REPORT_RULES_SECTION } = require('../electron/features/agents/role-definition.cjs');
 const { readRouting, writeRouting } = require('../electron/features/routing/project-routing.cjs');
 const { workerRefusal, workerToolArgs } = require('../electron/features/cli-adapters/workers.cjs');
 const { createPolicy, workerTools } = require('../electron/features/claude-sdk/policy.cjs');
@@ -154,49 +154,116 @@ test('reading a legacy routing file preserves its bytes and a save stores the no
   assert.deepEqual(readRouting(cwd, entry, [], defaults).config, config);
 });
 
-test('orchestrator and builder role defaults report outcomes directly without file lists or boilerplate headings', () => {
+test('orchestrator uses the single report rule and default roles omit file lists, path templates, and jargon', () => {
   const factory = require('../electron/features/routing/role-defaults.json');
-  const directRoles = [
-    'orchestrator', 'developer', 'frontend', 'backend', 'devops',
-    'performance', 'gameplay', 'engine-tools', 'tech-art', 'level-content',
+  const retired = require('../electron/features/routing/retired-roles.json');
+  const { factoryDefinition } = require('../electron/features/routing/role-defaults.cjs');
+  assert.equal(factory.orchestrator.zh.output, REPORT_RULE.zh);
+  assert.equal(factory.orchestrator.en.output, REPORT_RULE.en);
+  assert.equal(factoryDefinition(entry, 'orchestrator', 'zh').output, REPORT_RULE.zh);
+  assert.equal(factoryDefinition(entry, 'orchestrator', 'en').output, REPORT_RULE.en);
+  assert.ok(text.replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
+  const pathTemplate = new RegExp([
+    '## 改动文件', '## Changed Files', '改动文件：', 'Changed Files:', '<路径>', '<path>',
+    '## 修改的文件', '## 修改的文档文件', '## Changed Doc Files', '## 模块边界', '## Module Ownership',
+    '负责路径', 'allowed paths', '精确文件路径', 'exact file locations', '文件清单', 'file list',
+    '产物位置', '代码位置', '迁移文件', 'migration files', '## 前端改动摘要', '## 后端改动摘要',
+    '## 实现摘要', '## 玩法实现摘要', '## 引擎与工具变更', '## 技术美术改动摘要', '## 关卡与内容改动',
+  ].join('|'), 'i');
+  const jargon = /边界|契约|不变量|接口|\b(?:boundar(?:y|ies)|contracts?|invariants?|interfaces?)\b/i;
+  const nonOrchestrator = [
+    ...Object.entries(factory).filter(([id]) => id !== 'orchestrator'),
+    ...Object.entries(retired).map(([id, item]) => [id, item.definition]),
   ];
-  const forbidden = new RegExp([
-    '## 改动文件', '## Changed Files', '改动文件：', 'Changed Files:', '<路径>：', '<path>:',
-    '## 前端改动摘要', '## 后端改动摘要', '## 实现摘要', '## 玩法实现摘要',
-    '## 引擎与工具变更', '## 技术美术改动摘要', '## 关卡与内容改动', '- 实现组件与交互行为：',
-  ].join('|'));
-  for (const id of directRoles) for (const lang of ['zh', 'en']) {
-    const def = factory[id][lang];
-    const combined = [...def.workflow, def.output, def.doneWhen].join('\n');
-    assert.doesNotMatch(combined, forbidden, `${id}.${lang} must not require file lists or boilerplate headings`);
-    assert.doesNotMatch(def.output, /^## /m, `${id}.${lang} output should report directly without markdown headings`);
-    assert.match(def.output, /不列改动文件|without .*file lists/i, `${id}.${lang} output must omit changed-file lists`);
-    if (id !== 'orchestrator') {
-      assert.match(def.output, /不展开思考过程.*代码\/样式实现细节|skip thought process and code\/style implementation details/i,
-        `${id}.${lang} output must skip thought process and implementation details`);
-      assert.match(def.output, /做法最多简短带过|mention the approach briefly/i,
-        `${id}.${lang} output must keep approach mentions brief`);
+  for (const [id, locales] of nonOrchestrator) for (const lang of ['zh', 'en']) {
+    const def = locales[lang];
+    assert.doesNotMatch(def.output, /^## /m, `${id}.${lang} output must not use boilerplate headings`);
+    assert.doesNotMatch(def.output, pathTemplate, `${id}.${lang} output must not contain path templates or file lists`);
+    assert.doesNotMatch(def.output, jargon, `${id}.${lang} output must not contain reporting jargon`);
+    if (id !== 'concept-art') {
+      assert.doesNotMatch(def.output, /文件路径|file paths?/i, `${id}.${lang} output must not ask for file paths`);
     }
+  }
+  for (const id of ['qa', 'reviewer', 'security', 'game-qa', 'custom-fallback']) {
+    const fallback = factoryDefinition({ seats: [], roles: [] }, id, 'en');
+    assert.doesNotMatch(fallback.output, /^## /m, `${id} fallback output must not use headings`);
+    assert.doesNotMatch(fallback.output, pathTemplate, `${id} fallback output must not contain path templates`);
+    assert.doesNotMatch(fallback.output, jargon, `${id} fallback output must not contain jargon`);
   }
   assert.match(factory.orchestrator.zh.workflow[1], /在群里直接 @角色 简短交代任务/);
   assert.doesNotMatch(factory.orchestrator.zh.workflow[1], /先用一两句话向主人说明分工/);
   assert.match(factory.orchestrator.en.workflow[1], /@role briefly in the room/i);
   assert.doesNotMatch(factory.orchestrator.en.workflow[1], /Brief the owner briefly/i);
-  for (const id of ['reviewer', 'qa', 'security', 'game-qa']) for (const lang of ['zh', 'en']) {
-    assert.match(factory[id][lang].output, /^```json\n[\s\S]+\n```$/, `${id}.${lang} keeps its JSON report contract`);
+  for (const lang of ['zh', 'en']) {
+    const def = factory['concept-art'][lang];
+    assert.deepEqual(def.tools, { write: 'none', commands: false });
+    assert.match([...def.workflow, def.doneWhen].join('\n'), /Codex/i, `concept-art.${lang} must target Codex image gen`);
+    assert.match([...def.workflow, def.doneWhen].join('\n'), /肉眼|inspect/i, `concept-art.${lang} must inspect generated outputs`);
+    assert.match(def.output, /本机预览路径|local image paths/i, `concept-art.${lang} output must attach local preview paths`);
   }
-  const jsonRoles = new Set(['reviewer', 'qa', 'security', 'game-qa']);
-  for (const [id, locales] of Object.entries(factory)) for (const lang of ['zh', 'en']) {
-    const output = locales[lang].output;
-    if (lang === 'zh') {
-      assert.match(output, /自然人话/, `${id}.zh output must require plain language`);
-      assert.match(output, /变量\/函数\/字段\/接口名.*长命令行或文件路径/, `${id}.zh output must forbid code/identifier/command/path clutter`);
-      if (!jsonRoles.has(id)) assert.match(output, /预览.*本机图片\/网页\/视频路径|外部接口/, `${id}.zh output must note preview/contract exceptions`);
-    } else {
-      assert.match(output, /plain(?: language| sentences|-language )/i, `${id}.en output must require plain language`);
-      assert.match(output, /variable\/function\/field\/interface names, long commands, or file paths/i,
-        `${id}.en output must forbid code/identifier/command/path clutter`);
-      if (!jsonRoles.has(id)) assert.match(output, /preview paths|external contract/i, `${id}.en output must note preview/contract exceptions`);
+});
+
+test('every role kind, CLI, and brief size carries the single unified reporting rule overriding role output formats', t => {
+  const cwd = temporary(t);
+  const factory = require('../electron/features/routing/role-defaults.json');
+  const legacySaved = {
+    ...factory.architect.zh,
+    output: '## 模块边界与文件归属\n- <角色>：<负责路径>\n## 接口与数据契约\n- JSON',
+  };
+  const customJson = {
+    ...definition,
+    output: 'Output strict JSON with file paths:\n```json\n{"files":[]}\n```',
+  };
+  const cards = [
+    ['builtin-architect', roleDefinitionText({ name: '架构师', definition: factory.architect.zh })],
+    ['library-backend', roleDefinitionText({ name: '后端', definition: factory.backend.zh })],
+    ['custom-json', roleDefinitionText({ name: '自定义审计', definition: customJson })],
+    ['legacy-saved', roleDefinitionText({ name: '架构师', definition: legacySaved })],
+    ['no-role-card', ''],
+  ];
+  for (const [label, roleCard] of cards) {
+    for (const agent of ['claude', 'codex', 'agy']) {
+      for (const small of [false, true]) {
+        const rendered = briefOf({ cwd, agent, readOnly: true, allow: [], small, ...(roleCard && { roleCard }) }, Buffer.from('检查功能。')).toString('utf8');
+        assert.ok(rendered.includes(REPORT_RULES_SECTION), `${label}/${agent}/small=${small} must include the unified reporting rules`);
+        assert.equal(rendered.split(REPORT_RULES_SECTION).length, 2, `${label}/${agent}/small=${small} must include the rule exactly once`);
+        if (roleCard) {
+          assert.match(rendered, /Follow the Reporting rules below first; they override anything here\./,
+            `${label}/${agent} must mark Reporting rules as overriding the role output contract`);
+        }
+      }
     }
+  }
+});
+
+test('no default or retired role requires JSON in its reply body and verification roles use plain-language reports', () => {
+  const factory = require('../electron/features/routing/role-defaults.json');
+  const retired = require('../electron/features/routing/retired-roles.json');
+  const { factoryDefinition } = require('../electron/features/routing/role-defaults.cjs');
+  const verificationRoles = ['reviewer', 'qa', 'security', 'game-qa'];
+  const jsonContract = new RegExp([
+    '```json', '\\{\\s*"status"\\s*:', '(?:严格按|按)\\s*JSON\\s*(?:契约|格式|报告)',
+    'JSON\\s*(?:测试报告|安全报告|游戏测试报告|报告|契约)', 'strict JSON',
+    'returning (?:actionable )?JSON', 'delivering a reproducible JSON',
+    'JSON (?:test |security |game test )?report', 'JSON verdict', 'JSON findings', 'JSON format',
+  ].join('|'), 'i');
+  const allRoles = [...Object.entries(factory), ...Object.entries(retired).map(([roleId, item]) => [roleId, item.definition])];
+  for (const [id, locales] of allRoles) for (const lang of ['zh', 'en']) {
+    const def = locales[lang];
+    const combined = [def.objective, ...def.workflow, def.output, def.doneWhen].join('\n');
+    assert.doesNotMatch(combined, jsonContract, `${id}.${lang} must not require JSON in the reply body`);
+  }
+  for (const id of [...verificationRoles, 'custom-fallback']) {
+    const fallback = factoryDefinition({ seats: [], roles: [] }, id, 'en');
+    const combined = [fallback.objective, ...fallback.workflow, fallback.output, fallback.doneWhen].join('\n');
+    assert.doesNotMatch(combined, jsonContract, `${id} fallback definition must not require JSON in the reply body`);
+  }
+  for (const id of verificationRoles) {
+    assert.match(factory[id].zh.output, /通过.*不通过/, `${id}.zh must lead with a pass/fail verdict`);
+    assert.match(factory[id].zh.output, /哪个角色|负责角色/, `${id}.zh must name the responsible role for defects`);
+    assert.match(factory[id].zh.output, /交回工具/, `${id}.zh must direct technical details to finish_role fields`);
+    assert.match(factory[id].en.output, /Pass.*Fail/, `${id}.en must lead with a pass/fail verdict`);
+    assert.match(factory[id].en.output, /responsible role/i, `${id}.en must name the responsible role for defects`);
+    assert.match(factory[id].en.output, /finish_role/, `${id}.en must direct technical details to finish_role fields`);
   }
 });

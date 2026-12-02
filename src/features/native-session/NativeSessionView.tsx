@@ -99,8 +99,11 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const grouped = useMemo(() => blocks(entries, true), [entries]), pages = model.history;
   const tail = useVisibleTail(grouped, sessionId, scroller, stuck, holdPosition, { hasEarlier: pages.hasEarlier && !!nativeBridge()?.historyPage,
     loading: pages.loading, loadEarlier: () => loadEarlierNativeHistory(terminalId) });
+  // The room's history above waits until the session is shown (its snapshot in, no longer starting: a resume replays for a while) and the conversation
+  // has no earlier pages of its own; the room's items older than what is shown wait with those pages.
+  const restoring = model.lastSequence === null || model.session?.state === 'starting', earlier = restoring || tail.hasEarlier;
   useEffect(() => {
-    const node = scroller.current, sentinel = node?.querySelector('.reading-earlier');
+    const node = scroller.current, sentinel = node?.querySelector('.conversation-feed > .reading-earlier');
     if (!node || !sentinel || !tail.hasEarlier || pages.loading || stuck || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) void tail.showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
     observer.observe(sentinel); return () => observer.disconnect();
@@ -274,8 +277,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   return <div className={`reading-view${dropping ? ' is-dropping' : ''}`} data-agent={kind} data-native-session={sessionId} onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}>
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
-        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={sessionId} scroller={scroller} held={tail.hasEarlier} onError={onError} onOpenLink={onOpenLink} /></Suspense>
-        <ConversationDecorations.Provider value={{ start: tail.earlier, status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
+        <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={sessionId} scroller={scroller} held={earlier} autoLoad={!stuck}
+          onError={onError} onOpenLink={onOpenLink} /></Suspense>
+        <ConversationDecorations.Provider value={{ start: tail.earlier, hasEarlier: earlier, status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
           beforeResult: result && <ResultLead result={result} projectId={projectId} />, afterResult: resultActions,
           quote: { disabled: open ? null : t('输入框暂时不可用，等它可用后再引用'), pick: quoteMessage },
           frame: { ref: content, style: { visibility: entries.length && !ready ? 'hidden' : undefined }, before: <>

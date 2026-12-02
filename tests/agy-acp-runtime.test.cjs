@@ -380,3 +380,64 @@ test('internal system turns in agy-acp publish automatic origin and content.inte
   assert.equal(item?.payload.content.internal, true);
   assert.equal(runtime.snapshot().events.find(event => event.itemId === item.itemId)?.payload.content.internal, true);
 });
+
+test('agy replay prioritizes ACP timestamps, aligns transcript tail, buffers drops and stays before restart', () => {
+  const { createEvents, turnItems } = require('../electron/features/agy-acp/events.cjs');
+  const make = now => {
+    const published = [];
+    const events = createEvents({ agent: 'agy', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => published.push(event), now);
+    return { published, replay: turnItems(events, 'turn-r', true) };
+  };
+  const acp = make(() => 99999);
+  const t1 = Date.parse('2026-11-20T10:00:00Z'), t2 = Date.parse('2026-11-20T10:01:00Z'), t3 = Date.parse('2026-11-20T10:02:00Z');
+  acp.replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Q' }, timestamp: '2026-11-20T10:00:00Z' });
+  acp.replay.update({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'run_command', rawInput: { CommandLine: 'ls' }, status: 'completed', occurredAtMs: t2 });
+  acp.replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'A' } }, { createdAt: '2026-11-20T10:02:00Z' });
+  assert.equal(acp.published.length, 0);
+  acp.replay.finish('completed', { nowMs: 99999 });
+  assert.deepEqual(acp.published.map(event => event.occurredAtMs), [t1, t2, t3]);
+
+  const aligned = make(() => 999999);
+  aligned.replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Second turn' } });
+  aligned.replay.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking' } });
+  aligned.replay.update({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'read_file', rawInput: { Path: 'a.js' }, status: 'completed' });
+  aligned.replay.drop(4096);
+  aligned.replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Second reply' } });
+  assert.equal(aligned.published.length, 0, 'dropped frames stay buffered until replay finish');
+  aligned.replay.finish('completed', {
+    nowMs: 999999,
+    transcript: {
+      events: [
+        { kind: 'user-message', at: 1000, text: 'First turn dropped by cap' },
+        { kind: 'agent-message', at: 1500, text: 'First reply' },
+        { kind: 'user-message', at: 2000, text: 'Second turn' },
+        { kind: 'tool', at: 2600, tool: 'read_file' },
+        { kind: 'agent-message', at: 3200, text: 'Second reply' },
+      ],
+      firstAt: 1000, lastAt: 3200, mtimeMs: 3200, birthtimeMs: 1000,
+    },
+  });
+  assert.deepEqual(aligned.published.map(event => [event.type, event.replay, event.occurredAtMs]), [
+    ['item.upsert', true, 2000], ['item.upsert', true, 2300], ['item.upsert', true, 2600], ['item.dropped', true, 2900], ['item.upsert', true, 3200],
+  ]);
+
+  const mtimeOnly = make(() => 9000);
+  mtimeOnly.replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'One' } });
+  mtimeOnly.replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Two' } });
+  mtimeOnly.replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Three' } });
+  mtimeOnly.replay.finish('completed', { nowMs: 9000, transcript: { events: [], firstAt: null, lastAt: null, birthtimeMs: 4000.7, mtimeMs: 6000.9 } });
+  assert.deepEqual(mtimeOnly.published.map(event => event.occurredAtMs), [4000, 5000, 6000]);
+
+  const clampedSession = make(() => 10000);
+  clampedSession.replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'U1' } });
+  clampedSession.replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'A1' } });
+  clampedSession.replay.finish('completed', { nowMs: 10000, sessionEndMs: 10000 });
+  assert.deepEqual(clampedSession.published.map(event => event.occurredAtMs), [9998, 9999]);
+
+  const fallback = make(() => 10000);
+  fallback.replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'U1' } });
+  fallback.replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'A1' } });
+  fallback.replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'U2' } });
+  fallback.replay.finish('completed', { nowMs: 10000 });
+  assert.deepEqual(fallback.published.map(event => event.occurredAtMs), [9997, 9998, 9999]);
+});

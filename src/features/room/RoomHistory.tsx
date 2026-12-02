@@ -1,6 +1,6 @@
 // The room's earlier conversations, above the current one in a pane's scroll: every agent that held the pane before a switch, read-only, in the
 // reading view's own feed, with a quiet switch line between them. It asks main for a page only when the top of the conversation comes near
-// (a fresh switch at once, a long conversation once the owner scrolls up), and holds the view still while a page lands above it. It draws no
+// (its first page once the view below is shown and has no earlier pages of its own, the next ones by its button or once the owner scrolls up), and holds the view still while a page lands above it. It draws no
 // tool step, result card, action or notice, writes to no terminal and expands nothing.
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import { Question } from '@phosphor-icons/react';
@@ -47,15 +47,17 @@ export function keepPlace(node: HTMLElement, scroller: RefObject<HTMLElement | n
   return () => observer.disconnect();
 }
 
-// held: the conversation below still has earlier pages of its own to show first, so the history waits above them.
-export function RoomHistory({ projectId, terminalId, session, scroller, held = false, onError, onOpenLink }: {
-  projectId: string; terminalId: string; session: string | null; scroller: RefObject<HTMLElement | null>; held?: boolean;
+// held: the conversation below is not shown yet (still starting or restoring) or still has earlier pages of its own to show first, so the history
+// waits above it and asks nothing. autoLoad: the owner has scrolled up from the end; only then does the top coming near ask page after page. At
+// the end (or on an empty view, whose top is always in view) only the first page is asked by itself, and the next ones by the button.
+export function RoomHistory({ projectId, terminalId, session, scroller, held = false, autoLoad = false, onError, onOpenLink }: {
+  projectId: string; terminalId: string; session: string | null; scroller: RefObject<HTMLElement | null>; held?: boolean; autoLoad?: boolean;
   onError: (message: string) => void; onOpenLink?: (target: string) => void;
 }) {
   const room = useRoomHistory(projectId, terminalId, session), { more, loading, done, pages } = room;
   const root = useRef<HTMLDivElement>(null), top = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    if (held || loading || done) return;
+    if (held || loading || done || !autoLoad && pages > 0) return;
     if (typeof IntersectionObserver === 'undefined') { more(); return; }
     const area = scroller.current, edge = top.current;
     if (!area || !edge) return;
@@ -63,13 +65,14 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
     const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) more(); }, { root: area, rootMargin: '200px 0px 0px' });
     observer.observe(edge);
     return () => observer.disconnect();
-  }, [held, loading, done, pages, more, scroller]);
+  }, [held, autoLoad, loading, done, pages, more, scroller]);
   useLayoutEffect(() => root.current && typeof ResizeObserver !== 'undefined' ? keepPlace(root.current, scroller) : undefined, [scroller]);
   // What the history draws, the live items leave to it: one entry is drawn once.
   useEffect(() => { showInHistory(projectId, terminalId, room.groups.flatMap(group => group.entries.filter(entry => historyEntry(entry)).map(entry => entry.id))); },
     [projectId, terminalId, room.groups]);
   return <div ref={root} className={`room-history${room.groups.length ? ' has-history' : ''}`}>
     <span ref={top} className="room-edge" aria-hidden="true" />
+    {!held && !done && pages > 0 && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={more}>{t('显示更早的对话')}</button>}
     {room.groups.length > 0 && <RoomGroups groups={room.groups} projectId={projectId} onError={onError} onOpenLink={onOpenLink} />}
   </div>;
 }

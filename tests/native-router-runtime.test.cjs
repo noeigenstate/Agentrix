@@ -373,3 +373,49 @@ test('continueInterrupted marks only its own automatic input internal while Code
   assert.equal(users[1].payload.content.clientMessageId, 'owner-continue');
   assert.deepEqual(emitted.filter(event => event.type === 'turn.started').map(event => event.payload.origin), ['automatic', 'user']);
 });
+
+test('router preserves replay occurredAtMs, passes historyAt on resume and keeps replayed events silent', async t => {
+  const sessionId = '670f1895-da18-4940-b596-4e80e0c3c387', historyAt = 1700000000000;
+  const emitted = [];
+  let seenSpec = null;
+  const agy = { create(spec, emit) {
+    seenSpec = spec;
+    const stream = createEventStream(spec, emit, () => 1700000500000);
+    let state = 'starting';
+    return {
+      async resume() {
+        stream.provider(sessionId);
+        stream.publish('session.state', { state, reason: null });
+        stream.turn('replay-turn');
+        stream.publish('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'Earlier ask' } }, { itemId: 'r:1', replay: true, occurredAtMs: 1699999990000 });
+        stream.publish('item.dropped', { reason: 'too_large', bytes: 2048 }, { replay: true, occurredAtMs: 1699999992000 });
+        stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'Earlier reply' } }, { itemId: 'r:2', replay: true, occurredAtMs: 1699999995000 });
+        stream.publish('usage.updated', { input: 1, cachedInput: 0, cacheWrite: 0, output: 1, reasoning: 0, contextWindow: 1000, costUsdMicros: null, costEstimated: null }, { replay: true });
+        stream.turn(null);
+        state = 'idle';
+        stream.publish('session.state', { state, reason: null });
+        return { providerSessionId: sessionId };
+      },
+      snapshot: () => ({ ...stream.snapshot(), state }),
+      async close() { state = 'stopped'; },
+    };
+  } };
+  const router = createRouter({ agy, claude: { usage: { summary: () => ({}) } }, settings: { get: () => ({}) }, now: () => 1700000500000,
+    readHistory: async () => [{ id: sessionId, title: 'Earlier', at: historyAt }],
+    resolveSpec: (terminalId, agent) => ({ owner: 'gui', projectId: 'p', terminalId, cwd: '/fake', agent, providerSessionId: null }),
+    emit: event => emitted.push(event) });
+  t.after(() => router.close());
+  await router.start('t', { agent: 'agy', resume: true, sessionId });
+  assert.equal(seenSpec.historyAt, historyAt);
+  assert.deepEqual(emitted.map(event => [event.type, event.payload.state ?? null, event.replay]), [
+    ['session.state', 'starting', false],
+    ['session.state', 'idle', false],
+    ['path.changed', null, false],
+  ]);
+  const archived = router.snapshot('t').events.filter(event => event.type === 'item.upsert' || event.type === 'item.dropped');
+  assert.deepEqual(archived.map(event => [event.type, event.occurredAtMs, event.replay]), [
+    ['item.upsert', 1699999990000, true],
+    ['item.dropped', 1699999992000, true],
+    ['item.upsert', 1699999995000, true],
+  ]);
+});

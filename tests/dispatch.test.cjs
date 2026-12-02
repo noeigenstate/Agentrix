@@ -18,7 +18,7 @@ const { createRoleArtifacts, sweepRoleArtifacts, RETENTION } = require('../integ
 const { TokenRates } = require('../electron/features/agents/token-rate.cjs');
 const { dispatchDirectory, validDispatch, readEnvelope, WIRE_FIELDS } = require('../electron/features/agents/dispatch-events.cjs');
 const { createEventServer } = require('../electron/events.cjs');
-const { PLAIN_REPLIES } = require('../integration/dispatch.cjs');
+const { PLAIN_REPLIES, REPORT_RULES_SECTION } = require('../integration/dispatch.cjs');
 
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
@@ -1256,9 +1256,11 @@ test('small role briefs trim context by permission and preserve the default byte
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the rest of the default brief without the shared rules.
   const withoutSharedRules = options => render(options).toString()
-    .replace(`\n\n${PLAIN_REPLIES}\n\n# Task`, '\n\n# Task')
+    .replace(`\n\n${REPORT_RULES_SECTION}\n\n${PLAIN_REPLIES}\n\n# Task`, '\n\n# Task')
     .replace(checkReuseRule, '')
     .replace(roomReplyRule, '')
+    .replace(/^- Report what you found, what you ran with its result, and what stays unverified\.$/m,
+      '- Report what you found, with the evidence (file:line), what you ran with its result, and what stays unverified.')
     .replace(/^- Skip a named skill.*\n/m, '').replace(/^- Never ask the user\.[\s\S]*?(?=^- Report )/m, '');
   assert.deepEqual([read, write].map(options => createHash('sha256').update(withoutSharedRules(options)).digest('hex')),
     ['55aa1c885d0fde96810e9daf725c6dab144adaa7eba55b65c0b0a5b230226e4f', '8546a2961f014ffbf6b5a85ae682829468a582e9dbfca19810cc3943ae92dd36']);
@@ -1282,7 +1284,7 @@ test('small role briefs trim context by permission and preserve the default byte
 test('standing rules inline bounded standards for normal briefs and keep references for small or oversized briefs', async t => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-standing-')));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const section = options => /# Standing rules\n[\s\S]*?(?=\n\n# (?:Handing back|Plain replies))/
+  const section = options => /# Standing rules\n[\s\S]*?(?=\n\n# (?:Handing back|Reporting rules|Plain replies))/
     .exec(briefOf({ cwd: directory, allow: [], ...options }, Buffer.from('任务。')).toString())[0];
   const scoped = section({ allow: ['src/**'] });
   for (const small of [false, true]) {

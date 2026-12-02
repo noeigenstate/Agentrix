@@ -10,7 +10,7 @@ const { support } = require('../cli-adapters/capabilities.mjs');
 const { adapterOfModel, agentOfModel, allowsUltracode } = require('./seat-rules.mjs');
 const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
 const { roleIds } = require('./role-defaults.cjs');
-const { readRouting, writeRouting, routingState, reviewFile, routingWatch } = require('./project-routing.cjs');
+const { readRouting, writeRouting, routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
 const { renderRoutingGuide, modelWords } = require('./guide-render.cjs');
 const { roleDefinitionText, roleCardKey, roleCardMarker } = require('../agents/role-definition.cjs');
 const { ModelCatalog, trackModelRuntime } = require('./model-catalog.cjs');
@@ -115,6 +115,7 @@ class RoutingStore {
     this.routingSeedTried = new Set();
     this.launches = new Map();
     this.localLeads = new Map();
+    this.projectPaths = new Map();
     this.modelCatalog = new ModelCatalog({ dataDir, probes: modelProbes, now, report, changed: () => this.publish() });
     try {
       if (fs.statSync(guideFile).size > MAX_BYTES) throw new Error('Routing guide is too large.');
@@ -163,15 +164,31 @@ class RoutingStore {
     this.options = { ...rest, routing: { template, local, trust: {} } };
   }
 
+  rememberProjectPaths(projects = this.getProjects()) {
+    for (const project of projects) {
+      if (project && project.kind !== 'ssh' && project.id && project.path) this.projectPaths.set(project.id, project.path);
+    }
+  }
+
   pruneProjects() {
-    const projects = new Set(this.getProjects().map(project => project.id));
+    const active = this.getProjects(), projects = new Set(active.map(project => project.id));
+    this.rememberProjectPaths(active);
     let modified = false;
     for (const id of this.routingSeedTried) if (!projects.has(id)) this.routingSeedTried.delete(id);
     for (const id of this.routingSeen) if (!projects.has(id)) this.routingSeen.delete(id);
     for (const id of this.routingReviews.keys()) if (!projects.has(id)) this.routingReviews.delete(id);
-    for (const scoped of [this.options.routing?.local, this.options.routing?.trust]) {
-      for (const id of Object.keys(scoped || {})) if (!projects.has(id)) { delete scoped[id]; modified = true; }
+    const routing = this.options.routing;
+    for (const id of Object.keys(routing?.local || {})) if (!projects.has(id)) { delete routing.local[id]; modified = true; }
+    for (const id of Object.keys(routing?.trust || {})) {
+      if (projects.has(id)) continue;
+      const record = routing.trust[id], knownPath = this.projectPaths.get(id);
+      if (knownPath && typeof record?.digest === 'string' && record.digest && lookupPathTrust(routing, knownPath)?.digest !== record.digest) {
+        routing.trustByPath = recordPathTrust(routing.trustByPath, knownPath, record.digest, record.at ?? this.now());
+      }
+      delete routing.trust[id];
+      modified = true;
     }
+    for (const id of this.projectPaths.keys()) if (!projects.has(id)) this.projectPaths.delete(id);
     return modified;
   }
 
@@ -274,10 +291,16 @@ class RoutingStore {
   }
 
   routingSelection(context, project, review = false) {
-    const { entry, catalog, defaults, stored, restore, template } = context;
+    const { entry, catalog, defaults, restore, template } = context;
+    let { stored } = context;
+    if (project && project.kind !== 'ssh' && project.path) this.projectPaths.set(project.id, project.path);
     const file = project && project.kind !== 'ssh' ? readRouting(project.path, entry, catalog, defaults) : { digest: null };
     if (file.digest && project) this.routingSeen.add(project.id);
-    const trust = project && Object.hasOwn(stored.trust || {}, project.id) ? stored.trust[project.id] : null;
+    let trust = project && Object.hasOwn(stored.trust || {}, project.id) ? stored.trust[project.id] : null;
+    if (project && project.kind !== 'ssh' && !trust && file.config && lookupPathTrust(stored, project.path)?.digest === file.digest) {
+      stored = this.inheritPathTrust(context, project, file);
+      trust = Object.hasOwn(stored.trust || {}, project.id) ? stored.trust[project.id] : null;
+    }
     // Both copies use the same migration. The original digest still detects every external edit.
     const accepted = trust?.config && trust.digest === file.digest ? restore(trust.config, { legacyCopies: file.legacyCopies }) : undefined;
     const { config, source, reason } = routingState(project, file, stored, this.routingSeen.has(project?.id), accepted);
@@ -358,22 +381,39 @@ class RoutingStore {
     return { ok: true };
   }
 
+  trustedPatch(stored, id, projectPath, digest, config) {
+    const at = this.now();
+    const local = { ...stored.local }; delete local[id];
+    const trust = { ...stored.trust, [id]: { digest, config, at } };
+    const trustByPath = recordPathTrust(stored.trustByPath, projectPath, digest, at);
+    return { local, trust, ...(trustByPath && { trustByPath }) };
+  }
+
+  inheritPathTrust(context, project, file) {
+    const routing = { ...context.stored, ...this.trustedPatch(context.stored, project.id, project.path, file.digest, file.config) };
+    if (this.optionsReadable) {
+      try { this.applyRoutingOptions(routing); context.stored = routing; }
+      catch { /* Keep reads non-throwing; routingState still honors the matched path trust. */ }
+    }
+    return context.stored;
+  }
+
   writeProjectRouting(context, project, config, base, savedByOwner = false) {
     const { entry, catalog, defaults, stored } = context, id = project.id;
-    const local = { ...stored.local }; delete local[id];
-    const result = writeRouting(project.path, config, base, [entry, catalog, defaults], (digest, cleaned) => {
-      const trust = { ...stored.trust, [id]: { digest, config: cleaned, at: this.now() } };
-      return this.applyRoutingOptions({ ...stored, local, trust });
-    });
+    const result = writeRouting(project.path, config, base, [entry, catalog, defaults], (digest, cleaned) => (
+      this.applyRoutingOptions({ ...stored, ...this.trustedPatch(stored, id, project.path, digest, cleaned) })
+    ));
     if (!result.ok) return result;
     this.routingWatchers.get(project.path)?.accept(routingWatch(project.path).signature);
     return this.routingChanged(savedByOwner ? id : undefined);
   }
 
-  acceptProjectRouting(context, id, { digest, config }) {
-    const { stored } = context;
-    const local = { ...stored.local }; delete local[id];
-    return this.saveRoutingOptions(context, { trust: { ...stored.trust, [id]: { digest, config, at: this.now() } }, local });
+  acceptProjectRouting(context, project, { digest, config }) {
+    const id = typeof project === 'string' ? project : project.id;
+    const projectPath = typeof project === 'string'
+      ? this.getProjects().find(item => item.id === id && item.kind !== 'ssh')?.path
+      : project.kind !== 'ssh' ? project.path : null;
+    return this.saveRoutingOptions(context, this.trustedPatch(context.stored, id, projectPath, digest, config));
   }
 
   seedProjectRouting(project) {
@@ -384,19 +424,25 @@ class RoutingStore {
       if (!context) return false;
       const { entry, catalog, defaults, stored, restore, template } = context;
       const hasTrust = Object.hasOwn(stored.trust || {}, id);
-      if (!hasTrust && context.invalidTemplate) return false;
+      if (hasTrust) { this.routingSeedTried.add(id); return false; }
+      const pathTrust = lookupPathTrust(stored, project.path);
+      if (!pathTrust && context.invalidTemplate) return false;
+      const file = readRouting(project.path, entry, catalog, defaults);
+      if (!file.error && file.config && pathTrust?.digest === file.digest) {
+        this.routingSeedTried.add(id);
+        return this.acceptProjectRouting(context, project, file).ok;
+      }
+      if (context.invalidTemplate) return false;
       this.routingSeedTried.add(id);
-      if (hasTrust) return false;
+      if (file.error) return false;
       const raw = Object.hasOwn(stored.local || {}, id) ? stored.local[id] : null, local = restore(raw);
       if (raw != null && !local) return false;
-      const file = readRouting(project.path, entry, catalog, defaults);
-      if (file.error) return false;
       const config = compactConfig(entry, local ?? template, defaults);
       if (file.digest === null) return this.writeProjectRouting(context, project, config, null).ok;
       // Compare in the parsed form used by the writer's trust record.
       const parsed = cleanConfig(config, entry, catalog, { stored: true, file: true });
       if (parsed.ignored.length || !isDeepStrictEqual(file.config, parsed.config)) return false;
-      return this.acceptProjectRouting(context, id, file).ok;
+      return this.acceptProjectRouting(context, project, file).ok;
     } catch (error) { this.report(error); return false; }
   }
 
@@ -445,7 +491,7 @@ class RoutingStore {
       const previous = Object.hasOwn(trust, projectId) ? trust[projectId] : {};
       return this.saveRoutingOptions(context, { trust: { ...trust, [projectId]: { ...previous, rejected: digest, at: this.now() } } });
     }
-    return this.acceptProjectRouting(context, projectId, file);
+    return this.acceptProjectRouting(context, project, file);
   }
 
   renderedGuide(seats, map, leadAgent, remote, weights) {

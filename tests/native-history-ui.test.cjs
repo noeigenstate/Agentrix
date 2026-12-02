@@ -126,10 +126,10 @@ test('a resync of the same session keeps the earlier items already drawn, with t
 });
 
 // The native view with its real window: the conversation feed and its heavy neighbours are stood in.
-function nativeView(t, { count = 300, hasEarlier = true } = {}) {
+function nativeView(t, { count = 300, hasEarlier = true, session = 'idle' } = {}) {
   const model = rendererLoader({}, /native-model\.ts$/)('src/features/native-session/native-model.ts'), ev = stream(), loads = [], observers = [];
   const state = { stuck: false, entry: null };
-  const events = [ev('session.state', { state: 'idle', reason: null })];
+  const events = [ev('session.state', { state: session, reason: null })];
   for (let index = 0; index < count; index++) events.push(said(ev, `m${index}`, `message ${index}`, index % 2 ? 'agent-message' : 'user-message'));
   const base = model.fromSnapshot({ runtimeSessionId: 'rs1', lastSequence: events.length, events, hasEarlier, historyCursor: hasEarlier ? 'c1' : null });
   state.entry = { model: base, dismissed: null, noteDismissed: false, handoff: null };
@@ -175,7 +175,8 @@ function nativeView(t, { count = 300, hasEarlier = true } = {}) {
       if (!scroll.props.ref.current) { scroll.props.ref.current = node; return view.render(); }
       const decorations = all.find(element => element.props?.value?.frame).props.value, entries = all.find(element => element.type === feed.ConversationFeed).props.entries;
       const shown = tail.blocks(entries, true).slice(decorations.start).filter(tail.shownBlock).length;
-      return { decorations, shown, held: all.find(element => element.props?.scroller)?.props.held, earlier: elements(decorations.frame.before).find(element => element.type === 'button') };
+      const room = all.find(element => element.props?.scroller)?.props;
+      return { decorations, shown, held: room?.held, autoLoad: room?.autoLoad, earlier: elements(decorations.frame.before).find(element => element.type === 'button') };
     },
     older: () => view.render().earlier.props.onClick(),
   };
@@ -205,4 +206,18 @@ test('the top of the conversation loads by itself only while scrolled up, never 
   assert.ok(view.render().decorations.start < start, 'scrolled up to the top, a page more');
   const short = nativeView(t, { count: 6, hasEarlier: false }).render();
   assert.deepEqual([short.shown, short.held, short.earlier], [6, false, undefined]);
+});
+
+// A resume replays for a while (agy for tens of seconds): until the snapshot is in and the session no longer starts, the room's history asks nothing,
+// and the room's items older than what is shown wait as they do behind earlier pages; at the end of the view the room never pages by itself.
+test('while the session restores the room waits above it, and it pages by itself only while scrolled up', t => {
+  const starting = nativeView(t, { count: 6, hasEarlier: false, session: 'starting' }), restoring = starting.render();
+  assert.deepEqual([restoring.held, restoring.decorations.hasEarlier, restoring.earlier], [true, true, undefined], 'starting: held, with no button of the conversation’s own');
+  const shown = nativeView(t, { count: 6, hasEarlier: false });
+  assert.deepEqual([shown.render().held, shown.render().decorations.hasEarlier, shown.render().autoLoad], [false, false, true], 'shown and whole: the room may come');
+  shown.state.stuck = true;
+  assert.equal(shown.render().autoLoad, false, 'at the end the room does not page by itself');
+  shown.state.entry = { ...shown.state.entry, model: { ...shown.state.entry.model, lastSequence: null } };
+  assert.deepEqual([shown.render().held, shown.render().decorations.hasEarlier], [true, true], 'no snapshot folded yet: held');
+  assert.equal(nativeView(t).render().decorations.hasEarlier, true, 'main still holds earlier pages: the feed is told so');
 });

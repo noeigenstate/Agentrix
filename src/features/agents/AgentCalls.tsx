@@ -1,6 +1,8 @@
-import { modelLabel, routingModelName, routingRoleName } from '../../shared/routing-command.ts';
+import { modelLabel, openSeats, routingModelName, routingRoleName } from '../../shared/routing-command.ts';
 import { createContext, Fragment, useEffect, useState, type ReactNode } from 'react';
-import { CaretDown, CaretRight, CheckCircle, Circle, CircleNotch, DotsThreeCircle, Record as RecordDot, Stop, Terminal, WarningCircle } from '@phosphor-icons/react';
+import {
+  CaretDown, CaretRight, CheckCircle, Circle, CircleNotch, DotsThreeCircle, GearSix, Record as RecordDot, Stop, Terminal, WarningCircle,
+} from '@phosphor-icons/react';
 import type { AgentCall, ProjectTerminal, SeatsInfo, SeatRole, TokenRate } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
@@ -14,6 +16,7 @@ import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seat
 import { type BackgroundRow, type CallRow, type CallSource, type RowState, backgroundCallId, backgroundEnd, callSources, isSplitOpen, noticeShown, openSplit, projectCalls, hasWaitTimer, isFinishedOpen, setStopState, stopState, toggleFinished, toggleSplit, useClock, useSplits, useUiVersion, waitMore } from './subagent-splits.ts';
 import './activity-pane.css';
 import './agent-calls.css';
+import './team-directory.css';
 
 // How fast a model writes, at the right end of its head: the average over its recent replies (output tokens per second of the time it spent writing). The column is a fixed width, so
 // a figure arriving or changing moves nothing. Not yet a finished reply: waiting. Records that cannot be read: a dash, and the tooltip says so.
@@ -252,6 +255,47 @@ function roleHeads(entries: readonly { row: CallRow; model: ReturnType<typeof te
     provider={call.provider} title={[call.agent, call.provider, name].filter(Boolean).join(' / ')} rate={rate} quiet />);
 }
 
+// A routing file waiting for confirmation, not applied or unreadable: the owner has to open model routing to settle it.
+const routingUnsettled = (info: SeatsInfo | null) => info?.routing?.state === 'pending' || info?.routing?.state === 'invalid' || !!info?.routing?.error;
+
+// 团队与模型 opens the model-routing dialog; an unsettled routing file puts an amber dot on it. The member directory's foot uses it too.
+export function TeamButton({ projectId, terminalId, info, describedBy }: { projectId: string; terminalId?: string; info: SeatsInfo | null; describedBy?: string }) {
+  const pending = routingUnsettled(info);
+  const label = pending ? `${t('团队与模型')} · ${t('路由文件待确认')}` : t('团队与模型');
+  return <button type="button" className="team-config" aria-label={label} aria-describedby={describedBy} title={label} aria-haspopup="dialog"
+    onClick={() => openSeats({ projectId, terminalId })}>
+    <GearSix size={16} aria-hidden="true" /><span>{t('团队与模型')}</span>{pending && <i className="team-config-dot" aria-hidden="true" />}
+  </button>;
+}
+
+// The routing of the terminal in use (the project's when none is), read again whenever the routing changes.
+function useRoutingInfo(projectId: string, terminalId: string) {
+  const [info, setInfo] = useState<SeatsInfo | null>(null);
+  useEffect(() => {
+    const api = typeof window === 'undefined' ? undefined : window.agentrix;
+    if (!api?.routingSeats) return;
+    let active = true, request = 0;
+    const load = () => {
+      const mine = ++request;
+      void api.routingSeats(projectId, terminalId || null).then(next => { if (active && request === mine) setInfo(next); }, () => {});
+    };
+    load();
+    const off = api.onRouting?.(load);
+    return () => { active = false; off?.(); };
+  }, [projectId, terminalId]);
+  return info;
+}
+
+// The Agent tab's foot without a team: 团队与模型 stays at the bottom, so a routing file waiting for confirmation can always be opened and
+// confirmed (the activity pane's routing card is read-only), with the reason in words above the button.
+function TeamFoot({ projectId, terminalId }: { projectId: string; terminalId: string }) {
+  const info = useRoutingInfo(projectId, terminalId), pending = routingUnsettled(info), hint = `team-config-hint-${projectId}`;
+  return <div className="agent-team-foot">
+    {pending && <p id={hint} className="team-config-hint">{t('路由文件待确认：点「团队与模型」查看并确认。')}</p>}
+    <TeamButton projectId={projectId} terminalId={terminalId || undefined} info={info} describedBy={pending ? hint : undefined} />
+  </div>;
+}
+
 export function CallsCard({ calls, terminalId, terminals }: { calls: AgentCall[]; terminalId: string; terminals?: readonly ProjectTerminal[] }) {
   const open = useSplits(), project = !!terminals, sources: CallSource[] = terminals ? callSources(terminals) : [{ id: terminalId, number: 1, calls, background: [] }];
   useUiVersion();
@@ -308,8 +352,12 @@ export function CallsCard({ calls, terminalId, terminals }: { calls: AgentCall[]
     </div>}
     </section>;
   };
-  if (!terminals || !sources.some(source => source.calls.some(call => call.items.some(item => !!item.seat)))) return render();
-  return <AgentTabScope.Consumer>{projectId => projectId
-    ? <TeamSeats projectId={projectId} terminals={terminals}>{render}</TeamSeats> : render()}
-  </AgentTabScope.Consumer>;
+  if (!terminals) return render();
+  // In the Agent tab (not the narrow window's chip) 团队与模型 follows the list in every mode.
+  const foot = <AgentTabScope.Consumer>{projectId => projectId && <TeamFoot projectId={projectId} terminalId={terminalId} />}</AgentTabScope.Consumer>;
+  if (!sources.some(source => source.calls.some(call => call.items.some(item => !!item.seat)))) return <>{render()}{foot}</>;
+  return <>
+    <AgentTabScope.Consumer>{projectId => projectId ? <TeamSeats projectId={projectId} terminals={terminals}>{render}</TeamSeats> : render()}</AgentTabScope.Consumer>
+    {foot}
+  </>;
 }

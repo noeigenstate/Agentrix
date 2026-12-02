@@ -93,7 +93,7 @@ function loadUI(name, overrides = {}) {
     if (key === './image-input') return require('../src/features/reading/image-input.ts');
     // Width fitting needs a real box; here the composer shows its longest hint.
     if (key === './useFittingHint') return { ...require('../src/shared/useFittingHint.ts'), useFittingHint: (box, hints) => hints[0] };
-    if (key === './useNativePictures') return loadUI('features/reading/useNativePictures.ts', overrides);
+    if (key === './cli-input') return loadUI('features/reading/cli-input.ts', overrides);
     if (key === './useComposerHistory') return loadUI('features/reading/useComposerHistory.ts', overrides);
     if (key === './useHeldTrue') return loadUI('features/reading/useHeldTrue.ts', overrides);
     if (key === './useCommandPalette') return loadUI('features/reading/useCommandPalette.ts', overrides);
@@ -1464,16 +1464,18 @@ for (const change of ['session', 'thread']) test('own send history does not cros
   assert.deepEqual(h.pasted.map(item => item.text), ['old message', 'new message']);
 });
 
-test('codex: picture paste cannot erase or attach to a previously delivered input', async t => {
-  const h = workingComposerHarness(t, 'codex'), errors = [];
-  h.props.onError = error => errors.push(error);
+test('codex: a pasted picture leaves a previously delivered input alone and waits in the box', async t => {
+  const h = workingComposerHarness(t, 'codex');
   h.view.draft = 'already delivered'; h.view.records.push({ id: 'delivered', role: 'user', text: h.view.draft, at: Date.now() });
+  window.agentrix.saveImage = async () => ({ ok: true, value: '/profile/attachments/shot.png' });
   h.edit('next message');
-  h.render().props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => ({ size: 1 }) }] } });
+  const file = { size: 1, arrayBuffer: async () => new ArrayBuffer(1) };
+  h.render().props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] } });
   await h.tick(0);
   assert.deepEqual(h.written, []); assert.deepEqual(h.pasted, []);
   assert.equal(h.view.draft, 'already delivered'); assert.equal(h.node.value, 'next message');
-  assert.ok(h.popup()); assert.equal(errors.length, 1);
+  assert.equal(h.popup(), undefined);
+  assert.ok(elements(h.tree()).some(element => element.props.className === 'reading-attachments'));
 });
 
 test('dictation ended with Enter inserts at the caret and sends nothing; the pictures stay and go with the owner’s own Enter', async t => {
@@ -1486,9 +1488,10 @@ test('dictation ended with Enter inserts at the caret and sends nothing; the pic
   assert.equal(h.node.selectionStart, 13); assert.equal(h.node.selectionEnd, 13);
   await h.tick(2000);
   assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []); assert.equal(h.node.value, 'before spoken after');
-  h.press('Enter'); await h.tick(0);
-  assert.deepEqual(h.pasted, [{ id: 'dictation', text: 'before spoken after' }]);
+  h.press('Enter'); await h.settle();
+  assert.deepEqual(h.pasted.map(item => item.text), [h.picturePath(1), 'before spoken after']);
   assert.deepEqual(h.echoed, [{ text: 'before spoken after', images: ['data:image/png;base64,1'] }]);
+  assert.deepEqual(h.received.images, [1]);
   assert.equal(h.node.value, '');
 });
 
@@ -1523,6 +1526,11 @@ test('the reading view draws the room once at the top of its scroll, before its 
   assert.equal(first.props.children, rooms[0]);
   assert.deepEqual([rooms[0].props.scroller, rooms[0].props.terminalId], [scroll.props.ref, h.props.terminal.id]);
   assert.ok(Object.hasOwn(rooms[0].props, 'held'), 'the view’s own earlier pages hold the room back');
+  const decorations = () => elements(h.tree()).find(node => node.props?.value?.frame).props.value, room = () => elements(h.tree()).find(node => node.props?.scroller).props;
+  assert.deepEqual([!!rooms[0].props.held, !!decorations().hasEarlier, rooms[0].props.autoLoad], [false, false, false],
+    'a whole conversation lets the room come; at the end of the view it never pages by itself');
+  h.props.terminal = { ...h.props.terminal, agentStarting: true }; h.render();
+  assert.deepEqual([!!room().held, !!decorations().hasEarlier], [true, true], 'while the CLI starts, the room asks nothing and its older items wait');
   const live = all.filter(node => node.props?.onInserts);
   assert.equal(live.length, 1, 'the room’s live items come from one source, loaded apart');
   assert.equal(all.find(node => node.props?.inserts !== undefined && node.props.entries).props.inserts.length, 0, 'the conversation takes them as its inserts');
@@ -2438,194 +2446,187 @@ test('an unconfirmed image receipt advises checking the conversation instead of 
   }));
   assert.match(html, /Image delivery is unconfirmed\./);
   assert.doesNotMatch(html, /Check and remove this image|Remove it here|Resend/);
+  // The terminal it points to is one click away.
+  const opened = [], prompt = { id: 'pending-image', role: 'user', text: 'describe', at: 1000, sending: false, imageCount: 1 };
+  const { PendingPromptEntries: Entries } = loadUI('features/reading/PendingPromptEntries.tsx', { './Markdown': { Markdown: ({ text }) => text } });
+  const button = elements(Entries({ prompts: [prompt], undelivered: () => true, onOpenTerminal: () => opened.push(true) }))
+    .find(element => element.type === 'button' && element.props.children === en['打开终端小窗']);
+  button.props.onClick(); assert.deepEqual(opened, [true]);
 });
 
-// A native editor with atomic image elements, following Claude 2.1.312's Mi cursor and Codex 0.165.0's TextArea.
-// It retains actual attachment identities separately from their labels, so renumbering cannot hide a wrong deletion.
+// A CLI input that turns a paste holding only picture paths into attachments ([Image #N]), as a separately started Claude
+// Code 2.1.333 did on 2026-12-01 (bare, quoted and several paths; a path pasted with words stays words). attach: 'accept'
+// makes the chips, 'text' keeps the paths as words, 'ignore' shows nothing, 'defer' waits for acceptPaste().
 let imageComposerSequence = 0;
-// The key each CLI binds to "paste the clipboard picture", from https://code.claude.com/docs/en/keybindings#chat-actions.
-const PASTE_KEYS = {
-  claude: { win32: '\x1bv', darwin: '\x16', linux: '\x16' },
-  codex: { win32: '\x16', darwin: '\x16', linux: '\x16' },
-};
-const PLATFORMS = { win32: { isMac: false, isLinux: false, isWindows: true }, darwin: { isMac: true, isLinux: false, isWindows: false }, linux: { isMac: false, isLinux: true, isWindows: false } };
-function imageComposerHarness(t, agent, { decode = file => Promise.resolve(file.preview), remote = false, platform = 'darwin',
-  pasteMode = 'accept', agentVersion = agent === 'claude' ? '2.1.312' : '0.165.0' } = {}) {
-  let text = '', cursor = 0, next = 0, heldScreen = null, overriddenRows;
-  const attached = [], waitingPastes = [];
+function imageComposerHarness(t, agent, { decode = file => Promise.resolve(file.preview), remote = false, attach = 'accept', agentVersion, folder } = {}) {
+  let text = '', next = 0, heldScreen = null, overriddenRows;
+  const attached = [], waiting = [];
   const rows = () => composerRows(agent, 'idle', heldScreen ?? text);
   const frame = () => overriddenRows === null ? null : ({ rows: overriddenRows ?? rows(), agentVersion, observedAgentVersion: agentVersion });
   const h = dictationHarness(t, {
     './terminal-screen': { useScreen: frame, readScreen: frame },
-    './agent-screen': { parseAgentScreen }, './image-thumbnail': { ...require('../src/shared/image-thumbnail.ts'), thumbnail: decode }, './platform': PLATFORMS[platform],
+    './agent-screen': { parseAgentScreen }, './image-thumbnail': { ...require('../src/shared/image-thumbnail.ts'), thumbnail: decode },
   });
   h.props.terminal.agent = agent; h.props.remote = remote;
-  const pasteKey = PASTE_KEYS[agent][platform];
-  const chips = () => [...text.matchAll(/\[Image #(\d+)\]/g)];
-  const insert = value => { text = text.slice(0, cursor) + value + text.slice(cursor); cursor += value.length; };
-  const acceptPaste = image => {
-    const number = agent === 'claude' ? ++next : attached.length + 1;
-    attached.push({ number, image }); insert((text ? ' ' : '') + `[Image #${number}]`);
+  const where = folder ?? `${remote ? '/remote' : '/profile/attachments'}/paste-${++imageComposerSequence}`, picturePath = image => `${where}/image-${image}.png`;
+  const saved = new Map(), saves = [];
+  window.agentrix.saveImage = async (id, bytes, type) => {
+    const image = new Uint8Array(bytes)[0];
+    saves.push({ id, bytes: [...new Uint8Array(bytes)], type }); saved.set(picturePath(image), image);
+    return { ok: true, value: picturePath(image) };
+  };
+  const chip = paths => {
+    for (const path of paths) {
+      const number = agent === 'claude' ? ++next : attached.length + 1;
+      attached.push({ number, image: saved.get(path) }); text += `${text ? ' ' : ''}[Image #${number}]`;
+    }
   };
   window.agentrix.writeTerminal = (id, keys) => {
     h.written.push({ id, text: keys });
-    if (keys === pasteKey) {
-      if (pasteMode === 'accept') acceptPaste(h.pasting);
-      else if (pasteMode === 'defer') waitingPastes.push(h.pasting);
-      return;
-    }
-    if (keys === '\x15') { text = ''; cursor = 0; attached.length = 0; return; }
-    const events = keys.match(/\x1b\[1;5[CD]|\x1b\[[HFC]|[\x01\x05\x7f\r]/g) ?? [];
-    assert.equal(events.join(''), keys, 'only navigation, one Backspace and submission are allowed');
-    for (const event of events) {
-      if (event === '\x05' || event === '\x1b[F') cursor = text.length;
-      else if (event === '\x01' || event === '\x1b[H') cursor = 0;
-      else if (event === '\x1b[1;5D') {
-        while (cursor && /\s/.test(text[cursor - 1])) cursor--;
-        const chip = chips().find(match => match.index + match[0].length === cursor);
-        assert.ok(chip, 'word-left reaches a complete chip'); cursor = chip.index;
-      } else if (event === '\x1b[1;5C') {
-        while (/\s/.test(text[cursor] ?? '') && cursor < text.length) cursor++;
-        const chip = chips().find(match => match.index === cursor);
-        assert.ok(chip, 'word-right reaches a complete chip'); cursor += chip[0].length;
-      } else if (event === '\x1b[C') {
-        const chip = chips().find(match => match.index === cursor);
-        cursor += chip?.[0].length ?? 1;
-      } else if (event === '\x7f') {
-        const chip = chips().find(match => match.index + match[0].length === cursor);
-        assert.ok(chip, 'Backspace must remove an image, never typed text');
-        const number = Number(chip[1]);
-        text = text.slice(0, chip.index) + text.slice(cursor); cursor = chip.index;
-        attached.splice(attached.findIndex(image => image.number === number), 1);
-        if (agent === 'codex') {
-          for (const image of attached) if (image.number > number) image.number--;
-          text = text.replace(/\[Image #(\d+)\]/g, (label, n) => Number(n) > number ? `[Image #${Number(n) - 1}]` : label);
-        }
-      } else if (event === '\r') { h.received = { text, images: attached.map(image => image.image) }; text = ''; cursor = 0; attached.length = 0; }
-    }
+    if (keys === '\x15') { text = ''; attached.length = 0; return; }
+    assert.equal(keys, '\r', 'a picture is never pasted, moved or deleted with keys');
+    h.received = { text, images: attached.map(image => image.image) }; text = ''; attached.length = 0;
   };
   window.agentrix.pasteTerminal = async (id, value, session) => {
-    h.pasted.push({ id, text: value }); insert(value);
+    h.pasted.push({ id, text: value });
+    const paths = value.match(/"[^"]+"|\S+/g)?.map(path => path.replace(/^"|"$/g, '')) ?? [];
+    if (paths.length && paths.every(path => saved.has(path)) && attach !== 'text') {
+      if (attach === 'accept') chip(paths);
+      if (attach === 'defer') waiting.push(paths);
+      return { ok: true };
+    }
+    text += value;
     require('../src/features/terminal/terminal-screen.ts').recordScreenPaste(id, session, value, true);
     return { ok: true };
   };
-  const folder = `/remote/paste-${++imageComposerSequence}`, picturePath = image => `${folder}/image-${image}.png`;
-  window.agentrix.saveImage = async (id, bytes) => ({ ok: true, value: picturePath(new Uint8Array(bytes)[0]) });
   const previews = () => elements(h.tree()).find(element => element.props.onRemove && element.props.images);
   return Object.assign(h, {
-    picturePath,
+    picturePath, saves,
     previews: () => previews()?.props.images ?? [],
-    numbers: () => previews()?.props.numbers ?? [],
     remove(index) { h.render(); previews().props.onRemove(index); h.render(); },
-    setPasteMode(mode) { pasteMode = mode; },
-    acceptPaste() { assert.ok(waitingPastes.length); acceptPaste(waitingPastes.shift()); h.render(); },
+    acceptPaste() { assert.ok(waiting.length); chip(waiting.shift()); h.render(); },
     async paste(image, file = { size: 1, type: 'image/png', preview: `data:image/png;base64,${image}`, arrayBuffer: async () => new Uint8Array([image]).buffer }) {
-      h.pasting = image;
       h.render().props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] } });
       await h.tick(0);
     },
+    // Until Send writes the words and the Enter, every tick lets one more step of the send run.
+    async settle(steps = 3) { for (let step = 0; step < steps; step++) await h.tick(0); await h.tick(80); await h.tick(400); },
     native: () => ({ text, images: attached.map(image => image.image) }),
-    editNative(value) { text = value; cursor = 0; },
+    editNative(value) { text = value; },
     holdScreen() { heldScreen = text; },
     releaseScreen() { heldScreen = null; },
     setScreen(rows) { overriddenRows = rows; h.render(); },
-    nextNumber(number) { next = number - 1; },
   });
 }
 
-test('an unverified PTY version never sends picture-removal keys and keeps the attachment', async t => {
-  const h = imageComposerHarness(t, 'claude', { agentVersion: '2.1.332' });
-  const errors = [];
-  h.props.onError = error => errors.push(error);
-  await h.paste(1);
-  const before = h.written.slice();
-  h.remove(0);
-  assert.deepEqual(h.written, before);
-  assert.deepEqual(h.native().images, [1]);
-  assert.deepEqual(errors, ['Continue in the terminal.']);
-});
+const thumbnails = images => images.map(image => `data:image/png;base64,${image}`);
 
-test('an older live CLI directs the reader to the terminal and disables its composer', t => {
-  const rows = composerRows('codex');
-  const h = dictationHarness(t, {
-    './terminal-screen': { useScreen: () => ({ rows, agentVersion: '0.160.0' }) },
-    './agent-screen': { parseAgentScreen },
+for (const [agent, versions] of [['claude', ['2.1.312', '2.1.332', '2.1.333', '9.0.0']], ['codex', ['0.165.0', '0.170.0']]]) {
+  for (const agentVersion of versions) test(`${agent} ${agentVersion}: removing a picture is local, with no key and no notice, and the others still go`, async t => {
+    const h = imageComposerHarness(t, agent, { agentVersion });
+    for (const image of [1, 2, 3]) await h.paste(image);
+    h.edit('keep these words'); h.remove(1);
+    assert.deepEqual(h.previews(), thumbnails([1, 3])); assert.deepEqual(h.written, []); assert.deepEqual(h.pasted, []);
+    assert.equal(h.node.value, 'keep these words'); assert.equal(document.activeElement, h.node);
+    h.press('Enter'); await h.settle();
+    assert.deepEqual(h.pasted.map(item => item.text), [`${h.picturePath(1)} ${h.picturePath(3)}`, 'keep these words']);
+    assert.deepEqual(h.received.images, [1, 3]); assert.ok(h.received.text.endsWith('keep these words'));
+    assert.deepEqual(h.echoed, [{ text: 'keep these words', images: thumbnails([1, 3]) }]);
+    assert.deepEqual(h.written.map(item => item.text), ['\r']); assert.equal(h.previews().length, 0); assert.equal(h.node.value, '');
   });
-  h.props.terminal.agent = 'codex';
-  h.props.onNewTerminal = () => {};
-  assert.equal(h.render().props.disabled, true);
-  const notice = elements(h.tree()).find(element => element.type?.name === 'CliNotice');
-  assert.match(notice.props.text, /cannot read the screen of this Codex version/, 'one plain sentence says why the box is off');
-  assert.equal(typeof notice.props.onOpenTerminal, 'function'); assert.equal(notice.props.onNewTerminal, h.props.onNewTerminal);
-});
-
-// Exercise the smoke's real fixture builder and console frames without compiling or launching the Windows program.
-function completionFixtureRows(withInput) {
-  const { completionFixtureSource } = require('../scripts/completion-smoke-fixture.cjs');
-  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/restore-codex.cs'), 'utf8');
-  const source = withInput ? completionFixtureSource(fixture) : fixture;
-  return [...source.matchAll(/Console\.WriteLine\(("(?:\\.|[^"\\])*")\);/g)].flatMap(match => JSON.parse(match[1]).split(/\r?\n/));
 }
-
-async function completionPasteHarness(t) {
-  const file = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  assert.deepEqual([...bytes], [137, 80, 78, 71]);
-  const globals = ['createImageBitmap', 'FileReader'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
-  let decodeCalls = 0, fallbackCalls = 0;
-  globalThis.createImageBitmap = async image => { assert.equal(image, file); decodeCalls++; throw new Error('Invalid PNG'); };
-  globalThis.FileReader = class {
-    readAsDataURL(image) { assert.equal(image, file); fallbackCalls++; this.result = `data:${image.type};base64,${Buffer.from(bytes).toString('base64')}`; this.onload(); }
-  };
-  t.after(() => { for (const [key, descriptor] of globals) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; } });
-  const { thumbnail } = require('../src/shared/image-thumbnail.ts');
-  const h = imageComposerHarness(t, 'claude', { platform: 'win32', pasteMode: 'ignore', decode: thumbnail }), errors = [];
-  h.props.onError = error => errors.push(error);
-  return { h, file, errors, decoding: () => ({ decodeCalls, fallbackCalls }) };
-}
-
-test('completion smoke: the original key-only stand-in fixture drops the exact four-byte PNG before a paste key', async t => {
-  const { h, file, errors } = await completionPasteHarness(t);
-  h.setScreen(completionFixtureRows(false)); await h.paste(1, file); await h.tick(0);
-  assert.deepEqual(h.written, []); assert.equal(h.previews().length, 0);
-  assert.equal(errors.length, 1); assert.match(errors[0], /could not be attached and was removed/);
-});
-
-test('completion smoke: a live Claude input forwards the exact four-byte PNG and announces it pending despite decode failure', async t => {
-  const { h, file, errors, decoding } = await completionPasteHarness(t);
-  h.setScreen(completionFixtureRows(true)); await h.paste(1, file); await h.tick(0);
-  assert.deepEqual(h.written.map(item => item.text), [PASTE_KEYS.claude.win32]);
-  assert.deepEqual(h.previews(), ['data:image/png;base64,iVBORw==']);
-  assert.deepEqual(decoding(), { decodeCalls: 1, fallbackCalls: 1 });
-  assert.deepEqual(errors, []);
-  assert.ok(elements(h.tree()).some(element => element.props.className === 'reading-attachments'));
-  assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
-  h.edit('describe this'); h.press('Enter'); await h.tick(0);
-  for (let attempt = 0; attempt < 12; attempt++) await h.tick(80);
-  assert.deepEqual(h.written.map(item => item.text), [PASTE_KEYS.claude.win32]);
-  assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []); assert.equal(h.previews().length, 1);
-  assert.equal(errors.length, 1); assert.match(errors[0], /picture was not sent/);
-  h.remove(0); await h.tick(0); assert.equal(h.previews().length, 0);
-});
-
-test('composer thumbnails each have the decision page remove label and 12px bold X, while message pictures only zoom', () => {
-  const removed = [], opened = [];
-  const { UserImages } = loadUI('features/reading/PendingPromptEntries.tsx', { './Markdown': { Markdown: ({ text }) => text }, './file-popup': { showPopup: picture => opened.push(picture) } });
-  const images = ['data:image/png;base64,one', 'data:image/png;base64,two', 'data:image/png;base64,three'];
-  const tree = UserImages({ images, onRemove: index => removed.push(index) }), nodes = elements(tree);
-  const buttons = nodes.filter(element => element.props.className === 'reading-user-image-remove');
-  assert.equal(buttons.length, 3);
-  for (const button of buttons) {
-    assert.equal(button.props['aria-label'], en['移除这张图片']);
-    assert.equal(button.props.children.props.size, 12); assert.equal(button.props.children.props.weight, 'bold');
-  }
-  buttons[1].props.onClick(); assert.deepEqual(removed, [1]); assert.deepEqual(opened, []);
-  nodes.find(element => element.props.className === 'reading-user-image-zoom').props.onClick();
-  assert.equal(opened[0].src, images[0]);
-  assert.doesNotMatch(renderToStaticMarkup(React.createElement(UserImages, { images })), /reading-user-image-remove|Remove this picture/);
-});
 
 for (const agent of ['claude', 'codex']) {
+  test(agent + ': a pasted picture waits in the box as a saved file, and nothing reaches the CLI before Send, even under a dialog', async t => {
+    const h = imageComposerHarness(t, agent, { decode: () => new Promise(() => {}) });
+    await h.paste(1);
+    h.setScreen(['Settings', 'Esc to close']); await h.paste(2); h.setScreen(undefined);
+    assert.deepEqual(h.previews(), ['', '']);
+    assert.deepEqual(h.saves.map(save => save.bytes), [[1], [2]]); assert.deepEqual(h.saves.map(save => save.type), ['image/png', 'image/png']);
+    await h.tick(3000);
+    assert.deepEqual(h.written, []); assert.deepEqual(h.pasted, []); assert.deepEqual(h.native(), { text: '', images: [] });
+  });
+
+  test(agent + ': Send pastes the picture paths alone, waits for the attachments, then pastes the words and presses Enter once', async t => {
+    const h = imageComposerHarness(t, agent, { attach: 'defer' });
+    for (const image of [1, 2]) await h.paste(image);
+    h.edit('describe both'); h.press('Enter'); await h.tick(0); await h.tick(0);
+    assert.deepEqual(h.pasted.map(item => item.text), [`${h.picturePath(1)} ${h.picturePath(2)}`]);
+    await h.tick(80); assert.equal(h.pasted.length, 1, 'the words wait for the attachments');
+    h.acceptPaste(); await h.tick(80); await h.tick(400);
+    assert.deepEqual(h.pasted.map(item => item.text).slice(1), ['describe both']);
+    assert.deepEqual(h.received.images, [1, 2]); assert.deepEqual(h.written.map(item => item.text), ['\r']);
+    assert.equal(h.previews().length, 0); assert.equal(h.node.value, '');
+  });
+
+  test(agent + ': pictures alone are sent as attachments with no words', async t => {
+    const h = imageComposerHarness(t, agent);
+    await h.paste(1); h.press('Enter'); await h.settle();
+    assert.deepEqual(h.pasted.map(item => item.text), [h.picturePath(1)]);
+    assert.deepEqual(h.received, { text: '[Image #1]', images: [1] }); assert.deepEqual(h.echoed, [{ text: '', images: thumbnails([1]) }]);
+  });
+
+  test(agent + ': a CLI that keeps the paths as words still sends them, with the words after', async t => {
+    const h = imageComposerHarness(t, agent, { attach: 'text' });
+    await h.paste(1); h.edit('what colour'); h.press('Enter'); await h.settle();
+    assert.equal(h.received.text, `${h.picturePath(1)}what colour`); assert.equal(h.previews().length, 0);
+  });
+
+  test(agent + ': a path with spaces is pasted quoted, as one picture', async t => {
+    const h = imageComposerHarness(t, agent, { folder: '/home/a user/attachments' });
+    await h.paste(1); h.press('Enter'); await h.settle();
+    assert.deepEqual(h.pasted.map(item => item.text), [`"${h.picturePath(1)}"`]); assert.deepEqual(h.received.images, [1]);
+  });
+
+  test(agent + ': a CLI that never shows the pictures leaves pictures and words in the box with one plain sentence', async t => {
+    const h = imageComposerHarness(t, agent, { attach: 'ignore' }), errors = [];
+    h.props.onError = error => errors.push(error);
+    await h.paste(1); h.edit('describe this'); h.press('Enter'); await h.tick(0);
+    for (let waited = 0; waited < 5200; waited += 80) await h.tick(80);
+    assert.deepEqual(h.pasted.map(item => item.text), [h.picturePath(1)]); assert.equal(h.received, undefined);
+    assert.equal(h.node.value, 'describe this'); assert.equal(h.previews().length, 1);
+    assert.equal(errors.length, 1); assert.match(errors[0], /^The pictures did not reach .*still here/);
+    assert.ok(h.written.every(({ text }) => text !== '\r'));
+  });
+
+  test(agent + ': a failed word paste keeps pictures and words here and clears what it put in the CLI input', async t => {
+    const h = imageComposerHarness(t, agent), errors = [], paste = window.agentrix.pasteTerminal;
+    h.props.onError = error => errors.push(error);
+    window.agentrix.pasteTerminal = async (id, value, session) => value === 'keep both' ? { ok: false, error: 'message paste failed' } : paste(id, value, session);
+    await h.paste(1); h.edit('keep both'); h.press('Enter'); await h.settle();
+    assert.equal(h.node.value, 'keep both'); assert.equal(h.previews().length, 1); assert.equal(h.received, undefined);
+    assert.equal(errors.length, 1); assert.match(errors[0], /did not reach/);
+    assert.deepEqual(h.native(), { text: '', images: [] }); assert.deepEqual(h.written.map(item => item.text), ['\x15']);
+    h.press('Enter'); await h.settle();
+    assert.equal(h.received, undefined, 'the same refusal again'); assert.equal(h.previews().length, 1);
+  });
+
+  test(agent + ': attachments lost before Enter keep the pictures and words here, unsent', async t => {
+    const h = imageComposerHarness(t, agent), errors = [];
+    h.props.onError = error => errors.push(error);
+    await h.paste(1); h.edit('keep this picture'); h.press('Enter'); await h.tick(0); await h.tick(0);
+    h.editNative('keep this picture'); await h.tick(400); await h.tick(80);
+    assert.equal(h.received, undefined); assert.equal(h.previews().length, 1);
+    assert.equal(h.node.value, 'keep this picture'); assert.equal(errors.length, 1);
+  });
+
+  test(agent + ': words already in the CLI input that are not ours are cleared before the pictures go', async t => {
+    const h = imageComposerHarness(t, agent);
+    h.editNative('left over after interruption'); await h.paste(1);
+    h.edit('new words'); h.press('Enter'); await h.settle(4);
+    assert.equal(h.written[0].text, '\x15');
+    assert.deepEqual(h.pasted.map(item => item.text), [h.picturePath(1), 'new words']);
+    assert.deepEqual(h.received.images, [1]); assert.ok(h.received.text.endsWith('new words'));
+  });
+
+  test(agent + ': waiting for the attachments sends nothing more after session A to B to A', async t => {
+    const h = imageComposerHarness(t, agent, { attach: 'defer' });
+    await h.paste(1); h.edit('cancel this send'); h.press('Enter'); await h.tick(0); await h.tick(0);
+    h.props.terminal.sessionId = 'B'; h.render(); h.props.terminal.sessionId = 'session'; h.render();
+    h.acceptPaste(); await h.tick(80); await h.tick(400); await h.tick(1000);
+    assert.deepEqual(h.pasted.map(item => item.text), [h.picturePath(1)]); assert.deepEqual(h.written, []); assert.equal(h.received, undefined);
+  });
+
   for (const change of ['split blur', 'popup close']) for (const action of ['send', 'remove']) {
     test(`${agent}: a staged picture survives ${change} and can still ${action}`, async t => {
       const h = imageComposerHarness(t, agent);
@@ -2635,222 +2636,89 @@ for (const agent of ['claude', 'codex']) {
         h.setScreen(['Settings', 'Esc to close']); await h.tick(3000);
         assert.ok(h.popup()); h.popup().props.onClose(); h.render(); h.setScreen(undefined);
       }
-      if (action === 'send') {
-        h.press('Enter'); await h.tick(0); await h.tick(400);
-        assert.deepEqual(h.received.images, [1]);
-      } else {
-        h.remove(0); await h.tick(80);
-        assert.equal(h.previews().length, 0); assert.deepEqual(h.native().images, []);
-        await h.paste(2); assert.deepEqual(h.native().images, [2]);
-      }
+      if (action === 'send') { h.press('Enter'); await h.settle(); assert.deepEqual(h.received.images, [1]); }
+      else { h.remove(0); assert.equal(h.previews().length, 0); assert.deepEqual(h.written, []); }
     });
   }
 
-  test(agent + ': removing a never-confirmed picture frees the composer and hints to check the terminal', async t => {
-    const h = imageComposerHarness(t, agent, { pasteMode: 'ignore' }), errors = [];
-    h.props.onError = error => errors.push(error);
-    await h.paste(1); h.remove(0); await h.tick(0);
-    assert.equal(h.previews().length, 0); assert.equal(errors.length, 1);
-    assert.match(errors[0], /Removed from the message box\..*Check the terminal/);
-    assert.deepEqual(h.written.map(item => item.text), [PASTE_KEYS[agent].darwin]);
-    h.setPasteMode('accept'); await h.paste(2); h.edit('replacement'); h.press('Enter'); await h.tick(0); await h.tick(400);
-    assert.deepEqual(h.received.images, [2]);
-  });
-
-  for (const frame of [null, ['Settings', 'Esc to close']]) test(`${agent}: failure to press the native paste key removes its preview and reports immediately (${frame ? 'dialog' : 'no input'})`, async t => {
+  test(agent + ': a dialog preserves staged pictures and the draft until the owner returns to input', async t => {
     const h = imageComposerHarness(t, agent), errors = [];
     h.props.onError = error => errors.push(error);
-    h.setScreen(frame); await h.paste(1);
-    assert.equal(h.previews().length, 0); assert.equal(errors.length, 1);
-    assert.match(errors[0], /could not be attached and was removed\./);
-    assert.deepEqual(h.written, []);
-    h.setScreen(undefined); await h.paste(2); assert.equal(h.previews().length, 1);
+    await h.paste(1); h.edit('keep this message');
+    h.setScreen(['Settings', 'Esc to close']); await h.tick(3000); assert.ok(h.popup()); assert.equal(h.popup().props.focus, false);
+    h.press('Enter'); await h.tick(1000); assert.equal(h.node.value, 'keep this message'); assert.equal(h.previews().length, 1);
+    assert.deepEqual(h.written, []); assert.deepEqual(h.pasted, []); assert.equal(errors.length, 1);
+    h.popup().props.onClose(); h.render(); h.setScreen(undefined); h.press('Enter'); await h.settle();
+    assert.deepEqual(h.received.images, [1]);
   });
 
-  test(agent + ': an unknown chip format blocks the picture send but still allows local removal', async t => {
-    const h = imageComposerHarness(t, agent, { pasteMode: 'ignore' }), errors = [];
-    h.props.onError = error => errors.push(error);
-    await h.paste(1); h.editNative('[Picture 1]'); h.edit('check the picture'); h.press('Enter'); await h.tick(0);
-    for (let attempt = 0; attempt < 12; attempt++) await h.tick(80);
-    assert.deepEqual(h.pasted, []); assert.equal(errors.length, 1);
-    h.remove(0); await h.tick(0);
-    assert.equal(h.previews().length, 0); assert.match(errors.at(-1), /Removed from the message box\./);
+  test(agent + ': a message sent again from elsewhere leaves the pictures for the owner’s own message', async t => {
+    const h = imageComposerHarness(t, agent);
+    await h.paste(1); h.edit('my picture message'); h.command('another task'); await h.settle(); await h.tick(3000);
+    assert.deepEqual(h.received, { text: 'another task', images: [] });
+    assert.equal(h.previews().length, 1); assert.equal(h.node.value, 'my picture message');
+    h.press('Enter'); await h.settle();
+    assert.deepEqual(h.received.images, [1]); assert.ok(h.received.text.endsWith('my picture message'));
   });
 
-  test(agent + ': an uncleared native draft drops the deferred picture and allows another paste', async t => {
+  test(agent + ': a command cannot carry the pictures; they wait for an ordinary message', async t => {
     const h = imageComposerHarness(t, agent), errors = [];
     h.props.onError = error => errors.push(error);
-    h.editNative('leftover text'); h.holdScreen(); await h.paste(1);
-    for (let attempt = 0; attempt < 30; attempt++) await h.tick(80);
-    await h.tick(60);
-    assert.equal(h.previews().length, 0); assert.equal(errors.length, 1);
-    assert.match(errors[0], /could not be attached and was removed\./);
-    assert.equal(h.written.filter(item => item.text === PASTE_KEYS[agent].darwin).length, 0);
-    h.releaseScreen(); await h.paste(2); assert.equal(h.previews().length, 1);
+    await h.paste(1); h.edit('/status'); h.press('Enter'); await h.settle();
+    assert.equal(errors.length, 1); assert.match(errors[0], /before sending this message\./);
+    assert.deepEqual(h.pasted, []); assert.deepEqual(h.written, []); assert.equal(h.previews().length, 1);
   });
 
-  test(agent + ': a text-only send clears immediately while the terminal still holds a leftover draft', async t => {
-    const h = imageComposerHarness(t, agent);
-    h.editNative('old native draft'); h.edit('first message'); h.press('Enter');
-    assert.equal(h.node.value, ''); assert.deepEqual(h.pasted, []);
-    h.edit('second message'); await h.tick(80); await h.tick(400);
-    assert.equal(h.node.value, 'second message');
-    assert.deepEqual(h.pasted.map(item => item.text), ['first message']);
+  test(agent + ': the four-picture limit refuses a fifth with the reason', async t => {
+    const h = imageComposerHarness(t, agent), errors = [];
+    h.props.onError = message => errors.push(message);
+    for (const image of [1, 2, 3, 4, 5]) await h.paste(image);
+    assert.equal(h.previews().length, 4); assert.equal(errors.length, 1); assert.equal(h.saves.length, 4);
   });
 
-  test(agent + ': a text-only send clears immediately while pasteTerminal is pending', async t => {
+  test(agent + ': removing the last picture clears the attachment count and disables an empty send', async t => {
     const h = imageComposerHarness(t, agent);
-    let finish;
-    window.agentrix.pasteTerminal = () => new Promise(resolve => { finish = resolve; });
-    h.edit('first message'); h.press('Enter');
-    assert.equal(h.node.value, ''); h.edit('second message');
-    finish({ ok: true }); await h.tick(0); await h.tick(400);
-    assert.equal(h.node.value, 'second message');
+    await h.paste(1); h.remove(0);
+    assert.ok(!elements(h.tree()).some(element => element.props.className === 'reading-attachments'));
+    assert.equal(elements(h.tree()).find(element => element.props.className === 'icon-button reading-send').props.disabled, true);
+  });
+
+  test(agent + ': a slow or removed preview cannot reorder pictures or reappear when decoding finishes', async t => {
+    const decoding = new Map();
+    const h = imageComposerHarness(t, agent, { decode: file => new Promise(resolve => decoding.set(file.preview, resolve)) });
+    for (const image of [1, 2, 3]) await h.paste(image);
+    decoding.get('data:image/png;base64,3')('data:image/png;base64,3'); await h.tick(0);
+    assert.deepEqual(h.previews(), ['', '', 'data:image/png;base64,3']);
+    h.remove(1);
+    for (const image of [2, 1]) decoding.get(`data:image/png;base64,${image}`)(`data:image/png;base64,${image}`);
+    await h.tick(0);
+    assert.deepEqual(h.previews(), thumbnails([1, 3]));
+    h.press('Enter'); await h.settle();
+    assert.deepEqual(h.received.images, [1, 3]);
   });
 
   test(agent + ': a pending SSH upload survives split blur and still sends its path', async t => {
     const h = imageComposerHarness(t, agent, { remote: true });
     let finish;
-    window.agentrix.saveImage = () => new Promise(resolve => { finish = resolve; });
+    const save = window.agentrix.saveImage;
+    window.agentrix.saveImage = (...args) => new Promise(resolve => { finish = () => resolve(save(...args)); });
     await h.paste(1); h.props.active = false; h.render(); h.props.active = true; h.render();
-    finish({ ok: true, value: h.picturePath(1) }); await h.tick(0);
-    h.edit('keep the upload'); h.press('Enter'); await h.tick(0); await h.tick(400);
-    assert.deepEqual(h.pasted.map(item => item.text), [`${h.picturePath(1)} keep the upload`]);
-  });
-
-  test(agent + ': an unaccepted picture stays in the composer instead of sending a false image echo', async t => {
-    const h = imageComposerHarness(t, agent, { pasteMode: 'ignore' }), errors = [];
-    h.props.onError = error => errors.push(error);
-    await h.paste(1); h.edit('describe this'); h.press('Enter'); await h.tick(0);
-    for (let attempt = 0; attempt < 12; attempt++) await h.tick(80);
-    assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
-    assert.equal(h.received, undefined); assert.equal(h.node.value, 'describe this');
-    assert.equal(h.previews().length, 1); assert.equal(errors.length, 1);
-    assert.match(errors[0], /The picture was not sent\. Remove it here and paste again\./);
-    assert.ok(h.written.every(({ text }) => text !== '\r' && text !== '\x15'));
-  });
-
-  test(agent + ': an old native image cannot acknowledge another picture whose paste was refused', async t => {
-    const h = imageComposerHarness(t, agent), errors = [];
-    h.props.onError = error => errors.push(error);
-    await h.paste(1); h.setPasteMode('ignore'); await h.paste(2);
-    h.edit('both pictures'); h.press('Enter'); await h.tick(0);
-    for (let attempt = 0; attempt < 12; attempt++) await h.tick(80);
-    assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
-    assert.deepEqual(h.native().images, [1]); assert.equal(h.previews().length, 2);
-    assert.equal(h.node.value, 'both pictures'); assert.equal(errors.length, 1);
-  });
-
-  test(agent + ': sending waits for a delayed native picture acknowledgment', async t => {
-    const h = imageComposerHarness(t, agent, { pasteMode: 'defer' });
-    await h.paste(1); h.edit('wait for the picture'); h.press('Enter'); await h.tick(0);
-    assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
-    h.acceptPaste(); await h.tick(80);
-    assert.deepEqual(h.pasted.map(item => item.text), ['wait for the picture']);
-    await h.tick(400);
-    assert.deepEqual(h.received.images, [1]); assert.equal(h.previews().length, 0);
-  });
-
-  test(agent + ': Send waits for the first picture paste after clearing a leftover native draft', async t => {
-    const h = imageComposerHarness(t, agent);
-    h.editNative('left over after interruption'); await h.paste(1);
-    h.edit('new words'); h.press('Enter'); await h.tick(0);
-    assert.deepEqual(h.pasted, []);
-    await h.tick(80); await h.tick(60); await h.tick(0);
-    assert.deepEqual(h.pasted.map(item => item.text), ['new words']);
-    await h.tick(400);
-    assert.deepEqual(h.received.images, [1]); assert.ok(h.received.text.endsWith('new words'));
-  });
-
-  test(agent + ': a picture accepted after the timeout can be sent without reading the clipboard again', async t => {
-    const h = imageComposerHarness(t, agent, { pasteMode: 'defer' }), errors = [];
-    h.props.onError = error => errors.push(error);
-    await h.paste(1); h.edit('try once accepted'); h.press('Enter'); await h.tick(0);
-    for (let attempt = 0; attempt < 12; attempt++) await h.tick(80);
-    assert.equal(errors.length, 1); assert.equal(h.previews().length, 1);
-    h.acceptPaste(); h.press('Enter'); await h.tick(0); await h.tick(400);
-    assert.deepEqual(h.received.images, [1]);
-    assert.equal(h.written.filter(item => item.text === PASTE_KEYS[agent].darwin).length, 1);
-  });
-
-  for (const clearFirst of [false, true]) test(`${agent}: another paste during uncertain acceptance cannot substitute clipboard contents (${clearFirst ? 'clearing' : 'waiting'})`, async t => {
-    const h = imageComposerHarness(t, agent, { pasteMode: 'defer' }), errors = [];
-    h.props.onError = error => errors.push(error);
-    if (clearFirst) h.editNative('old draft');
-    await h.paste(1); await h.paste(2);
-    assert.equal(errors.length, 1); assert.equal(h.previews().length, 1);
-    await h.tick(80); await h.tick(60);
-    if (clearFirst) {
-      assert.equal(h.previews().length, 0); assert.match(errors.at(-1), /could not be attached and was removed\./);
-      assert.equal(h.written.filter(item => item.text === PASTE_KEYS[agent].darwin).length, 0);
-      h.setPasteMode('accept'); await h.paste(3); h.edit('replacement'); h.press('Enter'); await h.tick(0); await h.tick(400);
-      assert.deepEqual(h.received.images, [3]); return;
-    }
-    if (!clearFirst) h.acceptPaste();
-    h.edit('keep the original picture'); h.press('Enter'); await h.tick(0);
-    for (let attempt = 0; attempt < 12; attempt++) await h.tick(80);
-    assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []); assert.equal(h.received, undefined);
-    assert.equal(h.written.filter(item => item.text === PASTE_KEYS[agent].darwin).length, clearFirst ? 0 : 1);
-    assert.equal(h.previews().length, 1); assert.equal(h.node.value, 'keep the original picture');
-  });
-
-  test(agent + ': a failed message paste preserves the acknowledged picture and the text', async t => {
-    const h = imageComposerHarness(t, agent), errors = [];
-    h.props.onError = error => errors.push(error);
-    await h.paste(1);
-    window.agentrix.pasteTerminal = async () => ({ ok: false, error: 'message paste failed' });
-    h.edit('keep both'); h.press('Enter'); await h.tick(0);
-    assert.deepEqual(errors, ['message paste failed']); assert.equal(h.node.value, 'keep both');
-    assert.equal(h.previews().length, 1); assert.deepEqual(h.native().images, [1]);
-    assert.equal(h.received, undefined);
-  });
-
-  for (const command of ['/status', 'another task']) test(`${agent}: an external ${command} cannot consume a picture waiting in the composer`, async t => {
-    const h = imageComposerHarness(t, agent), errors = [];
-    h.props.onError = error => errors.push(error);
-    await h.paste(1); h.edit('my picture message'); h.command(command); await h.tick(0);
-    assert.equal(errors.length, 1); assert.deepEqual(h.native().images, [1]);
-    assert.match(errors[0], /before sending this message\./);
-    assert.doesNotMatch(errors[0], /picture was not sent/);
-    assert.deepEqual(h.written.map(item => item.text), [PASTE_KEYS[agent].darwin]);
-    assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
-    assert.equal(h.node.value, 'my picture message');
-    h.press('Enter'); await h.tick(0); await h.tick(400);
-    assert.deepEqual(h.received.images, [1]); assert.ok(h.received.text.endsWith('my picture message'));
-  });
-
-  test(agent + ': losing the native picture before Enter keeps it visibly unsent', async t => {
-    const h = imageComposerHarness(t, agent), errors = [];
-    h.props.onError = error => errors.push(error);
-    await h.paste(1); h.edit('keep this picture'); h.press('Enter'); await h.tick(0);
-    h.editNative('keep this picture'); await h.tick(400);
-    assert.equal(h.received, undefined); assert.equal(h.previews().length, 1);
-    assert.equal(h.node.value, 'keep this picture'); assert.equal(errors.length, 1);
-  });
-
-  test(agent + ': waiting for native picture acknowledgment cannot send keys after session A to B to A', async t => {
-    const h = imageComposerHarness(t, agent, { pasteMode: 'defer' });
-    await h.paste(1); h.edit('cancel this send'); h.press('Enter'); await h.tick(0);
-    const written = h.written.length;
-    h.props.terminal.sessionId = 'B'; h.render(); h.props.terminal.sessionId = 'session'; h.render();
-    h.acceptPaste(); await h.tick(80); await h.tick(400); await h.tick(1000);
-    assert.equal(h.written.length, written); assert.equal(h.received, undefined);
-    assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
+    finish(); await h.tick(0);
+    h.edit('keep the upload'); h.press('Enter'); await h.settle();
+    assert.deepEqual(h.pasted.map(item => item.text), [h.picturePath(1), 'keep the upload']); assert.deepEqual(h.received.images, [1]);
   });
 
   test(agent + ': SSH Send waits for pending uploads and keeps their paste order', async t => {
-    const h = imageComposerHarness(t, agent, { remote: true }), uploads = new Map();
-    window.agentrix.saveImage = (id, bytes) => new Promise(resolve => uploads.set(new Uint8Array(bytes)[0], resolve));
+    const h = imageComposerHarness(t, agent, { remote: true }), uploads = new Map(), save = window.agentrix.saveImage;
+    window.agentrix.saveImage = (id, bytes, type) => new Promise(resolve => uploads.set(new Uint8Array(bytes)[0], () => resolve(save(id, bytes, type))));
     for (const image of [1, 2]) await h.paste(image);
     h.edit('describe both'); h.press('Enter'); await h.tick(0);
     assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
-    uploads.get(2)({ ok: true, value: h.picturePath(2) }); await h.tick(0);
+    uploads.get(2)(); await h.tick(0);
     assert.deepEqual(h.pasted, []);
-    uploads.get(1)({ ok: true, value: h.picturePath(1) }); await h.tick(0);
-    assert.deepEqual(h.pasted.map(item => item.text), [`${h.picturePath(1)} ${h.picturePath(2)} describe both`]);
-    await h.tick(400);
-    assert.equal(h.received.text, `${h.picturePath(1)} ${h.picturePath(2)} describe both`);
-    assert.equal(h.previews().length, 0);
+    uploads.get(1)(); await h.settle();
+    assert.deepEqual(h.pasted.map(item => item.text), [`${h.picturePath(1)} ${h.picturePath(2)}`, 'describe both']);
+    assert.deepEqual(h.received.images, [1, 2]); assert.equal(h.previews().length, 0);
   });
 
   test(agent + ': SSH upload failure preserves the picture and text instead of sending text alone', async t => {
@@ -2879,7 +2747,7 @@ for (const agent of ['claude', 'codex']) {
   test(agent + ': an SSH thumbnail decoded after submission still decorates its recorded remote path', async t => {
     let decode;
     const h = imageComposerHarness(t, agent, { remote: true, decode: () => new Promise(resolve => { decode = resolve; }) });
-    await h.paste(1); h.edit('describe'); h.press('Enter'); await h.tick(0); await h.tick(400);
+    await h.paste(1); h.edit('describe'); h.press('Enter'); await h.settle();
     assert.equal(h.previews().length, 0);
     decode('data:image/png;base64,late'); await h.tick(0);
     assert.deepEqual(require('../src/features/reading/pasted-pictures.ts').withPictures(h.picturePath(1)).images, ['data:image/png;base64,late']);
@@ -2896,192 +2764,128 @@ for (const agent of ['claude', 'codex']) {
     finish({ ok: true, value: h.picturePath(1) }); await h.tick(0); await h.tick(400); await h.tick(1000);
     assert.deepEqual(h.pasted, []); assert.deepEqual(h.written, []); assert.deepEqual(h.echoed, []);
   });
+}
 
-  test(agent + ': removing the second native image preserves the other attachments and typed composer text on send', async t => {
+test('an older live CLI directs the reader to the terminal and disables its composer', t => {
+  const rows = composerRows('codex');
+  const h = dictationHarness(t, {
+    './terminal-screen': { useScreen: () => ({ rows, agentVersion: '0.160.0' }) },
+    './agent-screen': { parseAgentScreen },
+  });
+  h.props.terminal.agent = 'codex';
+  h.props.onNewTerminal = () => {};
+  assert.equal(h.render().props.disabled, true);
+  const notice = elements(h.tree()).find(element => element.type?.name === 'CliNotice');
+  assert.match(notice.props.text, /cannot read the screen of this Codex version/, 'one plain sentence says why the box is off');
+  assert.equal(typeof notice.props.onOpenTerminal, 'function'); assert.equal(notice.props.onNewTerminal, h.props.onNewTerminal);
+});
+
+test('no reading-view notice sends the owner to the terminal without a way there', () => {
+  const sources = ['ReadingView.tsx', 'cli-input.ts'].map(name => fs.readFileSync(path.join(__dirname, '../src/features/reading', name), 'utf8')).join('\n');
+  assert.doesNotMatch(sources, /请到终端里操作|请在终端中检查并移除|请检查终端中是否还留有图片/);
+  assert.equal(en['请到终端里操作'], undefined);
+});
+
+// Exercise the smoke's real fixture builder and console frames without compiling or launching the Windows program.
+function completionFixtureRows(withInput) {
+  const { completionFixtureSource } = require('../scripts/completion-smoke-fixture.cjs');
+  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/restore-codex.cs'), 'utf8');
+  const source = withInput ? completionFixtureSource(fixture) : fixture;
+  return [...source.matchAll(/Console\.WriteLine\(("(?:\\.|[^"\\])*")\);/g)].flatMap(match => JSON.parse(match[1]).split(/\r?\n/));
+}
+
+for (const withInput of [false, true]) test(`completion smoke: the exact four-byte PNG is saved as it is and waits in the box (${withInput ? 'live input' : 'no input yet'})`, async t => {
+  const file = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
+  const globals = ['createImageBitmap', 'FileReader'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  globalThis.createImageBitmap = async () => { throw new Error('Invalid PNG'); };
+  globalThis.FileReader = class { readAsDataURL(image) { image.arrayBuffer().then(bytes => { this.result = `data:${image.type};base64,${Buffer.from(bytes).toString('base64')}`; this.onload(); }); } };
+  t.after(() => { for (const [key, descriptor] of globals) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; } });
+  const h = imageComposerHarness(t, 'claude', { decode: require('../src/shared/image-thumbnail.ts').thumbnail });
+  h.setScreen(completionFixtureRows(withInput)); await h.paste(1, file); await h.tick(0); await h.tick(0);
+  assert.deepEqual(h.saves.map(save => save.bytes), [[137, 80, 78, 71]]);
+  assert.deepEqual(h.previews(), ['data:image/png;base64,iVBORw==']);
+  assert.ok(elements(h.tree()).some(element => element.props.className === 'reading-attachments'));
+  assert.deepEqual(h.written, []); assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
+});
+
+test('composer thumbnails each have the decision page remove label and 12px bold X, while message pictures only zoom', () => {
+  const removed = [], opened = [];
+  const { UserImages } = loadUI('features/reading/PendingPromptEntries.tsx', { './Markdown': { Markdown: ({ text }) => text }, './file-popup': { showPopup: picture => opened.push(picture) } });
+  const images = ['data:image/png;base64,one', 'data:image/png;base64,two', 'data:image/png;base64,three'];
+  const tree = UserImages({ images, onRemove: index => removed.push(index) }), nodes = elements(tree);
+  const buttons = nodes.filter(element => element.props.className === 'reading-user-image-remove');
+  assert.equal(buttons.length, 3);
+  for (const button of buttons) {
+    assert.equal(button.props['aria-label'], en['移除这张图片']);
+    assert.equal(button.props.children.props.size, 12); assert.equal(button.props.children.props.weight, 'bold');
+  }
+  buttons[1].props.onClick(); assert.deepEqual(removed, [1]); assert.deepEqual(opened, []);
+  nodes.find(element => element.props.className === 'reading-user-image-zoom').props.onClick();
+  assert.equal(opened[0].src, images[0]);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(UserImages, { images })), /reading-user-image-remove|Remove this picture/);
+});
+
+for (const agent of ['claude', 'codex']) {
+  test(agent + ': a text-only send clears immediately while the terminal still holds a leftover draft', async t => {
     const h = imageComposerHarness(t, agent);
-    for (const image of [1, 2, 3]) await h.paste(image);
-    h.edit('keep these words'); h.remove(1);
-    const end = '\x05\x1b[F'.repeat(composerRows(agent).length + 1);
-    assert.equal(h.written.at(-1).text, end + '\x1b[1;5D'.repeat(2) + '\x1b[C\x7f' + end);
-    assert.deepEqual(h.previews(), [1, 2, 3].map(image => `data:image/png;base64,${image}`), 'wait for the CLI redraw');
-    await h.tick(80);
-    assert.deepEqual(h.previews(), [1, 3].map(image => `data:image/png;base64,${image}`));
-    assert.deepEqual(h.native(), { text: agent === 'claude' ? '[Image #1]  [Image #3]' : '[Image #1]  [Image #2]', images: [1, 3] });
-    assert.deepEqual(h.numbers(), agent === 'claude' ? [1, 3] : [1, 2]);
-    assert.equal(h.node.value, 'keep these words'); assert.equal(document.activeElement, h.node);
-    h.press('Enter'); await h.tick(0); await h.tick(400);
-    assert.deepEqual(h.received.images, [1, 3]);
-    assert.ok(h.received.text.endsWith('keep these words'));
-    assert.deepEqual(h.echoed, [{ text: 'keep these words', images: [1, 3].map(image => `data:image/png;base64,${image}`) }]);
-    assert.ok(h.written.every(({ text }) => !text.includes('\x15')));
+    h.editNative('old native draft'); h.edit('first message'); h.press('Enter');
+    assert.equal(h.node.value, ''); assert.deepEqual(h.pasted, []);
+    h.edit('second message'); await h.tick(80); await h.tick(400);
+    assert.equal(h.node.value, 'second message');
+    assert.deepEqual(h.pasted.map(item => item.text), ['first message']);
   });
 
-  test(agent + ': consecutive removals reread shifted labels, and a later paste keeps native image identities', async t => {
+  test(agent + ': a text-only send clears immediately while pasteTerminal is pending', async t => {
     const h = imageComposerHarness(t, agent);
-    for (const image of [1, 2, 3]) await h.paste(image);
-    h.remove(1); await h.tick(80);
-    await h.paste(4);
-    h.remove(1); await h.tick(80);
-    assert.deepEqual(h.previews(), [1, 4].map(image => `data:image/png;base64,${image}`));
-    assert.deepEqual(h.native(), { text: agent === 'claude' ? '[Image #1]   [Image #4]' : '[Image #1]   [Image #2]', images: [1, 4] });
-  });
-
-  test(agent + ': removing the last image clears the attachment count and disables an empty send', async t => {
-    const h = imageComposerHarness(t, agent);
-    await h.paste(1); h.remove(0); await h.tick(80);
-    assert.deepEqual(h.native().images, []);
-    assert.ok(!elements(h.tree()).some(element => element.props.className === 'reading-attachments'));
-    assert.equal(elements(h.tree()).find(element => element.props.className === 'icon-button reading-send').props.disabled, true);
-  });
-
-  test(agent + ': a failed native deletion keeps its previews and surfaces a terminal check without destructive retries', async t => {
-    const h = imageComposerHarness(t, agent), errors = [];
-    h.props.onError = message => errors.push(message);
-    for (const image of [1, 2, 3]) await h.paste(image);
-    window.agentrix.writeTerminal = (id, text) => h.written.push({ id, text });
-    h.remove(1);
-    for (let attempt = 0; attempt < 10; attempt++) await h.tick(80);
-    assert.equal(errors.length, 1); assert.equal(h.previews().length, 3); assert.deepEqual(h.native().images, [1, 2, 3]);
-    assert.equal(h.written.length, 4, 'three pastes and exactly one removal attempt');
-  });
-
-  test(agent + ': ambiguous prose on both sides of an image never causes guessed editing keystrokes', async t => {
-    const h = imageComposerHarness(t, agent), errors = [];
-    h.props.onError = message => errors.push(message);
-    for (const image of [1, 2, 3]) await h.paste(image);
-    h.editNative('before ' + h.native().text + ' after'); h.remove(1); await h.tick(1000);
-    assert.equal(errors.length, 1); assert.equal(h.written.length, 3);
-    assert.equal(h.previews().length, 3); assert.deepEqual(h.native().images, [1, 2, 3]);
-  });
-
-  for (const position of ['before', 'after']) test(`${agent}: native text ${position} the images is preserved from an arbitrary cursor position`, async t => {
-    const h = imageComposerHarness(t, agent);
-    for (const image of [1, 2, 3]) await h.paste(image);
-    const words = 'keep  native 文本', native = h.native().text;
-    h.editNative(position === 'before' ? words + ' ' + native : native + ' ' + words);
-    h.remove(1); await h.tick(80);
-    assert.deepEqual(h.native().images, [1, 3]); assert.ok(h.native().text.includes(words));
-    assert.deepEqual(h.previews(), [1, 3].map(image => `data:image/png;base64,${image}`));
-  });
-
-  test(agent + ': a slow or removed preview cannot reorder images or reappear when decoding finishes', async t => {
-    const decoding = new Map();
-    const h = imageComposerHarness(t, agent, { decode: file => new Promise(resolve => decoding.set(file.preview, resolve)) });
-    for (const image of [1, 2, 3]) await h.paste(image);
-    decoding.get('data:image/png;base64,3')('data:image/png;base64,3'); await h.tick(0);
-    assert.deepEqual(h.previews(), ['', '', 'data:image/png;base64,3']);
-    h.remove(1); await h.tick(80);
-    for (const image of [2, 1]) decoding.get(`data:image/png;base64,${image}`)(`data:image/png;base64,${image}`);
-    await h.tick(0);
-    assert.deepEqual(h.previews(), [1, 3].map(image => `data:image/png;base64,${image}`));
-    assert.deepEqual(h.native().images, [1, 3]);
-  });
-
-  test(agent + ': native removal waits for acknowledgment and sends no extra keys after session A to B to A', async t => {
-    const h = imageComposerHarness(t, agent);
-    for (const image of [1, 2, 3]) await h.paste(image);
-    h.holdScreen(); h.remove(1); await h.tick(80);
-    assert.equal(h.previews().length, 3);
-    h.edit('wait'); h.press('Enter'); await h.tick(0); assert.deepEqual(h.pasted, []);
-    const written = h.written.length;
-    h.props.terminal.sessionId = 'B'; h.render(); h.props.terminal.sessionId = 'session'; h.render();
-    h.releaseScreen(); await h.tick(1000);
-    assert.equal(h.written.length, written); assert.equal(h.previews().length, 0, 'the former session cannot retain composer pictures');
-  });
-
-  test(agent + ': the four-image limit cannot leave a fifth invisible native attachment', async t => {
-    const h = imageComposerHarness(t, agent), errors = [];
-    h.props.onError = message => errors.push(message);
-    for (const image of [1, 2, 3, 4, 5]) await h.paste(image);
-    assert.equal(h.previews().length, 4); assert.deepEqual(h.native().images, [1, 2, 3, 4]); assert.equal(errors.length, 1);
-  });
-
-  test(agent + ': SSH removes only the second saved path, preserves the other previews and sends no removal keystrokes', async t => {
-    const h = imageComposerHarness(t, agent, { remote: true });
-    for (const image of [1, 2, 3]) await h.paste(image);
-    h.edit('keep these words'); h.remove(1); await h.tick(0);
-    assert.deepEqual(h.previews(), [1, 3].map(image => `data:image/png;base64,${image}`));
-    assert.deepEqual(h.written, []); assert.equal(h.node.value, 'keep these words'); assert.equal(document.activeElement, h.node);
-    h.press('Enter'); await h.tick(0);
-    assert.deepEqual(h.pasted, [{ id: h.props.terminal.id, text: `${h.picturePath(1)} ${h.picturePath(3)} keep these words` }]);
-  });
-
-  test(agent + ': SSH thumbnails finishing out of order still remove the corresponding saved path', async t => {
-    const decoding = new Map();
-    const h = imageComposerHarness(t, agent, { remote: true, decode: file => new Promise(resolve => decoding.set(file.preview, resolve)) });
-    for (const image of [1, 2, 3]) await h.paste(image);
-    for (const image of [3, 1]) decoding.get(`data:image/png;base64,${image}`)(`data:image/png;base64,${image}`);
-    await h.tick(0);
-    assert.deepEqual(h.previews(), ['data:image/png;base64,1', '', 'data:image/png;base64,3']);
-    h.remove(1); decoding.get('data:image/png;base64,2')('data:image/png;base64,2'); await h.tick(0);
-    h.edit('describe'); h.press('Enter'); await h.tick(0);
-    assert.deepEqual(h.pasted.map(item => item.text), [`${h.picturePath(1)} ${h.picturePath(3)} describe`]);
-    assert.deepEqual(h.written, []);
+    let finish;
+    window.agentrix.pasteTerminal = () => new Promise(resolve => { finish = resolve; });
+    h.edit('first message'); h.press('Enter');
+    assert.equal(h.node.value, ''); h.edit('second message');
+    finish({ ok: true }); await h.tick(0); await h.tick(400);
+    assert.equal(h.node.value, 'second message');
   });
 
   for (const activity of ['idle', 'working', 'shell']) {
     for (const picture of ['none', 'ready', 'loading']) {
       test(`${agent}: a ${picture} picture and message send while ${activity} without opening the popup`, async t => {
         let draft = '';
-        const actions = [], received = [], pasteKey = PASTE_KEYS[agent].darwin;
+        const actions = [], received = [], shot = '/profile/attachments/shot.png';
         const h = dictationHarness(t, {
           './terminal-screen': { useScreen: () => ({ rows: composerRows(agent, activity, draft) }), readScreen: () => ({ rows: composerRows(agent, activity, draft) }) },
           './agent-screen': { parseAgentScreen },
           './image-thumbnail': { thumbnail: () => picture === 'loading' ? new Promise(() => {}) : Promise.resolve('data:image/png;base64,picture') },
-          './platform': PLATFORMS.darwin,
         });
         h.props.terminal.agent = agent; h.props.terminal.codexActivity = activity === 'idle' ? 'idle' : 'working';
+        window.agentrix.saveImage = async () => ({ ok: true, value: shot });
         window.agentrix.writeTerminal = (id, key) => {
           assert.equal(id, h.props.terminal.id); actions.push(key);
-          if (key === pasteKey) draft += '[Image #1]';
-          if (key === '\x15') draft = '';
           if (key === '\r') { received.push(draft); draft = ''; }
         };
         window.agentrix.pasteTerminal = async (id, text, sessionId) => {
           assert.equal(id, h.props.terminal.id); assert.equal(sessionId, h.props.terminal.sessionId);
-          actions.push(text); draft += text;
+          actions.push(text); draft += text === shot ? '[Image #1]' : text;
           require('../src/features/terminal/terminal-screen.ts').recordScreenPaste(id, sessionId, text, true);
           return { ok: true };
         };
         assert.equal(h.render().props.disabled, false);
         if (picture !== 'none') {
-          h.render().props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => ({ size: 1 }) }] } });
+          const file = { size: 1, arrayBuffer: async () => new ArrayBuffer(1) };
+          h.render().props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] } });
           await h.tick(0);
-          assert.equal(draft, '[Image #1]');
+          assert.equal(draft, '', 'the picture waits in the box');
         }
-        h.edit('next message'); h.press('Enter'); await h.tick(0);
+        h.edit('next message'); h.press('Enter'); await h.tick(0); await h.tick(0);
         assert.equal(h.popup(), undefined); assert.equal(h.node.value, '');
         assert.equal(draft, (picture === 'none' ? '' : '[Image #1]') + 'next message');
         await h.tick(399); assert.deepEqual(received, []);
         await h.tick(1); await h.tick(700); await h.tick(3000);
-        assert.deepEqual(actions, [...(picture === 'none' ? [] : [pasteKey]), 'next message', '\r']);
+        assert.deepEqual(actions, [...(picture === 'none' ? [] : [shot]), 'next message', '\r']);
         assert.deepEqual(received, [(picture === 'none' ? '' : '[Image #1]') + 'next message']);
         assert.deepEqual(h.echoed, [{ text: 'next message', images: picture === 'ready' ? ['data:image/png;base64,picture'] : [] }]);
         assert.equal(h.popup(), undefined);
       });
     }
   }
-
-  test(agent + ': consecutive picture pastes keep the first placeholder while previews load', async t => {
-    let draft = '';
-    const h = dictationHarness(t, {
-      './terminal-screen': { useScreen: () => ({ rows: composerRows(agent, 'idle', draft) }), readScreen: () => ({ rows: composerRows(agent, 'idle', draft) }) },
-      './agent-screen': { parseAgentScreen }, './image-thumbnail': { thumbnail: () => new Promise(() => {}) }, './platform': PLATFORMS.darwin,
-    });
-    h.props.terminal.agent = agent;
-    window.agentrix.writeTerminal = (id, key) => {
-      h.written.push({ id, text: key });
-      if (key === '\x15') draft = '';
-      else draft += `[Image #${h.written.length}]`;
-    };
-    for (let index = 0; index < 2; index++) {
-      h.render().props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => ({ size: 1 }) }] } });
-      await h.tick(0);
-    }
-    await h.tick(1000);
-    assert.deepEqual(h.written.map(item => item.text), [PASTE_KEYS[agent].darwin, PASTE_KEYS[agent].darwin]);
-    assert.equal(draft, '[Image #1][Image #2]');
-  });
 
   test(agent + ': a message already left with a picture retries Enter without clearing or pasting again', async t => {
     let draft = '[Image #1] next message';
@@ -3122,36 +2926,7 @@ for (const agent of ['claude', 'codex']) {
       assert.deepEqual(h.pasted, []); assert.deepEqual(h.echoed, []);
     });
   }
-
-  test(agent + ': a dialog preserves staged pictures and a locked draft until the owner returns to input', async t => {
-    const h = imageComposerHarness(t, agent); await h.paste(1); h.edit('keep this message'); h.written.length = 0;
-    h.setScreen(['Settings', 'Esc to close']); await h.tick(3000); assert.ok(h.popup()); assert.equal(h.popup().props.focus, false);
-    h.press('Enter'); await h.tick(1000); assert.equal(h.node.value, 'keep this message'); assert.equal(h.previews().length, 1);
-    assert.deepEqual(h.written, []); assert.deepEqual(h.pasted, []);
-    h.popup().props.onClose(); h.render(); h.setScreen(undefined); h.press('Enter'); await h.tick(0); await h.tick(400);
-    assert.deepEqual(h.received.images, [1]);
-  });
 }
-
-for (const [agent, keys] of Object.entries(PASTE_KEYS)) {
-  for (const [platform, expected] of Object.entries(keys)) {
-    test(`${agent} on ${platform}: a pasted picture presses ${JSON.stringify(expected)} to attach it`, async t => {
-      const h = imageComposerHarness(t, agent, { platform });
-      await h.paste(1);
-      assert.deepEqual(h.written.map(item => item.text), [expected]);
-      assert.equal(h.numbers().length, 1, 'the CLI acknowledged the key with a picture');
-    });
-  }
-}
-
-test('Claude paste IDs can begin above one and remain visible after deleting the middle image', async t => {
-  const h = imageComposerHarness(t, 'claude');
-  h.nextNumber(17);
-  for (const image of [1, 2, 3]) await h.paste(image);
-  assert.deepEqual(h.numbers(), [17, 18, 19]);
-  h.remove(1); await h.tick(80);
-  assert.deepEqual(h.numbers(), [17, 19]); assert.deepEqual(h.native().images, [1, 3]);
-});
 
 test('a typed command waits for a transient pending xterm frame without losing its remaining keys', async t => {
   let pending = false;
@@ -4170,9 +3945,14 @@ test('Claude suggestions never submit before a composer paste', async t => {
   assert.deepEqual(h.view.records.map(record => record.text), [suggestion, 'Send only these words']);
   assert.deepEqual(outboxTexts(h), []); assert.equal(leftoverNotice(h), undefined); assert.deepEqual(errors, []);
 
+  // A picture waits in the box; its send meets our own words in the input and leaves both alone.
+  window.agentrix.saveImage = async () => ({ ok: true, value: '/profile/attachments/shot.png' });
   h.view.draft = suggestion; h.edit('Keep this for later');
-  h.render().props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => ({ size: 1 }) }] } });
+  const file = { size: 1, arrayBuffer: async () => new ArrayBuffer(1) };
+  h.render().props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] } });
   await h.tick(0);
+  assert.equal(events.length, 2); assert.deepEqual(errors, []);
+  h.press('Enter'); await h.tick(0); await h.tick(0);
   assert.equal(h.view.draft, suggestion); assert.equal(h.node.value, 'Keep this for later');
   assert.equal(events.length, 2);
   assert.match(errors[0], /terminal input still contains a previously sent message/i);
@@ -4196,11 +3976,13 @@ test('claude: clearing the leftover closes its warning popup and sends the waiti
   h.view.draft = 'older words';
   h.view.records = [{ id: 'older', role: 'user', text: h.view.draft, at: Date.now(), queued: true }];
   h.render();
-  const clipboard = { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => ({ size: 1 }) }] };
-  h.render().props.onPaste({ preventDefault() {}, clipboardData: clipboard });
-  h.render();
+  window.agentrix.saveImage = async () => ({ ok: true, value: '/profile/attachments/shot.png' });
+  const clipboard = { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => ({ size: 1, arrayBuffer: async () => new ArrayBuffer(1) }) }] };
+  h.render().props.onPaste({ preventDefault() {}, clipboardData: clipboard }); await h.tick(0);
+  h.press('Enter'); await h.tick(0); await h.tick(0);
   assert.match(errors[0], /terminal input still contains a previously sent message/i);
   assert.ok(h.popup());
+  elements(h.tree()).find(element => element.props.onRemove && element.props.images).props.onRemove(0); h.render();
   h.edit('the next message'); h.press('Enter'); await h.tick(0);
   assert.deepEqual(outboxTexts(h), ['the next message']);
   assert.deepEqual(h.written, []);

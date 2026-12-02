@@ -4,8 +4,6 @@
 // goes the box's own way to the lead as well. Pure, without React, so both message boxes and their tests share it.
 import type { RoomDeliveryStatus, RoomMember, RoomTalkApi, RoomTarget } from '../../shared/room-types.ts';
 
-export const MAX_TARGETS = 3;
-
 // The lead is the first member main lists. Its mark carries lead, because main's room refuses the lead's seat: it goes the box's own way.
 export type MemberMatch = { member: RoomMember; lead: boolean };
 export type MentionTarget = RoomMember & { lead?: true };
@@ -39,15 +37,15 @@ export function memberMatches(members: readonly RoomMember[], query: string, mar
 export const ROOM_MENTION_EVENT = 'agentrix:room-mention';
 export type MentionRequest = { projectId: string; action: 'toggle' | 'add' | 'clear'; seat?: string };
 
-// The marks after such a request: an unknown seat changes nothing, and a fourth is refused (full).
-export function requestedTargets(targets: readonly MentionTarget[], members: readonly RoomMember[], request: MentionRequest): { targets: readonly MentionTarget[]; full: boolean } {
-  if (request.action === 'clear') return { targets: [], full: false };
+// The marks after such a request: an unknown seat changes nothing (the same list back), a marked member is marked once, and any number may be marked.
+export function requestedTargets(targets: readonly MentionTarget[], members: readonly RoomMember[], request: MentionRequest): readonly MentionTarget[] {
+  if (request.action === 'clear') return [];
   const at = members.findIndex(member => member.seat === request.seat);
-  if (at < 0) return { targets, full: false };
+  if (at < 0) return targets;
   if (targets.some(target => target.seat === request.seat)) {
-    return { targets: request.action === 'toggle' ? targets.filter(target => target.seat !== request.seat) : targets, full: false };
+    return request.action === 'toggle' ? targets.filter(target => target.seat !== request.seat) : targets;
   }
-  return targets.length >= MAX_TARGETS ? { targets, full: true } : { targets: [...targets, mentionTarget({ member: members[at], lead: at === 0 })], full: false };
+  return [...targets, mentionTarget({ member: members[at], lead: at === 0 })];
 }
 
 // The draft without the "@…" word being typed, the caret where it began.

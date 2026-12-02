@@ -68,7 +68,7 @@ function popupHarness(t, agent = 'codex', rows = idle[agent], activity = 'comple
     './useStickToBottom': { useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, holdPosition() {}, toBottom() {} }) },
     './useVisibleTail': { blocks, useVisibleTail: grouped => ({ visible: grouped, earlier: 0, hasEarlier: false }) },
     './useFittingHint': { ...require('../src/shared/useFittingHint.ts'), useFittingHint: (box, hints) => hints[0] },
-    './useNativePictures': { useNativePictures: () => ({ images: [], clear() {}, readInput: () => null }) },
+    './cli-input': { useCliInput: () => ({ readInput: () => null }) },
     './usePendingPrompts': { usePendingPrompts: () => ({ pending: [], echo: noop, cancelEcho() {} }) },
     './useMentions': { useMentions: () => ({ open: false, keys: () => false }) },
     './MentionPalette': { MentionPalette: noop }, './PendingPromptEntries': { PendingPromptEntries: noop, UserImages: noop },

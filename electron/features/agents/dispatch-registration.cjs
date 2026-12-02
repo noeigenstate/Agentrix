@@ -60,9 +60,9 @@ async function resolveRegistration({ sessions, store, locateTeam, routing }, reg
     let cwd, projectRoot;
     try { [cwd, projectRoot] = await Promise.all([realpath(registration.cwd), realpath(project.path)]); }
     catch { return refuse('dispatch.project_mismatch'); }
-    const relative = path.relative(cwd, projectRoot);
-    // A boardless ancestor would let a relative glob reach into the project without a registered run in that project.
-    if (!relative || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) return refuse('dispatch.project_mismatch');
+    const inProject = inside(projectRoot, cwd);
+    // Only a non-Git project admits boardless runs inside it; an ancestor cwd could still reach into the project via relative globs.
+    if (inProject ? parent?.status !== 'outside_git' : inside(cwd, projectRoot)) return refuse('dispatch.project_mismatch');
     worker = { id: registration.runId, agent: registration.agent, cwd: registration.cwd, allow: registration.allow,
       readOnly: registration.readOnly === true || registration.allow.length === 0 };
   } else {

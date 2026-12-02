@@ -762,3 +762,97 @@ test('routing preload uses the four channels and unsubscribes from the payload-f
   stop();
   assert.equal(listeners.size, 0);
 });
+
+test('concept-art stays in the library, defaults to Codex when installed, and falls back smoothly without Codex', t => {
+  const { store, projects: [project] } = fixture(t);
+  store.getAgents = () => ({ claude: { installed: true }, codex: { installed: true } });
+  const initial = store.seatsInfo(project.id);
+  const libraryRole = initial.roles.find(role => role.id === 'concept-art');
+  assert.equal(libraryRole.source, 'library');
+  assert.equal(libraryRole.enabled, false);
+  assert.equal(libraryRole.defaultSeat.model, 'gpt-6.1-sol');
+  assert.equal(libraryRole.defaultSeat.fast, true);
+  assert.deepEqual(store.setRouting('project', project.id, routing({ 'concept-art': { enabled: true } }), null), { ok: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')).roles, { 'concept-art': { enabled: true } });
+  const enabled = store.seatsInfo(project.id);
+  assert.equal(enabled.effective['concept-art'].model, 'gpt-6.1-sol');
+  const dispatch = store.dispatchSeats(project.id);
+  assert.deepEqual(dispatch['concept-art'].tools, { write: 'none', commands: false });
+  assert.equal(dispatch['concept-art'].model, 'gpt-6.1-sol');
+
+  store.getAgents = () => ({ claude: { installed: true }, codex: { installed: false } });
+  const claudeOnly = store.seatsInfo(project.id);
+  assert.equal(claudeOnly.effective['concept-art'].model, 'opus');
+  assert.deepEqual(claudeOnly.issues, []);
+});
+
+test('a reopened project with custom routing inherits trust by path after removal and restart', t => {
+  const { canonicalPath } = require('../electron/features/routing/project-routing.cjs');
+  const { store, projects, options } = fixture(t), [project] = projects;
+  const custom = { conductor: true, roles: { architect: seat('haiku'), qa: { enabled: false } } };
+  assert.deepEqual(store.setRouting('project', project.id, custom, null), { ok: true });
+  const initial = store.seatsInfo(project.id);
+  const pathKey = canonicalPath(project.path);
+
+  projects.shift();
+  store.syncWatchers();
+  const savedAfterRemove = JSON.parse(fs.readFileSync(store.optionsFile, 'utf8')).routing;
+  assert.equal(Object.hasOwn(savedAfterRemove.trust, project.id), false);
+  assert.equal(savedAfterRemove.trustByPath[pathKey].digest, initial.routing.digest);
+  assert.equal(typeof savedAfterRemove.trustByPath[pathKey].acceptedAt, 'number');
+
+  store.close();
+  const reopenedStore = new RoutingStore(options);
+  t.after(() => reopenedStore.close());
+  const reopened = { id: 'reopened-from-history', name: project.name, path: project.path };
+  projects.push(reopened);
+
+  const info = reopenedStore.seatsInfo(reopened.id, null, true);
+  assert.deepEqual([info.routing.state, info.routing.layer, info.routing.review, info.routing.actions], ['trusted', 'file', undefined, []]);
+  assert.equal(info.conductor, true);
+  assert.deepEqual(info.config, custom);
+  const savedAfterReopen = JSON.parse(fs.readFileSync(reopenedStore.optionsFile, 'utf8')).routing;
+  assert.equal(savedAfterReopen.trust[reopened.id].digest, initial.routing.digest);
+  assert.deepEqual(savedAfterReopen.trust[reopened.id].config, custom);
+  assert.equal(reopenedStore.launch(reopened, false, 'resumed', { agent: 'claude' }).conductor, true);
+});
+
+test('a reopened project stays pending when routing.json changed while closed, and preserves legacy trust on removal', t => {
+  const { store, projects, options } = fixture(t), [project, second] = projects;
+  const custom = { conductor: true, roles: { architect: seat('haiku') } };
+  assert.deepEqual(store.setRouting('project', project.id, custom, null), { ok: true });
+
+  // Simulate an older routing-settings.json that only stored per-projectId trust without trustByPath.
+  put(routeFile(second), JSON.stringify({ format: 'agentrix-routing', version: 1, conductor: true, roles: { designer: seat('haiku') } }));
+  const secondPending = store.seatsInfo(second.id, null, true);
+  assert.equal(secondPending.routing.state, 'pending');
+  assert.deepEqual(store.resolveRouting(second.id, 'apply', secondPending.routing.digest), { ok: true });
+  const rawSettings = JSON.parse(fs.readFileSync(store.optionsFile, 'utf8'));
+  delete rawSettings.routing.trustByPath;
+  fs.writeFileSync(store.optionsFile, JSON.stringify(rawSettings));
+  store.close();
+
+  const upgraded = new RoutingStore(options);
+  t.after(() => upgraded.close());
+  projects.splice(0, 2);
+  upgraded.syncWatchers();
+
+  // External modification while closed must stay pending even though the path was previously trusted.
+  put(routeFile(project), JSON.stringify({ format: 'agentrix-routing', version: 1, conductor: true, roles: { architect: seat('sonnet') } }));
+  const changedReopen = { id: 'reopened-modified', name: project.name, path: project.path };
+  const unchangedLegacyReopen = { id: 'reopened-legacy', name: second.name, path: second.path };
+  projects.push(changedReopen, unchangedLegacyReopen);
+  upgraded.syncWatchers();
+
+  const pending = upgraded.seatsInfo(changedReopen.id, null, true);
+  assert.deepEqual([pending.routing.state, pending.routing.layer, pending.routing.review.reason], ['pending', 'template', 'changed']);
+  assert.equal(pending.conductor, false);
+  const saved = JSON.parse(fs.readFileSync(upgraded.optionsFile, 'utf8')).routing;
+  assert.equal(Object.hasOwn(saved.trust, changedReopen.id), false);
+
+  const restored = upgraded.seatsInfo(unchangedLegacyReopen.id, null, true);
+  assert.deepEqual([restored.routing.state, restored.routing.layer, restored.routing.review], ['trusted', 'file', undefined]);
+  assert.equal(restored.conductor, true);
+  assert.equal(restored.effective.designer.model, 'haiku');
+  assert.equal(saved.trust[unchangedLegacyReopen.id].digest, secondPending.routing.digest);
+});

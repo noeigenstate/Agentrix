@@ -19,7 +19,6 @@ const corruptWarning = '项目记录库已损坏。Agentrix 会尝试从备份�
 const recoveredNotice = '项目记录库已恢复，可以继续使用。';
 const recoveryFailed = dir => `项目记录库未能恢复。请保留备份目录（${dir}）和待写文件。Agentrix 会稍后重试。`;
 const replayWarning = (pending, quarantine) => `有些待写的项目记录未能补上。请保留待写目录（${pending}）和隔离目录（${quarantine}）中的文件。`;
-const conflictWarning = quarantine => `有些待写记录与已有项目记录冲突。原文件已移入隔离目录（${quarantine}），请保留以供核对。`;
 const isMemoryConflict = code => code === 'memory.conflicting_record' || code === 'memory.run_already_finalized';
 const controlWarning = '项目记录写入失败。插话或停止请求仍会尝试投递。';
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
@@ -259,7 +258,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     if (!next.length) return;
     for (const reason of next) known.add(reason);
     const quarantine = storage.quarantinedWrites(spoolDir);
-    if (next.some(isMemoryConflict)) report(conflictWarning(quarantine));
+    if (next.some(isMemoryConflict)) console.warn(`Memory replay quarantined conflicting records in ${quarantine}.`);
     if (next.some(reason => !isMemoryConflict(reason))) report(replayWarning(source, quarantine));
   }
   const recovery = createMemoryRecovery({ rebuildFromBackup, legacySources, backups, report, warnReplay });
@@ -336,6 +335,54 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
   return { open, replay, recoverHandbacks, sweep };
 }
 
+function applyBatchAction(storage, applySpoolOperation, db, action, settleMissing) {
+  const payload = settleMissing && action.op === 'appendTimeline'
+    ? { ...action.payload, [storage.allowMissingTimelineRun]: true }
+    : action.payload;
+  applySpoolOperation(db, action.op, payload);
+}
+
+function spoolBatchActions(storage, spoolDir, items) {
+  for (const action of items) {
+    action.file ??= retryFileOperation(() => storage.spoolWrite(spoolDir, action.op, action.payload, action.payload.id));
+  }
+}
+
+function spoolBatchOnError(storage, db, spoolDir, items, error, counts) {
+  if (!storage.isStorageError(error) && error.code !== 'memory.run_link_pending') throw error;
+  const reason = storage.isCorruption(error) ? 'memory_db_corrupt' : error.code === 'memory.db_replaced' ? 'memory_db_replaced' : 'memory_write_spooled';
+  if (reason !== 'memory_write_spooled') Object.assign(db, { available: false, reason });
+  spoolBatchActions(storage, spoolDir, items);
+  return { available: false, reason, spooled: true, ...counts };
+}
+
+function logSkippedConflict(action, error) {
+  const record = action.payload.args?.[0];
+  const recordId = record?.id ?? record?.change_id ?? record?.changeId ?? action.payload.id;
+  console.warn(`Memory write skipped conflicting record (${action.op}, ${error.code}, ${recordId}).`);
+}
+
+function writeBatchIndividually(storage, applySpoolOperation, db, spoolDir, batch, settleMissing, counts) {
+  for (let index = 0; index < batch.length; index++) {
+    const action = batch[index];
+    try {
+      storage.runInTx(db, () => {
+        applyBatchAction(storage, applySpoolOperation, db, action, settleMissing);
+        spoolBatchActions(storage, spoolDir, [action]);
+        action.seq = storage.rememberWrite(db, action.payload.id);
+      });
+      storage.archiveWrite(spoolDir, action.file, action.seq);
+    } catch (error) {
+      if (isMemoryConflict(error.code)) {
+        logSkippedConflict(action, error);
+        continue;
+      }
+      return spoolBatchOnError(storage, db, spoolDir, batch.slice(index), error, counts);
+    }
+  }
+  return { available: true, ...counts };
+}
+
 function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data) {
   const at = Date.now(), actions = (data.entries ?? []).map(entry => ({ op: 'appendTimeline', args: [entry] }));
   let dropped = 0;
@@ -347,30 +394,28 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
   if (data.change) actions.push({ op: 'recordChange', args: [data.change] });
   if (!actions.length) return { available: db.available, ...counts };
   const batch = actions.map(({ op, args }) => ({ op, payload: { at, id: randomUUID(), args }, file: null, seq: null }));
-  const spool = () => {
-    for (const action of batch) action.file ??= retryFileOperation(() => storage.spoolWrite(spoolDir, action.op, action.payload, action.payload.id));
-  };
   if (!db.available) {
-    spool();
+    spoolBatchActions(storage, spoolDir, batch);
     return { available: false, reason: db.reason, spooled: true, ...counts };
   }
+  // Pending work may add the referenced run. With no queued work, record the input without the link.
+  const settleMissing = data.entries?.some(entry => entry.run_id != null || entry.runId != null) && !storage.hasQueuedWrites(spoolDir);
   try {
-    // Pending work may add the referenced run. With no queued work, record the input without the link.
-    const settleMissing = data.entries?.some(entry => entry.run_id != null || entry.runId != null) && !storage.hasQueuedWrites(spoolDir);
     storage.runInTx(db, () => {
-      for (const { op, payload } of batch) {
-        applySpoolOperation(db, op, settleMissing && op === 'appendTimeline' ? { ...payload, [storage.allowMissingTimelineRun]: true } : payload);
-      }
+      for (const action of batch) applyBatchAction(storage, applySpoolOperation, db, action, settleMissing);
       // Keep the same recovery receipts as the single-entry writer. One SQLite commit accepts the whole turn.
-      spool();
+      spoolBatchActions(storage, spoolDir, batch);
       for (const action of batch) action.seq = storage.rememberWrite(db, action.payload.id);
     });
   } catch (error) {
-    if (!storage.isStorageError(error) && !isMemoryConflict(error.code) && error.code !== 'memory.run_link_pending') throw error;
-    const reason = storage.isCorruption(error) ? 'memory_db_corrupt' : error.code === 'memory.db_replaced' ? 'memory_db_replaced' : 'memory_write_spooled';
-    if (reason !== 'memory_write_spooled') Object.assign(db, { available: false, reason });
-    spool();
-    return { available: false, reason, spooled: true, ...counts };
+    if (isMemoryConflict(error.code)) {
+      if (batch.length === 1) {
+        logSkippedConflict(batch[0], error);
+        return { available: true, ...counts };
+      }
+      return writeBatchIndividually(storage, applySpoolOperation, db, spoolDir, batch, settleMissing, counts);
+    }
+    return spoolBatchOnError(storage, db, spoolDir, batch, error, counts);
   }
   for (const { file, seq } of batch) storage.archiveWrite(spoolDir, file, seq);
   return { available: true, ...counts };

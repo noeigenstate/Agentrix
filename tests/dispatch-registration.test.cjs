@@ -129,16 +129,35 @@ test('a synchronous Git launch error is a status and is never cached as outside 
   assert.equal(await locate(root), null); assert.equal(calls, 2);
 });
 
-test('outside-Git cwd cannot equal or contain the owning project, even with a relative write glob', async t => {
+test('outside-Git cwd cannot contain the owning project or bypass a Git project board', async t => {
   const f = fixture(t);
-  for (const cwd of [f.root, f.project.path]) {
-    f.locations.set(cwd, { status: 'outside_git', common: null, team: null });
-    const result = await resolveRegistration(f.deps, { ...f.registration, cwd, allow: ['main/electron/**'] });
-    assert.equal(result.refused, 'dispatch.project_mismatch', 'an ancestor declaration could write into the project without its board');
-  }
+  const sub = path.join(f.project.path, 'sub');
+  fs.mkdirSync(sub);
+  f.locations.set(f.root, { status: 'outside_git', common: null, team: null });
+  const ancestor = await resolveRegistration(f.deps, { ...f.registration, cwd: f.root, allow: ['main/electron/**'] });
+  assert.equal(ancestor.refused, 'dispatch.project_mismatch', 'an ancestor declaration could write into the project without its board');
+  f.locations.set(sub, { status: 'outside_git', common: null, team: null });
+  const nested = await resolveRegistration(f.deps, { ...f.registration, cwd: sub, allow: ['src/**'] });
+  assert.equal(nested.refused, 'dispatch.project_mismatch', 'a boardless subfolder lookup cannot bypass a Git project');
   f.locations.set(f.worker.cwd, { status: 'outside_git', common: null, team: null });
   const allowed = await resolveRegistration(f.deps, f.registration);
   assert.equal(allowed.run.cwd, f.worker.cwd, 'a separate outside-Git folder keeps its admitted scope');
+});
+
+test('non-Git project admits roles at project root and subfolders, while still refusing its parent directory', async t => {
+  const f = fixture(t);
+  const sub = path.join(f.project.path, 'packages', 'api');
+  fs.mkdirSync(sub, { recursive: true });
+  for (const dir of [f.root, f.project.path, sub]) f.locations.set(dir, { status: 'outside_git', common: null, team: null });
+  const atRoot = await resolveRegistration(f.deps, { ...f.registration, cwd: f.project.path, allow: ['src/**'] });
+  assert.equal(atRoot.run.cwd, f.project.path);
+  assert.deepEqual(atRoot.run.allow, ['src/**']);
+  assert.equal(atRoot.run.readOnly, false);
+  const inSub = await resolveRegistration(f.deps, { ...f.registration, cwd: sub, allow: ['index.js'] });
+  assert.equal(inSub.run.cwd, sub);
+  assert.deepEqual(inSub.run.allow, ['index.js']);
+  const atParent = await resolveRegistration(f.deps, { ...f.registration, cwd: f.root, allow: ['main/src/**'] });
+  assert.deepEqual(atParent, { refused: 'dispatch.project_mismatch', leadMode: 'terminal' });
 });
 
 test('an undetected terminal agent uses the Codex lead mode and therefore the Settings path', async t => {

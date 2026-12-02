@@ -549,24 +549,48 @@ test('a reply that can be neither committed nor queued gives a plain localized w
   });
 });
 
-test('a live reply conflict retains both records and saves the rest of the batch', async () => {
+test('a live reply conflict keeps the first record, saves the rest of the batch, and never queues or warns', async () => {
   await withMemory(async (memory, project, warnings) => {
     const { dir, dbPath } = resolveDbPath(project.path, { create: true });
     const original = reply('conflicting-reply');
     await memory.openProjectMemory(project, 'write', { entries: [original] });
     const conflict = { ...original, body: 'A different reply' };
     memory.record(project, project.path, { entries: [conflict, reply('independent-reply')] });
+    const single = await memory.openProjectMemory(project, 'write', { entries: [conflict] });
+    assert.deepEqual(single, { available: true });
     await memory.openProjectMemory(project, 'handoff', {});
     using db = openMemoryDb(dbPath, { readOnly: true });
     const body = db.prepare('SELECT body FROM timeline WHERE id=?');
     assert.equal(body.get(original.id).body, original.body);
     assert.equal(body.get('independent-reply').body, original.body);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memory_writes').get().n, 2);
+    assert.deepEqual(backlog(dir), []);
+    assert.equal(fs.existsSync(path.join(dir, 'quarantined-writes')), false);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('a legacy queued conflict is quarantined safely without warning the user', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const original = reply('legacy-conflicting-reply');
+    await memory.openProjectMemory(project, 'write', { entries: [original] });
+    const deferred = createMemoryWriter(null, { spoolDir: dir });
+    const conflict = { ...original, body: 'A conflicting queued reply' };
+    assert.equal(deferred.appendTimeline(conflict).spooled, true);
+    assert.equal(deferred.appendTimeline(reply('legacy-independent-reply')).spooled, true);
+    assert.equal(backlog(dir).length, 2);
+    await memory.openProjectMemory(project, 'handoff', {});
+    using db = openMemoryDb(dbPath, { readOnly: true });
+    const body = db.prepare('SELECT body FROM timeline WHERE id=?');
+    assert.equal(body.get(original.id).body, original.body);
+    assert.equal(body.get('legacy-independent-reply').body, original.body);
     assert.deepEqual(backlog(dir), []);
     const quarantine = path.join(dir, 'quarantined-writes');
-    const [file] = fs.readdirSync(quarantine);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(quarantine, file))).payload.args, [conflict]);
-    assert.equal(warnings.length, 1);
-    assert.match(translate('en', warnings[0]), /conflict.*quarantine/i);
+    const [file, ...others] = fs.readdirSync(quarantine);
+    assert.deepEqual(others, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(quarantine, file), 'utf8')).payload.args, [conflict]);
+    assert.deepEqual(warnings, []);
   });
 });
 

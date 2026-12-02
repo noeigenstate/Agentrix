@@ -32,8 +32,9 @@ import './reading-flow.css';
 // The interactive reader supplies presentation slots; standalone feeds need no reader, terminal or composer.
 // quote: the reader's 引用 action, offered in a message's right-click menu (disabled holds the reason it cannot be used now); a feed without it offers none.
 // ended: the latest result's state, drawn in the name line of the turn that holds it; while that turn runs, the line says since when.
+// hasEarlier: the conversation has more before what is shown (the window's own, main's pages, or none shown yet), so the room's older items wait with it.
 export const ConversationDecorations = createContext<{
-  start: number; status: ReactNode; running: boolean; anchor?: string; ended?: ReactNode; beforeResult: ReactNode; afterResult: ReactNode;
+  start: number; hasEarlier?: boolean; status: ReactNode; running: boolean; anchor?: string; ended?: ReactNode; beforeResult: ReactNode; afterResult: ReactNode;
   notices?: ReadonlyMap<string, LeadRoutingNotice | null>;
   quote?: { disabled: string | null; pick: (who: string, text: string) => void };
   frame?: { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; before: ReactNode };
@@ -227,14 +228,18 @@ function turnModels(turns: ReturnType<typeof conversationTurns>, known: string |
 
 // Something said outside this conversation that goes into it by time (the room's roles, src/features/room): before the first turn that began after it,
 // else after the last turn; a turn is never split. One older than the shown part waits with the earlier pages, unless the view keeps it (a message not
-// in the conversation yet). It is no turn, so the latest round stays.
+// in the conversation yet, a run in progress). With earlier pages and no time in the shown part, only the newest few go in. It is no turn, so the
+// latest round stays.
 export type FeedInsert = { key: string; at: number | null; node: ReactNode; keep?: boolean };
+const UNTIMED_INSERTS = 12;
 function placeInserts(turns: ReturnType<typeof conversationTurns>, inserts: readonly FeedInsert[], earlier: boolean) {
   const times = turns.map(turn => turn.kind === 'user' ? turn.entry.at : turn.kind === 'agent' ? turn.at : null), first = times.find(at => at != null);
   const before = new Map<number, FeedInsert[]>(), after: FeedInsert[] = [];
-  for (const insert of [...inserts].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity))) {
+  const sorted = [...inserts].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+  const waiting = new Set(earlier && first == null ? sorted.filter(insert => !insert.keep).slice(0, -UNTIMED_INSERTS) : []);
+  for (const insert of sorted) {
     const at = insert.at, index = at == null ? -1 : times.findIndex(time => time != null && time > at);
-    if (earlier && !insert.keep && at != null && first != null && at < first) continue;
+    if (waiting.has(insert) || earlier && !insert.keep && at != null && first != null && at < first) continue;
     if (index < 0) after.push(insert); else before.set(index, [...before.get(index) ?? [], insert]);
   }
   const drawn = (list: readonly FeedInsert[] = []) => list.map(insert => <Fragment key={`insert:${insert.key}`}>{insert.node}</Fragment>);
@@ -268,7 +273,8 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   const pathOf = useMemo(() => (target: string) => replyLinkPath(projectId, target, copies), [projectId, copies]);
   const cli = adapterOf(kind)!.manifest.label, lead = leadName(useTeam(projectId), t), speaking = role === undefined ? lead : role;
   const models = useMemo(() => turnModels(turns, model ?? null), [turns, model]);
-  const interleave = useMemo(() => placeInserts(turns, inserts ?? [], (decorations?.start ?? 0) > 0), [turns, inserts, decorations?.start]);
+  const earlier = (decorations?.start ?? 0) > 0 || !!decorations?.hasEarlier;
+  const interleave = useMemo(() => placeInserts(turns, inserts ?? [], earlier), [turns, inserts, earlier]);
   // The role calls' names and tasks come from the whole conversation: a stop or a wait names only a run id that an earlier call told.
   const runs = useMemo(() => roleRuns(entries.flatMap(entry => entry.tool ? [entry.tool] : [])), [entries]);
   // The newest round is the one after your last message; earlier ones keep their words but speak more quietly.

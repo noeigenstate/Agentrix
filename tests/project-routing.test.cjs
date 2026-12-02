@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { guideMetadata } = require('../electron/features/routing/guide-format.cjs');
-const { MAX_BYTES, readRouting, writeRouting, routingState, reviewFile } = require('../electron/features/routing/project-routing.cjs');
+const {
+  MAX_BYTES, MAX_TRUST_BY_PATH, canonicalPath, lookupPathTrust, recordPathTrust, readRouting, writeRouting, routingState, reviewFile,
+} = require('../electron/features/routing/project-routing.cjs');
 const { resolveTeam } = require('../electron/features/routing/team-roles.cjs');
 const modelSeats = require('../electron/features/routing/model-seats.cjs');
 
@@ -248,4 +250,38 @@ test('trust states select exactly one fallback and reject unavailable invalid-fi
   assert.equal(routingState(project, invalid, stored).source.state, 'rejected');
   assert.deepEqual(routingState(project, invalid, stored).source.actions, ['overwrite']);
   assert.equal(routingState(project, { digest: null }, { trust: stored.trust }).source.notice, 'file-deleted');
+});
+
+test('path trust matches unchanged files across new project IDs, rejects edits, and caps stored entries', t => {
+  const { root, write, read } = fixture(t);
+  const custom = document({ qa: { enabled: false }, architect: { model: 'haiku', effort: 'high' } });
+  write(JSON.stringify(custom));
+  const candidate = read();
+  const trustByPath = recordPathTrust(undefined, root + path.sep, candidate.digest, 100);
+  const reopened = { id: 'reopened-id', path: root };
+  assert.deepEqual(lookupPathTrust({ trustByPath }, root), { digest: candidate.digest, acceptedAt: 100 });
+  const trusted = routingState(reopened, candidate, { trust: {}, trustByPath });
+  assert.deepEqual([trusted.source.state, trusted.source.layer, trusted.source.actions], ['trusted', 'file', []]);
+  assert.deepEqual(trusted.config, candidate.config);
+
+  write(JSON.stringify(document({ qa: { enabled: false }, architect: { model: 'sonnet', effort: 'high' } })));
+  const modified = read();
+  const pending = routingState(reopened, modified, { trust: {}, trustByPath });
+  assert.deepEqual([pending.source.state, pending.source.layer, pending.reason], ['pending', 'template', 'changed']);
+  assert.deepEqual(pending.source.actions, ['apply', 'keep', 'overwrite']);
+
+  write('{');
+  const invalid = read();
+  assert.equal(routingState(reopened, invalid, { trust: {}, trustByPath }).source.state, 'invalid');
+
+  let bounded = { bad: null, empty: { digest: '' } };
+  for (let index = 0; index < MAX_TRUST_BY_PATH + 4; index++) {
+    bounded = recordPathTrust(bounded, path.join(root, `project-${index}`), `digest-${index}`, index + 1);
+  }
+  assert.equal(Object.keys(bounded).length, MAX_TRUST_BY_PATH);
+  assert.equal(Object.hasOwn(bounded, canonicalPath(path.join(root, 'project-0'))), false);
+  assert.equal(Object.hasOwn(bounded, canonicalPath(path.join(root, 'project-3'))), false);
+  assert.deepEqual(bounded[canonicalPath(path.join(root, `project-${MAX_TRUST_BY_PATH + 3}`))], {
+    digest: `digest-${MAX_TRUST_BY_PATH + 3}`, acceptedAt: MAX_TRUST_BY_PATH + 4,
+  });
 });

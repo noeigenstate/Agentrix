@@ -1,9 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { MentionFile } from '../../shared/types';
 import type { RoomMember } from '../../shared/room-types.ts';
-import { t } from '../../shared/i18n';
 import { insertMention, mentionToken } from './mention-tokens';
-import { MAX_TARGETS, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention, type MentionRequest, type MentionTarget } from './room-mentions.ts';
+import { memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention, type MentionRequest, type MentionTarget } from './room-mentions.ts';
 
 export type MentionItem = { kind: 'member'; member: RoomMember; lead: boolean } | { kind: 'file'; file: MentionFile };
 type Report = { readonly current: (message: string) => void };
@@ -52,8 +51,8 @@ function useFileSearch(key: string, search: boolean, projectId: string, query: s
 }
 
 // The team list beside the conversation marks members in this project's box (ROOM_MENTION_EVENT): clear drops every mark and shows the
-// newest message, add and toggle read the team and change one mark (three at most, refused in the list's own words). The words in the
-// box stay as they are, nothing is sent, and the box takes the focus.
+// newest message, add and toggle read the team and change one mark (any number of members). The words in the box stay as they are,
+// nothing is sent, and the box takes the focus.
 function useMentionRequests({ projectId, terminalId, input, targets, onTargets, onError, reveal }: {
   projectId: string; terminalId: string; input: RefObject<HTMLTextAreaElement | null>; targets: readonly MentionTarget[];
   onTargets: (targets: MentionTarget[]) => void; onError: (message: string) => void; reveal?: () => void;
@@ -74,8 +73,7 @@ function useMentionRequests({ projectId, terminalId, input, targets, onTargets, 
         if (!active) return;
         if (!result.ok) { latest.current.onError(result.error); return; }
         const next = requestedTargets(latest.current.targets, result.value, request);
-        if (next.full) latest.current.onError(t('一条消息最多 @ {count} 个角色', { count: MAX_TARGETS }));
-        else if (next.targets !== latest.current.targets) latest.current.onTargets([...next.targets]);
+        if (next !== latest.current.targets) latest.current.onTargets([...next]);
         input.current?.focus();
       }).catch(error => { if (active) latest.current.onError(problem(error)); });
     };
@@ -126,15 +124,13 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
   // The list is open with members to pick or files being searched: a team with nobody to match (or still being read) draws nothing, and Enter
   // sends the words as they are.
   const open = listing && (items.length > 0 || searchesFiles);
-  const full = targets.length >= MAX_TARGETS;
   const loading = searchesFiles && (results.key !== key || results.loading);
   const listId = `reading-mentions-${instance}`;
   const optionId = (index: number) => `${listId}-${index}`;
   useEffect(() => { if (open) input.current?.parentElement?.querySelector(`[id="${optionId(selection)}"]`)?.scrollIntoView({ block: 'nearest' }); }, [open, selection, items]);
-  // A member, the lead included, leaves the "@…" word out of the words and becomes a mark; a fourth is none.
+  // A member, the lead included, leaves the "@…" word out of the words and becomes a mark, however many are marked already.
   const complete = (item: MentionItem) => {
     if (!token) return;
-    if (item.kind === 'member' && full) return;
     const next = item.kind === 'file' ? insertMention(draft, token, item.file) : withoutMention(draft, token);
     setFolder(item.kind === 'file' && item.file.kind === 'dir' ? { projectId, start: token.start, prefix: item.file.path + '/' } : null);
     if (item.kind === 'member') onTargets([...targets, mentionTarget(item)]);
@@ -159,5 +155,5 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
     return false;
   };
   // addressed: whether the lead is marked, and the marked roles main's room takes (it refuses the lead's seat).
-  return { open, items, files, full, loading, searchesFiles, query, selection, listId, optionId, complete, keys, trackCaret, addressed: splitTargets(targets) };
+  return { open, items, files, loading, searchesFiles, query, selection, listId, optionId, complete, keys, trackCaret, addressed: splitTargets(targets) };
 }

@@ -131,3 +131,41 @@ test('a seat with an older running role and newer completed role uses the runnin
   assert.equal(api.sent.length, 1);
   assert.equal(api.launched.length, 0);
 });
+
+test('delivers a single message to more than three targets while rejecting empty or malformed targets', async () => {
+  const team = [
+    ...roles,
+    { id: 'backend', name: '后端', agent: 'codex', model: 'gpt-backend' },
+    { id: 'frontend', name: '前端', agent: 'claude', model: 'claude-frontend' },
+    { id: 'qa', name: '测试', agent: 'codex', model: 'gpt-qa' },
+  ];
+  const runs = [
+    { id: runId, seat: 'review', state: 'running', startedAt: 10 },
+    { id: 'run-backend', seat: 'backend', state: 'waiting', startedAt: 20 },
+  ];
+  const launched = [];
+  const api = setup(runs, {
+    scope: async () => ({ project: { id: 'project' }, terminalId: 'pane', segmentId: 'segment', roles: team, leadSeat: 'lead', runs }),
+    launch: async (room, role, options) => { launched.push({ role, options }); return { runId: `started-${role.id}` }; },
+  });
+  const targets = [{ seat: 'review' }, { seat: 'docs' }, { runId: 'run-backend' }, { seat: 'frontend' }, { seat: 'qa' }];
+  const result = await api.send('project', 'pane', { text: '同步进度', targets });
+  assert.deepEqual(api.stored[0].targets, targets);
+  assert.deepEqual(result.deliveries.map(item => [item.status, item.runId]), [
+    ['delivered', runId],
+    ['started', 'started-docs'],
+    ['delivered', 'run-backend'],
+    ['started', 'started-frontend'],
+    ['started', 'started-qa'],
+  ]);
+  assert.equal(api.sent.length, 2);
+  assert.deepEqual(launched.map(item => item.role.id), ['docs', 'frontend', 'qa']);
+
+  const invalid = [undefined, null, 'review', [], [null], [{}], [{ seat: '' }], [{ seat: 'bad target!' }], [{ seat: 'review', runId }], [{ other: 'review' }]];
+  for (const badTargets of invalid) {
+    await assert.rejects(api.send('project', 'pane', { text: '同步进度', targets: badTargets }), /请至少选择 1 个角色/);
+  }
+  assert.equal(api.stored.length, 1);
+  assert.equal(api.sent.length, 2);
+  assert.equal(launched.length, 3);
+});

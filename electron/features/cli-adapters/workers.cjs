@@ -307,7 +307,7 @@ function workerRules(rules) {
       ]),
       ...(rules.answer ? [rules.answer] : []),
       'Call finish_role. Give the lead the full answer as final text if the tool is unavailable.',
-      `Report ${readOnly ? 'what you found, with the evidence (file:line)' : 'what you changed'}, what you ran with its result, and what stays unverified.`,
+      `Report ${readOnly ? 'what you found' : 'what you changed'}, what you ran with its result, and what stays unverified.`,
       'Write your messages and report in the language the task is written in; code, identifiers and comments follow the project\'s convention.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');
   };

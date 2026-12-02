@@ -122,7 +122,6 @@ export type CliScreen = {
   // number of the option that trusts it. null for every other choice.
   folderTrust?(choice: ScreenChoice): { folder: string; accept: number } | null;
   pasteSummary?(text: string): boolean;
-  removeImage?(text: string, index: number, rows: number): { keys: string; labels: string[] } | null;
   signIn?(rows: string[], width?: number): SignInScreen | null;
   styledInput?: {
     range(rows: string[], wrapped: (row: number) => boolean): { first: number; end: number; prefix: number } | null;

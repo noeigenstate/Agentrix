@@ -1424,6 +1424,15 @@ test('frozen role groups retain a row name and put off-team calls last after ter
   assert.equal(seatsLib.routeVerdict(rows[0], { current: { 'x-ui': { model: 'opus' } } }), 'unknown');
 });
 
+test('the concept artist has its own palette mark and a custom role keeps the person', () => {
+  const filename = path.join(__dirname, '../src/shared/routing-role-icons.ts'), mod = new Module(filename, module);
+  mod.filename = filename;
+  mod.require = name => name === '@phosphor-icons/react' ? new Proxy({}, { get: (target, icon) => icon }) : require(name);
+  mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, filename);
+  assert.equal(mod.exports.roleIconOf('concept-art'), 'Palette');
+  assert.equal(mod.exports.roleIconOf('x-custom'), 'User');
+});
+
 test('the first project file is an explicit save with a null base and frozen choices survive a watch event', async t => {
   const info = seatsInfo({
     routing: source({ layer: 'template', state: 'absent', digest: null }),

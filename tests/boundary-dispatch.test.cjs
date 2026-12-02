@@ -6,7 +6,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { builtinModules } = require('node:module');
-const { briefOf, runtimeFiles, dispatchCompanions } = require('../integration/dispatch.cjs');
+const { briefOf, runtimeFiles, dispatchCompanions, REPORT_RULES_SECTION } = require('../integration/dispatch.cjs');
+const { REPORT_RULE } = require('../electron/features/agents/role-definition.cjs');
 const { frontMatter } = require('../electron/shared/front-matter.cjs');
 const { readKeyValue } = require('../electron/features/agents/dispatch-events.cjs');
 
@@ -31,9 +32,12 @@ test('local and SSH layouts give both providers the shipped plain replies body i
   const task = Buffer.from('用户的任务。');
   assert.deepEqual(JSON.parse(JSON.stringify(remote.runtimeFiles())), carried);
   assert.deepEqual(remote.openDispatchMemory(cwd, { env: { AGENTRIX_REMOTE_ROLE_TOOLS: '1' } }), { available: false, reason: 'ssh_memory_on_desktop' });
-  for (const render of [briefOf, remote.briefOf]) for (const agent of ['claude', 'codex']) for (const small of [false, true]) {
+  for (const render of [briefOf, remote.briefOf]) for (const agent of ['claude', 'codex', 'agy']) for (const small of [false, true]) {
     const [rules, prompt] = render({ agent, cwd, allow: [], small }, task).toString('utf8').split('\n\n# Task\n\n');
     assert.equal(prompt, task.toString('utf8'));
+    assert.ok(rules.includes(`\n\n${REPORT_RULES_SECTION}\n\n${body}`));
+    assert.equal(rules.split(REPORT_RULES_SECTION).length, 2);
+    assert.ok(rules.includes(REPORT_RULE.en) && rules.includes(REPORT_RULE.zh));
     assert.ok(rules.endsWith(`\n\n${body}`));
     assert.equal(rules.split(body).length, 2);
     assert.match(rules, /# Standing rules/);
@@ -155,9 +159,10 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   assert.equal(carried['shared/stdio-rpc.cjs'], read('electron/shared/stdio-rpc.cjs'));
   assert.equal(carried['features/agy-acp/index.cjs'], read('electron/features/agy-acp/index.cjs'));
   assert.equal(carried['features/agy-acp/usage-reader.cjs'], read('electron/features/agy-acp/usage-reader.cjs'));
+  assert.equal(carried['features/agents/role-definition.cjs'], read('electron/features/agents/role-definition.cjs'));
   assert.ok(count <= limit('DISPATCH_MODULE_COUNT') * 0.75, `${count} runtime modules leave under 25% of DISPATCH_MODULE_COUNT`);
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
-  assert.ok(count === 57, `SSH carries ${count} runtime modules; expected 57`);
+  assert.ok(count === 58, `SSH carries ${count} runtime modules; expected 58`);
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);

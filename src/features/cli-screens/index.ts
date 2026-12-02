@@ -42,17 +42,6 @@ export function cliDialogShown(agent: ScreenAgent, rows: string[], screen: Agent
   return screenOf(agent)?.otherDialog?.(rows) ?? false;
 }
 
-export function canRemoveScreenImage(agent: ScreenAgent, version?: string) {
-  const manifest = adapterOf(agent)?.manifest;
-  if (!manifest || !version) return false;
-  const result = support(manifest, 'screenImageRemoval', version);
-  return result.ok && !('unverified' in result && result.unverified);
-}
-
-export function imageRemoval(agent: ScreenAgent, text: string, index: number, rows: number, version?: string) {
-  return canRemoveScreenImage(agent, version) ? screenOf(agent)?.removeImage?.(text, index, rows) ?? null : null;
-}
-
 export function isPasteSummary(text: string, agent?: ScreenAgent) {
   const summary = withoutImageLabels(text).trim();
   return agent ? !!screenOf(agent)?.pasteSummary?.(summary) : screenAgents.some(kind => screenOf(kind)?.pasteSummary?.(summary));

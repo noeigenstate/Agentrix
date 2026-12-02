@@ -266,18 +266,31 @@ try {
   }, 'the stand-in Claude Code draws its live input before image paste');
   await closeLiveTerminal(page, project.id);
   const receivedKeys = async () => { try { return (await fs.readFile(path.join(project.path, 'key-receipt.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return []; } };
-  // Claude Code on Windows takes a picture from the clipboard on Alt+V.
-  const pasteKeys = async () => (await receivedKeys()).filter(key => key.key === 'V' && key.modifiers === 'Alt').length;
-  const pasteKeysBefore = await pasteKeys();
-  // Even this undecodable thumbnail is announced as pending and forwarded as the paste key. The fixture never acknowledges
-  // an image chip; reading-ui tests cover refusing Send until the CLI does, without touching the system clipboard.
+  const typed = async () => (await receivedKeys()).map(key => String.fromCharCode(key.character)).join('');
+  // A pasted picture, even this undecodable one, waits in Agentrix's box as a saved file: the paste sends Claude Code no key.
+  const keysBeforePaste = (await receivedKeys()).length;
   await reading.locator('textarea').evaluate(node => {
     const data = new DataTransfer(); data.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }));
     node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
   });
-  await reading.locator('.reading-attachments').waitFor();
-  assert.ok((await reading.locator('.reading-attachments').innerText()).includes('已附加 1 张图片'));
-  await waitFor(async () => await pasteKeys() > pasteKeysBefore, 'the stand-in Claude Code receives the image paste key');
+  const attachments = reading.locator('.reading-attachments');
+  await attachments.waitFor();
+  assert.ok((await attachments.innerText()).includes('已附加 1 张图片'));
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal((await receivedKeys()).length, keysBeforePaste, 'pasting a picture sends Claude Code no key');
+  // Send pastes the saved file's path into Claude Code. The stand-in never shows it as an attachment, so the send stops
+  // short: the picture stays in the box, the owner is told, and × then removes it without a key.
+  const typedBeforeSend = (await typed()).length;
+  await reading.getByRole('button', { name: '发送', exact: true }).click();
+  await waitFor(async () => /\.png/.test((await typed()).slice(typedBeforeSend)), 'Send pastes the picture path into the stand-in Claude Code');
+  const notSent = page.locator('.error-toast');
+  await waitFor(async () => (await notSent.count()) > 0 && (await notSent.innerText()).includes('图片没有交给'), 'an unconfirmed picture send keeps the picture');
+  await notSent.getByRole('button', { name: '关闭提示', exact: true }).click();
+  assert.ok((await attachments.innerText()).includes('已附加 1 张图片'), 'the picture waits for the next send');
+  const keysBeforeRemove = (await receivedKeys()).length;
+  await attachments.getByRole('button', { name: '移除这张图片', exact: true }).click();
+  await waitFor(async () => !await attachments.count(), '× removes the picture from the box');
+  assert.equal((await receivedKeys()).length, keysBeforeRemove, 'removing a picture sends Claude Code no key');
   await showLiveTerminal(page, project.id);
   await closeLiveTerminal(page, project.id); assert.ok(await reading.isVisible(), 'the conversation stays under the popup');
   // Each count Claude Code writes updates the figures.

@@ -77,14 +77,16 @@ export function UserImages({ images, numbers, onRemove }: { images: readonly str
 // step in hand to finish; one the agent never took, even after it was sent again, says so and offers to send it once
 // more or drop it. sendNow: the waiting message the owner may send at once by stopping the reply in hand (an agent that
 // cannot read a message mid-turn); the stop is only ever the owner's click.
-// lead: the lead's name, so a message the owner marked for it shows its mark as the box did.
+// lead: the lead's name, so a message the owner marked for it shows its mark as the box did. onOpenTerminal: the terminal
+// popup, where the owner checks a message whose pictures may or may not have arrived.
 // A view draws each one as an insert of the conversation (key pending:<id>, keep: true): placed by the time it was sent among the room's items, so one sent
 // while the lead worked stays above what came after it, and never left with the earlier pages, since it may still need the owner.
 export function PendingPromptEntries({ prompts, queued = () => false, queuedNote, unconfirmedNote, undelivered = () => false,
-  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, lead }: {
+  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead }: {
   prompts: readonly PendingPrompt[]; queued?: (prompt: PendingPrompt) => boolean; queuedNote?: string; unconfirmedNote?: string; lead?: string | null;
   resendBlocked?: boolean; sendNow?: (prompt: PendingPrompt) => boolean; onSendNow?: (prompt: PendingPrompt) => void;
   undelivered?: (prompt: PendingPrompt) => boolean; onResend?: (prompt: PendingPrompt) => void; onDiscard?: (prompt: PendingPrompt) => void;
+  onOpenTerminal?: () => void;
 }) {
   return prompts.map(prompt => {
     const lost = undelivered(prompt), waiting = queued(prompt);
@@ -97,6 +99,7 @@ export function PendingPromptEntries({ prompts, queued = () => false, queuedNote
         ? t('图片是否送达尚未确认。请先在终端中检查对话，再决定是否重新发送。') : unconfirmedNote ?? t('未送达：助手没有收到这条消息')}</small>
         {!prompt.imageCount && <button type="button" className="text-button" disabled={prompt.undelivered && resendBlocked}
           onClick={() => onResend?.(prompt)}>{t('重新发送')}</button>}
+        {!!prompt.imageCount && !prompt.undelivered && onOpenTerminal && <button type="button" className="text-button" onClick={onOpenTerminal}>{t('打开终端小窗')}</button>}
         <button type="button" className="text-button" onClick={() => onDiscard?.(prompt)}>{t(prompt.undelivered ? '丢弃' : '移除')}</button></div>}
     </div></TimelineStep>;
   });

@@ -4,7 +4,7 @@ Reads CLI terminal rows, including input, activity, dialogs and routing picker r
 Wire new facets into the screen registry. A minimal facet supplies input, working and atPrompt.
 Keep provider-name branches, including regex workarounds for the branch guard, in the provider facets.
 Screen reading tries versions above the captured range and falls back to the terminal below it.
-Deleting a picture requires the version observed in the PTY and only uses the recorded release's key sequence.
+No picture is edited through the CLI's input: the reading view holds pictures until Send.
 
 ## Owns
 

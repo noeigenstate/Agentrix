@@ -38,7 +38,7 @@
           "检索官方文档与权威资料，横向比较可行方案的成本、风险和兼容性",
           "整理带明确出处的对比结论、推荐倾向和待验证假设"
         ],
-        "output": "## 核心结论与推荐倾向\n用两三句话直给关键答案与前提条件。\n\n## 方案对比\n按成本、风险、兼容性和效果横向比较各备选方案。\n\n## 事实依据与出处\n逐条附代码位置、官方文档或资料来源。\n\n## 待确认项与限制\n列出尚未证实的假设或需实验验证的点。",
+        "output": "先说核心结论、推荐选项和前提条件，再横向比较各备选方案的成本、风险和效果，列出尚未证实的假设或限制；具体定位细节和资料链接写进交回工具的发现字段。",
         "tools": {
           "write": "none",
           "commands": false
@@ -83,7 +83,7 @@
           "Consult official docs and sources to compare cost, risk, and compatibility",
           "Deliver cited findings, option trade-offs, recommendation, and open assumptions"
         ],
-        "output": "## Key Findings & Recommendation\nSummarize the main answer and its conditions.\n\n## Option Comparison\nCompare alternatives on cost, risk, compatibility, and impact.\n\n## Evidence & Sources\nCite exact file locations, official docs, or references.\n\n## Open Questions & Limits\nList unverified assumptions or items needing experiments.",
+        "output": "Lead with the main answer, recommended option, and conditions, compare alternatives on cost, risk, and impact, and list open assumptions or limits; put file locations and source links in finish_role.findings.",
         "tools": {
           "write": "none",
           "commands": false
@@ -142,7 +142,7 @@
           "在允许范围内实现窗口、系统集成或打包更新改动并补充相关测试",
           "在隔离条件下运行类型检查与桌面自动化验证，如实记录未测平台"
         ],
-        "output": "## 桌面端改动摘要\n说明窗口、进程通信、系统集成或打包更新调整。\n\n## 修改的文件\n逐个列出改动的主进程、预加载或打包配置文件。\n\n## 平台与检查结果\n列出执行的测试、打包检查及覆盖的平台条件。\n\n## 风险与未测平台\n说明未在本地实测的系统版本或权限场景。",
+        "output": "说清桌面窗口、系统集成或打包更新改了什么及现在效果，跑了什么检查及覆盖的平台，以及未测平台或不能改的原因。",
         "tools": {
           "write": "scoped",
           "commands": true
@@ -192,7 +192,7 @@
           "Implement scoped window, OS integration, or updater changes with tests",
           "Run isolated type checks and automated tests, noting untested OS platforms"
         ],
-        "output": "## Desktop Changes\nSummarize window, IPC, OS integration, or packaging updates.\n\n## Changed Files\nList modified main-process, preload, and packaging files.\n\n## Checks & Platform Coverage\nReport tests, packaging checks, and OS conditions verified.\n\n## Risks & Unverified OS\nNote untested OS versions, permissions, or updater paths.",
+        "output": "State what desktop window, OS integration, or update behavior changed, which checks and OS platforms passed, and any untested OS or blocked part with reasons.",
         "tools": {
           "write": "scoped",
           "commands": true
@@ -248,7 +248,7 @@
           "在允许范围内编写正向迁移、回滚步骤与高效查询，并保持历史迁移不变",
           "在隔离数据库验证正向迁移、回滚与查询计划，整理交接说明"
         ],
-        "output": "## 数据结构与查询改动\n说明表结构、索引、查询或迁移的核心变化。\n\n## 迁移与回滚步骤\n列出正向迁移文件、存量数据兼容策略和回滚方案。\n\n## 验证与查询表现\n列出在隔离库上跑通的迁移测试与查询计划核对。\n\n## 下游接入注意\n说明后端需配合更新的字段、约束或索引依赖。",
+        "output": "说清数据结构、迁移和查询改了什么，存量数据怎么兼容和回滚，隔离库迁移与查询检查过没过；具体迁移细节和下游注意写进交回工具的发现字段。",
         "tools": {
           "write": "scoped",
           "commands": true
@@ -295,7 +295,7 @@
           "Write scoped forward migrations, rollback steps, and indexed queries",
           "Test forward/rollback runs and query plans on an isolated DB and report"
         ],
-        "output": "## Schema & Query Changes\nSummarize table, index, query, and migration updates.\n\n## Migration & Rollback\nList migration files, legacy-data compatibility, and rollback steps.\n\n## Verification & Plans\nReport isolated migration tests and query plan checks.\n\n## Downstream Notes\nFlag schema fields, constraints, or query changes Backend needs.",
+        "output": "State what schema, migration, or query behavior changed, how legacy data stays compatible and rolls back, and whether isolated tests passed; put exact schema and migration details in finish_role.findings.",
         "tools": {
           "write": "scoped",
           "commands": true
@@ -351,7 +351,7 @@
           "在允许范围内实现提示词、模型接入、结构化输出校验与失败降级逻辑",
           "运行改动后评测并对比质量、延迟与令牌成本，整理评测报告交接"
         ],
-        "output": "## 提示词与接入改动\n说明修改的提示词、模型配置、结构化解析与降级逻辑。\n\n## 评测设计与结果对比\n列出样本集、指标口径及改动前后的量化对照。\n\n## 延迟与成本评估\n估算平均与峰值令牌消耗、响应耗时和费用变化。\n\n## 风险与边界\n列出已知失败模式和仍需人工或下游兜底的场景。",
+        "output": "说清提示词或模型接入改了什么，改动前后的评测质量、耗时和成本对比数字，以及已知失败场景和兜底方式。",
         "tools": {
           "write": "scoped",
           "commands": true
@@ -398,7 +398,7 @@
           "Implement scoped prompt, model integration, schema validation, and fallbacks",
           "Re-run evals, compare quality, latency, and token cost, and deliver the report"
         ],
-        "output": "## Prompt & Integration Changes\nSummarize prompt, model config, parsing, and fallback updates.\n\n## Evaluation Comparison\nState dataset, metrics, and before/after quantitative results.\n\n## Latency & Cost\nReport typical and peak token usage, latency, and cost impact.\n\n## Known Limits\nList remaining failure modes and guardrails needed downstream.",
+        "output": "State what prompt or model integration changed, before/after evaluation quality, latency, and cost numbers, and known failure modes with fallbacks.",
         "tools": {
           "write": "scoped",
           "commands": true
@@ -452,7 +452,7 @@
           "按项目文档结构和直白用词编写或更新指南、说明与变更记录",
           "通读检查术语一致性、链接有效性及敏感信息脱敏后整理交付报告"
         ],
-        "output": "## 文档改动摘要\n说明新增或更新的说明内容及面向读者。\n\n## 修改的文档文件\n逐个列出改动的文档路径与核心章节变化。\n\n## 核对依据\n注明每处说明对应的源码、配置或交接记录来源。\n\n## 待确认口径\n列出代码与既有文案不一致、需产品拍板之处。",
+        "output": "说清新增或更新了哪部分面向用户的说明及核对结果；如有代码与旧文案不一致需要拍板的地方，直接列出。",
         "tools": {
           "write": "scoped",
           "commands": false
@@ -497,7 +497,7 @@
           "Write or update scoped guides and changelogs in plain, consistent language",
           "Check terminology, links, and redaction of personal data before reporting"
         ],
-        "output": "## Documentation Summary\nState what docs were added or updated and for which audience.\n\n## Changed Doc Files\nList edited doc paths and updated sections.\n\n## Verified Sources\nCite code files, configs, or handoff notes backing each update.\n\n## Terms to Confirm\nFlag wording or behavior mismatches needing Product sign-off.",
+        "output": "State which user-facing documentation was added or updated and what was verified; list any wording or behavior mismatch needing a decision.",
         "tools": {
           "write": "scoped",
           "commands": false
@@ -549,7 +549,7 @@
           "验证纯键盘操作路径、焦点顺序、弹窗焦点锁定与返回焦点行为",
           "按影响程度汇总带页面位置的无障碍缺陷、具体整改建议和未测限制"
         ],
-        "output": "## 无障碍结论\n给出“达标 / 存在阻断问题 / 需优化”判定。\n\n## 阻断与主要问题\n按影响程度列出页面位置、键盘/读屏/对比度问题与整改方向。\n\n## 核查维度汇总\n分别记录键盘导航、焦点管理、语义标签和对比度检查结果。\n\n## 未测项与限制\n说明未实际使用读屏软件或受限未能验证的场景。",
+        "output": "先说无障碍核查是否达标，汇总键盘导航、焦点顺序、读屏语义和对比度的检查结果；有问题按影响程度写清现象、原因和整改方向，并说明未测场景。",
         "tools": {
           "write": "none",
           "commands": true
@@ -592,7 +592,7 @@
           "Check keyboard-only flows, tab order, dialog focus traps, and focus return",
           "Report impact-ranked findings with exact locations, fix guidance, and limits"
         ],
-        "output": "## Accessibility Verdict\nState Pass, Blocking Issues, or Needs Polish.\n\n## Findings by Impact\nList UI location, keyboard/contrast/SR issue, and fix guidance.\n\n## Dimension Checklist\nSummarize keyboard, focus order, semantics, and contrast results.\n\n## Unverified & Limits\nNote screen-reader or live-environment checks not performed.",
+        "output": "Lead with whether accessibility passed, summarize keyboard, focus order, screen-reader, and contrast checks, list issues by impact with symptom, cause, and fix direction, and note untested scenarios.",
         "tools": {
           "write": "none",
           "commands": true

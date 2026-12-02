@@ -276,7 +276,7 @@ function createRouter({
       limits[agent] = retainLimits(limits[agent], event.payload); projectLimits.set(spec.projectId, limits);
       if (spec.kind !== 'ssh') agents[agent].limits = limits[agent];
     }
-    if (event.type === 'limits.updated' || event.type === 'usage.updated') reconcile();
+    if (!event.replay && (event.type === 'limits.updated' || event.type === 'usage.updated')) reconcile();
     if (event.type === 'input.receipt') {
       record.inputs.set(event.payload.clientMessageId, event.payload.status);
       if (event.payload.status === 'rejected') clearPendingInternal(record, event.payload.clientMessageId);
@@ -337,13 +337,17 @@ function createRouter({
       const spec = { ...resolved, agent, runtimeSessionId: randomUUID(), ...(resume ? initialReplayPatch(resolved, nativePolicy) : {}) };
       if (sessionId && spec.providerSessionId !== sessionId) {
         const rows = await history(id, { agent, list: true });
-        if (!rows.some(row => row.id === sessionId)) throw new Error(nativePolicy.missingResume);
+        const matched = rows.find(row => row.id === sessionId);
+        if (!matched) throw new Error(nativePolicy.missingResume);
         resolveSpec(id, agent, false, true);
         spec.providerSessionId = sessionId;
+        if (Number.isSafeInteger(matched.at) && matched.at >= 0) spec.historyAt = matched.at;
         if (nativePolicy.rememberModelOptions) Object.assign(spec, resolved.launchModelOptions);
       }
       if (resume && !spec.providerSessionId) {
-        spec.providerSessionId = (await history(id, { agent }))?.[agent]?.id || null;
+        const latest = (await history(id, { agent }))?.[agent] || null;
+        spec.providerSessionId = latest?.id || null;
+        if (Number.isSafeInteger(latest?.at) && latest.at >= 0) spec.historyAt = latest.at;
         resolveSpec(id, agent, false, true);
         if (!spec.providerSessionId) {
           if (nativePolicy.missingResume && (launch?.resume || nativePolicy.historyList)) throw new Error(nativePolicy.missingResume);

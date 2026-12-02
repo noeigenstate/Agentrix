@@ -7,6 +7,7 @@ const { cleanConfig, resolveTeam, validateTeam } = require('./team-roles.cjs');
 
 const ROUTING_PATH = '.agentrix/routing.json';
 const MAX_BYTES = 512 * 1024;
+const MAX_TRUST_BY_PATH = 256;
 const FORMAT = 'agentrix-routing';
 const hash = (...parts) => {
   const digest = createHash('sha256');
@@ -244,16 +245,60 @@ function reviewFile(file, reason, team, previous, catalog) {
   return { digest, reason, config, changes, roleChanges, flags, ignored };
 }
 
+function canonicalPath(dir) {
+  if (typeof dir !== 'string' || !dir.trim()) return null;
+  let resolved;
+  try { resolved = fs.realpathSync.native(dir); }
+  catch { resolved = path.resolve(dir); }
+  const normalized = path.resolve(resolved);
+  return process.platform === 'win32' ? normalized.replace(/\\/g, '/').toLowerCase() : normalized;
+}
+
+const isPathTrustRecord = record => !!record && typeof record === 'object' && !Array.isArray(record) && typeof record.digest === 'string' && record.digest.length > 0;
+
+function lookupPathTrust(stored, projectPath) {
+  const map = stored?.trustByPath;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+  const key = canonicalPath(projectPath);
+  if (!key || !Object.hasOwn(map, key)) return null;
+  return isPathTrustRecord(map[key]) ? map[key] : null;
+}
+
+function recordPathTrust(existing, projectPath, digest, acceptedAt, limit = MAX_TRUST_BY_PATH) {
+  const key = canonicalPath(projectPath);
+  if (!key || typeof digest !== 'string' || !digest) return existing;
+  const entries = [];
+  if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+    for (const [entryKey, record] of Object.entries(existing)) {
+      if (entryKey === key || !isPathTrustRecord(record)) continue;
+      entries.push([entryKey, { digest: record.digest, acceptedAt: Number.isFinite(record.acceptedAt) ? record.acceptedAt : 0 }]);
+    }
+  }
+  entries.push([key, { digest, acceptedAt: Number.isFinite(acceptedAt) ? acceptedAt : 0 }]);
+  if (entries.length > limit) {
+    const ranked = entries.map((entry, index) => ({ entry, index }))
+      .sort((a, b) => (b.entry[1].acceptedAt - a.entry[1].acceptedAt) || (b.index - a.index))
+      .slice(0, limit)
+      .sort((a, b) => a.index - b.index);
+    return Object.fromEntries(ranked.map(item => item.entry));
+  }
+  return Object.fromEntries(entries);
+}
+
 function routingState(project, file, stored, seen = false, acceptedConfig) {
   const id = project?.id, remote = project?.kind === 'ssh';
   const local = id && Object.hasOwn(stored.local || {}, id) ? stored.local[id] : null;
   const trust = id && Object.hasOwn(stored.trust || {}, id) ? stored.trust[id] : null;
+  const pathTrust = !remote && !trust ? lookupPathTrust(stored, project?.path) : null;
   const source = { layer: local ? 'local' : 'template', state: 'absent', remote, path: project && !remote ? ROUTING_PATH : null, digest: file.digest, actions: [] };
   if (!file.digest) {
     if (!remote && (trust || seen)) source.notice = 'file-deleted';
     return { source, config: local };
   }
   if (file.config && trust?.digest === file.digest && isDeepStrictEqual(file.config, acceptedConfig === undefined ? trust.config : acceptedConfig)) {
+    return { source: { ...source, layer: 'file', state: 'trusted' }, config: file.config };
+  }
+  if (file.config && pathTrust?.digest === file.digest) {
     return { source: { ...source, layer: 'file', state: 'trusted' }, config: file.config };
   }
   const rejected = trust?.rejected === file.digest;
@@ -264,7 +309,7 @@ function routingState(project, file, stored, seen = false, acceptedConfig) {
   if (!rejected) source.actions.push('keep');
   if (!['link', 'not-file'].includes(file.error?.code)) source.actions.push('overwrite');
   if (trust?.config) source.layer = 'accepted';
-  return { source, config: trust?.config ?? local, reason: trust?.digest || trust?.rejected ? 'changed' : 'new-on-machine' };
+  return { source, config: trust?.config ?? local, reason: trust?.digest || trust?.rejected || pathTrust?.digest ? 'changed' : 'new-on-machine' };
 }
 
-module.exports = { MAX_BYTES, ROUTING_PATH, readRouting, writeRouting, routingState, reviewFile, routingWatch };
+module.exports = { MAX_BYTES, MAX_TRUST_BY_PATH, ROUTING_PATH, canonicalPath, lookupPathTrust, recordPathTrust, readRouting, writeRouting, routingState, reviewFile, routingWatch };

@@ -998,6 +998,8 @@ test('the native view draws the room once at the top of its scroll, before its o
     assert.equal(first.props.children, rooms[0]);
     assert.deepEqual([rooms[0].props.scroller, rooms[0].props.terminalId], [scroll.props.ref, 't1']);
     assert.ok(second.props.value.frame, 'the conversation, with its decorations, comes after it');
+    assert.deepEqual([rooms[0].props.held, second.props.value.hasEarlier], [false, false], 'an idle session shown whole lets the room come');
+    assert.equal(typeof rooms[0].props.autoLoad, 'boolean', 'the room pages by itself only as the view says');
     assert.equal(all.filter(node => node.props?.onInserts).length, 1, 'the room’s live items come from one source, loaded apart');
     assert.deepEqual(view.feed().inserts, [], 'the conversation takes them as its inserts');
   } finally { view.done(); }
@@ -1485,7 +1487,7 @@ test('@总指挥 in the native box: alone it goes the lead’s way and never to 
 });
 
 // The team list beside the conversation (agentrix:room-mention) marks members in its own project's box only; the words stay and nothing is sent.
-test('the team list marks a member in the native box of its own project: add, toggle, three at most, clear shows the newest; the words stay', async () => {
+test('the team list marks a member in the native box of its own project: add, toggle, any number, clear shows the newest; the words stay', async () => {
   const sends = [], talks = [], team = [...TEAM, member('review', '审查'), member('test', '测试')];
   const view = sessionView(ev => [ev('session.state', { state: 'running', reason: null })], { send: async (...args) => { sends.push(args); return { ok: true, value: {} }; } },
     { room: { members: async () => ({ ok: true, value: team }), send: async (...args) => { talks.push(args); return delivered('backend'); } } });
@@ -1506,10 +1508,11 @@ test('the team list marks a member in the native box of its own project: add, to
     assert.deepEqual(marks(), ['backend'], 'and toggled away');
     for (const seat of ['frontend', 'review']) await ask({ projectId: 'p1', action: 'toggle', seat });
     await ask({ projectId: 'p1', action: 'add', seat: 'test' });
-    assert.deepEqual(marks(), ['backend', 'frontend', 'review'], 'three at most');
-    assert.match(view.find(node => node.props?.role === 'alert').props.children, /一条消息最多 @ 3 个角色/);
+    await ask({ projectId: 'p1', action: 'add', seat: 'lead' });
+    assert.deepEqual(marks(), ['backend', 'frontend', 'review', 'test', 'lead'], 'a fourth and a fifth are marked: the whole team');
+    assert.equal(view.find(node => node.props?.role === 'alert'), undefined, 'no limit is reported');
     await ask({ projectId: 'p1', action: 'toggle', seat: 'frontend' });
-    assert.deepEqual(marks(), ['backend', 'review'], 'toggle takes a marked member away');
+    assert.deepEqual(marks(), ['backend', 'review', 'test', 'lead'], 'toggle takes a marked member away');
     const before = view.toBottom.length;
     await ask({ projectId: 'p1', action: 'clear' });
     assert.deepEqual([marks(), view.box().props.value, view.toBottom.length > before], [[], 'half a thought', true], 'clear drops every mark and shows the newest');
