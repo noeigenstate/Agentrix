@@ -48,12 +48,14 @@ export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean; to?: r
 export const RoomTo = ({ names }: { names: readonly string[] }) => names.length ? <span className="reading-room-to">
   {names.map((name, index) => <Fragment key={index}>{index > 0 && ' '}<span className="reading-room-mark">@{name}</span></Fragment>)}</span> : null;
 const showable = (src: string) => !!src && src !== omittedPicture && src !== unavailablePicture;
-// to: whom a message to the room went to; lead: the lead's name, whose mark the owner's words to it begin with ("@总指挥 帮我看下"). Both are drawn
-// as marks at the start of the words, under the quote; a message of pictures alone shows its marks on a line of their own.
-export function UserMessage({ text, images, imagesOmitted = false, rendered = false, to = [], lead }: {
-  text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean; to?: readonly string[]; lead?: string | null;
+// to: whom a message to the room went to; lead: the lead's name, whose mark the owner's words to it begin with ("@总指挥 帮我看下"), followed by the
+// marks of the members (members: the team's names) the same message went to ("@总指挥 @测试 帮我看下"). All are drawn as marks at the start of the
+// words, under the quote; a message of pictures alone shows its marks on a line of their own.
+export function UserMessage({ text, images, imagesOmitted = false, rendered = false, to = [], lead, members }: {
+  text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean; to?: readonly string[]; lead?: string | null; members?: readonly string[];
 }) {
-  const { quote, rest } = splitQuote(text), shown = withPictures(rest, images), marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead);
+  const { quote, rest } = splitQuote(text), shown = withPictures(rest, images);
+  const marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead, members);
   const names = [...marked.names, ...to.filter(name => !marked.names.includes(name))], words = marked.rest;
   const marks = names.length > 0 && <><RoomTo names={names} />{words && ' '}</>;
   return <>{quote && <blockquote className="reading-user-quote"><Markdown text={quote} /></blockquote>}
@@ -82,8 +84,9 @@ export function UserImages({ images, numbers, onRemove }: { images: readonly str
 // A view draws each one as an insert of the conversation (key pending:<id>, keep: true): placed by the time it was sent among the room's items, so one sent
 // while the lead worked stays above what came after it, and never left with the earlier pages, since it may still need the owner.
 export function PendingPromptEntries({ prompts, queued = () => false, queuedNote, unconfirmedNote, undelivered = () => false,
-  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead }: {
+  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead, members }: {
   prompts: readonly PendingPrompt[]; queued?: (prompt: PendingPrompt) => boolean; queuedNote?: string; unconfirmedNote?: string; lead?: string | null;
+  members?: readonly string[];
   resendBlocked?: boolean; sendNow?: (prompt: PendingPrompt) => boolean; onSendNow?: (prompt: PendingPrompt) => void;
   undelivered?: (prompt: PendingPrompt) => boolean; onResend?: (prompt: PendingPrompt) => void; onDiscard?: (prompt: PendingPrompt) => void;
   onOpenTerminal?: () => void;
@@ -91,7 +94,7 @@ export function PendingPromptEntries({ prompts, queued = () => false, queuedNote
   return prompts.map(prompt => {
     const lost = undelivered(prompt), waiting = queued(prompt);
     return <TimelineStep key={prompt.id} at={prompt.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className={`reading-user reading-pending${prompt.sending && !waiting ? ' is-sending' : ''}${waiting ? ' is-queued' : ''}${lost ? ' is-undelivered' : ''}`}>
-      <UserMessage text={prompt.text} images={prompt.images} lead={lead} />
+      <UserMessage text={prompt.text} images={prompt.images} lead={lead} members={members} />
       {waiting ? <small role="status">{queuedNote ?? t('正在送达，它会在当前这一步完成后读到')}</small> : prompt.sending && <small role="status">{t('发送中')}</small>}
       {waiting && onSendNow && sendNow(prompt) && <button type="button" className="text-button" onClick={() => onSendNow(prompt)}>{t('打断当前回复并立刻发')}</button>}
       {lost && <div className="reading-undelivered" role="alert"><small>{prompt.undelivered
@@ -110,6 +113,8 @@ const deliveryWords = ({ name, status, reason }: RoomSent['deliveries'][number],
   const words = status === 'failed' && reason ? t('未送达：{reason}', { reason }) : t(DELIVERY_WORDS[status]);
   return named ? `${name} ${words}` : words;
 };
+// The members a message the lead got as well never reached, by name ("测试 未送达：会话无法恢复"): that message has no bubble of its own to say it.
+export const missedWords = (missed: RoomSent['deliveries']) => missed.map(delivery => deliveryWords(delivery, true)).join('；');
 
 // Your messages to team members, as your bubbles with whom they went to (@后端 before the words) and main's receipt for each, in the pending bubbles' own
 // words and colours: sending, then delivered, started or resumed, and in the warning colour with its reason when one never arrived.

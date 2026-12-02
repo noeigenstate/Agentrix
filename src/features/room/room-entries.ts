@@ -23,8 +23,10 @@ type Feed = Extract<RoomPart, { kind: 'feed' }>;
 const verifiedModel = (speaker: RoomAgentSpeaker) => speaker.modelVerified && speaker.model ? speaker.model : null;
 const speakerKey = (speaker: RoomAgentSpeaker, fallback: AgentProvider) => `${speaker.role}|${speaker.seatId ?? ''}|${speaker.agent ?? fallback}`;
 
-// One record as a conversation entry, or null when it holds nothing to read (a record of tool steps only); an owner's message to members names them.
+// One record as a conversation entry, or null when it holds nothing to read (a record of tool steps only) or the lead's conversation holds it (an owner's
+// message the lead got as well, withLead); an owner's message to members names them.
 export function historyEntry(entry: RoomEntry, names?: TargetNames): HistoryEntry | null {
+  if (entry.withLead) return null;
   const text = entry.blocks.flatMap(block => block.kind === 'text' && block.text.trim() ? [block.text] : []).join('\n\n');
   const pictures = entry.blocks.flatMap(block => block.kind === 'images' ? block.items : []);
   const omitted = entry.blocks.some(block => block.kind === 'images' && block.omitted);

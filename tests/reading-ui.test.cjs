@@ -938,6 +938,22 @@ for (const agent of ['claude', 'codex']) {
     assert.deepEqual([talks.length, h.pasted.map(item => item.text)], [2, ['> earlier reply\n\nto the lead']], 'without a mark it goes to the lead as before');
   });
 
+  // One send to the lead and a role is one owner message: the lead's, with both marks; main's room records the role's copy as part of it (withLead),
+  // so this window adds no second bubble of its own, and each of them gets the message once.
+  test(agent + ': one send to the lead and a role is one message: the lead’s, with both marks; the room adds no second bubble and each gets it once', async t => {
+    let mention;
+    const h = workingComposerHarness(t, agent, { './useMentions': { useMentions: options => { mention = options; return { open: false, keys: () => false }; } } });
+    const { roomSent } = require('../src/features/reading/room-mentions.ts'), talks = [], errors = [], person = (seat, name, extra) => ({ seat, name, model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription', ...extra });
+    h.props.onError = message => errors.push(message); h.props.terminal.id = 'room-one-' + agent; h.render();
+    window.agentrix.room = { send: async (...args) => { talks.push(args); return { ok: true, value: { messageId: 'm1', deliveries: [
+      { target: { seat: 'test' }, runId: null, status: 'started' }] } }; } };
+    mention.onTargets([person('lead', '总指挥', { lead: true }), person('test', '测试')]); h.render();
+    h.edit('目前还有遗留问题吗'); h.press('Enter'); await h.tick(0); await h.tick(1000);
+    assert.deepEqual(talks.map(args => args[2]), [{ text: '目前还有遗留问题吗', images: undefined, targets: [{ seat: 'test' }], withLead: true }], 'the role gets it once');
+    assert.deepEqual([...new Set([...h.pasted.map(item => item.text), ...outboxTexts(h)])], ['@总指挥 @测试 目前还有遗留问题吗'], 'the lead gets it once, with both marks');
+    assert.deepEqual([roomSent(h.props.terminal.id), errors], [[], []], 'no second bubble of the owner’s, nothing missed');
+  });
+
   test(agent + ': @总指挥 goes the lead’s own way and never to main’s room; with a role it goes both ways at once', async t => {
     let mention, answer = { ok: true, value: { messageId: 'm2', deliveries: [{ target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' }] } };
     const h = workingComposerHarness(t, agent, { './useMentions': { useMentions: options => { mention = options; return { open: false, keys: () => false }; } } });
@@ -955,10 +971,11 @@ for (const agent of ['claude', 'codex']) {
     answer = { ok: false, error: 'room closed' };
     mention.onTargets([lead, backend]); h.render();
     h.edit('both of you'); h.press('Enter'); await h.tick(0); await h.tick(1000);
-    assert.deepEqual(talks.map(args => args[2]), [{ text: 'both of you', images: undefined, targets: [{ seat: 'backend' }] }], 'the room gets the role, never the lead');
+    assert.deepEqual(talks.map(args => args[2]), [{ text: 'both of you', images: undefined, targets: [{ seat: 'backend' }], withLead: true }],
+      'the room gets the role, never the lead');
     // Typed into the terminal, or waiting in its outbox (Claude's keeps it there until the CLI shows it received).
     assert.deepEqual([[...new Set([...h.pasted.map(item => item.text), ...outboxTexts(h)])], h.node.value, marks(), errors],
-      [['@总指挥 to you', '@总指挥 both of you'], '', [], ['room closed']], 'the lead took it, so nothing comes back to the box; the refusal is said');
+      [['@总指挥 to you', '@总指挥 @后端 both of you'], '', [], ['room closed']], 'the lead took it, so nothing comes back to the box; the refusal is said');
   });
 
   for (const retain of [false, true]) test(`${agent}: a queued message with ${retain ? 'retained' : 'cleared'} CLI input never retries automatically and survives the next idle send`, async t => {

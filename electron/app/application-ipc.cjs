@@ -1,6 +1,7 @@
 const { canLead } = require('../features/cli-adapters/capabilities.mjs');
 const { annotateConversationEntry } = require('../features/agents/owner-mention.mjs');
 const { ownerDecisionsOf, notifyOwnerWaiting } = require('./owner-decisions.cjs');
+const { restartPane } = require('./terminal-lifecycle.cjs');
 
 function registerApplicationIpc(host) {
   const { createIpcAdapter, ipcMain, devUrl, t, report, nativeSessions, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
@@ -195,6 +196,19 @@ function observeOwnerTerminalWrites(listen, sessions, now = Date.now, rememberTe
   });
 }
 
+// A restart interrupts the roles at work under the panes it restarts: the owner confirms once, told how many. With none it
+// just restarts.
+async function confirmProjectRestart({ sessions, AgentCalls, dialog, findProject, t, window }, id, panes) {
+  const callsOf = pane => { const s = sessions.get(pane); return s?.calls || s?.switchPreviousHost?.calls || AgentCalls.forTerminal(sessions, pane); };
+  const count = panes.reduce((sum, pane) => sum + (callsOf(pane)?.openDispatch().count ?? 0), 0);
+  if (!count) return true;
+  const result = await dialog.showMessageBox(window, {
+    type: 'question', title: t('重启当前项目'), message: t('重启“{name}”？', { name: findProject(id).name }),
+    detail: t('有 {count} 个角色正在运行，重启会打断它们。', { count }), buttons: [t('取消'), t('确认重启')], defaultId: 0, cancelId: 0,
+  });
+  return result.response === 1;
+}
+
 function registerAppTerminal(host, { handle, listen }) {
   const { registerTerminalIpc, findProject, sessions, nativeSpecs, startTerminal, claudeConfigDir, writeFileAtomic,
     store, fs, handoffFile, confirmTerminalClose, restorePlans, disposeTerminal, startupErrors, broadcast, scheduleState, applyActivity, pollAfterSubmission, send } = host;
@@ -204,8 +218,8 @@ function registerAppTerminal(host, { handle, listen }) {
     fastSettings: { claudeConfigDir, writeFileAtomic, onQuit: fn => host.app?.once('will-quit', fn),
       report: error => { console.error('Fast settings:', error.message); host.report?.(error); } },
     addTerminal: (id, options) => store.addTerminal(id, options), removeTerminal: id => { store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {}); },
-    confirmTerminalClose, forgetRestorePlan: id => restorePlans.delete(id),
-    disposeTerminal, clearStartupError: id => startupErrors.delete(id), broadcast, getProjectById: id => store.projects.find(p => p.id === id),
+    confirmTerminalClose, confirmProjectRestart: (id, panes) => confirmProjectRestart(host, id, panes), forgetRestorePlan: id => restorePlans.delete(id),
+    disposeTerminal, restartPane: id => restartPane(host, id), clearStartupError: id => startupErrors.delete(id), broadcast, getProjectById: id => store.projects.find(p => p.id === id),
     acknowledgeProject: id => store.acknowledge(id), expectCompletion: id => store.expectCompletion(id), scheduleState, applyActivity, pollAfterSubmission, send,
     getActiveTerminal: () => host.activeTerminal, setActiveTerminal: value => { host.activeTerminal = value; }, setActiveFileTree: value => { host.activeFileTree = value; } });
   return { ...terminal, write(id, data, answer) {

@@ -2,6 +2,11 @@ const { remoteGuide } = require('../features/routing/store.cjs');
 const { leadRunFile } = require('../features/agents/lead-runs.cjs');
 const { hasOwnerMention } = require('../features/agents/owner-mention.mjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { adapterOf: defaultAdapterOf, legacyRestoreAgent: defaultLegacyRestoreAgent, support } = require('../features/cli-adapters/registry.cjs');
+
+const TERMINAL_EXIT_TIMEOUT_MS = 5000;
+const SAFE_THREAD_ID = /^[a-zA-Z0-9._:-]{1,160}$/;
+const RESTARTING = new WeakMap();
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
   // always: ask even with nothing running (removing a project by its shortcut).
@@ -55,17 +60,36 @@ function restoreTerminals({ store, restorePlans, startupErrors, startTerminal, b
   });
 }
 
-function launchAfterPrompt(project, session, { launchPlans, t, broadcast, followClaudeSession }) {
+function launchAfterPrompt(project, session, { launchPlans, t, broadcast, followClaudeSession, disposeTerminal: dispose, startupErrors }) {
   const plan = launchPlans.get(session.terminalId);
-  if (!plan || !session.ready || session.inputDirty || session.cliActive) return;
+  if (!plan) {
+    if (session.restartPending && session.ready && !session.inputDirty && !session.cliActive) {
+      session.restartPending = null;
+      if (!session.activitySince && dispose && startupErrors) {
+        dispose(session.terminalId, { preserveCalls: true });
+        startupErrors.set(session.terminalId, t('没有启动成功。'));
+        broadcast();
+      }
+    }
+    return;
+  }
+  if (!session.ready || session.inputDirty || session.cliActive) return;
   launchPlans.delete(session.terminalId);
   if (!session.claudeAvailable) {
-    session.error = project.kind === 'ssh' ? t('远端主机上没有找到 Claude Code。请在该主机上安装，并确保它在 PATH 中。')
+    const message = project.kind === 'ssh' ? t('远端主机上没有找到 Claude Code。请在该主机上安装，并确保它在 PATH 中。')
       : t('没有找到 {agent}，请在设置 › 编码助手中安装。', { agent: 'Claude Code' });
+    if (plan.restart && dispose && startupErrors) {
+      dispose(session.terminalId, { preserveCalls: true });
+      startupErrors.set(session.terminalId, message);
+    } else session.error = message;
     broadcast(); return;
   }
   session.ready = false;
-  if (plan.threadId) { session.claudeResumeId = plan.threadId; void followClaudeSession(project, session, plan.threadId); }
+  if (plan.restart) session.restartPending = { agent: plan.agent };
+  if (plan.threadId) {
+    session.claudeResumeId = plan.threadId;
+    if (project.kind !== 'ssh') void followClaudeSession(project, session, plan.threadId);
+  }
   if (project.kind === 'ssh') session.gate.input(plan.command); else session.gate.afterPrompt(plan.command);
   broadcast();
 }
@@ -85,7 +109,10 @@ function applyFastHookSettings(hooks, env) {
 function firstLooksSettled(deps, wait = startupWait) { return Promise.race([Promise.all([deps.claudeFirst, deps.codexFirst]), wait(3000)]); }
 
 function launchInitialAgent(deps, project, session) {
-  launchAfterPrompt(project, session, { launchPlans: deps.launchPlans, t: deps.t, broadcast: deps.broadcast, followClaudeSession: deps.followClaudeSession });
+  launchAfterPrompt(project, session, {
+    launchPlans: deps.launchPlans, t: deps.t, broadcast: deps.broadcast, followClaudeSession: deps.followClaudeSession,
+    disposeTerminal: (id, options) => disposeTerminal(deps, id, options), startupErrors: deps.startupErrors,
+  });
 }
 
 async function resumeAfterPrompt(deps, project, session) {
@@ -414,6 +441,15 @@ function bindTerminalEvents(deps, s, project, env) {
     if (deps.sessions.get(id) !== s) return;
     if (s.switchPreviousHost) { s.status = 'exited'; s.observeNativeSwitch?.(); deps.broadcast(); return; }
     if (deps.nativeSessions?.failed?.(id, s.nativeRuntimeSessionId)) { s.ready = false; deps.broadcast(); return; }
+    if ((deps.launchPlans?.get(id)?.restart || s.restartPending) && !s.activitySince) {
+      const reason = terminal.error || s.error || (exitCode ? deps.t('终端已退出（代码 {code}）。', { code: exitCode }) : deps.t('没有启动成功。'));
+      deps.launchPlans?.delete(id);
+      deps.restorePlans.delete(id);
+      disposeTerminal(deps, id, { preserveCalls: true });
+      deps.startupErrors?.set(id, reason);
+      deps.broadcast();
+      return;
+    }
     flush();
     deps.endSkillSession(s);
     deps.routing.endSession(project.id, sessionId);
@@ -566,6 +602,138 @@ function setTerminalExecutables(deps, project, env) {
   }
 }
 
+function translateOf(host) {
+  return host.t || (text => text);
+}
+
+function errorReason(host, error) {
+  const message = typeof error?.message === 'string' ? error.message.trim() : '';
+  return message || translateOf(host)('没有启动成功。');
+}
+
+function waitTerminalExit(sessions, timeoutMs) {
+  const targets = sessions.filter(s => s && !s.nativeStructured && s.status !== 'exited' && typeof s.terminal?.onExit === 'function');
+  if (!targets.length) return { wait: () => Promise.resolve(), dispose() {} };
+  const waits = targets.map(session => {
+    const { promise, resolve } = Promise.withResolvers();
+    let listener, timer;
+    const done = () => {
+      clearTimeout(timer);
+      if (typeof listener === 'function') listener();
+      else listener?.dispose?.();
+      listener = null;
+      resolve();
+    };
+    listener = session.terminal.onExit(done);
+    return {
+      wait() { timer = setTimeout(done, timeoutMs); timer.unref?.(); return promise; },
+      dispose: done,
+    };
+  });
+  return { wait: () => Promise.all(waits.map(item => item.wait())), dispose: () => waits.forEach(item => item.dispose()) };
+}
+
+function captureConversation(host, id, s, record) {
+  if (record?.ownerShell === true) return null;
+  const plan = host.launchPlans?.get(id);
+  const agent = s?.nativeStructured ? s.agent : s?.cliActive && !s.agentCommand ? s.agent : s?.agentStarting ? plan?.agent : null;
+  const adapter = agent ? (host.adapterOf || defaultAdapterOf)(agent) : null;
+  if (!adapter) return null;
+  const saved = record?.restore;
+  const savedThread = (saved?.agent || host.legacyRestoreAgent || defaultLegacyRestoreAgent) === agent ? saved?.threadId || null : null;
+  const liveThread = s?.nativeStructured
+    ? host.nativeSessions?.providerSessionId?.(id) || s.claudeSessionId || s.reportedThreadId || s.cliProviderId || s.nativeSpec?.providerSessionId || null
+    : s?.claudeSessionId || s?.reportedThreadId || s?.cliProviderId || s?.claudeResumeId || plan?.threadId || null;
+  const threadId = liveThread || savedThread || null;
+  const cwd = s?.nativeSpec?.cwd || s?.agentCwd || saved?.cwd || null;
+  return { agent, adapter, wasNative: s?.nativeStructured === true, threadId, cwd };
+}
+
+function terminalRestartCommand(adapter, launchCommand, threadId) {
+  if (threadId && !SAFE_THREAD_ID.test(threadId)) throw new Error('无效的会话标识。');
+  if (launchCommand) return launchCommand(adapter.manifest.id, threadId ? { id: threadId } : null);
+  const terminal = adapter.terminal;
+  if (threadId && terminal?.resumeLine) return terminal.resumeLine(threadId);
+  return terminal?.freshLine ?? `${adapter.manifest.command}\r`;
+}
+
+async function cleanupFailedRestart(host, id, error) {
+  host.launchPlans?.delete(id);
+  host.restorePlans?.delete(id);
+  const hasNative = !!host.nativeSessions?.forget;
+  host.disposeTerminal(id, hasNative ? { preserveNative: true, preserveCalls: true } : { preserveCalls: true });
+  if (hasNative) {
+    try { await host.nativeSessions.forget(id); }
+    catch (closeError) { host.report?.(closeError); }
+  }
+  if (host.store.findTerminal(id)) host.startupErrors?.set(id, errorReason(host, error));
+  host.broadcast?.();
+  return false;
+}
+
+async function reopenConversation(host, id, project, conversation) {
+  const { agent, adapter, wasNative, threadId, cwd } = conversation;
+  const remote = project.kind === 'ssh';
+  const canNative = support(adapter.manifest, remote ? 'ssh.native' : 'native').ok;
+  const canTerminal = support(adapter.manifest, remote ? 'ssh.terminal' : 'terminal').ok && !adapter.terminal?.redirect;
+  const useNative = wasNative ? canNative : !canTerminal && canNative;
+  if (useNative) {
+    if (!host.nativeSessions) throw new Error(adapter.nativePolicy?.restoreWithoutNative || translateOf(host)('原生会话暂不可用，已保留终端模式。'));
+    if (threadId || cwd) host.store.setRestore(id, { agent, ...(threadId && { threadId }), ...(cwd && { cwd }) });
+    const launch = threadId || cwd ? { resume: Boolean(threadId), ...(threadId && { providerSessionId: threadId }), ...(cwd && { cwd }) } : null;
+    await host.nativeSessions.start(id, { agent, resume: Boolean(threadId), ...(launch && { launch }) });
+    const fallbackPlan = host.launchPlans?.get(id);
+    if (fallbackPlan) fallbackPlan.restart = true;
+    host.broadcast?.();
+    return true;
+  }
+  if (!canTerminal) throw new Error(translateOf(host)('没有启动成功。'));
+  if (cwd) host.store.setRestore(id, { cwd });
+  const command = terminalRestartCommand(adapter, host.launchCommand, threadId);
+  host.launchPlans?.set(id, { agent, command, threadId, restart: true });
+  host.startTerminal(id, true);
+  return true;
+}
+
+async function runPaneRestart(host, id, { terminalExitTimeoutMs = TERMINAL_EXIT_TIMEOUT_MS } = {}) {
+  const project = host.findProject(id);
+  const record = host.store.findTerminal(id)?.record;
+  const raw = host.sessions.get(id), s = raw?.switchPreviousHost || raw;
+  const conversation = captureConversation(host, id, s, record);
+  const exitWait = waitTerminalExit(raw && s && raw !== s ? [raw, s] : [raw || s], terminalExitTimeoutMs);
+  host.restorePlans?.delete(id);
+  host.launchPlans?.delete(id);
+  host.startupErrors?.delete(id);
+  const hasNative = !!host.nativeSessions?.forget;
+  host.disposeTerminal(id, hasNative ? { preserveNative: true, preserveCalls: true } : { preserveCalls: true });
+  if (s && s !== raw && !s.nativeStructured && s.status !== 'exited') {
+    try { s.terminal?.kill?.(); } catch {}
+  }
+  if (hasNative) {
+    try { await host.nativeSessions.forget(id); }
+    catch (error) { host.report?.(error); }
+  }
+  await exitWait.wait();
+  const current = host.sessions.get(id);
+  if (host.quitting || !host.store.findTerminal(id) || current && current !== raw) return false;
+  if (!conversation) {
+    try { host.startTerminal(id); return true; }
+    catch (error) { return cleanupFailedRestart(host, id, error); }
+  }
+  try { return await reopenConversation(host, id, project, conversation); }
+  catch (error) { return cleanupFailedRestart(host, id, error); }
+}
+
+function restartPane(host, id, options) {
+  let inflight = RESTARTING.get(host.sessions);
+  if (!inflight) { inflight = new Map(); RESTARTING.set(host.sessions, inflight); }
+  const current = inflight.get(id);
+  if (current) return current;
+  const task = runPaneRestart(host, id, options).finally(() => { if (inflight.get(id) === task) inflight.delete(id); });
+  inflight.set(id, task);
+  return task;
+}
+
 function createTerminalLifecycle(deps) {
   const shellCache = { current: null };
   const admit = deps.acceptShellEvent;
@@ -584,7 +752,8 @@ function createTerminalLifecycle(deps) {
     disposeTerminal: disposeTerminal.bind(null, deps),
     cleanupTerminalFiles: cleanupTerminalFiles.bind(null, deps),
     setTerminalExecutables: setTerminalExecutables.bind(null, deps),
+    restartPane: restartPane.bind(null, deps),
   };
 }
 
-module.exports = { createCloseGuards, createTerminalLifecycle, restoreTerminals, launchAfterPrompt, applyFastHookSettings, isolateStagedRestore };
+module.exports = { createCloseGuards, createTerminalLifecycle, restoreTerminals, launchAfterPrompt, applyFastHookSettings, isolateStagedRestore, restartPane };

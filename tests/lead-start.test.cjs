@@ -16,7 +16,7 @@ const installed = (patch = {}) => ({ npm: true, installing: null, error: '', mes
 
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, history = {}, native = true, startError = null,
-  next = { path: 'terminal', reason: 'set_terminal' }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false,
+  next = { path: 'terminal', reason: 'set_terminal' }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
   if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); }
@@ -54,7 +54,7 @@ function leadStart(calls, {
       UserMessage: props => React.createElement('p', { className: 'owner-words' }, props.text) },
     './UserAvatar': { UserAvatar: () => null },
   }, {}, () => { changes++; wake?.(); });
-  const errors = [], props = { terminalId: 't1', projectId: 'p', kind, agents, armed, split,
+  const errors = [], props = { terminalId: 't1', projectId: 'p', kind, agents, armed, split, error,
     onNewTerminal: () => calls.push(['new terminal']),
     onAction: async promise => { const result = await promise; if (!result.ok) errors.push(result.error); return result.ok ? result.value : undefined; } };
   const render = (patch = {}) => { Object.assign(props, patch); return harness.render('LeadStart', props).result; };
@@ -151,6 +151,23 @@ test('a start that fails gives the first message back to the box, with the reaso
     assert.equal(view.box().props.value, 'hello', 'the words are back');
     assert.doesNotMatch(view.text(), /owner-words/, 'and no longer shown as sent');
   } finally { view.done(); }
+});
+
+test('a pane main left without a session (a restart that failed) tells main’s reason, keeps its box open and starts only when the owner asks', async () => {
+  for (const ask of ['message', 'retry']) {
+    const calls = [], view = leadStart(calls, { armed: true, error: '对话打不开。' });
+    try {
+      await view.run();
+      assert.deepEqual(calls, [], 'the pane in use does not start by itself: no fail, retry, fail again');
+      assert.doesNotMatch(view.text(), /正在启动/, 'a start would have begun in the render that read the seat');
+      assert.match(view.text(), /<p class="lead-start-notice" role="alert">对话打不开。<\/p>/);
+      assert.equal(view.box().props.disabled, undefined, 'the box is not locked');
+      if (ask === 'message') { view.type('hello'); view.press(); } else view.button('重试').props.onClick();
+      await view.started();
+      assert.deepEqual(calls, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']], ask);
+      assert.doesNotMatch(view.text(), /对话打不开。/, 'the reason the owner asked past is no longer told');
+    } finally { view.done(); }
+  }
 });
 
 test('words left waiting by a start whose CLI went away come back to the box', async () => {

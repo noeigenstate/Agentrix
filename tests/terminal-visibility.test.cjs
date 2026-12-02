@@ -323,23 +323,66 @@ test('a user-typed SSH agent becomes visible while plain PTY panes stay mounted'
   }
 });
 
-test('card restart and voice actions target the visible agent even when the stored active terminal is a shell', t => {
+test('the card menu restarts the whole project, and voice targets the visible agent even when the stored active terminal is a shell', t => {
   const previous = globalThis.window, calls = [];
   t.after(() => { if (previous) globalThis.window = previous; else delete globalThis.window; });
-  globalThis.window = { agentrix: { restartTerminal: async id => { calls.push(['restart', id]); return { ok: true }; } } };
+  globalThis.window = { agentrix: { restartProject: async id => { calls.push(['restart', id]); return { ok: true }; } } };
   let stateIndex = 0;
   const { ProjectPanel } = loadUI('workspace/ProjectPanel.tsx', {
-    react: { useState: initial => [[true, false][stateIndex++] ?? initial, () => {}], useRef: current => ({ current }), useEffect() {} },
+    react: { useState: initial => [[true, false][stateIndex++ % 2] ?? initial, () => {}], useRef: current => ({ current }), useEffect() {} },
     'active-terminal': { useActiveTerminal: () => 'shell', setActiveTerminal() {} },
     ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), nativeTells: () => false }, ActivityPane: { ActivityPane: () => null }, SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' },
     'voice-input': { useVoice: () => ({ recording: null }), toggleDictation: (id, session) => calls.push(['voice', id, session]) },
   });
-  const tree = ProjectPanel({ project: { id: 'p', name: 'Project', status: 'codex', cliActive: true, codexActivity: 'working', lastCompletedAt: null, terminals: [terminal('shell'), terminal('agent', { cliActive: true })] }, focused: false, onAction: async promise => (await promise).value });
+  const card = (terminals, kind = 'local') => ProjectPanel({ focused: false, onAction: async promise => (await promise).value,
+    project: { id: 'p', name: 'Project', kind, status: 'codex', cliActive: true, codexActivity: 'working', lastCompletedAt: null, terminals } });
+  const menuItem = (tree, text) => elements(tree).find(node => node.props?.role === 'menuitem' && React.Children.toArray(node.props.children).includes(text));
+  const tree = card([terminal('shell'), terminal('agent', { cliActive: true })]);
   assert.ok(!elements(tree).some(node => node.props?.label === '切换到终端' || node.props?.label === '阅读视图：按文档排版显示对话'), 'the card header has no mode toggle');
-  const menuItem = text => elements(tree).find(node => node.props?.role === 'menuitem' && React.Children.toArray(node.props.children).includes(text));
-  menuItem('重启当前终端').props.onClick(); menuItem('语音输入').props.onClick();
-  assert.deepEqual(calls, [['restart', 'agent'], ['voice', 'agent', 'session-agent']]);
+  assert.equal(menuItem(tree, '重启当前终端'), undefined, 'the menu restarts the project, not one terminal');
+  menuItem(tree, '重启当前项目').props.onClick(); menuItem(tree, '语音输入').props.onClick();
+  menuItem(card([terminal('shell')], 'ssh'), '重新连接 SSH').props.onClick();
+  assert.deepEqual(calls, [['restart', 'p'], ['voice', 'agent', 'session-agent'], ['restart', 'p']]);
+  const lead = terminal('lead', { sessionId: null, status: 'stopped' });
+  assert.equal(menuItem(card([lead]), '重启当前项目'), undefined, 'nothing to restart: no pane has started');
+  calls.length = 0;
+  menuItem(card([lead, terminal('agy', { sessionId: null, status: 'codex', nativeMode: 'agy-acp' })]), '重启当前项目').props.onClick();
+  assert.deepEqual(calls, [['restart', 'p']], 'an Antigravity conversation restarts with its project');
+});
+
+test('a pane main left without a session is the conversation with main’s reason, and main’s word on its session goes to the store', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window'), ensured = [];
+  globalThis.window = { agentrix: {} };
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
+  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
+    react: { useRef: current => ({ current }), useState: initial => [initial, () => {}], useEffect: effect => effect() }, LeadStart: { LeadStart: leadStart },
+    'native-store.ts': { useNativeEntries: () => new Map(), nativeShown: () => false, ensureNativeSession: (...args) => ensured.push(args) },
+  });
+  const failed = terminal('failed', { sessionId: null, status: 'stopped', error: '对话打不开。' });
+  const live = terminal('live', { sessionId: null, status: 'codex', nativeRuntimeSessionId: 'rs1', error: null });
+  const props = { project: { id: 'p', name: 'Project', terminals: [failed, live] }, activeId: 'failed', setActiveId() {}, onAction: async promise => (await promise).value };
+  const starts = focused => elements(ProjectTerminals({ ...props, focused })).filter(node => node.type === leadStart);
+  assert.deepEqual(starts(true).map(node => [node.props.terminalId, node.props.error]), [['failed', '对话打不开。'], ['live', null]]);
+  assert.deepEqual(ensured.splice(0), [['failed', null], ['live', 'rs1']]);
+  assert.deepEqual(starts(false).map(node => [node.props.terminalId, node.props.error]), [['failed', '对话打不开。']], 'a small card’s start says it too');
+});
+
+test('the card’s error bar leaves out the reason a session-less pane’s conversation already says, and says any other', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { agentrix: {} };
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
+  const { ProjectPanel } = loadUI('workspace/ProjectPanel.tsx', {
+    react: { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {} },
+    ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), nativeTells: () => false }, ActivityPane: { ActivityPane: () => null },
+    SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
+    IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' }, 'voice-input': { useVoice: () => ({ recording: null }), toggleDictation() {} },
+  });
+  const bar = (error, pane) => renderToStaticMarkup(ProjectPanel({ focused: true, onAction: async () => {}, project: { id: 'p', name: 'Project', kind: 'local', status: 'stopped',
+    error, lastCompletedAt: null, terminals: [terminal('t', { sessionId: null, status: 'stopped', error: '对话打不开。', ...pane })] } })).includes('panel-error');
+  assert.equal(bar('对话打不开。', {}), false, 'the pane’s conversation says it');
+  assert.equal(bar('对话打不开。', { ownerShell: true }), true, 'the owner’s own terminal has no conversation to say it');
+  assert.equal(bar('另一句话', {}), true);
 });
 
 test('a conversation pane always reads, the owner’s own terminal always shows its terminal, and there is no switch between them', () => {
@@ -360,12 +403,16 @@ test('a conversation pane always reads, the owner’s own terminal always shows 
 
 test('splits have no title or status bars: a corner cluster (grip, restart, close), a restart over a stopped body, and the grip is what reorders them', () => {
   const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', { LeadStart: { LeadStart: () => React.createElement('div', { className: 'lead-start' }) } });
-  const props = { project: { id: 'p', name: 'Project', kind: 'local', terminals: [terminal('shell', { title: '终端 1' }), terminal('codex', { title: '终端 2', cliActive: true, agent: 'codex' }), terminal('old', { title: '终端 3', status: 'exited' })] },
+  const props = { project: { id: 'p', name: 'Project', kind: 'local', terminals: [terminal('shell', { title: '终端 1' }),
+    terminal('codex', { title: '终端 2', cliActive: true, agent: 'codex' }), terminal('old', { title: '终端 3', status: 'exited' }),
+    terminal('agy', { title: '终端 4', sessionId: null, status: 'codex', cliActive: true, agent: 'agy', nativeMode: 'agy-acp' })] },
     activeId: 'shell', fontSize: 14, setActiveId() {}, onExpand() {}, focused: true };
   const html = renderToStaticMarkup(React.createElement(ProjectTerminals, props));
   assert.doesNotMatch(html, /terminal-split-header|terminal-split-footer|split-status|session-label|PowerShell|CODEX/, 'no bars, no status text, no shell or agent label');
-  assert.equal((html.match(/class="terminal-split-tools"/g) || []).length, 3, 'one cluster in each split');
-  for (const name of ['重启 Project 终端 1', '关闭 Project 终端 2']) assert.ok(html.includes(`aria-label="${name}"`), name);
+  assert.equal((html.match(/class="terminal-split-tools"/g) || []).length, 4, 'one cluster in each split');
+  for (const name of ['重启 Project 终端 1', '关闭 Project 终端 2', '重启 Project 终端 4']) {
+    assert.ok(html.includes(`aria-label="${name}"`), `${name}: an Antigravity conversation restarts too`);
+  }
   assert.equal((html.match(/class="button secondary small terminal-split-restart"/g) || []).length, 1, 'only the stopped split has the restart over its body');
   const single = renderToStaticMarkup(React.createElement(ProjectTerminals, { ...props, project: { ...props.project, terminals: [props.project.terminals[1]] } }));
   assert.doesNotMatch(single, /terminal-split-tools|terminal-split-restart/, 'a lone terminal has neither (its header already restarts it)');

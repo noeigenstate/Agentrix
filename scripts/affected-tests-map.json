@@ -640,7 +640,7 @@
       "reason": "Loads the installed external Agent SDK; dependency changes force full coverage."
     },
     "electron/features/lab/executor.cjs": {
-      "digest": "75b47047a38321a95321f951ae39ee6b39b6f2ac7b9c00fc0d610168fe306ec6",
+      "digest": "46589209353d43ef2e8f9286c3e2b8c8de9edad898b7b1dae6979854f10eb098",
       "targets": [],
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
@@ -668,7 +668,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "d4a406e2f3f3509e93a38c26849f9f291fcf14b9396e855d32065abad791ad35",
+      "digest": "a46027ec9c60de3b00bc9242808734da5824d2ab9d2340ba614ce700f69bb1ad",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -705,7 +705,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "f91f5ccf6fa1f36616ba558900c20ada5cd00873ebf8f44014b3a5f76d13d4c5",
+      "digest": "c939137270b3474a1850a2f887f80b350d0896418fdb5750a2edf0ec1ae6ed59",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],

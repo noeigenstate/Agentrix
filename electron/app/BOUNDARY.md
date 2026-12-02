@@ -21,7 +21,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/features/agents/usage-host.cjs`
 
 ## Interface
-- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, and `restoreTerminals` after CLI discovery. Also exports `createCloseGuards` for terminal close and application quit confirmation.
+- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, `restartPane` by pane type and CLI adapter capability, and `restoreTerminals` after CLI discovery. Also exports `createCloseGuards` for terminal close and application quit confirmation.
 
 - `registerQuit` (`electron/app/process-lifecycle.cjs`) — drain workers and release application resources before quit. `startEventServer` and `startHookServer` route worker ingress first. `workerParent` resolves the current lead.
 
@@ -57,6 +57,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - Startup restore waits for both CLI discovery attempts within its existing bound — test: `tests/main-startup-first-looks.test.cjs` › "a restored terminal waits for the Codex first look"
 - A lead-switch handoff never types into the old terminal and first takes the owner round finished there, even during warmup. The file includes only proved owner messages of this pane and session and roles bound to this pane — test: `tests/cross-cli-main-wiring.test.cjs` › "an owner turn completed in the old terminal during prewarm is included before switching"; test: `tests/cross-cli-main-wiring.test.cjs` › "the handoff pairs only this pane and session and includes the owner turn finished during warmup"; test: `tests/cross-cli-main-wiring.test.cjs` › "an owner quoting the handoff request keeps the owner identity in a Claude terminal"
 - Recent run facts are scoped to the project and supplement durable facts for the matching run, session or message. Replayed provenance changes only the displayed sender — test: `tests/subagent-feed.test.cjs` › "resume replays identifier provenance from the project record and late input facts never change completion or review"
+- Restarting a pane follows its pane type and CLI adapter capabilities: agent conversations wait for the old process or native runtime to close before reopening the same conversation, plain terminals reopen as shells, and failed restarts leave no session behind while reporting a one-sentence startup error — test: `tests/pane-restart.test.cjs` › "restarting native Claude, Codex and Antigravity panes waits for old close to finish and reopens the exact same conversation"; test: `tests/pane-restart.test.cjs` › "failed native restart leaves no session in main or router and exposes a single-sentence error on the pane"
 
 ## Not ours
 - Shell event admission and CLI state updates — Terminal events

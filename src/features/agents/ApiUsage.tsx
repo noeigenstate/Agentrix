@@ -1,5 +1,4 @@
 // The activity pane's second block, 运行方式与额度: per agent how it runs (通道) and what it has left. Everything that measures sits in the agent it belongs to:
-//   - the agent of the current session ends with this round's (and this conversation's) tokens, except Antigravity; the other agent has none;
 //   - a subscription shows its 5-hour and weekly bars and where they come from (Codex also its limit resets), never API spend;
 //   - an API connection shows the API spend (today and this month, one row, information only: nothing reads it to decide anything), never the subscription windows;
 //   - Claude on the API also has a link to the console's billing page (the spend is an estimate; the console has the bill); a balance rejection brings the same button next to its notice, never two;
@@ -7,10 +6,10 @@
 //   - not connected, or not known, says "额度 未知";
 //   - an allowance split by model (the manifest's `usage.quotaGroup`) shows the groups of the models the project runs on that agent, each named when there are several;
 //   - an account that is signed in while the agent has no main session (the connection's `active` is false) shows its bars or spend as for any plan or API,
-//     and since no session is running it has no round or conversation tokens (only the session in view has them).
+//   - no agent shows token counts for this round or this conversation, whatever runs it.
 // Windows come from the main process; the current session's agent falls back to what its own screen and records gave when the main process has none.
 // Read-only: it only asks the main process (for the current project's scope). A value nobody gave is 未知, never 0. What the main process does not give (a read
-// that has not come back, one that failed, a project it cannot answer for) leaves the allowance 未知; the current session's own bars and tokens stay.
+// that has not come back, one that failed, a project it cannot answer for) leaves the allowance 未知; the current session's own bars stay.
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { AgentUsage, AgentsState, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -20,7 +19,7 @@ import { type LimitsPayload, type NativeAgent, type NativeUsage, nativeBridge } 
 import { useUsageRevision } from '../native-session/native-store.ts';
 import { BillingLink } from '../native-session/native-billing-link.ts';
 import { clockWords, consoleCheck, money, noticeWords, windowWords } from '../native-session/native-words';
-import { Metric, TokenMetric, resetTime } from './Metric';
+import { Metric, resetTime } from './Metric';
 import { brandIconOf } from './AgentBrandIcon.ts';
 import { ResetQuota } from './ResetQuota';
 import { displayedSeat } from './routing-seats.ts';
@@ -175,15 +174,12 @@ function AgentSection({ agent, usage, terminal, projectId, models, update = null
   agent: NativeAgent; usage: NativeUsage | null; terminal: ProjectTerminal; projectId?: string; models?: readonly string[]; update?: string | null;
 }) {
   const state = usage?.agents[agent], kind = state?.connection?.kind, notice = noticeWords(state?.limits?.notice);
-  // The session in view belongs to one agent; only it has a round.
+  // The session in view belongs to one agent; only it has screen bars of its own.
   const current = terminal.cliActive && terminal.agent === agent, tokens = terminal.agentUsage;
   const manifest = adapterOf(agent)?.manifest, display = manifest?.usage, label = display?.label ?? manifest?.label ?? agent;
   const grouped = !!display?.quotaGroup, useScreen = current && !grouped;
   const unavailable = state?.limits?.state === 'unavailable' ? state.limits.reason || display?.quotaUnavailable : undefined;
   const channel = channelOf(agent, state, terminal, current);
-  // Round and conversation token counts show only for a CLI whose tokens are reliable enough to rate (not Antigravity); its quota, resets and notices stay.
-  const counted = current && !!manifest && support(manifest, 'tokenRate').ok;
-  const rows = counted ? ([[t('本轮'), tokens?.round], [t('本次对话'), tokens?.total]] as const).filter(([, tally]) => tally) : [];
   // A session that reported plan windows of its own is on a plan even when main could not tell the connection (a terminal session): its bars show, and it is not 额度 未知.
   const plan = !unavailable && (kind === 'subscription' || (kind !== 'api' && (grouped
     ? windowsOf(state?.limits).some(Boolean) : useScreen && windowsFromScreen(tokens).length > 0)));
@@ -202,15 +198,13 @@ function AgentSection({ agent, usage, terminal, projectId, models, update = null
       {channel && <Row label={t('通道')}><span>{channel}</span></Row>}
       {unavailable ? <Row label={t('额度')}><span>{t(unavailable)}</span></Row> : unknown && <Row label={t('额度')}><span>{t('未知')}</span></Row>}
     </dl>}
-    {(plan || spend || rows.length > 0) && <div className="activity-metrics">
+    {(plan || spend) && <div className="activity-metrics">
       {plan && <QuotaMetrics limits={state?.limits} current={useScreen} usage={tokens} groups={groups} />}
       {spend && <ApiSpend usage={usage} />}
-      {rows.map(([label, counted]) => <TokenMetric key={label} label={label} tokens={counted!} />)}
     </div>}
     {notice && <p className="activity-note" role="status">{[notice.text, notice.resets].filter(Boolean).join(' · ')}</p>}
     {notice && checkNotice && <BillingLink projectId={projectId} />}
     {quotaNote && <p className="activity-note" data-usage-detail>{quotaNote}</p>}
-    {counted && tokens?.context && !tokens.round && <p className="activity-note" data-usage-detail>{t('本轮从更早的记录开始，暂无法统计。')}</p>}
     {current && display?.resetCredits && plan && <ResetQuota key={`${terminal.id}:${terminal.sessionId}:${terminal.agentStartedAt}`} terminal={terminal} />}
   </section>;
 }

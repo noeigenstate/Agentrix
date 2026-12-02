@@ -70,8 +70,9 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
   const newTerminal = async () => { const id = await onAction(window.agentrix.addTerminal(project.id, true)); if (id) openTerminal(id); };
   const raw = useRawTerminals();
   useEffect(() => { terminals.forEach(syncReading); }, [terminals, raw]);
-  // A window opened (or reloaded) onto a native session that runs asks once for it; terminals with a pty have none.
-  useEffect(() => { for (const terminal of terminals) if (!terminal.sessionId) ensureNativeSession(terminal.id); }, [terminals]);
+  // A window opened (or reloaded) onto a native session that runs asks once for it; terminals with a pty have none. Main's word on the session it
+  // holds goes with it: a pane main holds none on (a restart that failed) is the conversation with its message box again, not the ended session.
+  useEffect(() => { for (const terminal of terminals) if (!terminal.sessionId) ensureNativeSession(terminal.id, terminal.nativeRuntimeSessionId ?? null); }, [terminals]);
   useEffect(() => {
     const node = area.current; if (!node) return;
     const observer = new ResizeObserver(() => setWidth(node.clientWidth));
@@ -97,7 +98,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
         {/* Only with several splits, and only while the pointer or the keyboard is in one: its drag grip (splits are reordered by it), restart and close, in its corner. */}
         {multiple && <div className="terminal-split-tools">
           <span className="terminal-split-grip" title={t('拖动调整顺序')} aria-hidden="true"><DotsSixVertical size={14} /></span>
-          {terminal.nativeMode !== 'agy-acp' && <button className="icon-button" title={t('重启此终端')} aria-label={t('重启 {name}', { name })} onClick={() => void onAction(window.agentrix.restartTerminal(terminal.id))}><ArrowCounterClockwise size={13} /></button>}
+          <button className="icon-button" title={t('重启此终端')} aria-label={t('重启 {name}', { name })}
+            onClick={() => void onAction(window.agentrix.restartTerminal(terminal.id))}><ArrowCounterClockwise size={13} /></button>
           <button className="icon-button" title={t('关闭此终端')} aria-label={t('关闭 {name}', { name })} onClick={() => void onAction(window.agentrix.closeTerminal(terminal.id))}><X size={13} /></button>
         </div>}
         <WithHandoff terminal={terminal}>{handoff => <div className="terminal-split-body" data-reading={reading || native || !!terminal.agentStarting}>
@@ -120,7 +122,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
             // No session yet: the conversation with its message box. The orchestrator seat's CLI starts here once this split is the one in use of an
             // expanded project, or with the owner's first message.
             : <LeadStart terminalId={terminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={projectVisible && focused && selected === terminal.id}
-              onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
+              error={terminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
           {projectVisible && visibleIds.has(terminal.id) && roleNotice?.terminalId === terminal.id
             && <NativeToast text={roleNotice.message} onDismiss={roleNotice.dismiss} onShown={roleNotice.onShown} />}
         </div>}</WithHandoff>
@@ -135,6 +137,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
     </div>)}
     {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner sends one a message. */}
     {!focused && !visible.length && <LeadStart key={launcherTerminal.id} terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split
-      onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} runningCount={runningCount} onExpand={onExpand} />}
+      error={launcherTerminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError}
+      onOpenLink={target => onOpenLink(project.id, target)} runningCount={runningCount} onExpand={onExpand} />}
   </div>;
 }

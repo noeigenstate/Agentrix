@@ -3,8 +3,9 @@ const relation = values => values.join(', ') || '—';
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const bundled = module.agentrixRuntimeLayout === 'bundled';
 const ownerMentionCjs = path.join(__dirname, 'owner-mention.cjs');
-const { OWNER_MENTIONS } = require(fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(__dirname, 'owner-mention.mjs'));
+const { OWNER_MENTIONS } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(__dirname, 'owner-mention.mjs'));
 
 // Single source of truth for owner-facing reporting rules shared by every worker brief, the routing guide, and the orchestrator definition.
 const REPORT_RULE = Object.freeze({

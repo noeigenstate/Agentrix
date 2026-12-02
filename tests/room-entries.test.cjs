@@ -175,4 +175,11 @@ test('the project record marks an undelivered owner message and a retry has only
   assert.equal(entries.get(first.messageId).delivery, 'failed');
   assert.equal(entries.get(first.messageId).blocks[0].text, '未送达\n请复查');
   assert.equal(entries.get(retry.messageId).blocks[0].text, '请复查');
+  // Sent to the lead as well: the lead read it itself, so no note of it waits for the lead's next input, and the record says so.
+  host.claimNote(project.id, terminalId);
+  const both = await host.send(project.id, terminalId, { text: '目前还有遗留问题吗', targets: [{ seat: 'review' }], withLead: true });
+  assert.equal(both.deliveries[0].status, 'delivered');
+  assert.equal(host.claimNote(project.id, terminalId), null);
+  const saved = await memory.openProjectMemory(project, 'room-records', { terminalId, segmentId: 'segment' });
+  assert.equal(saved.rows.find(({ entry }) => entry.id === both.messageId).entry.withLead, true);
 });

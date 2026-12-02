@@ -45,7 +45,7 @@ import { commandList, composerAria } from './CommandList';
 import { isTypedCommand, matchesPrompt, normalizePrompt, pendingPromptCards, reconcileOutbox, sameMessage as matchesDraft,
   type PendingPrompt, type WaitingAttempt, type WaitingMessage } from './pending-prompts';
 import { usePendingPrompts } from './usePendingPrompts';
-import { PendingPromptEntries, UserImages } from './PendingPromptEntries';
+import { missedWords, PendingPromptEntries, UserImages } from './PendingPromptEntries';
 import { TimelineStep } from './Timeline';
 import { OwnerDecisionLine, ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
 import { ResultLead } from './ReplyQuote';
@@ -461,8 +461,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (own && targets.length && !isTypedCommand(text)) return mentioned(text);
     return toLead(text, own, automatic, attempt, retryId);
   };
-  // mark: the lead's name when the owner marked it, so its message goes as "@总指挥 <words>", as the box showed it.
-  const toLead = async (text: string, own = true, automatic = false, attempt?: WaitingAttempt, retryId?: string, mark: string | null = null) => {
+  // mark: the names the owner marked, the lead's first, so its message goes as "@总指挥 @测试 <words>", as the box showed it.
+  const toLead = async (text: string, own = true, automatic = false, attempt?: WaitingAttempt, retryId?: string, mark: readonly string[] = []) => {
     const unavailable = blockedCommand(text);
     if (unavailable) { onError(unavailable); return false; }
     if (routeCommand(text, own)) return true;
@@ -491,10 +491,12 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // A message with marks: main's room takes it for the marked roles at once, never waiting on the lead (no outbox, no terminal), and @总指挥
   // sends it the box's own way as well, each way on its own. Pictures go only through the lead's CLI, so they can only go to the lead.
   // With the lead marked its way owns the box and the quote: words it did not take stay there. What a way did not take comes back to the
-  // box with its marks (the roles' words and quote too when the lead was not marked). The lead's words carry its mark ("@总指挥 帮我看下"); pictures
-  // alone carry none, since a bare "@…" left last in the CLI's input would open its file list under the Enter.
+  // box with its marks (the roles' words and quote too when the lead was not marked). The lead's words carry its mark and the roles' marked with it
+  // ("@总指挥 @测试 帮我看下"): the lead's message is the send's one message, and the room records the roles' copy as part of it (withLead), never as a
+  // second bubble. Pictures alone carry none, since a bare "@…" left last in the CLI's input would open its file list under the Enter.
   const mentioned = async (text: string) => {
-    const to = targets, { lead, roles } = splitTargets(to), quoted = quoteRef.current, mark = text ? to.find(target => target.lead)?.name ?? null : null;
+    const to = targets, { lead, roles } = splitTargets(to), quoted = quoteRef.current;
+    const mark = text && lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [];
     if (roles.length && pictures.current.length) {
       onError(t('图片只能随发给总指挥的消息发送。请先移除图片，或去掉 @。')); return false;
     }
@@ -502,8 +504,9 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (!lead) { edit(''); holdQuote(null); }
     toBottom();
     const talk = async () => {
-      const sent = await sendToRoom({ projectId, terminalId: terminal.id, text: withQuote(quoted?.excerpt, text), targets: roles });
-      if (sent.error) onError(sent.error);
+      const sent = await sendToRoom({ projectId, terminalId: terminal.id, text: withQuote(quoted?.excerpt, text), targets: roles, withLead: lead });
+      const said = sent.error ?? (sent.missed.length ? missedWords(sent.missed) : null);
+      if (said) onError(said);
       return sent.delivered;
     };
     const [led, talked] = await Promise.all([lead && toLead(text, true, false, undefined, undefined, mark), roles.length > 0 && talk()]);
@@ -517,8 +520,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // The message waits in its conversation's outbox, in the order its send began, with the quote it was sent with. The
   // composer and the quote chip let go of it only while they still show it: what the owner wrote or picked since stays.
   // A view that went away meanwhile (the raw terminal, another session) keeps it in that outbox, shown when the
-  // conversation is, and the owner is told. mark: the lead's name its words go with (toLead).
-  const hold = (text: string, own: boolean, quote = own && !isTypedCommand(text) ? quoteRef.current : null, place = ++nextWaitingMessage, mark: string | null = null) => {
+  // conversation is, and the owner is told. mark: the marks its words go with (toLead).
+  const hold = (text: string, own: boolean, quote = own && !isTypedCommand(text) ? quoteRef.current : null, place = ++nextWaitingMessage, mark: readonly string[] = []) => {
     const messages = [...(waitingMessages.get(ownHistory) ?? []), { id: place, text: withQuote(quote?.excerpt, leadMarked(mark, text)), at: Date.now() }].sort((a, b) => a.id - b.id);
     if (!mounted.current || identity.current.epoch !== epoch) {
       waitingMessages.set(ownHistory, messages); onError(t('视图已切换，这条消息还没写进终端，已留在原会话的待发消息里。'));
@@ -619,12 +622,12 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   type Delivery = CliInput | null;
   type MessageSend = {
     text: string; words: string; own: boolean; owner: number; automatic: boolean; place: number; attempt?: WaitingAttempt; retryId?: string;
-    uploads: Picture[]; pictureSend: boolean; attached: string[]; carried: MessageQuote | null; mark: string | null; remember: () => void;
+    uploads: Picture[]; pictureSend: boolean; attached: string[]; carried: MessageQuote | null; mark: readonly string[]; remember: () => void;
   };
   // The CLI recognises slash commands and shell mode from typed keys, not bracketed paste.
   // own: written in the composer here (it is cleared, with its pictures); otherwise a message sent again, which leaves
   // whatever is being written now alone and takes no pictures with it.
-  const deliver = async (words: string, own: boolean, owner: number, automatic: boolean, place: number, attempt?: WaitingAttempt, retryId?: string, mark: string | null = null) => {
+  const deliver = async (words: string, own: boolean, owner: number, automatic: boolean, place: number, attempt?: WaitingAttempt, retryId?: string, mark: readonly string[] = []) => {
     if (inputBlocked || shownBlocked && !automatic) return false;
     const unavailable = blockedCommand(words);
     if (unavailable) { if (!automatic) onError(unavailable); return; }
@@ -1145,7 +1148,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const showWelcome = !terminal.agentCommand && !entries.length && !shownPrompts.length;
   // The messages not in the conversation yet go between its turns by the time they were sent, with the room's items; the working line stays last.
   const inserts = [...roomInserts, ...shownPrompts.map(prompt => ({ key: `pending:${prompt.id}`, at: prompt.at, keep: true, node: <PendingPromptEntries prompts={[prompt]}
-    queued={queued} queuedNote={t('已送达，它会在当前工作结束后读到')} unconfirmedNote={receiptOnScreen ? reasonWords('term.receipt_missing') : undefined} lead={speaker.lead}
+    queued={queued} queuedNote={t('已送达，它会在当前工作结束后读到')} unconfirmedNote={receiptOnScreen ? reasonWords('term.receipt_missing') : undefined}
+    lead={speaker.lead} members={speaker.members}
     undelivered={undelivered} resendBlocked={inputBlocked || !terminal.sessionId} onResend={resend} onDiscard={discard} onOpenTerminal={openTerminal} /> }))];
   const afterFeed = <>
     {unplacedRoute && <p className="reading-status reading-routing-notice" role="status">{formatRoutingNotice(failedRoute.notice, t)}</p>}

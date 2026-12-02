@@ -7,6 +7,8 @@ type Translate = Parameters<typeof roleName>[2];
 
 // The lead's name speaks for the main conversation and for a planner's brief in conductor mode; outside it the model's own name does.
 export const leadName = (team: Team, t: Translate) => team.conductor ? roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥') : null;
+// The team's names, which the marks after the lead's at the start of an owner's message name ("@总指挥 @测试 …": one message to both).
+export const memberNames = (team: Team, t: Translate) => team.conductor ? [...team.names.keys()].flatMap(seat => roleName(team.names, seat, t) ?? []) : [];
 
 // Who sent a message on the user side, from main's sender metadata: the owner (also when main names none), Agentrix's own notice, or a planner,
 // named by its role and model when main identified it and neutrally when it did not. Message text never decides it.

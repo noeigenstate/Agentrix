@@ -269,6 +269,9 @@ test('the owner’s message to a role says whom it went to (→ 前端), and the
   assert.equal(keys([]).length, items.length);
   const reply = entry('s:room:reply:r1', 7, fe, { kind: 'text', text: '按钮用什么颜色？' });
   assert.deepEqual(live.withoutSent(live.liveItems([reply]), [{ messageId: null, text: '按钮用什么颜色？' }]).map(item => item.key), ['s:room:reply:r1'], 'a role’s words are never the owner’s');
+  // The lead got it as well: the lead's conversation draws the one message with every mark, so the room never draws its record a second time.
+  const both = { ...entry('s:room:m3', 8, { kind: 'owner' }, { kind: 'text', text: '目前还有遗留问题吗' }, { targets: [{ seat: 'test' }] }), withLead: true };
+  assert.deepEqual(live.liveItems([both, owner]).filter(item => item.kind === 'say').map(item => item.key), ['s:room:m1']);
 });
 
 const feedEntries = [

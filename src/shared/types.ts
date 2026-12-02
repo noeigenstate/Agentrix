@@ -540,6 +540,8 @@ type Bridge = {
   addTerminal(id: string, start?: boolean): Promise<Result<string>>;
   closeTerminal(id: string): Promise<Result<boolean>>;
   restartTerminal(id: string): Promise<Result<boolean>>;
+  // Every running pane of the project, each as restartTerminal does; false when the owner cancelled.
+  restartProject(id: string): Promise<Result<boolean>>;
   attachTerminal(id: string): Promise<Result<TerminalSnapshot>>;
   screenFacts(terminalId: string, facts: ScreenFacts | ComposerFacts): void;
   terminalCommands(id: string): Promise<Result<AgentCommand[]>>;

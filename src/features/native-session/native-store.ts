@@ -29,9 +29,18 @@ let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, st
 const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>(), takenHandoffs = new Map<string, number>();
 const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
 const batches = new Map<string, { events: AgentEvent[]; timer: ReturnType<typeof setTimeout> }>(), historyAsks = new Map<string, Promise<boolean>>();
+// Main's word on each terminal (its ProjectTerminal.nativeRuntimeSessionId): null while it holds no native session there.
+const mainSessions = new Map<string, string | null>();
+
+// A session that is over and that main no longer holds (a restart that could not reopen it) is shown no more, as one the owner closed: the
+// conversation without a session comes back until a new session starts there. One not over yet (still starting, main has not named it) stays.
+function followMain(terminalId: string, entry: NativeEntry): NativeEntry {
+  const id = entry.model.identity?.runtimeSessionId;
+  return id && id !== entry.dismissed && mainSessions.get(terminalId) === null && isOver(entry.model) ? { ...entry, dismissed: id } : entry;
+}
 
 function publish(terminalId: string, entry: NativeEntry) {
-  entries = new Map(entries).set(terminalId, entry);
+  entries = new Map(entries).set(terminalId, followMain(terminalId, entry));
   listeners.forEach(listener => listener());
 }
 
@@ -135,10 +144,14 @@ export const useNativeEntries = () => useSyncExternalStore(subscribe, () => entr
 const revisionOf = (projectId?: string) => usageRevision + (projectId ? projectRevisions.get(projectId) ?? 0 : 0);
 export const useUsageRevision = (projectId?: string) => useSyncExternalStore(subscribe, () => revisionOf(projectId), () => revisionOf(projectId));
 
-// Asks once for a terminal's session, if the window has not heard of it: a window opened onto sessions that already run.
-export function ensureNativeSession(terminalId: string) {
+// Asks once for a terminal's session, if the window has not heard of it: a window opened onto sessions that already run. `held` is main's
+// word on the session it holds there (null for none), which the entry follows; left out, the entry is left as it is.
+export function ensureNativeSession(terminalId: string, held?: string | null) {
   listen();
-  if (!entries.has(terminalId)) void load(terminalId);
+  if (held !== undefined) mainSessions.set(terminalId, held);
+  const known = entries.get(terminalId);
+  if (!known) void load(terminalId);
+  else if (followMain(terminalId, known) !== known) publish(terminalId, known);
 }
 
 // Asks again, for a session just started (its first events may have come before anyone listened).
@@ -242,4 +255,5 @@ export function disposeNativeStore() {
   for (const batch of batches.values()) clearTimeout(batch.timer);
   batches.clear(); historyAsks.clear();
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); takenHandoffs.clear(); projectRevisions.clear(); listeners.clear();
+  mainSessions.clear();
 }

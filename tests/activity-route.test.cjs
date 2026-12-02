@@ -552,7 +552,7 @@ test('called models show four ordered role and title rows with state icons and w
   }
 });
 
-test("Claude's usage keeps plan limits and tokens without a source line, reset controls or text", () => {
+test("Claude's usage keeps plan limits without token rows, a source line, reset controls or text", () => {
   const now = Date.now();
   for (const language of ['zh', 'en']) {
     for (const [source, percent] of [['Claude Code', 6], ['CodePulse', 100], ['Claude', 12]]) {
@@ -561,12 +561,12 @@ test("Claude's usage keeps plan limits and tokens without a source line, reset c
         limitsAt: now, limitsFrom: source,
         round: { input: 1200, cached: 600, output: 30 }, total: { input: 2400, cached: 1200, output: 60 },
       } }), 'Claude');
-      const labels = language === 'en' ? ['5-hour limit', 'Weekly limit', 'This round', 'This conversation']
-        : ['5 小时额度', '每周额度', '本轮', '本次对话'];
+      const labels = language === 'en' ? ['5-hour limit', 'Weekly limit'] : ['5 小时额度', '每周额度'];
       for (const label of labels) assert.ok(html.includes(label), label);
+      assert.doesNotMatch(html, /本轮|本次对话|This round|This conversation/, 'no round or conversation row');
       assert.doesNotMatch(html, /额度来自|Limits from|data-usage-detail/, 'no line says where the limits came from');
       assert.ok(html.includes(`aria-valuenow="${percent}"`)); assert.match(html, /aria-valuenow="84"/);
-      assert.equal((html.match(/class="activity-metric activity-tokens" title=/g) || []).length, 2);
+      assert.equal((html.match(/class="activity-metric activity-tokens" title=/g) || []).length, 0);
       assert.equal((html.match(/is-warn/g) || []).length, percent >= 90 ? 1 : 0, 'only a window from 90% takes the warning colour');
       // The window's own reset time stays; only the reset control goes.
       assert.equal((html.match(/<small>[^<]*(?:重置|Resets)/gi) || []).length, 2);
@@ -617,27 +617,27 @@ test('the app clock hides a percentage at expiry and retains the underlying obse
   assert.equal(terminal.agentUsage.limits[0].percent, 81.34);
 });
 
-test('an unknown round explains earlier history when context is known; an unknown conversation total says nothing', () => {
+test('a round or conversation total that is known or unknown adds no row and no note about earlier history', () => {
   const tokens = { input: 1200, cached: 600, output: 30 };
   for (const language of ['zh', 'en']) {
     const first = language === 'en' ? 'Shows after the first reply.' : '第一次回复后显示。';
-    const roundNote = language === 'en' ? 'This round started in earlier records; its usage is unknown.' : '本轮从更早的记录开始，暂无法统计。';
-    const totalNote = language === 'en' ? 'The conversation total is in earlier records.' : '本次对话的总量在更早的记录里。';
-    for (const [round, total] of [[null, null], [null, tokens], [tokens, null]]) {
+    const roundNote = /本轮从更早的记录开始|This round started in earlier records/;
+    const totalNote = /本次对话的总量在更早的记录里|The conversation total is in earlier records/;
+    for (const [round, total] of [[null, null], [null, tokens], [tokens, null], [tokens, tokens]]) {
       const html = agentSection(usageMarkup(language, { agentUsage: { limits: [], context: { used: 120, window: 200000 }, round, total } }), 'Claude');
-      assert.equal(html.includes(roundNote), round === null);
-      assert.ok(!html.includes(totalNote));
+      assert.doesNotMatch(html, roundNote);
+      assert.doesNotMatch(html, totalNote);
       assert.ok(!html.includes(first));
-      assert.equal((html.match(/class="activity-metric activity-tokens" title=/g) || []).length, Number(!!round) + Number(!!total));
+      assert.equal((html.match(/class="activity-metric activity-tokens" title=/g) || []).length, 0);
     }
     const empty = agentSection(usageMarkup(language, { agentUsage: { limits: [], context: null, round: null, total: null } }), 'Claude');
     assert.ok(!empty.includes(first), 'no context length, so no hint that it comes with the first reply');
     assert.doesNotMatch(empty, /上下文|Context|activity-tokens" title=/, 'no context length and no round or conversation rows');
-    assert.ok(!empty.includes(roundNote)); assert.ok(!empty.includes(totalNote));
+    assert.doesNotMatch(empty, roundNote); assert.doesNotMatch(empty, totalNote);
   }
 });
 
-test('hover titles give exact token counts, one-decimal limit percentages and their observation time', t => {
+test('hover titles give one-decimal limit percentages and their observation time, and no token counts', t => {
   const now = new Date(2030, 4, 5, 12, 34).getTime(), limitsAt = now - 60000;
   t.mock.timers.enable({ apis: ['Date'], now });
   const time = new Date(limitsAt).toLocaleString([], { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -650,10 +650,7 @@ test('hover titles give exact token counts, one-decimal limit percentages and th
       } };
       const html = usageMarkup(language, terminal);
       assert.doesNotMatch(html, /activity-figure|2,000,000 tokens/, 'the context length is not shown');
-      const titles = language === 'en'
-        ? ['1,328,775 tokens · Input 1,230,010 · Cache read 456,789 · Output 98,765', '125,456,789 tokens · Input 123,456,789 · Cache read 90,123,456 · Output 2,000,000']
-        : ['1,328,775 tokens · 输入 1,230,010 · 缓存命中 456,789 · 输出 98,765', '125,456,789 tokens · 输入 123,456,789 · 缓存命中 90,123,456 · 输出 2,000,000'];
-      for (const title of titles) assert.ok(html.includes(`class="activity-metric activity-tokens" title="${title}"`), title);
+      assert.doesNotMatch(html, /tokens · |1,328,775|125,456,789|activity-tokens" title=/, 'no round or conversation token row or its hover');
       assert.ok(html.includes(`title="83.3% · ${language === 'en' ? `Updated ${time}` : `${time} 更新`}"`));
       assert.match(html, />83%</); assert.match(html, /aria-valuenow="83"/);
       terminal.agentUsage.limitsAt = null;
@@ -881,11 +878,7 @@ test('metrics are label | meter | figure blocks: one number format, a warning co
   const full = at(93);
   assert.ok(/<div class="activity-metric is-warn activity-limit"[^>]*><span class="activity-metric-label">5 小时额度<\/span><span class="activity-meter"/.test(full), 'the title is the label of the meter line, with no separate heading');
   assert.ok(full.includes('>93%<'));
-  const tokenRows = [...full.matchAll(/<div class="activity-metric activity-tokens"[^>]*>[\s\S]*?<\/div>/g)].map(match => match[0]).filter(row => /本轮|本次对话/.test(row));
-  assert.equal(tokenRows.length, 2);
-  for (const row of tokenRows) assert.doesNotMatch(row, /<b|role="meter"/, 'a token row is its label and its breakdown on one line: no total, no meter');
-  assert.ok(tokenRows[0].endsWith('<span class="activity-metric-label">本轮</span><small>输入 186k · 输出 2k</small></div>'));
-  assert.ok(tokenRows[1].endsWith('<span class="activity-metric-label">本次对话</span><small>输入 2.3M · 输出 80k</small></div>'));
+  assert.doesNotMatch(full, /本轮|本次对话|输入 \d/, 'the session’s round and conversation tokens have no row');
   const unknown = agentSection(usageMarkup('zh', { agentUsage: { limits: [{ minutes: 300, percent: null, resetsAt: null }], limitsAt: 1, round: null, total: null } }), 'Claude');
   assert.ok(unknown.includes('>未知</b>'));
   assert.doesNotMatch(unknown, /0%|role="meter"/);
@@ -903,7 +896,6 @@ test('metrics are label | meter | figure blocks: one number format, a warning co
   assertRule(css, '.activity-card.activity-routing-key', { gap: '8px' });
   assertRule(css, '.activity-routing-rows', { '--routing-row-height': '28px' });
   assert.doesNotMatch(full, /<h4[^>]*>用量<\/h4>|上下文长度/);
-  assert.ok(full.indexOf('5 小时额度') < full.indexOf('>本轮<') && full.indexOf('>本轮<') < full.indexOf('>本次对话<'), 'the bars first, then this round, then this conversation');
 });
 
 test('the reset action is a 32px row on the task grid and keeps unknown, failed and zero counts apart', () => {
@@ -1021,19 +1013,27 @@ test('an agy session shows its model and effort in the Orchestrator head; its us
   assert.doesNotMatch(markup, /上下文长度|17,400|<dt>连接<\/dt>|Antigravity 登录/, 'neither the context length nor the connection row');
 });
 
-test('an agy session shows no round or conversation token rows; its quota and notices stay, and Claude keeps its rows', () => {
-  const tokens = { input: 1200, cached: 600, output: 30 };
-  const agentUsage = { provider: 'Google Antigravity', limits: [], context: { used: 120, window: 200000 }, round: tokens, total: tokens };
-  const limits = { agy: { state: 'ready', limitsById: { gemini: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAtMs: null } } } } };
-  for (const language of ['zh', 'en']) {
-    const rows = language === 'en' ? /This round|This conversation/ : /本轮|本次对话/;
-    const agy = agentSection(usageMarkup(language, { agent: 'agy', agentUsage }, { agy: 'subscription', limits }), 'Antigravity');
-    assert.doesNotMatch(agy, rows); assert.doesNotMatch(agy, /activity-tokens/);
-    assert.match(agy, /activity-limit/, 'the quota bars stay');
-    const early = agentSection(usageMarkup(language, { agent: 'agy', agentUsage: { ...agentUsage, round: null } }, { agy: 'subscription', limits }), 'Antigravity');
-    assert.doesNotMatch(early, language === 'en' ? /This round started/ : /本轮从更早的记录开始/, 'no note about a row that is not shown');
-    const claude = agentSection(usageMarkup(language, { agentUsage }), 'Claude');
-    assert.equal((claude.match(/activity-tokens" title=/g) || []).length, 2, 'Claude keeps both rows');
+test('no CLI shows round or conversation token rows, and the bars and other rows stay', () => {
+  const tokens = { input: 102000, cached: 101000, output: 2300 }, total = { input: 937000, cached: 843000, output: 20000 };
+  const window = (minutes, usedPercent) => ({ usedPercent, windowDurationMins: minutes, resetsAtMs: Date.now() + 3600000 });
+  const limits = { state: 'ready', observedAtMs: Date.now(), limitsById: { all: { primary: window(300, 40), secondary: window(10080, 12) } } };
+  const sections = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+  const modes = { claude: [undefined, 'claude-sdk'], codex: ['codex-app-server'], agy: ['agy-acp'] };
+  const rows = /本轮|本次对话|This round|This conversation|activity-tokens" title=|输入 \d|Input \d|缓存命中|cached/;
+  for (const language of ['zh', 'en']) for (const [agent, name] of Object.entries(sections)) for (const nativeMode of modes[agent]) {
+    // The session's own tokens for this round and this conversation, as each CLI reports them; one with a round still unknown, as after a resume.
+    for (const agentUsage of [{ limits: [], context: { used: 120, window: 200000 }, round: tokens, total }, { limits: [], context: { used: 120, window: 200000 }, round: null, total }]) {
+      const terminal = { agent, nativeMode, agentUsage }, options = { agy: 'subscription', limits: { claude: limits, codex: limits, agy: limits } };
+      const plan = agentSection(usageMarkup(language, terminal, options), name);
+      assert.doesNotMatch(plan, rows, `${agent} ${nativeMode ?? 'terminal'} has no round or conversation row`);
+      assert.match(plan, /<dt>[^<]+<\/dt><dd><span>[^<]+<\/span>/, 'the channel row stays');
+      assert.equal((plan.match(/class="activity-metric(?: is-warn)? activity-limit"/g) || []).length, 2, 'the 5-hour and weekly bars stay');
+      assert.equal(/activity-estop/.test(plan), agent === 'codex', 'Codex keeps its reset row');
+      if (agent === 'agy') continue;
+      const api = agentSection(usageMarkup(language, terminal, { ...options, [agent]: 'api' }), name);
+      assert.doesNotMatch(api, rows, `${agent} on the API has no round or conversation row`);
+      assert.equal(/API 花费|API spend/.test(api), agent === 'claude', 'Claude on the API keeps its spend');
+    }
   }
 });
 
@@ -1099,11 +1099,11 @@ test('an agent’s sections follow the connection: a session that reports plan w
   // Unknown connection, but the session's own windows: the bars show without a source line, and no 额度 未知 row.
   const plan = agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: own }, { codex: 'unknown' }), 'Codex');
   assert.match(plan, /5 小时额度/); assert.doesNotMatch(plan, /额度来自/); assert.doesNotMatch(plan, /<dt>额度<\/dt>/);
-  // Without any window, from main or from the session: 额度 未知, and the round (the session's own) is all there is.
+  // Without any window, from main or from the session: 额度 未知, and the session's own round tokens add no row.
   for (const kind of ['unknown', 'none']) {
     const none = agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: { limits: [], context: { used: 100, window: 1000 }, round: { input: 10, cached: 0, output: 1 } } }, { codex: kind }), 'Codex');
     assert.match(none, /<dt>额度<\/dt><dd><span>未知<\/span><\/dd>/); assert.doesNotMatch(none, /5 小时额度|每周额度|API 花费|月预算|activity-estop/);
-    assert.match(none, />本轮</, 'the current session still has its round'); assert.doesNotMatch(none, /上下文长度/);
+    assert.doesNotMatch(none, /本轮|本次对话|activity-metrics/, 'no round row, so nothing to measure'); assert.doesNotMatch(none, /上下文长度/);
   }
   // The other agent never borrows the session's windows.
   assert.doesNotMatch(agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: own }, { claude: 'unknown' }), 'Claude'), /5 小时额度/);

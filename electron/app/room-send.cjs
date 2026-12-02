@@ -16,14 +16,16 @@ function ownerText(messageId, text) {
   return `[Agentrix] 主人 @你（message_id=${messageId}）：\n${text}\n\n请用 reply_owner 回答后继续手上的工作。`;
 }
 
-function checkSend({ text, images = [], targets } = {}) {
+// withLead: the owner marked the lead as well and the lead got the same words its own way, so the record is of one message to all of them.
+function checkSend({ text, images = [], targets, withLead } = {}) {
   if (typeof text !== 'string' || text.length > 3800 || !validImages(images)
     || images.reduce((size, image) => size + image.length, 0) > 12 * 1024 * 1024 || !text.trim() && !images.length) {
     throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
   }
   if (!Array.isArray(targets) || targets.length < 1 || targets.some(target => !target || typeof target !== 'object'
     || Object.keys(target).length !== 1 || !token(target.seat ?? target.runId))) throw new Error('请至少选择 1 个角色。');
-  return { text, images, targets };
+  if (withLead !== undefined && withLead !== true) throw new Error('无效的房间请求。');
+  return { text, images, targets, withLead: withLead === true };
 }
 
 function createRoomSend({ scope, record, intervene, launch, authorize = () => true, completeTargets = () => {}, now = Date.now }) {
@@ -70,12 +72,12 @@ function createRoomSend({ scope, record, intervene, launch, authorize = () => tr
       });
     },
     async send(projectId, terminalId, payload) {
-      const { text, images, targets } = checkSend(payload);
+      const { text, images, targets, withLead } = checkSend(payload);
       const room = await getScope(projectId, terminalId);
       if (room.project.kind === 'ssh') throw new Error('SSH 窗格暂不支持主人直接 @ 角色。');
       const messageId = randomUUID();
       const entry = { id: messageId, roomId: terminalId, segmentId: room.segmentId, turnId: null,
-        at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets,
+        at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets, ...(withLead && { withLead: true }),
         blocks: [{ kind: 'text', text }, ...(images.length ? [{ kind: 'images', items: [], omitted: true, count: images.length }] : [])] };
       if (!await record(room, entry)) throw new Error('项目记录暂时无法保存消息，请重试。');
       const seen = new Map();

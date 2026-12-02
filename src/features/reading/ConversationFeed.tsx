@@ -18,7 +18,7 @@ import { useReadingPaths } from './useReadingPaths';
 import { generatedCopies, openReplyLink, replyLinkPath } from './reply-links.ts';
 import { pathTooltip } from './reading-paths';
 import { UserMessage, type MessageEntry } from './PendingPromptEntries';
-import { leadName, userSpeaker } from './user-speaker.ts';
+import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
 import { MessageCard } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
 import { groupSummary, ImageProgress, RunningStatus, StepState } from './ResultCard';
@@ -251,10 +251,11 @@ function placeInserts(turns: ReturnType<typeof conversationTurns>, inserts: read
 
 // Who speaks for the main conversation on a line a view draws after the feed (the working line, a native request card): the lead's role and the model's
 // mark as the feed's own turns name it, never the CLI unless no model is known. lead: the lead's role name (null without a team), whose mark a message
-// to it may begin with.
+// to it may begin with; members: the team's names, whose marks may follow the lead's in that message.
 export function useLeadSpeaker(projectId: string, agent: AgentProvider, model: string | null) {
-  const lead = leadName(useTeam(projectId), t), speaker = speakerOf(lead, model, adapterOf(agent)!.manifest.label);
-  return { ...speaker, lead, mark: <AgentMark agent={agent} model={model} /> };
+  const team = useTeam(projectId), lead = leadName(team, t), speaker = speakerOf(lead, model, adapterOf(agent)!.manifest.label);
+  const members = useMemo(() => memberNames(team, t), [team]);
+  return { ...speaker, lead, members, mark: <AgentMark agent={agent} model={model} /> };
 }
 // The model the latest entry that names one spoke with.
 export const latestModel = (entries: readonly ConversationEntry[]) => [...entries].reverse().find(entry => entry.model)?.model ?? null;
@@ -274,7 +275,8 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   const result = useMemo(() => decorations ? null : latestResult(entries, { idle: !live, interrupted: false }), [entries, live, decorations]);
   const copies = useMemo(() => generatedCopies(entries), [entries]);
   const pathOf = useMemo(() => (target: string) => replyLinkPath(projectId, target, copies), [projectId, copies]);
-  const cli = adapterOf(kind)!.manifest.label, lead = leadName(useTeam(projectId), t), speaking = role === undefined ? lead : role;
+  const team = useTeam(projectId), members = useMemo(() => memberNames(team, t), [team]);
+  const cli = adapterOf(kind)!.manifest.label, lead = leadName(team, t), speaking = role === undefined ? lead : role;
   const models = useMemo(() => turnModels(turns, model ?? null), [turns, model]);
   const earlier = (decorations?.start ?? 0) > 0 || !!decorations?.hasEarlier;
   const interleave = useMemo(() => placeInserts(turns, inserts ?? [], earlier), [turns, inserts, earlier]);
@@ -305,7 +307,7 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
             <Message entry={turn.entry} who={who} className={`reading-user${turn.entry.answer ? ' is-answer' : ''}`} onError={onError}>
               {turn.entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
               <UserMessage text={turn.entry.text || ''} images={turn.entry.images} imagesOmitted={(turn.entry as MessageEntry).imagesOmitted} rendered={planner}
-                to={(turn.entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} /></Message>
+                to={(turn.entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} /></Message>
           </TimelineStep>;
         }
         const liveStatus = index === latestAgent ? decorations?.status : null;

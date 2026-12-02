@@ -1,7 +1,8 @@
 // "@" in a message box names team members as well as files: the lead and the roles main lists come first, the files after. A member picked
 // becomes a mark beside the words; the roles marked get the message through main's room (window.agentrix.room.send) at once, whatever the
 // lead is doing, and it shows as the owner's bubble with whom it went to and main's receipt. A message without marks, or with the lead's,
-// goes the box's own way to the lead as well. Pure, without React, so both message boxes and their tests share it.
+// goes the box's own way to the lead as well; with the lead's mark the lead's message is the one bubble, its marks naming everyone it went to.
+// Pure, without React, so both message boxes and their tests share it.
 import type { RoomDeliveryStatus, RoomMember, RoomTalkApi, RoomTarget } from '../../shared/room-types.ts';
 
 // The lead is the first member main lists. Its mark carries lead, because main's room refuses the lead's seat: it goes the box's own way.
@@ -14,14 +15,23 @@ export function splitTargets(targets: readonly MentionTarget[]) {
   return { lead: targets.some(target => target.lead), roles: targets.filter(target => !target.lead) };
 }
 
-// The words the lead gets when the owner marked it (lead: its name): "@总指挥 " before them, as the box showed them; unmarked, the words alone.
-export const leadMarked = (lead: string | null | undefined, words: string) => lead ? [`@${lead}`, words].filter(Boolean).join(' ') : words;
-// The lead's mark the owner's words begin with ("@总指挥 帮我看下"), drawn as a mark: its name and the words after it. Only the lead's own name
-// counts, so an "@file" word stays words.
-export function leadingMark(words: string, lead: string | null | undefined): { names: string[]; rest: string } {
-  const mark = lead ? `@${lead}` : '', next = words.charAt(mark.length);
-  if (!mark || !words.startsWith(mark) || next && !/\s/.test(next)) return { names: [], rest: words };
-  return { names: [lead!], rest: words.slice(mark.length).trimStart() };
+// The words the lead gets when the owner marked it (marks: the lead's name, then the other members marked with it): "@总指挥 @测试 " before them,
+// as the box showed them, so the lead's message is the one message of the send and names everyone it went to; unmarked, the words alone.
+export const leadMarked = (marks: readonly string[], words: string) => [...marks.map(name => `@${name}`), words].filter(Boolean).join(' ');
+// The words after "@name" when they begin with it as a whole word, else null.
+const afterMark = (words: string, name: string) => {
+  const mark = `@${name}`, next = words.charAt(mark.length);
+  return name && words.startsWith(mark) && (!next || /\s/.test(next)) ? words.slice(mark.length).trimStart() : null;
+};
+// The marks the owner's words begin with ("@总指挥 @测试 帮我看下"), drawn as marks: their names and the words after them. They begin with the lead's
+// own mark; the members' marks right after it (members: the team's names) belong to the same send. Any other name, or an "@file" word, stays words.
+export function leadingMark(words: string, lead: string | null | undefined, members: readonly string[] = []): { names: string[]; rest: string } {
+  let rest = lead ? afterMark(words, lead) : null;
+  if (rest === null) return { names: [], rest: words };
+  const names = [lead!], longestFirst = [...members].sort((a, b) => b.length - a.length);
+  const next = () => longestFirst.find(name => !names.includes(name) && afterMark(rest!, name) !== null);
+  for (let name = next(); name; name = next()) { rest = afterMark(rest, name)!; names.push(name); }
+  return { names, rest };
 }
 
 // A query with a path's characters in it is a file; otherwise the members whose name or seat holds it, in main's order, those already
@@ -74,23 +84,29 @@ const change = (terminalId: string, update: (list: readonly RoomSent[]) => reado
 
 // delivered: main took it for at least one member. A refusal or an error takes the bubble away (the caller gives the words back with the reason);
 // a receipt where every member failed keeps the bubble with each reason, and the words go back as well.
-export async function sendToRoom({ projectId, terminalId, text, images, targets }: {
-  projectId: string; terminalId: string; text: string; images?: string[]; targets: readonly RoomMember[];
-}): Promise<{ delivered: boolean; error: string | null }> {
+// withLead: the lead got the same message its own way and its conversation draws it with every mark, so main records the send once, as the lead's
+// too, and no bubble is added here; missed: the members it never reached, for the caller to name (missedWords), since no bubble shows them.
+type Missed = RoomSent['deliveries'];
+export async function sendToRoom({ projectId, terminalId, text, images, targets, withLead = false }: {
+  projectId: string; terminalId: string; text: string; images?: string[]; targets: readonly RoomMember[]; withLead?: boolean;
+}): Promise<{ delivered: boolean; error: string | null; missed: Missed }> {
   // Members are listed only where main can take the message, so a mark always has a way to go.
   const send = roomTalk()?.send;
-  if (!send) return { delivered: false, error: null };
+  if (!send) return { delivered: false, error: null, missed: [] };
   const id = `room-${crypto.randomUUID()}`, pictures = images?.length ? images : undefined;
-  change(terminalId, list => [...list, { id, messageId: null, at: Date.now(), text, images: pictures, to: targets.map(member => member.name), state: 'sending', deliveries: [] }]);
-  const result = await send(projectId, terminalId, { text, images: pictures, targets: targets.map(member => ({ seat: member.seat })) })
+  if (!withLead) change(terminalId, list => [...list, { id, messageId: null, at: Date.now(), text, images: pictures, to: targets.map(member => member.name), state: 'sending', deliveries: [] }]);
+  const input = { text, images: pictures, targets: targets.map(member => ({ seat: member.seat })), ...(withLead && { withLead: true as const }) };
+  const result = await send(projectId, terminalId, input)
     .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
   if (!result.ok) {
     change(terminalId, list => list.filter(message => message.id !== id));
-    return { delivered: false, error: result.error };
+    return { delivered: false, error: result.error, missed: [] };
   }
   const nameOf = (target: RoomTarget) => 'seat' in target ? targets.find(member => member.seat === target.seat)?.name ?? target.seat
     : targets.find(member => member.running.some(run => run.runId === target.runId))?.name ?? target.runId;
   const deliveries = result.value.deliveries.map(delivery => ({ name: nameOf(delivery.target), status: delivery.status, ...(delivery.reason ? { reason: delivery.reason } : {}) }));
+  const delivered = deliveries.some(delivery => delivery.status !== 'failed');
+  if (withLead) return { delivered, error: null, missed: deliveries.filter(delivery => delivery.status === 'failed') };
   change(terminalId, list => list.map(message => message.id === id ? { ...message, messageId: result.value.messageId, state: 'answered', deliveries } : message));
-  return { delivered: deliveries.some(delivery => delivery.status !== 'failed'), error: null };
+  return { delivered, error: null, missed: [] };
 }

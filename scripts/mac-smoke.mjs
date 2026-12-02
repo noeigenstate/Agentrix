@@ -1,5 +1,5 @@
-import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 import './clipboard-guard.mjs';
+import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 // macOS desktop check: the app starts a Bash (the default) or zsh terminal through the integration, runs a command,
 // keeps macOS window buttons, copies terminal text with ⌘C, and hands a typed codex to native mode: the host starts the
 // user's Codex as an app-server (a stand-in that answers that protocol), sends the typed prompt and follows the turn to

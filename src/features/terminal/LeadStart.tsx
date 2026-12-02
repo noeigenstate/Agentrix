@@ -139,14 +139,18 @@ function statusLine(notice: Notice | null, line: string | null, starting: boolea
 // model (Team & models) start, continuing its latest conversation, when the pane is `armed` (the selected pane of an expanded project) or with the
 // owner's first message, which the conversation that takes the pane over sends; opening the app, a press, focus or typing start nothing. While
 // it starts one line says so; why nothing started is one sentence with the way to deal with it. A CLI that twice exited right after starting is
-// not started again until the owner asks (a message or 重试). A plain terminal is the menu's 新建终端并分屏, never offered here.
-export function LeadStart({ terminalId, projectId, kind = 'local', agents, armed, split = false, onAction, onNewTerminal, onError = () => {}, onOpenLink, runningCount = 0, onExpand }: {
-  terminalId: string; projectId: string; kind?: 'local' | 'ssh'; agents: AgentsState | null; armed: boolean; split?: boolean; onAction: OnAction;
+// not started again until the owner asks (a message or 重试), nor is a pane main left without a session with its reason (`error`, a restart or
+// start that failed): starting it by itself would fail, retry and fail again. A plain terminal is the menu's 新建终端并分屏, never offered here.
+export function LeadStart({ terminalId, projectId, kind = 'local', agents, armed, split = false, error = null, onAction, onNewTerminal, onError = () => {}, onOpenLink, runningCount = 0, onExpand }: {
+  terminalId: string; projectId: string; kind?: 'local' | 'ssh'; agents: AgentsState | null; armed: boolean; split?: boolean; error?: string | null; onAction: OnAction;
   onNewTerminal: () => void; onError?: (message: string) => void; onOpenLink?: (target: string) => void; runningCount?: number; onExpand?: () => void;
 }) {
   const remote = kind === 'ssh', seat = useSeat(projectId);
   const [wanted, setWanted] = useState(false);
   const [halted, setHalted] = useState(() => leadKeepsExiting(terminalId));
+  // Main's reason the owner has asked past (a message or 重试); a reason that has not been is told and holds the start.
+  const [answered, setAnswered] = useState<string | null>(null);
+  const told = error && error !== answered ? error : null;
   const [attempt, setAttempt] = useState<{ terminalId: string; notice: Notice | null } | null>(null);
   const [text, setText] = useState('');
   const [asked, setAsked] = useState<{ text: string; at: number } | null>(null);
@@ -165,7 +169,7 @@ export function LeadStart({ terminalId, projectId, kind = 'local', agents, armed
       setAttempt({ terminalId, notice });
     });
   };
-  const ready = (armed || wanted) && !!agent && block === null && !tried && !halted;
+  const ready = (armed || wanted) && !!agent && block === null && !tried && !halted && !told;
   useEffect(() => {
     if (!ready || !agent) return;
     setWanted(false); begin(agent, null);
@@ -178,17 +182,17 @@ export function LeadStart({ terminalId, projectId, kind = 'local', agents, armed
     if (!sendable || !agent) return;
     setText(''); setAsked({ text: words, at: Date.now() });
     if (starting) { holdFirstMessage(terminalId, words); return; }
-    forgetLeadStarts(terminalId); setHalted(false);
+    forgetLeadStarts(terminalId); setHalted(false); setAnswered(error);
     begin(agent, words);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault(); send();
   };
-  const retry = () => { forgetLeadStarts(terminalId); setHalted(false); setAttempt(null); setWanted(true); };
+  const retry = () => { forgetLeadStarts(terminalId); setHalted(false); setAnswered(error); setAttempt(null); setWanted(true); };
   const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
-  const notice = tried?.notice ?? block ?? exits;
+  const notice = tried?.notice ?? block ?? (told ? { text: reasonWords(told) ?? told, retry: true } : exits);
   const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…') : null;
   const name = agent ? labelOf(agent) : t('总指挥');
   return <div className="reading-view lead-start">

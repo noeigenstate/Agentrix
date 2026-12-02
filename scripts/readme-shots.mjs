@@ -246,7 +246,8 @@ background:radial-gradient(circle at 20% 15%,#ff7ab6 0,transparent 42%),radial-g
     assert.ok((await mainModel.locator('.activity-main-tasks').innerText()).includes('结算页接入优惠券'));
     await waitFor(() => activity.locator('.activity-limit > b').allTextContents().then(values => values.join() === '23%,41%'), '5-hour and weekly limits from token_count');
     assert.deepEqual(await activity.locator('.activity-limit > .activity-metric-label').allTextContents(), ['5 小时额度', '每周额度']);
-    assert.deepEqual(await activity.locator('.activity-tokens > .activity-metric-label').allTextContents(), ['本轮', '本次对话']);
+    const usageLabels = await activity.locator('.activity-metric-label').allTextContents();
+    assert.ok(!usageLabels.some(label => label === '本轮' || label === '本次对话'), 'no round or conversation token row');
     // Codex records currently expose no called-model group; only Claude transcripts feed AgentCalls.
     await activity.getByRole('button', { name: /重置额度/ }).waitFor();
     assert.ok(await activity.evaluate(node => {

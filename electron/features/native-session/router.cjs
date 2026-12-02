@@ -140,7 +140,7 @@ function createRouter({
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
   const { native: api } = nativeAdapterOf(defaultNativeAgent);
-  const sessions = new Map(), terminalStreams = new Map(), busy = new Set(), occupied = new Set();
+  const sessions = new Map(), terminalStreams = new Map(), busy = new Set(), occupied = new Set(), closing = new Map();
   const leadCandidates = new WeakSet(), restoredPanes = new Map();
   const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) => [id, { path: null, reason: null, limits: null }]));
   const projectLimits = new Map(), historyReads = new Map();
@@ -344,9 +344,11 @@ function createRouter({
     if (busy.has(id)) throw new Error('会话正在启动。');
     busy.add(id);
     try {
+      if (closing.has(id)) await closing.get(id).catch(() => {});
       const { native, nativePolicy } = nativeAdapterOf(agent);
       const config = settings.get(), resolved = resolveSpec(id, agent, resume, false, nativePolicy.launchOptions ? launch : null);
       const spec = { ...resolved, agent, runtimeSessionId: randomUUID(), ...(resume ? initialReplayPatch(resolved, nativePolicy) : {}) };
+      if (resume && !spec.providerSessionId && launch?.providerSessionId) spec.providerSessionId = launch.providerSessionId;
       if (sessionId && spec.providerSessionId !== sessionId) {
         const rows = await history(id, { agent, list: true });
         const matched = rows.find(row => row.id === sessionId);
@@ -1055,17 +1057,31 @@ function createRouter({
       for (const [key, pending] of historyReads) if (pending.terminalId === id) {
         pending.abort.abort(); historyReads.delete(key); reads.push(pending.task);
       }
-      switches.forget(id);
+      const switchCleanup = switches.forget(id);
       const record = sessions.get(id); sessions.delete(id); terminalStreams.delete(id);
-      try { if (record) await closeRecord(record); }
-      finally { await Promise.allSettled(reads); }
+      const prior = closing.get(id);
+      const task = (async () => {
+        try {
+          await Promise.allSettled([prior, switchCleanup]);
+          if (record) await closeRecord(record);
+        } finally {
+          await Promise.allSettled(reads);
+          if (closing.get(id) === task) closing.delete(id);
+        }
+      })();
+      closing.set(id, task);
+      return task;
     },
     async close() {
       closed = true; unsubscribeAvailability?.();
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
       await switches.close();
-      await Promise.allSettled([...sessions.values()].map(record => record.runtime.close()).concat(reads.map(entry => entry.task)));
-      sessions.clear(); terminalStreams.clear(); occupied.clear();
+      await Promise.allSettled([...sessions.values()].map(record => record.runtime.close()).concat([...closing.values()], reads.map(entry => entry.task)));
+      sessions.clear(); terminalStreams.clear(); closing.clear(); occupied.clear();
+    },
+    providerSessionId: id => {
+      const record = sessions.get(id);
+      return record?.providerSessionId ?? record?.spec?.providerSessionId ?? record?.roomProviderSessionId ?? null;
     },
     has: id => sessions.has(id),
   };

@@ -117,6 +117,21 @@ test('room launches and resumes pass read-only arguments and an empty write scop
   }
 });
 
+// The owner marked the lead and two roles at once: the lead got the words its own way, so the room records one owner message, as the lead's too,
+// with both roles as its targets, and each role gets it once. The window draws that message only in the lead's conversation.
+test('one send to the lead and two roles is one owner record with every target, and each role receives it once', async () => {
+  const api = setup([{ id: runId, seat: 'review', state: 'running' }]);
+  const result = await api.send('project', 'pane', { text: '目前还有遗留问题吗', targets: [{ seat: 'review' }, { seat: 'docs' }], withLead: true });
+  assert.deepEqual(api.stored.map(entry => [entry.speaker.kind, entry.blocks[0].text, entry.targets, entry.withLead]),
+    [['owner', '目前还有遗留问题吗', [{ seat: 'review' }, { seat: 'docs' }], true]]);
+  assert.deepEqual([api.sent.map(args => args[1]), api.launched.map(item => item.role.id)], [[`dispatch:${runId}`], ['docs']], 'each role once, the lead never');
+  assert.deepEqual(result.deliveries.map(item => item.status), ['delivered', 'started']);
+  const plain = setup();
+  await plain.send('project', 'pane', { text: '只给文档', targets: [{ seat: 'docs' }] });
+  assert.equal('withLead' in plain.stored[0], false, 'a message to roles alone is the room’s own');
+  await assert.rejects(plain.send('project', 'pane', { text: 'x', targets: [{ seat: 'docs' }], withLead: 'yes' }), /无效/);
+});
+
 test('does not deliver when the project record and queue both reject the owner message', async () => {
   const api = setup([], { record: async () => false });
   await assert.rejects(api.send('project', 'pane', { text: '保留内容', targets: [{ seat: 'docs' }] }), /记录/);

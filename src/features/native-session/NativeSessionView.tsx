@@ -14,7 +14,8 @@ import { roleOf, roleRuns } from '../../shared/role-steps.ts';
 import { dictateInto } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
-import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, MentionTargets, OwnerDecisionLine, pastedPicture, PendingPromptEntries, QuoteChip, quoteExcerpt,
+import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, missedWords, MentionTargets, OwnerDecisionLine, pastedPicture,
+  PendingPromptEntries, QuoteChip, quoteExcerpt,
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type MentionTarget, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
 import type { RoomMember } from '../../shared/room-types.ts';
@@ -148,25 +149,27 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const first = open ? takeFirstMessage(terminalId) : null;
     if (first) void post(first.text, NO_PICTURES).then(sent => { if (!sent) setText(current => current || first.text); });
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- taken once, when the box opens
-  // The box empties at once. The lead gets the message when nobody or @总指挥 is marked (then with "@总指挥 " before the words, as the box showed them),
-  // and the marked roles get it through main's room at once, even while the lead works; each way goes on its own. When neither took it, the words,
-  // pictures, quote and marks come back, unless something new was put there meanwhile. Pictures alone are a message too.
+  // The box empties at once. The lead gets the message when nobody or @总指挥 is marked (then with "@总指挥 " and the roles' marks before the words, as
+  // the box showed them: the lead's message is the send's one message), and the marked roles get it through main's room at once, even while the lead
+  // works; each way goes on its own. When neither took it, the words, pictures, quote and marks come back, unless something new was put there
+  // meanwhile. Pictures alone are a message too.
   const send = async () => {
     const value = text.trim(), pictures = carried, quoted = quote;
     if (!(value || pictures.length) || !open) return;
     const action = composerAction(value, kind);
     if (action) { void actions.run(action, value); return; }
     const to = targets, { lead, roles } = mentions.addressed, words = withQuote(quoted?.excerpt, value);
-    const marked = withQuote(quoted?.excerpt, leadMarked(to.find(target => target.lead)?.name, value));
+    const marked = withQuote(quoted?.excerpt, leadMarked(lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [], value));
     edit(''); setCarried([]); setQuote(null); setTargets([]); setError(null);
-    const [led, talked] = await Promise.all([lead || !roles.length ? post(marked, pictures) : false, roles.length ? talk(words, pictures, roles) : false]);
+    const [led, talked] = await Promise.all([lead || !roles.length ? post(marked, pictures) : false, roles.length ? talk(words, pictures, roles, lead) : false]);
     if (led || talked) return;
     setText(current => current || value); setCarried(current => current.length ? current : pictures); setQuote(current => current ?? quoted);
     setTargets(current => current.length ? current : to);
   };
-  const talk = async (words: string, pictures: string[], roles: readonly RoomMember[]) => {
-    const sent = await sendToRoom({ projectId, terminalId, text: words, images: pictures, targets: roles });
-    if (sent.error) setError(sent.error);
+  const talk = async (words: string, pictures: string[], roles: readonly RoomMember[], withLead: boolean) => {
+    const sent = await sendToRoom({ projectId, terminalId, text: words, images: pictures, targets: roles, withLead });
+    const said = sent.error ?? (sent.missed.length ? missedWords(sent.missed) : null);
+    if (said) setError(said);
     return sent.delivered;
   };
   const voiceInput = useRef({ open, edit });
@@ -271,7 +274,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The messages not in the conversation yet go between its turns by the time they were sent, with the room's items; the working line and the tail stay last.
   const inserts = [...roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, node: <PendingPromptEntries prompts={[message]}
     queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} onResend={prompt => void resend(prompt)} onDiscard={discard}
-    queuedNote={queuedNote(identity.transport)} lead={speaker.lead} onSendNow={() => void stop()}
+    queuedNote={queuedNote(identity.transport)} lead={speaker.lead} members={speaker.members} onSendNow={() => void stop()}
     sendNow={prompt => oneMessagePerTurn(identity.transport) && working && open && prompt.id === nextQueued(pending)} /> }))];
   const afterFeed = <>
     {status && !statusInTurn && <TimelineStep at={pending.prompts.at(-1)?.at ?? last?.at} kind="agent" who={speaker.name} detail={speaker.detail} state={working ? 'running' : null} agent={kind} mark={speaker.mark}>{status}</TimelineStep>}

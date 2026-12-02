@@ -187,6 +187,11 @@ test('an owner’s message to members still says whom it went to once it is in t
   assert.match(html, new RegExp(`<span class="reading-room-to">${marks}</span> check the button`),
     'a seat by its role name, a run with no seat as a role, as "@" marks before the words');
   assert.equal(groups({ groups: [group([record('u1', 1, owner, [text('to the lead')])])] }).includes('reading-room-to'), false, 'a message to the lead names no one');
+  // One send to the lead and a role, reopened: the lead's own record is the one message, and the room's record of the send is not drawn again.
+  const both = { ...record('s1:room:m2', 3, owner, [text('目前还有遗留问题吗')]), targets: [{ seat: 'tester' }], withLead: true };
+  assert.equal(entries.historyEntry(both, () => ['测试']), null);
+  const reopened = groups({ groups: [group([record('u2', 3, owner, [text('@总指挥 @tester 目前还有遗留问题吗')]), both, record('a2', 4, fable, [text('ok')])])] });
+  assert.equal(reopened.match(/目前还有遗留问题吗/g).length, 1, 'one message of the owner’s');
 });
 
 test('the room asks for a page only when the view lets it: not while the conversation below has earlier pages, nor while one is on its way', () => {

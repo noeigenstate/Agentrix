@@ -45,6 +45,10 @@ function fakeNotifications() {
   return { FakeNotification, shown, clicks };
 }
 
+// Every method the tray code calls on any system: macOS scales the menu bar icon, the others use it as loaded.
+const fakeNativeImage = { createFromPath: file => ({ file, resize: size => ({ file, size }) }) };
+const fakeTray = () => ({ isDestroyed: () => false, images: [], tips: [], setImage(img) { this.images.push(img); }, setToolTip(tip) { this.tips.push(tip); } });
+
 function fakeWindow(focused = false) {
   const flashes = [], titles = [];
   return {
@@ -186,10 +190,12 @@ test('terminal orchestrator (local and SSH) tags mentionsOwner, sets awaitingDec
   let completionArmed = 0, completionNotified = 0, broadcasts = 0, focusedProject = null;
   const { FakeNotification, shown, clicks } = fakeNotifications();
   const win = fakeWindow(false);
-  const tray = { isDestroyed: () => false, images: [], tips: [], setImage(img) { this.images.push(img); }, setToolTip(tip) { this.tips.push(tip); } };
+  const tray = fakeTray();
   const sent = [];
+  // The system is given, so the macOS path (the one with the most steps) runs on every machine that runs this test.
   const winHost = createWindowHost({
-    nativeTheme: { shouldUseDarkColors: true }, nativeImage: { createFromPath: file => file }, app: { name: 'Agentrix' },
+    process: { platform: 'darwin' },
+    nativeTheme: { shouldUseDarkColors: true }, nativeImage: fakeNativeImage, app: { name: 'Agentrix' },
     Menu: { buildFromTemplate: x => x, setApplicationMenu() {} }, Notification: FakeNotification, path, root: '/app',
     t: (s, v) => v ? s.replace(/\{(\w+)\}/g, (_, k) => v[k]) : s, send: (ch, ...a) => sent.push([ch, ...a]),
     sessions, store, window: win, tray, attentionTimer: null,
@@ -258,6 +264,7 @@ test('terminal orchestrator (local and SSH) tags mentionsOwner, sets awaitingDec
   assert.match(shown[0].body, /@主人 请决定采用方案 A 还是方案 B/);
   assert.equal(win.flashes.at(-1), true);
   assert.equal(win.titles.at(-1), '(1) Agentrix');
+  assert.deepEqual(tray.images.at(-1), { file: path.join('/app', 'assets', 'icon-alert.png'), size: { width: 18, height: 18 } }, 'the macOS menu bar shows the alert icon at its size');
   assert.equal(completionNotified, 0);
   assert.equal(completionArmed, 0);
   assert.equal(projects[0].unread, 0);
@@ -279,6 +286,21 @@ test('terminal orchestrator (local and SSH) tags mentionsOwner, sets awaitingDec
   assert.equal(publicState().projects[0].awaitingDecision, null);
   assert.equal(publicState().projects[0].terminals[0].awaitingDecision, null);
   assert.ok(broadcasts > 0);
+});
+
+test('a project waiting on the owner turns the tray to the alert icon on every system; only macOS scales it to the menu bar', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const sessions = new Map(), tray = fakeTray();
+    const store = { projects: [{ id: 'p1', name: 'Demo', unread: 0 }], settings: { language: 'zh' } };
+    const winHost = createWindowHost({ process: { platform }, nativeImage: fakeNativeImage, path, root: '/app', sessions, store, window: fakeWindow(false), tray,
+      t: (s, v) => v ? s.replace(/\{(\w+)\}/g, (_, k) => v[k]) : s });
+    ownerDecisionsOf(sessions).observe(null, 'p1', { key: 'r:1', at: 1, text: '@主人 请决定' });
+    winHost.updateIndicators();
+    const shownIcon = tray.images.at(-1);
+    assert.equal(shownIcon.file, path.join('/app', 'assets', 'icon-alert.png'), platform);
+    assert.deepEqual(shownIcon.size, platform === 'darwin' ? { width: 18, height: 18 } : undefined, platform);
+    assert.equal(tray.tips.at(-1), 'Agentrix · 1 个项目待查看', platform);
+  }
 });
 
 test('native orchestrator across claude, codex, and agy marks mentionsOwner on live & replayed items, notifies once only on live, and clears on owner send', async () => {

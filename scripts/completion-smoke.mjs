@@ -236,9 +236,9 @@ try {
   await limits(Date.now(), 36, 93);
   await waitFor(async () => (await text('.activity-limit > b')).join() === '36%,93%', 'fresh limits replace the expired window', 4000);
   console.log('PASS: limits-only updates reach an open round; older snapshots lose; reset expiry waits for fresh data without completion notices');
-  // Claude Code's records count each reply, so the figures are the round's (they hold no total for the conversation).
-  assert.deepEqual(await text('.api-agent .activity-tokens[title] > .activity-metric-label'), ['本轮']);
-  assert.deepEqual(await text('.api-agent .activity-tokens[title] > small'), ['输入 320k · 缓存命中 91% · 输出 4.2k']);
+  // The usage block shows the allowance only: no CLI has a round or conversation token row.
+  const usageLabels = await text('.api-agent .activity-metric-label');
+  assert.ok(!usageLabels.some(label => label === '本轮' || label === '本次对话'), 'no round or conversation token row');
   // The overview lists the prompts: the one being worked on, then one sent while it works. The card's size is fixed:
   // more prompts never move the main model card.
   // Measured once the panel has finished opening: while it flies in it is still scaled a little, every top a pixel off.

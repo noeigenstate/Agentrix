@@ -611,6 +611,27 @@ test('a finished session’s view can be closed until another starts, and a sess
   });
 });
 
+test('the view follows main: a session that ended and main no longer holds goes, one still starting stays, and a new one shows', async () => {
+  const ev = stream(), next = stream({ runtimeSessionId: 'rs2' }), other = stream({ terminalId: 't2', runtimeSessionId: 'rs3' });
+  let emit = null;
+  const answer = { t1: [ev('session.state', { state: 'failed', reason: 'process exited' })], t2: [other('session.state', { state: 'starting' })] };
+  const bridge = { onEvent: listener => { emit = listener; return () => {}; },
+    snapshot: async id => ({ ok: true, value: { runtimeSessionId: answer[id][0].runtimeSessionId, lastSequence: answer[id].at(-1).sequence, events: answer[id] } }) };
+  const shown = id => store => store.nativeShown(entriesOf(store).get(id));
+  await withBridge(bridge, async store => {
+    store.ensureNativeSession('t1', 'rs1'); store.ensureNativeSession('t2', null); await settle();
+    assert.equal(shown('t1')(store), true, 'an ended session main still holds keeps its view');
+    assert.equal(shown('t2')(store), true, 'a session still starting is not named by main yet, and stays');
+    store.ensureNativeSession('t1', null);
+    assert.equal(shown('t1')(store), false, 'main holds none (a restart that failed): the conversation with its message box comes back');
+    emit(other('session.state', { state: 'failed', reason: 'cannot connect' }));
+    assert.equal(shown('t2')(store), false, 'an end that comes after main’s word follows it too');
+    answer.t1 = [next('session.state', { state: 'idle' })]; store.refreshNativeSession('t1'); await settle();
+    store.ensureNativeSession('t1', 'rs2');
+    assert.equal(shown('t1')(store), true, 'a session that starts there shows');
+  });
+});
+
 test('a replayed event never counts as news for the usage panel; a live one does, and a plain message does not', async () => {
   const ev = stream(), bridge = { onEvent: listener => { bridge.emit = listener; return () => {}; }, snapshot: async () => ({ ok: true, value: null }) };
   await withBridge(bridge, async store => {
@@ -1494,10 +1515,13 @@ test('@总指挥 in the native box: alone it goes the lead’s way and never to 
       'only the lead: its own way with its mark before the words, as the box showed it; the mark gone from the box');
     await pick('总'); await pick('后');
     assert.deepEqual(marks(), ['lead', 'backend']);
+    const bubbles = view.parts.roomSent('t1').length;
     view.type('both of you'); view.press(); await settle(); view.tree();
-    assert.deepEqual(talks.map(args => args[2]), [{ text: 'both of you', images: undefined, targets: [{ seat: 'backend' }] }], 'the room gets the role, never the lead');
-    assert.deepEqual([sends.map(args => args[3]), marks(), view.box().props.value], [['@总指挥 to you', '@总指挥 both of you'], undefined, ''],
-      'the lead’s words carry its mark only; the room’s carry none');
+    assert.deepEqual(talks.map(args => args[2]), [{ text: 'both of you', images: undefined, targets: [{ seat: 'backend' }], withLead: true }],
+      'the room gets the role once, never the lead, and records it as the lead’s message too');
+    assert.deepEqual([sends.map(args => args[3]), marks(), view.box().props.value], [['@总指挥 to you', '@总指挥 @后端 both of you'], undefined, ''],
+      'the lead’s words carry both marks: its message is the one message of the send; the room’s carry none');
+    assert.equal(view.parts.roomSent('t1').length, bubbles, 'no second bubble of the owner’s');
 
     answer = { ok: false, error: '房间暂时不可用' }; took = { ok: false, error: '会话不可用' };
     await pick('总'); await pick('后'); view.type('lost'); view.press(); await settle(); view.tree();
@@ -1912,7 +1936,7 @@ test('the usage block distinguishes no API records from records with unknown or 
   assert.doesNotMatch(codex, /API 花费|API 用量记录|5 小时额度|每周额度|role="meter"/);
 });
 
-test('the allowance of each agent follows its connection: the current session’s agent shows its windows and ends with the round, windows come from main with the session’s own as fallback', async () => {
+test('the allowance of each agent follows its connection: the current session’s agent shows its windows and no round, windows come from main with the session’s own as fallback', async () => {
   const future = Date.now() + 3600_000, tokens = { input: 496000, cached: 476000, output: 5100 };
   const current = (agent, extra = {}) => ({ id: 't1', agent, cliActive: true, sessionId: 's1', agentStartedAt: 1, agentUsage: { provider: null, limits: [], context: { used: 170000, window: 1000000 }, round: tokens, total: null, ...extra } });
   const usage = usageOf(), sub = { kind: 'subscription', source: null, observedAt: 1 };
@@ -1920,8 +1944,9 @@ test('the allowance of each agent follows its connection: the current session’
   // The session's agent without windows from main falls back to what its own records gave; the other agent has neither context nor round.
   const fallback = await usageHtml({ usage: async () => ({ ok: true, value: usage }) }, current('claude', { limits: [{ minutes: 300, percent: 20, resetsAt: future }, { minutes: 10080, percent: 26, resetsAt: future }], limitsAt: Date.now(), limitsFrom: 'Claude Code' }));
   const claude = usageSection(fallback, 'Claude'), codex = usageSection(fallback, 'Codex');
-  const order = ['<dt>通道</dt><dd><span>终端模式</span>', '5 小时额度', '每周额度', '>本轮<'].map(text => claude.indexOf(text));
-  assert.ok(order.every((position, i) => position >= 0 && (!i || position > order[i - 1])), 'the channel, the two windows, then the round');
+  const order = ['<dt>通道</dt><dd><span>终端模式</span>', '5 小时额度', '每周额度'].map(text => claude.indexOf(text));
+  assert.ok(order.every((position, i) => position >= 0 && (!i || position > order[i - 1])), 'the channel, then the two windows');
+  assert.doesNotMatch(claude, /本轮|本次对话/, 'no round or conversation row');
   assert.doesNotMatch(claude, /额度来自|本次对话的总量/, 'no line says where the numbers come from or that the total is in earlier records');
   assert.match(claude, /aria-valuenow="20"/); assert.match(claude, /aria-valuenow="26"/); assert.doesNotMatch(claude, /aria-valuenow="17"|上下文长度/, 'no context length');
   assert.doesNotMatch(claude, /API 花费/, 'a subscription has no spend');
@@ -2071,12 +2096,12 @@ test('in English the sentences main writes for a console balance and a billing m
   } finally { i18n.applyLanguage('zh'); }
 });
 
-test('when main gives no usage (a read that failed or has not come back, a project it cannot answer for, no bridge) the current session’s channel, bars and tokens stay, and the allowance reads 未知', async () => {
+test('when main gives no usage (a read that failed or has not come back, a project it cannot answer for, no bridge) the current session’s channel and bars stay, and the allowance reads 未知', async () => {
   const future = Date.now() + 3600_000, round = { input: 496000, cached: 476000, output: 5100 };
   const session = { id: 't1', agent: 'claude', cliActive: true, sessionId: null, agentStartedAt: 1, agentUsage: { provider: null, limits: [{ minutes: 300, percent: 20, resetsAt: future }], limitsAt: Date.now(), limitsFrom: 'Claude Code', context: { used: 170000, window: 1000000 }, round, total: null } };
   for (const bridge of [{ usage: async () => ({ ok: false, error: 'native sessions are local only' }) }, { usage: async () => new Promise(() => {}) }, null]) {
     const html = await usageHtml(bridge, session), claude = usageSection(html, 'Claude'), codex = usageSection(html, 'Codex');
-    assert.match(claude, /<dt>通道<\/dt><dd><span>终端模式<\/span>/); assert.match(claude, /5 小时额度/); assert.match(claude, />本轮</, 'its channel, bar and round are the session’s own');
+    assert.match(claude, /<dt>通道<\/dt><dd><span>终端模式<\/span>/); assert.match(claude, /5 小时额度/); assert.doesNotMatch(claude, /本轮|本次对话/, 'its channel and bar are the session’s own, with no round row');
     assert.doesNotMatch(claude + codex, /上下文长度|<dt>连接<\/dt>/); assert.doesNotMatch(codex, />本轮</); assert.match(codex, /<dt>额度<\/dt><dd><span>未知<\/span>/);
     assert.equal((html.match(/role="alert"/g) ?? []).length, bridge?.usage.toString().includes('local only') ? 1 : 0, 'an error is one line, not the whole block');
   }

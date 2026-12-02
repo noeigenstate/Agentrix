@@ -60,15 +60,16 @@ try {
   const first = await prove(project.id, 'initial');
   await panel.getByRole('button', { name: `${project.name} 的更多操作`, exact: true }).click(); await panel.getByRole('menuitem', { name: '新建终端并分屏', exact: true }).click();
   await waitFor(async () => (await state()).terminals.length === 2 && (await state()).terminals.every(terminal => terminal.shellReady), 'new split');
-  const neighbor = (await state()).terminals[1]; await prove(neighbor.id, 'split');
-  await write(neighbor.id, "Write-Output 'NEIGHBOR_DRAFT_STAYS'");
+  const neighbor = (await state()).terminals[1]; const split = await prove(neighbor.id, 'split');
   const primary = page.locator(`[data-terminal-id="${project.id}"]`);
-  await primary.locator('.terminal-split-body').click({ position: { x: 30, y: 60 } });
-  const firstSession = (await state()).terminals[0].sessionId;
+  const started = (await state()).terminals.map(terminal => terminal.sessionId);
   await panel.getByRole('button', { name: `${project.name} 的更多操作`, exact: true }).click();
-  await page.getByRole('menuitem', { name: '重启当前终端', exact: true }).click();
-  await waitFor(async () => { const terminal = (await state()).terminals[0]; return terminal.sessionId !== firstSession && terminal.shellReady; }, 'menu restarts only the selected terminal');
+  await page.getByRole('menuitem', { name: '重启当前项目', exact: true }).click();
+  await waitFor(async () => (await state()).terminals.every((terminal, index) => terminal.sessionId !== started[index] && terminal.shellReady), 'menu restarts every terminal of the project');
   const restarted = await prove(project.id, 'restarted'); assert.notEqual(restarted.pid, first.pid);
+  assert.notEqual((await prove(neighbor.id, 'split-restarted')).pid, split.pid);
+  const neighborSession = (await state()).terminals[1].sessionId;
+  await write(neighbor.id, "Write-Output 'NEIGHBOR_DRAFT_STAYS'");
   const splitSession = (await state()).terminals[0].sessionId;
   await primary.getByRole('button', { name: `重启 ${project.name} 终端 1`, exact: true }).click();
   await waitFor(async () => { const terminal = (await state()).terminals[0]; return terminal.sessionId !== splitSession && terminal.shellReady; }, 'split header restarts the terminal');
@@ -78,7 +79,7 @@ try {
   await primary.getByRole('button', { name: '重新启动', exact: true }).click();
   await waitFor(async () => (await state()).terminals[0].shellReady, 'reopened terminal');
   await prove(project.id, 'reopened');
-  assert.equal((await state()).terminals[1].sessionId, neighbor.sessionId, 'neighbor session survives');
+  assert.equal((await state()).terminals[1].sessionId, neighborSession, 'neighbor session survives a one-terminal restart');
   assert.ok((await page.evaluate(id => window.agentrix.attachTerminal(id), neighbor.id)).value.data.includes('NEIGHBOR_DRAFT_STAYS'));
   assert.equal(app.process().pid, appPid, 'Agentrix has not restarted');
   const parentUnchanged = await app.evaluate((_electron, original) => process.env.Path === original, env.Path);
@@ -86,7 +87,7 @@ try {
   assert.deepEqual(errors, []);
   await page.screenshot({ path: path.join(output, 'refreshed-terminals.png') });
   await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ packaged, executable, appPid, parentUnchanged, proofs, errors }, null, 2));
-  console.log(`PASS: unchanged app process opens/restarts local terminals with fresh Windows PATH, preserves injected tools and neighbor drafts. Evidence: ${output}`);
+  console.log(`PASS: unchanged app process opens/restarts local terminals and the whole project with fresh Windows PATH, preserves injected tools and neighbor drafts. Evidence: ${output}`);
 } catch (error) { console.error(error); if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {}); throw error; }
 finally {
   if (app) {

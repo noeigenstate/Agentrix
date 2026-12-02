@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   addTerminal: (id, start) => ipcRenderer.invoke('terminal:add', id, start),
   closeTerminal: id => ipcRenderer.invoke('terminal:close', id),
   restartTerminal: id => ipcRenderer.invoke('terminal:restart', id),
+  restartProject: id => ipcRenderer.invoke('terminal:restartProject', id),
   attachTerminal: id => ipcRenderer.invoke('terminal:attach', id),
   writeTerminal: (id, data) => ipcRenderer.send('terminal:write', id, data),
   // Compatibility endpoint for retained cards; main always returns terminal-only and never writes keys.

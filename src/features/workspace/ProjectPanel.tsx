@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone } from '@phosphor-icons/react';
-import type { AgentsState, Project, Result, RolePermissionsNotice } from '../../shared/types';
+import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice } from '../../shared/types';
 import { nativeTells, useNativeEntries } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
 import { terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
@@ -64,6 +64,8 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
   const first = terminals[0];
   const currentTerminal = terminalInUse(terminals, activeTerminalId);
   const multiple = terminals.length > 1;
+  // 重启当前项目 restarts the panes that run; with none there is nothing to offer.
+  const restartable = project.terminals.some(terminal => terminal.status !== 'stopped');
   // A narrow window hides the pane in CSS; only its title-bar toggle hides these actions.
   const showHeaderActions = !focused || activityOpen;
   const hasTerminal = !!first?.sessionId;
@@ -100,6 +102,9 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [menuOpen, showHeaderActions]);
   const action = (callback: () => void) => { setMenuOpen(false); callback(); };
+  // A sentence a pane already tells is not said again under the card: its native view's, or why main holds no session on it, which its conversation says.
+  const tells = (terminal: ProjectTerminal, text: string) => nativeTells(natives.get(terminal.id), text)
+    || (!terminal.sessionId && !terminal.nativeRuntimeSessionId && !terminal.ownerShell && terminal.error === text);
   const showActivity = focused && activityOpen;
   const recording = useVoice().recording === currentTerminal?.id;
   return <article
@@ -140,7 +145,8 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
           <button role="menuitem" onClick={() => action(() => void addTerminal())}><Plus size={16} />{t('新建终端并分屏')}<span className="menu-shortcut" aria-hidden="true">{shortcut('newTerminal')}</span></button>
           <button role="menuitem" onClick={() => action(() => onRevealProject(project.id))}><FolderOpen size={16} />{t('打开项目目录')}</button>
           <button role="menuitem" onClick={() => action(() => setImageOpen(true))}><ImageSquare size={16} />{t('项目图片…')}</button>
-          {currentTerminal && currentTerminal.nativeMode !== 'agy-acp' && <button role="menuitem" onClick={() => action(() => { onAction(api.restartTerminal(currentTerminal.id)); })}><ArrowCounterClockwise size={16} />{project.kind === 'ssh' ? t('重新连接 SSH') : t('重启当前终端')}</button>}
+          {restartable && <button role="menuitem" onClick={() => action(() => { onAction(api.restartProject(project.id)); })}>
+            <ArrowCounterClockwise size={16} />{project.kind === 'ssh' ? t('重新连接 SSH') : t('重启当前项目')}</button>}
           <div className="menu-divider" />
           <button role="menuitem" className="danger-text" onClick={() => action(() => { onAction(api.removeProject(project.id)); })}><X size={16} />{t('移除项目')}<span className="menu-shortcut" aria-hidden="true">{shortcut('removeProject')}</span></button>
         </div>}
@@ -152,6 +158,6 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
       onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} />
     {showActivity && <ActivityPane terminal={currentTerminal} terminals={project.terminals} projectId={project.id}
       installations={project.kind === 'ssh' ? undefined : installations} />}
-    {project.error && !project.terminals.some(terminal => nativeTells(natives.get(terminal.id), project.error!)) && <div className="panel-error"><Info size={13} /><span>{t(project.error)}</span></div>}
+    {project.error && !project.terminals.some(terminal => tells(terminal, project.error!)) && <div className="panel-error"><Info size={13} /><span>{t(project.error)}</span></div>}
   </article>;
 }

@@ -5,7 +5,7 @@ const Module = require('node:module');
 const { spawn } = require('node:child_process');
 const { meterSink } = require('./meter-sink.cjs');
 
-function memoryModules(sources) {
+function memoryModules(sources, entry = 'dispatch.cjs') {
   const cache = new Map(), root = __dirname;
   const builtin = new Set(Module.builtinModules.flatMap(name => [name, 'node:' + name]));
   function load(name) {
@@ -28,7 +28,7 @@ function memoryModules(sources) {
     mod._compile(sources[name], filename);
     return mod.exports;
   }
-  return load('dispatch.cjs');
+  return load(entry);
 }
 
 function launch(file, args, options, model = false) {
@@ -78,5 +78,5 @@ function main() {
   });
 }
 
-module.exports = { execute };
+module.exports = { execute, memoryModules };
 if (require.main === module) main();

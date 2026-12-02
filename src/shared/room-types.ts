@@ -60,6 +60,9 @@ export type RoomEntry = {
   replyTo?: { entryId: string; excerpt: string };
   // An agent's entry with a paragraph that opens with the owner's @ (@主人 / @Owner): the window marks that paragraph.
   mentionsOwner?: true;
+  // An owner's message the lead got as well: the lead's conversation holds it with every mark, so the room keeps it only as the record of the send
+  // (its targets, delivery proof and the quote a reply answers) and never draws it a second time.
+  withLead?: true;
 };
 
 export type RoomSegment = {
@@ -92,8 +95,9 @@ export type RoomMember = {
   lastRunId: string | null;
   billing: 'subscription' | 'api' | Exclude<AgentProvider, 'claude'>;
 };
-// At most three targets; a message to nobody (or to the lead) never comes here, it goes the box's own way to the lead.
-export type RoomSendInput = { text: string; images?: string[]; targets: RoomTarget[] };
+// The roles marked; a message to nobody (or to the lead) goes the box's own way to the lead. withLead: the lead was marked too and got the
+// same message its own way; main records the send once as the lead's as well (RoomEntry.withLead).
+export type RoomSendInput = { text: string; images?: string[]; targets: RoomTarget[]; withLead?: true };
 export type RoomDeliveryStatus = 'delivered' | 'queued' | 'started' | 'resumed' | 'failed';
 export type RoomDelivery = {
   target: RoomTarget;

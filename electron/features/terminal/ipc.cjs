@@ -14,7 +14,7 @@ const validComposerFacts = facts => !!facts && typeof facts === 'object' && Obje
 // nativeHost: whether a native session holds the terminal or is starting on it, its PTY already gone.
 function registerTerminalIpc({
   handle, listen, findProject, getSession, hasSession, nativeHost = () => false, startTerminal, addTerminal, removeTerminal,
-  confirmTerminalClose, forgetRestorePlan, disposeTerminal, clearStartupError, broadcast, getProjectById, acknowledgeProject, expectCompletion,
+  confirmTerminalClose, confirmProjectRestart, forgetRestorePlan, disposeTerminal, restartPane, clearStartupError, broadcast, getProjectById, acknowledgeProject, expectCompletion,
   scheduleState, applyActivity, pollAfterSubmission, send, getActiveTerminal, setActiveTerminal, setActiveFileTree, fastSettings,
   now = () => Date.now(), platform = process.platform,
 }) {
@@ -36,10 +36,20 @@ function registerTerminalIpc({
     if (!await confirmTerminalClose(id, '关闭')) return false;
     forgetRestorePlan(id); disposeTerminal(id); removeTerminal(id); clearStartupError(id); broadcast(); return true;
   });
+  // One pane's restart, also each pane of 重启当前项目: its dispatched calls are kept.
+  const restart = restartPane || (id => { forgetRestorePlan(id); disposeTerminal(id, { preserveCalls: true }); startTerminal(id); });
   handle('terminal:restart', async id => {
     if (!await confirmTerminalClose(id, '重启')) return false;
-    forgetRestorePlan(id);
-    disposeTerminal(id, { preserveCalls: true }); startTerminal(id); return true;
+    await restart(id); return true;
+  });
+  // 重启当前项目 (any pane names its project): every pane that runs, in place. A pane never started stays the conversation it is.
+  const projectPanes = id => {
+    const project = findProject(id);
+    return [project.id, ...(project.terminals || []).map(item => item.id)].filter(pane => hasSession(pane));
+  };
+  handle('terminal:restartProject', async id => {
+    if (!await confirmProjectRestart(id, projectPanes(id))) return false;
+    await Promise.all(projectPanes(id).map(pane => restart(pane))); return true;
   });
   handle('terminal:attach', id => {
     findProject(id);

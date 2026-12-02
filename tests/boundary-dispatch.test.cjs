@@ -10,6 +10,8 @@ const { briefOf, runtimeFiles, dispatchCompanions, REPORT_RULES_SECTION } = requ
 const { REPORT_RULE } = require('../electron/features/agents/role-definition.cjs');
 const { frontMatter } = require('../electron/shared/front-matter.cjs');
 const { readKeyValue } = require('../electron/features/agents/dispatch-events.cjs');
+const { copyHelper } = require('../electron/features/lab/session.cjs');
+const { memoryModules } = require('../electron/features/lab/executor.cjs');
 
 const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
@@ -94,6 +96,24 @@ test("the helper's runtime modules require only Node built-ins and each other", 
       } else assert.ok(name.startsWith('node:') || builtinModules.includes(name), `${file} requires ${name}, which plain Node beside the helper cannot load`);
     }
   }
+});
+
+// The Lab's private bundle runs purely from memory with nothing on disk, so every carried module must load via memoryModules.
+test("the lab's private helper bundle carries runtimeFiles() and loads every module from memory", async t => {
+  const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agx-lab-bundle-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const modules = JSON.parse(fs.readFileSync(await copyHelper(path.join(root, 'integration/dispatch.cjs'), temp), 'utf8'));
+  const expected = ['dispatch.cjs', ...Object.keys(runtimeFiles()).map(file => 'electron/' + file)].sort();
+  assert.deepEqual(Object.keys(modules).sort(), expected);
+  const bundledDispatch = memoryModules(modules);
+  assert.equal(bundledDispatch.REPORT_RULES_SECTION, REPORT_RULES_SECTION);
+  for (const name of Object.keys(modules)) memoryModules(modules, name);
+  const ownerMention = memoryModules(modules, 'electron/features/agents/owner-mention.cjs');
+  assert.equal(ownerMention.detectOwnerMention('@主人 请确认')?.token, '@主人');
+  assert.equal(ownerMention.detectOwnerMention('@Owner please decide')?.token, '@Owner');
+  const incomplete = { ...modules };
+  delete incomplete['electron/features/agents/owner-mention.cjs'];
+  assert.throws(() => memoryModules(incomplete), /Missing trusted dispatch dependency/);
 });
 
 // A test that runs the helper against the CLI installed on the machine passes or fails with that machine.

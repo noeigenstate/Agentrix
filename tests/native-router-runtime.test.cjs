@@ -419,3 +419,28 @@ test('router preserves replay occurredAtMs, passes historyAt on resume and keeps
     ['item.upsert', 1699999995000, true],
   ]);
 });
+
+test('a second forget and a following start both wait for an in-flight close to release the session lock', async t => {
+  const gate = Promise.withResolvers(), events = [];
+  const { router, created } = fixture({}, id => ({ projectId: 'p', terminalId: id, cwd: '/fake', providerSessionId: 'same-conv' }));
+  t.after(() => router.close());
+  await router.start('t', { agent: 'codex', resume: true });
+  assert.equal(router.providerSessionId('t'), 'same-conv');
+  const firstClose = created[0].runtime.close;
+  created[0].runtime.close = async () => {
+    events.push('close-begin');
+    await gate.promise;
+    await firstClose();
+    events.push('close-end');
+  };
+  const firstForget = router.forget('t');
+  const secondForget = router.forget('t').then(() => events.push('second-forget-done'));
+  const restart = router.start('t', { agent: 'codex', resume: true }).then(() => events.push('restarted'));
+  for (let i = 0; i < 10 && !events.includes('close-begin'); i++) await Promise.resolve();
+  assert.deepEqual(events, ['close-begin'], 'neither the second forget nor the restart finishes before close resolves');
+  gate.resolve();
+  await Promise.all([firstForget, secondForget, restart]);
+  assert.ok(events.indexOf('close-end') < events.indexOf('second-forget-done'));
+  assert.ok(events.indexOf('close-end') < events.indexOf('restarted'));
+  assert.equal(created.length, 2);
+});

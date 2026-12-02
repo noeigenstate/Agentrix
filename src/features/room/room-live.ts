@@ -106,14 +106,15 @@ function talkItems(entries: readonly LiveEntry[]): TalkItem[] {
   return items;
 }
 
-// What a role or the owner said in the room in words and pictures: the lead's own words are its conversation's, and a record of tool steps alone says nothing.
+// What a role or the owner said in the room in words and pictures: the lead's own words are its conversation's, so is an owner's message the lead got as
+// well (withLead, drawn there with every mark), and a record of tool steps alone says nothing.
 function sayItems(entries: readonly LiveEntry[]): SayItem[] {
   const at = new Map(entries.map(entry => [entry.id, entry.at]));
   const seats = new Map(entries.flatMap(entry => { const block = liveBlock(entry); return block?.kind === 'dispatch' ? [[block.runId, block.seat] as const] : []; }));
   return entries.flatMap(entry => {
     const text = words(entry), speaker = entry.speaker, pictures = entry.blocks.flatMap(block => block.kind === 'images' ? block.items.map(item => item.src) : []);
     const imagesOmitted = !pictures.length && entry.blocks.some(block => block.kind === 'images' && block.omitted);
-    if (!text && !pictures.length && !imagesOmitted || liveBlock(entry) || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
+    if (!text && !pictures.length && !imagesOmitted || liveBlock(entry) || entry.withLead || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
     const replyTo = entry.replyTo ? { ...entry.replyTo, at: at.get(entry.replyTo.entryId) ?? entry.at } : null;
     const to = (entry.targets ?? []).map(target => 'seat' in target ? target.seat : seats.get(target.runId) ?? null);
     return [{ kind: 'say' as const, key: entry.id, at: entry.at, speaker, text, replyTo, to, images: pictures, imagesOmitted, mentionsOwner: speaker.kind === 'agent' && entry.mentionsOwner === true }];

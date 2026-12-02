@@ -534,7 +534,13 @@ function createSwitches({
       kick(entry);
       return { changeId: value.changeId, version: value.draft.version, accepted: true };
     },
-    forget(id) { const entry = entries.get(id); if (entry) { update(entry, { phase: 'stable', requestId: null }); remove(entry); } },
+    forget(id) {
+      const entry = entries.get(id);
+      if (!entry) return;
+      update(entry, { phase: 'stable', requestId: null });
+      remove(entry);
+      return entry.cleanup;
+    },
     async close() {
       closed = true;
       for (const entry of entries.values()) abort(entry);

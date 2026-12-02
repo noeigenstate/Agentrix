@@ -7,7 +7,7 @@ export { AgentMark, TimelineStep } from './Timeline';
 export { FileCards } from './FileCards';
 export { replyFiles } from './reply-files';
 export { Markdown } from './Markdown';
-export { PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type MessageEntry } from './PendingPromptEntries';
+export { missedWords, PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type MessageEntry } from './PendingPromptEntries';
 export { pastedPicture } from './image-input';
 export { OwnerDecisionLine, ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
 export { ReplyQuote, ResultLead } from './ReplyQuote';

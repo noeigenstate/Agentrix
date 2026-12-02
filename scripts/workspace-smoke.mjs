@@ -1,5 +1,5 @@
-import { openPlainTerminal } from './plain-terminal.mjs';
 import './clipboard-guard.mjs';
+import { openPlainTerminal } from './plain-terminal.mjs';
 import { guiCodexEnvironment, markStandIn } from './gui-codex-env.mjs';
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';

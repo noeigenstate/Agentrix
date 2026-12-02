@@ -156,7 +156,8 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
     intervene, authorize, launch,
     async completeTargets(room, entry, deliveries) {
       const delivered = deliveries.filter(item => item.status !== 'failed');
-      if (delivered.length) return notes.delivered(room, entry, delivered);
+      // A message the lead got as well needs no note of it for the lead's next input: the lead read it, with every mark, itself.
+      if (delivered.length) return entry.withLead ? undefined : notes.delivered(room, entry, delivered);
       const [block, ...blocks] = entry.blocks;
       const failed = { ...entry, delivery: 'failed', blocks: [{ ...block, text: `未送达\n${block.text}` }, ...blocks] };
       const supersedesId = roomRecord(room.terminalId, entry).id;

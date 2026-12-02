@@ -1,5 +1,5 @@
-import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 import './clipboard-guard.mjs';
+import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 // Linux desktop check: the app starts a Bash or zsh terminal through the integration, runs a command, draws its own
 // window buttons, copies terminal text with Ctrl+Shift+C, and hands a typed codex to native mode: the host starts the
 // user's Codex as an app-server (a stand-in that answers that protocol), sends the typed prompt and follows the turn

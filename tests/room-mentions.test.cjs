@@ -140,9 +140,9 @@ test('the lead’s mark is told apart from the roles, so main’s room never get
 
 // What the box showed is what the conversation shows: the lead's words carry "@总指挥 ", and a bubble draws that word as the lead's mark.
 test('the lead’s words carry its mark as the box showed it, and a bubble reads it back as the mark; an @file word stays words', () => {
-  assert.equal(leadMarked('总指挥', '帮我看下'), '@总指挥 帮我看下');
-  assert.equal(leadMarked('总指挥', ''), '@总指挥', 'pictures alone carry the mark alone');
-  assert.equal(leadMarked(null, '帮我看下'), '帮我看下', 'unmarked, the words go as they are');
+  assert.equal(leadMarked(['总指挥'], '帮我看下'), '@总指挥 帮我看下');
+  assert.equal(leadMarked(['总指挥'], ''), '@总指挥', 'pictures alone carry the mark alone');
+  assert.equal(leadMarked([], '帮我看下'), '帮我看下', 'unmarked, the words go as they are');
   assert.deepEqual(leadingMark('@总指挥 帮我看下', '总指挥'), { names: ['总指挥'], rest: '帮我看下' });
   assert.deepEqual(leadingMark('@总指挥', '总指挥'), { names: ['总指挥'], rest: '' });
   assert.deepEqual(leadingMark('@总指挥\n第二行', '总指挥'), { names: ['总指挥'], rest: '第二行' });
@@ -150,6 +150,19 @@ test('the lead’s words carry its mark as the box showed it, and a bubble reads
     assert.deepEqual(leadingMark(words, '总指挥'), { names: [], rest: words }, words);
   }
   assert.deepEqual(leadingMark('@总指挥 帮我看下', null), { names: [], rest: '@总指挥 帮我看下' }, 'no team, no mark');
+});
+
+// One send to the lead and roles is one message: the lead's words carry every mark, and the bubble reads all of them back as marks.
+test('the lead’s words carry the marks of every member sent with it, and a bubble reads them all back; other words stay words', () => {
+  const team = ['总指挥', '测试', '后端', '测试组长'];
+  assert.equal(leadMarked(['总指挥', '测试', '后端'], '目前还有遗留问题吗'), '@总指挥 @测试 @后端 目前还有遗留问题吗');
+  assert.deepEqual(leadingMark('@总指挥 @测试 @后端 目前还有遗留问题吗', '总指挥', team), { names: ['总指挥', '测试', '后端'], rest: '目前还有遗留问题吗' });
+  assert.deepEqual(leadingMark('@总指挥 @测试组长 看下', '总指挥', team), { names: ['总指挥', '测试组长'], rest: '看下' }, 'the whole name, not its start');
+  assert.deepEqual(leadingMark('@总指挥 @测试', '总指挥', team), { names: ['总指挥', '测试'], rest: '' });
+  for (const [words, names, rest] of [['@总指挥 @src/a.ts 看下', ['总指挥'], '@src/a.ts 看下'], ['@总指挥 @测试们 好', ['总指挥'], '@测试们 好'],
+    ['@测试 @总指挥 好', [], '@测试 @总指挥 好']]) {
+    assert.deepEqual(leadingMark(words, '总指挥', team), { names, rest }, words);
+  }
 });
 
 // The team list beside the conversation asks the box of its project to mark a member (agentrix:room-mention).
@@ -264,17 +277,28 @@ test('a message to members is a bubble at once, takes main’s receipt per membe
   assert.deepEqual(roomSent('room-t').map(message => [message.state, message.to, message.text]), [['sending', ['后端', '前端'], 'check this']]);
   answer({ ok: true, value: { messageId: 'm1', deliveries: [{ target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' },
     { target: { seat: 'frontend' }, runId: null, status: 'failed', reason: '会话无法恢复' }] } });
-  assert.deepEqual(await going, { delivered: true, error: null });
+  assert.deepEqual(await going, { delivered: true, error: null, missed: [] });
   assert.equal(roomSent('room-t')[0].messageId, 'm1', 'main’s id, so its own record of the message can take the bubble’s place');
   assert.deepEqual(roomSent('room-t')[0].deliveries, [{ name: '后端', status: 'delivered' }, { name: '前端', status: 'failed', reason: '会话无法恢复' }]);
 
   withMain({ send: async () => ({ ok: true, value: { messageId: 'm2', deliveries: [{ target: { seat: 'review' }, runId: null, status: 'failed', reason: 'not_running' }] } }) });
-  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'again', targets: [TEAM[3]] }), { delivered: false, error: null },
+  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'again', targets: [TEAM[3]] }), { delivered: false, error: null, missed: [] },
     'every member failed: the bubble stays with its reason and the words go back');
   assert.equal(roomSent('room-t').length, 2);
   withMain({ send: async () => { throw new Error('ipc closed'); } });
-  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'lost', targets: [TEAM[3]] }), { delivered: false, error: 'ipc closed' });
+  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'lost', targets: [TEAM[3]] }), { delivered: false, error: 'ipc closed', missed: [] });
   assert.deepEqual(roomSent('room-t').map(message => message.text), ['check this', 'again'], 'a refused message leaves no bubble');
+});
+
+test('a message the lead got as well adds no bubble of its own: main records it as the lead’s too, and a member it never reached is named', async () => {
+  const sent = [];
+  withMain({ send: async (...args) => { sent.push(args); return { ok: true, value: { messageId: 'm9', deliveries: [
+    { target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' }, { target: { seat: 'test' }, runId: null, status: 'failed', reason: '会话无法恢复' }] } }; } });
+  const before = roomSent('room-lead').length;
+  const result = await sendToRoom({ projectId: 'p1', terminalId: 'room-lead', text: '目前还有遗留问题吗', targets: [TEAM[1], TEAM[4]], withLead: true });
+  assert.deepEqual(sent, [['p1', 'room-lead', { text: '目前还有遗留问题吗', images: undefined, targets: [{ seat: 'backend' }, { seat: 'test' }], withLead: true }]]);
+  assert.equal(roomSent('room-lead').length, before, 'the lead’s conversation holds the one message');
+  assert.deepEqual(result, { delivered: true, error: null, missed: [{ name: '测试', status: 'failed', reason: '会话无法恢复' }] }, 'the member it never reached, to be named');
 });
 
 test('the bubble says whom it went to and each receipt in the pending bubbles’ words, a member that never got it in the warning line', () => {
@@ -285,8 +309,12 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
     './file-popup': { showPopup() {} }, './pasted-pictures': { withPictures: (text, images) => ({ text, images: images ?? [] }) },
     './message-quote': require('../src/features/reading/message-quote.ts'),
   });
-  const { RoomSentEntries, withRoomSent } = harness.load('src/features/reading/PendingPromptEntries.tsx');
+  const { RoomSentEntries, withRoomSent, missedWords, UserMessage } = harness.load('src/features/reading/PendingPromptEntries.tsx');
   const html = messages => renderToStaticMarkup(React.createElement(React.Fragment, null, RoomSentEntries({ messages })));
+  // A message the lead got with a role is the lead's one bubble with every mark; a role it never reached is named in words.
+  assert.match(renderToStaticMarkup(React.createElement(UserMessage, { text: '@总指挥 @测试 目前还有遗留问题吗', lead: '总指挥', members: ['总指挥', '测试'] })),
+    /<span class="reading-room-to"><span class="reading-room-mark">@总指挥<\/span> <span class="reading-room-mark">@测试<\/span><\/span> 目前还有遗留问题吗/);
+  assert.equal(missedWords([{ name: '测试', status: 'failed', reason: '会话无法恢复' }, { name: '后端', status: 'failed' }]), '测试 未送达：会话无法恢复；后端 未送达');
   const base = { id: 'm', at: 1, text: 'check this', to: ['后端'], deliveries: [] };
   assert.match(html([{ ...base, state: 'sending' }]),
     new RegExp('class="reading-user reading-pending reading-room-sent is-sending"><p class="is-folded"><span class="reading-room-to">'
