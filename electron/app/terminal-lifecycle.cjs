@@ -182,7 +182,7 @@ function restoreTerminal(deps, id) {
     if (!deps.nativeSessions) throw new Error(nativePolicy.restoreWithoutNative);
     const interrupted = saved.interrupted === true;
     return deps.nativeSessions.start(id, { agent, resume: !!saved.threadId, ...(saved.pendingLeadSwitch && { restoring: true }) }).catch(error => {
-      deps.startupErrors.set(id, error.message); deps.broadcast();
+      deps.startupErrors.set(id, errorReason(deps, error)); deps.broadcast();
     }).then(async opened => {
       if (!opened) return opened;
       if (nativePolicy?.canContinueInterrupted && saved.threadId && interrupted) {
@@ -609,9 +609,10 @@ function translateOf(host) {
   return host.t || (text => text);
 }
 
+// The pane's reason for a start that failed: main's sentence, never a bare code such as rpc_timeout.
 function errorReason(host, error) {
   const message = typeof error?.message === 'string' ? error.message.trim() : '';
-  return message || translateOf(host)('没有启动成功。');
+  return message && !/^[a-z][a-z0-9_.-]*$/i.test(message) ? message : translateOf(host)('没有启动成功。');
 }
 
 function waitTerminalExit(sessions, timeoutMs) {

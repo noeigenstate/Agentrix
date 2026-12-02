@@ -13,6 +13,11 @@ const errorWithCode = (code, message = code) => Object.assign(new Error(message)
 const config = (options, id) => Array.isArray(options) ? options.find(option => option?.id === id) : undefined;
 const TRANSPORT = 'agy-acp';
 const modelKey = model => model ? workerModelKey(model, 'agy') : null;
+// agy answers its first session call only once its backend has started and signed in (about five seconds for agy 1.5.21 before
+// any reply, more on a slow network), and session/load first replays the whole conversation as notifications. Those calls fail
+// after a silence of the process, not after the short deadline of a control call; OPEN_LIMIT_MS bounds a replay that never ends.
+const SILENCE_MS = 30000;
+const OPEN_LIMIT_MS = 5 * 60000;
 
 function profileOf(dataDir, env) {
   const root = dataDir || env.AGENTRIX_DATA_DIR;
@@ -20,7 +25,18 @@ function profileOf(dataDir, env) {
   return path.resolve(root, 'agy', 'role');
 }
 
-function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopProcess, onTreeStopFailure, launchRemote } = {}) {
+// A request answered after agy's backend is up: any message from the process restarts its silence deadline.
+function backendRequest(rpc, listeners, silenceMs, method, params) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    const heard = () => { clearTimeout(timer); timer = setTimeout(() => reject(errorWithCode('rpc_timeout')), silenceMs); };
+    listeners.add(heard); heard();
+    rpc.request(method, params, OPEN_LIMIT_MS).then(resolve, reject).finally(() => { clearTimeout(timer); listeners.delete(heard); });
+  });
+}
+
+function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopProcess, onTreeStopFailure, launchRemote,
+  silenceMs = SILENCE_MS } = {}) {
   async function launchLocal({ profile, cwd, env = process.env, checkOpen }) {
     const file = await resolveExecutable(env);
     if (!file) throw errorWithCode('agy_cli_required');
@@ -33,8 +49,10 @@ function createConnection({ spawnProcess = spawn, resolveExecutable = supportedE
   return async ({ spec, purpose, signal, rpcTimeoutMs, onRequest, onNotification, onDisconnect, onDropped, ...local }) => {
     const remote = spec?.kind === 'ssh';
     const launched = remote ? await launchRemote(spec, { signal, readOnly: purpose !== 'session', purpose }) : await launchLocal(local);
-    const { child } = launched;
-    const rpc = createRpc(child, { jsonrpc: true, timeout: rpcTimeoutMs, onRequest, onNotification, onDisconnect, onDropped,
+    const { child } = launched, listeners = new Set();
+    const alive = handler => (...args) => { for (const heard of listeners) heard(); return handler?.(...args); };
+    const rpc = createRpc(child, { jsonrpc: true, timeout: rpcTimeoutMs, onRequest: alive(onRequest), onNotification: alive(onNotification),
+      onDisconnect, onDropped: alive(onDropped),
       errorDetails: error => error.code === -32000 && /auth|log.?in|sign.?in/i.test(error.message || '') ? { code: 'agy_auth_required' } : {} });
     const stopProcess = async () => {
       rpc.close();
@@ -52,7 +70,8 @@ function createConnection({ spawnProcess = spawn, resolveExecutable = supportedE
       finally { signal?.removeEventListener('abort', abort); }
     }
     let stop;
-    return { ...launched, rpc, pid: child.pid, close: () => stop ??= Promise.resolve().then(stopProcess) };
+    return { ...launched, rpc, pid: child.pid, close: () => stop ??= Promise.resolve().then(stopProcess),
+      backendRequest: (method, params) => backendRequest(rpc, listeners, silenceMs, method, params) };
   };
 }
 
@@ -76,14 +95,14 @@ async function initialize(rpc, version = '0.0.0') {
   return result;
 }
 
-async function openSession(rpc, spec, resumed = false) {
+async function openSession(connection, spec, resumed = false) {
   const sessionId = resumed ? spec.providerSessionId : null;
   if (resumed && !SESSION_ID.test(sessionId)) throw errorWithCode('agy_invalid_session');
   const params = { cwd: spec.cwd, mcpServers: spec.mcpServers ?? [] };
   if (resumed) params.sessionId = sessionId;
   else if (spec._meta) params._meta = spec._meta;
   const method = !resumed ? 'session/new' : spec.owner === 'gui' ? 'session/load' : 'session/resume';
-  const result = await rpc.request(method, params);
+  const result = await connection.backendRequest(method, params);
   const id = result?.sessionId ?? sessionId;
   if (!SESSION_ID.test(id) || resumed && id !== sessionId) throw errorWithCode('agy_invalid_session');
   return { ...result, sessionId: id };

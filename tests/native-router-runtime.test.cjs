@@ -166,7 +166,7 @@ test('an active runtime cannot be replaced by a concurrent start', async () => {
 
 function sshCodex(t, { savedId = null, startGate, resumeError } = {}) {
   let stream;
-  const saves = [], invalidated = [], calls = [];
+  const saves = [], invalidated = [], calls = [], settled = [];
   const codex = { create(spec, emit) {
     const events = createEventStream(spec, emit);
     stream = events;
@@ -187,9 +187,9 @@ function sshCodex(t, { savedId = null, startGate, resumeError } = {}) {
   const router = createRouter({ claude: {}, codex, emit() {}, settings: { get: () => ({}) },
     resolveSpec: (terminalId, _agent, resume) => ({ projectId: 'p', terminalId, kind: 'ssh', cwd: '/remote', providerSessionId: resume ? savedId : null }),
     saveSession: (_id, saved) => saves.push(saved.providerSessionId),
-    invalidateSession: (_id, threadId) => invalidated.push(threadId) });
+    invalidateSession: (_id, threadId) => invalidated.push(threadId), settleStart: (spec, reason) => settled.push([spec.terminalId, reason]) });
   t.after(() => router.close());
-  return { router, saves, invalidated, calls, startTurn(replay = false) {
+  return { router, saves, invalidated, calls, settled, startTurn(replay = false) {
     stream.turn('turn');
     stream.publish('turn.started', { origin: 'user', clientMessageId: null }, { replay });
   } };
@@ -216,28 +216,37 @@ test('a confirmed SSH Codex resume retains history before another turn, and othe
   assert.deepEqual(failed.saves, []);
 });
 
-test('SSH Codex discards a missing rollout and starts a fresh conversation directly from the failed session', async t => {
+test('SSH Codex discards a missing rollout, leaves the pane without a session, and the next start opens a fresh conversation', async t => {
   const resumeError = Object.assign(new Error('rpc_rejected'), { code: -32600, stage: 'thread_resume', missingThread: true });
   const f = sshCodex(t, { savedId: 'stale', resumeError });
   await assert.rejects(f.router.start('t', { agent: 'codex', resume: true }));
   assert.deepEqual(f.invalidated, ['stale']);
   assert.deepEqual(f.saves, []);
-  const next = await f.router.newConversation('t', f.router.snapshot('t').runtimeSessionId);
+  assert.equal(f.router.snapshot('t'), null);
+  const next = await f.router.start('t', { agent: 'codex' });
   assert.equal(f.router.snapshot('t').runtimeSessionId, next.runtimeSessionId);
   assert.deepEqual(f.calls, ['resume', 'start']);
   assert.deepEqual(f.saves, []);
 });
 
-test('sending to a starting or failed Codex session reports its connection state', async t => {
+// A resume that fails (Antigravity timed out after the app closed unexpectedly) once kept its failed session on the pane: the box shut and
+// the only way on was a separate button. Now main holds no session there and gets the reason as one sentence for the pane.
+test('a start that fails leaves no session on the pane and hands main one sentence, never the code', async t => {
   const gate = Promise.withResolvers(), f = sshCodex(t, { startGate: gate.promise });
   const startup = f.router.start('t', { agent: 'codex' });
-  const failed = assert.rejects(startup);
-  const send = () => f.router.send('t', f.router.snapshot('t').runtimeSessionId, { clientMessageId: 'm', text: 'keep this' });
+  const failed = assert.rejects(startup, { message: 'Codex app-server 连接失败，请重试。' });
+  const runtimeSessionId = f.router.snapshot('t').runtimeSessionId;
+  const send = () => f.router.send('t', runtimeSessionId, { clientMessageId: 'm', text: 'keep this' });
   const starting = send().catch(error => error);
-  gate.reject(new Error('startup failure'));
+  gate.reject(Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout' }));
   await failed;
-  await assert.rejects(send(), { message: '会话未能连接，请点击「开始新的对话」重试。' });
+  assert.equal(f.router.snapshot('t'), null);
+  assert.deepEqual(f.settled, [['t', 'Codex app-server 连接失败，请重试。']]);
+  await assert.rejects(send(), { message: '会话已变化，请刷新后重试。' });
   assert.equal((await starting).message, '会话正在启动，请稍后重试。');
+  const next = sshCodex(t);
+  await next.router.start('t', { agent: 'codex' });
+  assert.deepEqual(next.settled, [['t', null]], 'a start that works clears an earlier sentence');
 });
 test('settings validate exact fields and persist independently of workspace settings', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-native-settings-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

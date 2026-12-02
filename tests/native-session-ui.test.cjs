@@ -1288,14 +1288,24 @@ test('Stop is the composer’s button while it works, Esc does the same, neither
   } finally { ended.done(); }
 });
 
-test('a failed Codex session starts a new conversation directly from its recovery button', async () => {
-  const calls = [], view = sessionView(ev => [ev('session.state', { state: 'failed', reason: 'connection failed' })],
-    { newConversation: async (...args) => { calls.push(args); return { ok: true, value: {} }; } }, { provider: 'codex' });
+// Main no longer keeps a session that failed to start; one the window still shows as failed is put away, leaving the conversation and its box.
+test('a failed Codex session is put away by its button and never shows a bare code', async () => {
+  const calls = [], view = sessionView(ev => [ev('error', { code: 'rpc_timeout', message: 'rpc_timeout', willRetry: false }),
+    ev('session.state', { state: 'failed', reason: 'rpc_timeout' })],
+  { newConversation: async (...args) => { calls.push(args); return { ok: true, value: {} }; } }, { provider: 'codex' });
   try {
+    const words = [], gather = node => {
+      if (typeof node === 'string') words.push(node);
+      else if (Array.isArray(node)) node.forEach(gather);
+      else if (node?.props) gather(node.props.children);
+    };
+    gather(view.tree());
+    assert.ok(words.includes('开始新的对话'));
+    assert.doesNotMatch(words.join(' '), /rpc_timeout/);
     view.find(node => node.type === 'button' && node.props.children === '开始新的对话').props.onClick();
     await settle();
-    assert.deepEqual(calls, [['t1', 'rs1']]);
-    assert.deepEqual(view.refreshed, ['t1']);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(view.dismissed, ['t1']);
   } finally { view.done(); }
 });
 

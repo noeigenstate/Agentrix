@@ -145,7 +145,7 @@ function createRouter({
   prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
   rooms, roomRoles = () => [], roomTerminal = () => null, roomNoticeSender = null, roomError = () => {}, claimRoomNote = () => null, onOwnerReply,
-  retireTerminal = () => {}, switchOptions = {}, ...providers
+  retireTerminal = () => {}, settleStart = () => {}, switchOptions = {}, ...providers
 }) {
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
@@ -188,7 +188,6 @@ function createRouter({
     return record;
   }
   function requireStarted(record) {
-    if (record.startupFailed) throw new Error('会话未能连接，请点击「开始新的对话」重试。');
     if (busy.has(record.spec.terminalId)) throw new Error('会话正在启动，请稍后重试。');
   }
   function flushFailures(record) {
@@ -323,21 +322,13 @@ function createRouter({
     });
     return record.closing;
   }
+  // A start that fails leaves no session on the pane: main drops it with the reason, so the pane is the conversation with its message box
+  // again. A failed session kept there shut the box and left the owner only a separate button.
   async function failStart(id, record, error, resume) {
-    const { spec, runtime, nativePolicy, stream } = record, { agent } = spec;
+    const { spec, nativePolicy, stream } = record, { agent } = spec;
     record.releasing = true;
     releaseLock(record);
-    if (nativePolicy.startupMessage) {
-      record.startupFailed = true;
-      if (remoteNative(spec) && resume && nativePolicy.invalidateResume?.(error)) invalidateSession(id, spec.providerSessionId, agent);
-      try { await runtime.close(); } catch { }
-      const message = nativePolicy.startupMessage(error, spec);
-      const code = typeof error.code === 'string' ? error.code : nativePolicy.startupCode;
-      stream.publish('error', { code, message, retryable: true, willRetry: false, stage: 'startup' });
-      stream.publish('session.state', { state: 'failed', reason: message });
-      throw Object.assign(new Error(message), { code: error.code || nativePolicy.startupCode });
-    }
-    const target = nativePolicy.fallback?.(error, settings.get(), true);
+    const target = !nativePolicy.startupMessage && nativePolicy.fallback?.(error, settings.get(), true);
     if (target === 'terminal') {
       const notice = error.beforeInput ? error.message : error.code || error.message;
       stream.publish('path.changed', { previous: nativePolicy.path, selected: target, reason: notice });
@@ -347,8 +338,18 @@ function createRouter({
       terminalStreams.set(id, stream); pathChanged(agent, target, notice); changed();
       return { runtimeSessionId: spec.runtimeSessionId };
     }
-    flushFailures(record);
-    throw error;
+    if (remoteNative(spec) && resume && nativePolicy.invalidateResume?.(error)) invalidateSession(id, spec.providerSessionId, agent);
+    await closeRecord(record).catch(() => {});
+    const message = nativePolicy.startupMessage?.(error, spec);
+    if (message) {
+      const code = typeof error.code === 'string' ? error.code : nativePolicy.startupCode;
+      stream.publish('error', { code, message, retryable: true, willRetry: false, stage: 'startup' });
+      stream.publish('session.state', { state: 'failed', reason: message });
+    } else flushFailures(record);
+    if (sessions.get(id) === record) sessions.delete(id);
+    // A bare code (rpc_timeout) is no reason for the owner.
+    settleStart(spec, message ?? (/^[a-z][a-z0-9_.-]*$/i.test(error.message || '') ? '没有启动成功。' : error.message));
+    throw message ? Object.assign(new Error(message), { code: error.code || nativePolicy.startupCode }) : error;
   }
   async function start(id, { agent, resume = false, launch = null, sessionId, restoring = false }) {
     if (busy.has(id)) throw new Error('会话正在启动。');
@@ -416,7 +417,7 @@ function createRouter({
       if (remoteNative(spec) && resume) rememberSession(record, startup?.providerSessionId);
       const reason = startup?.reason || decision.wire;
       record.stream.publish('path.changed', { previous: null, selected: wirePath(decision.path), reason });
-      pathChanged(agent, decision.path, reason); changed(); return { runtimeSessionId: spec.runtimeSessionId };
+      pathChanged(agent, decision.path, reason); settleStart(spec, null); changed(); return { runtimeSessionId: spec.runtimeSessionId };
     } finally { busy.delete(id); }
   }
   function localSessions() {
@@ -841,7 +842,7 @@ function createRouter({
       const previous = current(id, runtimeSessionId);
       const phase = switches.state(id)?.phase;
       if (busy.has(id) || phase && phase !== 'stable'
-        || !previous.startupFailed && (previous.runtime.snapshot().state !== 'idle' || previous.runtime.activity?.().count > 0)) {
+        || previous.runtime.snapshot().state !== 'idle' || previous.runtime.activity?.().count > 0) {
         throw new Error('请等待当前任务结束后再开始新对话。');
       }
       busy.add(id);

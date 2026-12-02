@@ -10,6 +10,7 @@ const { registerAppTerminal } = require('../electron/app/application-ipc.cjs');
 const { createTerminalLifecycle, launchAfterPrompt } = require('../electron/app/terminal-lifecycle.cjs');
 const { registerTerminalIpc } = require('../electron/features/terminal/ipc.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { settleNativeStart } = require('../electron/features/native-session/host.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { launchCommand } = require('../electron/features/agents/launch.cjs');
@@ -159,6 +160,7 @@ function createHarness(t, { claudePath = 'api-only', onStart, onClose, providers
     }),
     emit() {},
     changed: (id, event) => { if (event) host.structuredEvent(id, event); },
+    settleStart: (spec, reason) => settleNativeStart(host, spec, reason),
     terminal: async spec => {
       const history = spec.providerSessionId ? { id: spec.providerSessionId } : null;
       launchPlans.set(spec.terminalId, { agent: spec.agent, command: launchCommand(spec.agent, history), threadId: history?.id || null });
@@ -207,7 +209,7 @@ function createHarness(t, { claudePath = 'api-only', onStart, onClose, providers
 
   return {
     root, store, project, sessions, nativeSpecs, restorePlans, launchPlans, startupErrors,
-    claude, codex, agy, router, host, publicState, startedTerminals, broadcasts, notifications,
+    claude, codex, agy, router, host, publicState, startedTerminals, broadcasts, notifications, restore: id => lifecycle.restoreTerminal(id),
     restart: id => handlers.get('terminal:restart')(id),
     restartProject: id => handlers.get('terminal:restartProject')(id),
   };
@@ -363,6 +365,31 @@ test('failed native restart leaves no session in main or router and exposes a si
   assert.equal(pane.nativeMode, null);
   assert.equal(pane.error, '未找到 Google Antigravity CLI（agy）。');
   assert.equal(f.agy.created.length, 2, 'no automatic retry after failure');
+});
+
+// After the app closed unexpectedly, reopening a pane whose CLI does not answer in time once left the failed session on it: the code
+// rpc_timeout in red, a shut message box and only a separate button. Each native CLI now gets the pane back as the conversation, ready to type.
+test('a pane whose resume times out at startup comes back without a session, with one sentence and no code, and is tried once', async t => {
+  const f = createHarness(t, { legacyRestoreAgent: 'codex' });
+  const ids = { agy: f.project.id, codex: f.store.addTerminal(f.project.id), claude: f.store.addTerminal(f.project.id) };
+  const words = { agy: '无法续接 Google Antigravity CLI（agy）会话，请重试或开始新的对话。' };
+  for (const [agent, id] of Object.entries(ids)) {
+    f.store.setRestore(id, { agent, threadId: '88888888-8888-4888-8888-888888888888', cwd: f.project.path, nativeTransport: adapterOf(agent).nativePolicy.transport });
+    f[agent].failWith(Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout' }));
+    assert.equal(await f.restore(id), undefined);
+    assert.equal(f.sessions.has(id), false, `${agent}: no failed session holds the pane`);
+    assert.equal(f.router.snapshot(id), null, `${agent}: the router keeps nothing`);
+    const pane = f.publicState().projects[0].terminals.find(item => item.id === id);
+    assert.equal(pane.nativeRuntimeSessionId, null, `${agent}: the window shows the conversation and its message box`);
+    assert.doesNotMatch(pane.error, /rpc_timeout/, `${agent}: no code`);
+    if (words[agent]) assert.equal(pane.error, words[agent]);
+    assert.equal(f[agent].created.length, 1, `${agent}: no second attempt`);
+  }
+  assert.equal(f.startedTerminals.length, 0);
+  assert.deepEqual(f.notifications, []);
+  f.store.setRestore(ids.agy, { threadId: '99999999-9999-4999-8999-999999999999' });
+  await f.router.start(ids.agy, { agent: 'agy', resume: true });
+  assert.equal(f.publicState().projects[0].terminals.find(item => item.id === ids.agy).error, null, 'a start that works clears the sentence');
 });
 
 test('failed terminal-mode agent restart (missing CLI at prompt) leaves no empty terminal and reports the startup error', async t => {

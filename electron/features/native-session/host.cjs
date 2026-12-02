@@ -403,6 +403,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         return id;
       } catch (error) {
         deps.disposeTerminal(id);
+        deps.startupErrors.delete(id);
         deps.store.removeTerminal(id);
         deps.broadcast();
         throw error;
@@ -503,6 +504,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     },
     terminalSessions: deps.localSwitchSessions, observeTerminal: deps.observeSwitchTerminal, prepareTerminal: deps.prepareSwitchTerminal,
     retireTerminal: deps.retireTerminal, activateNative: deps.activateNative,
+    settleStart: (spec, reason) => settleNativeStart(deps, spec, reason),
     emit: event => deps.send('native:event', event), changed: (id, event) => {
       if (!event) { deps.scheduleState(); return; }
       const staged = deps.sessions.get(id), source = staged?.switchPreviousHost;
@@ -576,4 +578,14 @@ function createNativeHost(deps) {
   };
 }
 
-module.exports = { createNativeHost };
+// A start that failed leaves the pane with no session and with its reason, so the pane is the conversation and its message box again;
+// a start that worked clears an earlier reason. A host that belongs to another session (a terminal fallback) is left alone.
+function settleNativeStart(deps, spec, reason) {
+  const id = spec.terminalId, s = deps.sessions.get(id);
+  if (reason === null) { deps.startupErrors?.delete(id); return; }
+  if (!s || s.nativeStructured && s.nativeRuntimeSessionId === spec.runtimeSessionId) deps.disposeTerminal(id, { preserveNative: true, preserveCalls: true });
+  if (deps.store.findTerminal(id)) deps.startupErrors?.set(id, reason);
+  deps.broadcast();
+}
+
+module.exports = { createNativeHost, settleNativeStart };

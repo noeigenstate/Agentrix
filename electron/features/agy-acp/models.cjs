@@ -72,7 +72,7 @@ async function probeModels(connect, { cwd, env, profile, spec, signal, clientVer
     checkOpen();
     const { rpc } = connection;
     initialized = await initialize(rpc, clientVersion);
-    const session = await openSession(rpc, { cwd: connection.cwd });
+    const session = await openSession(connection, { cwd: connection.cwd });
     sessionId = session.sessionId;
     const model = config(session.configOptions, 'model');
     if (!model?.options?.length) throw errorWithCode('agy_config_mismatch');

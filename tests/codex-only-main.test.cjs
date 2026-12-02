@@ -68,8 +68,9 @@ test('the launcher sends every local and SSH Codex mode to app-server', async ()
 for (const [code, words] of [['codex_cli_required', '未找到 Codex'], ['unsupported_codex_version', '版本过低'], ['rpc_timeout', '连接失败']]) {
   test(`Codex ${code} gives a readable failure and the existing start action retries without a TUI`, async t => {
     let failed = true, closes = 0;
+    const emitted = [];
     const router = createRouter({ claude: { facts: () => [{ name: 'key', reason: { code: 'claude.no_key' } }] }, settings: { get: () => ({}) },
-      resolveSpec: id => ({ owner: 'gui', projectId: 'p', terminalId: id, agent: 'codex' }), terminal: () => assert.fail('no TUI fallback'), emit() {},
+      resolveSpec: id => ({ owner: 'gui', projectId: 'p', terminalId: id, agent: 'codex' }), terminal: () => assert.fail('no TUI fallback'), emit: event => emitted.push(event),
       codex: { create(spec, emit) { const stream = createEventStream(spec, emit); let state = 'stopped';
         return { snapshot: () => ({ ...stream.snapshot(), state }), async start() { if (failed) throw Object.assign(new Error(code), { code, detail: `initialize: ${code}` });
           state = 'idle'; stream.publish('session.state', { state, reason: null }); }, close() { closes++; state = 'stopped'; } }; } } });
@@ -78,8 +79,10 @@ for (const [code, words] of [['codex_cli_required', '未找到 Codex'], ['unsupp
     assert.match(error.message, new RegExp(words));
     // Only the general sentence names no cause, so only it carries the runtime's reason; the specific ones already say it.
     assert.equal(error.message.endsWith(`原因：initialize: ${code}`), code === 'rpc_timeout');
-    assert.equal(router.snapshot('t').events.findLast(event => event.type === 'session.state').payload.reason, error.message);
-    assert.equal(router.snapshot('t').state, 'failed'); assert.ok(closes > 0); assert.equal(router.switchState('t'), null);
+    // The failed start says why once and leaves no session on the pane: the pane goes back to its conversation.
+    const last = emitted.findLast(event => event.type === 'session.state').payload;
+    assert.equal(last.state, 'failed'); assert.equal(last.reason, error.message);
+    assert.equal(router.snapshot('t'), null); assert.ok(closes > 0); assert.equal(router.switchState('t'), null);
     failed = false; await router.start('t', { agent: 'codex' }); assert.equal(router.snapshot('t').state, 'idle');
   });
 }

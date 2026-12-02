@@ -245,7 +245,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const turnStatus = model.turn.status, failed = turnStatus === 'failed', stopped = turnStatus === 'interrupted', unknown = turnStatus === 'unknown', end = model.turn.end;
   const ended = turnStatus && turnStatus !== 'completed' ? sentence(end?.message ?? model.turn.error) ?? (unknown ? t('本轮已结束，完成状态未知。') : null) : null;
   const noticed = model.limits?.notice?.code !== undefined && model.limits.notice.code === model.error?.code;
-  const why = ended ?? (noticed ? null : sentence(model.error?.message));
+  // A session error in words; a bare code (rpc_timeout) that nobody put in words is not shown.
+  const why = ended ?? (noticed ? null : reasonWords(model.error?.message));
   // Codex history replay has no turn end or trustworthy interval between its items.
   const facts = useMemo(() => !support(manifest, 'terminal').ok && !end ? { durationMs: null }
     : turnFacts(end, kind, turnStatus === 'completed'), [manifest, end, kind, turnStatus]);
@@ -317,10 +318,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     </div>
     {error && <p className="form-error native-error" role="alert">{error}</p>}
     {over && <div className="native-ended"><span>{reasonWords(model.session?.reason) ?? t('这个会话已经结束')}</span>
-      <button type="button" className="button secondary small" disabled={actions.renewing} onClick={() => {
-        if (!support(manifest, 'terminal').ok && model.session?.state === 'failed') void actions.run({ kind: 'new' }, text);
-        else dismissNative(terminalId);
-      }}>{t('开始新的对话')}</button>
+      <button type="button" className="button secondary small" disabled={actions.renewing} onClick={() => dismissNative(terminalId)}>{t('开始新的对话')}</button>
     </div>}
     {carried.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: carried.length })}<UserImages images={carried} onRemove={index => setCarried(list => list.filter((_, at) => at !== index))} /></div>}
     {unsent.length > 0 && <div className="reading-outbox" role="status"><span>{t('未发送的消息')}</span><ul>{unsent.map(item => <li key={item.clientMessageId}><span className="reading-notice-text" title={item.text}>{item.text}</span>

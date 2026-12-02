@@ -27,6 +27,8 @@ type Seat = AgentProvider | null | 'unreadable';
 
 const labelOf = (agent: AgentProvider) => adapterOf(agent)!.manifest.label;
 const failed = (): Notice => ({ text: t('没有启动成功。'), retry: true });
+// Main's reason in words; a code nobody put in words (rpc_timeout) is never shown as it is.
+const failedWords = (reason: string) => reasonWords(reason) ?? t('没有启动成功。');
 
 // The orchestrator seat's own CLI, also with conductor mode off. One that is not installed is said, never swapped for another.
 function useSeat(projectId: string) {
@@ -109,7 +111,7 @@ async function startIn(id: string, projectId: string, agent: AgentProvider, remo
   if (next?.reason === 'no_key' && !next.path) return { text: t('只用 API 运行，但还没有保存 API key。请到设置的「运行方式」里保存。'), section: 'runtime', retry: true };
   const started = await startNative(bridge, id, agent, fresh).catch(error => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
   refreshNativeSession(id);
-  return started.ok ? null : { text: reasonWords(started.error) ?? started.error, section: 'agents', retry: true };
+  return started.ok ? null : { text: failedWords(started.error), section: 'agents', retry: true };
 }
 
 // Why the seat cannot start yet: routing unreadable, no CLI that can lead, or this computer's installation; undefined while it is not known.
@@ -192,7 +194,7 @@ export function LeadStart({ terminalId, projectId, kind = 'local', agents, armed
   const retry = () => { forgetLeadStarts(terminalId); setHalted(false); setAnswered(error); setAttempt(null); setWanted(true); };
   const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
-  const notice = tried?.notice ?? block ?? (told ? { text: reasonWords(told) ?? told, retry: true } : exits);
+  const notice = tried?.notice ?? block ?? (told ? { text: failedWords(told), retry: true } : exits);
   const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…') : null;
   const name = agent ? labelOf(agent) : t('总指挥');
   return <div className="reading-view lead-start">

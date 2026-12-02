@@ -2239,7 +2239,6 @@
   "会话已变化，请刷新后重试。": "The session has changed. Refresh and try again.",
   "会话正在启动。": "The session is starting.",
   "会话正在启动，请稍后重试。": "The session is starting. Please try again in a moment.",
-  "会话未能连接，请点击「开始新的对话」重试。": "The session could not connect. Click “Start a new conversation” to try again.",
   "会话正在切换，请稍后重试。": "The session is switching run modes. Please try again in a moment.",
   "会话消息过多，请启动新会话。": "This session has too many messages. Start a new session.",
   "原生会话不支持此命令。": "Native sessions do not support this command.",
@@ -4291,5 +4290,9 @@
   "空闲更省资源": "Lighter when idle",
   "没有事情在做时，界面不再定时整窗重画，后台也不再每秒空转检查；关掉的窗格和移除的项目不再占着内存，虚拟实验室用到时才加载。": "When nothing is happening, the window no longer redraws itself on a timer and the background no longer checks every second; closed panes and removed projects no longer hold on to memory, and the Virtual Lab loads only when you use it.",
   "用量面板精简": "Simpler usage panel",
-  "「运行方式与额度」里不再显示「本轮」「本次对话」两行，所有 CLI 都一样。": "Run mode and limits no longer shows the This round and This conversation rows, for every CLI."
+  "「运行方式与额度」里不再显示「本轮」「本次对话」两行，所有 CLI 都一样。": "Run mode and limits no longer shows the This round and This conversation rows, for every CLI.",
+  "对话都能接回": "Conversations resume",
+  "重新打开后接回 Antigravity 的旧对话时，只要它还在加载就一直等下去，不会再因为等了 8 秒就判定接不上、只能开新对话。": "Reopening an Antigravity conversation now waits for as long as it is still loading, instead of giving up after 8 seconds and leaving you with only a new conversation.",
+  "失败不再卡死": "No dead end on failure",
+  "助手没能启动或接回对话时，窗格回到可以直接打字的对话界面，用一句话说明原因并可以重试，不再锁住输入框。": "When an assistant cannot start or resume, the pane returns to the conversation where you can type right away, says why in one sentence and offers a retry, instead of locking the input box."
 }

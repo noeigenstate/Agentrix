@@ -2,6 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
 const { createInstall, native, nativePolicy } = require('../electron/features/agy-acp/adapter.cjs');
 const { createAgyRuntime, readActualModel } = require('../electron/features/agy-acp/index.cjs');
 const { locateAgy, supportedExecutable } = require('../electron/features/agy-acp/locator.cjs');
@@ -268,6 +270,60 @@ test('blocks a second connection to the same session until the first closes', { 
     await runtime.close();
     assert.deepEqual(await third.resume(), { providerSessionId: SESSION });
   } finally { await Promise.all([second.close(), third.close()]); }
+});
+
+// An agy that answers initialize and leaves session/load to the test, in memory, so a fake clock drives every deadline. What it says
+// reaches the connection at once, so each message re-arms the deadline before the clock moves on.
+function scriptedAgy() {
+  const child = new EventEmitter(), written = [], waiters = new Map();
+  Object.assign(child, { stdin: new PassThrough(), stdout: new EventEmitter(), stderr: new PassThrough(), pid: 1 });
+  const say = message => child.stdout.emit('data', Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`));
+  child.stdin.on('data', chunk => {
+    for (const line of String(chunk).split('\n').filter(Boolean)) {
+      const row = JSON.parse(line);
+      written.push(row);
+      if (row.method === 'initialize') say({ id: row.id, result: { protocolVersion: 1 } });
+      waiters.get(row.method)?.(row);
+    }
+  });
+  const until = method => new Promise(resolve => waiters.set(method, resolve));
+  // Lets the promise callbacks already queued run, without waiting on any clock.
+  const settle = async () => { for (let step = 0; step < 50; step++) await null; };
+  return { child, written, say, until, settle };
+}
+
+async function resumeScripted(t) {
+  const agy = scriptedAgy(), dataDir = await temporary(t);
+  const { runtime, events } = session(dataDir, { owner: 'gui', providerSessionId: SESSION, geminiDir: path.join(dataDir, 'profile') },
+    { resolveExecutable: () => 'agy', spawnProcess: () => agy.child, stopChild: async () => {} });
+  t.after(() => runtime.close());
+  const loaded = agy.until('session/load'), resumed = runtime.resume();
+  return { ...agy, runtime, events, resumed, load: await loaded };
+}
+
+test('a resume waits for agy as long as it replays, and fails once after a silence of thirty seconds without trying again', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const replaying = await resumeScripted(t);
+  for (let step = 0; step < 4; step++) {
+    t.mock.timers.tick(20000);
+    replaying.say({ method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: `old ${step}` } } } });
+  }
+  replaying.say({ id: replaying.load.id, result: { sessionId: SESSION, configOptions: [{ id: 'mode', currentValue: 'default', options: [] }] } });
+  assert.deepEqual(await replaying.resumed, { providerSessionId: SESSION }, 'eighty seconds of replay is not a timeout');
+  await replaying.runtime.close();
+
+  const silent = await resumeScripted(t);
+  let settled = false;
+  silent.resumed.catch(() => {}).finally(() => { settled = true; });
+  t.mock.timers.tick(29999);
+  await silent.settle();
+  assert.equal(settled, false, 'agy 1.5.21 needs about five seconds before any reply: the old eight-second deadline is gone');
+  t.mock.timers.tick(1);
+  await assert.rejects(silent.resumed, { code: 'rpc_timeout' });
+  t.mock.timers.tick(120000);
+  await silent.settle();
+  assert.equal(silent.written.filter(row => row.method === 'session/load').length, 1, 'no second attempt');
+  assert.equal(silent.runtime.snapshot().state, 'failed');
 });
 
 test('interactive answers and cancellation resolve each approval once', { timeout: 10000 }, async t => {

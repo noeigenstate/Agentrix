@@ -168,7 +168,7 @@ class AgySession {
       if (resumed) this.reserve(physicalProfile, spec.providerSessionId);
       await initialize(rpc, this.clientVersion);
       this.checkOpen();
-      const session = await this.openProtocolSession(rpc, spec, resumed);
+      const session = await this.openProtocolSession(spec, resumed);
       this.checkOpen();
       this.sessionId = session.sessionId;
       if (!resumed) this.reserve(physicalProfile, this.sessionId);
@@ -209,8 +209,8 @@ class AgySession {
     return { profile, cwd: spec.cwd, env: spec.env, extensions };
   }
 
-  async openProtocolSession(rpc, spec, resumed) {
-    if (!resumed || spec.owner !== 'gui') return openSession(rpc, spec, resumed);
+  async openProtocolSession(spec, resumed) {
+    if (!resumed || spec.owner !== 'gui') return openSession(this.connection, spec, resumed);
     const id = randomUUID();
     this.sessionId = spec.providerSessionId;
     this.events.provider(this.sessionId);
@@ -220,7 +220,7 @@ class AgySession {
       ? readReplayTranscript(this.profile, this.sessionId).catch(() => null)
       : Promise.resolve(null);
     try {
-      const session = await openSession(rpc, spec, true);
+      const session = await openSession(this.connection, spec, true);
       const transcript = await transcriptPromise;
       this.checkOpen();
       const sessionEndMs = parseTimestamp(session?.updatedAt ?? session?.createdAt ?? session?.timestamp ?? spec.historyAt);

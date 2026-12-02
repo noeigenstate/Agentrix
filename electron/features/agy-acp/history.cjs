@@ -24,7 +24,8 @@ async function listHistory(connect, spec, { signal, clientVersion }) {
     const rows = new Map(), cursors = new Set();
     let cursor;
     for (let page = 0; page < 20; page++) {
-      const result = await rpc.request('session/list', { cwd: directory, ...(cursor && { cursor }) });
+      // The first page waits for agy's backend to start.
+      const result = await connection.backendRequest('session/list', { cwd: directory, ...(cursor && { cursor }) });
       checkOpen();
       for (const session of Array.isArray(result?.sessions) ? result.sessions : []) {
         if (typeof session?.sessionId !== 'string' || !SESSION_ID.test(session.sessionId)) continue;
