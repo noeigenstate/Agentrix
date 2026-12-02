@@ -1616,7 +1616,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       ...(warnings.length && { warnings }) });
   };
   let fastDowngradeNoticed = false;
-  const fastDowngradeAllowed = () => options.agent === 'codex';
+  const fastDowngradeAllowed = () => Boolean(worker?.allowFastDowngrade);
   const routeVerdict = () => workerOf(agentOfModel(options.model)).routingVerdict(output, declared(), { allowFastDowngrade: fastDowngradeAllowed() });
   const noticeFastDowngrade = (decision = routeVerdict()) => {
     if (fastDowngradeNoticed || decision !== 'ok' || !fastDowngradeAllowed() || !fastDowngraded(output, declared())) return false;

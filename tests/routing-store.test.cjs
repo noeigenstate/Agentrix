@@ -641,6 +641,7 @@ test('v2 migration removes operation storage and preserves seats and rendered ro
 test('sixteen enabled seats fit the launch cap and carry no role text', t => {
   const { store } = fixture(t);
   const model = 'gpt-' + 'a'.repeat(156), seat = { model, effort: 'medium', fast: true };
+  store.observeModels('codex', [{ model, efforts: ['medium'], fast: true }]);
   const roles = Object.fromEntries(store.seatsInfo().seats.map(id => [id, { ...seat }]));
   for (const id of ['devops', 'security', 'frontend']) roles[id] = { ...seat, enabled: true };
   // Keep the only reviewer enabled and use an alternate author model to preserve reviewer independence.

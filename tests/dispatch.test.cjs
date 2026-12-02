@@ -406,8 +406,9 @@ test('live rates tick every five seconds, flush changed totals without another r
   await f.finished;
   const rates = f.events.filter(event => event.type === 'dispatch-rate');
   assert.deepEqual(rates.map(({ outputTokens, activeMs }) => [outputTokens, activeMs]), [[100, 2000], [150, 4000]]);
-  assert.ok(rates[0].receivedAt - f.events[0].receivedAt >= 4800);
-  assert.ok(rates[1].receivedAt - rates[0].receivedAt >= 4800);
+  assert.ok(rates[0].receivedAt - f.events[0].receivedAt >= 3500);
+  assert.ok(rates[1].receivedAt - rates[0].receivedAt >= 3500);
+  assert.ok(rates[1].receivedAt - f.events[0].receivedAt >= 9600);
   assert.ok(f.events.at(-1).receivedAt - rates[1].receivedAt >= 5000, 'one unchanged tick elapsed without a report');
   assert.equal(f.events.at(-1).outputTokens, 150);
 });

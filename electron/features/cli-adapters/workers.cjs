@@ -335,7 +335,7 @@ const claudeWorker = Object.freeze({
 const codexCommandLimit = 'Codex keeps its command tool for file reads. Agentrix applies a read-only sandbox and this instruction: '
   + 'as an exception to the role’s command restriction, use commands only to read files or repository metadata. Delegate tests, builds and other commands.';
 const codexWorker = Object.freeze({
-  command: () => 'native', leadMode: () => 'codex',
+  command: () => 'native', leadMode: () => 'codex', allowFastDowngrade: true,
   validate: options => { if (options.permission) throw new Error('--permission is only for Claude'); },
   ...workerOutput(codexRecord), roleArgs: readOnlyArgs,
   nativeUsage: value => ({ usage: codexUsage(value.input, value.cachedInput, value.output), cost: null }),

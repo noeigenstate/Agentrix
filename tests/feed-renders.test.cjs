@@ -18,7 +18,7 @@ const reader = patch => ({ start: 0, status: null, running: false, beforeResult:
 function feedHarness(t, decorations, column = { current: null }) {
   const view = conversationView({
     './useVisibleTail': require('../src/features/reading/useVisibleTail.ts'),
-    './result-round': { latestResult: none, writtenBy: () => [], unconfirmed: () => false, failureReason: () => '' },
+    './result-round': { latestResult: none, writtenBy: () => [], unconfirmed: () => false, failureReason: () => '', roundStartAt: none },
     './reply-links.ts': { generatedCopies: () => new Map(), replyLinkPath: async () => null, openReplyLink() {} },
     './useReadingPaths': { useReadingPaths: () => ({ ref: column }) }, './ReplyQuote': { quotedAsks: () => [], ReplyQuote: none },
     './Timeline': { TimelineStep, AgentTurnItem: none, AgentMark: none, stepTime: () => '' },
