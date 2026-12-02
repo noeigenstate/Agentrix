@@ -960,10 +960,6 @@
     "id": "src/features/native-session/NativeSessionView.tsx:236d3a92ec09e344578129d8"
   },
   {
-    "text": "actions.run({ kind: 'new' }, text)",
-    "id": "src/features/native-session/NativeSessionView.tsx:409e012e8b374b9bebef2ae1"
-  },
-  {
     "text": "window.agentrix.writeTerminal(terminalId, '\\x15')",
     "id": "src/features/reading/cli-input.ts:7dadf1631b36c230bf1f58b8"
   },
