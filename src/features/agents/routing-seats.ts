@@ -85,6 +85,12 @@ export function ageOf(at: number | null, now: number): { unit: 'never' | 'now' |
   const minutes = Math.max(0, Math.floor((now - at) / 60000));
   return minutes < 1 ? { unit: 'now', count: 0 } : minutes < 60 ? { unit: 'min', count: minutes } : minutes < 2880 ? { unit: 'hour', count: Math.floor(minutes / 60) } : { unit: 'day', count: Math.floor(minutes / 1440) };
 }
+// When ageOf's words for `at` next change: the next whole minute of the age, from an hour on the next whole hour, from two days on the next whole day.
+export function ageChange(at: number | null, now: number) {
+  if (!at) return null;
+  const ms = Math.max(0, now - at), step = ms < 3_600_000 ? 60_000 : ms < 172_800_000 ? 3_600_000 : 86_400_000;
+  return at + (Math.floor(ms / step) + 1) * step;
+}
 
 export const configFor = (info: SeatsInfo, scope: Scope): RoutingConfig =>
   scope === 'template' ? info.template : info.config ?? info.template;

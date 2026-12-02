@@ -9,6 +9,7 @@ import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs'
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { t } from '../../shared/i18n';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
+import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { actionText } from '../agents/action-text';
 import { roleOf, roleRuns } from '../../shared/role-steps.ts';
 import { dictateInto } from '../voice/voice-input';
@@ -265,7 +266,11 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // A turn that was stopped is told in a quiet line; one that failed, or an error while it runs, is an alert. The provider's notice that a limit was reached
   // comes with when it recovers, only if the provider says when.
   // The words that end a session are told above the box, with the way to a new conversation; the line in the conversation does not say them again.
-  const errorLine = !result && why && why !== (over ? reasonWords(model.session?.reason) : null) ? why : null, retrying = !failed && model.error?.willRetry === true, notice = noticeWords(model.limits?.notice);
+  const errorLine = !result && why && why !== (over ? reasonWords(model.session?.reason) : null) ? why : null, retrying = !failed && model.error?.willRetry === true;
+  // The notice ends when the provider said it recovers: the view draws itself again then, without another event.
+  const clock = Date.now(), notice = noticeWords(model.limits?.notice, clock);
+  const recovers = nextOf(clock, [model.limits?.notice?.resetsAtMs]), [woken, wake] = useState(0);
+  useEffect(() => wakeAt(recovers, () => wake(count => count + 1)), [recovers, woken]);
   // The notice's sentence is said once: when the turn's own line, the result card or the agent's reply to the last message already says it, the notice adds only when
   // it recovers and the console button.
   const lastUser = entries.map(entry => entry.role).lastIndexOf('user'), replies = entries.slice(lastUser + 1).flatMap(entry => entry.role === 'assistant' ? [entry.text] : []);

@@ -270,6 +270,26 @@ test('finished work stays on the member cards, with no 最近完成 fold at the 
   splits.closeSplit('t1', 'dispatch:b1');
 });
 
+// The window has no clock that redraws views: at rest the directory names the next moment its words change and is woken then, once.
+test('at rest the directory wakes itself when an age it shows moves on, and finished work leaves its card after thirty minutes', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 2_000_000_000_000 });
+  const { setTimeout: timeout, setInterval: interval } = globalThis, armed = [];
+  let ticking = 0;
+  globalThis.setTimeout = (run, delay, ...rest) => { armed.push(delay); return timeout(run, delay, ...rest); };
+  globalThis.setInterval = (...args) => { ticking++; return interval(...args); };
+  try {
+    const ended = Date.now() - 150_000;
+    const view = await directory(t, 'rest', [modelCall('claude-sonnet-5-5', [task('dispatch:rest', 'backend', { state: 'done', startedAt: ended - 60_000, endedAt: ended, title: '整理记录' })])]);
+    assert.match(view.html(), /后端<\/b><span class="team-member-indicator"><time>2 分钟前<\/time>/);
+    assert.ok(armed.includes(30_000), 'woken when 2 分钟前 becomes 3 分钟前');
+    t.mock.timers.tick(30_000);
+    assert.match(view.html(), /后端<\/b><span class="team-member-indicator"><time>3 分钟前<\/time>/);
+    t.mock.timers.tick(30 * 60_000);
+    assert.doesNotMatch(view.html(), /整理记录/, 'thirty minutes after it finished the work has left the card and the group chat');
+    assert.equal(ticking, 0, 'nothing ticks every second at rest');
+  } finally { globalThis.setTimeout = timeout; globalThis.setInterval = interval; }
+});
+
 test('a single model keeps the detailed view, and 团队与模型 opens the routing dialog', async t => {
   stubWindow(t);
   const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), { MainModelGroup } = source('features/agents/MainModel.tsx');

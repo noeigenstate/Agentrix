@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { ProjectTerminal } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { CallsCard } from './AgentCalls';
-import { callSources, projectCalls, useSplits } from './subagent-splits.ts';
+import { callSources, projectCalls, recentChange, useSplits } from './subagent-splits.ts';
+import { wakeAt } from '../../shared/useNow.ts';
 import './subagent-chip.css';
 
 // The activity pane's way in when a narrow window hides the pane (CSS shows this only there): a chip in the project header that opens the very same list of called models
@@ -13,7 +14,10 @@ export function SubagentChip({ terminal, terminals }: { terminal: ProjectTermina
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null);
   // The count and the running ones are of the calls the list shows, so the popover is never empty behind a number.
-  const calls = terminal.agentUsage?.calls ?? [], sources = callSources(terminals ?? [terminal]), view = projectCalls(sources, useSplits(), Date.now(), !!terminals);
+  const calls = terminal.agentUsage?.calls ?? [], sources = callSources(terminals ?? [terminal]), now = Date.now(), view = projectCalls(sources, useSplits(), now, !!terminals);
+  // A finished call that ages out of 最近完成 leaves the count, or the chip, without any new snapshot.
+  const aging = recentChange(view.recent), [woken, wake] = useState(0);
+  useEffect(() => wakeAt(aging, () => wake(count => count + 1)), [aging, woken]);
   // The calls the list shows: the live ones and, in the project's list, those under 最近完成.
   const items = [...view.groups.flatMap(group => group.rows), ...view.recent.flatMap(entry => entry.call ? [entry.call] : [])].map(row => row.item), background = view.background.length;
   const viewable = items.some(item => item.viewable) || background > 0;

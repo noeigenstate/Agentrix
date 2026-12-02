@@ -92,6 +92,11 @@ export function ago(now: number, at: number, t: Translate) {
   if (ms < 3_600_000) return t('{count} 分钟前', { count: Math.floor(ms / 60_000) });
   return t('{count} 小时前', { count: Math.floor(ms / 3_600_000) });
 }
+// When ago's words for `at` next change: the next whole minute of its age, from an hour on the next whole hour.
+export function agoChange(now: number, at: number) {
+  const ms = Math.max(0, now - at), step = ms < 3_600_000 ? 60_000 : 3_600_000;
+  return at + (Math.floor(ms / step) + 1) * step;
+}
 
 // The idle line's model: the seat's accepted model, shortened to its catalog label.
 export function seatModel(info: SeatsInfo | null | undefined, seat: string) {

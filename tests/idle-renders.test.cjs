@@ -137,7 +137,7 @@ test('an idle Orchestrator holds no clock; a prompt or a background command star
     './i18n': { currentLanguage: () => 'zh', t: text => text }, '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
     './AgentCalls': { CALL_STATES: { running: { icon: null } }, ModelHead: noop, TaskList: ({ children }) => children, taskRow: noop },
     './Metric': { resetTime: () => '' }, './action-text': { actionText: () => '' }, './native-store.ts': { useNativeEntries: () => new Map() },
-    './model-name': require('../src/shared/model-name.ts'), './useNow': { useNow: (initial, on) => { live.push(on); return 0; } },
+    './model-name': require('../src/shared/model-name.ts'), './useNow': { useNow: (initial, on) => { live.push(on); return 0; }, useWakeAt: () => {} },
   });
   const { MainModel } = load('src/features/agents/MainModel.tsx');
   const turn = patch => ({ terminal: terminal('t'), cli: {}, activity: 'ready', prompts: [], working: null, background: null, summary: '', ended: null, ...patch });

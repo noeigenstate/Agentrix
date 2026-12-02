@@ -377,15 +377,15 @@ async function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
   return withBackupLock(backupDir, () => rebuild(dbPath, backupDir, legacyOpts));
 }
 
-const watchFileName = name => process.platform === 'win32' ? name.toLowerCase() : name;
+const watchFileName = (name, platform) => platform === 'win32' ? name.toLowerCase() : name;
 
-function isMemoryDbFile(base, filename) {
+function isMemoryDbFile(base, filename, platform = process.platform) {
   if (!filename) return true;
-  const name = watchFileName(String(filename)), target = watchFileName(base);
+  const name = watchFileName(String(filename), platform), target = watchFileName(base, platform);
   return name === target || name === target + '-wal' || name === target + '-journal';
 }
 
-function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollMs }) {
+function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollMs, platform = process.platform }) {
   let fallbackTimer = null, stopped = false;
   const watchers = new Map(), fallbackIds = new Set();
   function syncFallback() {
@@ -411,7 +411,7 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
     try { target = fs.realpathSync.native(dir); } catch {}
     try {
       const handle = fs.watch(target, { persistent: false }, (_type, filename) => {
-        if (stopped || !isMemoryDbFile(base, filename)) return;
+        if (stopped || !isMemoryDbFile(base, filename, platform)) return;
         if (state.job) { state.recheck = true; return; }
         if (state.since == null && !state.loading) check(id, state, Date.now());
       });
@@ -465,11 +465,11 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
   };
 }
 
-function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_000, maxDelayMs = 600_000, pollMs = Math.min(debounceMs, maxDelayMs) }) {
+function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_000, maxDelayMs = 600_000, pollMs = Math.min(debounceMs, maxDelayMs), platform = process.platform }) {
   const projects = new Map();
   let disposed = false;
   let flushing = false;
-  const watcher = watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty(id, state, since) {
+  const watcher = watchMemoryWrites({ projects, getDb, backupDirOf, onError, platform, dirty(id, state, since) {
     if (state.since != null && state.since <= since) return;
     state.since = since;
     schedule(id, state);

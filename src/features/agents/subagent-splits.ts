@@ -80,6 +80,8 @@ export function projectCalls(sources: readonly CallSource[], open: readonly Suba
   const kept = recent.filter(entry => now - entry.at <= RECENT_MAX_AGE_MS).sort((a, b) => b.at - a.at).slice(0, RECENT_KEEP);
   return { groups: listed, background, recent: kept };
 }
+// When the oldest entry of 最近完成 ages out of it (30 minutes after it finished); null when the list is empty. Nothing else redraws the list then.
+export const recentChange = (recent: readonly RecentEntry[]) => recent.length ? Math.min(...recent.map(entry => entry.at)) + RECENT_MAX_AGE_MS + 1 : null;
 export const countRunning = (sources: readonly CallSource[]) => sources.reduce((sum, source) => sum + source.calls.reduce((inner, call) => inner + call.items.filter(item => item.state === 'running' || (item.state as RowState) === 'starting').length, 0), 0);
 export const countBackground = (terminals: readonly ProjectTerminal[]) => terminals.reduce((sum, terminal) => sum + backgroundOf(terminal).filter(task => task.state === 'running').length, 0);
 

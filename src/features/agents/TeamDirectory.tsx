@@ -8,6 +8,7 @@ import { At, CaretRight, GearSix, Robot, SquareSplitHorizontal, UsersThree } fro
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
+import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { modelName } from '../../shared/model-name';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
@@ -19,11 +20,11 @@ import { TeamButton, backgroundItem, failureWord, lateNotice, rateValue } from '
 import { useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
-  callSources, closeSplit, hasWaitTimer, isSplitOpen, noticeShown, openSplit, projectCalls,
+  callSources, closeSplit, hasWaitTimer, isSplitOpen, noticeShown, openSplit, projectCalls, recentChange,
   splitsOf, toggleSplit, useClock, useSplits, useUiVersion,
 } from './subagent-splits.ts';
 import {
-  type Member, ago, directoryMembers, isUnread, latestNews, leadingRow, markSeen, memberIndicator, roomMention, seatModel, splitRow,
+  type Member, ago, agoChange, directoryMembers, isUnread, latestNews, leadingRow, markSeen, memberIndicator, roomMention, seatModel, splitRow,
   teamRoles, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
 import './team-directory.css';
@@ -231,8 +232,13 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   const sources = callSources(project.terminals);
   const moving = !!lead?.prompts?.some(prompt => prompt.state === 'working')
     || sources.some(source => source.background.some(task => task.state === 'running') || source.calls.some(call => call.items.some(item => item.endedAt == null)));
-  const now = useClock(moving || hasWaitTimer(Date.now()));
+  const live = moving || hasWaitTimer(Date.now()), clock = useClock(live), now = live ? clock : Date.now();
   const { groups, background, recent } = projectCalls(sources, open, now), labels = sources.length > 1;
+  // At rest nothing ticks: the tab draws itself again when an age it shows (刚刚, N 分钟前) moves on or a call ages out of 最近完成.
+  const ended = lead?.mainTurn?.updatedAt ?? lead?.lastCompletedAt;
+  const ages = [...recent.map(entry => entry.at), ended].map(at => at == null ? null : agoChange(now, at));
+  const due = live ? null : nextOf(now, [recentChange(recent), ...ages]), [woken, wake] = useState(0);
+  useEffect(() => wakeAt(due, () => wake(count => count + 1)), [due, woken]);
   const finished = recent.flatMap(entry => entry.call ? [entry.call] : []);
   const members = directoryMembers({ roles: teamRoles(info), active: groups.flatMap(group => group.rows), finished, t,
     unread: (seat, row) => isUnread(projectId, seat, row, open) });

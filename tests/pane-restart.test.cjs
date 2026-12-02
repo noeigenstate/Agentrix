@@ -78,7 +78,8 @@ function createFakeProvider(agent, { onStart, onClose, failNext } = {}) {
   return provider;
 }
 
-function createHarness(t, { claudePath = 'api-only', onStart, onClose } = {}) {
+function createHarness(t, { claudePath = 'api-only', onStart, onClose, providers = {}, spec: specPatch = spec => spec, legacyRestoreAgent,
+  confirm = async () => true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-pane-restart-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const projectDir = path.join(root, 'proj');
@@ -92,7 +93,7 @@ function createHarness(t, { claudePath = 'api-only', onStart, onClose } = {}) {
   const agy = createFakeProvider('agy', { onStart, onClose });
 
   const host = {
-    store, sessions, nativeSpecs, restorePlans, launchPlans, startupErrors,
+    store, sessions, nativeSpecs, restorePlans, launchPlans, startupErrors, legacyRestoreAgent,
     adapterOf, launchCommand, t: translate, report() {},
     findProject: id => {
       const found = store.findTerminal(id);
@@ -113,7 +114,7 @@ function createHarness(t, { claudePath = 'api-only', onStart, onClose } = {}) {
     dashboard: { run() {} },
     AgentCalls: { forTerminal: () => null },
     dialog: { showMessageBox: async () => ({ response: 1 }) },
-    confirmTerminalClose: async () => true,
+    confirmTerminalClose: (...args) => confirm(...args),
     window: null,
     app: { getVersion: () => '1.6.10', once() {} },
     getBranch: () => 'main',
@@ -134,14 +135,14 @@ function createHarness(t, { claudePath = 'api-only', onStart, onClose } = {}) {
   host.structuredEvent = shellEvents.structuredEvent;
 
   const router = createRouter({
-    claude, codex, agy,
-    settings: { get: () => ({ claudePath, codexView: 'native', monthlyBudgetUsd: null }) },
+    claude, codex, agy, ...providers,
+    settings:{ get: () => ({ claudePath, codexView: 'native', monthlyBudgetUsd: null }) },
     resolveSpec(id, agent, resume, validateOnly, launch) {
       const found = store.findTerminal(id);
       if (!found) throw new Error('项目不存在。');
       if (validateOnly) return;
       const saved = found.record.restore;
-      const savedThread = resume && (saved?.agent || 'codex') === agent ? saved?.threadId || null : null;
+      const savedThread = resume && (saved?.agent || legacyRestoreAgent || 'codex') === agent ? saved?.threadId || null : null;
       const providerSessionId = launch?.providerSessionId || savedThread || null;
       const spec = {
         owner: 'gui', kind: found.project.kind, projectId: found.project.id, terminalId: id,
@@ -149,7 +150,7 @@ function createHarness(t, { claudePath = 'api-only', onStart, onClose } = {}) {
         sessionId: randomUUID(), sessionKey: randomUUID(), controlCapability: randomUUID(),
         providerSessionId,
       };
-      nativeSpecs.set(id, spec);
+      nativeSpecs.set(id, specPatch(spec));
       return spec;
     },
     saveSession: (id, saved) => store.setRestore(id, {
@@ -460,3 +461,123 @@ test('closing a pane while waiting for old native session shutdown does not resu
   assert.equal(f.router.has(paneId), false);
   assert.equal(f.agy.created.length, 1, 'never reopened after pane removal');
 });
+
+test('a restart racing application quit closes the old session and never reopens it', async t => {
+  const gate = Promise.withResolvers(), closeStarted = Promise.withResolvers();
+  const f = createHarness(t, { onClose: () => { closeStarted.resolve(); return gate.promise; } });
+  const convId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  f.store.setRestore(f.project.id, { agent: 'codex', threadId: convId, cwd: f.project.path });
+  await f.router.start(f.project.id, { agent: 'codex', resume: true });
+
+  const pending = f.restart(f.project.id);
+  await closeStarted.promise;
+  f.host.quitting = true;
+  gate.resolve();
+  await pending;
+  assert.equal(f.router.has(f.project.id), false);
+  assert.equal(f.sessions.has(f.project.id), false);
+  assert.equal(f.codex.created.length, 1, 'never reopened while the application quits');
+});
+
+test('main hands the restart a readable quitting flag, so a restart during quit cannot open a new session', () => {
+  const { ts, syntax, nodes } = require('./helpers/source-syntax.cjs');
+  const [registration] = nodes(syntax('electron/main.cjs'), node => ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+    && node.expression.text === 'registerApplicationIpc');
+  const accessors = registration.arguments[0].properties.filter(property => property.name?.text === 'quitting');
+  assert.ok(accessors.some(property => ts.isGetAccessorDeclaration(property)), 'the application IPC host reads quitting');
+});
+
+// The desktop smoke's order with the real router, the real Codex app-server runtime and the app-server stand-in: a pane
+// restored with an unfinished turn goes on with 继续, then the owner restarts it while that turn still runs.
+const CODEX_PROTOCOL = path.join(__dirname, 'fixtures', 'gui-codex-app-server.cjs');
+
+function createRealCodexHarness(t, answers) {
+  const { spawn } = require('node:child_process');
+  const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
+  const { createCloseGuards } = require('../electron/app/terminal-lifecycle.cjs');
+  const { legacyRestoreAgent } = require('../electron/features/cli-adapters/registry.cjs');
+  const children = [], dialogs = [];
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-pane-restart-codex-'));
+  t.after(() => fs.rmSync(codexHome, { recursive: true, force: true }));
+  const codex = createCodexRuntime({ resolveExecutable: async () => 'codex', spawnProcess: (_file, args, options) => {
+    const child = spawn(process.execPath, [CODEX_PROTOCOL, ...args], options);
+    children.push(child);
+    return child;
+  } });
+  const waiting = [];
+  const dialog = { showMessageBox: (_window, options) => {
+    dialogs.push(options);
+    for (const wake of waiting.splice(0)) wake();
+    return answers.shift().promise;
+  } };
+  // Resolves once the owner has been asked `count` times.
+  const asked = count => dialogs.length >= count ? Promise.resolve() : new Promise(resolve => waiting.push(resolve)).then(() => asked(count));
+  let guards;
+  const f = createHarness(t, { providers: { codex }, legacyRestoreAgent, confirm: (...args) => guards.confirmTerminalClose(...args),
+    spec: spec => Object.assign(spec, { env: { ...process.env, CODEX_HOME: codexHome }, permissions: 'full' }) });
+  guards = createCloseGuards({ dialog, getWindow: () => null, sessions: f.sessions, findProject: f.host.findProject, t: translate });
+  return { ...f, children, dialogs, asked, codexHome, restoreTerminal: createTerminalLifecycle(f.host).restoreTerminal };
+}
+
+async function restoreUnfinishedCodex(f) {
+  await f.router.start(f.project.id, { agent: 'codex', resume: false });
+  const thread = f.store.findTerminal(f.project.id).record.restore.threadId;
+  // The app quits: the session closes, and its saved conversation stopped inside a turn.
+  await f.router.forget(f.project.id);
+  f.host.disposeTerminal(f.project.id);
+  const rollout = path.join(f.codexHome, 'sessions', `rollout-${thread}.jsonl`);
+  fs.appendFileSync(rollout, JSON.stringify({ type: 'event_msg', payload: { type: 'task_started' } }) + '\n');
+  f.store.setRestore(f.project.id, { terminal: true, codex: true, interrupted: true });
+  await f.restoreTerminal(f.project.id);
+  const receipt = () => JSON.parse(fs.readFileSync(path.join(f.project.path, 'resume-receipt.json'), 'utf8'));
+  for (let i = 0; i < 200 && receipt().input !== '继续'; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(receipt().input, '继续', 'the restored pane went on with its unfinished turn');
+  return { thread, receipt };
+}
+
+test('restarting a restored Codex pane mid-turn waits only for the owner, then reopens the same conversation without ending the app', async t => {
+  const exits = t.mock.method(process, 'exit', () => {});
+  const kills = t.mock.method(process, 'kill');
+  const faults = [], fault = error => faults.push(error);
+  process.on('uncaughtException', fault); process.on('unhandledRejection', fault);
+  t.after(() => { process.off('uncaughtException', fault); process.off('unhandledRejection', fault); });
+  const cancel = Promise.withResolvers(), confirm = Promise.withResolvers();
+  const f = createRealCodexHarness(t, [cancel, confirm]);
+  // The app-servers run in the project folder: they end before the harness removes it.
+  try { await restartRestoredCodex(f, { cancel, confirm }); }
+  finally { await f.router.close(); }
+  assert.equal(exits.mock.callCount(), 0);
+  const own = new Set([process.pid, -process.pid, process.ppid, -process.ppid]);
+  assert.ok(kills.mock.calls.every(call => !own.has(call.arguments[0])), 'no signal reaches this process or its parent');
+  assert.deepEqual(faults, []);
+});
+
+async function restartRestoredCodex(f, { cancel, confirm }) {
+  const { thread, receipt } = await restoreUnfinishedCodex(f);
+  const before = f.sessions.get(f.project.id).nativeRuntimeSessionId, running = f.children.at(-1);
+
+  // A live pane asks first; cancelling leaves the running conversation untouched.
+  const cancelled = f.restart(f.project.id);
+  cancel.resolve({ response: 0 });
+  assert.equal(await cancelled, false);
+  assert.equal(f.sessions.get(f.project.id).nativeRuntimeSessionId, before);
+  assert.equal(running.exitCode, null);
+
+  // The restart waits on the owner's answer: nothing ends and nothing reopens until it comes.
+  fs.rmSync(path.join(f.project.path, 'resume-receipt.json'));
+  const pending = f.restart(f.project.id);
+  await f.asked(2);
+  assert.equal(f.dialogs.length, 2);
+  assert.match(f.dialogs[1].detail, /Codex/);
+  assert.equal(f.sessions.get(f.project.id).nativeRuntimeSessionId, before, 'nothing happens before the owner confirms');
+  confirm.resolve({ response: 1 });
+  assert.equal(await pending, true);
+
+  const pane = f.sessions.get(f.project.id);
+  assert.equal(pane.nativeStructured, true);
+  assert.notEqual(pane.nativeRuntimeSessionId, before);
+  assert.equal(f.router.providerSessionId(f.project.id), thread);
+  assert.equal(receipt().threadId, thread, 'the new app-server resumed the same conversation');
+  assert.ok(running.exitCode !== null || running.signalCode !== null, 'the old app-server has ended');
+  assert.equal(f.children.length, 3, 'one app-server for the first start, the restore and the restart each');
+}

@@ -207,7 +207,16 @@ test('backup scheduler runs zero periodic checks while idle, backs up writes, an
   }
 });
 
-test('backup scheduler still delivers backups for writes from another process', async t => {
+function writeExternalTask(filename, title) {
+  execFileSync(process.execPath, ['--no-warnings', '-e', `
+    const db = require('./electron/features/memory/db.cjs').openMemoryDb(process.argv[1]);
+    require('./electron/features/memory/write.cjs').createMemoryWriter(db)
+      .planTask({ title: process.argv[2], description: 'Must be backed up' });
+    db.close();
+  `, filename, title], { cwd: path.join(__dirname, '..'), windowsHide: true, stdio: 'pipe' });
+}
+
+test('backup scheduler still delivers backups for writes from another process across platforms', async t => {
   const base = fs.realpathSync.native(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-idle-ext-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   initMemoryTestGit(dir);
@@ -217,30 +226,57 @@ test('backup scheduler still delivers backups for writes from another process', 
   await exportBackupJsonl(db);
 
   const listeners = [];
-  const fakeWatch = (_dir, _opts, onEvent) => {
+  t.mock.method(fs, 'watch', (_dir, _opts, onEvent) => {
     const emitter = new EventEmitter();
     emitter.close = () => {};
     listeners.push({ emitter, onEvent });
     return emitter;
-  };
-  t.mock.method(fs, 'watch', fakeWatch);
+  });
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
-  const scheduler = createBackupScheduler({ getDb: () => db, backupDirOf: () => backupDir, debounceMs: 60_000, maxDelayMs: 600_000 });
+  const delays = trackTimeouts(t);
+  const backupFile = path.join(backupDir, 'memory-backup.jsonl');
+
+  const posix = createBackupScheduler({ getDb: () => db, backupDirOf: () => backupDir, debounceMs: 60_000, maxDelayMs: 600_000, platform: 'linux' });
   try {
-    await scheduler.watch('project');
+    await posix.watch('project');
     assert.equal(listeners.length, 1);
-    execFileSync(process.execPath, ['--no-warnings', '-e', `
-      const db = require('./electron/features/memory/db.cjs').openMemoryDb(process.argv[1]);
-      require('./electron/features/memory/write.cjs').createMemoryWriter(db)
-        .planTask({ title: 'External process write', description: 'Must be backed up' });
-      db.close();
-    `, filename], { cwd: path.join(__dirname, '..'), windowsHide: true, stdio: 'pipe' });
-    listeners[0].onEvent('change', 'memory.db-wal');
+    writeExternalTask(filename, 'Posix external write');
+    // Non-Windows watch matching is case-sensitive: wrong case schedules no backup timer.
+    delays.length = 0;
+    listeners[0].onEvent('change', 'MEMORY.DB-WAL');
+    assert.deepEqual(delays, []);
     t.mock.timers.tick(60_000);
-    await scheduler.flushAll();
-    assert.match(fs.readFileSync(path.join(backupDir, 'memory-backup.jsonl'), 'utf8'), /External process write/);
+    await flushMicrotasks();
+    assert.doesNotMatch(fs.readFileSync(backupFile, 'utf8'), /Posix external write/);
+
+    listeners[0].onEvent('change', 'memory.db-wal');
+    assert.ok(delays.includes(60_000));
+    t.mock.timers.tick(60_000);
+    await posix.flushAll();
+    assert.match(fs.readFileSync(backupFile, 'utf8'), /Posix external write/);
+
+    // Unnamed fs.watch events on POSIX still check the database.
+    writeExternalTask(filename, 'Posix unnamed watch write');
+    delays.length = 0;
+    listeners[0].onEvent('change', null);
+    assert.ok(delays.includes(60_000));
+    t.mock.timers.tick(60_000);
+    await posix.flushAll();
+    assert.match(fs.readFileSync(backupFile, 'utf8'), /Posix unnamed watch write/);
+  } finally { posix.dispose(); }
+
+  const win = createBackupScheduler({ getDb: () => db, backupDirOf: () => backupDir, debounceMs: 60_000, maxDelayMs: 600_000, platform: 'win32' });
+  try {
+    await win.watch('project');
+    writeExternalTask(filename, 'Windows case-insensitive write');
+    delays.length = 0;
+    listeners.at(-1).onEvent('change', 'MEMORY.DB-WAL');
+    assert.ok(delays.includes(60_000));
+    t.mock.timers.tick(60_000);
+    await win.flushAll();
+    assert.match(fs.readFileSync(backupFile, 'utf8'), /Windows case-insensitive write/);
   } finally {
-    scheduler.dispose();
+    win.dispose();
     db.close();
   }
 });
@@ -344,11 +380,12 @@ test('routing changes still deliver immediately on owner save and on fs.watch fi
 });
 
 function roleNoticeFixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-idle-notices-'));
+  const base = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(base, 'agentrix-idle-notices-'));
   const projectDir = path.join(dir, 'project');
-  const runtimeDir = path.join(dir, 'runtime-abc');
+  // Production creates runtime-* via mkdtempSync (0o700 on POSIX), which leadRunSession enforces.
+  const runtimeDir = fs.mkdtempSync(path.join(dir, 'runtime-'));
   fs.mkdirSync(projectDir, { recursive: true });
-  fs.mkdirSync(runtimeDir, { recursive: true });
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const project = { id: 'project', kind: 'local', path: projectDir };
   const inputs = [], roles = [], receipts = new Map();
@@ -470,10 +507,14 @@ test('terminal role notices still deliver end notices once and hand off completi
   await f.delivery.pollTerminalRoles(f.s, f.project);
   assert.equal(f.inputs.length, 1);
   assert.equal(intervals.count(1000), 0);
+});
 
-  // A role written directly into lead-runs file wakes the idle watcher via fs.watch.
-  const directId = randomUUID();
+test('terminal role fs.watch wakes idle watchers on darwin, linux and win32', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const intervals = trackIntervals(t);
+  const f = roleNoticeFixture(t);
   const registry = leadRunRegistry(f.s.bootstrapFile, f.dir, new Map(), f.now, async () => {});
+  assert.ok(registry, 'leadRunRegistry must accept a 0o700 runtime directory on every platform');
   const watchListeners = [];
   t.mock.method(fs, 'watch', (_dir, _opts, onEvent) => {
     const emitter = new EventEmitter();
@@ -481,19 +522,50 @@ test('terminal role notices still deliver end notices once and hand off completi
     watchListeners.push(onEvent);
     return emitter;
   });
-  const fsDelivery = createTerminalRoleNotices({
-    sessions: new Map([[f.s.terminalId, f.s]]), now: f.now, directory: f.dir,
-    routing: { seatsInfo: () => ({ conductor: true }) },
-    nativeSessions: { switchState: () => ({ phase: 'stable' }) },
-    readRoleReceipt: async () => finishedReceipt, report: assert.ifError,
-  });
-  t.after(() => fsDelivery.stopTerminalRoleWatch(f.s));
-  fsDelivery.watchTerminalRoles(f.s, f.project);
+  const watchWithPlatform = platform => {
+    const instance = createTerminalRoleNotices({
+      sessions: new Map([[f.s.terminalId, f.s]]), now: f.now, directory: f.dir, platform,
+      routing: { seatsInfo: () => ({ conductor: true }) },
+      nativeSessions: { switchState: () => ({ phase: 'stable' }) },
+      readRoleReceipt: async () => finishedReceipt, report: assert.ifError,
+    });
+    t.after(() => instance.stopTerminalRoleWatch(f.s));
+    instance.watchTerminalRoles(f.s, f.project);
+    return instance;
+  };
+
+  const darwinDelivery = watchWithPlatform('darwin');
   await flushMicrotasks();
   assert.equal(intervals.count(1000), 0);
-  await registry.save([{ id: directId, cwd: f.projectDir, calledAt: f.now() }]);
-  watchListeners[0]('rename', 'lead-runs-pane.json');
+  const darwinId = randomUUID();
+  await registry.save([{ id: darwinId, cwd: f.projectDir, calledAt: f.now() }]);
+  watchListeners.at(-1)('rename', 'LEAD-RUNS-PANE.JSON');
   await flushMicrotasks();
-  assert.equal(f.inputs.length, 2);
-  assert.match(unwrapPrompt(f.inputs[1]), new RegExp(directId));
+  assert.equal(f.inputs.length, 0, 'darwin fs.watch matching must be case-sensitive');
+  watchListeners.at(-1)('rename', 'lead-runs-pane.json');
+  await flushMicrotasks();
+  assert.equal(f.inputs.length, 1);
+  assert.match(unwrapPrompt(f.inputs[0]), new RegExp(darwinId));
+  assert.ok(darwinDelivery.terminalRolePrompt(f.s, 'thread', unwrapPrompt(f.inputs[0]), f.now(), 'hook', 'darwin-prompt'));
+  darwinDelivery.stopTerminalRoleWatch(f.s);
+
+  const linuxDelivery = watchWithPlatform('linux');
+  await flushMicrotasks();
+  const linuxId = randomUUID();
+  await registry.save([{ id: linuxId, cwd: f.projectDir, calledAt: f.now() }]);
+  watchListeners.at(-1)('change', null);
+  await flushMicrotasks();
+  assert.equal(f.inputs.length, 2, 'linux unnamed fs.watch event must wake role notice delivery');
+  assert.match(unwrapPrompt(f.inputs[1]), new RegExp(linuxId));
+  assert.ok(linuxDelivery.terminalRolePrompt(f.s, 'thread', unwrapPrompt(f.inputs[1]), f.now(), 'hook', 'linux-prompt'));
+  linuxDelivery.stopTerminalRoleWatch(f.s);
+
+  watchWithPlatform('win32');
+  await flushMicrotasks();
+  const winId = randomUUID();
+  await registry.save([{ id: winId, cwd: f.projectDir, calledAt: f.now() }]);
+  watchListeners.at(-1)('rename', 'LEAD-RUNS-PANE.JSON');
+  await flushMicrotasks();
+  assert.equal(f.inputs.length, 3, 'win32 fs.watch matching must be case-insensitive');
+  assert.match(unwrapPrompt(f.inputs[2]), new RegExp(winId));
 });

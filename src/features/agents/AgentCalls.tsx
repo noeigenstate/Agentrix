@@ -12,8 +12,13 @@ import { brandIconOf } from './AgentBrandIcon';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { exactCount } from './Metric';
+import { wakeAt } from '../../shared/useNow.ts';
 import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
-import { type BackgroundRow, type CallRow, type CallSource, type RowState, backgroundCallId, backgroundEnd, callSources, isSplitOpen, noticeShown, openSplit, projectCalls, hasWaitTimer, isFinishedOpen, setStopState, stopState, toggleFinished, toggleSplit, useClock, useSplits, useUiVersion, waitMore } from './subagent-splits.ts';
+import {
+  type BackgroundRow, type CallRow, type CallSource, type RowState, backgroundCallId, backgroundEnd, callSources, isSplitOpen, noticeShown,
+  openSplit, projectCalls, hasWaitTimer, isFinishedOpen, recentChange, setStopState, stopState, toggleFinished, toggleSplit, useClock, useSplits,
+  useUiVersion, waitMore
+} from './subagent-splits.ts';
 import './activity-pane.css';
 import './agent-calls.css';
 import './team-directory.css';
@@ -303,8 +308,11 @@ export function CallsCard({ calls, terminalId, terminals }: { calls: AgentCall[]
   // Tick for elapsed worker times, running background tasks and wait timers.
   const moving = sources.some(source => source.background.some(task => task.state === 'running')
     || source.calls.some(call => call.items.some(item => !!item.seat && item.startedAt != null && item.endedAt == null)));
-  const now = useClock(moving || hasWaitTimer(Date.now()));
+  const live = moving || hasWaitTimer(Date.now()), clock = useClock(live), now = live ? clock : Date.now();
   const { groups, background, recent } = projectCalls(sources, open, now, project), label = sources.length > 1;
+  // At rest nothing ticks: the card draws itself again when a finished call ages out of 最近完成.
+  const aging = live ? null : recentChange(recent), [woken, wake] = useState(0);
+  useEffect(() => wakeAt(aging, () => wake(count => count + 1)), [aging, woken]);
   const empty = !groups.length && !background.length, nothing = empty && !recent.length;
   const render = (info?: TeamInfo) => {
     const selectedSeats = info?.[terminalId];

@@ -24,6 +24,7 @@ import { brandIconOf } from './AgentBrandIcon.ts';
 import { ResetQuota } from './ResetQuota';
 import { displayedSeat } from './routing-seats.ts';
 import { cliUpdatesSnapshot, openAgentsSettings, subscribeCliUpdates } from '../../shared/cli-updates.ts';
+import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import './activity-pane.css';
 
 // Read again a minute after the last read (the month turns over, a limit recovers), and a second after an event says the numbers moved.
@@ -105,11 +106,10 @@ function quotaUnavailable(showUnavailable: boolean, limits: LimitsPayload | null
 }
 
 // The subscription's windows as bars, what is not known said as such, and the provider's rate-limit lines. With `groups` only those groups' windows, under their names where given.
-function QuotaMetrics({ limits, current, usage, groups }: { limits: LimitsPayload | null | undefined; current: boolean;
-  usage: AgentUsage | null | undefined; groups?: readonly QuotaGroup[] }) {
+function QuotaMetrics({ limits, current, usage, groups, now }: { limits: LimitsPayload | null | undefined; current: boolean;
+  usage: AgentUsage | null | undefined; groups?: readonly QuotaGroup[]; now: number }) {
   const { windows, onScreen } = quotaWindows(limits, current, usage);
-  // App's five-second clock rerenders this pane even when the snapshot is unchanged.
-  const now = Date.now(), observed = onScreen ? usage?.limitsAt : limits?.observedAtMs;
+  const observed = onScreen ? usage?.limitsAt : limits?.observedAtMs;
   const updated = typeof observed === 'number' ? t('{time} 更新', { time: resetTime(observed) }) : null;
   const notes = limits && windows.length ? [reachedLine(limits), limits.state === 'stale' ? t('数据可能已过期') : null].filter((line): line is string => !!line) : [];
   const bar = (window: QuotaWindow) => {
@@ -170,12 +170,17 @@ function channelOf(agent: NativeAgent, state: NativeUsage['agents'][NativeAgent]
 }
 
 // update: a newer published release of this CLI than the installed one; its mark only opens the agents settings.
-function AgentSection({ agent, usage, terminal, projectId, models, update = null }: {
+export function AgentSection({ agent, usage, terminal, projectId, models, update = null }: {
   agent: NativeAgent; usage: NativeUsage | null; terminal: ProjectTerminal; projectId?: string; models?: readonly string[]; update?: string | null;
 }) {
-  const state = usage?.agents[agent], kind = state?.connection?.kind, notice = noticeWords(state?.limits?.notice);
   // The session in view belongs to one agent; only it has screen bars of its own.
   const current = terminal.cliActive && terminal.agent === agent, tokens = terminal.agentUsage;
+  const state = usage?.agents[agent], kind = state?.connection?.kind, now = Date.now();
+  // A window's reset or the notice's recovery passing changes this section without any new reading: it draws itself again then.
+  const reset = nextOf(now, [...windowsOf(state?.limits).map(item => item?.resetsAtMs), ...(current ? windowsFromScreen(tokens) : []).map(item => item.resetsAt),
+    state?.limits?.notice?.resetsAtMs]), [woken, wake] = useState(0);
+  useEffect(() => wakeAt(reset, () => wake(count => count + 1)), [reset, woken]);
+  const notice = noticeWords(state?.limits?.notice, now);
   const manifest = adapterOf(agent)?.manifest, display = manifest?.usage, label = display?.label ?? manifest?.label ?? agent;
   const grouped = !!display?.quotaGroup, useScreen = current && !grouped;
   const unavailable = state?.limits?.state === 'unavailable' ? state.limits.reason || display?.quotaUnavailable : undefined;
@@ -199,7 +204,7 @@ function AgentSection({ agent, usage, terminal, projectId, models, update = null
       {unavailable ? <Row label={t('额度')}><span>{t(unavailable)}</span></Row> : unknown && <Row label={t('额度')}><span>{t('未知')}</span></Row>}
     </dl>}
     {(plan || spend) && <div className="activity-metrics">
-      {plan && <QuotaMetrics limits={state?.limits} current={useScreen} usage={tokens} groups={groups} />}
+      {plan && <QuotaMetrics limits={state?.limits} current={useScreen} usage={tokens} groups={groups} now={now} />}
       {spend && <ApiSpend usage={usage} />}
     </div>}
     {notice && <p className="activity-note" role="status">{[notice.text, notice.resets].filter(Boolean).join(' · ')}</p>}

@@ -23,11 +23,12 @@ const { createNativeSessions } = require('../electron/features/native-session/in
 const { monitorActivity } = require('../electron/codex-activity.cjs');
 
 test('updateIndicators caches tray icons and skips redundant window and tray updates', () => {
-  let reads = 0, titles = 0, trayImages = 0, trayTips = 0;
+  let reads = 0, resizes = 0, titles = 0, trayImages = 0, trayTips = 0;
+  let lastTitle = null, lastImage = null, fullScreen = false;
   const store = { settings: { language: 'zh', theme: 'mono', shortcuts: {} }, projects: [{ id: 'p1', unread: 0 }] };
-  const window = { isDestroyed: () => false, isFullScreen: () => false, setTitle: () => { titles++; }, flashFrame() {} };
-  const tray = { isDestroyed: () => false, setImage: () => { trayImages++; }, setToolTip: () => { trayTips++; } };
-  const nativeImage = { createFromPath: file => { reads++; return { file, resize: () => ({ file, small: true }) }; } };
+  const window = { isDestroyed: () => false, isFullScreen: () => fullScreen, setTitle: v => { titles++; lastTitle = v; }, flashFrame() {} };
+  const tray = { isDestroyed: () => false, setImage: img => { trayImages++; lastImage = img; }, setToolTip: () => { trayTips++; } };
+  const nativeImage = { createFromPath: file => { reads++; return { file, resize: () => { resizes++; return { file, small: true }; } }; } };
   const host = {
     store, window, tray, nativeImage, path, root: '/app', sessions: new Map(),
     t: (text, values) => text.replace(/\{(\w+)\}/g, (_, key) => String(values?.[key] ?? '')),
@@ -37,8 +38,8 @@ test('updateIndicators caches tray icons and skips redundant window and tray upd
 
   win.updateIndicators();
   win.updateIndicators();
-  win.updateIndicators();
   assert.equal(reads, 1);
+  assert.equal(resizes, 0);
   assert.equal(titles, 1);
   assert.equal(trayImages, 1);
   assert.equal(trayTips, 1);
@@ -54,9 +55,32 @@ test('updateIndicators caches tray icons and skips redundant window and tray upd
   store.projects[0].unread = 0;
   win.updateIndicators();
   assert.equal(reads, 2, 'icon.png is reused from cache without re-reading disk');
-  assert.equal(titles, 3);
-  assert.equal(trayImages, 3);
-  assert.equal(trayTips, 3);
+
+  // macOS resizes tray icons to 18x18 once per icon and hides the fullscreen title without redundant updates.
+  host.process = { platform: 'darwin' };
+  fullScreen = true;
+  store.projects[0].unread = 1;
+  win.updateIndicators();
+  win.updateIndicators();
+  assert.equal(lastTitle, '');
+  assert.equal(lastImage.small, true);
+  assert.equal(resizes, 1);
+  assert.equal(reads, 3);
+  store.projects[0].unread = 0;
+  win.updateIndicators();
+  store.projects[0].unread = 1;
+  win.updateIndicators();
+  assert.equal(reads, 4, 'darwin tray icons stay cached across unread toggles');
+  assert.equal(resizes, 2);
+
+  // Linux skips macOS resize and caches its own platform icon set.
+  host.process = { platform: 'linux' };
+  fullScreen = false;
+  store.projects[0].unread = 0;
+  win.updateIndicators();
+  win.updateIndicators();
+  assert.equal(lastImage.small, undefined);
+  assert.equal(resizes, 2);
 });
 
 test('readEvery slows idle local watched transcript fallback to 10s while keeping working and SSH rates', async t => {

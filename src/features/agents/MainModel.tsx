@@ -3,7 +3,7 @@ import { CheckCircle, Circle, WarningCircle } from '@phosphor-icons/react';
 import type { CliState, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { modelLabel, modelName } from '../../shared/model-name';
-import { useNow } from '../../shared/useNow';
+import { useNow, wakeAt } from '../../shared/useNow';
 import { readScreen, subscribeScreen, cliStateFor, nextCliState } from '../terminal/terminal-screen.ts';
 import { screenAgent, screenLabel, screenOf } from '../cli-screens/index.ts';
 import { useNativeEntries } from '../native-session/native-store.ts';
@@ -106,7 +106,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   const title = [[agent, usage?.provider, model && name].filter(Boolean).join(' / '),
     actual && configured && actual !== configured && t('设置为 {configured}，实际回复来自 {actual}', { configured: modelName(configured), actual: name })].filter(Boolean).join('\n');
   // Only the prompts and the background command count up; an idle Orchestrator holds no clock.
-  const now = useNow(Date.now, prompts.length > 0 || !!background);
+  const live = prompts.length > 0 || !!background, now = useNow(Date.now, live);
   const unknownEnd = activity === 'unknown' && terminal.mainTurn?.state === 'unknown';
   // Native turns distinguish a failure from an interruption only for their own runtime session.
   const native = useNativeEntries().get(terminal.id)?.model;
@@ -114,6 +114,9 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
     && native?.identity?.runtimeSessionId === terminal.nativeRuntimeSessionId && native.turn.status === 'failed';
   const action = terminal.action, running = !!action && !action.done && activity === 'working';
   const endedAt = terminal.mainTurn?.updatedAt ?? terminal.lastCompletedAt;
+  // The finished round's time is written without its date while it is today's: at midnight the row draws itself again to add the date.
+  const midnight = !live && activity === 'complete' && ended && endedAt ? new Date().setHours(24, 0, 0, 0) : null, [woken, wake] = useState(0);
+  useEffect(() => wakeAt(midnight, () => wake(count => count + 1)), [midnight, woken]);
   const state = activity === 'working' ? t('正在处理') : activity === 'complete' ? t('本轮已完成') : activity === 'ready' ? t('已就绪')
     : unknownEnd ? t('本轮已结束，完成状态未知。') : failedEnd ? t('失败') : t('已中断');
   const step = running && <li key="step" className="is-step" title={action.detail || action.target}>

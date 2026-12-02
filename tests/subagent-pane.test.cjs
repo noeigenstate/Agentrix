@@ -480,7 +480,9 @@ test('an open view makes its row pressed and the hint offers to close it; a clic
   assert.equal(paneRows([item('agent:a')], 't-elsewhere').includes('aria-pressed="true"'), false, 'another terminal’s views are not this pane’s');
   s.closeSplit('t-pressed', 'agent:a');
   // A click is driven through the card itself, with the store read straight from its snapshot instead of a render.
-  const clicker = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: { ...React, useSyncExternalStore: (subscribe, snapshot) => snapshot() } });
+  // Called as a plain function: state is its first value and effects (the card's wake for 最近完成) do not run.
+  const clicker = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: { ...React,
+    useSyncExternalStore: (subscribe, snapshot) => snapshot(), useState: initial => [initial, () => {}], useEffect: () => {} } });
   clicker('shared/i18n.ts').applyLanguage('zh');
   const { CallsCard } = clicker('features/agents/AgentCalls.tsx'), store = clicker('features/agents/subagent-splits.ts');
   const rows = () => elements(CallsCard({ calls: [call([item('agent:a'), item('agent:b'), item('dispatch:c', { viewable: false })])], terminalId: 't-click' })).filter(node => node.props.className === 'activity-call-open activity-call-body');
@@ -603,6 +605,55 @@ test("the narrow window's header chip: counts the called models, shows the runni
   assert.equal(rows(open).length, 3, 'the three calls');
   assert.deepEqual(rows(open), rows(pane), 'the same rows as the Agent tab');
   assert.equal(count(open, /<button type="button" class="activity-call-open activity-call-body"/g), 2);
+}));
+
+// Hooks kept by call order for one component, effects run after each render with their cleanups: enough to see a view wake itself.
+function slotHooks() {
+  const slots = [], effects = [];
+  let cursor = 0;
+  const hooks = { ...React,
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
+      return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
+    },
+    useRef(initial) { const index = cursor++; return slots[index] ??= { current: initial }; },
+    useEffect(callback, deps) {
+      const index = cursor++, previous = slots[index];
+      if (previous && deps.every((value, i) => Object.is(value, previous.deps[i]))) return;
+      effects.push(() => { previous?.cleanup?.(); slots[index] = { deps, cleanup: callback() }; });
+    },
+    useSyncExternalStore: (subscribe, snapshot) => snapshot() };
+  const render = draw => { cursor = 0; const tree = elements(draw()); while (effects.length) effects.shift()(); return tree; };
+  return { hooks, render, unmount: () => { for (const slot of slots) slot?.cleanup?.(); } };
+}
+
+// The window has no clock that redraws views: at rest a finished call leaves 最近完成 thirty minutes after it ended, by the view's own timer.
+test('at rest the calls card and the header chip wake themselves when a finished call leaves 最近完成, with no ticking clock', t => zh(() => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 2_000_000_000_000 });
+  const { setTimeout: timeout, setInterval: interval } = globalThis, armed = [];
+  let ticking = 0;
+  globalThis.setTimeout = (run, delay, ...rest) => { armed.push(delay); return timeout(run, delay, ...rest); };
+  globalThis.setInterval = (...args) => { ticking++; return interval(...args); };
+  const card = slotHooks(), chip = slotHooks();
+  try {
+    const cardLoader = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: card.hooks });
+    const chipLoader = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: chip.hooks });
+    cardLoader('shared/i18n.ts').applyLanguage('zh'); chipLoader('shared/i18n.ts').applyLanguage('zh');
+    const { CallsCard } = cardLoader('features/agents/AgentCalls.tsx'), { SubagentChip } = chipLoader('features/agents/SubagentChip.tsx');
+    const ended = Date.now() - 60_000, terminal = chipTerminal('t-rest', [item('agent:rest', { state: 'done', startedAt: ended - 1000, endedAt: ended })]);
+    const fold = () => card.render(() => CallsCard({ calls: [], terminalId: 't-rest', terminals: [terminal] }))
+      .find(node => node.props.className === 'activity-finished-head')?.props.children.at(-1);
+    const chipped = () => chip.render(() => SubagentChip({ terminal, terminals: [terminal] }))
+      .find(node => node.props.className === 'button small subagent-chip')?.props.children[0];
+    assert.equal(fold(), '最近完成 1 个');
+    assert.equal(chipped(), '子 agent 1');
+    const leaves = 30 * 60_000 - 60_000 + 1;
+    assert.deepEqual(armed, [leaves, leaves], 'each asks to be woken once, when the call leaves the list');
+    t.mock.timers.tick(leaves);
+    assert.deepEqual([fold(), chipped()], [undefined, undefined], 'the fold and the chip are gone without a new snapshot');
+    assert.equal(ticking, 0, 'nothing ticks every second at rest');
+  } finally { globalThis.setTimeout = timeout; globalThis.setInterval = interval; card.unmount(); chip.unmount(); }
 }));
 
 test('the chip opens on a click and closes on Escape (focus back on it, the key goes no further), on a press outside, on Tab out of it and on choosing a row', () => zh(() => {

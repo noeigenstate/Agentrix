@@ -600,7 +600,7 @@ test('expired terminal limits display unknown while waiting for a fresh observat
   }
 });
 
-test('the app clock hides a percentage at expiry and retains the underlying observation', t => {
+test('a percentage past its reset is hidden when drawn, and the underlying observation is kept', t => {
   const now = new Date(2030, 4, 5, 12).getTime(), resetsAt = now + 5000;
   t.mock.timers.enable({ apis: ['Date'], now });
   const terminal = { agentUsage: { limits: [{ minutes: 300, percent: 81.34, resetsAt }], limitsAt: now } };

@@ -14,7 +14,7 @@ import { agentShortLabel } from '../../shared/agent-label.ts';
 import type { RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
-  paletteGroups, ageOf, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
+  paletteGroups, ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
   changedSeats, fallbackFor, firstRefusal, getSlot, isAvailable, issuesOf, modelRow, rowFor,
   sameSeat, saveSeats, setEffort, setFast, startScope, swapSlots, agentOfModel, allowsUltracode, withSlot, moveRole,
   displayedSeat, seatSettingText, type Edit, type Scope, type SlotId,
@@ -146,6 +146,18 @@ async function readRemoteCatalog(projectId?: string, terminalId?: string): Promi
     available: true, source: 'live' }));
 }
 
+// 模型列表 N 分钟前 ages while the dialog stays open with nothing new to draw: the dialog draws itself again when the soonest of those words
+// change. This is the shared wakeAt (src/shared/useNow.ts) written out, since the routing dialog does not import the shared clocks.
+export function useListAge(catalogAt: SeatsInfo['catalogAt']) {
+  const [woken, wake] = useState(0), now = Date.now();
+  const due = Math.min(...Object.values(catalogAt ?? {}).map(at => ageChange(at, now) ?? Infinity));
+  useEffect(() => {
+    if (!Number.isFinite(due)) return;
+    const timer = setTimeout(() => wake(count => count + 1), Math.min(Math.max(0, due - Date.now()), 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [due, woken]);
+}
+
 function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [refreshed, setRefreshed] = useState<SeatsInfo | null>(null);
@@ -214,6 +226,7 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
       if (alive.current) { setRefreshing(null); if (queued.current) { queued.current = false; void refresh(); } }
     }
   };
+  useListAge(info.catalogAt);
   return { info, catalog, roles, label, notice, setNotice, refreshing, refresh, moved, alive, loadInfo, remote, remoteError };
 }
 

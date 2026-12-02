@@ -8,7 +8,7 @@ const { runId } = require('../team/inbox.cjs');
 const QUIET_MS = 300;
 const RECEIPT_MS = 30000;
 const TEXT_LIMIT = 1800; // Fits the command hook's full prompt, as well as the HTTP hook.
-const watchName = name => process.platform === 'win32' ? name.toLowerCase() : name;
+const watchName = (name, platform) => platform === 'win32' ? name.toLowerCase() : name;
 const threadOf = s => s.cliProviderId || s.claudeSessionId;
 const terminalNoticeId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id);
 const noticeKey = ({ id, kind, sequence }) => kind === 'waiting' ? `${id}:wait:${sequence}` : kind === 'system' ? `${id}:system` : `${id}:end`;
@@ -49,7 +49,8 @@ function noticeFor(run, receipt) {
 }
 
 function createTerminalRoleNotices(deps) {
-  const now = deps.now || Date.now, journals = new Map(), scans = new WeakMap(), watches = new WeakMap();
+  const now = deps.now || Date.now, platform = deps.platform ?? process.platform;
+  const journals = new Map(), scans = new WeakMap(), watches = new WeakMap();
   const completionHolds = new WeakMap();
   const directory = () => deps.directory ?? deps.app.getPath('userData');
   const folder = () => path.join(directory(), 'terminal-role-notices');
@@ -285,7 +286,7 @@ function createTerminalRoleNotices(deps) {
     try { target = fs.realpathSync.native(dir); } catch {}
     try {
       const handle = fs.watch(target, { persistent: false }, (_type, name) => {
-        if (name && watchName(String(name)) !== watchName(base)) return;
+        if (name && watchName(String(name), platform) !== watchName(base, platform)) return;
         if (!isLive(s)) { stopTerminalRoleWatch(s); return; }
         void pollTerminalRoles(s, entry.project);
       });

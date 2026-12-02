@@ -106,3 +106,27 @@ test('createStoredPathReader shares case-insensitive SystemRoot in flight and re
   calls[2](['C:\\Fresh', '']);
   assert.deepEqual(await fresh, ['C:\\Fresh', '']);
 });
+
+test('darwin and linux locators never spawn Windows stored-PATH reads', async () => {
+  let storedCalls = 0;
+  const storedPath = () => { storedCalls++; return Promise.resolve(null); };
+  for (const platform of ['darwin', 'linux']) {
+    const files = fakeFiles({
+      '/usr/local/bin/claude': { size: 10000, mtimeMs: 100 },
+      '/usr/local/bin/codex': { size: 10000, mtimeMs: 100 },
+    });
+    const claudeLocator = createLocator({
+      files, storedPath,
+      probe: (_file, _args, _opts, cb) => cb(null, `${REQUIRED} (Claude Code)\n`),
+    });
+    const codexLocator = createCodexLocator({
+      files, storedPath,
+      probe: (_file, _args, _opts, cb) => cb(null, 'codex-cli 0.169.0\n'),
+    });
+    const options = { env: { PATH: '/usr/local/bin' }, platform, arch: 'arm64', home: '/Users/demo' };
+    const [claude, codex] = await Promise.all([claudeLocator.refresh(options), codexLocator.refresh(options)]);
+    assert.equal(claude.native.version, REQUIRED, platform);
+    assert.equal(codex.version, '0.169.0', platform);
+  }
+  assert.equal(storedCalls, 0);
+});

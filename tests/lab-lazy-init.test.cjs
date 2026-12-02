@@ -90,6 +90,38 @@ test('showing the main window without lab residue never loads engine.cjs, while 
   assert.deepEqual(listed, { ok: true, value: [{ id: 'demo' }] });
 });
 
+test('lazy lab initialization and window chrome respect injected win32, darwin and linux platforms', async t => {
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const userData = await tempDir(t);
+    let engineLoads = 0;
+    const created = [], main = new FakeWindow(), ipcMain = new FakeIpc();
+    let checkSettled;
+    const checkDone = new Promise(resolve => { checkSettled = resolve; });
+    const lab = createLab({
+      userData, platform,
+      getProjects: () => [],
+      getSettings: () => ({ theme: 'dark', language: 'zh', uiZoom: 100 }),
+      getMainWindow: () => main,
+      BrowserWindow: class extends FakeWindow { constructor(options) { super(options); created.push(this); } },
+      ipcMain,
+      hasCleanupResidue: async dir => { const needed = await hasLabResidue(dir); checkSettled(needed); return needed; },
+      engineFactory: () => {
+        engineLoads++;
+        return { ready: Promise.resolve(), subscribe: () => () => {}, list: async () => [], close() {}, waitForQuit: () => null };
+      },
+    });
+    main.show();
+    assert.equal(await checkDone, false, platform);
+    assert.equal(engineLoads, 0, platform);
+
+    await lab.open();
+    assert.equal(engineLoads, 1, platform);
+    if (platform === 'darwin') assert.equal(created[0].options.titleBarStyle, 'hidden');
+    else assert.equal(created[0].options.frame, false, platform);
+    lab.dispose();
+  }
+});
+
 test('a clean lab folder with completed experiments and empty pending-cleanup does not wake the engine', async t => {
   const userData = await tempDir(t);
   const store = new LabStore(userData);

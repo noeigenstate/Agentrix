@@ -69,7 +69,9 @@ async function launch() {
   page = await application.firstWindow();
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-  await application.evaluate(({ BrowserWindow, ipcMain }) => {
+  await application.evaluate(({ BrowserWindow, ipcMain, dialog }) => {
+    // Restarting a pane whose agent is running asks first; the owner's "restart" answer stands in for the dialog.
+    dialog.showMessageBox = async () => ({ response: 1 });
     BrowserWindow.getAllWindows()[0].webContents.setBackgroundThrottling(false);
     globalThis.testInputs = [];
     ipcMain.on('terminal:write', (_event, id, data) => globalThis.testInputs.push({ id, data }));

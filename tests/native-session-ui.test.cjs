@@ -1027,6 +1027,26 @@ function sessionView(events, bridge, base = {}) {
 const idle = ev => [ev('session.state', { state: 'idle', reason: null })];
 const stopButton = view => view.find(node => node.type === 'button' && node.props.title === '中断（Esc）');
 
+// The window has no clock that redraws views: the provider's limit notice ends at the recovery time it gave, by the view's own timer.
+test('a limit notice goes when the provider said the limit recovers, woken once by the view itself, and no timer without a recovery time', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: NOW });
+  const timeout = globalThis.setTimeout, armed = [];
+  globalThis.setTimeout = (run, delay, ...rest) => { armed.push(delay); return timeout(run, delay, ...rest); };
+  const limited = resetsAtMs => ev => [...idle(ev), ev('limits.updated', { scopeId: 's', notice: { code: 'rate_limited', message: '已达到使用上限。', resetsAtMs } })];
+  const notice = view => view.find(node => node.type === 'p' && node.props.className === 'reading-status' && /使用上限/.test(node.props.children));
+  const view = sessionView(limited(NOW + 30_000), {}), plain = sessionView(limited(null), {});
+  try {
+    assert.match(notice(view).props.children, /^已达到使用上限。 · 约 .+ 恢复$/);
+    assert.ok(armed.includes(30_000), 'the view asks to be woken when the limit recovers');
+    t.mock.timers.tick(30_000);
+    assert.equal(notice(view), undefined, 'recovered: the notice is gone without another event');
+    armed.length = 0;
+    assert.ok(notice(plain), 'no recovery time: the notice stays');
+    t.mock.timers.tick(3_600_000); plain.tree();
+    assert.equal(armed.includes(3_600_000) || armed.some(delay => delay > 60_000), false, 'and nothing waits for a time nobody gave');
+  } finally { globalThis.setTimeout = timeout; plain.done(); view.done(); }
+});
+
 // The room's history (src/features/room): drawn once, first in the scroll and before the conversation, loaded apart.
 test('the native view draws the room once at the top of its scroll, before its own conversation', () => {
   const view = sessionView(idle, {});
