@@ -547,6 +547,7 @@
       "file": "scripts/lead-switch-smoke.mjs",
       "shard": "reading",
       "modules": [
+        "electron/features/agy-acp/BOUNDARY.md",
         "electron/app/BOUNDARY.md",
         "electron/app/room/BOUNDARY.md",
         "electron/features/cli-adapters/BOUNDARY.md",

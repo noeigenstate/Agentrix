@@ -246,7 +246,7 @@ async function verifyHandoff(profile, output, card, id, roleId) {
   assert.doesNotMatch((await trace(output, 'claude-trace.jsonl')).map(event => event.prompt ?? '').join('\n'), /<agentrix-handoff>/);
   const agy = await trace(output, 'agy-trace.jsonl');
   assert.ok(agy.some(event => event.method === 'session/new' && event.ownerStart && event.hasHandoff), 'the new lead received a reference to the handoff file');
-  assert.ok(agy.some(event => event.method === 'session/set_config_option' && event.model === 'gemini-4-neon'));
+  assert.equal(agy.findLast(event => event.ready)?.model, 'gemini-4-neon', 'the new lead runs on the chosen model');
   assert.ok(!agy.some(event => event.method === 'session/prompt'), 'the new lead received no owner message');
 }
 
