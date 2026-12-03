@@ -52,13 +52,14 @@ function acp() {
     if (method === 'session/prompt') result = { stopReason: 'end_turn' };
     const requiresLogin = ['session/list', 'session/new'].includes(method) && fs.existsSync(file('agy-signed-out'));
     const reply = requiresLogin ? { error: { code: -32000, message: 'Authentication required' } } : { result };
-    if (id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...reply }) + '\n');
     // Ready once the owner session is open and again after each change to it: the program sends no configuration call
     // for a model or effort that is already current, so no single call can mark the end of its startup.
     if (method === 'session/new' && params.mcpServers?.length && reply.result) owner = true;
     if (owner && reply.result && ['session/new', 'session/set_config_option'].includes(method)) {
       log({ ready: true, sessionId, model: options.find(option => option.id === 'model').currentValue });
     }
+    // The reply goes out after the mark, so a caller that has its answer can already read the mark.
+    if (id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...reply }) + '\n');
   });
 }
 
