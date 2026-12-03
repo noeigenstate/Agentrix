@@ -249,6 +249,14 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    `D:`. Code that realpaths one side and compares it with the unresolved other side (or a test that compares paths as strings)
    passes on a developer machine and fails on every runner. Compare resolved paths on both sides (or by file identity), and before
    pushing reproduce locally: point `TEMP`/`TMP` at a `subst` drive and at the short form (`for %I in ("%TEMP%") do @echo %~sI`).
+33. **Invalid UTF-8 passes `tsc` and breaks every build.** 1.6.12-beta.1 carried a source file whose comment held a
+   broken em dash (`E2 80 3F`); `tsc --noEmit` accepted it and `vite build` refused it on all four platforms
+   ("stream did not contain valid UTF-8"), so no installer was built and no desktop suite ran. Before committing a
+   release, decode every `git ls-files` text file with `new TextDecoder('utf-8', { fatal: true })` and run
+   `npx vite build` with an output folder outside the checkout.
+34. **Push protection rejects token-shaped test fixtures.** GitHub refused a push for a fixture string shaped like a
+   real provider token. Assemble such a fixture at run time (join its prefix and body) so no token-shaped literal is
+   in the repository; never use the unblock link for it.
 32. **Local replica from a worktree.** `ci-preflight local` writes a `.ps1` per step whose path must stay under 260 characters:
    run it from a short path (`subst R: <worktree>`; run `npm test` itself from the long path, since realpath tests notice the
    drive alias). `npm run dist` refuses a junctioned `node_modules`: give the worktree a real one (`npm ci`, then

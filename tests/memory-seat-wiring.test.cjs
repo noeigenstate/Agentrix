@@ -437,7 +437,10 @@ test('all four recovery events clear their matching cooldowns', async t => {
   subscriptionLimitsSnap = {
     claude: { state: 'ready', observedAtMs: nowMs + 1000, limitsById: { claude: { primary: { usedPercent: 25, resetsAtMs: nowMs + 60 * MINUTE } } } },
   };
-  seat.observeUsageSnapshot('p1');
+  // The shell hands every window message to the seat; only a usage change reads the snapshot.
+  seat.observeWindowMessage('agents:changed', { projectId: 'p1' });
+  assert.ok(reasons().includes('claude:subscription:quota_exhausted'));
+  seat.observeWindowMessage('agents:usage-changed', { projectId: 'p1' });
   assert.deepEqual(reasons(), []);
 });
 

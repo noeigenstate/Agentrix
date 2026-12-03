@@ -353,7 +353,7 @@ const clipboardWrites = new ClipboardWrites();
 const powershellPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const cmdPath = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
 function send(channel, ...args) {
-  if (channel === 'agents:usage-changed') memorySeat.observeUsageSnapshot(args[0]?.projectId);
+  memorySeat.observeWindowMessage(channel, args[0]);
   if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
 }
 // One Claude Code locator for the terminal and the native path (claude-runtime/BOUNDARY.md).

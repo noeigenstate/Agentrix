@@ -668,11 +668,16 @@ function createCooldownObserver({
       if (limits[agent]) observeQuota(agent, limits[agent], bp);
     }
   };
+  // The app shell hands every message it sends the window here; the seat alone knows which one reports a usage
+  // change (sent by the dispatch intake and the native usage reader), so the shell stays unaware of that message.
+  const observeWindowMessage = (channel, payload) => {
+    if (channel === 'agents:usage-changed') observeUsageSnapshot(payload?.projectId);
+  };
 
   return {
     onCliInstalled, onAuthRecovered, onCatalogRefreshed, onQuotaRecovered,
     observeAgentsState, observeCatalog, observeConnection, observeQuota,
-    observeClaudeRuntime, observeNativeEvent, observeUsageSnapshot,
+    observeClaudeRuntime, observeNativeEvent, observeUsageSnapshot, observeWindowMessage,
     dispose() { claudeUnsub?.(); claudeUnsub = null; },
   };
 }

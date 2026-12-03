@@ -30,7 +30,8 @@ function makePeer(bootstrap, root, clock, ssh) {
       onEvent(started(id, 'claude'));
       return;
     }
-    const ids = args.slice(1, args.indexOf('--cwd'));
+    // Run ids come before the first flag (stop carries `--reason` ahead of `--cwd`).
+    const ids = args.slice(1, args.findIndex((arg, i) => i > 0 && arg.startsWith('--')));
     let statuses = ids.map(id => read(receipt(root, id)));
     if (args[0] === 'wait' && Number(args.at(-1)) > 1 && statuses.every(run => !run.endedAt && !run.ownerWait)) {
       const waiting = Promise.withResolvers();
@@ -40,7 +41,7 @@ function makePeer(bootstrap, root, clock, ssh) {
     }
     for (const run of statuses) {
       if (args[0] === 'stop') {
-        write(receipt(root, run.id), { ...run, endedAt: Date.now(), reason: 'killed' });
+        write(receipt(root, run.id), { ...run, endedAt: Date.now(), reason: 'killed', stopReason: args[args.indexOf('--reason') + 1] });
         onEvent(stopped(run.id));
       } else {
         onTiming(run);
@@ -187,6 +188,7 @@ else {
     assert.equal((await result)[0].state, 'ended');
     assert.equal((await second.call('role_result', { id })).answer, 'Answer from the detached role');
     assert.equal((await second.call('stop_role', { id: menuRun.id })).reason, 'killed');
+    assert.equal(read(receipt(fx.root, menuRun.id)).stopReason, 'lead', 'the stop call carries the lead as its reason');
     await second.close();
 
     fs.unlinkSync(receipt(fx.root, id));
