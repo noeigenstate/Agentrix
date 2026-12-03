@@ -28,6 +28,10 @@ const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'memory_s
 const checkReuseRule = '- Use check_result before running a check. Skip a rerun only when check.reusable is true. '
   + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.\n';
 const roomReplyRule = '- Reply with reply_owner or reply_role, then keep working.\n';
+const sourceRule = '- Trust the task brief and its attached materials as the source; '
+  + 'verify claims yourself rather than taking self-reported conclusions on faith.\n';
+const doneEscalateRule = '- Done when the work described in the role and task is finished with simple checks run and handed back to the lead. '
+  + 'Stop and report if required information is missing, a prerequisite is unmet, you need files outside your scope, or the same issue fails twice in a row.\n';
 const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 
 test('Antigravity routing clears the prior turn and never borrows the configured model', () => {
@@ -352,7 +356,7 @@ test('Codex receives stdin/argv/cwd and reads its rollout for routing and final 
   assert.match(diagnostics[0], /app-server: Agentrix control unavailable \(bootstrap\/missing_address\)/);
   const signals = diagnostics.slice(1); assert.equal(signals.length, 2);
   assert.match(signals[0], /\[dispatch\] started [\w-]+ codex model gpt-6\.1-sol effort max fast on · routing ok · pid \d+ session /);
-  assert.match(signals[1], /38 token\/s \(150 output tokens in 4 s\) · exit 0 reason exit · out /);
+  assert.match(signals[1], /38 token\/s \(150 output tokens in 4 s\) · exit 0 reason no-result · not handed back \(finish_role not called\) · out /);
   assert.deepEqual(f.events.map(event => event.type), ['dispatch-start', 'dispatch-end']);
   const declared = f.visibility.find(event => event.type === 'dispatch-declared');
   assert.equal(declared.seq, 1); assert.equal(declared.id, f.events[0].id);
@@ -538,7 +542,7 @@ test('CLI JSONL and the default output carry the same events with the original l
   assert.equal(normalize(plain.stdout, human.out), [
     '[dispatch] transport <run> claude-cli: Agentrix control unavailable (bootstrap/missing_environment)',
     '[dispatch] started <run> claude model claude-sonnet-5-5 effort high fast off · routing ok · pid <pid> session ' + session,
-    '[dispatch] ended <run> claude model claude-sonnet-5-5 effort high fast off · 38 token/s (150 output tokens in 4 s) · exit 0 reason exit · out <out> · routing ok',
+    '[dispatch] ended <run> claude model claude-sonnet-5-5 effort high fast off · 38 token/s (150 output tokens in 4 s) · exit 0 reason no-result · not handed back (finish_role not called) · out <out> · routing ok',
     '',
   ].join('\n'));
 });
@@ -651,7 +655,7 @@ test('worker questions and forms receive their protocol refusals and the worker 
   const answer = 'Synthetic answer after the refusals.';
   const f = await fixture(t, [...codex, ...requests.map(([method, params]) => ({ request: { method, params } })), { write: 'answer.md', text: answer }]);
   const result = await f.finished;
-  assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason exit · refused 2: question request/);
+  assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason no-result · refused 2: question request/);
   assert.deepEqual(result.stdout.split('\n').flatMap(line => /^\[dispatch\] request [\w-]+ [\w-]+ (.+)$/.exec(line)?.[1] ?? []),
     requests.flatMap(([, , opened, resolution]) => [opened, 'requires owner approval; declining', resolution]));
   const capture = JSON.parse(await fs.readFile(f.capture, 'utf8'));
@@ -780,10 +784,10 @@ test('a worker that exits right after its records is confirmed from them; withou
     const f = await fixture(t, lines, { agent, hold: 0 }), result = await f.finished;
     assert.equal(result.code, 0, agent);
     assert.match(result.stdout, /\[dispatch\] started \S+ \w+ model .* · routing ok · pid \d+ session /, agent);
-    assert.match(result.stdout, / exit 0 reason exit · out /, agent);
+    assert.match(result.stdout, / exit 0 reason no-result · not handed back \(finish_role not called\) · out /, agent);
     assert.deepEqual(f.events.map(event => event.type), ['dispatch-start', ...inputs.map(() => 'dispatch-input'), 'dispatch-end'], agent);
     assert.deepEqual(f.events.slice(1, -1).map(event => [event.entryId, event.origin, event.id]), inputs.map(entry => [entry, 'planner', f.events[0].id]), agent);
-    assert.equal(f.events[0].unconfirmed, undefined, agent); assert.equal(f.events.at(-1).reason, 'exit', agent);
+    assert.equal(f.events[0].unconfirmed, undefined, agent); assert.equal(f.events.at(-1).reason, 'no-result', agent);
   }
   // A session file without its turn context proves no start, however quickly or cleanly the worker ends.
   const f = await fixture(t, [codex[0], { rollout: rollout[0] }], { hold: 0 }), result = await f.finished;
@@ -897,6 +901,58 @@ test('a role’s finish_role checks reach its signed end event as counts by resu
   assert.ok(validDispatch(end));
   assert.deepEqual(end.checks, { passed: 2, failed: 1, skipped: 1 });
   await sweepRoleArtifacts(cwd, { now: store.read(id).endedAt + RETENTION });
+});
+
+test('a clean exit without finish_role ends as no-result with the role’s scrubbed last words; a handback still ends as exit', async t => {
+  const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
+  const { roleEndText } = require('../electron/features/agents/lead-runs.cjs');
+  const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-dispatch-handback-')));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const server = await createEventServer(() => {});
+  t.after(() => server.close());
+  const store = new DetachedRuns(cwd), brief = path.join(cwd, 'brief.md'), bootstrap = path.join(cwd, 'boot.json');
+  await fs.writeFile(brief, 'Synthetic role task');
+  await fs.writeFile(bootstrap, JSON.stringify({ pipeName: server.name, projectId: 'fixture', sessionKey: 'synthetic-session' }));
+  const said = 'Working on it.\nNOT_FOUND (code 404) token=sk-ant-synthetic1234567890';
+  for (const handBack of [false, true]) {
+    const id = randomUUID(), roleArtifacts = await createRoleArtifacts(cwd), out = path.join(roleArtifacts.folder, 'answer.md');
+    store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: ['claude', '--role', '执行', '--title', 'Handback fixture',
+      '--model', 'claude-sonnet-5-5', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--permission', 'acceptEdits'] });
+    assert.equal(await runDetached(store.file(id), {
+      env: { AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: (_agent, args) => ({ file: 'synthetic-cli', args }),
+      launch: (_file, args) => {
+        const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+        child.kill = () => { child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0); };
+        if (handBack) {
+          const { command, args: serverArgs } = JSON.parse(readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.agentrix_role;
+          const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: 'Done' } } };
+          execFileSync(command, serverArgs, { input: JSON.stringify(request) + '\n', encoding: 'utf8' });
+        }
+        child.stdin.once('finish', () => queueMicrotask(() => {
+          for (const record of claude) child.stdout.write(JSON.stringify(record.type === 'result' ? { ...record, result: said } : record) + '\n');
+          child.kill();
+        }));
+        return child;
+      },
+    }), 0);
+    const directory = path.join(dispatchDirectory(bootstrap), id);
+    const frames = await Promise.all((await fs.readdir(directory)).map(async name => JSON.parse(await fs.readFile(path.join(directory, name), 'utf8'))));
+    const end = frames.find(frame => frame.type === 'dispatch-end'), { ended, endedLine } = store.read(id);
+    assert.ok(validDispatch(end));
+    assert.equal(end.reason, handBack ? 'exit' : 'no-result');
+    assert.equal(ended.reason, end.reason);
+    if (handBack) {
+      assert.deepEqual([end.detail, ended.detail], [undefined, undefined]);
+      assert.doesNotMatch(endedLine, /not handed back/);
+      assert.match(roleEndText(end), / Outcome: handed back\.$/);
+    } else {
+      assert.equal(end.detail, 'Working on it. / NOT_FOUND (code 404) token=<secret>');
+      assert.equal(ended.detail, end.detail);
+      assert.match(endedLine, /exit 0 reason no-result · not handed back \(finish_role not called\)/);
+      assert.doesNotMatch(endedLine, /NOT_FOUND/);
+      assert.match(roleEndText(end), /has ended \(no-result, exit 0\)\..* Outcome: not handed back \(failure\)\.$/);
+    }
+  }
 });
 
 test('a mention, a fenced example and a different heading do not add a decision note', async t => {
@@ -1059,7 +1115,7 @@ test('unreadable bootstrap fields warn once while the worker still finishes', as
     assert.equal(code, 0);
     const events = stdout.trim().split('\n').map(JSON.parse);
     assert.deepEqual(events.filter(event => event.code === 'events_undelivered').map(event => event.detail), ['bootstrap_invalid']);
-    assert.equal(events.find(event => event.type === 'dispatch.ended').reason, 'exit');
+    assert.equal(events.find(event => event.type === 'dispatch.ended').reason, 'no-result');
   }
 });
 
@@ -1132,7 +1188,7 @@ test('a descendant holding stderr open cannot keep a confirmed role from settlin
   assert.equal(code, 0);
   assert.match(await fs.readFile(f.capture + '.descendant', 'utf8'), /^\d+$/);
   const ended = stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.ended');
-  assert.deepEqual([ended.exitCode, ended.reason], [0, 'exit']);
+  assert.deepEqual([ended.exitCode, ended.reason], [0, 'no-result']);
 });
 
 // The planner's output is the only place it learns that Agentrix heard nothing; the worker's own run is unaffected (no event waits for the pipe).
@@ -1305,6 +1361,8 @@ test('small role briefs trim context by permission and preserve the default byte
     .replace(`\n\n${REPORT_RULES_SECTION}\n\n${PLAIN_REPLIES}\n\n# Task`, '\n\n# Task')
     .replace(checkReuseRule, '')
     .replace(roomReplyRule, '')
+    .replace(sourceRule, '')
+    .replace(doneEscalateRule, '')
     .replace(/^- Report what you found, what you ran with its result, and what stays unverified\.$/m,
       '- Report what you found, with the evidence (file:line), what you ran with its result, and what stays unverified.')
     .replace(/^- Skip a named skill.*\n/m, '').replace(/^- Never ask the user\.[\s\S]*?(?=^- Report )/m, '');
@@ -1341,6 +1399,8 @@ test('standing rules inline bounded standards for normal briefs and keep referen
       assert.match(text, /Do not commit, push, or run git reset --hard. Do not change files outside the project/);
       assert.ok(text.includes(checkReuseRule));
       assert.ok(text.includes(roomReplyRule));
+      assert.ok(text.includes(sourceRule));
+      assert.ok(text.includes(doneEscalateRule));
       assert.match(text, /^- Never ask the user\. Finish independent work\. Record exact refusals in finish_role\.needsApproval\./m);
       assert.match(text, /Decide implementation.+one line.+smaller.+other/);
       assert.match(text, /(?:options.+effects.+recommendation.+finish_role\.needsDecision|finish_role\.needsDecision.+options.+effects.+recommendation)/);
@@ -1388,8 +1448,8 @@ test('standing rules inline bounded standards for normal briefs and keep referen
   assert.match(oversized, references);
   assert.doesNotMatch(oversized, /# Code standards|汉/);
   assert.ok(oversized.includes(checkReuseRule));
-  const referenceBytes = Buffer.byteLength(oversized.replace(checkReuseRule, ''));
-  assert.ok(referenceBytes < 1600, `the reference section stays short apart from the check reuse rule (${referenceBytes})`);
+  const referenceBytes = Buffer.byteLength(oversized.replace(checkReuseRule, '').replace(sourceRule, '').replace(doneEscalateRule, ''));
+  assert.ok(referenceBytes < 1600, `the reference section stays short apart from the shared rules (${referenceBytes})`);
   await fs.unlink(path.join(directory, extension));
   const codex = '.codex/skills/code-standard/SKILL.md';
   await fs.mkdir(path.dirname(path.join(directory, codex)), { recursive: true });
@@ -1412,9 +1472,9 @@ test('a read-only Claude headless role disables writing tools and detects tracke
   assert.ok(args.includes('--strict-mcp-config'));
   assert.ok(value('--disallowedTools').split(',').includes('Bash(git commit *)'));
   assert.ok(value('--disallowedTools').split(',').includes('Write'));
-  assert.match(result.stdout, /reason exit · files changed during run: 2 \(author unknown\)/);
+  assert.match(result.stdout, /reason no-result · files changed during run: 2 \(author unknown\)/);
   const end = f.events.find(event => event.type === 'dispatch-end');
-  assert.equal(end.reason, 'exit');
+  assert.equal(end.reason, 'no-result');
   assert.equal(end.filesChangedCount, 2);
   assert.deepEqual(end.filesChanged, ['src/a.js', 'src/new.js']);
   assert.equal(end.outOfScope, undefined);
@@ -1430,9 +1490,9 @@ test('a shared checkout reports unattributed edits and the worker findings still
     setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': '', 'other/b.js': '', 'ledger.md': '# Ledger\n' }),
   });
   const { stdout } = await finished;
-  assert.match(stdout, /reason exit · files changed during run: 2 \(author unknown\) · out /);
+  assert.match(stdout, /reason no-result · files changed during run: 2 \(author unknown\) · not handed back \(finish_role not called\) · out /);
   const end = events.find(event => event.type === 'dispatch-end');
-  assert.equal(end.reason, 'exit');
+  assert.equal(end.reason, 'no-result');
   assert.deepEqual(end.filesChanged, ['other/b.js', 'src/a.js']);
   assert.equal(end.outOfScope, undefined);
   assert.match(await fs.readFile(path.join(directory, 'ledger.md'), 'utf8'), /Exact dispatch task[\s\S]*Shortcut taken through other\/b\.js/);
@@ -1442,7 +1502,7 @@ test('a shared checkout reports in-scope edits without assigning their author', 
   const { finished } = await fixture(t, [...codex, { write: 'src/a.js', text: 'allowed change' }], {
     extra: ['--allow', 'src/**'], setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': '' }),
   });
-  assert.match((await finished).stdout, /reason exit · files changed during run: 1 \(author unknown\) · out /);
+  assert.match((await finished).stdout, /reason no-result · files changed during run: 1 \(author unknown\) · not handed back \(finish_role not called\) · out /);
 });
 
 test('dispatch keeps in-scope skill edits on successful and failed runs', async t => {

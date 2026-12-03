@@ -71,11 +71,11 @@ function checkLibraryRegion(visible, library, fail) {
   if (!bounds) fail('expected one agentrix:library region outside fences');
   const rows = visible.slice(bounds.start + 1, bounds.end).filter(line => line.trim()).map(tableCells);
   const [header, separator, ...entries] = rows;
-  if (header?.join('|') !== 'Seat|Role|Objective|Upstream|Downstream|Tool permissions'
-    || separator?.length !== 6 || !separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
+  if (header?.join('|') !== 'Seat|Role|Summary|Permissions'
+    || separator?.length !== 4 || !separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
     fail('invalid library table header');
   }
-  if (entries.length !== library.length || entries.some((row, index) => row?.length !== 6 || row[0] !== library[index] || row.some(cell => !cell))) {
+  if (entries.length !== library.length || entries.some((row, index) => row?.length !== 4 || row[0] !== library[index] || row.some(cell => !cell))) {
     fail('library table must describe every library role in order');
   }
 }

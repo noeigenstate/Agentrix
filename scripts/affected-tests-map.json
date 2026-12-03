@@ -153,6 +153,10 @@
       "src/features/reading/BOUNDARY.md",
       "src/features/native-session/BOUNDARY.md"
     ],
+    "tests/room-report-layout.test.cjs": [
+      "src/features/room/BOUNDARY.md",
+      "src/features/reading/BOUNDARY.md"
+    ],
     "tests/speaker-names.test.cjs": [
       "src/features/reading/BOUNDARY.md",
       "src/features/native-session/BOUNDARY.md",
@@ -239,6 +243,9 @@
     "tests/memory-dispatch.test.cjs": [
       "electron/features/memory/BOUNDARY.md",
       "integration/BOUNDARY.md"
+    ],
+    "tests/memory-dream.test.cjs": [
+      "electron/features/memory/BOUNDARY.md"
     ],
     "tests/memory-git-ci.test.cjs": [
       "electron/features/memory/BOUNDARY.md"
@@ -622,7 +629,7 @@
         "electron/features/agents/agent-command.cjs"
       ],
       "reason": "The shell event handler loads the Codex argument mapper when admitting a native launch.",
-      "digest": "c8ab42c9b0e91f3c3be42d19e6b0860cb24515f236cea4cfb4d8906879034e56"
+      "digest": "326c5ec82b1b5aa6b4109ab953e9f028bdfb4c269bd81875a7d49dc350534109"
     },
     "electron/features/agents/agent-command.cjs": {
       "targets": [
@@ -685,7 +692,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "d3d59b00d710bb6e1c42dbf498d57b21d29cdbbd78790e1c636f1cadc27a0242",
+      "digest": "c5cd2306299d9eed257cd3adf27778b893f586406e21cc2c76955423f77dc0b9",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -725,7 +732,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "7741990cee6362fba643ae420cf9de1c420435fdb9ce0a4f51dd70223746d17d",
+      "digest": "4eee3650c37d3f07f833aa1a11a3f0eab49609973234384135e765d21ee32c75",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -770,14 +777,14 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "electron/features/worker-terminals/worker-terminals.cjs": {
-      "digest": "2cf4526bf4bed095edc19e7dc4d2403618633f2c212ff0117c619d5d145314aa",
+      "digest": "4c52d2681c748161726514ea1c5dfdef5e9a054c88f5b6f9a231e1617e47ecab",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
       "reason": "A worker terminal applies the installed intercept module the parent terminal's bootstrap names (withShims at depth 1)."
     },
     "integration/role-tools.cjs": {
-      "digest": "ebc538ef9310e4bfc70ccdd6477dd0279d2893c04e7a4148780aac07f817fb2c",
+      "digest": "f9d28acc70480984b629245b8f7fc47b3ef4b5614672444aae246838e1d25567",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",

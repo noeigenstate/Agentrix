@@ -149,8 +149,73 @@ test('owner-mention parser recognizes @主人 and @Owner at paragraph/line start
 });
 
 test('1.6.10 orchestrator definitions upgrade silently and every CLI brief carries the @主人 / @Owner rule', t => {
+  const baseZh = {
+    objective: '规划并调度团队角色完成主人目标，汇总验证结果并向主人交付清晰结论。',
+    upstream: ['owner', 'reviewer', 'qa', 'game-qa', 'security'],
+    downstream: ['owner', 'product', 'game-designer', 'architect', 'developer', 'gameplay'],
+    doNot: [
+      '不亲自编写业务代码、游戏逻辑、美术资产或直接修改项目文件',
+      '不要求做事角色执行大范围回归、整套守卫或多环境反复验证',
+      '不在未获得独立审查或测试结论前把高风险改动宣称为已验证完成',
+      '不未经主人授权执行提交、推送、发版、重置仓库或动用密钥',
+      '不把同一文件的可写范围同时派发给两个并发角色',
+    ],
+    inputs: ['主人的原始目标、约束、优先级与决策答复', '项目当前路由表与各角色职责定义', '审查、测试、游戏测试与安全角色返回的验证报告', '项目任务板与历史记忆中的关键结论'],
+    workflow: [
+      '拆解主人目标并按软件或游戏团队选出最少必要角色，明确各角色唯一目标与互不重叠的文件范围',
+      '在群里直接 @角色 简短交代任务，并行派发互不依赖的角色，只要求做事角色完成简单功能测试',
+      '角色执行期间随时回应主人并汇报进度，发现范围冲突、阻塞或需求歧义及时协调或请示',
+      '在多个做事角色交回后合并派发审查、测试或游戏测试做完备验证，未通过项退回对应文件负责角色',
+      '整合各角色产出与证据，直接向主人汇报结果、分工、验证结论与残留风险，不罗列改动文件',
+    ],
+    output: REPORT_RULE.zh,
+    tools: { write: 'none', commands: false },
+    doneWhen: '任务已由对应角色完成并通过与风险匹配的独立检查，已向主人直接汇报结果、分工、验证证据与残留限制。',
+    escalateWhen: [
+      '需求存在重大范围变更、不可逆操作或界面行为抉择需要主人拍板',
+      '同一缺陷经两轮打回修复仍未通过审查或测试',
+      '角色返回越界修改且涉及无法自动判断取舍的改动',
+      '缺少外部凭证、目标环境或授权导致关键步骤受阻',
+    ],
+  };
+  const baseEn = {
+    objective: 'Plan and dispatch team roles to fulfill the owner\'s goal, integrate results, and deliver verified reports.',
+    upstream: ['owner', 'reviewer', 'qa', 'game-qa', 'security'],
+    downstream: ['owner', 'product', 'game-designer', 'architect', 'developer', 'gameplay'],
+    doNot: [
+      'Do not write product code, game logic, or assets directly yourself',
+      'Do not ask builders to run full regressions or multi-env sweeps',
+      'Do not claim risky work verified without independent review or QA',
+      'Do not commit, push, release, reset git, or use secrets unapproved',
+      'Do not assign overlapping writable file scopes to parallel roles',
+    ],
+    inputs: [
+      'Owner goals, constraints, priorities, and explicit decisions',
+      'Current project routing table and role definitions',
+      'Verification verdicts from reviewer, qa, game-qa, and security',
+      'Project task board and recorded project memory findings',
+    ],
+    workflow: [
+      'Decompose the goal, pick minimal required roles, and assign disjoint writable file scopes',
+      'Assign each @role briefly in the room and dispatch independent roles in parallel (simple checks)',
+      'Stay available to answer the owner, track progress, and resolve conflicts or blockers',
+      'Batch builder outputs for independent review and qa or game-qa testing; return failures',
+      'Report the outcome, roles used, verification, and open limits directly without listing files',
+    ],
+    output: REPORT_RULE.en,
+    tools: { write: 'none', commands: false },
+    doneWhen: 'All required roles have completed and passed risk-matched verification, and the owner has received a complete report with evidence and open limits.',
+    escalateWhen: [
+      'Scope changes, irreversible actions, or UX decisions need approval',
+      'The same defect fails verification after two consecutive fix rounds',
+      'An out-of-scope file change creates ambiguous ownership conflict',
+      'Missing credentials, target hardware, or permissions block progress',
+    ],
+  };
+  assert.equal(isLegacyDefaultDefinition('orchestrator', baseZh), true);
+  assert.equal(isLegacyDefaultDefinition('orchestrator', baseEn), true);
   const prevZh = {
-    ...factory.orchestrator.zh,
+    ...baseZh,
     output: '这份汇报写给主人看，用主人能看懂的直白话先说结论；本规则优先于角色定义里自带的任何输出格式：\n'
       + '- 只说这几件事：做了或查了什么（按功能和行为说，不按文件说）；结果怎样、过没过；没过或没做成的每一项是什么现象、为什么；哪些能做、哪些不能做，各自为什么；需要主人决定什么。\n'
       + '- 正文不写文件路径和文件清单、测试文件名、命令、函数名、变量名、接口名、代码块和 JSON；唯一例外是给主人预览的本机图片、网页、视频路径。\n'
@@ -158,7 +223,7 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief carri
       + '- 别的角色或总指挥开工需要的定位细节（文件、行号、命令、数据格式）只写进交回工具的发现字段（最多 20 条、每条最多 1000 字），不写进正文。',
   };
   const prevEn = {
-    ...factory.orchestrator.en,
+    ...baseEn,
     output: 'Report to the owner in plain words, outcome first (overrides any role output format):\n'
       + '- Say only: work/checks by behavior (not files); result & pass/fail; each failure\'s symptom & why; what can/cannot be done & why; owner decisions.\n'
       + '- Omit file paths/lists, test filenames, commands, function/variable/interface names, code blocks, JSON (except local image/webpage/video preview paths).\n'
@@ -168,7 +233,7 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief carri
   assert.equal(isLegacyDefaultDefinition('orchestrator', prevZh), true);
   assert.equal(isLegacyDefaultDefinition('orchestrator', prevEn), true);
   const preBrevityZh = {
-    ...factory.orchestrator.zh,
+    ...baseZh,
     output: '这份汇报写给主人看，用主人能看懂的直白话先说结论；本规则优先于角色定义里自带的任何输出格式：\n'
       + '- 只说这几件事：做了或查了什么（按功能和行为说，不按文件说）；结果怎样、过没过；没过或没做成的每一项是什么现象、为什么；哪些能做、哪些不能做，各自为什么；需要主人决定什么。\n'
       + '- 需要主人决定的事，单独成段，以 @主人 开头，写明要决定什么、有哪些选项、你的建议和理由；不需要主人决定时不要 @。\n'
@@ -177,7 +242,7 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief carri
       + '- 别的角色或总指挥开工需要的定位细节（文件、行号、命令、数据格式）只写进交回工具的发现字段（最多 20 条、每条最多 1000 字），不写进正文。',
   };
   const preBrevityEn = {
-    ...factory.orchestrator.en,
+    ...baseEn,
     output: 'Report to the owner in plain words, outcome first (overrides role output format):\n'
       + '- Say only: work/checks by behavior; result & pass/fail; each failure\'s symptom & why; what can/cannot be done & why; decisions.\n'
       + '- Start a separate paragraph with @Owner for any owner decision (choice, options, recommendation & why); never @ otherwise.\n'
@@ -186,6 +251,8 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief carri
   };
   assert.equal(isLegacyDefaultDefinition('orchestrator', preBrevityZh), true);
   assert.equal(isLegacyDefaultDefinition('orchestrator', preBrevityEn), true);
+  assert.equal(detectOwnerMention(factory.orchestrator.zh.description), null);
+  assert.equal(detectOwnerMention(factory.orchestrator.en.description), null);
 
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-owner-brief-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));

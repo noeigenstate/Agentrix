@@ -96,7 +96,6 @@ function resetShellState(deps, s, project, event) {
   deps.stopTerminalRoleWatch?.(s);
   s.roleNoticeScreen = null;
   s.roleNoticeThreadSince = null;
-  s.roleNoticeHookUntil = 0;
   s.cliState = s.cliStateMeta = s.cliProviderId = null;
   s.codexReadEvent = null;
   deps.endSkillSession(s);

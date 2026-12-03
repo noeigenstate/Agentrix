@@ -124,6 +124,7 @@ function compile(file, hooks, stubs = {}) {
       t: (text, values = {}) => (stubs.language === 'zh' ? text : en[text] ?? text).replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match),
     };
     if (name === './routing-seats') return seatsLib;
+    if (name === './role-definition') return require('../src/features/agents/role-definition.ts');
     if (['./RoleEditor', './RoutingReview'].includes(name)) return compile(name.slice(2) + '.tsx', hooks, stubs);
     if (name === '../../shared/agent-label.ts' || name === './AgentBrandIcon.ts' || name === '../native-session/native-bridge.ts'
       || name.endsWith('/seat-rules.mjs') || name.endsWith('/role-rules.mjs')
@@ -1357,6 +1358,17 @@ test('role drafts follow their sources', () => {
   assert.equal(roles.find(role => role.id === 'x-review').kind, 'reviewer');
   assert.equal(roles.find(role => role.id === 'x-review').fresh, true);
   assert.deepEqual(models['x-ui'], { model: 'opus', effort: 'max' });
+});
+
+test('a custom role reads as main saves it: a fresh reader reviews, another reader is a member, a writer is an author', () => {
+  const info = seatsInfo({ roles: team.roles.map(role => shipped(role)) });
+  const custom = (from, access, extra) => ({ from, name: 'Custom', definition: { description: 'Do the work.', access }, ...extra });
+  const roles = seatsLib.draftRoles(info, { roles: {
+    'x-read': custom('architect', 'read'), 'x-fresh': custom('architect', 'read', { fresh: true }),
+    'x-copy': custom('reviewer', 'read'), 'x-scoped': custom('architect', 'scoped'), 'x-all': custom('reviewer', 'all'),
+  } });
+  const kinds = Object.fromEntries(roles.filter(role => role.id.startsWith('x-')).map(role => [role.id, role.kind]));
+  assert.deepEqual(kinds, { 'x-read': 'member', 'x-fresh': 'reviewer', 'x-copy': 'reviewer', 'x-scoped': 'author', 'x-all': 'author' });
 });
 
 test('the role library locks only the orchestrator and the editor supports copy and replace', t => {

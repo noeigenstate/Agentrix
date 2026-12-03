@@ -2136,6 +2136,34 @@ function queryConsolidationRunStats(db, fromMs, toMs) {
   };
 }
 
+// Model consolidation ("dream") runs: counts only, from each run's operation log, to compare the layer before and after.
+function queryModelConsolidationStats(db, fromMs, toMs) {
+  if (!hasColumn(db, 'consolidation_runs', 'detail_json')) return null;
+  const rows = db.prepare(`SELECT status, detail_json FROM consolidation_runs
+    WHERE job_kind='consolidate_tier2' AND started_at BETWEEN ? AND ? ORDER BY started_at ASC`).all(fromMs, toMs);
+  const stats = {
+    runs: rows.length, succeeded: 0, failed: 0, skipped: 0, items_before: 0, items_after: 0,
+    merges: 0, supersessions: 0, corrections: 0, closed_commitments: 0, drops: 0, rejected_operations: 0,
+  };
+  for (const row of rows) {
+    if (row.status in stats) stats[row.status]++;
+    let detail = null;
+    try { detail = JSON.parse(row.detail_json || 'null'); } catch {}
+    if (!detail || row.status !== 'succeeded') continue;
+    const items = counts => (Number(counts?.extractions) || 0) + (Number(counts?.digests) || 0);
+    stats.items_before += items(detail.before);
+    stats.items_after += items(detail.after);
+    const applied = detail.applied || {};
+    stats.merges += Number(applied.merge) || 0;
+    stats.supersessions += Number(applied.supersede) || 0;
+    stats.corrections += (Number(applied.correct) || 0) + (Number(applied.absolute_date) || 0);
+    stats.closed_commitments += Number(applied.close_commitment) || 0;
+    stats.drops += Number(applied.drop) || 0;
+    stats.rejected_operations += Object.values(detail.rejected || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
+  }
+  return stats;
+}
+
 function scanExtractionRows(db, fromMs, toMs) {
   const rows = queryExtractionRows(db, fromMs, toMs);
   const sourceCache = new Map();
@@ -2180,7 +2208,7 @@ function computeExtractionIntegrity(db, fromMs, toMs, lowSampleThreshold) {
       retraction_rate: null, retracted_count: 0, promotion_rate: null, promoted_count: 0,
       prefilter_drop_rate: null, prefilter_dropped: null, prefilter_total: null, prefilter_source: null,
       calls_total: null, skipped_calls: null, calls_per_day: null, calls_by_job_kind: {}, tokens_per_day: null,
-      low_sample: true,
+      model_consolidation: null, low_sample: true,
     };
   }
   const hasExt = hasTable(db, 'memory_extractions');
@@ -2215,6 +2243,7 @@ function computeExtractionIntegrity(db, fromMs, toMs, lowSampleThreshold) {
     calls_per_day: runStats.calls_per_day,
     calls_by_job_kind: runStats.calls_by_job_kind,
     tokens_per_day: runStats.tokens_per_day,
+    model_consolidation: hasRuns ? queryModelConsolidationStats(db, fromMs, toMs) : null,
     low_sample: ext ? ext.total < lowSampleThreshold : true,
   };
 }
@@ -2583,6 +2612,14 @@ function formatExtractionQualityLines(eq) {
           + ` prefilter_drop=${fmtPct(ei.prefilter_drop_rate, ei.prefilter_total ?? 0, (ei.prefilter_total ?? 0) < 10)},`
           + ` calls/day=${ei.calls_per_day ?? '-'}`,
       );
+      const mc = ei.model_consolidation;
+      if (mc?.runs) {
+        lines.push(
+          `- Model consolidation: runs=${mc.runs} (ok=${mc.succeeded}, failed=${mc.failed}, skipped=${mc.skipped}),`
+            + ` items ${mc.items_before}->${mc.items_after}, merges=${mc.merges}, supersessions=${mc.supersessions},`
+            + ` corrections=${mc.corrections}, closed=${mc.closed_commitments}, drops=${mc.drops}, rejected=${mc.rejected_operations}`,
+        );
+      }
     }
   }
   return lines;
@@ -2777,6 +2814,7 @@ module.exports = {
   computeConsolidationHealth,
   computeExtractionIntegrity,
   computeExtractionQuality,
+  queryModelConsolidationStats,
   computeHandoffQuality,
   computeMetrics,
   computeNoise,

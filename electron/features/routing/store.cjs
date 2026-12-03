@@ -39,7 +39,7 @@ function launchSeatMap(map, catalog, roles, localCard) {
     if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel }];
     const text = roleDefinitionText(role), card = roleCardKey(text);
     localCard?.(card, text);
-    return [id, { ...choice, agentModel, tools: role.definition.tools, fresh: role.fresh, card }];
+    return [id, { ...choice, agentModel, access: role.definition.access, fresh: role.fresh, card }];
   }));
 }
 

@@ -117,7 +117,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
             sessionId={terminal.nativeRuntimeSessionId ?? null} />
           {terminal.sessionId ? <TerminalPane id={terminal.id} sessionId={terminal.sessionId} agent={terminal.agent}
             agentActive={terminal.cliActive} agentStartedAt={terminal.agentStartedAt} installedVersion={terminal.agent ? agents?.[terminal.agent]?.version : null}
-            queue={terminal.cliState?.queue ?? 0} fontSize={fontSize} focused={focused && selected === terminal.id && !reading && !terminal.agentStarting}
+            fontSize={fontSize} focused={focused && selected === terminal.id && !reading && !terminal.agentStarting}
             onError={onError} onOpenLink={(_id, target) => onOpenLink(project.id, target)} remote={project.kind === 'ssh'} />
             : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} switchState={terminal.switchState} handoff={handoff} decision={terminal.awaitingDecision ?? null} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />
             : reading ? null

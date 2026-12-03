@@ -193,7 +193,6 @@ function tellRemoteRouting(deps, trackInput, s, project, remote, modeChanged) {
 // The note a terminal's next prompt carries, handed over once.
 function takeModeNote(deps, terminalId) {
   const s = deps.sessions.get(terminalId);
-  if (s?.roleNoticeHookUntil > Date.now()) return null;
   const note = [s?.modeNote, s?.routingNote?.()].filter(Boolean).join(' ') || null;
   if (s) { s.modeNote = null; s.routingNote = null; }
   return note;

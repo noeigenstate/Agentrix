@@ -10,7 +10,7 @@ import { styleTerminal } from './terminal-styling';
 import { terminalOptions, terminalTheme } from './terminal-theme';
 import { gpuRenderer, setTerminalWeight, terminalRenderer, useTerminalRenderer } from './terminal-renderer';
 import { terminalFontFamily } from './terminal-font';
-import { receiveScreenPaste, registerScreen, setQueueCount, setScreenAgent, writeScreen } from './terminal-screen';
+import { receiveScreenPaste, registerScreen, setScreenAgent, writeScreen } from './terminal-screen';
 import '@xterm/xterm/css/xterm.css';
 import { t } from '../../shared/i18n';
 import { commandShortcut, isMac, isWindows } from '../../shared/platform';
@@ -18,10 +18,10 @@ import { commandShortcut, isMac, isWindows } from '../../shared/platform';
 // The terminal text weight chosen in Settings, which App writes on the document; 400 when none is chosen.
 const chosenWeight = () => Number(document.documentElement.dataset.terminalWeight) || Number(terminalOptions.fontWeight);
 
-export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agent, agentStartedAt, installedVersion, queue = 0, fontSize,
+export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agent, agentStartedAt, installedVersion, fontSize,
   onError, focused, onOpenLink, remote = false }: {
   id: string; sessionId: string | null; agent?: ScreenAgent | null; agentActive?: boolean; agentStartedAt?: number | null; installedVersion?: string | null;
-  queue?: number; fontSize: number; focused: boolean; onError: (message: string) => void;
+  fontSize: number; focused: boolean; onError: (message: string) => void;
   onOpenLink: (id: string, target: string) => void;
   remote?: boolean;
 }) {
@@ -39,11 +39,10 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
   const activeAgent = useRef(agentActive); activeAgent.current = agentActive;
   const openLink = useRef(onOpenLink);
   openLink.current = onOpenLink;
-  // Read-only: the screen registry learns which agent runs here and how many messages main holds queued for it.
+  // Read-only: the screen registry learns which agent runs here.
   useEffect(() => { setScreenAgent(id, agent, { active: agentActive, startedAt: agentStartedAt, installedVersion }); },
     [id, agent, agentActive, agentStartedAt, installedVersion]);
-  useEffect(() => { setQueueCount(id, queue); }, [id, queue]);
-  useEffect(() => () => { setQueueCount(id, 0); setScreenAgent(id, null); }, [id]);
+  useEffect(() => () => { setScreenAgent(id, null); }, [id]);
   const copy = async (text: string) => { const result = await window.agentrix.copy(text); if (!result.ok) report.current(result.error); };
   const paste = async () => {
     const terminal = term.current;

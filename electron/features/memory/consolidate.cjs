@@ -7,6 +7,7 @@ const {
   rowStatement, runInTx, validBugTitle,
 } = require('./db.cjs');
 const { latestCiChecks } = require('./write.cjs');
+const { DREAM_STATE_PREFIX, reapplyDreamDecisions } = require('./dream.cjs');
 const {
   COMMITMENT_TTL_MS, extractOwnerBatch, extractRoleBatch, loadRetractedKeys, wipeExtractionTablesInTx,
 } = require('./extract.cjs');
@@ -272,10 +273,13 @@ function dedupeSources(sources) {
 function upsertDigest(db, digest, sources, { preserveOwnerStatus = false } = {}) {
   const uniqueSources = dedupeSources(sources);
   if (!uniqueSources.length) return false;
-  const existing = rowStatement(db, 'SELECT status, title, body, paths_json, meta_json, created_at FROM memory_digests WHERE id=?')
+  const existing = rowStatement(db, 'SELECT status, title, body, paths_json, meta_json, model_id, created_at FROM memory_digests WHERE id=?')
     .get(digest.id);
   const keepOwner = preserveOwnerStatus && existing && (existing.status === 'dismissed' || existing.status === 'promoted');
-  const status = keepOwner ? existing.status : (digest.status ?? 'active');
+  // Only the memory model sets model_id. Its merge or drop holds until new evidence changes the digest's text.
+  const keepModel = existing?.model_id != null && (existing.status === 'superseded' || existing.status === 'stale')
+    && existing.title === digest.title && existing.body === digest.body;
+  const status = keepOwner || keepModel ? existing.status : (digest.status ?? 'active');
   const pathsJson = JSON.stringify(digest.paths ?? []);
   const metaJson = JSON.stringify(digest.meta ?? {});
   const createdAt = existing?.created_at ?? digest.created_at ?? digest.updated_at;
@@ -1848,16 +1852,22 @@ function wipeConsolidation(db, options = {}) {
             DELETE FROM memory_digests;
             DELETE FROM digest_search_index;
             DELETE FROM memory_annotations;
-            DELETE FROM consolidation_state;
+            DELETE FROM consolidation_state WHERE key NOT LIKE '${DREAM_STATE_PREFIX}%';
           `);
         }
-        if (hasExt) wipeExtractionTablesInTx(db, { includeTier2Runs: true });
+        // The model's run log stays: the rebuild makes its decisions again (reapplyDreamDecisions).
+        if (hasExt) wipeExtractionTablesInTx(db);
       });
       return { ok: true, error: null };
     });
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error) };
   }
+}
+
+function reapplyDreamLog(db, options) {
+  const now = typeof options.now === 'function' ? options.now() : Number.isFinite(options.now) ? options.now : Date.now();
+  return reapplyDreamDecisions(db, { now });
 }
 
 function runTier1RebuildLoop(db, options) {
@@ -1907,9 +1917,11 @@ async function rebuildConsolidationAsync(db, options, started) {
   const owner = await rebuildExtractionsLoop(db, extractOwnerBatch, options, retractedKeys);
   const role = await rebuildExtractionsLoop(db, extractRoleBatch, options, retractedKeys);
   const tier1 = runTier1RebuildLoop(db, options);
+  const dream = reapplyDreamLog(db, options);
   const elapsedMs = Math.round((performance.now() - started) * 100) / 100;
   return {
     ...tier1,
+    dreamReapplied: dream.reapplied,
     elapsedMs,
     extractedOwner: owner.inserted,
     extractedRole: role.inserted,
@@ -1927,8 +1939,9 @@ function rebuildConsolidation(db, options = {}) {
     return { ok: false, slices: 0, processed: 0, elapsedMs: 0, digestsWritten: 0, annotationsWritten: 0, error: wiped.error };
   }
   const tier1 = runTier1RebuildLoop(db, options);
+  const dream = reapplyDreamLog(db, options);
   const elapsedMs = Math.round((performance.now() - started) * 100) / 100;
-  return { ...tier1, elapsedMs };
+  return { ...tier1, dreamReapplied: dream.reapplied, elapsedMs };
 }
 
 module.exports = {
@@ -1936,5 +1949,5 @@ module.exports = {
   isStaleWaitingTask, isPlaceholderBug, isSupersededFailedCheck,
   createCheckEvaluationContext, supersededCheckVerdict, findLaterPassForCheck,
   normalizeCommandKey, extractMentionedPaths, tokenizeTitle, jaccardSimilarity, moduleDirOf,
-  PERIOD_AGE_MS, SETTLED_TASK_AGE_MS, RULE_WINDOW_MS, RULE_THRESHOLD, DEFAULT_MAX_ROWS, DEFAULT_MAX_MS,
+  DREAM_STATE_PREFIX, PERIOD_AGE_MS, SETTLED_TASK_AGE_MS, RULE_WINDOW_MS, RULE_THRESHOLD, DEFAULT_MAX_ROWS, DEFAULT_MAX_MS,
 };

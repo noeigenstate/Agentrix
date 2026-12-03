@@ -249,6 +249,26 @@ test('a finished detached receipt closes an already recorded live run on its ori
   assert.deepEqual(events.map(row => [row.from_status, row.to_status, row.occurred_at]), [['running', 'handed_back', ended]]);
 });
 
+test('a current receipt whose run has not ended is left to its helper, which registers the run on a real task', async t => {
+  const { teamDir } = location(t), db = openMemoryDb(':memory:');
+  const writer = createMemoryWriter(db), id = '6a1f0c2e-1b2d-4c3e-8f4a-5b6c7d8e9f01', started = 1_790_000_000_000;
+  const receipt = { id, argv: ['--seat', 'reviewer', '--title', 'Starting role'], format: 'agentrix.detached-run', version: 2, createdAt: started };
+  const file = path.join(teamDir, 'detached', id + '.json');
+  try {
+    fs.writeFileSync(file, JSON.stringify(receipt));
+    await importLegacyProject(db, { teamDir });
+    assert.equal(db.prepare('SELECT count(*) AS n FROM runs').get().n, 0);
+    const { task_id: taskId } = writer.createRun({ run_id: id, title: 'Starting role', seat: 'reviewer', agent: 'codex', started_at: started });
+    assert.match(taskId, /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i);
+    fs.writeFileSync(file, JSON.stringify({ ...receipt, settled: true, endedAt: started + 5,
+      ended: { type: 'dispatch.ended', id, at: started + 5, reason: 'exit', exitCode: 0 } }));
+    await importLegacyProject(db, { teamDir });
+    const run = db.prepare('SELECT task_id, ended_at FROM runs WHERE id=?').get(id);
+    assert.deepEqual([run.task_id, run.ended_at], [taskId, started + 5]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM tasks WHERE id LIKE 'legacy:%'").get().n, 0);
+  } finally { db.close(); }
+});
+
 test('a queued handback fills in a detached completion once and leaves a newer run in charge of the task', async t => {
   const { directory, teamDir } = location(t), filename = path.join(directory, 'memory.db');
   const runId = 'run-with-detached-end', taskId = 'shared-task';

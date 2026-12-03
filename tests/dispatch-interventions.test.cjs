@@ -202,7 +202,7 @@ test('transient inbox polling errors leave the child running and retry the inter
   f.release(1); await until(() => f.captures().length === 2);
   assert.match(f.captures()[1].brief, /Deliver after the transient read\./);
   f.release(2); assert.equal(await f.result, 0);
-  assert.match(f.stdout(), /reason exit/); assert.match(f.stdout(), /owner intervened 1/);
+  assert.match(f.stdout(), /reason no-result/); assert.match(f.stdout(), /owner intervened 1/);
   assert.doesNotMatch(f.stdout(), /stop requested|reason error|owner stopped/);
 });
 

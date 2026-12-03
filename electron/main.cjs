@@ -490,8 +490,8 @@ if (!app.requestSingleInstanceLock()) {
     // Claude Code's HTTP hooks (C-2). Without the server, terminals keep command hooks and say why.
     hookServer = await startHookServer({ createHookServer, createHookIngest, workerTerminals, sessions, claudeHook,
       takeModeNote(id) {
-        const s = sessions.get(id), project = store.findTerminal(id)?.project;
-        if (!project || s?.roleNoticeHookUntil > Date.now()) return takeModeNote(id);
+        const project = store.findTerminal(id)?.project;
+        if (!project) return takeModeNote(id);
         const note = roomHost.claimNote(project.id, id);
         const mode = takeModeNote(id);
         return note ? { ...note, mode } : mode;

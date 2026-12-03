@@ -93,6 +93,23 @@ test('start_role launches the seat on its own agent in the background and checks
   assert.equal(fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8'), 'Do the fix');
 });
 
+test('a read seat starts read-only from its access level, while scoped and all seats still need allow', async t => {
+  const seat = access => ({ model: 'opus', effort: 'high', access });
+  const { env, folder } = session(t, 'conductor', { auditor: seat('read'), builder: seat('scoped'), owner: seat('all') });
+  const fake = engine(() => startEvent('read-run'));
+  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+  for (const id of ['builder', 'owner']) {
+    await assert.rejects(tools.start_role({ seat: id, title: 'x', brief: 'y' }), /needs allow/);
+  }
+  assert.equal(fake.calls.length, 0);
+  const started = await tools.start_role({ seat: 'auditor', title: 'Inspect', brief: 'Read the code', allow: ['src/**'] });
+  assert.equal(started.readOnly, true);
+  assert.match(started.permissionNotice, /read-only access/);
+  const args = fake.calls.at(-1);
+  assert.equal(args[args.indexOf('--role') + 1], 'investigate');
+  assert.ok(!args.includes('--allow'), 'the editable scope is dropped');
+});
+
 test('start_role refuses empty or whitespace-only briefs and titles before calling the engine', async t => {
   const { env } = session(t, 'conductor'), fake = engine(() => startEvent('run-1'));
   const { tools } = createRoleTools({ env, engine: fake.run });
@@ -131,6 +148,23 @@ test('role wait and result return structured refusals while status summarizes th
   assert.deepEqual(result.refused, refused);
   assert.match(result.answer, /^## Needs approval/);
   assert.equal(result.needsDecision, undefined);
+});
+
+test('role_result states a run that ended without a handback as a failure with its last words, and a handback as handed back', async t => {
+  const { env, folder } = session(t, 'conductor');
+  const ends = { 'run-quiet': endEvent('run-quiet', 'no-result', { detail: 'NOT_FOUND (code 404)' }), 'run-done': endEvent('run-done', 'exit') };
+  const fake = engine(args => args.includes('--detach')
+    ? (fs.writeFileSync(args[args.indexOf('--out') + 1], 'Final text'), startEvent(args.includes('Quiet') ? 'run-quiet' : 'run-done'))
+    : ends[args[1]]);
+  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+  await tools.start_role({ seat: 'reviewer', title: 'Quiet', brief: 'Inspect', readOnly: true });
+  await tools.start_role({ seat: 'reviewer', title: 'Done', brief: 'Inspect', readOnly: true });
+  const quiet = await tools.role_result({ id: 'run-quiet' });
+  assert.deepEqual([quiet.reason, quiet.outcome, quiet.failed, quiet.lastWords], ['no-result', 'not handed back (failure)', true, 'NOT_FOUND (code 404)']);
+  assert.match(quiet.end, /reason no-result · not handed back \(finish_role not called\)/);
+  assert.equal(quiet.answer, 'Final text');
+  const done = await tools.role_result({ id: 'run-done' });
+  assert.deepEqual([done.reason, done.outcome, done.failed, done.lastWords], ['exit', 'handed back', undefined, undefined]);
 });
 
 test('role results and status expose a settled decision without reading the answer for status', async t => {

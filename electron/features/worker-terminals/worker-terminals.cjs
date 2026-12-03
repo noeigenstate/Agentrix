@@ -285,7 +285,7 @@ try {
 `, { mode: 0o600 });
     fs.writeFileSync(settings, workerHookSettings(w.hooks, w.spec.fast, workerShellHook(guard, platform)), { mode: 0o600 });
     const roleConfig = w.spec.roleServer && path.join(w.folder, 'role-mcp.json');
-    const { args: toolArgs, mode, mcpConfig } = workerPolicy(readOnly, platform, roleConfig, w.spec.roleServer, w.spec.commands);
+    const { args: toolArgs, mode, mcpConfig } = workerPolicy(readOnly, platform, roleConfig, w.spec.roleServer);
     if (mcpConfig) fs.writeFileSync(roleConfig, JSON.stringify(mcpConfig), { mode: 0o600 });
     const args = [...toolArgs, ...(w.resume ? ['--resume', w.resume] : []), '--settings', settings, '--add-dir', w.briefs,
       '--permission-mode', mode,

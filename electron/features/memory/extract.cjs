@@ -16,9 +16,9 @@ const SHORT_DECISION_MAX_CHARS = 12;
 const EXISTING_CONTEXT_LIMIT = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const COMMITMENT_TTL_MS = 14 * DAY_MS;
-const DEFAULT_PROJECT_DAILY_LIMIT = 10;
-const TIER2_DAILY_RATIO = 0.4;
-const CATCHUP_RESERVE = 1;
+// Extraction and model consolidation look back this far: older owner messages and role reports are not extracted, so a
+// first run, or a cursor left further back, starts here and reaches the present instead of working through all history.
+const RECENT_PERIOD_MS = 7 * DAY_MS;
 const JOB_KINDS = new Set(['extract_owner', 'extract_role', 'consolidate_tier2']);
 
 const CATEGORIES = new Set(['owner_decision', 'owner_requirement', 'owner_correction', 'project_fact', 'open_commitment']);
@@ -157,6 +157,12 @@ function parseModelJson(raw) {
   }
 }
 
+// The item shape validateExtraction reads. Without it the model invents its own fields and every item is dropped.
+const ITEM_SHAPE = '{"category":"owner_decision|owner_requirement|owner_correction|project_fact|open_commitment",'
+  + '"authority":"owner_said|model_inferred","scope_type":"project|module|seat|workflow","scope_seat":"optional seat","scope_paths":["optional path"],'
+  + '"title":"short title","summary":"one-sentence statement","verbatim_quote":"exact substring of the source body",'
+  + '"source_type":"timeline|run","source_id":"id of the source item","context_source_ids":["optional"],"supersedes":["optional existing id"]}';
+
 function buildOwnerPrompt(candidates, existing, scrubText, scrubContext) {
   const sourceMap = new Map();
   const items = candidates.map(({ row, previousOrchestratorReply }) => {
@@ -182,6 +188,8 @@ function buildOwnerPrompt(candidates, existing, scrubText, scrubContext) {
   const systemPrompt = [
     'Extract durable owner decisions, requirements, corrections, project facts, and open commitments.',
     'Return ONLY strict JSON: {"extractions":[...]}. Never extract secrets, keys, passwords, tokens, or personal data.',
+    'Each item has exactly this shape: ' + ITEM_SHAPE,
+    'Use authority owner_said only for the owner\'s own decisions, requirements and corrections; anything else is model_inferred.',
     'verbatim_quote MUST be an exact substring copied from the provided item body.',
     'For short decisions (<=12 chars), include the preceding reply id in context_source_ids.',
     'If a new statement overrides an existing active item, list its id in supersedes.',
@@ -230,6 +238,7 @@ function buildRolePrompt(candidates, existing, scrubText, scrubContext) {
   const systemPrompt = [
     'Extract durable project_fact and open_commitment items from role handback reports.',
     'Return ONLY strict JSON: {"extractions":[...]}. Never extract secrets, keys, passwords, tokens, or personal data.',
+    'Each item has exactly this shape, with category project_fact or open_commitment and source_type run: ' + ITEM_SHAPE,
     'Role reports are never owner_said; always set authority to model_inferred and copy verbatim_quote from the report.',
   ].join('\n');
   const prompt = JSON.stringify({ existing_active: activeContext, runs: items });
@@ -402,64 +411,15 @@ function recordConsolidationRun(db, run) {
   });
 }
 
-function localDayBounds(now) {
-  const d = new Date(now);
-  d.setHours(0, 0, 0, 0);
-  const start = d.getTime();
-  return { start, end: start + DAY_MS };
-}
+const recentStart = now => Math.trunc(typeof now === 'function' ? now() : now ?? Date.now()) - RECENT_PERIOD_MS;
 
-function countDailyModelCalls(db, now = Date.now()) {
-  if (isUnavailable(db) || !hasExtractions(db)) {
-    return { extractOwner: 0, extractRole: 0, extract: 0, tier2: 0, total: 0 };
-  }
-  const { start, end } = localDayBounds(now);
-  const rows = rowStatement(db, `
-    SELECT job_kind, count(*) AS cnt FROM consolidation_runs
-    WHERE started_at >= ? AND started_at < ? AND status <> 'skipped'
-    GROUP BY job_kind
-  `).all(start, end);
-  let extractOwner = 0, extractRole = 0, tier2 = 0;
-  for (const row of rows) {
-    if (row.job_kind === 'extract_owner') extractOwner = row.cnt;
-    else if (row.job_kind === 'extract_role') extractRole = row.cnt;
-    else if (row.job_kind === 'consolidate_tier2') tier2 = row.cnt;
-  }
-  const extract = extractOwner + extractRole;
-  return { extractOwner, extractRole, extract, tier2, total: extract + tier2 };
-}
-
-function checkDailyBudget(db, {
-  jobKind, catchUp = false, dailyLimit = DEFAULT_PROJECT_DAILY_LIMIT, hasPendingExtraction = false, now = Date.now(),
-} = {}) {
-  const counts = countDailyModelCalls(db, now);
-  const limit = Number.isFinite(dailyLimit) ? Math.max(0, Math.trunc(dailyLimit)) : DEFAULT_PROJECT_DAILY_LIMIT;
-  const tier2Cap = Math.floor(limit * TIER2_DAILY_RATIO);
-  const backgroundLimit = Math.max(0, limit - CATCHUP_RESERVE);
-  if (limit <= 0 || counts.total >= limit) {
-    return { allowed: false, reason: 'daily_limit_reached', counts, limit, tier2Cap, backgroundLimit };
-  }
-  if (catchUp) return { allowed: true, reason: null, counts, limit, tier2Cap, backgroundLimit };
-  if (jobKind === 'consolidate_tier2') {
-    if (hasPendingExtraction) {
-      return { allowed: false, reason: 'extraction_priority', counts, limit, tier2Cap, backgroundLimit };
-    }
-    if (counts.tier2 >= tier2Cap) {
-      return { allowed: false, reason: 'tier2_quota_reached', counts, limit, tier2Cap, backgroundLimit };
-    }
-  }
-  if (counts.total >= backgroundLimit) {
-    return { allowed: false, reason: 'catchup_reserved', counts, limit, tier2Cap, backgroundLimit };
-  }
-  return { allowed: true, reason: null, counts, limit, tier2Cap, backgroundLimit };
-}
-
-function pendingExtractionStats(db, { ownerLimit = OWNER_BATCH_LIMIT, roleLimit = ROLE_BATCH_LIMIT } = {}) {
+function pendingExtractionStats(db, { ownerLimit = OWNER_BATCH_LIMIT, roleLimit = ROLE_BATCH_LIMIT, now = Date.now() } = {}) {
   if (isUnavailable(db)) return { ownerCount: 0, earliestOwnerAt: null, roleCount: 0 };
   if (!db.readOnly) ensureExtractionSchema(db);
   if (!hasExtractions(db)) return { ownerCount: 0, earliestOwnerAt: null, roleCount: 0 };
   const sinceSeq = Number(getState(db, STATE_OWNER_CURSOR, 0)) || 0;
-  const ownerSel = selectOwnerCandidates(db, { limit: ownerLimit, sinceSeq });
+  const notBefore = recentStart(now);
+  const ownerSel = selectOwnerCandidates(db, { limit: ownerLimit, sinceSeq, notBefore });
   let earliestOwnerAt = null;
   for (const item of ownerSel.candidates) {
     const at = item.row.occurred_at;
@@ -467,7 +427,7 @@ function pendingExtractionStats(db, { ownerLimit = OWNER_BATCH_LIMIT, roleLimit 
   }
   const storedProcessed = getState(db, STATE_ROLE_PROCESSED, []);
   const processedSet = new Set(Array.isArray(storedProcessed) ? storedProcessed : []);
-  const roleSel = selectRoleCandidates(db, { limit: roleLimit, excludeIds: processedSet });
+  const roleSel = selectRoleCandidates(db, { limit: roleLimit, excludeIds: processedSet, notBefore });
   return {
     ownerCount: ownerSel.candidates.length,
     earliestOwnerAt,
@@ -516,10 +476,11 @@ function persistExtractions(db, validated, runAudit, cursorUpdate) {
   return { inserted, insertedIds, supersededCount };
 }
 
-function recordNonSuccessRun(db, { id, jobKind, receipt, status, skipReason, inputItems, startedAt, endedAt }) {
-  runInTx(db, () => recordConsolidationRun(db, {
-    id, jobKind, receipt, status, skipReason, inputItems, outputItems: 0, startedAt, endedAt,
-  }));
+function recordNonSuccessRun(db, { id, jobKind, receipt, status, skipReason, inputItems, startedAt, endedAt, cursorUpdate = null }) {
+  runInTx(db, () => {
+    recordConsolidationRun(db, { id, jobKind, receipt, status, skipReason, inputItems, outputItems: 0, startedAt, endedAt });
+    if (cursorUpdate) setState(db, cursorUpdate.key, cursorUpdate.value, endedAt);
+  });
 }
 
 function classifyModelFailure(modelResult) {
@@ -573,7 +534,10 @@ async function runExtractionBatch(db, {
 
   const parsed = parseModelJson(modelResult.text);
   if (!parsed.ok) {
-    recordNonSuccessRun(db, { id: runId, jobKind, receipt, status: 'failed', skipReason: parsed.error, inputItems: candidates.length, startedAt, endedAt });
+    // The model answered, so the batch is spent: resending it would only buy the same unusable answer again.
+    recordNonSuccessRun(db, {
+      id: runId, jobKind, receipt, status: 'failed', skipReason: parsed.error, inputItems: candidates.length, startedAt, endedAt, cursorUpdate,
+    });
     return { ok: false, runId, reason: parsed.error, inserted: 0 };
   }
 
@@ -609,7 +573,7 @@ async function extractOwnerBatch(db, options = {}) {
   ensureExtractionSchema(db);
   const limit = Math.min(OWNER_BATCH_LIMIT, Math.max(1, options.limit ?? OWNER_BATCH_LIMIT));
   const sinceSeq = options.sinceSeq ?? Number(getState(db, STATE_OWNER_CURSOR, 0)) ?? 0;
-  const selection = selectOwnerCandidates(db, { limit, sinceSeq, excludeIds: options.excludeIds });
+  const selection = selectOwnerCandidates(db, { limit, sinceSeq, notBefore: recentStart(options.now), excludeIds: options.excludeIds });
   const cursorUpdate = options.updateCursor !== false && selection.lastScannedSeq > sinceSeq
     ? { key: STATE_OWNER_CURSOR, value: selection.lastScannedSeq } : null;
   const result = await runExtractionBatch(db, {
@@ -625,7 +589,7 @@ async function extractRoleBatch(db, options = {}) {
   const limit = Math.min(ROLE_BATCH_LIMIT, Math.max(1, options.limit ?? ROLE_BATCH_LIMIT));
   const storedProcessed = getState(db, STATE_ROLE_PROCESSED, []);
   const processedSet = new Set([...(Array.isArray(storedProcessed) ? storedProcessed : []), ...(options.excludeIds || [])]);
-  const selection = selectRoleCandidates(db, { limit, excludeIds: processedSet });
+  const selection = selectRoleCandidates(db, { limit, excludeIds: processedSet, notBefore: recentStart(options.now) });
   const nextProcessed = [...new Set([...processedSet, ...selection.candidates.map(c => c.run.id)])];
   const cursorUpdate = options.updateCursor !== false && selection.candidates.length
     ? { key: STATE_ROLE_PROCESSED, value: nextProcessed } : null;
@@ -673,14 +637,14 @@ function retractExtraction(db, { extractionId: id, reason = null, appendTimeline
   return { ok: true, extractionId: row.id, status: 'retracted', timelineId: written?.id ?? timelineEntry.id, feedback };
 }
 
-function wipeExtractionTablesInTx(db, { includeTier2Runs = false } = {}) {
-  const runsWhere = includeTier2Runs ? '' : " WHERE job_kind IN ('extract_owner','extract_role')";
+// Extraction runs go with their rows; the model consolidation's run log stays for the rebuild to make its decisions again.
+function wipeExtractionTablesInTx(db) {
   db.exec(`
     UPDATE memory_extractions SET superseded_by=NULL WHERE superseded_by IS NOT NULL;
     DELETE FROM memory_extraction_sources;
     DELETE FROM memory_extractions;
     DELETE FROM extraction_search_index;
-    DELETE FROM consolidation_runs${runsWhere};
+    DELETE FROM consolidation_runs WHERE job_kind IN ('extract_owner','extract_role');
     DELETE FROM consolidation_state WHERE key LIKE 'extract.%';
   `);
 }
@@ -697,19 +661,17 @@ module.exports = {
   ROLE_BATCH_LIMIT,
   SHORT_DECISION_MAX_CHARS,
   COMMITMENT_TTL_MS,
-  DEFAULT_PROJECT_DAILY_LIMIT,
-  TIER2_DAILY_RATIO,
-  CATCHUP_RESERVE,
+  RECENT_PERIOD_MS,
   JOB_KINDS,
   CATEGORIES,
   OWNER_CATEGORIES,
   SCOPE_TYPES,
   SOURCE_TYPES,
   applyScrub,
-  checkDailyBudget,
-  countDailyModelCalls,
+  classifyModelFailure,
   extractOwnerBatch,
   extractRoleBatch,
+  getState,
   isPlaceholderOnly,
   loadRetractedKeys,
   normalizeObservedModel,
@@ -718,6 +680,7 @@ module.exports = {
   recordConsolidationRun,
   retractExtraction,
   retractionKey,
+  setState,
   wipeExtractionTablesInTx,
   wipeExtractions,
 };

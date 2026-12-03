@@ -7,7 +7,6 @@ const {
   COOLDOWN_MS,
   ESCALATING_COOLDOWN_MS,
   MAX_QUOTA_COOLDOWN_MS,
-  UNREPORTED_MODEL,
 } = require('../electron/features/native-session/service-runner.cjs');
 
 const MINUTE = 60_000;
@@ -78,22 +77,6 @@ function createFakeRuntimeProvider(behavior) {
   };
 }
 
-function createDailyCounter({ project = 0, global = 0, projectLimit = 20, globalLimit = 50 } = {}) {
-  const state = { project, global, consumed: [] };
-  return {
-    state,
-    dailyLimit: {
-      getLimits: () => ({ project: projectLimit, global: globalLimit }),
-      getUsage: () => ({ project: state.project, global: state.global }),
-      consume: (projectId, meta) => {
-        state.project += 1;
-        state.global += 1;
-        state.consumed.push({ projectId, ...meta });
-      },
-    },
-  };
-}
-
 function makeRunner(overrides = {}) {
   const clock = overrides.clock || createFakeClock();
   const chain = overrides.chain || DEFAULT_CHAIN;
@@ -117,7 +100,6 @@ function makeRunner(overrides = {}) {
 }
 
 test('primary available uses primary with strict Codex read-only constraints, denies approvals, and closes immediately', async () => {
-  const { state, dailyLimit } = createDailyCounter();
   const codex = createFakeRuntimeProvider({
     text: 'extracted memory facts',
     observedModel: 'gpt-6.2-sol',
@@ -125,7 +107,7 @@ test('primary available uses primary with strict Codex read-only constraints, de
     usage: { input: 120, cachedInput: 40, output: 35, costUsdMicros: 0 },
   });
   const agy = createFakeRuntimeProvider({ text: 'should not run', observedModel: 'gemini-4-neon' });
-  const { runner } = makeRunner({ providers: { codex, agy }, dailyLimit });
+  const { runner } = makeRunner({ providers: { codex, agy } });
 
   const result = await runner.runMemoryCall({
     projectId: 'p1',
@@ -149,7 +131,6 @@ test('primary available uses primary with strict Codex read-only constraints, de
   assert.deepEqual(spec.tools, []);
   assert.equal(codex.calls[0].closed, 1);
   assert.deepEqual(codex.calls[0].answers, [{ requestId: 'req-1', decision: { decision: 'deny' } }]);
-  assert.equal(state.consumed.length, 1);
 
   assert.equal(result.receipt.seat, 'memory');
   assert.equal(result.receipt.status, 'succeeded');
@@ -159,6 +140,7 @@ test('primary available uses primary with strict Codex read-only constraints, de
     agent: 'codex',
     model: 'gpt-6.2-sol',
     observedModel: 'gpt-6.2-sol',
+    modelSource: 'observed',
     effort: 'medium',
     fast: false,
     billingPath: 'subscription',
@@ -257,8 +239,7 @@ test('runtime failures classify into canonical reasons and immediately fall back
 
 test('all unavailable, disabled seat, or broken dependencies return skipped without ever throwing', async () => {
   // 1. Disabled seat
-  const counter1 = createDailyCounter();
-  const { runner: disabledRunner } = makeRunner({ enabled: false, dailyLimit: counter1.dailyLimit });
+  const { runner: disabledRunner } = makeRunner({ enabled: false });
   const disabled = await disabledRunner.runMemoryCall({ projectId: 'p1', prompt: 'hello' });
   assert.equal(disabled.ok, false);
   assert.equal(disabled.skipped, true);
@@ -266,21 +247,15 @@ test('all unavailable, disabled seat, or broken dependencies return skipped with
   assert.equal(disabled.receipt.status, 'skipped');
   assert.equal(disabled.receipt.fallbackIndex, null);
   assert.equal(disabled.receipt.actual, null);
-  assert.equal(counter1.state.consumed.length, 0);
 
-  // 2. All 3 skipped pre-flight (no daily counter consumption)
-  const counter2 = createDailyCounter();
-  const { runner: noneRunner } = makeRunner({
-    dailyLimit: counter2.dailyLimit,
-    getInstallState: () => ({ installed: false }),
-  });
+  // 2. All 3 skipped pre-flight
+  const { runner: noneRunner } = makeRunner({ getInstallState: () => ({ installed: false }) });
   const none = await noneRunner.runMemoryCall({ projectId: 'p1', prompt: 'hello' });
   assert.equal(none.ok, false);
   assert.equal(none.skipped, true);
   assert.equal(none.reason, 'all_unavailable');
   assert.equal(none.receipt.status, 'skipped');
   assert.equal(none.receipt.attempts.length, 3);
-  assert.equal(counter2.state.consumed.length, 0);
 
   // 3. All 3 fail at runtime
   const failing = () => createFakeRuntimeProvider({
@@ -304,7 +279,7 @@ test('all unavailable, disabled seat, or broken dependencies return skipped with
   assert.equal(broken.reason, 'internal_error');
 });
 
-test('memory runner rejects silent model swaps, records unreported observed models, and honors cooldowns and daily caps', async () => {
+test('memory runner rejects silent model swaps, records unreported observed models, and honors cooldowns without a daily count', async () => {
   const clock = createFakeClock();
   let codexMode = 'swap';
   const codex = {
@@ -339,10 +314,9 @@ test('memory runner rejects silent model swaps, records unreported observed mode
     },
   };
   const agy = createFakeRuntimeProvider({ text: 'agy fallback without observed model' });
-  const counter = createDailyCounter({ projectLimit: 2, globalLimit: 2 });
-  const { runner } = makeRunner({ clock, providers: { codex, agy }, dailyLimit: counter.dailyLimit });
+  const { runner } = makeRunner({ clock, providers: { codex, agy } });
 
-  // Call 1: Codex silently swaps model -> rejected as model_unavailable -> agy succeeds without observedModel -> 'unreported'.
+  // Call 1: Codex silently swaps model -> rejected as model_unavailable -> agy succeeds without observedModel -> requested model, not observed.
   const r1 = await runner.runMemoryCall({ projectId: 'p1', prompt: 'turn 1' });
   assert.equal(r1.ok, true);
   assert.equal(r1.text, 'agy fallback without observed model');
@@ -350,8 +324,8 @@ test('memory runner rejects silent model swaps, records unreported observed mode
   assert.equal(r1.receipt.attempts[0].outcome, 'failed');
   assert.equal(r1.receipt.attempts[0].reason, 'model_unavailable');
   assert.equal(r1.receipt.actual.model, 'gemini-4-neon');
-  assert.equal(r1.receipt.actual.observedModel, UNREPORTED_MODEL);
-  assert.equal(counter.state.consumed.length, 1);
+  assert.deepEqual([r1.receipt.actual.observedModel, r1.receipt.actual.modelSource], ['gemini-4-neon', 'requested']);
+  assert.equal(r1.receipt.attempts[1].modelSource, 'requested');
 
   // Call 2 (within 60 min model_unavailable cooldown): Codex skipped via cooldown; clearing cooldown retries primary immediately!
   clock.advance(10 * MINUTE);
@@ -362,26 +336,20 @@ test('memory runner rejects silent model swaps, records unreported observed mode
   assert.equal(r2Blocked.receipt.attempts[0].outcome, 'skipped');
   assert.equal(r2Blocked.receipt.attempts[0].reason, 'cooldown');
   assert.equal(codex.calls.length, 1);
-  assert.equal(counter.state.consumed.length, 2);
 
-  // Call 3: daily cap (2/2) is now reached -> skipped immediately, consume NOT called!
-  const r3Capped = await runner.runMemoryCall({ projectId: 'p1', prompt: 'turn 3' });
-  assert.equal(r3Capped.ok, false);
-  assert.equal(r3Capped.skipped, true);
-  assert.equal(r3Capped.reason, 'daily_limit_reached');
-  assert.equal(r3Capped.receipt.status, 'skipped');
-  assert.equal(counter.state.consumed.length, 2);
+  // Call 3: no per-day count, so a third call in the same day still runs (on the fallback while Codex cools down).
+  const r3 = await runner.runMemoryCall({ projectId: 'p1', prompt: 'turn 3' });
+  assert.equal(r3.ok, true);
+  assert.equal(r3.receipt.fallbackIndex, 1);
 
-  // Raise cap and clear codex cooldown -> next call starts from primary again and records observedModel='unreported'.
-  counter.state.project = 0;
-  counter.state.global = 0;
+  // Clearing the codex cooldown -> next call starts from primary again and records the requested model as not observed.
   runner.clearCooldown({ agent: 'codex', reason: 'model_unavailable' });
   const r4 = await runner.runMemoryCall({ projectId: 'p1', prompt: 'turn 4' });
   assert.equal(r4.ok, true);
   assert.equal(r4.text, 'honest reply');
   assert.equal(r4.receipt.fallbackIndex, 0);
   assert.equal(r4.receipt.actual.agent, 'codex');
-  assert.equal(r4.receipt.actual.observedModel, UNREPORTED_MODEL);
+  assert.deepEqual([r4.receipt.actual.observedModel, r4.receipt.actual.modelSource], ['gpt-6.2-sol', 'requested']);
   assert.equal(codex.calls.length, 2);
 });
 
@@ -447,27 +415,6 @@ test('cooldown ladders escalate 5 -> 15 -> 30 min, quota honors reset capped at 
   assert.equal(COOLDOWN_MS.quota_exhausted, 30 * MINUTE);
   assert.equal(COOLDOWN_MS.model_unavailable, 60 * MINUTE);
   assert.deepEqual(ESCALATING_COOLDOWN_MS, [5 * MINUTE, 15 * MINUTE, 30 * MINUTE]);
-});
-
-test('daily cap of 0 disables calls without consuming, and global cap blocks across projects', async () => {
-  const zero = createDailyCounter({ projectLimit: 0, globalLimit: 10 });
-  const codex = createFakeRuntimeProvider({ text: 'never', observedModel: 'gpt-6.2-sol' });
-  const { runner: zeroRunner } = makeRunner({ providers: { codex }, dailyLimit: zero.dailyLimit });
-  const r0 = await zeroRunner.runMemoryCall({ projectId: 'p1', prompt: 'hello' });
-  assert.equal(r0.ok, false);
-  assert.equal(r0.skipped, true);
-  assert.equal(r0.reason, 'daily_limit_reached');
-  assert.equal(codex.calls.length, 0);
-  assert.equal(zero.state.consumed.length, 0);
-
-  const globalHit = createDailyCounter({ project: 0, global: 5, projectLimit: 10, globalLimit: 5 });
-  const { runner: globalRunner } = makeRunner({ providers: { codex }, dailyLimit: globalHit.dailyLimit });
-  const rg = await globalRunner.runMemoryCall({ projectId: 'p2', prompt: 'hello' });
-  assert.equal(rg.ok, false);
-  assert.equal(rg.skipped, true);
-  assert.equal(rg.reason, 'daily_limit_reached');
-  assert.equal(codex.calls.length, 0);
-  assert.equal(globalHit.state.consumed.length, 0);
 });
 
 test('agy uses isolated background dir and denies permissions; Claude follows claudePath setting and reports billingPath truthfully', async () => {

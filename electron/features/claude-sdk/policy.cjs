@@ -2,7 +2,6 @@ const { deniedAction } = require('../agents/start-failure.cjs');
 const { READ_TOOLS, EDIT_TOOLS, workerPolicy } = require('../claude-runtime/decide.cjs');
 const roleMcpNames = server => (server.toolNames ?? ['finish_role']).map(name => `mcp__agentrix_role__${name}`);
 const DENIALS = {
-  commands_disabled: 'This role cannot execute terminal commands.',
   unsupported_tool: '此角色不允许使用该工具。',
   read_only: '此角色是只读的，不能使用编辑工具。',
   git_forbidden: '任务策略禁止此 Git 操作。',
@@ -13,7 +12,7 @@ const DENIALS = {
 };
 const READ = new Set(READ_TOOLS);
 const EDIT = new Set(EDIT_TOOLS);
-const workerTools = (readOnly, commands) => [...READ_TOOLS, ...(commands === false ? [] : ['Bash']), ...(readOnly ? [] : EDIT_TOOLS)];
+const workerTools = readOnly => [...READ_TOOLS, 'Bash', ...(readOnly ? [] : EDIT_TOOLS)];
 function toolIntent(toolName, input, cwd) {
   const operation = READ.has(toolName) ? 'read' : EDIT.has(toolName) ? 'edit' : ['Bash', 'PowerShell'].includes(toolName) ? 'command'
     : /^(?:WebFetch$|WebSearch$|mcp__)/i.test(toolName) ? 'network' : 'other';
@@ -23,7 +22,7 @@ function toolIntent(toolName, input, cwd) {
 }
 function createPolicy(spec, audit = () => {}) {
   const cwd = spec.worktree || spec.cwd;
-  const { refusal: check } = workerPolicy(spec.readOnly, undefined, undefined, spec.roleServer, spec.commands);
+  const { refusal: check } = workerPolicy(spec.readOnly, undefined, undefined, spec.roleServer);
   const roleTools = spec.owner === 'dispatch' && spec.roleServer ? new Set(roleMcpNames(spec.roleServer)) : null;
   return (name, input) => {
     if (roleTools?.has(name)) {
@@ -34,7 +33,7 @@ function createPolicy(spec, audit = () => {}) {
     const intent = toolIntent(name, input, cwd);
     if (spec.owner !== 'dispatch') return { behavior: 'defer', reasonCode: 'owner', reason: '由 Claude Code 权限规则决定。' };
     const refusal = check({ cwd, allow: spec.allow }, intent);
-    const reasonCode = refusal === 'git_forbidden' || refusal === 'commands_disabled' ? refusal
+    const reasonCode = refusal === 'git_forbidden' ? refusal
       : intent.operation === 'network' || intent.operation === 'other' || name === 'PowerShell' ? 'unsupported_tool' : refusal || 'allowed';
     const decision = reasonCode === 'allowed' ? { behavior: 'allow', reasonCode, reason: '已按任务授权。' }
       : { behavior: 'deny', reasonCode, reason: DENIALS[reasonCode] + '请勿绕过此限制。',

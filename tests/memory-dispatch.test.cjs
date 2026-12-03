@@ -16,7 +16,7 @@ const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
 const { diffStatsBetween, snapshot } = require('../electron/boundaries.cjs');
 const { run, openDispatchMemory, readCodeFingerprint, startMemoryRun, startDetached, waitDetached } = require('../integration/dispatch.cjs');
 const { DetachedRuns } = require('../integration/dispatch-outbox.cjs');
-const { readRoleBinding } = require('../integration/role-artifacts.cjs');
+const { readRoleBinding, roleResultServer } = require('../integration/role-artifacts.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
@@ -189,8 +189,10 @@ test('release regression: lost handback replays after earlier routing and respec
 
 for (const readOnly of [true, false]) test(`release regression: shared edits stay unattributed for a ${readOnly ? 'read-only' : 'writable'} role`, async t => {
   const f = fixture(t), memory = f.connect(), changed = 'src/peer.js';
-  const delivery = await dispatchFixture(f, [], () => fs.writeFileSync(path.join(f.cwd, changed), 'Peer work\n'),
-    { allow: readOnly ? [] : ['src/protected.js'], readOnly });
+  const delivery = await dispatchFixture(f, [], async server => {
+    fs.writeFileSync(path.join(f.cwd, changed), 'Peer work\n');
+    await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done' } }]);
+  }, { allow: readOnly ? [] : ['src/protected.js'], readOnly });
   const id = dispatchRunId(delivery), ended = delivery.events.find(event => event.type === 'dispatch.ended');
   assert.equal(ended.reason, 'exit');
   assert.deepEqual(ended.scope, { state: 'changed', count: 1, files: [changed] });
@@ -255,15 +257,17 @@ test('release regression: late routing and owner waits do not leave unreplayable
   const push = (type, payload) => deliver({ type, payload, providerSessionId: session, turnId: 'turn' });
   const dispatch = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => {
     if (path.basename(name) !== 'dispatch-control.cjs') return load(name);
-    return { connectDispatchControl: async ({ onEvent }) => {
+    return { connectDispatchControl: async ({ onEvent, runId: id }) => {
       deliver = onEvent;
-      return { close() {}, async request(method) {
+      return { close() {}, async request(method, { roleResultFolder } = {}) {
         if (method === 'control.finish') return { status: 'completed' };
         assert.equal(method, 'claude-sdk.run');
         push('path.changed', { selected: 'terminal-worker' });
         push('turn.started', {});
         push('routing.updated', { observed: { model: 'claude-sonnet-5-5' } });
         push('worker.awaiting-owner', { detail: 'Decision needed' });
+        const server = roleResultServer(require.resolve('../integration/dispatch.cjs'), id, roleResultFolder);
+        await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done' } }]);
         return { status: 'completed' };
       } };
     } };
@@ -753,6 +757,7 @@ test('after Git initialization the desktop and a dispatched role continue using 
     const output = await dispatchFixture(f, [], async server => {
       const [, , runId, folder] = server.args;
       binding = await readRoleBinding(folder, runId);
+      await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done' } }]);
     });
     assert.equal(output.exitCode, 0);
     assert.equal(binding.dbPath, path.join(f.cwd, '.agentrix', 'memory.db'));

@@ -653,11 +653,13 @@ test('sixteen enabled seats fit the launch cap and carry no role text', t => {
   const map = store.dispatchSeats('p1');
   assert.equal(Object.keys(map).length, 16);
   const { writeSeatMap, SEAT_BYTES } = require('../electron/features/agents/call-seat.cjs');
-  const fields = ['model', 'effort', 'fast', 'agentModel', 'tools', 'fresh', 'card', 'roleDir'];
+  const fields = ['model', 'effort', 'fast', 'agentModel', 'access', 'fresh', 'card', 'roleDir'];
   for (const value of Object.values(map)) assert.ok(Object.keys(value).every(key => fields.includes(key)));
-  const { card, tools } = map['x-' + 'm'.repeat(21) + '0'];
-  assert.deepEqual(tools, { write: 'none', commands: false });
-  assert.match(fs.readFileSync(path.join(map.orchestrator.roleDir, card + '.md'), 'utf8'), /Objective: Check output/);
+  const { card, access } = map['x-' + 'm'.repeat(21) + '0'];
+  assert.equal(access, 'read');
+  const text = fs.readFileSync(path.join(map.orchestrator.roleDir, card + '.md'), 'utf8');
+  assert.match(text, /^# Role: Custom 0\n\nCheck output\n/);
+  assert.match(text, /\n\n## Permissions\nread-only\.$/);
   assert.ok(Buffer.byteLength(writeSeatMap(map)) < SEAT_BYTES);
 });
 
@@ -778,7 +780,7 @@ test('concept-art stays in the library, defaults to Codex when installed, and fa
   const enabled = store.seatsInfo(project.id);
   assert.equal(enabled.effective['concept-art'].model, 'gpt-6.1-sol');
   const dispatch = store.dispatchSeats(project.id);
-  assert.deepEqual(dispatch['concept-art'].tools, { write: 'none', commands: false });
+  assert.equal(dispatch['concept-art'].access, 'read');
   assert.equal(dispatch['concept-art'].model, 'gpt-6.1-sol');
 
   store.getAgents = () => ({ claude: { installed: true }, codex: { installed: false } });

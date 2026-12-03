@@ -1,7 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { writeFileAtomic } = require('../atomic-write.cjs');
 const { createServiceRunner, modelsMatch, normalizeTimestampMs } = require('../features/native-session/service-runner.cjs');
 const { readJson: readNativeJson } = require('../features/native-session/storage.cjs');
 const { adapters, adapterOf, defaultNativeAgent } = require('../features/cli-adapters/registry.cjs');
@@ -10,12 +9,8 @@ const { createRpc, stopProcess, workerEnvironment } = require('../features/codex
 const { apiEnvironment } = require('../features/claude-sdk/index.cjs');
 const { resolveClaudeExecutable } = require('../features/claude-sdk/executable.cjs');
 
-const DEFAULT_PROJECT_DAILY_LIMIT = 10;
-const DEFAULT_GLOBAL_DAILY_LIMIT = 30;
-const MAX_DAILY_LIMIT = 100_000;
 const MAX_STDERR_CHARS = 4000;
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const LIMIT_CODES = new Set(['credits_required', 'spend_limit', 'credits_exhausted', 'account_limit', 'quota_exhausted']);
 const CODEX_DENY_RESPONSES = Object.freeze({
   'item/commandExecution/requestApproval': { decision: 'decline' },
@@ -29,101 +24,13 @@ const safeLocalModel = model => {
   try { return localModel(String(model || '')); }
   catch { return String(model || ''); }
 };
-const nonNegInt = value => Number.isSafeInteger(value) && value >= 0;
-const validLimit = value => nonNegInt(value) && value <= MAX_DAILY_LIMIT;
 const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 
-function localDateKey(ms) {
-  const d = new Date(ms);
-  const pad = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-function emptyUsageState(date) {
-  return { version: 1, date, global: 0, projects: {} };
-}
-
-function isValidUsageState(raw) {
-  if (!isPlainObject(raw) || raw.version !== 1) return false;
-  if (typeof raw.date !== 'string' || !DATE_RE.test(raw.date)) return false;
-  if (!nonNegInt(raw.global) || !isPlainObject(raw.projects)) return false;
-  return Object.values(raw.projects).every(nonNegInt);
-}
-
-function writeAtomicJson(file, value) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomic(file, JSON.stringify(value));
-}
-
-function readUsageFile(usageFile, today, rebuildCorrupt) {
-  let raw;
-  try {
-    raw = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { state: emptyUsageState(today), rebuilt: false };
-    const fresh = emptyUsageState(today);
-    if (rebuildCorrupt) { try { writeAtomicJson(usageFile, fresh); } catch {} }
-    return { state: fresh, rebuilt: true };
+// Releases up to 1.6.12-beta.1 kept a per-day call count in these two files; nothing reads them any more.
+function removeRetiredDailyLimitFiles(dataDir) {
+  for (const name of ['memory-seat-usage.json', 'memory-seat-limits.json']) {
+    try { fs.rmSync(path.join(dataDir, name), { force: true }); } catch {}
   }
-  if (!isValidUsageState(raw)) {
-    const fresh = emptyUsageState(today);
-    if (rebuildCorrupt) { try { writeAtomicJson(usageFile, fresh); } catch {} }
-    return { state: fresh, rebuilt: true };
-  }
-  if (raw.date !== today) return { state: emptyUsageState(today), rebuilt: false };
-  return { state: { version: 1, date: raw.date, global: raw.global, projects: { ...raw.projects } }, rebuilt: false };
-}
-
-function createDailyLimitStore({
-  dataDir,
-  now = Date.now,
-  defaultProjectLimit = DEFAULT_PROJECT_DAILY_LIMIT,
-  defaultGlobalLimit = DEFAULT_GLOBAL_DAILY_LIMIT,
-} = {}) {
-  const usageFile = path.join(dataDir, 'memory-seat-usage.json');
-  const limitsFile = path.join(dataDir, 'memory-seat-limits.json');
-  const defaults = { project: defaultProjectLimit, global: defaultGlobalLimit };
-
-  function getLimits() {
-    try {
-      const raw = JSON.parse(fs.readFileSync(limitsFile, 'utf8'));
-      if (!isPlainObject(raw)) return { ...defaults };
-      return {
-        project: validLimit(raw.project) ? raw.project : defaults.project,
-        global: validLimit(raw.global) ? raw.global : defaults.global,
-      };
-    } catch {
-      return { ...defaults };
-    }
-  }
-
-  function setLimits(patch = {}) {
-    if (!isPlainObject(patch)) throw new Error('invalid_daily_limits');
-    const current = getLimits();
-    const project = patch.project === undefined ? current.project : patch.project;
-    const global = patch.global === undefined ? current.global : patch.global;
-    if (!validLimit(project) || !validLimit(global)) throw new Error('invalid_daily_limits');
-    writeAtomicJson(limitsFile, { version: 1, project, global });
-    return { project, global };
-  }
-
-  function getUsage(projectId) {
-    const { state } = readUsageFile(usageFile, localDateKey(now()), true);
-    const project = typeof projectId === 'string' && projectId ? (state.projects[projectId] || 0) : 0;
-    return { date: state.date, project, global: state.global };
-  }
-
-  function consume(projectId) {
-    const { state } = readUsageFile(usageFile, localDateKey(now()), false);
-    state.global += 1;
-    if (typeof projectId === 'string' && projectId) {
-      state.projects[projectId] = (state.projects[projectId] || 0) + 1;
-    }
-    writeAtomicJson(usageFile, state);
-    return { date: state.date, project: projectId ? (state.projects[projectId] || 0) : 0, global: state.global };
-  }
-
-  return { usageFile, limitsFile, getLimits, setLimits, getUsage, consume };
 }
 
 function claudeSubscriptionEnv(baseEnv) {
@@ -685,11 +592,7 @@ function createCooldownObserver({
 function createMemorySeat(deps = {}) {
   const now = deps.now || Date.now;
   const dataDir = deps.dataDir;
-  const dailyLimit = createDailyLimitStore({
-    dataDir, now,
-    defaultProjectLimit: deps.defaultProjectLimit,
-    defaultGlobalLimit: deps.defaultGlobalLimit,
-  });
+  removeRetiredDailyLimitFiles(dataDir);
   const agyBackgroundDir = deps.agyBackgroundDir || path.resolve(dataDir, 'agy', 'memory-service');
   const nativeSettingsFile = path.join(dataDir, 'native-session', 'settings.json');
   const readers = createStateReaders(deps);
@@ -702,7 +605,7 @@ function createMemorySeat(deps = {}) {
   };
 
   const runner = createServiceRunner({
-    now, timers: deps.timers, dataDir, agyBackgroundDir, providers, dailyLimit,
+    now, timers: deps.timers, dataDir, agyBackgroundDir, providers,
     getMemorySeat: projectId => deps.getRouting?.()?.memorySeat?.(projectId) ?? null,
     getSettings: () => deps.getNativeSessions?.()?.getSettings?.() || readNativeJson(nativeSettingsFile, { claudePath: 'api-then-terminal' }),
     getEnv: () => (typeof deps.getEnv === 'function' ? deps.getEnv() : deps.env || process.env),
@@ -720,18 +623,10 @@ function createMemorySeat(deps = {}) {
     listAdapters: deps.adapters || adapters,
   });
 
-  return {
-    ...runner, ...observer, agyBackgroundDir, dailyLimit,
-    getDailyLimits: dailyLimit.getLimits,
-    setDailyLimits: dailyLimit.setLimits,
-    getDailyUsage: dailyLimit.getUsage,
-  };
+  return { ...runner, ...observer, agyBackgroundDir };
 }
 
 module.exports = {
-  DEFAULT_PROJECT_DAILY_LIMIT,
-  DEFAULT_GLOBAL_DAILY_LIMIT,
-  createDailyLimitStore,
   createCodexMemoryProvider,
   createClaudeMemoryProvider,
   createAgyMemoryProvider,

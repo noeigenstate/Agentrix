@@ -1,6 +1,8 @@
 const modelSeats = require('./model-seats.cjs');
 const { roleLocks, validRoleId, validCustomRoleId, normalizeRoleText, checkTeamRules, orderRoles, compactOrder } = require('./role-rules.mjs');
-const { normalizeRoleDefinition, ROLE_DEFINITION_LIMITS } = require('./role-definition.mjs');
+const {
+  normalizeRoleDefinition, isLegacyRoleDefinition, normalizeLegacyRoleDefinition, mergeLegacyRoleDefinition,
+} = require('./role-definition.mjs');
 const { factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
 const { adapterOfModel, agentOfModel } = require('./seat-rules.mjs');
 const { cleanServices, compactServices } = require('./service-seats.cjs');
@@ -20,10 +22,8 @@ const unknownKey = (value, keys) => Object.keys(value).some(key => !keys.include
 const unsafeFileModel = value => typeof value === 'string' && (value.endsWith(':') || value.includes('://'));
 // A saved card order: distinct role ids. Ids that name no role are kept until the next save compacts them away.
 const badOrder = order => order !== undefined && (!Array.isArray(order) || order.length > 64 || !order.every(validRoleId) || new Set(order).size !== order.length);
-const clippedDuty = duty => {
-  const max = ROLE_DEFINITION_LIMITS.objective[1], chars = [...(duty || '')];
-  return chars.length > max ? chars.slice(0, max).join('').trimEnd() : null;
-};
+const summaryLine = description => String(description || '').split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
+const mapRetiredId = id => retiredRole(id)?.replacement ?? id;
 const fileEffort = ({ model, effort }, catalog) => {
   if (effort === undefined || typeof model !== 'string') return true;
   const { efforts, fileEfforts } = adapterOfModel(model).manifest.models;
@@ -32,45 +32,46 @@ const fileEffort = ({ model, effort }, catalog) => {
   return catalog?.find(row => row.model === id)?.efforts.includes(effort) ?? false;
 };
 
-function migratedDefinition(definition) {
-  if (!object(definition)) return definition;
-  const result = { ...definition };
-  for (const key of ['upstream', 'downstream']) {
-    const ids = definition[key];
-    if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) continue;
-    const mapped = ids.map(id => retiredRole(id.trim())?.replacement ?? id);
-    if (mapped.some((id, index) => id !== ids[index])) {
-      result[key] = [...new Set(mapped.map(id => id.trim()))].slice(0, ROLE_DEFINITION_LIMITS[key][1]);
-    }
+const LEGACY_DEFAULT = Symbol('legacyDefault');
+
+function parseRoleDefinition(id, rawDef, stored, names) {
+  if (stored && isLegacyRoleDefinition(rawDef)) {
+    const { legacy, error } = normalizeLegacyRoleDefinition(rawDef, { mapId: mapRetiredId });
+    if (error) fail(error.code, id, error.field);
+    if (isLegacyDefaultDefinition(id, rawDef) || isLegacyDefaultDefinition(id, legacy)) return { legacyDefault: true };
+    const merged = mergeLegacyRoleDefinition(legacy, { names });
+    if (merged.error) fail(merged.error.code, id, merged.error.field);
+    return { definition: merged.definition };
   }
-  return result;
+  const { definition, error } = normalizeRoleDefinition(rawDef);
+  if (error) fail(error.code, id, error.field);
+  if (stored && isLegacyDefaultDefinition(id, definition)) return { legacyDefault: true };
+  return { definition };
 }
 
-function customFields(id, raw, entry, known) {
+function customFields(id, raw, entry, stored, names) {
   const sources = roleIds(entry).slice(1);
   if (!validCustomRoleId(id) || raw.from !== undefined && !sources.includes(raw.from)) fail('invalid-role', id);
   const name = normalizeRoleText('name', raw.name);
   if (name === null) fail('role-text', id, 'name');
+  if (raw.definition !== undefined) {
+    const { definition } = parseRoleDefinition(id, raw.definition, stored, names);
+    return { name, definition, ...(raw.from && { from: raw.from }) };
+  }
   const duty = normalizeRoleText('duty', raw.duty ?? '');
   const outputs = normalizeRoleText('outputs', raw.outputs ?? '');
-  if (raw.definition !== undefined) {
-    const clipped = clippedDuty(duty), objective = raw.definition?.objective;
-    const legacy = clipped && (objective === clipped || objective === duty);
-    const { definition, error } = normalizeRoleDefinition(legacy ? { ...raw.definition, objective: clipped } : raw.definition, known);
-    if (error) fail(error.code, id, error.field);
-    if (legacy && outputs === null) fail('role-text', id, 'outputs');
-    return { name, definition: legacy ? { ...definition, objective: duty } : definition, ...(raw.from && { from: raw.from }),
-      ...(legacy && { duty, ...(outputs && { outputs }) }) };
-  }
   if (raw.from === undefined && raw.duty === undefined && raw.outputs === undefined) fail('role-definition', id, 'definition');
   if (raw.duty !== undefined && duty === null) fail('role-text', id, 'duty');
   if (outputs === null) fail('role-text', id, 'outputs');
-  const base = migratedDefinition(factoryDefinition(entry, raw.from ?? 'architect'));
-  const definition = { ...base, objective: duty || base.objective, output: outputs ? base.output + '\n\n' + outputs : base.output };
+  const base = factoryDefinition(entry, raw.from ?? 'architect');
+  const rest = base.description.split('\n').slice(1).join('\n').replace(/^\n+/, '');
+  const parts = [duty || summaryLine(base.description), rest, outputs ? '交出：' + outputs : ''].filter(Boolean);
+  const { definition, error } = normalizeRoleDefinition({ description: parts.join('\n\n'), access: base.access });
+  if (error) fail(error.code, id, error.field);
   return { name, definition, ...(raw.from && { from: raw.from }), ...(duty && { duty }), ...(outputs && { outputs }) };
 }
 
-function roleConfig(id, raw, entry, catalog, stored, ignored, file, known) {
+function roleConfig(id, raw, entry, catalog, stored, ignored, file, names) {
   if (stored && !validRoleId(id)) fail('bad-format');
   if (!object(raw)) fail('invalid-role', id);
   if (unknownKey(raw, roleKeys)) fail('unknown-key', id);
@@ -86,13 +87,13 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, file, known) {
     if (typeof raw[key] !== 'boolean') fail('invalid-role', id);
     fields[key] = raw[key];
   }
-  if (custom) Object.assign(fields, customFields(id, raw, entry, known));
+  if (custom) Object.assign(fields, customFields(id, raw, entry, stored, names));
   else {
     if (['from', ...textKeys].some(key => Object.hasOwn(raw, key))) fail('invalid-role', id);
     if (raw.definition !== undefined) {
-      const { definition, error } = normalizeRoleDefinition(raw.definition, known);
-      if (error) fail(error.code, id, error.field);
-      fields.definition = definition;
+      const parsed = parseRoleDefinition(id, raw.definition, stored, names);
+      if (parsed.definition) fields.definition = parsed.definition;
+      if (parsed.legacyDefault) fields[LEGACY_DEFAULT] = true;
     }
   }
   const isLead = id === entry.seats[0];
@@ -116,23 +117,21 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
   if (unknownKey(raw, ['roles', 'conductor', 'order', 'services', 'preset'])) fail('unknown-key');
   if (raw.conductor !== undefined && typeof raw.conductor !== 'boolean' || badOrder(raw.order)) fail('bad-format');
   const ignored = stored && !rejectIgnored ? [] : null;
-  const known = [...entry.seats, ...entry.library || [], ...Object.keys(raw.roles).filter(validCustomRoleId)];
+  const names = Object.fromEntries(Object.entries(raw.roles)
+    .flatMap(([id, value]) => validCustomRoleId(id) && typeof value?.name === 'string' && value.name.trim() ? [[id, value.name.trim()]] : []));
   const roles = Object.fromEntries(Object.entries(raw.roles).flatMap(([id, value]) => {
     if (file && unsafeFileModel(value?.model)) fail('bad-format', id);
     const input = stored && object(value) ? { ...value } : value;
-    if (stored && object(input)) {
-      if (legacyCopies.includes(id)) delete input.definition;
-      else if (input.definition !== undefined) input.definition = migratedDefinition(input.definition);
-    }
-    const fields = roleConfig(id, input, entry, catalog, stored, ignored, file, known);
+    if (stored && object(input) && legacyCopies.includes(id)) delete input.definition;
+    const fields = roleConfig(id, input, entry, catalog, stored, ignored, file, names);
     if (!fields) return [];
-    const configured = Object.keys(fields).some(key => key !== 'enabled');
+    const configured = Object.keys(fields).some(key => key !== 'enabled') || Boolean(fields[LEGACY_DEFAULT]);
+    delete fields[LEGACY_DEFAULT];
     const retired = retiredRole(id);
     if (retired && fields.enabled !== true && !configured) return [];
     if (stored && !rejectIgnored && raw.preset === undefined && fields.enabled === undefined && configured && (retired || movedToLibrary.has(id))) {
       fields.enabled = true;
     }
-    if (stored && fields.definition && isLegacyDefaultDefinition(id, fields.definition)) delete fields.definition;
     return [[id, fields]];
   }));
   const services = cleanServices(raw.services, catalog, { stored, file, ignored });
@@ -150,12 +149,12 @@ function baseRows(entry, { roles }) {
   const library = roleIds(entry).filter(id => !seats.includes(id) && (!retiredRole(id) || Object.hasOwn(roles, id) || copied.has(id)));
   const row = (id, type) => {
     const retired = retiredRole(id);
-    const definition = migratedDefinition(factoryDefinition(entry, id));
+    const definition = factoryDefinition(entry, id);
     const defaultFresh = !!entry.fresh?.includes(id) || id === 'reviewer' || id === 'a11y';
     const kind = definedKind(id, seats[0], definition, defaultFresh);
     return {
-      ...source.get(id) || { id, name: retired?.name.zh ?? id, duty: definition.objective, detail: '', outputs: '' },
-      definition, definitionEnglish: migratedDefinition(factoryDefinition(entry, id, 'en')),
+      ...source.get(id) || { id, name: retired?.name.zh ?? id, duty: summaryLine(definition.description), detail: '', outputs: '' },
+      definition, definitionEnglish: factoryDefinition(entry, id, 'en'),
       ...(retired && { deprecated: { replacement: retired.replacement } }),
       kind, source: type, defaultEnabled: type === 'builtin', defaultFresh, locked: roleLocks(kind, type),
     };
@@ -183,16 +182,16 @@ function codexDefault(defaults) {
 
 function definedKind(id, lead, definition, fresh) {
   if (id === lead) return 'lead';
-  if (definition.tools.write === 'scoped') return 'author';
+  if (definition.access === 'scoped' || definition.access === 'all') return 'author';
   return fresh ? 'reviewer' : 'member';
 }
 
 function customRow(entry, id, value, inherited, defaultFresh) {
-  const { name, from } = value, definition = value.definition ?? customFields(id, value, entry, []).definition;
+  const { name, from } = value, definition = value.definition ?? customFields(id, value, entry, true, {}).definition;
   const fresh = value.fresh ?? defaultFresh;
   const kind = definedKind(id, entry.seats[0], definition, fresh);
   return { inherited, seat: seatFrom(value) ?? inherited, row: {
-    id, name, definition, duty: definition.objective, outputs: value.outputs ?? definition.output, detail: '', kind, source: 'custom',
+    id, name, definition, duty: summaryLine(definition.description), outputs: value.outputs ?? '', detail: '', kind, source: 'custom',
     ...(from && { from, inherits: from }), defaultEnabled: true, defaultFresh, enabled: value.enabled ?? true, fresh, locked: roleLocks(kind, 'custom'),
   } };
 }
@@ -280,13 +279,6 @@ function compactConfig(entry, config, activeDefaults) {
     const fields = row.source === 'custom' ? { name: row.name, ...(row.from && { from: row.from }), definition: row.definition }
       : override.definition ? { definition: row.definition } : {};
     const detach = retiredRole(row.from);
-    const clipped = clippedDuty(override.duty);
-    if (clipped) {
-      if (detach || !row.from) fields.definition = { ...row.definition, objective: clipped };
-      else delete fields.definition;
-      fields.duty = override.duty;
-      if (override.outputs) fields.outputs = override.outputs;
-    }
     if (detach) delete fields.from;
     if (row.enabled !== row.defaultEnabled || movedToLibrary.has(row.id) && override.enabled === false) fields.enabled = row.enabled;
     if (row.fresh !== row.defaultFresh) fields.fresh = row.fresh;

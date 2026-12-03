@@ -202,6 +202,9 @@ function completeImportedRun(db, existing, task, run, receipt) {
 }
 
 const isJournalEnd = row => ROLES_ENDED.has(row.type) && !!string(row.id) && (row.type === 'end' || Object.hasOwn(row, 'session'));
+// A current-format receipt that has not ended belongs to a helper that records its own run, perhaps a moment after the
+// receipt appears. It is live, not history: claiming it gave that run a legacy task. The import takes it once it ends.
+const liveReceipt = receipt => receipt.format === 'agentrix.detached-run' && !receipt.settled && detachedEndTime(receipt) == null;
 
 function importRuns(db, journal, receipts, summary, now) {
   const ends = new Map(), hints = new Map(), byRun = new Map(), bySession = new Map();
@@ -212,7 +215,7 @@ function importRuns(db, journal, receipts, summary, now) {
       hints.set(row.id, known === undefined || known === row.agent ? row.agent : null);
     }
   }
-  const detached = new Map(receipts.map(receipt => [receipt.id, receipt]));
+  const detached = new Map(receipts.filter(receipt => ends.has(receipt.id) || !liveReceipt(receipt)).map(receipt => [receipt.id, receipt]));
   summary.detached_matched = [...detached.keys()].filter(id => ends.has(id)).length;
   for (const id of new Set([...ends.keys(), ...detached.keys()])) {
     const end = ends.get(id), receipt = detached.get(id);

@@ -13,9 +13,7 @@ const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const {
   consolidateStep, rebuildConsolidation, wipeConsolidation, clearRepoFilesCache,
 } = require('../electron/features/memory/consolidate.cjs');
-const {
-  checkDailyBudget, extractOwnerBatch, recordConsolidationRun, retractExtraction,
-} = require('../electron/features/memory/extract.cjs');
+const { extractOwnerBatch, retractExtraction } = require('../electron/features/memory/extract.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 
 const memoryModule = require.resolve('../electron/features/memory/ipc.cjs');
@@ -101,7 +99,7 @@ function createManualTimers() {
   };
 }
 
-function makeWorkerHarness({ userData, workerOpts = {}, runMemoryCall, findProject, projectDailyLimit, timers }) {
+function makeWorkerHarness({ userData, workerOpts = {}, runMemoryCall, findProject, timers }) {
   const warnings = [];
   const workers = new Map();
   const memory = createMainMemory({
@@ -109,7 +107,6 @@ function makeWorkerHarness({ userData, workerOpts = {}, runMemoryCall, findProje
     report: msg => warnings.push(msg),
     runMemoryCall,
     findProject,
-    projectDailyLimit,
     timers,
     startWorker: requestSignal => {
       const thread = new Worker(memoryModule, {
@@ -342,43 +339,57 @@ test('incoming memory request yields immediately and cancels an in-flight idle e
   }
 });
 
-test('daily budget caps tier2 at 40%, prioritizes extraction, and always reserves 1 call for catch-up', t => {
-  const db = openMemoryDb(':memory:');
-  t.after(() => db.close());
-  const now = new Date(2026, 5, 15, 12, 0, 0).getTime();
-  const addRun = (id, jobKind, status = 'succeeded') => recordConsolidationRun(db, {
-    id, jobKind, status, inputItems: 1, outputItems: status === 'succeeded' ? 1 : 0, startedAt: now - 1000, endedAt: now,
+test('a project runs one memory-model call at a time, so a second catch-up never resends the same batch', async () => {
+  const repo = makeRepo();
+  const userData = path.join(repo.dir, 'app');
+  const calls = [];
+  const firstStarted = Promise.withResolvers();
+  const releaseFirst = Promise.withResolvers();
+  const harness = makeWorkerHarness({
+    userData,
+    runMemoryCall: async req => {
+      calls.push(req);
+      firstStarted.resolve();
+      await releaseFirst.promise;
+      const turn = JSON.parse(req.prompt).turns[0];
+      return {
+        ok: true, receipt: makeReceipt(),
+        text: JSON.stringify({ extractions: [{
+          category: 'owner_requirement', authority: 'owner_said', scope_type: 'project', topic_key: 'one-call',
+          title: 'One call at a time', summary: 'Serialize memory calls.',
+          verbatim_quote: turn.body, source_type: 'timeline', source_id: turn.source_id,
+        }] }),
+      };
+    },
   });
+  try {
+    const project = { id: 'proj-one-call', kind: 'local', path: repo.dir };
+    const { dbPath } = resolveDbPath(repo.dir, { create: true });
+    using db = openMemoryDb(dbPath);
+    createMemoryWriter(db, { spoolDir: null }).appendTimeline({
+      id: 'own-one', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send',
+      body: '以后每个项目同一时间只许一个记忆模型调用', occurred_at: Date.now() - 1000,
+    });
+    await harness.memory.openProjectMemory(project, 'handoff', {});
 
-  // With dailyLimit=10: tier2Cap=4, catchUpReserve=1, backgroundLimit=9.
-  // Pending extraction blocks tier2 first.
-  assert.equal(checkDailyBudget(db, { jobKind: 'consolidate_tier2', dailyLimit: 10, hasPendingExtraction: true, now }).allowed, false);
-  assert.equal(checkDailyBudget(db, { jobKind: 'consolidate_tier2', dailyLimit: 10, hasPendingExtraction: true, now }).reason, 'extraction_priority');
+    const first = harness.memory.extractCatchUp('proj-one-call', { timeoutMs: 4000 });
+    await firstStarted.promise;
+    const second = harness.memory.extractCatchUp('proj-one-call', { timeoutMs: 4000 });
+    // The memory thread answers in arrival order, so this reply proves it has already taken the second catch-up.
+    await harness.memory.openProjectMemory(project, 'handoff', {});
+    assert.equal(calls.length, 1);
 
-  // Skipped runs do not count against daily quota.
-  addRun('skip-1', 'consolidate_tier2', 'skipped');
-  addRun('skip-2', 'extract_owner', 'skipped');
-
-  // 4 tier2 calls fill its 40% quota -> 5th tier2 denied, extraction still allowed.
-  for (let i = 1; i <= 4; i++) addRun('t2-' + i, 'consolidate_tier2', 'succeeded');
-  const tier2Fifth = checkDailyBudget(db, { jobKind: 'consolidate_tier2', dailyLimit: 10, now });
-  assert.equal(tier2Fifth.allowed, false);
-  assert.equal(tier2Fifth.reason, 'tier2_quota_reached');
-  assert.equal(checkDailyBudget(db, { jobKind: 'extract_owner', dailyLimit: 10, now }).allowed, true);
-
-  // 5 more extraction calls reach 9/10 -> 10th background call denied (catchup_reserved), catch-up IS allowed!
-  for (let i = 1; i <= 5; i++) addRun('ex-' + i, 'extract_owner', 'succeeded');
-  const bgTenth = checkDailyBudget(db, { jobKind: 'extract_owner', catchUp: false, dailyLimit: 10, now });
-  assert.equal(bgTenth.allowed, false);
-  assert.equal(bgTenth.reason, 'catchup_reserved');
-
-  const catchUpTenth = checkDailyBudget(db, { jobKind: 'extract_owner', catchUp: true, dailyLimit: 10, now });
-  assert.equal(catchUpTenth.allowed, true);
-
-  // Once catch-up consumes the 10th slot, daily limit is reached for all jobs.
-  addRun('ex-catchup', 'extract_owner', 'succeeded');
-  assert.equal(checkDailyBudget(db, { jobKind: 'extract_owner', catchUp: true, dailyLimit: 10, now }).allowed, false);
-  assert.equal(checkDailyBudget(db, { jobKind: 'extract_owner', catchUp: true, dailyLimit: 10, now }).reason, 'daily_limit_reached');
+    releaseFirst.resolve();
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(a.ran, true);
+    assert.deepEqual(b, { ran: false, skipped: true, reason: 'no_candidates' });
+    assert.equal(calls.length, 1);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM consolidation_runs WHERE job_kind='extract_owner'").get().n, 1);
+  } finally {
+    releaseFirst.resolve();
+    await harness.dispose();
+    repo.cleanup();
+  }
 });
 
 test('consolidateStep maintains extractions (topic dedupe, stale fact, fulfilled/expired commitment, owner rule_candidate) without touching rules', t => {

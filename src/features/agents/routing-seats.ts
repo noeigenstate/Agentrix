@@ -117,14 +117,16 @@ function shippedDraft(info: SeatsInfo, config: RoutingConfig): TeamRole[] {
   return [...roles, ...(developer ? orphans.map(([id, value]) => customRole(id, value, { ...developer, defaultFresh: false, fresh: false })) : [])];
 }
 
-// A custom role keeps its parent's place and seat; with a definition its kind follows the file permission, not the parent.
+// A custom role keeps its parent's place and seat. As in main's team rules, a role that may change files is an author;
+// a read-only one is a reviewer when it starts fresh and a member otherwise.
 function customRole(id: SeatId, value: RoleConfig, parent: TeamRole): TeamRole {
   const definition = value.definition ?? parent.definition;
-  const kind = value.definition ? value.definition.tools.write === 'scoped' ? 'author' : 'member' : parent.kind;
+  const fresh = parent.locked.includes('fresh') ? parent.fresh : value.fresh ?? parent.fresh;
+  const kind = !definition ? parent.kind : definition.access !== 'read' ? 'author' : fresh ? 'reviewer' : 'member';
   return {
-    ...parent, id, kind, source: 'custom', from: value.from, name: value.name ?? '', duty: value.definition?.objective ?? value.duty ?? '', detail: '',
+    ...parent, id, kind, source: 'custom', from: value.from, name: value.name ?? '', duty: value.definition?.description ?? value.duty ?? '', detail: '',
     outputs: value.definition ? '' : value.outputs ?? '', defaultEnabled: true, defaultFresh: parent.fresh, inherits: parent.id, defaultSeat: undefined,
-    enabled: value.enabled ?? true, fresh: parent.locked.includes('fresh') ? parent.fresh : value.fresh ?? parent.fresh,
+    enabled: value.enabled ?? true, fresh,
     locked: roleLocks(parent.kind, 'custom'), ...(definition && { definition }),
   };
 }

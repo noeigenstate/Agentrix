@@ -3,16 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {
-  DEFAULT_PROJECT_DAILY_LIMIT,
-  DEFAULT_GLOBAL_DAILY_LIMIT,
-  createDailyLimitStore,
-  createMemorySeat,
-} = require('../electron/app/memory-seat.cjs');
-const { UNREPORTED_MODEL } = require('../electron/features/native-session/service-runner.cjs');
+const { createMemorySeat } = require('../electron/app/memory-seat.cjs');
 
 const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
 
 function makeTempDir(t, prefix = 'agentrix-mem-seat-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -139,7 +132,8 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
   assert.equal(codexRes.ok, true);
   assert.equal(codexRes.receipt.fallbackIndex, 0);
   assert.equal(codexRes.receipt.actual.agent, 'codex');
-  assert.equal(codexRes.receipt.actual.observedModel, UNREPORTED_MODEL);
+  // Codex did not report a model on the answer: the requested one is recorded and marked as not observed.
+  assert.deepEqual([codexRes.receipt.actual.observedModel, codexRes.receipt.actual.modelSource], ['gpt-6.2-sol', 'requested']);
   assert.equal(codexRes.receipt.usage.inputTokens, 42);
   assert.equal(codexRes.receipt.usage.cachedTokens, 5);
   assert.equal(codexRes.receipt.usage.outputTokens, 11);
@@ -275,75 +269,26 @@ test('unknown install, account, quota and unrefreshed catalog states never skip 
   assert.equal(calls, 1);
 });
 
-test('daily limit store defaults to 10/project and 30/global, persists edits, rolls over by day, and rebuilds corrupt files', async t => {
+test('the seat keeps no per-day count: retired limit files go on start and calls past the old caps still run', async t => {
   const dataDir = makeTempDir(t);
-  let nowMs = new Date(2026, 11, 2, 10, 0, 0).getTime();
-  const store = createDailyLimitStore({ dataDir, now: () => nowMs });
-
-  assert.deepEqual(store.getLimits(), { project: DEFAULT_PROJECT_DAILY_LIMIT, global: DEFAULT_GLOBAL_DAILY_LIMIT });
-  assert.equal(DEFAULT_PROJECT_DAILY_LIMIT, 10);
-  assert.equal(DEFAULT_GLOBAL_DAILY_LIMIT, 30);
-
-  // Editable & persisted across instances
-  assert.deepEqual(store.setLimits({ project: 2, global: 3 }), { project: 2, global: 3 });
-  assert.throws(() => store.setLimits({ project: -1 }), /invalid_daily_limits/);
-  const reloaded = createDailyLimitStore({ dataDir, now: () => nowMs });
-  assert.deepEqual(reloaded.getLimits(), { project: 2, global: 3 });
-
-  // Only real launched calls consume counts; preflight-skipped calls do NOT consume.
-  let codexInstalled = false;
+  const retired = ['memory-seat-usage.json', 'memory-seat-limits.json'].map(name => path.join(dataDir, name));
+  fs.writeFileSync(retired[0], JSON.stringify({ version: 1, date: '2026-12-02', global: 30, projects: { p1: 10 } }));
+  fs.writeFileSync(retired[1], JSON.stringify({ version: 1, project: 0, global: 0 }));
   let launched = 0;
   const seat = createMemorySeat({
     dataDir,
-    now: () => nowMs,
     getRouting: () => ({
       memorySeat: () => ({ enabled: true, isDefault: true, chain: [{ agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium', fast: false }] }),
     }),
-    getInstallState: () => ({ installed: codexInstalled }),
     providers: {
       codex: async () => { launched++; return { ok: true, text: 'ok', observedModel: 'gpt-6.2-sol' }; },
     },
   });
 
-  const skipped = await seat.runMemoryCall({ projectId: 'p1', prompt: 'not installed yet' });
-  assert.equal(skipped.ok, false);
-  assert.equal(skipped.reason, 'all_unavailable');
-  assert.equal(seat.getDailyUsage('p1').project, 0);
-  assert.equal(seat.getDailyUsage('p1').global, 0);
-
-  codexInstalled = true;
-  assert.equal((await seat.runMemoryCall({ projectId: 'p1', prompt: '1' })).ok, true);
-  assert.equal((await seat.runMemoryCall({ projectId: 'p1', prompt: '2' })).ok, true);
-  // Project limit (2) reached for p1
-  const p1Capped = await seat.runMemoryCall({ projectId: 'p1', prompt: '3' });
-  assert.equal(p1Capped.ok, false);
-  assert.equal(p1Capped.reason, 'daily_limit_reached');
-  assert.equal(launched, 2);
-
-  // Another project p2 can still use global slot 3/3, then global limit blocks p2 & p3
-  assert.equal((await seat.runMemoryCall({ projectId: 'p2', prompt: '1' })).ok, true);
-  const globalCapped = await seat.runMemoryCall({ projectId: 'p3', prompt: '1' });
-  assert.equal(globalCapped.ok, false);
-  assert.equal(globalCapped.reason, 'daily_limit_reached');
-  assert.equal(launched, 3);
-
-  // Next calendar day resets counts to 0
-  nowMs += DAY;
-  assert.equal(seat.getDailyUsage('p1').project, 0);
-  assert.equal(seat.getDailyUsage('p1').global, 0);
-  assert.equal((await seat.runMemoryCall({ projectId: 'p1', prompt: 'day2' })).ok, true);
-  assert.equal(seat.getDailyUsage('p1').project, 1);
-  assert.equal(seat.getDailyUsage('p1').global, 1);
-
-  // Corrupt usage file is treated as 0 and atomically rebuilt on disk
-  fs.writeFileSync(store.usageFile, '{broken-json', 'utf8');
-  const afterCorrupt = seat.getDailyUsage('p1');
-  assert.equal(afterCorrupt.project, 0);
-  assert.equal(afterCorrupt.global, 0);
-  const rebuilt = JSON.parse(fs.readFileSync(store.usageFile, 'utf8'));
-  assert.equal(rebuilt.version, 1);
-  assert.equal(rebuilt.global, 0);
-  assert.deepEqual(rebuilt.projects, {});
+  assert.deepEqual(retired.filter(file => fs.existsSync(file)), []);
+  assert.equal(Object.hasOwn(seat, 'getDailyUsage'), false);
+  for (let i = 0; i < 31; i++) assert.equal((await seat.runMemoryCall({ projectId: 'p1', prompt: String(i) })).ok, true);
+  assert.equal(launched, 31);
 });
 
 test('all four recovery events clear their matching cooldowns', async t => {

@@ -34,7 +34,7 @@ const { REPORT_RULES_SECTION } = require(path.join(runtime, 'features/agents/rol
 const ownerMentionCjs = path.join(runtime, 'features/agents/owner-mention.cjs');
 const { detectOwnerMention } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
 const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
-const { diagnosticLine, deniedAction, startupDetail, stderrCollector } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
+const { diagnosticLine, deniedAction, startupDetail, stderrCollector, stderrTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const outboxFile = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
 const { DispatchOutbox, DetachedRuns } = require(outboxFile);
 const shimDirectory = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'shims/intercept.cjs')) ? 'shims' : 'electron/shims');
@@ -57,8 +57,8 @@ const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
 const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs',
-  'features/memory/consolidate.cjs', 'features/memory/extract.cjs', 'features/memory/extract-filter.cjs',
-  'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
+  'features/memory/consolidate.cjs', 'features/memory/dream.cjs', 'features/memory/dream-ops.cjs', 'features/memory/extract.cjs',
+  'features/memory/extract-filter.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
 
 function carriedEsm(cjsPath, mjsPath) {
   const cjs = path.join(runtime, cjsPath);
@@ -220,10 +220,9 @@ function applySeatDefaults(options, env, pinnedLive, explicitFast) {
   const launch = seatChoice(baseline, options.seat);
   const choice = live ? seatChoice(live, options.seat) : launch;
   if (!choice) return;
-  const tools = choice.tools;
-  if (tools) {
-    options.roleWrite = tools.write;
-    options.commands = tools.commands;
+  const rawAccess = choice.access ?? (choice.tools ? (choice.tools.write === 'scoped' ? 'scoped' : 'read') : undefined);
+  if (rawAccess !== undefined) {
+    options.roleAccess = rawAccess === 'all' || rawAccess === 'scoped' ? rawAccess : 'read';
     options.freshRole = choice.fresh;
     options.roleCard = readRoleCard(choice, (live || baseline)?.orchestrator?.roleDir, isSshDispatch(env));
     if (!options.roleCard) throw new Error('The accepted role definition is unavailable. Reopen the conductor session and retry.');
@@ -339,11 +338,14 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   if (!/^[A-Za-z0-9][\w.:@+/[\]-]*$/.test(options.model)) throw new Error('Expected a model name for --model');
   if (!/^[A-Za-z][\w-]*$/.test(options.effort)) throw new Error('Expected an effort level for --effort');
   worker.validate(options);
-  if (options.roleWrite === 'none' || options.commands === false && worker.commandLimit) {
+  if (options.roleAccess === 'read') {
     options.readOnly = true;
     options.allow = [];
+    if (options.permission) options.permission = 'dontAsk';
+  } else if (options.roleAccess === 'all' && !isReadOnly(options) && !options.allow.length) {
+    options.allow = ['**'];
   }
-  if (options.roleWrite === 'scoped' && !isReadOnly(options) && options.role === roles.get('exec') && !options.allow.length) {
+  if (options.roleAccess === 'scoped' && !isReadOnly(options) && options.role === roles.get('exec') && !options.allow.length) {
     throw new Error('This role requires --allow for its editable file scope.');
   }
   for (const key of ['taskId', 'parentTaskId']) if (options[key] !== undefined && !runId(options[key])) throw new Error('Expected a task UUID');
@@ -623,6 +625,7 @@ function renderDispatchEnd(event) {
     + (bookkeeping ? ' · WARNING: team bookkeeping failed: ' + bookkeeping : '')
     + (interventions ? ` · owner intervened ${interventions}` : '') + (stops ? ` · owner stopped ${stops}` : '')
     + (treeStopFailure ? ' · tree stop failed: ' + treeStopFailure : '')
+    + (reason === 'no-result' ? ' · not handed back (finish_role not called)' : '')
     + ` · out ${result.out}${fallbackText(fallback)}${routing ? ' · routing ' + routing : ''}${needsDecision ? ' · needs decision' : ''}`;
 }
 
@@ -1124,7 +1127,8 @@ function hasHeading(answer, title) {
 const hasDecisionHeading = answer => hasHeading(answer, 'Needs decision');
 const hasApprovalHeading = answer => hasHeading(answer, 'Needs approval');
 
-function endReason({ unconfirmed, stopped, spawnError, capacity, killedBy, failed, code, outOfScope, refused, hasResult, approvalBlocked }) {
+// handedBack is false when the role had finish_role and did not call it: a clean exit without a handback is a failure.
+function endReason({ unconfirmed, stopped, spawnError, capacity, killedBy, failed, code, outOfScope, refused, hasResult, approvalBlocked, handedBack }) {
   if (unconfirmed) return 'unconfirmed';
   if (stopped) return 'killed';
   if (spawnError) return 'error';
@@ -1133,8 +1137,11 @@ function endReason({ unconfirmed, stopped, spawnError, capacity, killedBy, faile
   if (failed || code !== 0) return refused && !hasResult ? 'permission' : 'error';
   if (outOfScope) return 'scope';
   if (refused && (!hasResult || approvalBlocked)) return 'permission';
-  return 'exit';
+  return handedBack === false ? 'no-result' : 'exit';
 }
+
+// What a role said last, as one scrubbed line within the receipt's detail limit: the reason a run without a handback shows.
+const lastWords = answer => stderrTail(answer, { limit: 300 }) || 'no final text';
 
 async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming,
   roleArtifacts, beforeLaunch, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
@@ -1663,14 +1670,14 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   };
   const reported = () => ({ agent: options.agent, ...(unconfirmed ? declared() : output.routing()) });
   const ended = ({ exitCode, reason, rate = null, scope = scopeReport(false), bookkeeping, restore,
-    resultSource = 'final-text', needsDecision = null, routing = null, treeStopFailure, stoppedBy }) => {
+    resultSource = 'final-text', needsDecision = null, routing = null, treeStopFailure, stoppedBy, detail }) => {
     const warnings = [restore, bookkeeping].filter(Boolean);
     const result = { source: resultSource, out: options.out };
     const gitChange = beforeGit && compareGit(beforeGit, gitState(options.cwd));
     signal('ended', { ...reported(), exitCode, reason, rate, scope, needsDecision, routing, result,
       refused: { count: refused.length, ...(refused.length && { first: refused[0] }) }, interventions, stops,
       ...(gitChange && { gitChange }), ...(treeStopFailure && { treeStopFailure }),
-      ...(stoppedBy && { stoppedBy }),
+      ...(stoppedBy && { stoppedBy }), ...(detail && { detail }),
       ...(warnings.length && { warnings }) });
   };
   let fastDowngradeNoticed = false;
@@ -2308,8 +2315,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const reason = endReason({
         unconfirmed, stopped: stoppedOnRequest(), spawnError, capacity: output.capacity, killedBy: result.killedBy,
         failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
-        hasResult, approvalBlocked,
+        hasResult, approvalBlocked, handedBack: artifacts ? roleResult?.source === 'finish-role' : undefined,
       });
+      const detail = reason === 'no-result' ? lastWords(finalAnswer) : undefined;
       const legacyDecision = !roleResult && hasDecisionHeading(finalAnswer);
       const needsDecision = roleResult ? artifacts.roleNeedsDecision(roleResult) : legacyDecision || null;
       let codeState = null;
@@ -2336,7 +2344,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       stepTracker?.flush(endedAt);
       if (!endSent) send(reportChangedFiles({ type: 'dispatch-end', id, ...route, ...billing(), exitCode, reason, ...measured,
         ...(stopFailure && { treeStopFailure: stopFailure }),
-        ...(endStoppedBy && { stoppedBy: endStoppedBy }),
+        ...(endStoppedBy && { stoppedBy: endStoppedBy }), ...(detail && { detail }),
         verdict: routeVerdict(), ...(needsDecision && { needsDecision: true }),
         ...(ownerMention && { mentionsOwner: true, ownerMentionExcerpt: ownerMention.excerpt }),
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
@@ -2346,7 +2354,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       attributable ? null : changed));
       endSent = true;
       ended({ exitCode, reason, rate, scope, bookkeeping, restore: scopeRestoreReport, needsDecision, resultSource,
-        routing: worker.brokerMethod && !unconfirmed ? routeVerdict() : null, treeStopFailure: stopFailure, stoppedBy: endStoppedBy });
+        routing: worker.brokerMethod && !unconfirmed ? routeVerdict() : null, treeStopFailure: stopFailure, stoppedBy: endStoppedBy, detail });
       await new Promise((resolve, reject) => {
         if (log.closed) return resolve();
         log.once('close', resolve); log.once('error', reject); log.end();
@@ -2384,7 +2392,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const readOnly = roleReadOnly();
         const spec = { owner: 'dispatch', projectId: bootstrap?.projectId || id, terminalId: bootstrap?.projectId || id, runtimeSessionId: id, runId: id,
           cwd: options.cwd, worktree: options.cwd, model: options.model, effort: options.effort, fast: options.fast,
-          readOnly, allow: options.allow, env: workerEnv, roleServer, commands: options.commands,
+          readOnly, allow: options.allow, env: workerEnv, roleServer,
           providerSessionId: effective.resume || null };
         const completion = new Promise(resolve => { settleNative = resolve; });
         if (usesAppServer) {
@@ -2463,7 +2471,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           const segmentImages = resumeSession ? resumeImages : roomImages;
           const remote = controlClient.request(worker.brokerMethod, { prompt: brief.toString('utf8'), model: options.model, effort: options.effort,
             fast: options.fast, resume: effective.resume || null, out: options.out, permission: options.permission,
-            ...(options.commands === false && { commands: false }),
             ...(segmentImages?.length && { images: segmentImages }),
             ...(roleFolder && { roleResultFolder: roleFolder }) }).then(value => {
             nativeRunning = false;

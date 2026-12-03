@@ -14,7 +14,7 @@ import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
-import { failureWord } from './AgentCalls';
+import { failureText } from './AgentCalls';
 import { agentOfModel } from './routing-seats.ts';
 import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
@@ -167,8 +167,7 @@ function Stages({ progress }: { progress: NonNullable<RunView['progress']> }) {
 
 // What the finished run left: its reason (when it did not finish), its report and its counts with the time it took.
 function Report({ view, row, state, time }: { view: RunView | null; row: CallRow | null; state: TaskState; time: string | null }) {
-  const failure = row?.item.failure, reason = failure ? [failureWord(failure), failure.detail].filter(Boolean).join(' · ')
-    : view?.failure ? [view.failure.reason, view.failure.detail].filter(Boolean).join(' · ') : null;
+  const failure = row?.item.failure ?? view?.failure, reason = failure ? failureText(failure) : null;
   if (isLiveState(state) || !reason && !view?.report) return null;
   const bad = state !== 'done';
   return <section className="member-window-report">

@@ -14,7 +14,7 @@ export { cliStateFor, nextCliState } from '../agents/agent-screen-state.ts';
 // parsed describes the cached rows, not permission to write: pending must be false before any mutation.
 export type Screen = {
   rows: string[]; sessionId: string | null; epoch?: number; revision: number; parse?: number; updatedAt: number;
-  stateUpdatedAt?: Record<ScreenAgent, number>; parsed?: boolean; pending?: boolean; queued?: number; approval?: ApprovalStamp | null;
+  stateUpdatedAt?: Record<ScreenAgent, number>; parsed?: boolean; pending?: boolean; approval?: ApprovalStamp | null;
   instances?: Record<ScreenAgent, number>; inputFrames?: Record<ScreenAgent, number>; inputHint?: boolean;
   agent?: ScreenAgent; agentVersion?: string; observedAgentVersion?: string; columns?: number;
 };
@@ -25,12 +25,11 @@ type Entry = { id: string; terminal: Terminal; listeners: Set<(screen: Screen) =
   identities: Partial<Record<ScreenAgent, string | null>>; instances: Record<ScreenAgent, number>; rowsKey: string; shown: string;
   facts: ReturnType<typeof createFactsPublisher>; factsTimer: number; observedVersion?: string };
 const entries = new Map<string, Entry>();
-// What the terminal's owner knows about it (the agent running in it, the messages main holds queued), kept by id across a remount.
+// What the terminal's owner knows about it (the agent running in it), kept by id across a remount.
 type AgentDisplay = { active?: boolean; startedAt?: number | null; installedVersion?: string | null };
 type DisplayedAgent = AgentDisplay & { agent: ScreenAgent };
 const displayedAgents = new Map<string, DisplayedAgent>();
 const perAgent = <T,>(value: () => T) => Object.fromEntries(screenAgents.map(agent => [agent, value()])) as Record<ScreenAgent, T>;
-const queueCounts = new Map<string, number>();
 let incarnation = 0;
 let frameRevision = 0;
 const pending = new Map<string, Set<(screen: Screen) => void>>();
@@ -154,7 +153,7 @@ function updateState(entry: Entry, agent: ScreenAgent, rows: string[], version?:
 }
 
 function snapshot(entry: Entry): Screen {
-  return { ...entry.frame!, pending: entry.pending > 0, queued: queueCounts.get(entry.id) ?? 0, approval: entry.pending ? null : entry.approval };
+  return { ...entry.frame!, pending: entry.pending > 0, approval: entry.pending ? null : entry.approval };
 }
 
 // Screen facts are computed on the parsed subscribers' 100 ms coalescing: a burst of frames costs one computation, from the last frame.
@@ -168,7 +167,7 @@ function scheduleFacts(entry: Entry) {
 }
 
 // What UI subscribers can see change. Another parse of the same rows, or a higher input-frame count, is not news to them.
-const shownKey = (frame: Screen) => JSON.stringify([frame.sessionId, frame.epoch, frame.revision, frame.pending, frame.queued, frame.approval,
+const shownKey = (frame: Screen) => JSON.stringify([frame.sessionId, frame.epoch, frame.revision, frame.pending, frame.approval,
   frame.instances, frame.columns, frame.inputHint, frame.observedAgentVersion]);
 
 function publish(entry: Entry) {
@@ -215,11 +214,6 @@ export function registerScreen(id: string, terminal: Terminal, sessionId?: strin
     if (entry.listeners.size) pending.set(id, entry.listeners);
     if (entry.parses.size) pendingParses.set(id, entry.parses);
   };
-}
-
-// Keep main's queue count available to snapshot readers without publishing a new parse.
-export function setQueueCount(id: string, count: number) {
-  if (count) queueCounts.set(id, count); else queueCounts.delete(id);
 }
 
 export function setScreenAgent(id: string, agent: ScreenAgent | null, { active = !!agent, startedAt, installedVersion }: AgentDisplay = {}) {

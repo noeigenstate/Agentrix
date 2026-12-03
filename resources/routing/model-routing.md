@@ -45,15 +45,15 @@ settings.
 A table delivered when the session started can be older than the file, so read the file when they may differ.
 
 <!-- agentrix:team -->
-| Seat | Role | Objective | Upstream | Downstream | Tool permissions | Model | Launch |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| orchestrator | Orchestrator | Plan and dispatch team roles to fulfill the owner's goal, integrate results, and deliver verified reports. | owner, reviewer, qa, game-qa, security | owner, product, game-designer, architect, developer, gameplay | full access, commands allowed | opus · high | this session |
-| product | Product | Turn owner goals into unambiguous software requirements, scope boundaries, and testable acceptance criteria. | orchestrator | architect, designer, developer, frontend | read-only, commands disabled | opus · high | start_role seat product |
-| architect | Architect | Define module boundaries, data models, technical choices, and shared interface contracts for parallel builds. | orchestrator, product, game-designer | developer, backend, gameplay, engine-tools, devops, reviewer | read-only, commands allowed | opus · high | start_role seat architect |
-| designer | Designer | Produce clear UI layout, interaction states, visual specs, and accessibility rules for implementation and QA. | product, game-designer | developer, frontend, tech-art, qa | read-only, commands disabled | sonnet · high | start_role seat designer |
-| developer | Developer | Implement software features or bug fixes within allowed files and pass simple functional checks. | orchestrator, product, architect, designer | reviewer, qa, security, performance | scoped writes, commands allowed | gpt-6.2-sol · high · fast | start_role seat developer; specialties: seat developer/<frontend or backend> |
-| reviewer | Reviewer | Independently audit code diffs for correctness, architecture compliance, and risk, returning plain-language findings. | architect, developer, frontend, backend, gameplay, engine-tools | orchestrator | read-only, commands allowed | opus · high | start_role seat reviewer |
-| qa | QA Tester | Run complete regression, guards, edge-case, multi-env, and real-data checks with a plain-language test report. | designer, developer, frontend, backend, devops, performance | orchestrator | read-only, commands allowed | sonnet · high | start_role seat qa |
+| Seat | Role | Summary | Permissions | Model | Launch |
+| --- | --- | --- | --- | --- | --- |
+| orchestrator | Orchestrator | Plan and dispatch team roles to fulfill the owner's goal, integrate results, and deliver verified reports. | full access | opus · high | this session |
+| product | Product | Turn owner goals into unambiguous software requirements, scope boundaries, and testable acceptance criteria. | read-only | opus · high | start_role seat product |
+| architect | Architect | Define module boundaries, data models, technical choices, and shared interface contracts for parallel builds. | read-only | opus · high | start_role seat architect |
+| designer | Designer | Produce clear UI layout, interaction states, visual specs, and accessibility rules for implementation and QA. | read-only | sonnet · high | start_role seat designer |
+| developer | Developer | Implement software features or bug fixes within allowed files and pass simple functional checks. | scoped writes | gpt-6.2-sol · high · fast | start_role seat developer; specialties: seat developer/<frontend or backend> |
+| reviewer | Reviewer | Independently audit code diffs for correctness, architecture compliance, and risk, returning plain-language findings. | read-only | opus · high | start_role seat reviewer |
+| qa | QA Tester | Run complete regression, guards, edge-case, multi-env, and real-data checks with a plain-language test report. | read-only | sonnet · high | start_role seat qa |
 <!-- /agentrix:team -->
 
 - Start each role through `start_role` to deliver its task card and apply its permissions.
@@ -71,20 +71,20 @@ These roles are not on this project's team and have no model settings. The owner
 it then moves into the team table with its own model. When one would clearly help a task, say so.
 
 <!-- agentrix:library -->
-| Seat | Role | Objective | Upstream | Downstream | Tool permissions |
-| --- | --- | --- | --- | --- | --- |
-| devops | DevOps | Maintain build, packaging, CI/CD, environment, and rollback scripts and verify artifact generation. | architect, engine-tools | qa, security | scoped writes, commands allowed |
-| security | Security | Independently audit permissions, untrusted inputs, secrets, and dependencies with a plain-language security report. | developer, backend, devops | orchestrator | read-only, commands allowed |
-| frontend | Frontend | Implement scoped UI components, interaction state, styling, and accessibility behavior with simple functional checks. | product, designer, backend | reviewer, qa | scoped writes, commands allowed |
-| backend | Backend | Implement scoped APIs, services, schema migrations, and integrations, verified by simple functional checks. | architect | frontend, gameplay, reviewer, qa, security, performance | scoped writes, commands allowed |
-| performance | Performance | Profile measurable CPU, GPU, memory, GC, or startup bottlenecks and deliver benchmarked optimizations. | developer, backend, gameplay, tech-art | qa, game-qa | scoped writes, commands allowed |
-| game-designer | Game Design | Design core game loops, mechanics, system rules, numerical balance models, and playable acceptance criteria. | orchestrator | architect, designer, gameplay, tech-art, level-content, game-qa | read-only, commands disabled |
-| gameplay | Gameplay Dev | Implement real-time gameplay mechanics, controls, AI, and state logic within scope and pass simple functional checks. | orchestrator, game-designer, architect, engine-tools, backend | level-content, reviewer, game-qa, performance | scoped writes, commands allowed |
-| engine-tools | Engine Tools | Build engine runtime foundations, editor tools, asset validation pipelines, and build scripts with simple checks. | architect | gameplay, tech-art, level-content, reviewer, game-qa, devops | scoped writes, commands allowed |
-| game-qa | Game QA | Run complete game test suites, asset-ref/build/budget guards, and progression checks with a plain-language report. | game-designer, gameplay, engine-tools, tech-art, level-content, performance | orchestrator | read-only, commands allowed |
-| tech-art | Tech Art | Implement shaders, materials, rendering setup, VFX, and animation integration within visual and frame budgets. | game-designer, designer, engine-tools | level-content, game-qa, performance | scoped writes, commands allowed |
-| level-content | Level Design | Assemble levels, encounters, quests, and tuning data tables using existing systems and pass schema/ref checks. | game-designer, gameplay, engine-tools, tech-art | game-qa | scoped writes, commands allowed |
-| concept-art | Concept Artist | Generate high-craft concept art, product/UI visual explorations, scenes, mood boards, and style variants via Codex image generation, inspecting outputs before handback. | orchestrator, product, designer, game-designer | designer, frontend, tech-art | read-only, commands disabled |
+| Seat | Role | Summary | Permissions |
+| --- | --- | --- | --- |
+| devops | DevOps | Maintain build, packaging, CI/CD, environment, and rollback scripts and verify artifact generation. | scoped writes |
+| security | Security | Independently audit permissions, untrusted inputs, secrets, and dependencies with a plain-language security report. | read-only |
+| frontend | Frontend | Implement scoped UI components, interaction state, styling, and accessibility behavior with simple functional checks. | scoped writes |
+| backend | Backend | Implement scoped APIs, services, schema migrations, and integrations, verified by simple functional checks. | scoped writes |
+| performance | Performance | Profile measurable CPU, GPU, memory, GC, or startup bottlenecks and deliver benchmarked optimizations. | scoped writes |
+| game-designer | Game Design | Design core game loops, mechanics, system rules, numerical balance models, and playable acceptance criteria. | read-only |
+| gameplay | Gameplay Dev | Implement real-time gameplay mechanics, controls, AI, and state logic within scope and pass simple functional checks. | scoped writes |
+| engine-tools | Engine Tools | Build engine runtime foundations, editor tools, asset validation pipelines, and build scripts with simple checks. | scoped writes |
+| game-qa | Game QA | Run complete game test suites, asset-ref/build/budget guards, and progression checks with a plain-language report. | read-only |
+| tech-art | Tech Art | Implement shaders, materials, rendering setup, VFX, and animation integration within visual and frame budgets. | scoped writes |
+| level-content | Level Design | Assemble levels, encounters, quests, and tuning data tables using existing systems and pass schema/ref checks. | scoped writes |
+| concept-art | Concept Artist | Generate high-craft concept art, product/UI visual explorations, scenes, mood boards, and style variants via Codex image generation, inspecting outputs before handback. | read-only |
 <!-- /agentrix:library -->
 
 ### Seats and model settings
@@ -141,7 +141,7 @@ Seven tools call the team; they are yours alone, and a role cannot call them.
 | Tool | What it does |
 | --- | --- |
 | `suggest_scope` | Suggests editable file globs, direct tests, conflicts and warnings from a task's title and brief before dispatch; pass the confirmed scope explicitly in `start_role`'s `allow`. |
-| `start_role` | Starts a role in the background and returns its run id after launch is confirmed. Give `seat` (from the team table, or `developer/<specialty>`), a one-line `title` and the `brief`. The seat forces read-only access when its definition requires it. Give a writable role the editable file globs in `allow`. Use `cwd` for an existing worktree. |
+| `start_role` | Starts a role in the background and returns its run id after launch is confirmed. Give `seat` (from the team table, or `developer/<specialty>`), a one-line `title` and the `brief`. The seat forces read-only access when its definition requires it. Give a writable role the editable file globs in `allow`; for a role with full project writes, `**` allows every project file. Use `cwd` for an existing worktree. |
 | `roles_status` | Shows running roles and recent endings, with counts for older and omitted endings. Locally, repeated calls with the same status return `advice` to end the turn. |
 | `wait_roles` | Shows the selected roles on an ending, lost receipt, owner wait, or timeout. `ids` defaults to all running roles. Locally, `seconds` defaults to 0 and the wait is capped at 15 seconds. On SSH, it defaults to 240 and allows up to 540. |
 | `answer_role` | Answers a question or plan menu using the menu id from `wait_roles` or `roles_status` and a listed option. It cannot answer permission requests. |
@@ -168,7 +168,7 @@ Seven tools call the team; they are yours alone, and a role cannot call them.
   stay in scope (no file changes for a read-only role), no commit or push, no other workers, no GUI smoke tests or
   clipboard, only the tests the task touches, what to report, and the brief's language. Do not repeat any of these;
   state only an exception the task needs.
-- Roles with command access may run commands and tests within their task scope. Read-only roles leave project files
+- Roles may run commands and tests within their task scope. Read-only roles leave project files
   untouched. Roles must never commit, push or run `git reset --hard`.
 - Ask implementation roles for simple functional checks only. Assign comprehensive testing separately to a testing role.
   Use QA Tester for software and Game QA for games. They run regressions, guards, and multi-environment checks,

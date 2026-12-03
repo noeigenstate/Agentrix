@@ -10,11 +10,10 @@ The team chart marks a role Agentrix no longer ships as 已下线, with the role
 - `src/features/agents/SeatsHost.tsx`
 - `src/features/agents/RoutingKeyCard.tsx`
 - `src/features/agents/RoleEditor.tsx`
-- `src/features/agents/role-definition.ts` (the editor's checks and preview of a role's definition)
-- `src/features/agents/role-template.ts` (the Markdown template and its reader for 复制模板 / 粘贴角色)
-- `src/features/agents/RoleTemplateBar.tsx` (the two buttons and the paste box)
+- `src/features/agents/role-definition.ts` (the editor's description check, the three access tiers' words and the shared rules it shows)
 - `src/features/agents/RoutingReview.tsx`
 - `src/features/agents/role-rules.d.ts`
+- `src/features/agents/routing/role-definition-rules.d.ts` (types for the shared role-definition rules the editor imports)
 - `src/shared/routing-role-icons.ts` (each role's mark, also drawn on the Agent tab's role groups)
 
 ## Interface
@@ -31,6 +30,7 @@ The team chart marks a role Agentrix no longer ships as 已下线, with the role
 - `src/features/native-session/native-bridge.ts` (remote model catalog)
 - `electron/features/routing/seat-rules.mjs` (shared seat validation and model rules)
 - `electron/features/routing/role-rules.mjs` (shared role validation, locks and ID generation)
+- `electron/features/routing/role-definition.mjs` (the description limit, the access tiers and main's definition check)
 - `src/features/agents/AgentBrandIcon.ts` (provider marks) and `src/features/agents/subagent-splits.ts` (the `CallRow` type)
 - `src/shared/*routing*.ts` (routing commands and automatic lead-switch notices)
 - `src/features/workspace/useProjectReorder.ts` (the shared drag-to-reorder hook)
@@ -43,7 +43,7 @@ The team chart marks a role Agentrix no longer ships as 已下线, with the role
 - Confirmation shows full project text and main’s allowed actions — test: `tests/routing-review-ui.test.cjs` › "routing review shows every change, flag and custom text as plain text"
 - Cards after the lead reorder by drag and by the role menu; the order is saved — test: `tests/seats-ui.test.cjs` › "team cards reorder by drag and by the role menu, and the order is saved"
 - The key follows accepted roles and shows the lead the conversation runs now — test: `tests/seats-ui.test.cjs` › "the routing key refreshes accepted roles and shows the lead the conversation runs now"
-- The role editor reads in the owner's template order (mission and position, strict boundaries, workflow, output contract, then tools and exit) and so does its preview; a role pasted from the template fills the form and keeps only this team's members as peers; main validates again on save — the owner reads one shape everywhere — test: `tests/role-definition-ui.test.cjs` › "a new role shows the owner’s template sections in order, a how-to line on every field, then model and switches, the hidden ID and the preview"; test: `tests/role-definition-ui.test.cjs` › "a role pasted from the template fills the form, keeps only members of this team as peers, and a built-in role offers no paste"
+- The role editor shows only a name, one required description, the three access tiers and the folded shared rules, then run settings; save is pressable only with a name and a description (and a change, for a saved role) and says why not; main validates again on save — test: `tests/role-definition-ui.test.cjs` › "a new role shows the copy choice, name, one description, the three access tiers, the rules line and run settings, nothing else"; test: `tests/role-definition-ui.test.cjs` › "save is pressable only with a name and a description, and the line beside it says what is missing"
 
 ## Not ours
 - Validating seat choices and role rules — Model routing backend.

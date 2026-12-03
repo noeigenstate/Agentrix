@@ -8,21 +8,19 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
 const { briefOf, argumentsOf, commandOf } = require('../integration/dispatch.cjs');
-const { createRoleTools } = require('../integration/role-tools.cjs');
-const { roleDefinitionText, roleCardKey, REPORT_RULE, REPORT_RULES_SECTION } = require('../electron/features/agents/role-definition.cjs');
+const { queryOptions } = require('../electron/features/claude-sdk/query.cjs');
+const { roleDefinitionText, roleCardKey, permissionWords, REPORT_RULE, REPORT_RULES_SECTION } = require('../electron/features/agents/role-definition.cjs');
 const { readRouting, writeRouting } = require('../electron/features/routing/project-routing.cjs');
-const { workerRefusal, workerToolArgs } = require('../electron/features/cli-adapters/workers.cjs');
-const { createPolicy, workerTools } = require('../electron/features/claude-sdk/policy.cjs');
+const { workerRefusal, workerToolArgs, readOnlyNotice } = require('../electron/features/cli-adapters/workers.cjs');
+const {
+  ROLE_DEFINITION_LIMITS, normalizeLegacyRoleDefinition, mergeLegacyRoleDefinition, normalizeRoleDefinition,
+} = require('../electron/features/routing/role-definition.mjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 
 const text = readFileSync(require.resolve('../resources/routing/model-routing.md'), 'utf8');
 const entry = { ...guideMetadata(text, 'model-routing'), text };
 const defaults = Object.fromEntries(entry.seats.map(id => [id, { model: 'gpt-5.4', effort: 'high' }]));
-const definition = {
-  objective: '  Verify the component  ', upstream: ['owner'], downstream: ['reviewer'],
-  doNot: ['Do not edit files'], inputs: [], workflow: ['Read the component'], output: '## Findings\n## Evidence',
-  tools: { write: 'none', commands: false }, doneWhen: 'Evidence is recorded', escalateWhen: ['Evidence is missing'],
-};
+const definition = { description: '  Verify the component\nRead the component and report evidence.  ', access: 'read' };
 const custom = overrides => ({ roles: { 'x-audit': { name: 'Code Audit', definition, ...overrides } } });
 function temporary(t) {
   const cwd = mkdtempSync(path.join(tmpdir(), 'agentrix-role-definition-'));
@@ -34,18 +32,33 @@ test('a standalone custom role preserves its definition and derives classificati
   const { config } = cleanConfig(custom({ fresh: true }), entry);
   const team = resolveTeam(entry, config, defaults);
   const row = team.roles.find(role => role.id === 'x-audit');
-  assert.equal(row.definition.objective, 'Verify the component');
+  assert.equal(row.definition.description, 'Verify the component\nRead the component and report evidence.');
+  assert.equal(row.definition.access, 'read');
   assert.equal(row.kind, 'reviewer');
   assert.equal(team.effective['x-audit'].model, defaults.orchestrator.model);
   assert.deepEqual(compactConfig(entry, config).roles['x-audit'].definition, row.definition);
-  assert.ok([...entry.seats, ...entry.library].every(id => team.roles.find(role => role.id === id).definition.workflow.length >= 3));
+  assert.ok([...entry.seats, ...entry.library].every(id => team.roles.find(role => role.id === id).definition.description.length > 0));
+
+  for (const access of ['scoped', 'all']) {
+    const writable = resolveTeam(entry, cleanConfig(custom({ definition: { description: 'Write code.', access } }), entry).config, defaults);
+    assert.equal(writable.roles.find(role => role.id === 'x-audit').kind, 'author');
+  }
 });
 
-test('field-specific errors identify invalid definition values and references', () => {
-  for (const [field, value, path] of [['objective', ' ', 'objective'], ['upstream', ['x-missing'], 'upstream'],
-    ['workflow', [], 'workflow'], ['tools', { write: 'all', commands: false }, 'tools.write']]) {
-    assert.throws(() => cleanConfig(custom({ definition: { ...definition, [field]: value } }), entry),
-      { code: 'role-definition', role: 'x-audit', field: 'definition.' + path });
+test('field-specific errors identify invalid definition values and reject legacy shape on save', () => {
+  const [, max] = ROLE_DEFINITION_LIMITS.description;
+  assert.equal(max, 4000);
+  for (const [candidate, field] of [
+    [{ description: '   ', access: 'read' }, 'description'],
+    [{ description: 'x'.repeat(4001), access: 'read' }, 'description'],
+    [{ description: 'bad\x00char', access: 'read' }, 'description'],
+    [{ description: 'valid', access: 'admin' }, 'access'],
+    [{ description: 'valid', access: 'read', extra: true }, ''],
+    [{ objective: 'Old shape', upstream: [], downstream: [], doNot: ['No'], inputs: [], workflow: ['Go'], output: 'Out',
+      tools: { write: 'none', commands: false }, doneWhen: 'Done', escalateWhen: ['Stop'] }, ''],
+  ]) {
+    assert.throws(() => cleanConfig(custom({ definition: candidate }), entry),
+      { code: 'role-definition', role: 'x-audit', field: field ? 'definition.' + field : 'definition' });
   }
 });
 
@@ -53,87 +66,58 @@ test('legacy roles keep their copy-source model and carry original duty and outp
   const { config } = cleanConfig(custom({ definition: undefined, from: 'developer', duty: 'Inspect sources', outputs: 'Review notes' }), entry, undefined, { stored: true });
   const team = resolveTeam(entry, config, { ...defaults, developer: { model: 'sonnet', effort: 'high' } });
   const row = team.roles.find(role => role.id === 'x-audit');
-  assert.equal(row.definition.objective, 'Inspect sources');
-  assert.match(row.definition.output, /Review notes/);
+  assert.equal(row.definition.description.split('\n')[0], 'Inspect sources');
+  assert.match(row.definition.description, /Review notes/);
+  assert.equal(row.definition.access, 'scoped');
   assert.equal(team.effective['x-audit'].model, 'sonnet');
   assert.equal(compactConfig(entry, config).roles['x-audit'].duty, undefined);
 });
 
-test('the guide renders role goals, relationships and permissions without losing the route', () => {
+test('the guide renders role summary and permissions without losing the route', () => {
   const { config } = cleanConfig(custom(), entry);
   const team = resolveTeam(entry, config, defaults);
   const guide = renderRoutingGuide(text, { roles: team.roles.filter(role => role.enabled), map: team.effective,
     leadAgent: 'codex', installed: { codex: true }, catalog: [] });
-  assert.match(guide, /\| x-audit \| Code Audit.*Verify the component.*owner.*reviewer.*read-only.*commands disabled.*start_role seat x-audit/);
-  for (const version of [text, guide]) assert.match(version, /^\| orchestrator \| .+ \| full access, commands allowed \|/m);
+  assert.match(guide, /\| x-audit \| Code Audit \(project role\) \| Verify the component \| read-only \|.*start_role seat x-audit/);
+  for (const version of [text, guide]) assert.match(version, /^\| orchestrator \| .+ \| full access \|/m);
   assert.doesNotMatch(text.split('\n')[2], /researcher|DevOps|security/i);
 });
 
-test('dispatch pins restrictions from the accepted seat before checking the writable scope', t => {
+test('dispatch pins restrictions from the accepted seat and hands description plus common rules to the role', t => {
   const cwd = temporary(t), cardText = roleDefinitionText({ name: 'Code Audit', definition });
   const card = roleCardKey(cardText);
   writeFileSync(path.join(cwd, card + '.md'), cardText);
   const options = argumentsOf(['codex', '--seat', 'x-audit', '--role', 'exec', '--title', 'Audit', '--cwd', cwd,
     '--small', '--allow', 'src/**', '--out', 'out', '--brief', 'task', '--resume', 'old-session'], {},
-  { orchestrator: { roleDir: cwd }, 'x-audit': { model: 'gpt-5.4', effort: 'high', tools: definition.tools, card, fresh: true } });
+  { orchestrator: { roleDir: cwd }, 'x-audit': { model: 'gpt-5.4', effort: 'high', access: 'read', card, fresh: true } });
   assert.equal(options.readOnly, true);
-  assert.equal(options.commands, false);
   assert.deepEqual(options.allow, []);
   assert.equal(options.resume, undefined);
   assert.deepEqual(commandOf(options), ['-c', 'features.multi_agent=false', 'app-server', '--listen', 'stdio://']);
-  assert.equal(workerRefusal(options, { operation: 'command', command: 'pwd' }), 'commands_disabled');
-  const args = workerToolArgs(true, 'win32', undefined, undefined, false);
-  assert.equal(args[args.indexOf('--disallowedTools') + 1].split(',').filter(tool => ['Bash', 'PowerShell'].includes(tool)).length, 2);
+  assert.equal(workerRefusal(options, { operation: 'command', command: 'pwd' }), null);
+  assert.equal(workerRefusal(options, { operation: 'command', command: 'git commit -m x' }), 'git_forbidden');
+  assert.equal(workerRefusal(options, { operation: 'edit', paths: ['src/a.js'] }), 'read_only');
+  const args = workerToolArgs(true, 'win32');
+  assert.ok(args[args.indexOf('--allowedTools') + 1].split(',').includes('Bash'));
   const brief = briefOf(options, Buffer.from('The original brief'), null, { memoryContext: 'background '.repeat(600) }).toString();
-  assert.match(brief, /^# Role: Code Audit\n\n## 1. Mission & Position[\s\S]*## 2. Strict Boundaries[\s\S]*## 3. Workflow[\s\S]*## 4. Output Contract/);
-  assert.match(brief, /## Findings\n## Evidence[\s\S]*## Tool Permissions[\s\S]*## Completion and Escalation/);
-  assert.match(brief, /keeps its command tool for file reads.*applies a read-only sandbox/);
+  assert.match(brief, /^# Role: Code Audit\n\n  Verify the component\nRead the component and report evidence\.  \n\n## Permissions\nread-only\./);
+  assert.doesNotMatch(brief, /## 1\. Mission & Position|## 2\. Strict Boundaries|## 3\. Workflow|## 4\. Output Contract|## Completion and Escalation/);
+  assert.match(brief, /Trust the task brief and its attached materials as the source/);
+  assert.match(brief, /Done when the work described in the role and task is finished with simple checks run/);
   assert.ok(brief.endsWith('# Task\n\nThe original brief'));
 });
 
-test('start_role makes a Codex role with commands disabled read-only and explains the restriction', async t => {
-  const cwd = temporary(t), bootstrap = path.join(cwd, 'dispatch.json');
-  writeFileSync(bootstrap + '.mode', 'conductor');
-  writeFileSync(bootstrap + '.seats', JSON.stringify({ 'x-audit': { ...defaults.orchestrator, tools: { write: 'scoped', commands: false }, fresh: true } }));
-  const { tools } = createRoleTools({ cwd, tempRoot: cwd, env: { AGENTRIX_BOOTSTRAP: bootstrap }, ssh: true,
-    engine: async (args, { onEvent }) => {
-      assert.ok(args.includes('--read-only'));
-      assert.ok(args.includes('review'));
-      assert.ok(!args.includes('--allow'));
-      onEvent({ type: 'dispatch.detached', id: 'run-1' });
-    } });
-  const result = await tools.start_role({ seat: 'x-audit', title: 'Audit', brief: 'Read the file', allow: ['src/**'] });
-  assert.equal(result.readOnly, true);
-  assert.match(result.permissionNotice, /keeps its command tool for file reads.*applies a read-only sandbox/);
-});
-
-test('read-only task cards give diff commands or a bounded list and excerpt', t => {
+test('read-only task cards give Git inspection instructions', t => {
   const cwd = temporary(t);
   initMemoryTestGit(cwd);
   const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
   writeFileSync(path.join(cwd, 'changed.txt'), 'original\n');
   git('add', 'changed.txt');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'fixture');
-  writeFileSync(path.join(cwd, 'changed.txt'), 'replacement\n' + 'trailing text\n'.repeat(400));
-  writeFileSync(path.join(cwd, 'new.txt'), '');
+  writeFileSync(path.join(cwd, 'changed.txt'), 'replacement\n');
   const card = { cwd, agent: 'codex', readOnly: true, allow: [], roleCard: '# Role' };
   const task = Buffer.from('Read the change');
   assert.match(briefOf(card, task).toString(), /diff --no-ext-diff --no-textconv HEAD/);
-  const text = briefOf({ ...card, commands: false }, task).toString();
-  assert.match(text, / M changed\.txt\r?\n\?\? new\.txt/);
-  assert.match(text, /-original\r?\n\+replacement/);
-  const excerpt = text.split('# Tracked changes (bounded excerpts)\n\n')[1].split('\n\n# ')[0];
-  assert.ok(Buffer.byteLength(excerpt) < 2100);
-  assert.match(excerpt, /truncated/);
-});
-
-test('the SDK role tool policy removes shell access and rejects a command request even on a writable assignment', t => {
-  const cwd = temporary(t);
-  const policy = createPolicy({ cwd, allow: ['src/**'], owner: 'dispatch', commands: false });
-  assert.ok(!workerTools(false, false).includes('Bash'));
-  for (const name of ['Bash', 'PowerShell']) {
-    assert.equal(policy(name, { command: 'pwd' }).reasonCode, 'commands_disabled');
-  }
 });
 
 test('reading a legacy routing file preserves its bytes and a save stores the normalized definition', t => {
@@ -147,7 +131,7 @@ test('reading a legacy routing file preserves its bytes and a save stores the no
   writeFileSync(file, previous);
   const before = readRouting(cwd, entry, [], defaults);
   assert.equal(before.error, undefined);
-  assert.equal(before.config.roles['x-audit'].definition.objective, 'Inspect');
+  assert.equal(before.config.roles['x-audit'].definition.description.split('\n')[0], 'Inspect');
   assert.equal(readFileSync(file, 'utf8'), previous);
   const config = compactConfig(entry, cleanConfig(custom(), entry).config);
   assert.equal(writeRouting(cwd, config, before.digest, [entry, [], defaults], () => () => {}).ok, true);
@@ -158,10 +142,10 @@ test('orchestrator uses the single report rule and default roles omit file lists
   const factory = require('../electron/features/routing/role-defaults.json');
   const retired = require('../electron/features/routing/retired-roles.json');
   const { factoryDefinition } = require('../electron/features/routing/role-defaults.cjs');
-  assert.equal(factory.orchestrator.zh.output, REPORT_RULE.zh);
-  assert.equal(factory.orchestrator.en.output, REPORT_RULE.en);
-  assert.equal(factoryDefinition(entry, 'orchestrator', 'zh').output, REPORT_RULE.zh);
-  assert.equal(factoryDefinition(entry, 'orchestrator', 'en').output, REPORT_RULE.en);
+  assert.ok(factory.orchestrator.zh.description.includes(REPORT_RULE.zh));
+  assert.ok(factory.orchestrator.en.description.includes(REPORT_RULE.en));
+  assert.ok(factoryDefinition(entry, 'orchestrator', 'zh').description.includes(REPORT_RULE.zh));
+  assert.ok(factoryDefinition(entry, 'orchestrator', 'en').description.includes(REPORT_RULE.en));
   assert.ok([...REPORT_RULE.zh].length <= 600 && [...REPORT_RULE.en].length <= 600, 'unified report rules stay within the 600-char limit');
   assert.match(REPORT_RULE.zh, /言简意赅.*短要点.*只讲关键信息.*不讲技术细节/s);
   assert.match(REPORT_RULE.en, /concisely.*short bullets.*key info only.*no technical details.*finish_role\.findings/is);
@@ -176,54 +160,49 @@ test('orchestrator uses the single report rule and default roles omit file lists
     '## 实现摘要', '## 玩法实现摘要', '## 引擎与工具变更', '## 技术美术改动摘要', '## 关卡与内容改动',
   ].join('|'), 'i');
   const jargon = /边界|契约|不变量|接口|\b(?:boundar(?:y|ies)|contracts?|invariants?|interfaces?)\b/i;
+  const outputLine = desc => {
+    const match = /^(?:交出：|Output: )(.+)$/m.exec(desc);
+    return match ? match[1] : desc;
+  };
   const nonOrchestrator = [
     ...Object.entries(factory).filter(([id]) => id !== 'orchestrator'),
     ...Object.entries(retired).map(([id, item]) => [id, item.definition]),
   ];
   for (const [id, locales] of nonOrchestrator) for (const lang of ['zh', 'en']) {
-    const def = locales[lang];
-    assert.doesNotMatch(def.output, /^## /m, `${id}.${lang} output must not use boilerplate headings`);
-    assert.doesNotMatch(def.output, pathTemplate, `${id}.${lang} output must not contain path templates or file lists`);
-    assert.doesNotMatch(def.output, jargon, `${id}.${lang} output must not contain reporting jargon`);
+    const out = outputLine(locales[lang].description);
+    assert.doesNotMatch(out, /^## /m, `${id}.${lang} output must not use boilerplate headings`);
+    assert.doesNotMatch(out, pathTemplate, `${id}.${lang} output must not contain path templates or file lists`);
+    assert.doesNotMatch(out, jargon, `${id}.${lang} output must not contain reporting jargon`);
     if (id !== 'concept-art') {
-      assert.doesNotMatch(def.output, /文件路径|file paths?/i, `${id}.${lang} output must not ask for file paths`);
+      assert.doesNotMatch(out, /文件路径|file paths?/i, `${id}.${lang} output must not ask for file paths`);
     }
   }
   for (const id of ['qa', 'reviewer', 'security', 'game-qa', 'custom-fallback']) {
-    const fallback = factoryDefinition({ seats: [], roles: [] }, id, 'en');
-    assert.doesNotMatch(fallback.output, /^## /m, `${id} fallback output must not use headings`);
-    assert.doesNotMatch(fallback.output, pathTemplate, `${id} fallback output must not contain path templates`);
-    assert.doesNotMatch(fallback.output, jargon, `${id} fallback output must not contain jargon`);
+    const fallback = outputLine(factoryDefinition({ seats: [], roles: [] }, id, 'en').description);
+    assert.doesNotMatch(fallback, /^## /m, `${id} fallback must not use headings`);
+    assert.doesNotMatch(fallback, pathTemplate, `${id} fallback must not contain path templates`);
+    assert.doesNotMatch(fallback, jargon, `${id} fallback must not contain jargon`);
   }
-  assert.match(factory.orchestrator.zh.workflow[1], /在群里直接 @角色 简短交代任务/);
-  assert.doesNotMatch(factory.orchestrator.zh.workflow[1], /先用一两句话向主人说明分工/);
-  assert.match(factory.orchestrator.en.workflow[1], /@role briefly in the room/i);
-  assert.doesNotMatch(factory.orchestrator.en.workflow[1], /Brief the owner briefly/i);
+  assert.match(factory.orchestrator.zh.description, /在群里直接 @角色 简短交代任务/);
+  assert.doesNotMatch(factory.orchestrator.zh.description, /先用一两句话向主人说明分工/);
+  assert.match(factory.orchestrator.en.description, /@role briefly in the room/i);
+  assert.doesNotMatch(factory.orchestrator.en.description, /Brief the owner briefly/i);
   for (const lang of ['zh', 'en']) {
     const def = factory['concept-art'][lang];
-    assert.deepEqual(def.tools, { write: 'none', commands: false });
-    assert.match([...def.workflow, def.doneWhen].join('\n'), /Codex/i, `concept-art.${lang} must target Codex image gen`);
-    assert.match([...def.workflow, def.doneWhen].join('\n'), /肉眼|inspect/i, `concept-art.${lang} must inspect generated outputs`);
-    assert.match(def.output, /本机预览路径|local image paths/i, `concept-art.${lang} output must attach local preview paths`);
+    assert.equal(def.access, 'read');
+    assert.match(def.description, /Codex/i, `concept-art.${lang} must target Codex image gen`);
+    assert.match(def.description, /肉眼|inspect/i, `concept-art.${lang} must inspect generated outputs`);
+    assert.match(def.description, /本机预览路径|local image paths/i, `concept-art.${lang} must attach local preview paths`);
   }
 });
 
-test('every role kind, CLI, and brief size carries the single unified reporting rule overriding role output formats', t => {
+test('every role kind, CLI, and brief size carries the single unified reporting rule and shared rules', t => {
   const cwd = temporary(t);
   const factory = require('../electron/features/routing/role-defaults.json');
-  const legacySaved = {
-    ...factory.architect.zh,
-    output: '## 模块边界与文件归属\n- <角色>：<负责路径>\n## 接口与数据契约\n- JSON',
-  };
-  const customJson = {
-    ...definition,
-    output: 'Output strict JSON with file paths:\n```json\n{"files":[]}\n```',
-  };
   const cards = [
     ['builtin-architect', roleDefinitionText({ name: '架构师', definition: factory.architect.zh })],
     ['library-backend', roleDefinitionText({ name: '后端', definition: factory.backend.zh })],
-    ['custom-json', roleDefinitionText({ name: '自定义审计', definition: customJson })],
-    ['legacy-saved', roleDefinitionText({ name: '架构师', definition: legacySaved })],
+    ['custom-all', roleDefinitionText({ name: '全能改', definition: { description: '负责改项目内任意文件。', access: 'all' } })],
     ['no-role-card', ''],
   ];
   for (const [label, roleCard] of cards) {
@@ -232,10 +211,8 @@ test('every role kind, CLI, and brief size carries the single unified reporting 
         const rendered = briefOf({ cwd, agent, readOnly: true, allow: [], small, ...(roleCard && { roleCard }) }, Buffer.from('检查功能。')).toString('utf8');
         assert.ok(rendered.includes(REPORT_RULES_SECTION), `${label}/${agent}/small=${small} must include the unified reporting rules`);
         assert.equal(rendered.split(REPORT_RULES_SECTION).length, 2, `${label}/${agent}/small=${small} must include the rule exactly once`);
-        if (roleCard) {
-          assert.match(rendered, /Follow the Reporting rules below first; they override anything here\./,
-            `${label}/${agent} must mark Reporting rules as overriding the role output contract`);
-        }
+        assert.match(rendered, /Trust the task brief and its attached materials as the source/);
+        assert.match(rendered, /Done when the work described in the role and task is finished/);
       }
     }
   }
@@ -254,21 +231,163 @@ test('no default or retired role requires JSON in its reply body and verificatio
   ].join('|'), 'i');
   const allRoles = [...Object.entries(factory), ...Object.entries(retired).map(([roleId, item]) => [roleId, item.definition])];
   for (const [id, locales] of allRoles) for (const lang of ['zh', 'en']) {
-    const def = locales[lang];
-    const combined = [def.objective, ...def.workflow, def.output, def.doneWhen].join('\n');
-    assert.doesNotMatch(combined, jsonContract, `${id}.${lang} must not require JSON in the reply body`);
+    assert.doesNotMatch(locales[lang].description, jsonContract, `${id}.${lang} must not require JSON in the reply body`);
   }
   for (const id of [...verificationRoles, 'custom-fallback']) {
     const fallback = factoryDefinition({ seats: [], roles: [] }, id, 'en');
-    const combined = [fallback.objective, ...fallback.workflow, fallback.output, fallback.doneWhen].join('\n');
-    assert.doesNotMatch(combined, jsonContract, `${id} fallback definition must not require JSON in the reply body`);
+    assert.doesNotMatch(fallback.description, jsonContract, `${id} fallback definition must not require JSON in the reply body`);
   }
   for (const id of verificationRoles) {
-    assert.match(factory[id].zh.output, /通过.*不通过/, `${id}.zh must lead with a pass/fail verdict`);
-    assert.match(factory[id].zh.output, /哪个角色|负责角色/, `${id}.zh must name the responsible role for defects`);
-    assert.match(factory[id].zh.output, /交回工具/, `${id}.zh must direct technical details to finish_role fields`);
-    assert.match(factory[id].en.output, /Pass.*Fail/, `${id}.en must lead with a pass/fail verdict`);
-    assert.match(factory[id].en.output, /responsible role/i, `${id}.en must name the responsible role for defects`);
-    assert.match(factory[id].en.output, /finish_role/, `${id}.en must direct technical details to finish_role fields`);
+    assert.match(factory[id].zh.description, /通过.*不通过/, `${id}.zh must lead with a pass/fail verdict`);
+    assert.match(factory[id].zh.description, /哪个角色|负责角色/, `${id}.zh must name the responsible role for defects`);
+    assert.match(factory[id].zh.description, /交回工具/, `${id}.zh must direct technical details to finish_role fields`);
+    assert.match(factory[id].en.description, /Pass.*Fail/, `${id}.en must lead with a pass/fail verdict`);
+    assert.match(factory[id].en.description, /responsible role/i, `${id}.en must name the responsible role for defects`);
+    assert.match(factory[id].en.description, /finish_role/, `${id}.en must direct technical details to finish_role fields`);
   }
+});
+
+function writeCard(cwd, name, definition) {
+  const cardText = roleDefinitionText({ name, definition });
+  const card = roleCardKey(cardText);
+  writeFileSync(path.join(cwd, card + '.md'), cardText);
+  return card;
+}
+
+test('legacy merge preserves wording in original order, skips empty sections, and appends command note when off', () => {
+  const zhLegacy = {
+    objective: '根据后端接口代码整理并更新接口文档，保证文档与代码一致。',
+    upstream: ['backend'], downstream: ['orchestrator'],
+    inputs: ['派发时给的任务卡', '后端接口源码'],
+    doNot: ['不修改接口代码', '不编造代码里没有的字段'],
+    workflow: ['读接口源码和现有文档', '逐个接口核对参数和返回', '更新文档并标出改动处'],
+    output: '列出更新了哪些接口文档、每处改了什么、还有哪些没核对上。',
+    tools: { write: 'scoped', commands: false },
+    doneWhen: '改动涉及的接口文档全部与代码一致并交回清单。',
+    escalateWhen: ['接口代码和注释说法冲突', '需要改文档目录以外的文件'],
+  };
+  const { config } = cleanConfig({ roles: { 'x-docs': { name: '接口文档', definition: zhLegacy } } }, entry, undefined, { stored: true });
+  const merged = config.roles['x-docs'].definition;
+  assert.equal(merged.access, 'scoped');
+  assert.equal(merged.description, [
+    '根据后端接口代码整理并更新接口文档，保证文档与代码一致。',
+    '',
+    '协作：从后端接活，结果交给总指挥。',
+    '只以这些材料为准：',
+    '- 派发时给的任务卡',
+    '- 后端接口源码',
+    '不要做：',
+    '- 不修改接口代码',
+    '- 不编造代码里没有的字段',
+    '做法：',
+    '1. 读接口源码和现有文档',
+    '2. 逐个接口核对参数和返回',
+    '3. 更新文档并标出改动处',
+    '交出：列出更新了哪些接口文档、每处改了什么、还有哪些没核对上。',
+    '做完的标准：改动涉及的接口文档全部与代码一致并交回清单。',
+    '遇到这些情况先停下来上报：',
+    '- 接口代码和注释说法冲突',
+    '- 需要改文档目录以外的文件',
+    '不要运行命令。',
+  ].join('\n'));
+
+  const enSparse = {
+    objective: 'Audit release notes.',
+    upstream: [], downstream: ['owner'],
+    inputs: [],
+    doNot: ['Do not edit code'],
+    workflow: ['Read changelog'],
+    output: 'Plain summary.',
+    tools: { write: 'none', commands: true },
+    doneWhen: 'Checked.',
+    escalateWhen: [],
+  };
+  const { legacy } = normalizeLegacyRoleDefinition(enSparse);
+  const { definition: enMerged } = mergeLegacyRoleDefinition(legacy, { locale: 'en' });
+  assert.equal(enMerged.access, 'read');
+  assert.equal(enMerged.description, [
+    'Audit release notes.',
+    '',
+    'Collaboration: hands to Owner.',
+    'Do not:',
+    '- Do not edit code',
+    'Workflow:',
+    '1. Read changelog',
+    'Output: Plain summary.',
+    'Done when: Checked.',
+  ].join('\n'));
+  assert.deepEqual(normalizeRoleDefinition(enMerged), { definition: enMerged });
+});
+
+test('three access tiers enforce read-only, scoped allow globs, and full-project writes on the same path', t => {
+  const cwd = temporary(t);
+  const readCard = writeCard(cwd, 'Reader', { description: 'Inspect only.', access: 'read' });
+  const scopedCard = writeCard(cwd, 'Scoped', { description: 'Edit given files.', access: 'scoped' });
+  const allCard = writeCard(cwd, 'Full', { description: 'Edit any project file.', access: 'all' });
+  const seats = {
+    orchestrator: { roleDir: cwd },
+    'x-read': { model: 'sonnet', effort: 'high', access: 'read', card: readCard, fresh: false },
+    'x-scoped': { model: 'gpt-5.4', effort: 'high', access: 'scoped', card: scopedCard, fresh: false },
+    'x-all': { model: 'gpt-5.4', effort: 'high', access: 'all', card: allCard, fresh: false },
+  };
+
+  // 1. read: forces readOnly, clears allow, forces Claude permission to dontAsk, refuses edits, allows inspection commands, forbids git mutations.
+  const readOpts = argumentsOf(['claude', '--seat', 'x-read', '--role', 'exec', '--permission', 'acceptEdits', '--title', 'Check',
+    '--cwd', cwd, '--allow', 'src/**', '--out', 'out', '--brief', 'task'], {}, seats);
+  assert.equal(readOpts.readOnly, true);
+  assert.equal(readOpts.permission, 'dontAsk');
+  assert.deepEqual(readOpts.allow, []);
+  assert.equal(workerRefusal(readOpts, { operation: 'edit', paths: ['src/a.ts'] }), 'read_only');
+  assert.equal(workerRefusal(readOpts, { operation: 'command', command: 'git status' }), null);
+  assert.equal(workerRefusal(readOpts, { operation: 'command', command: 'git push origin main' }), 'git_forbidden');
+  assert.match(readOnlyNotice('read'), /read-only/i);
+  assert.equal(readOnlyNotice('scoped'), undefined);
+  assert.equal(readOnlyNotice('all'), undefined);
+
+  // 2. scoped: requires --allow for exec, allows inside scope, refuses outside scope and outside worktree.
+  assert.throws(() => argumentsOf(['codex', '--seat', 'x-scoped', '--role', 'exec', '--title', 'Build',
+    '--cwd', cwd, '--out', 'out', '--brief', 'task'], {}, seats), /requires --allow/);
+  const scopedOpts = argumentsOf(['codex', '--seat', 'x-scoped', '--role', 'exec', '--title', 'Build',
+    '--cwd', cwd, '--allow', 'src/**', '--out', 'out', '--brief', 'task'], {}, seats);
+  assert.equal(scopedOpts.readOnly, false);
+  assert.deepEqual(scopedOpts.allow, ['src/**']);
+  assert.equal(workerRefusal(scopedOpts, { operation: 'edit', paths: ['src/a.ts'] }), null);
+  assert.equal(workerRefusal(scopedOpts, { operation: 'edit', paths: ['README.md'] }), 'outside_scope');
+  assert.equal(workerRefusal(scopedOpts, { operation: 'edit', paths: ['../escape.txt'] }), 'outside_worktree');
+  assert.equal(workerRefusal(scopedOpts, { operation: 'command', command: 'git commit -m nope' }), 'git_forbidden');
+
+  // 3. all: defaults allow to ['**'] when omitted, allows any project file, still refuses outside_worktree and git mutations.
+  const allOpts = argumentsOf(['codex', '--seat', 'x-all', '--role', 'exec', '--title', 'Refactor',
+    '--cwd', cwd, '--out', 'out', '--brief', 'task'], {}, seats);
+  assert.equal(allOpts.readOnly, false);
+  assert.deepEqual(allOpts.allow, ['**']);
+  assert.equal(workerRefusal(allOpts, { operation: 'edit', paths: ['package.json'] }), null);
+  assert.equal(workerRefusal(allOpts, { operation: 'edit', paths: ['electron/a/b/c.cjs'] }), null);
+  assert.equal(workerRefusal(allOpts, { operation: 'edit', paths: ['../outside.txt'] }), 'outside_worktree');
+  assert.equal(workerRefusal(allOpts, { operation: 'command', command: 'git reset --hard HEAD' }), 'git_forbidden');
+  assert.match(briefOf(allOpts, Buffer.from('Do it')).toString(), /You may change any project file; stay inside the task\./);
+
+  // Narrower explicit allow still applies to an all-access role.
+  const narrowed = argumentsOf(['codex', '--seat', 'x-all', '--role', 'exec', '--title', 'Small edit',
+    '--cwd', cwd, '--allow', 'docs/a.md', '--out', 'out', '--brief', 'task'], {}, seats);
+  assert.deepEqual(narrowed.allow, ['docs/a.md']);
+  assert.equal(workerRefusal(narrowed, { operation: 'edit', paths: ['src/b.ts'] }), 'outside_scope');
+  assert.match(briefOf(narrowed, Buffer.from('Do it')).toString(), /Change only the paths under "Files you may change"/);
+});
+
+test('Claude SDK worker query keeps Bash enabled for read-only roles and removes the old commands switch', t => {
+  const cwd = temporary(t);
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const opts = queryOptions({ owner: 'dispatch', cwd, readOnly: true, model: 'sonnet', effort: 'high' }, {
+    key: 'test-key', executable: 'claude', abort, policy: () => ({ behavior: 'allow' }), canUseTool: async () => ({ behavior: 'allow' }),
+  });
+  assert.ok(opts.tools.includes('Bash'));
+  assert.ok(!opts.disallowedTools.includes('Bash'));
+  assert.ok(!opts.disallowedTools.includes('PowerShell'));
+  assert.equal(permissionWords('read'), 'read-only');
+  assert.equal(permissionWords('scoped'), 'scoped writes');
+  assert.equal(permissionWords('all'), 'full project writes');
+  const team = resolveTeam(entry, cleanConfig({ roles: { 'x-all': { name: 'All', definition: { description: 'Any file.', access: 'all' } } } }, entry).config, defaults);
+  assert.ok(team.authors.includes('x-all'));
 });

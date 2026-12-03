@@ -371,10 +371,10 @@ test('a completion effect needs Stop, an empty queue and no background work', as
   const completions = signal => step(signal).filter(effect => effect.type === 'completion').length;
   step({ type: 'start', prompt: 'p1' });
   assert.equal(completions({ type: 'settled' }), 0, 'no Stop yet');
-  step({ type: 'start', prompt: 'p1' }); assert.equal(state.queue, 1);
-  step({ type: 'stop', prompt: 'p1' }); assert.equal(state.phase, 'stopping');
+  step({ type: 'start', prompt: 'p1' }); assert.equal(state.phase, 'working');
+  step({ type: 'stop', prompt: 'p1' }); assert.equal(state.phase, 'ready');
   assert.equal(completions({ type: 'settled', queued: true }), 0, 'the transcript shows a queued prompt');
-  step({ type: 'progress', prompt: 'p2' }); assert.equal(state.phase, 'working'); assert.equal(state.queue, 0);
+  step({ type: 'progress', prompt: 'p2' }); assert.equal(state.phase, 'working');
   step({ type: 'stop', prompt: 'p2' });
   assert.equal(completions({ type: 'settled', background: true }), 0, 'background work runs');
   step({ type: 'stop', prompt: 'p2' });
@@ -385,9 +385,28 @@ test('a completion effect needs Stop, an empty queue and no background work', as
     { type: 'screen', terminalSession: 'pty', revision: 1 }, { type: 'confirm', at: 99999 }, { type: 'progress', prompt: 'p2' }, { type: 'settled' }]) assert.equal(completions(signal), 0);
   step({ type: 'start', prompt: 'p3', local: true }); step({ type: 'stop', prompt: 'p3' });
   assert.equal(completions({ type: 'settled' }), 0, 'a local command is no owner round');
-  // A queued message Claude absorbed mid-turn runs no hook: the transcript's empty queue clears the machine's count.
+  // A queued message Claude absorbed mid-turn runs no hook: the transcript's empty queue lets the round complete.
   step({ type: 'start', prompt: 'p4' }); step({ type: 'start', prompt: 'p4' }); step({ type: 'stop', prompt: 'p4' });
-  assert.equal(completions({ type: 'settled', queued: false }), 1); assert.equal(state.queue, 0);
+  assert.equal(completions({ type: 'settled', queued: false }), 1);
+});
+
+test('a message typed while the turn ran keeps no count of its own: the ended turn is back at the prompt at once', () => {
+  const { createSessionMachine, reduce, cliFields } = require('../electron/features/terminal-events/session-machine.cjs');
+  let state = createSessionMachine({ terminalSession: 'pty', claudeSession: 'provider' }), at = 10;
+  const step = signal => { state = reduce(state, { at: at++, claudeSession: 'provider', ...signal }).state; };
+  step({ type: 'start', prompt: 'p1' }); step({ type: 'start', prompt: 'p1' });
+  assert.equal(state.phase, 'working'); assert.equal(state.turn, 2, 'the queued message is a round of its own');
+  step({ type: 'stop', prompt: 'p1' });
+  assert.equal(state.phase, 'ready'); assert.equal('queue' in state, false);
+  assert.equal('queue' in cliFields(state, 'idle', false), false, 'the published state carries no queue count');
+
+  // Through the adapter: the Stop publishes the lead back at the prompt, and the round completes once.
+  const h = fixture();
+  h.hook('UserPromptSubmit', { prompt: 'Do the task', prompt_id: 'p1' }); h.advance();
+  h.hook('UserPromptSubmit', { prompt: 'One more thing', prompt_id: 'p1' }); h.advance();
+  h.hook('Stop', { prompt_id: 'p1' });
+  assert.equal(h.s.cliState.state, 'idle'); assert.equal(h.s.cliState.phase, 'ready'); assert.equal(h.s.cliState.queue, undefined);
+  assert.equal(h.notifications(), 1);
 });
 
 test("a native Claude session's records skip the terminal machine, and a working record in the ending millisecond counts", () => {

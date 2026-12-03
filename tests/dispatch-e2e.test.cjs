@@ -176,7 +176,7 @@ test('roles from a Windows terminal bootstrap appear under the lead project and 
     }
     await inbox.sweep();
     const item = calls.snapshot().flatMap(group => group.items).find(value => value.id === `dispatch:${id}`);
-    assert.deepEqual([item?.state, item?.seat], ['done', 'reviewer']);
+    assert.deepEqual([item?.state, item?.seat], ['reviewing', 'reviewer']);
     await dashboard.flush();
     const logged = fs.readFileSync(dashboard.file('runs'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.id === id);
     assert.deepEqual(logged.map(row => [row.projectId, row.agent, row.verdict]), [[project.id, 'claude', 'ok']]);
@@ -392,7 +392,7 @@ test('the real helper registers against main on its admitted Git board and deliv
   assert.equal(f.code, 0, f.stdout); assert.equal(f.launches, 1);
   assert.match(f.stdout, /claude-cli: terminal lead \(subscription\)/);
   assert.equal(f.session.calls.snapshot()[0].items.length, 1);
-  assert.equal(f.session.calls.snapshot()[0].items[0].state, 'done');
+  assert.equal(f.session.calls.snapshot()[0].items[0].state, 'reviewing');
 });
 
 test('the real helper reports a coded board refusal while retaining its authenticated visibility row', async t => {

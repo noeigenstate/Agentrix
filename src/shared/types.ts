@@ -57,9 +57,10 @@ export type AgentCall = {
   // Availability of the call's artifacts. Main owns their paths.
   brief?: boolean; log?: boolean;
   // A dispatched worker that ended badly or never confirmed (skills/agent-dispatch): shown in words instead of a plain state.
-  failure?: { reason: 'unconfirmed' | 'capacity' | 'killed' | 'error' | 'scope' | 'permission'; exitCode: number | null;
+  // no-result: a clean exit without the role's handback; detail is then its last words. stoppedBy: who stopped a killed run.
+  failure?: { reason: 'no-result' | 'unconfirmed' | 'capacity' | 'killed' | 'error' | 'scope' | 'permission'; exitCode: number | null;
     // scope: files the worker changed outside the paths it was allowed (skills/agent-dispatch, --allow).
-    files?: string[]; refusal?: string; detail?: string } | null;
+    files?: string[]; refusal?: string; detail?: string; stoppedBy?: 'lead' | 'owner' } | null;
   declared?: { model: string; effort: string | null; fast: boolean | null }; }[] };
 export type CallFileResult =
   | { ok: true; text: string; truncated: boolean }
@@ -72,8 +73,10 @@ export type RolePermissionsNotice = { projectId: string; terminalId: string; mes
 export type CliState = { sessionId: string; revision: number; updatedAt: number; state: 'idle' | 'working' | 'waiting'; message?: string;
   // Esc without a Stop that the screen confirms idle: state stays 'working' so no action treats it as idle; only the status light shows it idle.
   screenIdle?: true;
-  // Claude terminals, from main: its lifecycle, turn count, queued messages, background work and the dialogs open.
-  phase?: 'starting' | 'ready' | 'working' | 'stopping' | 'exited'; turn?: number; queue?: number; background?: boolean; open?: { permission?: true; question?: true; menu?: true } };
+  // Claude terminals, from main: its lifecycle, turn count, background work and the dialogs open.
+  phase?: 'starting' | 'ready' | 'working' | 'exited'; turn?: number; background?: boolean; open?: { permission?: true; question?: true; menu?: true };
+  // A role or CI notice held back from this Claude Code lead for over two minutes, since when and why.
+  noticeHeld?: { since: number; reason: string } };
 // What the renderer reads off a Claude terminal's screen, as booleans only; main drops a sessionId that is not the live PTY's.
 export type ScreenFacts = { sessionId: string; revision: number; inputPresent: boolean; busy: boolean; dialog: boolean; menu: boolean; queueShown: boolean; draft: boolean };
 export type ComposerFacts = { sessionId: string; composerBlocked: boolean };
@@ -261,13 +264,9 @@ export type RoutingServiceChange = {
 export type SeatMap = Record<string, Seat>;
 export type SeatRole = { id: SeatId; name: string; duty: string; detail: string; outputs: string };
 export type RoleKind = 'lead' | 'reviewer' | 'author' | 'member';
-// A role's five modules (.test-output/plans/role-definition-contract.md): its one objective and neighbours, its red lines,
-// what it trusts, its steps and output format, its tools, and when it is done or must stop. upstream/downstream: seat ids or 'owner'.
-export type RoleTools = { write: 'none' | 'scoped'; commands: boolean };
-export type RoleDefinition = {
-  objective: string; upstream: string[]; downstream: string[]; doNot: string[]; inputs: string[];
-  workflow: string[]; output: string; tools: RoleTools; doneWhen: string; escalateWhen: string[];
-};
+// A role's definition: one free description and one of three access tiers enforced at dispatch.
+export type RoleAccess = 'read' | 'scoped' | 'all';
+export type RoleDefinition = { description: string; access: RoleAccess };
 export type TeamRole = SeatRole & {
   kind: RoleKind; source: 'builtin' | 'library' | 'custom'; from?: SeatId;
   enabled: boolean; fresh: boolean; locked: ('enabled' | 'fresh' | 'text' | 'copy')[];

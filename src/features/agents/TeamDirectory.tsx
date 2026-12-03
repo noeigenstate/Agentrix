@@ -17,7 +17,7 @@ import { modelLabel, openSeats } from '../../shared/routing-command.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
-import { TeamButton, backgroundItem, failureWord, lateNotice, rateValue } from './AgentCalls';
+import { TeamButton, backgroundItem, failureText, lateNotice, rateValue } from './AgentCalls';
 import { useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
@@ -74,12 +74,9 @@ function memberAvatar(member: Member, info: SeatsInfo | null) {
   return <Mark size={20} />;
 }
 
-// The reason main gives for a failure (a start that never confirmed says why), when it gives one.
-const failureDetail = (failure: object) => { const detail = (failure as { detail?: unknown }).detail; return typeof detail === 'string' ? detail : null; };
-
 function memberPreview(member: Member, info: SeatsInfo | null) {
   const row = leadingRow(member), finished = member.finished?.item, failure = row?.item.failure;
-  if (row && failure) return [failureWord(failure), failureDetail(failure), row.item.title].filter(Boolean).join(' · ');
+  if (row && failure) return [failureText(failure), row.item.title].join(' · ');
   if (row) return row.item.state === 'starting' ? `${t(startingWord(row.item))} · ${row.item.title}` : row.item.title;
   if (member.unread && finished) return t('已交回：{title}', { title: finished.title });
   const model = seatModel(info, member.seat) ?? (member.finished && callModelName(member.finished.call));
@@ -116,7 +113,7 @@ function MemberCard({ member, info, now, labels, act, projectId }: {
     label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), preview].filter(Boolean).join('，')}
     popup onOpen={onOpen} onMenu={event => act.menu(member, event)} actions={!member.temporary && <MentionButton member={member} act={act} />}>
     {member.active.filter(row => noticeShown(row.terminalId, row.item, now)).map(row =>
-      <div key={row.item.id} className="team-member-notice">{lateNotice(row.terminalId, row.item.id, now)}</div>)}
+      <div key={row.item.id} className="team-member-notice">{lateNotice(row.terminalId, row.item.id, now, row.item.title)}</div>)}
   </Card>;
 }
 

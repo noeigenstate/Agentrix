@@ -22,6 +22,17 @@ const percent = value => value === null || Number.isFinite(value) && value >= 0 
 // An observation time: never later than a minute past this clock.
 const observed = value => number(value) && value <= Date.now() + 60000;
 const NOTICES = ['credits_required', 'spend_limit', 'rate_limited'];
+// How a run can end. 'no-result' is a clean exit without the role's handback (finish_role), a failure.
+const END_REASONS = Object.freeze(['exit', 'no-result', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission']);
+// What became of a role's work, from how its run ended, so the lead can tell without a second call. Only a clean exit
+// means the role handed back.
+const ROLE_OUTCOMES = Object.freeze(['handed back', 'not handed back (failure)', 'stopped by the lead', 'stopped by the owner', 'stopped', 'failed']);
+function roleOutcome({ reason, stoppedBy }) {
+  if (reason === 'exit') return ROLE_OUTCOMES[0];
+  if (reason === 'no-result') return ROLE_OUTCOMES[1];
+  if (reason === 'killed') return ['lead', 'owner'].includes(stoppedBy) ? `stopped by the ${stoppedBy}` : 'stopped';
+  return 'failed';
+}
 const dispatchDirectory = bootstrapFile => path.join(path.dirname(bootstrapFile), 'dispatch-outbox', path.basename(bootstrapFile));
 const dispatchKeyId = key => createHash('sha256').update(key).digest('hex');
 // Sort object keys so JSON encoding and field order never change a signed fact. Credentials travel only on the pipe.
@@ -156,7 +167,7 @@ function validDispatch(event) {
     (event.taskId == null || uuid(event.taskId)) &&
     (event.meeting == null || typeof event.meeting === 'string' && /^[\w.-]{1,64}$/.test(event.meeting)) &&
     (event.skipMeeting == null || line(event.skipMeeting, 1024));
-  return event.type === 'dispatch-end' && ['exit', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission'].includes(event.reason) &&
+  return event.type === 'dispatch-end' && END_REASONS.includes(event.reason) &&
     (event.needsDecision === undefined || typeof event.needsDecision === 'boolean') &&
     (event.mentionsOwner === undefined || typeof event.mentionsOwner === 'boolean') &&
     (event.ownerMentionExcerpt === undefined || typeof event.ownerMentionExcerpt === 'string' && event.ownerMentionExcerpt.length <= 300 && !/[\0\r\n]/.test(event.ownerMentionExcerpt)) &&
@@ -196,6 +207,36 @@ function validStep(step) {
   return Array.isArray(step.items) && step.items.length <= STEP_ITEMS_LIMIT && step.items.every(item => line(item, 240));
 }
 
+// The fields main can do without. A signed event whose optional field fails its check is admitted without that field:
+// the field is not trusted, and one bad value never costs the event or the run's later events.
+const OPTIONAL_FIELDS = Object.freeze({
+  'dispatch-declared': ['expected', 'leadMode', 'resumed', 'kind', 'seat', 'meeting'],
+  'dispatch-start': ['seat', 'log', 'declared', 'requestedModel', 'kind', 'taskId', 'meeting', 'skipMeeting'],
+  'dispatch-end': ['needsDecision', 'mentionsOwner', 'ownerMentionExcerpt', 'refused', 'refusal', 'checks', 'treeStopFailure', 'stoppedBy',
+    'detail', 'outOfScope', 'inputTokens', 'cachedTokens', 'totalOutputTokens', 'filesChanged', 'filesChangedCount', 'outOfScopeCount',
+    'reportedCostUsd', 'verdict'],
+});
+// A run's end always reaches the lead: an end whose own required field fails its check keeps a stand-in for that field.
+const END_STAND_IN = Object.freeze({ reason: 'error', model: 'unreported', effort: null, fast: null, exitCode: null, outputTokens: null, activeMs: null });
+
+// The event as main admits it and the fields it dropped or replaced; null when a required field fails and the event
+// cannot be admitted at all. The signature is checked before this and stays strict.
+function admitDispatch(event) {
+  if (validDispatch(event)) return { event, dropped: [] };
+  const optional = OPTIONAL_FIELDS[event?.type];
+  if (!optional) return null;
+  const standIn = event.type === 'dispatch-end' ? { ...END_STAND_IN, endedAt: Date.now() } : {};
+  let admitted = { ...Object.fromEntries(Object.entries(event).filter(([key]) => !optional.includes(key))), ...standIn };
+  if (!validDispatch(admitted)) return null;
+  const dropped = [];
+  for (const key of [...Object.keys(standIn), ...optional]) {
+    if (!Object.hasOwn(event, key)) continue;
+    const trial = { ...admitted, [key]: event[key] };
+    if (validDispatch(trial)) admitted = trial; else dropped.push(key);
+  }
+  return { event: admitted, dropped };
+}
+
 // calls: the session's called models (AgentCalls), present whether or not an agent runs in that terminal.
 // observe: handles a Codex call's account report (dispatch-account) or a running call's steps (dispatch-steps).
 function acceptDispatch(session, event, calls, observe, admissionKey = session?.sessionKey) {
@@ -231,7 +272,7 @@ const WIRE_FIELDS = Object.freeze({
     'dispatch.waiting': dispatchFields('kind message', 'menu'),
     'dispatch.start-failed': dispatchFields('code message'),
     'dispatch.ended': dispatchFields('agent model effort fast exitCode reason rate scope refused needsDecision result routing',
-      'interventions stops treeStopFailure warnings fallback stoppedBy'),
+      'interventions stops treeStopFailure warnings fallback stoppedBy detail'),
     'dispatch.running': dispatchFields('seconds lastActivityAt', 'waiting'),
     'dispatch.unknown-run': dispatchFields(),
     'dispatch.detached': dispatchFields(),
@@ -395,6 +436,6 @@ function readLeadSeat(text) {
 }
 
 module.exports = {
-  REFUSAL_LIMIT, validRefusal, validRefusals, validStep, acceptDispatch, validDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
-  WIRE_FIELDS, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
+  REFUSAL_LIMIT, validRefusal, validRefusals, validStep, acceptDispatch, validDispatch, admitDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
+  WIRE_FIELDS, ROLE_OUTCOMES, roleOutcome, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
 };

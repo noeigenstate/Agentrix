@@ -191,7 +191,7 @@ test('legacy skip-meeting is ignored and other flags remain validated', async t 
   const result = await output(worker);
   assert.equal(result.code, 0, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /legacy review|roundtable/);
-  assert.equal(f.events.find(event => event.type === 'dispatch-end')?.reason, 'exit');
+  assert.equal(f.events.find(event => event.type === 'dispatch-end')?.reason, 'no-result');
 });
 
 test('worktrees share team state and outside git the helper behaves as before', async t => {
@@ -438,14 +438,14 @@ test('bookkeeping failures preserve worker results and never retry findings', as
   });
   try {
     const result = await invoke(prepared);
-    assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason exit.*WARNING: team bookkeeping failed: ledger append failed/);
+    assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason no-result.*WARNING: team bookkeeping failed: ledger append failed/);
     assert.equal(calls, 1);
     assert.match(await fs.readFile(prepared.out, 'utf8'), /Once per result/);
   } finally { failure.mock.restore(); }
   const busy = t.mock.method(proto, 'finish', async () => { throw new Error('Team lock is busy'); });
   try {
     const result = await invoke(prepared);
-    assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason exit.*WARNING: team bookkeeping failed: Team lock is busy/);
+    assert.equal(result.code, 0); assert.match(result.stdout, /exit 0 reason no-result.*WARNING: team bookkeeping failed: Team lock is busy/);
     assert.deepEqual(team.live(), []);
   } finally { busy.mock.restore(); }
 });

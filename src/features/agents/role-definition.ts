@@ -1,87 +1,41 @@
-import type { RoleDefinition, RoleTools } from '../../shared/types';
+import type { RoleAccess, RoleDefinition } from '../../shared/types';
+import { normalizeRoleDefinition, ROLE_ACCESS, ROLE_DEFINITION_LIMITS } from '../../../electron/features/routing/role-definition.mjs';
 
-// The five-module role definition as the role editor reads, checks and previews it. Field names and limits follow
-// .test-output/plans/role-definition-contract.md; main validates the saved file again and its refusal is shown as is.
+// A role's definition as the editor reads and checks it: one free description and one of three access tiers. The limits and
+// the text check are main's own (role-definition.mjs); main validates the saved file again and its refusal is shown as is.
 type Words = (text: string, values?: Record<string, string | number>) => string;
-export type TextKey = 'objective' | 'output' | 'doneWhen';
-export type ListKey = 'doNot' | 'inputs' | 'workflow' | 'escalateWhen';
-export type PeerKey = 'upstream' | 'downstream';
-export type DefinitionField = TextKey | ListKey | PeerKey;
-export type DefinitionIssue =
-  | { code: 'empty' | 'control' } | { code: 'long'; max: number; count: number }
-  | { code: 'few' | 'many'; min: number; max: number; count: number } | { code: 'item-long'; index: number; max: number; count: number };
+export type DescriptionIssue = { code: 'empty' | 'control' } | { code: 'long'; max: number; count: number };
 
-export const OWNER = 'owner';
-export const TEXT_LIMITS: Record<TextKey, number> = { objective: 120, output: 600, doneWhen: 200 };
-export const LIST_LIMITS: Record<ListKey, { min: number; max: number; each: number }> = {
-  doNot: { min: 1, max: 8, each: 80 }, inputs: { min: 0, max: 6, each: 80 },
-  workflow: { min: 1, max: 6, each: 100 }, escalateWhen: { min: 1, max: 6, each: 80 },
-};
-export const PEER_LIMIT = 6;
-
+export const DESCRIPTION_LIMIT = ROLE_DEFINITION_LIMITS.description[1];
 export const charCount = (text: string) => [...text.normalize('NFC').trim()].length;
-const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/;
-const oneLine = (text: string) => text.normalize('NFC').replace(/\s*\n\s*/g, ' ').trim();
-const items = (list: string[]) => list.map(oneLine).filter(Boolean);
 
-// What a save writes: trimmed text, single-line items with blank lines dropped.
-export function normalizeDefinition(definition: RoleDefinition): RoleDefinition {
-  const { doNot, inputs, workflow, escalateWhen } = definition;
-  return {
-    ...definition, objective: oneLine(definition.objective), doneWhen: oneLine(definition.doneWhen),
-    output: definition.output.normalize('NFC').trim(),
-    doNot: items(doNot), inputs: items(inputs), workflow: items(workflow), escalateWhen: items(escalateWhen),
-  };
-}
+// The three tiers in main's order, each with its short name and what it lets the role do.
+const TIER_WORDS: Record<RoleAccess, { label: string; detail: string }> = {
+  read: { label: '只看不改', detail: '可以读文件、运行检查命令（测试、构建、看改动），不能改项目里的文件。' },
+  scoped: { label: '可改指定范围', detail: '要改哪些文件由总指挥每次派活时指定，范围外的文件一律不能改。' },
+  all: { label: '可改全部', detail: '可以改项目里的任何文件。和其他档一样，不能提交、不能推送。' },
+};
+export const ACCESS_TIERS = ROLE_ACCESS.map(id => ({ id, ...TIER_WORDS[id] }));
+export const accessLabel = (access: RoleAccess, t: Words) => t((TIER_WORDS[access] ?? TIER_WORDS.read).label);
 
-function textIssue(key: TextKey, text: string): DefinitionIssue | undefined {
+// The rules Agentrix adds after every role's description; the editor shows them read-only.
+export const SHARED_RULES = [
+  '汇报先说结论，用大白话、简短；要主人决定的事单独一段写清选项和建议；文件、命令等技术细节放进交回记录，不写进正文。',
+  '只改这次派活允许的文件（按所选权限）；范围外的改动会被退回。',
+  '不提交、不推送，不做改写 git 历史的操作。',
+  '不再派别的角色，不直接问主人；做不了就停下，说清缺什么。',
+  '只跑这次改动相关的检查，不跑全套，已经通过的不重跑。',
+  '以派活单和随附的材料为准，不盲信别人的自述结论。',
+  '做完的标准：说明里写的事已完成并做过简单检查，把结果交回总指挥。遇到信息缺失、前提不满足、需要改范围外的文件、同一问题连续两次修不好，先停下来上报。',
+  '写代码时遵守项目的代码规范。',
+];
+
+// What a save writes, as main stores it: line breaks made plain, trimmed, the line breaks inside kept.
+export const normalizeDefinition = (definition: RoleDefinition): RoleDefinition => normalizeRoleDefinition(definition).definition ?? definition;
+
+export function descriptionIssue(text: string): DescriptionIssue | undefined {
   const count = charCount(text);
   if (!count) return { code: 'empty' };
-  if (count > TEXT_LIMITS[key]) return { code: 'long', max: TEXT_LIMITS[key], count };
-  if (CONTROL.test(text)) return { code: 'control' };
-}
-
-function listIssue(key: ListKey, list: string[]): DefinitionIssue | undefined {
-  const { min, max, each } = LIST_LIMITS[key], kept = items(list);
-  if (kept.length < min || kept.length > max) return { code: kept.length < min ? 'few' : 'many', min, max, count: kept.length };
-  const index = kept.findIndex(item => charCount(item) > each);
-  if (index >= 0) return { code: 'item-long', index: index + 1, max: each, count: charCount(kept[index]) };
-  if (kept.some(item => CONTROL.test(item))) return { code: 'control' };
-}
-
-export function definitionIssues(definition: RoleDefinition): Partial<Record<DefinitionField, DefinitionIssue>> {
-  const issues: Partial<Record<DefinitionField, DefinitionIssue>> = {};
-  for (const key of Object.keys(TEXT_LIMITS) as TextKey[]) issues[key] = textIssue(key, definition[key]);
-  for (const key of Object.keys(LIST_LIMITS) as ListKey[]) issues[key] = listIssue(key, definition[key]);
-  for (const key of ['upstream', 'downstream'] as const) {
-    const count = definition[key].length;
-    if (count > PEER_LIMIT) issues[key] = { code: 'many', min: 0, max: PEER_LIMIT, count };
-  }
-  return Object.fromEntries(Object.entries(issues).filter(([, issue]) => issue));
-}
-
-export const toolWords = (tools: RoleTools, t: Words) => ({
-  write: t(tools.write === 'scoped' ? '只能修改派发时给定范围内的文件。' : '以只读方式运行，任何情况下都不修改文件。'),
-  commands: t(tools.commands ? '可以执行终端命令。' : '不能执行终端命令。'),
-});
-
-// The self-description a role reads at the top of its task card, laid out as main writes it (roleDefinitionText in
-// electron/features/agents/role-definition.cjs) but in the owner's language and with member names: the owner's template
-// sections in order, then tools and exit.
-export function selfBrief(name: string, raw: RoleDefinition, nameOf: (id: string) => string, t: Words): string {
-  const definition = normalizeDefinition(raw), tools = toolWords(definition.tools, t);
-  const peers = (ids: string[]) => ids.map(nameOf).join(t('、')) || '—';
-  const list = (items: string[], indent = '') => items.map(item => `${indent}- ${item}`).join('\n');
-  const trusted = definition.inputs.length ? [`${t('- 只信任的输入：')}\n${list(definition.inputs, '  ')}`] : [];
-  return [
-    t('# 角色：{name}', { name: name.trim() }),
-    [t('## 1. 核心使命与协作位置'), t('- 唯一目标：{objective}', { objective: definition.objective }),
-      t('- 上游输入：{upstream}', { upstream: peers(definition.upstream) }), t('- 下游交接：{downstream}', { downstream: peers(definition.downstream) }),
-      ...trusted].join('\n'),
-    `${t('## 2. 职责红线（严禁越界）')}\n${list(definition.doNot)}`,
-    `${t('## 3. 标准执行步骤')}\n${definition.workflow.map((step, index) => `${index + 1}. ${step}`).join('\n')}`,
-    `${t('## 4. 输出契约')}\n${t('严格按以下格式输出，禁止输出任何开场白、客套话或总结性废话：')}\n\n${definition.output}`,
-    `${t('## 工具权限')}\n${tools.write}\n${tools.commands}`,
-    `${t('## 完工与上报')}\n${definition.doneWhen}\n\n${t('遇到以下情况必须停下来上报：')}\n${list(definition.escalateWhen)}`,
-  ].join('\n\n');
+  if (count > DESCRIPTION_LIMIT) return { code: 'long', max: DESCRIPTION_LIMIT, count };
+  if (normalizeRoleDefinition({ description: text, access: ROLE_ACCESS[0] }).error) return { code: 'control' };
 }

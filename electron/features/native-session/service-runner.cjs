@@ -221,22 +221,6 @@ async function safeRead(fn, ...args) {
   catch { return null; }
 }
 
-async function checkDailyCap(dailyLimit, projectId) {
-  if (!dailyLimit) return null;
-  const limits = await safeRead(dailyLimit.getLimits, projectId);
-  if (!limits || typeof limits !== 'object') return null;
-  const projectLimit = limits.project, globalLimit = limits.global;
-  if (projectLimit <= 0 || globalLimit <= 0) return { reason: 'daily_limit_reached', detail: 'limit_disabled' };
-  const usage = (await safeRead(dailyLimit.getUsage, projectId)) || {};
-  if (typeof projectLimit === 'number' && Number.isFinite(projectLimit) && (usage.project ?? 0) >= projectLimit) {
-    return { reason: 'daily_limit_reached', detail: 'project_limit_reached' };
-  }
-  if (typeof globalLimit === 'number' && Number.isFinite(globalLimit) && (usage.global ?? 0) >= globalLimit) {
-    return { reason: 'daily_limit_reached', detail: 'global_limit_reached' };
-  }
-  return null;
-}
-
 async function evaluatePath(ctx, candidate, projectId, billingPath) {
   const account = await safeRead(ctx.deps.getAccountState, candidate.agent, { projectId, billingPath });
   const authIssue = checkAuthForPath(candidate.agent, account, billingPath);
@@ -269,6 +253,15 @@ async function preflightCandidate(ctx, candidate, projectId) {
   return subCheck.ok ? subCheck : apiCheck;
 }
 
+// The model that answered: the one the provider reported, else the one requested, which the caller already checked the
+// provider did not swap. source says which, so the fallback is never read as observed (Codex rarely reports one).
+function answeringModel(result, candidate) {
+  const pick = value => (typeof value === 'string' && value.trim() && value.trim() !== UNREPORTED_MODEL ? value.trim() : null);
+  const observed = pick(result.observedModel), requested = pick(candidate.model);
+  if (observed) return { model: observed, source: 'observed' };
+  return requested ? { model: requested, source: 'requested' } : { model: UNREPORTED_MODEL, source: 'unreported' };
+}
+
 async function executeMemoryCall(ctx, { projectId = null, cwd = process.cwd(), prompt, systemPrompt = '', timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
   const startedAt = ctx.now();
   const attempts = [];
@@ -286,11 +279,9 @@ async function executeMemoryCall(ctx, { projectId = null, cwd = process.cwd(), p
     chain = Array.isArray(seat?.chain) ? seat.chain : [];
     if (!seat || seat.enabled === false) return skip('disabled', 'skipped');
     if (!chain.length) return skip('no_candidates', 'skipped');
-    const capIssue = await checkDailyCap(ctx.deps.dailyLimit, projectId);
-    if (capIssue) return skip(capIssue.reason, 'skipped');
 
     const effectiveTimeoutMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
-    let consumed = false, launched = false;
+    let launched = false;
     for (let index = 0; index < chain.length; index++) {
       if (signal?.aborted) return skip('aborted', launched ? 'failed' : 'skipped');
       const candidate = chain[index];
@@ -299,21 +290,22 @@ async function executeMemoryCall(ctx, { projectId = null, cwd = process.cwd(), p
         attempts.push({ index, agent: candidate.agent, model: candidate.model, outcome: 'skipped', reason: check.reason, detail: check.detail ?? null, durationMs: 0 });
         continue;
       }
-      if (!consumed && ctx.deps.dailyLimit?.consume) {
-        consumed = true;
-        await safeRead(ctx.deps.dailyLimit.consume, projectId, { seat: 'memory', agent: candidate.agent, model: candidate.model });
-      }
       launched = true;
       const result = await ctx.caller.call({
         candidate, projectId, cwd, prompt, systemPrompt, billingPath: check.billingPath, timeoutMs: effectiveTimeoutMs, signal,
       });
       if (result.ok) {
         ctx.cooldowns.clearSuccess(candidate.agent, candidate.model, result.billingPath || check.billingPath);
-        attempts.push({ index, agent: candidate.agent, model: candidate.model, outcome: 'succeeded', reason: null, detail: null, durationMs: result.durationMs ?? 0 });
+        const model = answeringModel(result, candidate);
+        attempts.push({
+          index, agent: candidate.agent, model: candidate.model, outcome: 'succeeded', reason: null, detail: null, durationMs: result.durationMs ?? 0,
+          modelSource: model.source,
+        });
         const actual = {
           agent: candidate.agent,
           model: candidate.model,
-          observedModel: result.observedModel || UNREPORTED_MODEL,
+          observedModel: model.model,
+          modelSource: model.source,
           effort: candidate.effort ?? null,
           fast: candidate.fast === true,
           billingPath: result.billingPath || check.billingPath || 'unknown',

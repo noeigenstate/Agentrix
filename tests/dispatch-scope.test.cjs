@@ -163,13 +163,13 @@ for (const aliasPeer of [false, true]) test('N1: disjoint workers sharing a link
   fs.writeFileSync(x.writeGate, 'go'); fs.writeFileSync(y.writeGate, 'go');
   await until(() => fs.existsSync(x.written) && fs.existsSync(y.written));
   fs.writeFileSync(y.release, 'done'); assert.equal(await y.result, 0);
-  assert.equal(y.end().reason, 'exit');
+  assert.equal(y.end().reason, 'no-result');
   assert.deepEqual(y.end().scope.files, ['a/base.txt', 'a/new.txt', 'b/base.txt', 'b/new.txt']);
   assert.match(y.stdout(), /files changed during run: 4 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'a/base.txt'), 'utf8'), 'worker X edit');
   assert.equal(fs.readFileSync(path.join(f.linked, 'a/new.txt'), 'utf8'), 'worker X new');
   fs.writeFileSync(x.release, 'done'); assert.equal(await x.result, 0);
-  assert.equal(x.end().reason, 'exit');
+  assert.equal(x.end().reason, 'no-result');
   assert.match(x.stdout(), /files changed during run: 4 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/base.txt'), 'utf8'), 'worker Y edit');
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/new.txt'), 'utf8'), 'worker Y new');
@@ -183,7 +183,7 @@ test('overlapping workers keep in-scope skill edits and preserve peer changes', 
   fs.writeFileSync(x.writeGate, 'go'); fs.writeFileSync(y.writeGate, 'go');
   await until(() => fs.existsSync(x.written) && fs.existsSync(y.written));
   fs.writeFileSync(y.release, 'done'); assert.equal(await y.result, 0);
-  assert.equal(y.end().reason, 'exit');
+  assert.equal(y.end().reason, 'no-result');
   assert.match(y.stdout(), /files changed during run: 3 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'skills/sample/SKILL.md'), 'utf8'), 'In-scope worker edit.');
   assert.equal(fs.readFileSync(path.join(f.linked, 'a/base.txt'), 'utf8'), 'peer edit');
@@ -198,7 +198,7 @@ for (const main of [false, true]) test(`N1: exclusive scope violations are quara
     [['b/base.txt', 'worker violation'], ['b/new.txt', 'new worker violation'], ['skills/sample/SKILL.md', 'outside scope']], cwd);
   fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
   assert.equal(await worker.result, 0);
-  assert.equal(worker.end().reason, main ? 'exit' : 'scope');
+  assert.equal(worker.end().reason, main ? 'no-result' : 'scope');
   assert.match(worker.stdout(), main ? /files changed during run: 3 \(author unknown\)/ : /OUT OF SCOPE/);
   assert.equal(fs.readFileSync(path.join(cwd, 'b/base.txt'), 'utf8'), main ? 'worker violation' : 'original');
   assert.equal(fs.readFileSync(path.join(cwd, 'skills/sample/SKILL.md'), 'utf8'), main ? 'outside scope' : 'Original skill.');
@@ -224,7 +224,7 @@ for (const kind of ['unknown', 'nameless', 'replaced']) test(`N1: ${kind} board 
   const worker = f.start('uncertain-event', 'a/**', [['b/base.txt', 'unattributed edit']]);
   fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
   assert.equal(await worker.result, 0);
-  assert.equal(worker.end().reason, 'exit');
+  assert.equal(worker.end().reason, 'no-result');
   assert.match(worker.stdout(), /files changed during run: 1 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/base.txt'), 'utf8'), 'unattributed edit');
 });
@@ -265,7 +265,7 @@ test('N1: unavailable board history makes a linked worktree report-only', { time
   const worker = f.start('uncertain', 'a/**', [['b/base.txt', 'uncertain author edit'], ['b/new.txt', 'uncertain author new']]);
   fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
   assert.equal(await worker.result, 0);
-  assert.equal(worker.end().reason, 'exit');
+  assert.equal(worker.end().reason, 'no-result');
   assert.match(worker.stdout(), /files changed during run: 2 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/base.txt'), 'utf8'), 'uncertain author edit');
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/new.txt'), 'utf8'), 'uncertain author new');
@@ -307,7 +307,7 @@ test('auto-allowed direct tests pass runtime and post-run scope checks without w
   fs.writeFileSync(worker.writeGate, 'go');
   fs.writeFileSync(worker.release, 'done');
   assert.equal(await worker.result, 0);
-  assert.equal(worker.end().reason, 'exit');
+  assert.equal(worker.end().reason, 'no-result');
   assert.equal(worker.end().scope.state, 'ok');
   assert.equal(fs.readFileSync(path.join(f.linked, 'tests/widget.test.cjs'), 'utf8'), updatedTest);
   const memory = openDispatchMemory(f.linked, { readOnly: true });

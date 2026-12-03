@@ -3,7 +3,7 @@ const path = require('node:path');
 const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { isOwnedDirectory, physicalDirectory } = require('../../session-files.cjs');
-const { readEnvelope, validSeat } = require('./dispatch-events.cjs');
+const { readEnvelope, validSeat, roleOutcome, ROLE_OUTCOMES } = require('./dispatch-events.cjs');
 const { workerOf } = require('../cli-adapters/workers.cjs');
 const { runId } = require('../team/inbox.cjs');
 
@@ -74,19 +74,17 @@ function readLeadRuns(file, projectId, sign) {
   }
 }
 
-async function validLeadRun(run, tempRoot, readRoleBinding) {
-  const { id, artifacts, out, cwd, seat, title, agent, allow, readOnly, calledAt, observedStartAt, observedEndAt, endedAt, end } = run;
+// The signed manifest ties a run to this conversation; the private folder and its marker tie the folder to the run. The
+// role's memory binding is not consulted: a malformed one must not hide a result that is on disk.
+function validLeadRun(run, tempRoot) {
+  const { artifacts, out, cwd, seat, title, agent, allow, readOnly, calledAt, observedStartAt, observedEndAt, endedAt, end } = run;
   const folder = artifacts?.folder;
   if (typeof folder !== 'string' || path.relative(tempRoot, path.dirname(folder)) || out !== path.join(folder, 'answer.md') || !runId(artifacts.token)
     || typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.includes('\0') || !validSeat(seat) || typeof title !== 'string'
     || !workerOf(agent) || !Array.isArray(allow) || !allow.every(glob => typeof glob === 'string') || typeof readOnly !== 'boolean'
     || [calledAt, observedStartAt].some(at => timestamp(at) === undefined) || endedAt !== undefined && timestamp(endedAt) === undefined
     || end !== undefined && (typeof end !== 'string' || timestamp(observedEndAt) === undefined)) return false;
-  try {
-    // This checks the isolated directory and marker even without a memory binding.
-    await readRoleBinding(folder, id);
-    return readPrivateText(path.join(folder, '.agentrix-role'), 36) === artifacts.token;
-  } catch { return false; }
+  try { return !path.relative(folder, fs.realpathSync(folder)) && hasArtifactStamp(run); } catch { return false; }
 }
 
 function removeLeadLock(lock, owner) {
@@ -159,12 +157,12 @@ function latestLeadRun(old, next) {
   return next.updatedAt >= (old.updatedAt ?? 0) ? next : old;
 }
 
-function leadRunRegistry(bootstrap, tempRoot, runs, now, readRoleBinding) {
+function leadRunRegistry(bootstrap, tempRoot, runs, now) {
   const session = leadRunSession(bootstrap);
   if (!session) return;
   const { projectId, file, sessionKey, leadScope, sign } = session, root = physicalDirectory(tempRoot);
   const belongs = run => (run.leadScope ?? null) === leadScope;
-  const validate = run => validLeadRun(run, root, readRoleBinding);
+  const validate = run => validLeadRun(run, root);
   const stillCurrent = () => {
     const current = leadRunSession(bootstrap);
     return current?.file === file && current.sessionKey === sessionKey && current.leadScope === leadScope;
@@ -276,9 +274,11 @@ const isLeadRun = async (bootstrap, id) => !!await findLeadRun(bootstrap, id);
 // The lead already took this role's result with role_result: its end notice has nothing left to tell.
 const isLeadRunRead = async (bootstrap, id) => { const run = await findLeadRun(bootstrap, id); return !!run && answerRead(run); };
 
-const roleEndText = ({ id, reason, exitCode }) => reason === 'lost'
+// The outcome follows the instruction, so the notice still starts as terminal leads already match it.
+const roleEndText = ({ id, reason, exitCode, stoppedBy }) => reason === 'lost'
   ? `[Agentrix] Role run ${id} has lost its receipt. Check it with role_result and report to the owner.`
-  : `[Agentrix] Role run ${id} has ended (${reason}${exitCode == null ? '' : `, exit ${exitCode}`}). Read it with role_result and report to the owner.`;
+  : `[Agentrix] Role run ${id} has ended (${reason}${exitCode == null ? '' : `, exit ${exitCode}`}). Read it with role_result and report to the owner.`
+    + ` Outcome: ${roleOutcome({ reason, stoppedBy })}.`;
 
 const roleWaitText = ({ id }) =>
   `[Agentrix] Role run ${id} is waiting for an answer. Check roles_status and answer its menu with answer_role if available.`;
@@ -292,7 +292,8 @@ const noticeTag = id => `[Agentrix notice ${id}]`;
 // Claude Code's paste block) is read as Agentrix's. Every reader of such old text uses this one rule.
 const UUID = '[a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12}';
 const NOTICE = [`\\[Agentrix\\] Role run ${UUID} has lost its receipt\\. Check it with role_result and report to the owner\\.`,
-  `\\[Agentrix\\] Role run ${UUID} has ended \\([^\\r\\n()]+\\)\\. Read it with role_result and report to the owner\\.`,
+  `\\[Agentrix\\] Role run ${UUID} has ended \\([^\\r\\n()]+\\)\\. Read it with role_result and report to the owner\\.`
+    + `(?: Outcome: (?:${ROLE_OUTCOMES.map(text => text.replace(/[()]/g, '\\$&')).join('|')})\\.)?`,
   `\\[Agentrix\\] Role run ${UUID} is waiting for an answer\\. Check roles_status and answer its menu with answer_role if available\\.`,
   '\\[Agentrix\\] CI watch (?:[a-f\\d]{4,40}|unknown) [^\\r\\n:]{1,40}: [^\\r\\n]+?\\. Check it with sync_ci and report to the owner\\.'].join('|');
 const NOTICE_BATCH = new RegExp(`^(?:\\[Agentrix notice ${UUID}\\] )?(?:${NOTICE})(?:\\s+(?:${NOTICE}))*$`, 'i');

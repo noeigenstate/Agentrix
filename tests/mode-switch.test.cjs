@@ -59,11 +59,10 @@ test('SSH conductor notes describe the tool connection and the lack of interacti
   assert.doesNotMatch(modeNote(false, null, true), /reopen/);
 });
 
-test('an automatic terminal role notice leaves the mode note for the next owner prompt', () => {
-  const session = { modeNote: 'Conductor mode is on.', roleNoticeHookUntil: Date.now() + 30000 };
+// Whether a prompt is a role notice is decided from its text by the hook server (tests/terminal-role-notices.test.cjs).
+test('the mode note is handed out once', () => {
+  const session = { modeNote: 'Conductor mode is on.' };
   const host = createNativeHost({ sessions: new Map([['pane', session]]) });
-  assert.equal(host.takeModeNote('pane'), null);
-  session.roleNoticeHookUntil = 0;
   assert.equal(host.takeModeNote('pane'), 'Conductor mode is on.');
   assert.equal(host.takeModeNote('pane'), null);
 });

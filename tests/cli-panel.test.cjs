@@ -56,7 +56,7 @@ test('Claude prompt hints leave a usable empty input', async t => {
   global.window = { setTimeout: fn => { report = fn; return 1; }, agentrix: { screenFacts: (_, value) => facts.push(value) } };
   registry.setScreenAgent('hint', 'claude');
   const unregister = registry.registerScreen('hint', terminal, 'pty');
-  t.after(() => { unregister(); registry.setScreenAgent('hint', null); registry.setQueueCount('hint', 0); terminal.dispose(); global.window = before; });
+  t.after(() => { unregister(); registry.setScreenAgent('hint', null); terminal.dispose(); global.window = before; });
   const style = (sgr, text) => `\x1b[${sgr}m${text}\x1b[0m`;
   const draw = async (...body) => {
     const rows = [style(2, '✻ Worked for 9m 36s · done 19:34'), '────', ...body, '────', ...footer('claude')];
@@ -105,13 +105,6 @@ test('Claude prompt hints leave a usable empty input', async t => {
     assert.equal(cliInputDraft('claude', frame.rows, inspect('claude', frame.rows)), '', 'other terminal senders also see empty rows');
     assert.equal(registry.canPasteScreen('claude', frame, true), true);
   }
-  const factCount = facts.length;
-  const parse = registry.readScreen('hint').parse;
-  registry.setQueueCount('hint', 3); report();
-  const frame = registry.readScreen('hint');
-  assert.equal(frame.queued, 3);
-  assert.equal(frame.parse, parse, 'a queue-count change does not publish a parse');
-  assert.equal(facts.length, factCount, 'a queue-count change does not change the input facts');
 
   registry.setScreenAgent('hint', 'codex');
   await new Promise(resolve => terminal.write('\x1b[H\x1b[2J' + input('codex', style(2, 'Ask Codex to do anything')).join('\r\n'), resolve));

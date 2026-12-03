@@ -67,7 +67,10 @@
 .reading-markdown hr { border: 0; border-top: 1px solid var(--divider); margin: 12px 0; }
 /* A table reads at the size of the text around it: smaller, its cells were too small to read. */
 .reading-markdown table { border-collapse: collapse; margin: 8px 0; font-size: inherit; display: block; overflow-x: auto; }
-.reading-markdown :is(th, td) { padding: 4px 8px; border: 1px solid var(--border); }.reading-markdown th { background: var(--bg-input); text-align: left; }
+/* A cell breaks only between words: the answer's overflow-wrap: anywhere let the table squeeze a column below its longest word ("Runnin / g").
+   A column is at least its longest word and four characters wide (a Chinese label column was one character a line on a narrow card), long cells
+   still wrap, and a table wider than the reply scrolls sideways. */
+.reading-markdown :is(th, td) { min-width: 4em; padding: 4px 8px; border: 1px solid var(--border); overflow-wrap: break-word; }.reading-markdown th { background: var(--bg-input); text-align: left; }
 .reading-code { margin: 8px 0; border: 1px solid var(--divider); border-radius: 12px; background: var(--bg-app); overflow: hidden; }
 .reading-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 12px; font-size: calc(11px * var(--reading-text)); color: var(--text-2); background: var(--bg-input); }
 .reading-code-bar button { padding: 2px 9px; border: 0; border-radius: 8px; background: var(--bg-hover); color: var(--text-1); font-size: calc(11px * var(--reading-text)); }

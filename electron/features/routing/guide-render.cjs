@@ -17,9 +17,14 @@ const rowId = line => line.split('|')[1]?.trim();
 const body = (lines, bounds) => bounds ? lines.slice(bounds.start + 1, bounds.end) : [];
 const cell = value => String(value).replaceAll('&', '&amp;').replaceAll('|', '&#124;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
+function summaryOf(description) {
+  const first = String(description || '').split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
+  const chars = [...first];
+  return chars.length > 160 ? chars.slice(0, 159).join('').trimEnd() + '…' : first;
+}
+
 function definitionCells(definition) {
-  const { objective, upstream, downstream, tools } = definition;
-  return [cell(objective), cell(upstream.join(', ') || '—'), cell(downstream.join(', ') || '—'), permissionWords(tools)];
+  return [cell(summaryOf(definition.description)), permissionWords(definition.access)];
 }
 
 function teamRows(shipped, library, roles, spec, summary) {
@@ -38,12 +43,12 @@ function teamRows(shipped, library, roles, spec, summary) {
     const changedFresh = role.defaultFresh !== undefined && role.fresh !== role.defaultFresh;
     const freshness = changedFresh || role.source === 'custom' && role.fresh
       ? role.fresh ? ' (fresh instance)' : ' (may reuse an instance)' : '';
-    const shipped = (old ?? definitions.get(id))?.split('|').slice(2, 7).map(value => value.trim());
+    const shipped = (old ?? definitions.get(id))?.split('|').slice(2, 5).map(value => value.trim());
     const label = role.deprecated ? retiredRole(id).name.en + ' (retired; use ' + role.deprecated.replacement + ')'
       : role.source === 'custom' ? cell(name) + ' (project role)' : shipped?.[0] ?? cell(name);
     const definition = role.definitionEnglish ?? role.definition;
     const cells = definition ? definitionCells(definition) : shipped?.slice(1);
-    if (cells && id === lead) cells[3] = 'full access, commands allowed';
+    if (cells && id === lead) cells[1] = 'full access';
     return cells ? ['| ' + [id, label + freshness, ...cells, model, launch].join(' | ') + ' |'] : [];
   });
   const enabled = new Set(ids);
@@ -66,7 +71,7 @@ function renderRoutingGuide(text, spec) {
   const teamChanged = updates.length > 0;
   const originalTeam = new Map(body(lines, team).map(line => [rowId(line), line]));
   const otherPreset = roles.filter(role => role.source === 'library' && !active.has(role.id) && originalTeam.has(role.id))
-    .map(role => originalTeam.get(role.id).split('|').slice(0, 7).join('|') + '|');
+    .map(role => originalTeam.get(role.id).split('|').slice(0, 5).join('|') + '|');
   update(library, [...libraryRows.filter(line => !active.has(rowId(line))), ...otherPreset]);
   const reportRule = region(visible, 'report-rule');
   if (reportRule) update(reportRule, REPORT_RULE.en.split('\n'));

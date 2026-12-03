@@ -183,3 +183,37 @@ test('main intake sweeps a registered local outbox after sixty seconds with no w
   assert.equal(outbox.acknowledged(), 1); assert.equal(changes, 1);
   await inbox.sweep(); assert.equal(changes, 1); assert.deepEqual(outbox.pending(), []);
 });
+
+test('a signed event that fails its checks never holds back the run: a bad optional field is dropped, a bad event is skipped with a record, and the end always arrives', async t => {
+  const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
+  const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-inbox-skip-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = randomUUID(), applied = [], refused = [];
+  const outbox = new DispatchOutbox({ directory: root, id, projectId: 'terminal', sessionKey: 'synthetic-key' });
+  [
+    { type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', role: '执行', title: 'Synthetic task', cwd: root, worktree: root,
+      requested: { model: 'synthetic-model', effort: 'high', fast: false }, source: 'dispatch', at: 1000 },
+    { type: 'dispatch-start', id, agent: 'claude', role: '执行', title: 'Synthetic task', cwd: root, brief: '/brief', out: '/out',
+      model: 'synthetic-model', effort: 'high', fast: false, sessionId: 'synthetic-session', startedAt: 1001, taskId: 'not-a-task-id' },
+    { type: 'dispatch-rate', id, outputTokens: -1, activeMs: 10 },
+    { type: 'dispatch-rate', id, outputTokens: 2, activeMs: 20 },
+    { type: 'dispatch-end', id, model: 'synthetic-model', effort: 'high', fast: false, reason: 'no-such-reason', exitCode: 0,
+      outputTokens: 2, activeMs: 20, endedAt: 1002, detail: 'x'.repeat(301) },
+  ].forEach(event => outbox.append(event));
+  const inbox = new DispatchInbox({ directory: root, projectId: 'terminal', sessionKey: 'synthetic-key',
+    apply: event => { applied.push(event); return true; }, refused: value => refused.push(value.code) });
+  t.after(() => inbox.dispose());
+  await inbox.sweep();
+  assert.deepEqual(applied.map(event => event.seq), [1, 2, 4, 5], 'only the event with a broken required field is skipped');
+  assert.equal(applied[1].type, 'dispatch-start');
+  assert.equal('taskId' in applied[1], false, 'the untrusted task id is dropped, the start kept');
+  const end = applied[3];
+  assert.equal(end.type, 'dispatch-end');
+  assert.equal(end.reason, 'error', 'an unreadable end reason still ends the run');
+  assert.equal(end.exitCode, 0);
+  assert.equal('detail' in end, false);
+  assert.deepEqual(refused, ['dispatch.invalid_event'], 'the refusals are recorded');
+  assert.equal(outbox.acknowledged(), 5);
+  assert.deepEqual(outbox.pending(), []);
+});

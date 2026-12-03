@@ -638,7 +638,7 @@ test('detached stand-ins survive launcher exit; wait handles timeout, parallel c
   let text = '';
   const waiting = waitDetached({ ids: [first.id, second.id], timeout: 15 }, { store: f.store, stdout: { write: value => { text += value; } } });
   f.release(second.id); f.release(first.id);
-  assert.equal(await waiting, 0); assert.match(text, /exit 0 reason exit/);
+  assert.equal(await waiting, 0); assert.match(text, /exit 0 reason no-result/);
   const third = await f.start('a.txt'); assert.equal(third.code, 0, third.text + third.errors);
   assert.equal(await run(['stop', third.id, '--no-resume', '--cwd', f.repo], { env: f.env, launch: () => assert.fail('stop launches no CLI') }), 0);
   assert.equal(await waitDetached({ ids: [third.id], timeout: 15 }, { store: f.store, stdout: { write: value => { text += value; } } }), 0);
@@ -654,6 +654,6 @@ test('detached workers with overlapping scopes both start and settle', async t =
   f.release(first.id); f.release(second.id);
   let text = '';
   assert.equal(await waitDetached({ ids: [first.id, second.id], timeout: 15 }, { store: f.store, stdout: { write: value => { text += value; } } }), 0);
-  assert.match(text, new RegExp(first.id + '.*exit 0 reason exit'));
-  assert.match(text, new RegExp(second.id + '.*exit 0 reason exit'));
+  assert.match(text, new RegExp(first.id + '.*exit 0 reason no-result'));
+  assert.match(text, new RegExp(second.id + '.*exit 0 reason no-result'));
 });

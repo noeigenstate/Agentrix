@@ -22,8 +22,8 @@ switch returns drafts to the owner and sends no owner message. An SSH save updat
 - `agentOfModel` (`electron/features/routing/seat-rules.mjs`) — shared model ownership, seat validation, model rank and Ultracode eligibility.
 - `cleanSeatChain` (`electron/features/routing/seat-chain.mjs`) — shared cross-family ordered fallback chain validation, deduplication and resolution.
 - `checkTeamRules` (`electron/features/routing/role-rules.mjs`) — validates the lead, role limits, name uniqueness and custom roles.
-- `renderRoutingGuide` (`electron/features/routing/guide-render.cjs`) — renders accepted roles and model settings into the guide.
-- `guideMetadata` (`electron/features/routing/guide-format.cjs`) — validates shipped guide metadata and reads guide sections outside code fences.
+- `renderRoutingGuide` (`electron/features/routing/guide-render.cjs`) — renders accepted roles and model settings into the guide. `guideMetadata` (`electron/features/routing/guide-format.cjs`) validates shipped guide metadata and reads guide sections outside code fences.
+- `normalizeRoleDefinition` (`electron/features/routing/role-definition.mjs`) — validates a role definition: one `description` and one `access` tier. Also exports `ROLE_ACCESS`, `ROLE_DEFINITION_LIMITS` and the legacy read merge (`normalizeLegacyRoleDefinition`, `mergeLegacyRoleDefinition`).
 
 ## May import
 - `electron/features/agents/call-seat.cjs` (the Agent tab's seat description and live seat map)

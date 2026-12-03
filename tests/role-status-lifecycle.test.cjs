@@ -241,7 +241,7 @@ test('terminal role notices still notify a terminal Claude lead when a crashed h
     claudeSessionId: 'thread-1', calls,
     cliState: { sessionId: 'pty-1', state: 'idle', phase: 'ready', queue: 0 },
     roleNoticeScreen: { sessionId: 'pty-1', inputPresent: true },
-    roleNoticeKeyAt: 0, roleNoticeOutputAt: 0,
+    roleNoticeKeyAt: 0,
     terminal: { write: data => written.push(data) },
   };
   const project = { id: 'proj', kind: 'local', path: projectPath };

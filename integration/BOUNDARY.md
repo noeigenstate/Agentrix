@@ -24,8 +24,8 @@ Claude roles can run commands and tests. They decide whether to run tests and wh
 The CLI permission rules and SDK worker policy deny explicit Git commit, push and reset --hard operations.
 Both CLI paths allow the read tools and Bash, plus PowerShell on Windows. Writable roles use acceptEdits and follow their assigned file scope.
 Read-only roles leave project files untouched and use dontAsk with editing, planning, questions and MCP tools disabled.
-Codex roles with commands disabled keep the command tool for reads, run in a verified read-only sandbox and receive explicit limits in the brief and launch result.
-Read-only role briefs include Git inspection instructions or a bounded status and diff excerpt when commands are restricted.
+All-access roles default their editable scope to the full repository (`**`) on the same enforcement path, still forbidding Git commit, push and reset --hard.
+Read-only role briefs include Git inspection instructions.
 The legacy plan argument selects this read-only behavior.
 Read-only runs check the Git working tree after execution even with no allow globs. Changes are reported with unknown authorship and do not trigger restoration, quarantine or failure.
 Custom IDs select enabled roles directly. A Developer specialty selects the enabled specialty first and falls back to Developer when enabled.
@@ -52,12 +52,29 @@ SDK bookkeeping denials stay in the policy audit. Only denied work is included i
 An accepted stop keeps reason `killed` with any bounded tree-stop failure in the end line and authenticated event. Artifact settlement requires worker exit evidence.
 The end line includes the count and first action. Role status, wait and result expose the structured list.
 The signed end event also carries the role's finish_role checks as counts by result (`checks`), for the dashboard.
+Handing back is the completion signal: a role that had finish_role, did not call it and would otherwise end with `exit`
+ends with reason `no-result`, a failure. Its receipt and signed end carry the role's last words as one scrubbed line of
+at most 300 characters (`detail`); the end line says only that it was not handed back, never the words. `role_result`
+adds `outcome` to every non-lost end and, for `no-result`, `failed: true` and `lastWords`; the lead's end notice ends
+with the same outcome — test: `tests/dispatch.test.cjs` › "a clean exit without finish_role ends as no-result with the role’s
+scrubbed last words; a handback still ends as exit"; test: `tests/role-tools.test.cjs` › "role_result states a run that
+ended without a handback as a failure with its last words, and a handback as handed back".
+`role_result` trusts the signed lead manifest and the run's private folder and marker, never the role's memory binding:
+a malformed binding cannot hide an answer on disk, and a run of another conversation is refused — test:
+`tests/role-end-record.test.cjs`.
 A Claude role keeps its early session-based start. The first provider model updates signed routing and the detached
 receipt as it arrives. Status and the final line expose the resulting verdict.
 All briefs ask roles to report blocked actions under Needs approval. Claude briefs direct roles to finish with plain text and avoid owner dialogs.
 Roles defer choices affecting scope, reversibility or product behavior under Needs decision. On settlement, that answer heading adds a fixed end-line note and a boolean to detached role status and results.
 `roles_status` shows full running roles and the ten newest endings first observed in the last ten minutes. Each ending is summarized on one line with its reason and refusal count.
 `earlierEnded` counts endings past the ten-minute window. `omittedRecentEnded` counts recent endings beyond the cap. `role_result` gives full details.
+A signed event that fails its checks still takes its place in its run's sequence, so it never holds back the events after it.
+An optional field that fails its check is dropped and the event applied without it: the field is not trusted. An event whose
+required field fails is consumed and skipped with an `invalid_event` record. An end keeps a stand-in (reason `error`, unreported
+routing, null counts) for each required field that fails, so a run's end always reaches the lead. The signature check stays
+strict: an unsigned or forged frame takes no place. Events of a run whose first event could not be admitted are consumed as
+`unknown_run` — test: `tests/dispatch-inbox.test.cjs` › "a signed event that fails its checks never holds back the run: a bad
+optional field is dropped, a bad event is skipped with a record, and the end always arrives".
 A run the owner called from the room carries `calledBy: 'owner'`: the lead reads it with `role_result` but cannot stop or answer it. A result whose answer is empty returns the answer file's text with `answerSource: 'answer-file'` — test: `tests/lead-notified-runs.test.cjs`.
 A writable `start_role` may create a local Git worktree and returns its branch and folder after confirmation.
 It returns the abbreviated base commit. A same-project `cwd` uses its own HEAD by default and when `from` is explicitly `HEAD`.

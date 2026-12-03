@@ -6,8 +6,10 @@ const { adoptLeadRuns, isNoticeText, leadRunFile, noticeBody, noticeTag, readLea
   roleWaitText } = require('../agents/lead-runs.cjs');
 const { runId } = require('../team/inbox.cjs');
 
-const QUIET_MS = 300;
+const KEY_QUIET_MS = 300;
 const RECEIPT_MS = 30000;
+// A notice held this long is shown on the lead's published state, with the reason it waits.
+const HOLD_SHOWN_MS = 120000;
 const TEXT_LIMIT = 1800; // Fits the command hook's full prompt, as well as the HTTP hook.
 const TAG_LENGTH = noticeTag('0'.repeat(36)).length + 1;
 const TYPED_LIMIT = TEXT_LIMIT - TAG_LENGTH;
@@ -16,6 +18,13 @@ const threadOf = s => s.cliProviderId || s.claudeSessionId;
 // The CLI may wrap what was typed (Claude Code puts a long paste inside <pasted_content>), so a batch's echo is known by
 // the tag it starts with, at any time. A batch typed before tags existed is known by its unwrapped text close to its typing.
 const tagged = (notice, body) => body.includes(noticeTag(notice.id));
+const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const ANY_TAG = new RegExp(noticeTag('\0').split('\0').map(escaped).join('[\\da-f]{8}(?:-[\\da-f]{4}){3}-[\\da-f]{12}'), 'i');
+// A prompt that carries a typed batch: its tag anywhere (inside a paste block, or absorbed into one turn with the owner's
+// own words), or, typed before tags existed, nothing but notices. Such a prompt is no owner turn.
+const isRoleNoticePrompt = text => typeof text === 'string' && (ANY_TAG.test(text) || isNoticeText(text));
+// Claude Code took a typed batch: its prompt hook, its transcript record, or the enqueue it writes while a turn runs.
+const received = notice => !!(notice.hook || notice.record || notice.queue);
 const terminalNoticeId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id);
 const noticeKey = ({ id, kind, sequence }) => kind === 'waiting' ? `${id}:wait:${sequence}` : kind === 'system' ? `${id}:system` : `${id}:end`;
 // A system notice is one line of plain text that fits a prompt on its own.
@@ -29,14 +38,17 @@ function mergeRoles(runs, trusted, { thread, since }) {
     .map(lead => ({ id: lead.id, cwd: lead.cwd, thread, lead }))];
 }
 
-function ready(s, now) {
-  const { cliState: cli, conversation, gate, roleNoticeScreen: frame, submissions } = s;
-  return cli?.sessionId === s.sessionId && cli.state === 'idle' && cli.phase === 'ready' && !cli.queue
-    && frame?.sessionId === s.sessionId && frame.inputPresent && !frame.busy && !frame.dialog && !frame.menu && !frame.queueShown && !frame.draft
-    && !s.roleNoticeComposerBlocked && !s.needsInput && !s.pending && !s.completionWork?.reading
-    && !gate?.open && !gate?.held?.length && !submissions?.hasText && !submissions?.characters && !submissions?.history && !submissions?.pasting
-    && !conversation?.queue?.length && !s.promptQueue?.list().some(item => item.state === 'queued')
-    && now - Math.max(s.roleNoticeKeyAt || 0, s.roleNoticeOutputAt || 0) >= QUIET_MS;
+// Why a notice cannot be typed into this running lead now, or null. Claude Code queues what is typed while it works and
+// takes it into the turn or runs it next, so a working turn or a queue holds nothing back: only a lead not running yet,
+// a screen not yet seen, a dialog or menu that keys would answer, and the owner's own unsent words do.
+function holdReason(s, now) {
+  const { cliState: cli, gate, roleNoticeScreen: frame, submissions } = s;
+  if (s.status === 'starting' || cli?.sessionId !== s.sessionId || !['ready', 'working'].includes(cli.phase)) return 'not-running';
+  if (frame?.sessionId !== s.sessionId || s.pending) return 'screen';
+  if (!frame.inputPresent || frame.dialog || frame.menu || s.needsInput) return 'dialog';
+  const typing = frame.draft || s.roleNoticeComposerBlocked || gate?.open || gate?.held?.length || submissions?.hasText || submissions?.characters
+    || submissions?.history || submissions?.pasting || now - (s.roleNoticeKeyAt || 0) < KEY_QUIET_MS;
+  return typing ? 'owner-text' : null;
 }
 
 // A helper that crashed never settles its detached receipt, while the run board has already ended the run (from the
@@ -108,7 +120,7 @@ function createTerminalRoleNotices(deps) {
     indexRecords(next);
   }
   function hasRoleNotice(id, key, data = journal(id)) {
-    return data?.nativeNotices?.includes(noticeKey(key)) || data?.notices.some(notice => (notice.hook || notice.record) &&
+    return data?.nativeNotices?.includes(noticeKey(key)) || data?.notices.some(notice => received(notice) &&
       notice.roles?.some(role => noticeKey(role) === noticeKey(key)));
   }
   function markRoleNotice(id, key) {
@@ -120,9 +132,21 @@ function createTerminalRoleNotices(deps) {
     && deps.store?.findTerminal?.(s.terminalId)?.record.ownerShell !== true
     && deps.sessions.get(s.terminalId) === s && s.cliActive && s.agent === 'claude' && s.status !== 'exited'
     && !s.nativeStructured && !s.agentCommand && deps.routing?.seatsInfo(project.id)?.conductor === true;
-  const canSend = (s, project) => eligible(s, project) && !s.switchPreviousHost && s.status !== 'starting'
-    && !deps.nativeSessions?.awaitingLeadInput?.(s.terminalId, s.nativeRuntimeSessionId)
-    && (deps.nativeSessions?.switchState?.(s.terminalId)?.phase ?? 'stable') === 'stable' && ready(s, now());
+  const switching = s => !!s.switchPreviousHost || !!deps.nativeSessions?.awaitingLeadInput?.(s.terminalId, s.nativeRuntimeSessionId)
+    || (deps.nativeSessions?.switchState?.(s.terminalId)?.phase ?? 'stable') !== 'stable';
+  const holdOf = s => switching(s) ? 'switching' : holdReason(s, now());
+  // A held notice shows on the lead's published state once it has waited HOLD_SHOWN_MS, with the reason it waits.
+  function showHold(s, reason) {
+    const since = reason ? s.roleNoticeHold?.since ?? now() : null;
+    s.roleNoticeHold = reason ? { since, reason } : null;
+    const shown = reason && now() - since >= HOLD_SHOWN_MS ? s.roleNoticeHold : null;
+    if (shown?.since === s.roleNoticeHeld?.since && shown?.reason === s.roleNoticeHeld?.reason) return;
+    s.roleNoticeHeld = shown;
+    if (s.cliState?.sessionId !== s.sessionId) return;
+    const { noticeHeld, ...published } = s.cliState;
+    s.cliState = { ...published, ...(shown ? { noticeHeld: shown } : {}) };
+    deps.broadcast?.();
+  }
 
   function holdTerminalRoleCompletion(s, project, id, release) {
     if (!eligible(s, project)) return release();
@@ -159,7 +183,10 @@ function createTerminalRoleNotices(deps) {
   }
 
   async function scan(s, project) {
-    if (!eligible(s, project)) return settleCompletion(s, () => true, true);
+    if (!eligible(s, project)) {
+      showHold(s, null);
+      return settleCompletion(s, () => true, true);
+    }
     const id = s.terminalId, thread = threadOf(s), data = journal(id);
     if (!data) return;
     const checking = new Set(completionHolds.get(s)?.keys());
@@ -176,14 +203,15 @@ function createTerminalRoleNotices(deps) {
       save(id, latest);
     }
     settleCompletion(s, id => checking.has(id) && !latest.runs.some(run => run.id === id && run.thread === thread && !run.finished), true);
-    if (!canSend(s, project)) return;
-    const pending = latest.notices.find(notice => notice.thread === thread && !notice.hook && !notice.record);
+    const hold = holdOf(s), pending = latest.notices.find(notice => notice.thread === thread && !received(notice));
     if (pending) {
-      if (pending.pty === s.sessionId && now() - pending.at < RECEIPT_MS || !s.claudeTranscript || !s.activityMonitor) return;
+      // A batch typed and not yet received is no held notice: it waits for its receipt, then is retried.
+      showHold(s, null);
+      if (hold || pending.pty === s.sessionId && now() - pending.at < RECEIPT_MS || !s.claudeTranscript || !s.activityMonitor) return;
       await s.activityMonitor.poll();
       // A restart can occur after the PTY accepted the write but before main recorded its prompt hook.
       // Give transcript replay the first chance to confirm it. An unreadable or partial tail proves nothing.
-      if (!current() || !canSend(s, project) || !s.roleNoticeTranscriptRead || s.claudeTranscript?.workHistory?.uncertain) return;
+      if (!current() || holdOf(s) || !s.roleNoticeTranscriptRead || s.claudeTranscript?.workHistory?.uncertain) return;
       latest = journal(id);
       if (!latest.notices.includes(pending)) return;
       latest = { ...latest, notices: latest.notices.filter(notice => notice !== pending) };
@@ -202,13 +230,12 @@ function createTerminalRoleNotices(deps) {
       length += text.length + 1;
       selected.push({ ...key, text });
     }
-    if (!selected.length) return;
+    showHold(s, selected.length ? hold : null);
+    if (hold || !selected.length) return;
     const noticeId = randomUUID(), text = [noticeTag(noticeId), ...selected.map(notice => notice.text)].join(' ');
     const notice = { id: noticeId, thread, pty: s.sessionId, at: now(), text, roles: selected.map(({ text, ...key }) => key) };
     save(id, { ...latest, notices: [...latest.notices, notice] });
     s.approval?.invalidate();
-    // This input has its own durable receipt and must not take the owner's keyboard path.
-    if (s.hooks?.channel === 'http') s.roleNoticeHookUntil = notice.at + RECEIPT_MS;
     s.terminal.write(`\x1b[200~${text}\x1b[201~\r`);
   }
 
@@ -232,7 +259,6 @@ function createTerminalRoleNotices(deps) {
       const notice = data.notices.find(item => item.thread === thread && (item[channel] === key || !item[channel] && (tagged(item, body)
         || item.text === noticeBody(body) && at >= item.at - 500 && at <= item.at + RECEIPT_MS && (!item.observedAt || Math.abs(at - item.observedAt) <= 1000))));
       if (!notice) return false;
-      if (channel === 'hook') s.roleNoticeHookUntil = 0;
       const proof = { id: notice.id, at: notice.at };
       if (notice[channel]) return proof;
       const roles = new Map(notice.roles.map(role => [role.id, role]));
@@ -240,12 +266,58 @@ function createTerminalRoleNotices(deps) {
         const role = roles.get(run.id);
         return !role ? run : { ...run, ...(role.kind === 'finished' ? { finished: true } : { waiting: role.sequence }) };
       });
-      const notices = data.notices.map(item => item === notice ? { ...item, [channel]: key, observedAt: item.observedAt ?? at } : item);
+      // The batch keeps the CI results it told, so a queue Claude Code clears before taking it can hand them back.
+      const told = data.system?.filter(item => roles.get(item.key)?.kind === 'system') ?? [];
+      const notices = data.notices.map(item => item !== notice ? item
+        : { ...item, [channel]: key, observedAt: item.observedAt ?? at, ...(told.length && { told: [...(item.told ?? []), ...told] }) });
       const system = data.system?.filter(item => roles.get(item.key)?.kind !== 'system');
       save(id, { ...data, runs, notices, ...(system && { system }) });
       if (notice.pty === s.sessionId) settleCompletion(s, id => roles.get(id)?.kind === 'finished', false);
       syncWatch(s);
       return proof;
+    } catch (error) { deps.report(error); return false; }
+  }
+
+  // Claude Code cleared or dropped a queued batch before taking it into a turn (claude-activity.cjs reads the queue
+  // operation). Received only by that enqueue, the batch never reached the lead: its record goes, its role ends, waits
+  // and CI results are due again, and the next poll types them once in a new batch. A batch a prompt hook or transcript
+  // record took stays told.
+  function terminalRoleDropped(s, thread, key) {
+    return untellQueued(s, thread, key, (data, notice) => data.notices.filter(item => item !== notice));
+  }
+
+  // The owner pressed Up and Claude Code put a queued batch back into its input box (a popOne). Received only by that
+  // enqueue, it is not received any more: its record stays, so the owner sending it is its receipt as usual, and while it
+  // sits in the input the owner's unsent words hold every typing. Once the input is clear, the next poll finds the batch
+  // still not received and types its role ends, waits and CI results once in a new batch.
+  function terminalRolePulled(s, thread, key) {
+    return untellQueued(s, thread, key, (data, notice) => {
+      const { queue, observedAt, told, ...pulled } = notice;
+      return data.notices.map(item => item === notice ? pulled : item);
+    });
+  }
+
+  // A batch received only by the enqueue `key` told nothing: its role ends, waits and CI results are due again, and
+  // `notices` says what becomes of its record.
+  function untellQueued(s, thread, key, notices) {
+    if (!key || !terminalNoticeId(s.terminalId)) return false;
+    try {
+      const id = s.terminalId, data = journal(id);
+      const notice = data?.notices.find(item => item.thread === thread && item.queue === key && !item.hook && !item.record);
+      if (!notice) return false;
+      const roles = new Map(notice.roles.map(role => [role.id, role]));
+      const runs = data.runs.map(run => {
+        const role = roles.get(run.id);
+        if (!role || role.kind === 'system') return run;
+        const { finished, waiting, ...rest } = run;
+        if (role.kind === 'finished') return { ...rest, ...(waiting != null && { waiting }) };
+        const before = Math.min(waiting ?? 0, role.sequence - 1);
+        return { ...rest, ...(finished && { finished }), ...(before > 0 && { waiting: before }) };
+      });
+      const system = [...(data.system ?? []), ...(notice.told ?? [])].slice(-32);
+      save(id, { ...data, runs, notices: notices(data, notice), ...(system.length && { system }) });
+      syncWatch(s);
+      return true;
     } catch (error) { deps.report(error); return false; }
   }
 
@@ -293,7 +365,7 @@ function createTerminalRoleNotices(deps) {
     const id = s.terminalId, thread = threadOf(s), data = journal(id);
     if (!data) return false;
     if (data.runs.some(run => run.thread === thread && !run.finished && !hasRoleNotice(id, { id: run.id, kind: 'finished' }, data))) return true;
-    if (data.notices.some(notice => notice.thread === thread && !notice.hook && !notice.record)) return true;
+    if (data.notices.some(notice => notice.thread === thread && !received(notice))) return true;
     return !!data.system?.some(item => !hasRoleNotice(id, { id: item.key, kind: 'system' }, data));
   }
   function clearWatchTimer(entry) {
@@ -403,9 +475,9 @@ function createTerminalRoleNotices(deps) {
       else { journals.delete(id); fs.rmSync(fileOf(id), { force: true }); }
     } catch (error) { deps.report(error); }
   }
-  return { pollTerminalRoles, holdTerminalRoleCompletion, terminalRolePrompt, roleNoticeSender, watchTerminalRoles,
+  return { pollTerminalRoles, holdTerminalRoleCompletion, terminalRolePrompt, terminalRoleDropped, terminalRolePulled, roleNoticeSender, watchTerminalRoles,
     stopTerminalRoleWatch, discardTerminalRoleNotices, checkpointTerminalRoles, recoverTerminalRoles, hasRoleNotice, markRoleNotice,
     enqueueTerminalNotice };
 }
 
-module.exports = { createTerminalRoleNotices };
+module.exports = { createTerminalRoleNotices, isRoleNoticePrompt };

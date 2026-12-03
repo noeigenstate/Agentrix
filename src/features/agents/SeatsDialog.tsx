@@ -25,7 +25,7 @@ import { rankByName } from '../../../electron/features/routing/seat-rules.mjs';
 import { roleBrandIcons } from './AgentBrandIcon.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { checkTeamRules, MAX_CUSTOM_ROLES, MAX_ENABLED_ROLES, nextRoleId } from '../../../electron/features/routing/role-rules.mjs';
-import { blankDefinition, copyRole, roleDefinition, roleName, RoleEditor, sameRoleConfig, toolSummary } from './RoleEditor';
+import { accessSummary, blankDefinition, copyRole, roleDefinition, roleName, RoleEditor, sameRoleConfig } from './RoleEditor';
 import { resolveRouting, RoutingReview, routingError, routingLayer } from './RoutingReview';
 import './seats-dialog.css';
 
@@ -727,7 +727,7 @@ function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart &
   const customCount = roles.filter(role => role.source === 'custom').length;
   const search = query.trim().toLocaleLowerCase();
   const visible = roles.filter(role => (!filter || filter === 'enabled' && role.enabled || role.source === filter)
-    && [roleName(role), role.id, role.duty, role.detail, role.definition?.objective ?? ''].some(value => value.toLocaleLowerCase().includes(search)));
+    && [roleName(role), role.id, role.duty, role.detail, role.definition?.description ?? ''].some(value => value.toLocaleLowerCase().includes(search)));
   return <section className="seats-library" id="seats-library-panel" role="tabpanel" aria-labelledby="seats-library-tab">
     <div className="seats-library-tools">
       <div className="seats-library-filters" role="group" aria-label={t('筛选角色')}>
@@ -783,7 +783,7 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
   const id = role.id, mark = slotState(id), custom = role.source === 'custom';
   const duty = custom ? role.duty : t(role.detail || role.duty);
   // A defined role shows its permissions where the old output line was.
-  const output = role.definition ? toolSummary(role.definition.tools) : role.outputs && t('产出：{outputs}', { outputs: custom ? role.outputs : t(role.outputs) });
+  const output = role.definition ? accessSummary(role.definition) : role.outputs && t('产出：{outputs}', { outputs: custom ? role.outputs : t(role.outputs) });
   const specialties = id === 'developer' ? state.draft.roles.filter(item => item.source === 'library' && item.kind === 'author').map(roleName) : [];
   const specialtyCount = specialties.length === 1 ? t('专长 1') : t('专长 {count}', { count: specialties.length });
   const specialtyNames = specialties.join(roleSeparator());

@@ -117,6 +117,7 @@ function pathRefusal(root, file, edit, allow) {
   return normalized && matches(allow, normalized) ? null : 'outside_scope';
 }
 
+// Roles always may run commands. `commands: false` is only for a service call such as memory upkeep, which runs no command.
 function workerRefusal({ cwd, readOnly, allow = [], commands }, { operation, command, paths = [] }) {
   if (commands === false && operation === 'command') return 'commands_disabled';
   if (typeof command === 'string' && gitMutationInCommand(command)) return 'git_forbidden';
@@ -138,18 +139,17 @@ function workerRefusal({ cwd, readOnly, allow = [], commands }, { operation, com
 
 const isReadOnly = options => options.readOnly || ['plan', READ_ONLY_MODE].includes(options.permission);
 
-function workerToolArgs(readOnly, platform = process.platform, configFile, roleTools = ['finish_role'], commands = true) {
+function workerToolArgs(readOnly, platform = process.platform, configFile, roleTools = ['finish_role']) {
   const shells = platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
   const gitRules = shells.flatMap(shell => FORBIDDEN_GIT_OPERATIONS.map(operation => {
     const command = operation.includes(' ') ? operation.replace(' ', ' *') + '*' : operation + ' *';
     return shell + '(git ' + command + ')';
   }));
-  const permittedShells = commands ? shells : [];
-  const tools = readOnly ? ['--tools', [...READ_TOOLS, ...permittedShells].join(',')] : [];
+  const tools = readOnly ? ['--tools', [...READ_TOOLS, ...shells].join(',')] : [];
   const denied = readOnly ? READ_ONLY_DENIED.filter(tool => !configFile || tool !== 'mcp__*') : WORKER_DENIED;
-  const allowed = [...READ_TOOLS, ...permittedShells, ...(configFile ? roleTools.map(name => `mcp__agentrix_role__${name}`) : [])];
+  const allowed = [...READ_TOOLS, ...shells, ...(configFile ? roleTools.map(name => `mcp__agentrix_role__${name}`) : [])];
   return [...tools, '--allowedTools', allowed.join(','),
-    '--disallowedTools', [...denied, ...(commands ? gitRules : shells)].join(','),
+    '--disallowedTools', [...denied, ...gitRules].join(','),
     ...(configFile ? ['--mcp-config', configFile, '--strict-mcp-config'] : [])];
 }
 
@@ -160,15 +160,15 @@ function workerToolEnvironment(env, platform = process.platform) {
 }
 
 const claudePermission = readOnly => readOnly ? READ_ONLY_MODE : 'acceptEdits';
-const claudePolicy = (readOnly, platform, configFile, server, commands) => ({
-  args: workerToolArgs(readOnly, platform, configFile, server?.toolNames, commands), mode: claudePermission(readOnly),
-  refusal: ({ cwd, allow }, intent) => workerRefusal({ cwd, allow, readOnly, commands }, intent),
+const claudePolicy = (readOnly, platform, configFile, server) => ({
+  args: workerToolArgs(readOnly, platform, configFile, server?.toolNames), mode: claudePermission(readOnly),
+  refusal: ({ cwd, allow }, intent) => workerRefusal({ cwd, allow, readOnly }, intent),
   ...(server && { mcpConfig: roleResultConfig(server) }) });
 
 function claudeCommand(options) {
   const settings = options.fast || options.fastFromSeat ? ['--settings', JSON.stringify({ fastMode: options.fast })] : [];
   const readOnly = isReadOnly(options), mode = claudePermission(readOnly);
-  const args = workerToolArgs(readOnly, undefined, options.roleConfig, options.roleToolNames, options.commands);
+  const args = workerToolArgs(readOnly, undefined, options.roleConfig, options.roleToolNames);
   return ['-p', ...(options.resume ? ['--resume', options.resume] : []), '--model', options.model,
     '--effort', options.effort, ...settings, '--permission-mode', mode, ...args, '--output-format', 'stream-json', '--verbose'];
 }
@@ -284,7 +284,9 @@ function workerRules(rules) {
   return options => {
     const { allow = [], files = [], inline, small } = options;
     const readOnly = isReadOnly(options);
-    const scope = readOnly ? rules.readOnlyScope : allow.length ? 'Change only the paths under "Files you may change"; stay inside the task.'
+    const scope = readOnly ? rules.readOnlyScope
+      : allow.length === 1 && allow[0] === '**' ? 'You may change any project file; stay inside the task.'
+      : allow.length ? 'Change only the paths under "Files you may change"; stay inside the task.'
       : 'Change only what the task needs.';
     const standard = files.length ? `read ${files.map(file => `\`${file}\``).join(' and ')} and follow them`
       : 'follow the project\'s code-standard skill if it has one, and the project\'s conventions';
@@ -295,8 +297,11 @@ function workerRules(rules) {
       'Do not commit, push, or run git reset --hard. Do not change files outside the project. Do not start another worker or agent.',
       'Reply with reply_owner or reply_role, then keep working.',
       'Run no GUI smoke test and never read or write the system clipboard.',
-      ...(options.commands === false ? [rules.commandLimit ?? 'Do not execute terminal commands.'] : rules.commands ? [rules.commands] : []),
-      ...(readOnly && options.commands !== false && rules.shellScope ? [rules.shellScope] : []),
+      ...(rules.commands ? [rules.commands] : []),
+      ...(readOnly && rules.shellScope ? [rules.shellScope] : []),
+      'Trust the task brief and its attached materials as the source; verify claims yourself rather than taking self-reported conclusions on faith.',
+      'Done when the work described in the role and task is finished with simple checks run and handed back to the lead. '
+        + 'Stop and report if required information is missing, a prerequisite is unmet, you need files outside your scope, or the same issue fails twice in a row.',
       'Run only the tests the task touches, never the whole suite.',
       'Use check_result before running a check. Skip a rerun only when check.reusable is true. '
         + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.',
@@ -332,8 +337,6 @@ const claudeWorker = Object.freeze({
     answer: 'Never call ExitPlanMode.',
   }),
 });
-const codexCommandLimit = 'Codex keeps its command tool for file reads. Agentrix applies a read-only sandbox and this instruction: '
-  + 'as an exception to the role’s command restriction, use commands only to read files or repository metadata. Delegate tests, builds and other commands.';
 const codexWorker = Object.freeze({
   command: () => 'native', leadMode: () => 'codex', allowFastDowngrade: true,
   validate: options => { if (options.permission) throw new Error('--permission is only for Claude'); },
@@ -342,8 +345,7 @@ const codexWorker = Object.freeze({
   routingVerdict: strictRoutingVerdict,
   applyRateRecord: (meter, record) => meter.codex(record),
   parseSettings: codexSettings,
-  commandLimit: codexCommandLimit,
-  rules: workerRules({ readOnlyScope: 'This task is read-only: change, create and delete no file.', commandLimit: codexCommandLimit }),
+  rules: workerRules({ readOnlyScope: 'This task is read-only: change, create and delete no file.' }),
 });
 
 const agyWorker = Object.freeze({
@@ -363,17 +365,13 @@ const agyWorker = Object.freeze({
   rules: workerRules({
     readOnlyScope: 'This task is read-only: do not change, create, or delete project files.',
     commands: 'Agentrix checks ACP approval requests. Commands outside those requests are not sandboxed by Agentrix. Run only commands allowed by this role.',
-    commandLimit: 'Do not execute terminal commands. Agentrix rejects the ACP command approvals it receives. This CLI keeps its command tool.',
     shellScope: 'For this read-only role, execute only commands that leave files unchanged.',
   }),
 });
 
 const workers = new Map([['claude', claudeWorker], ['agy', agyWorker], ['codex', codexWorker]]);
 const workerOf = id => workers.get(id);
-function readOnlyNotice(tools, worker) {
-  if (tools?.commands === false && worker.commandLimit) return worker.commandLimit;
-  if (tools?.write === 'none') return 'The role definition permits read-only access. Any editable scope was ignored.';
-}
+const readOnlyNotice = access => access === 'read' ? 'The role definition permits read-only access. Any editable scope was ignored.' : undefined;
 const workerIds = () => [...workers.keys()];
 const brokerMethods = new Set([...workers.values()].map(worker => worker.brokerMethod).filter(Boolean));
 const manifestOfModel = model => manifests.find(({ models }) => models.match.test(model));

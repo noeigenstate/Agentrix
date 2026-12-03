@@ -173,8 +173,9 @@ function environment(t) {
   return env;
 }
 
-// One window in a sidebar for project p, its bridge recording reads; the newest sidebar of a test has the bridge.
-async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = null, room = [] }) {
+// One window in a sidebar for project p, its bridge recording reads; the newest sidebar of a test has the bridge. panel also draws the
+// member directory the sidebar hands its host.
+async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = null, room = [], panel = false }) {
   const ui = renderer(), reads = [], stepListeners = new Set(), env = environment(t), events = env.events, focus = env.focus;
   const terminal = props => React.createElement('div', { className: 'worker-terminal-stub', 'data-terminal': props.terminalId, 'data-call': props.callId });
   env.window.agentrix = {
@@ -188,9 +189,11 @@ async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = n
   const source = loader(ui.hooks, { './WorkerTerminal': { WorkerTerminal: terminal }, '../reading/feed-parts': feedParts });
   source('shared/i18n.ts').applyLanguage('zh');
   const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), windowRules = source('features/agents/member-window.ts');
-  const state = { project: project(items) };
-  ui.mount(() => React.createElement(AgentSidebar, { project: state.project, children: () => null }));
+  // The directory is drawn once the team's conductor mode is read; before that the sidebar's panel is the plain calls card.
+  const state = { project: project(items), panel: false };
+  ui.mount(() => React.createElement(AgentSidebar, { project: state.project, children: agent => state.panel ? agent.panel : null }));
   await ui.settle();
+  state.panel = panel;
   if (seat) windowRules.openMemberWindow({ projectId: 'p', seat, runId, trigger });
   ui.draw(); await ui.settle();
   return { ui, reads, events, state, focus, source, windowRules, emit: change => { for (const listener of stepListeners) listener(change); },
@@ -426,4 +429,31 @@ test('the window draws only with theme colours, and the directory no longer uses
   const directory = readCss('src/features/agents/team-directory.css');
   assertRule(directory, '.team-member.is-working .team-member-dot', { background: 'var(--warning)' }, 'a working member’s dot is the warning (yellow) colour');
   assertRule(directory, '.team-member-main:focus-visible', { outline: '2px solid var(--focus-ring)' }, 'a focused card shows the focus ring');
+});
+
+// The owner saw a running task's card carry "已等 15 秒仍未确认" that belonged to another run of the same member, still starting.
+test('a member card names the run its 15-second notice is about, not the run the card speaks for', async t => {
+  const running = task('r', 'frontend'), starting = task('s', 'frontend', { state: 'starting', notice: 'unconfirmed', startedAt: NOW - 16_000 });
+  const win = await open(t, { items: [running, starting], seat: null, panel: true });
+  const card = win.ui.all().find(node => String(node.props['aria-label'] ?? '').startsWith('前端，'));
+  assert.match(card.props['aria-label'], /Task r$/, 'the card speaks for the running task');
+  const notices = win.ui.byClass('team-member-notice').map(node => win.ui.text(node));
+  assert.equal(notices.length, 1);
+  assert.ok(notices[0].startsWith('Task s：已等 15 秒仍未确认，可能没有启动。'), notices[0]);
+});
+
+test('a run that ended without handing back reads 没交回结果 with its last words, on the card and in the window, and in words from the kept record alone', async t => {
+  const steps = [step('read', 'learn')], item = task('n', 'frontend');
+  const runs = { n: view('n', steps) };
+  const win = await open(t, { items: [item], runs, panel: true });
+  Object.assign(item, { endedAt: NOW, failure: { reason: 'no-result', exitCode: 0, detail: '我先停在这里' } });
+  runs.n = view('n', steps, { state: 'failed', failure: { reason: 'no-result', detail: null }, endedAt: NOW });
+  await win.redraw();
+  const log = win.ui.text(win.ui.byClass('member-window-log')[0]);
+  assert.ok(log.startsWith('最终汇报 · 没做完没交回结果 · 最后说：我先停在这里') && !/出错退出|代码 0/.test(log), log);
+  const card = win.ui.all().find(node => String(node.props['aria-label'] ?? '').startsWith('前端，'));
+  assert.match(card.props['aria-label'], /没交回结果 · 最后说：我先停在这里 · Task n/);
+  const kept = await open(t, { items: [], runs, runId: 'n' });
+  const record = kept.ui.text(kept.ui.byClass('member-window-log')[0]);
+  assert.ok(record.startsWith('最终汇报 · 没做完没交回结果') && !record.includes('no-result'), record);
 });

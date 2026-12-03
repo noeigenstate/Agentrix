@@ -12,7 +12,7 @@ const {
   selectOwnerCandidates, selectRoleCandidates,
 } = require('../electron/features/memory/extract-filter.cjs');
 const {
-  extractOwnerBatch, extractRoleBatch, retractExtraction, wipeExtractions,
+  extractOwnerBatch, extractRoleBatch, getState, pendingExtractionStats, retractExtraction, setState, wipeExtractions,
 } = require('../electron/features/memory/extract.cjs');
 
 const EVIDENCE_TABLES = [
@@ -548,9 +548,22 @@ test('invalid model JSON and model skip record audit runs without mutating extra
   assert.equal(badJson.reason, 'invalid_json');
   assert.equal(db.prepare('SELECT count(*) AS n FROM memory_extractions').get().n, 0);
 
+  // The model answered, so the same batch is never sent again.
+  let resent = 0;
+  const again = await extractOwnerBatch(db, {
+    skipGit: true, scrubText: stubScrub, now: () => 2050,
+    runModel: async () => { resent++; return { ok: true, text: 'not json at all' }; },
+  });
+  assert.equal(again.reason, 'no_candidates');
+  assert.equal(resent, 0);
+
+  write.appendTimeline({
+    id: 'ask-skip', kind: 'owner_ask', speaker_kind: 'owner',
+    body: '以后发版前必须先跑完类型检查', provenance: 'ipc_send', occurred_at: 2060,
+  });
   const skipped = await extractOwnerBatch(db, {
     skipGit: true, scrubText: stubScrub, now: () => 2100,
-    runModel: async () => ({ ok: false, status: 'skipped', skipReason: 'daily_limit_reached' }),
+    runModel: async () => ({ ok: false, status: 'skipped', skipReason: 'all_unavailable' }),
   });
   assert.equal(skipped.ok, true);
   assert.equal(skipped.skipped, true);
@@ -558,7 +571,7 @@ test('invalid model JSON and model skip record audit runs without mutating extra
   const audits = plain(db.prepare('SELECT status, skip_reason FROM consolidation_runs ORDER BY started_at').all());
   assert.deepEqual(audits, [
     { status: 'failed', skip_reason: 'invalid_json' },
-    { status: 'skipped', skip_reason: 'daily_limit_reached' },
+    { status: 'skipped', skip_reason: 'all_unavailable' },
   ]);
 
   // Batch size caps at 18 owner turns.
@@ -570,4 +583,58 @@ test('invalid model JSON and model skip record audit runs without mutating extra
   }
   const bulk = selectOwnerCandidates(db, { limit: 18 });
   assert.equal(bulk.candidates.length, 18);
+});
+
+test('both extraction prompts state every field the validator reads, so a model following them is not dropped', async t => {
+  const { db, write } = openFixture(t);
+  write.appendTimeline({
+    id: 'ask-shape', kind: 'owner_ask', speaker_kind: 'owner', body: '以后改完必须用数字对比前后效果', provenance: 'ipc_send', occurred_at: 1000,
+  });
+  const { task_id } = write.planTask({ title: 'Shape', description: 'shape' });
+  write.createRun({ run_id: 'run-shape', task_id, seat: 'backend', agent: 'codex' });
+  write.finalizeRun({ run_id: 'run-shape', end_reason: 'exit', ended_at: 1100, answer_text: 'Done.', findings: ['The search index only holds active rows'] });
+  const prompts = [];
+  const runModel = async request => { prompts.push(request.systemPrompt); return { ok: true, text: '{"extractions":[]}' }; };
+  await extractOwnerBatch(db, { skipGit: true, scrubText: stubScrub, now: () => 2000, runModel });
+  await extractRoleBatch(db, { skipGit: true, scrubText: stubScrub, now: () => 2000, runModel, minRuns: 1 });
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    for (const field of ['"category"', '"authority"', '"title"', '"summary"', '"verbatim_quote"', '"source_type"', '"source_id"']) {
+      assert.ok(prompt.includes(field), `the prompt names ${field}`);
+    }
+  }
+});
+
+test('extraction on a project with history starts 7 days back, for owner messages and role reports alike', async t => {
+  const { db, write } = openFixture(t);
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 11, 1);
+  const ask = (id, at) => write.appendTimeline({
+    id, kind: 'owner_ask', speaker_kind: 'owner', body: `以后发版前必须核对第 ${id} 项清单`, provenance: 'ipc_send', occurred_at: at,
+  });
+  const report = (id, endedAt) => {
+    const { task_id } = write.planTask({ title: 'Task ' + id, description: id });
+    write.createRun({ run_id: id, task_id, seat: 'backend', agent: 'codex', started_at: endedAt - 1000 });
+    write.finalizeRun({ run_id: id, end_reason: 'exit', ended_at: endedAt, answer_text: 'Done.', findings: [`Finding of ${id} worth keeping`] });
+  };
+  // A month of history fills a whole batch on its own; the recent week comes after it.
+  for (let i = 0; i < 20; i++) { ask(`old-${i}`, now - 30 * DAY + i); report(`run-old-${i}`, now - 30 * DAY + i); }
+  for (let i = 0; i < 3; i++) { ask(`new-${i}`, now - 2 * DAY + i); report(`run-new-${i}`, now - 2 * DAY + i); }
+
+  assert.deepEqual(pendingExtractionStats(db, { now }), { ownerCount: 3, earliestOwnerAt: now - 2 * DAY, roleCount: 3 });
+  const sent = [];
+  const runModel = async request => { sent.push(JSON.parse(request.prompt)); return { ok: true, text: '{"extractions":[]}' }; };
+  await extractOwnerBatch(db, { skipGit: true, scrubText: stubScrub, now: () => now, runModel });
+  await extractRoleBatch(db, { skipGit: true, scrubText: stubScrub, now: () => now, runModel });
+  assert.deepEqual(sent[0].turns.map(turn => turn.source_id), ['new-0', 'new-1', 'new-2']);
+  assert.deepEqual(sent[1].runs.map(run => run.source_id), ['run-new-0', 'run-new-1', 'run-new-2']);
+
+  // Afterwards it continues from the cursor; a cursor left more than 7 days back also moves up to the week.
+  const cursor = getState(db, 'extract.owner.last_seq');
+  ask('later', now + 1000);
+  await extractOwnerBatch(db, { skipGit: true, scrubText: stubScrub, now: () => now + 2000, runModel });
+  assert.deepEqual(sent[2].turns.map(turn => turn.source_id), ['later']);
+  assert.ok(getState(db, 'extract.owner.last_seq') > cursor);
+  setState(db, 'extract.owner.last_seq', 0, now);
+  assert.equal(pendingExtractionStats(db, { now: now + 2000 }).ownerCount, 4, 'the month-old messages stay out');
 });

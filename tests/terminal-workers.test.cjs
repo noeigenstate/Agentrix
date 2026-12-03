@@ -193,7 +193,7 @@ test('a hidden terminal owner prompt reaches the real detached receipt and wakes
   assert.equal(await f.result, 0, f.stdout());
   const [summary] = (await tools.roles_status()).roles;
   assert.equal(summary.state, 'ended');
-  assert.equal(summary.reason, 'exit');
+  assert.equal(summary.reason, 'no-result');
   const ended = await tools.role_result({ id: f.id });
   assert.deepEqual(ended.routing, route);
   assert.match(ended.end, /model synthetic-model .* routing ok/);
@@ -331,7 +331,7 @@ test('an unkeyed permission notice and the current screen recover a missing perm
   assert.deepEqual(waiting.refused, [{ reason: 'needs approval', action: 'Claude Code permission request' }]);
   f.hook('Stop', { last_assistant_message: 'Synthetic answer' });
   assert.equal(await f.result, 0, f.stdout());
-  assert.match(f.stdout(), /exit 0 reason exit/);
+  assert.match(f.stdout(), /exit 0 reason no-result/);
 });
 
 test('a still-current menu can be answered once more after the injected clock fires', () => {

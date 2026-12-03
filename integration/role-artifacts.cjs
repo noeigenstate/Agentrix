@@ -102,12 +102,16 @@ async function writeRoleBinding(folder, binding) {
   await fs.writeFile(path.join(folder, BINDING_FILE), JSON.stringify(binding), { mode: 0o600, flag: 'wx' });
 }
 
+// Compatibility, remove in 1.6.13: before 1.6.12-beta.2 the legacy import could claim a run that was still starting, so
+// its binding names the run's own legacy task. That one shape still reads; the import no longer produces it.
+const misclaimed = binding => binding.taskId === 'legacy:jrn:' + binding.runId;
+
 async function readRoleBinding(folder, runId) {
   await checkResultFolder(folder, runId);
   const text = await readStamp(folder, BINDING_FILE, 24 * 1024);
   if (!text) return null;
   const binding = JSON.parse(text);
-  if (binding?.runId !== runId || !RUN_ID.test(binding.taskId) || !path.isAbsolute(binding.cwd ?? '') || !path.isAbsolute(binding.dbPath ?? '')) {
+  if (binding?.runId !== runId || !RUN_ID.test(binding.taskId) && !misclaimed(binding) || !path.isAbsolute(binding.cwd ?? '') || !path.isAbsolute(binding.dbPath ?? '')) {
     throw new Error('Invalid role memory binding');
   }
   return binding;

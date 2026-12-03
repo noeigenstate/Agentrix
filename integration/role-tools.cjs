@@ -11,14 +11,14 @@ const { promisify } = require('node:util');
 const { validateSmallScope,
   renderDispatchLine, renderDispatchStart, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
 const { createRoleArtifacts, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
-  readRoleBinding, RETENTION, ORPHAN_RETENTION, validInput } = require('./role-artifacts.cjs');
+  RETENTION, ORPHAN_RETENTION, validInput } = require('./role-artifacts.cjs');
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
 const { suggestScope } = require(path.join(runtime, 'features/agents/dispatch-scope.cjs'));
 const { launchSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
-const { readSessionMode, validRefusals } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { readSessionMode, validRefusals, roleOutcome } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
 const { runId, validText } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { projectTeam, createRoomRoleHandler: roomHandler, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
@@ -618,7 +618,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1', control = requestControl }) {
   const runs = new Map();
   const registry = !ssh && env.AGENTRIX_BOOTSTRAP && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
-    ? require(path.join(runtime, 'features/agents/lead-runs.cjs')).leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now, readRoleBinding)
+    ? require(path.join(runtime, 'features/agents/lead-runs.cjs')).leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now)
     : null;
   let lastRoleCwd;
   let lastRoleStatus;
@@ -660,6 +660,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return run;
   };
   const seenOwnerWaits = new Map();
+  // A lost run has its own wording in its end line; every other end says whether the role handed back.
+  const ended = run => run.lost ? {} : { outcome: roleOutcome(run), ...(run.reason === 'no-result' && { failed: true, lastWords: run.detail ?? null }) };
   const describe = run => {
     const end = run.endedAt ?? run.observedEndAt;
     return { id: run.id, seat: run.seat, title: run.title, state: run.end ? 'ended' : 'running',
@@ -670,7 +672,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       ...(run.routing && { routing: run.routing }),
       ...(run.needsDecision && { needsDecision: true }),
       ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
-      ...(run.end ? { end: run.end, reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }) }
+      ...(run.end ? { end: run.end, reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }), ...ended(run) }
         : { activity: run.activity ?? null, ...(run.ownerWait && { waiting: run.ownerWait }), ...(run.menu && { menu: run.menu }) }) };
   };
 
@@ -697,7 +699,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (end) {
         const legacy = end.result.source === 'legacy';
         Object.assign(run, { end: renderDispatchLine(end), endedAt: timestamp(status?.endedAt), observedEndAt: Date.now(),
-          reason: end.reason, ...(end.stoppedBy && { stoppedBy: end.stoppedBy }), legacy, refusedCount: legacy ? null : end.refused.count,
+          reason: end.reason, ...(end.stoppedBy && { stoppedBy: end.stoppedBy }), ...(end.detail && { detail: end.detail }), legacy, refusedCount: legacy ? null : end.refused.count,
           needsDecision: end.needsDecision === true || legacy && status?.needsDecision === true });
         sweep();
       }
@@ -741,7 +743,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const seats = liveSeatMap(env.AGENTRIX_BOOTSTRAP) ?? {}, id = launchSeat(seat, Object.keys(seats));
       if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
       const choice = seats[id], agent = agentOfModel(choice.model), worker = workerOf(agent);
-      const permissionNotice = readOnlyNotice(choice.tools, worker);
+      const permissionNotice = readOnlyNotice(choice.access);
       if (permissionNotice) {
         readOnly = true;
         allow = [];

@@ -17,7 +17,7 @@ const guide = (name = 'example', fields = {}) => Object.entries({ name,
   description: 'Use when the task needs it; follow a tested procedure.', trigger: 'auto', when: '描述匹配时生效', requires: 'none',
   title: '示例技能', summary: '按步骤处理任务。', ...fields })
   .map(([key, value]) => `${key}: ${value}`).join('\n').replace(/^/, '---\n') + '\n---\n\n' + body;
-const team = '\n<!-- agentrix:team -->\n| Seat | Role | Objective | Upstream | Downstream | Tool permissions | Model | Launch |\n<!-- /agentrix:team -->\n';
+const team = '\n<!-- agentrix:team -->\n| Seat | Role | Summary | Permissions | Model | Launch |\n<!-- /agentrix:team -->\n';
 
 test('routing renderer matches the model and launch cells for template, project and SSH', () => {
   const text = fs.readFileSync(guideFile, 'utf8');
@@ -53,7 +53,7 @@ test('routing renderer matches the model and launch cells for template, project 
     const table = render({ roles: { ...global, ...project } }).split('<!-- agentrix:team -->')[1].split('<!-- /agentrix:team -->')[0];
     const rendered = Object.fromEntries(table.trim().split(/\r?\n/).slice(2).map(line => {
       const columns = line.split('|').map(cell => cell.trim());
-      return [columns[1], columns.slice(7, 9)];
+      return [columns[1], columns.slice(5, 7)];
     }));
     assert.deepEqual(rendered, cells);
   }
@@ -88,11 +88,11 @@ test('routing renderer moves enabled library roles into the team and frames cust
   const library = rendered.split('<!-- agentrix:library -->')[1].split('<!-- /agentrix:library -->')[0];
   assert.match(table, /Rows marked \(project role\) were written in this project\./);
   assert.match(table, /specialties: seat frontend/);
-  assert.match(table, /\| frontend \| Frontend .+\r?\n\| x-mobile \| Mobile \(project role\) \| Verify builds \|.*scoped writes, commands allowed \|/);
+  assert.match(table, /\| frontend \| Frontend .+\r?\n\| x-mobile \| Mobile \(project role\) \| Verify builds \| scoped writes \|/);
   assert.doesNotMatch(table, /\| qa \|/);
   assert.doesNotMatch(library, /\| frontend \|/);
   assert.match(library, /\| backend \|/);
-  assert.match(library, /\| concept-art \| Concept Artist \|.*\| read-only, commands disabled \|/);
+  assert.match(library, /\| concept-art \| Concept Artist \|.*\| read-only \|/);
 });
 
 test('enabling concept-art moves it from the library into the team table with Codex defaults', () => {
@@ -107,7 +107,7 @@ test('enabling concept-art moves it from the library into the team table with Co
   const rendered = renderRoutingGuide(text, { roles: team.roles, map: team.effective, leadAgent: 'claude', installed, catalog });
   const table = rendered.split('<!-- agentrix:team -->')[1].split('<!-- /agentrix:team -->')[0];
   const library = rendered.split('<!-- agentrix:library -->')[1].split('<!-- /agentrix:library -->')[0];
-  assert.match(table, /\| concept-art \| Concept Artist \|.*\| read-only, commands disabled \| gpt-6\.2-sol · high · fast \| start_role seat concept-art \|/);
+  assert.match(table, /\| concept-art \| Concept Artist \|.*\| read-only \| gpt-6\.2-sol · high · fast \| start_role seat concept-art \|/);
   assert.doesNotMatch(library, /\| concept-art \|/);
 });
 
@@ -161,10 +161,10 @@ test('routing guide metadata validates library authors, freshness, duties and ta
     duties: ['orchestrator', 'developer', 'reviewer', 'frontend', 'a11y'].map(id => id + '=\u89D2\u8272|\u804C\u8D23|\u8BF4\u660E|\u4EA7\u51FA').join('; '),
   }) + team + [
     '<!-- agentrix:library -->',
-    '| Seat | Role | Objective | Upstream | Downstream | Tool permissions |',
-    '| --- | --- | --- | --- | --- | --- |',
-    '| frontend | Frontend | Build UI | developer | owner | scoped writes |',
-    '| a11y | Accessibility | Verify UI | frontend | owner | read-only |',
+    '| Seat | Role | Summary | Permissions |',
+    '| --- | --- | --- | --- |',
+    '| frontend | Frontend | Build UI | scoped writes |',
+    '| a11y | Accessibility | Verify UI | read-only |',
     '<!-- /agentrix:library -->',
   ].join('\n');
   const { seats, library, authors, fresh, roles } = guideMetadata(text, 'example');
@@ -184,7 +184,7 @@ test('routing guide metadata validates library authors, freshness, duties and ta
     text.replace(/; a11y=.+\n/, '\n'),
     text.replace('<!-- /agentrix:library -->', ''),
     text.replace('<!-- agentrix:library -->', '<!-- agentrix:library -->\n<!-- agentrix:library -->'),
-    text.replace('| Seat | Role | Objective | Upstream | Downstream | Tool permissions |\n', '| Seat | Role | Duty | Model |\n'),
+    text.replace('| Seat | Role | Summary | Permissions |\n', '| Seat | Role | Duty | Model |\n'),
     text.replace(/^\| a11y \|.+\n/m, ''),
   ]) assert.throws(() => guideMetadata(malformed, 'example'));
 });

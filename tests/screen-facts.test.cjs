@@ -21,7 +21,7 @@ function setup(t, rows, agent) {
   screen.setScreenAgent('facts', agent);
   const dispose = screen.registerScreen('facts', term, 'one');
   t.mock.timers.tick(100);
-  t.after(() => { dispose(); screen.setScreenAgent('facts', null); screen.setQueueCount('facts', 0); });
+  t.after(() => { dispose(); screen.setScreenAgent('facts', null); });
   const draw = term.draw;
   term.draw = next => { draw(next); t.mock.timers.tick(100); };
   return { term, sent };

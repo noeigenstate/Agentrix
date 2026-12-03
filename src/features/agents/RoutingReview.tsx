@@ -29,11 +29,7 @@ const errors: Record<string, string> = {
   'action-unavailable': '此操作已不可用。',
 };
 // Main names the part of a role's definition it refused (`definition.<field>`); the owner reads the field's own name.
-const definitionFields: Record<string, string> = {
-  definition: '角色定义', objective: '唯一目标', upstream: '上游', downstream: '下游', doNot: '严禁事项', inputs: '只信任的输入',
-  workflow: '执行步骤', output: '输出格式', doneWhen: '完工标准', escalateWhen: '必须停下来上报', tools: '工具权限',
-  'tools.write': '可以修改文件（限派发时给的范围）', 'tools.commands': '可以执行命令',
-};
+const definitionFields: Record<string, string> = { definition: '角色定义', description: '这个角色是干什么的', access: '权限' };
 const flagLabels: Record<RoutingFlag['code'], string> = {
   'expensive-model': '较高成本的模型',
   'fast-on': '开启快速模式',

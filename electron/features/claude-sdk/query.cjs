@@ -65,7 +65,7 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
   const roleServer = spec.roleServer && { type: 'stdio', ...spec.roleServer };
   if (resultServer) delete roleServer.toolNames;
   if (!worker && roleServer?.env) roleServer.env = Object.fromEntries(Object.entries(roleServer.env).filter(([name]) => ROLE_ENV.has(name.toUpperCase())));
-  const workerDenied = [...(readOnly ? READ_ONLY_DENIED : [...WORKER_DENIED, 'mcp__*']), ...(spec.commands === false ? ['Bash', 'PowerShell'] : [])];
+  const workerDenied = readOnly ? READ_ONLY_DENIED : [...WORKER_DENIED, 'mcp__*'];
   const seatsNow = () => liveSeatMap(bootstrap) ?? spec.seatsMap;
   const reportSubagent = kind => async (input, toolUseId) => {
     // Visibility must never block the CLI or add context to either conversation.
@@ -81,7 +81,7 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
     abortController: abort, permissionMode: readOnly ? READ_ONLY_MODE : 'bypassPermissions',
     ...(!readOnly && { allowDangerouslySkipPermissions: true }), includePartialMessages: true,
     settingSources: ['user', 'project', 'local'],
-    ...(worker && { tools: workerTools(readOnly, spec.commands), disallowedTools: workerDenied.filter(tool => !resultServer || tool !== 'mcp__*') }),
+    ...(worker && { tools: workerTools(readOnly), disallowedTools: workerDenied.filter(tool => !resultServer || tool !== 'mcp__*') }),
     ...(resultServer && { strictMcpConfig: true, allowedTools: roleMcpNames(resultServer) }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: [spec.owner === 'gui' ? NATIVE_CONTEXT : IDENTITY_CONTEXT,
       spec.owner === 'gui' && !Object.entries(spec.env || process.env).some(([name, value]) => name.toUpperCase() === 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' && value === '1')

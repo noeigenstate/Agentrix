@@ -278,40 +278,49 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-editor-actions { display: flex; width: 100%; justify-content: space-between; gap: 8px; }
 .seats-editor-discard { flex-wrap: wrap; width: 100%; }
 .seats-editor-discard > span { flex-basis: calc(100% - 38px); }
-/* The role editor: five numbered sections, each field with its name, a light how-to line, the control and its problem. */
-.seats-role-fields { display: grid; align-content: start; gap: 16px; padding: 16px 20px; }
+/* The role editor: name, one description, the access tier, the shared rules line, then run settings. */
+.seats-role-fields { display: grid; align-content: start; gap: 20px; padding: 16px 20px; }
 .seats-role-editor header h3 { font-size: 18px; line-height: 24px; }
 .seats-role-section { display: grid; gap: 12px; min-width: 0; padding-top: 16px; border-top: 1px solid var(--divider); }
 .seats-role-section-head { display: grid; gap: 4px; }
-.seats-role-section h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-1); }
-.seats-role-step { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 999px; background: var(--bg-selected);
-  color: var(--text-2); font-size: 12px; line-height: 20px; font-weight: 600; }
+.seats-role-section h4 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-1); }
 .seats-role-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 8px; min-width: 0; }
-.seats-role-field > label { min-width: 0; font-weight: 600; }
-.seats-role-field > :is(input, textarea, .seats-role-chips, .select-trigger, .seats-role-hint, .seats-role-error) { grid-column: 1 / -1; }
+.seats-role-field > label { min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+.seats-role-field > :is(input, textarea, .select-trigger, .seats-role-hint, .seats-role-error) { grid-column: 1 / -1; }
 .seats-role-field > :is(input, textarea, .select-trigger) { width: 100%; }
 .seats-role-hint { margin: 0; color: var(--text-2); font-size: 12px; line-height: 16px; }
-.seats-role-chips { display: flex; flex-wrap: wrap; gap: 8px; outline: none; }
-/* A member tag is a checkbox drawn as a pill: chosen ones are filled and ticked, so they read without colour. */
-.seats-role-chip { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 999px;
-  color: var(--text-2); font-size: 14px; white-space: nowrap; cursor: pointer; transition: background .12s ease, border-color .12s ease; }
-.seats-role-chip > input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
-.seats-role-chip:hover:not(:has(input:disabled)) { background: var(--bg-hover); color: var(--text-1); border-color: var(--border-hover); }
-.seats-role-chip:has(input:checked) { background: var(--bg-selected); color: var(--text-1); border-color: var(--border-hover); }
-.seats-role-chip:has(input:checked)::before { content: '✓\00a0'; }
-.seats-role-chip:has(input:disabled) { cursor: not-allowed; }
-.seats-role-chip:has(input:disabled:not(:checked)) { color: var(--text-disabled); }
-.seats-role-chip:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.seats-role-chips[aria-invalid="true"] .seats-role-chip:has(input:checked) { border-color: var(--danger); }
 .seats-role-editor input[type="checkbox"] { margin: 0; }
-.seats-role-switch { grid-template-columns: minmax(0, 1fr); gap: 0; }
-.seats-dialog .seats-role-switch .seats-check { white-space: normal; font-weight: 600; }
-.seats-role-switch > .seats-role-hint { padding-inline-start: 40px; }
-/* What turning commands off really does on each CLI; the seat's own CLI reads in the strong text colour with a small tag. */
-.seats-role-notes { display: grid; gap: 4px; padding: 4px 0 0 40px; }
-.seats-role-cli-limits { display: grid; gap: 4px; margin: 0; padding-inline-start: 16px; color: var(--text-2); font-size: 12px; line-height: 16px; }
-.seats-role-cli-limits li.is-current { color: var(--text-1); font-weight: 600; }
-.seats-role-cli-now { display: inline-block; margin-inline-end: 4px; padding: 0 6px; border-radius: 999px; background: var(--bg-selected); color: var(--text-1); }
+/* The access tiers: a radio list drawn as rows; the picked row is filled and its dot solid, so it reads without colour. */
+.seats-role-access { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.seats-role-access legend { margin-bottom: 4px; padding: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-1); }
+.seats-role-access-option {
+  position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 4px 12px; padding: 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-control); cursor: pointer; transition: background .12s ease, border-color .12s ease;
+}
+.seats-role-access-option > input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.seats-role-access-dot { width: 16px; height: 16px; margin-top: 2px; border: 1px solid var(--text-2); border-radius: 999px; }
+.seats-role-access-name { color: var(--text-1); font-size: 14px; line-height: 20px; font-weight: 600; }
+.seats-role-access-option > .seats-role-hint { grid-column: 2; }
+.seats-role-access-option:hover:not(:has(input:disabled)) { background: var(--bg-hover); border-color: var(--border-hover); }
+.seats-role-access-option:has(input:checked) { background: var(--bg-selected); border-color: var(--border-hover); }
+.seats-role-access-option:has(input:checked) .seats-role-access-dot { border: 5px solid var(--text-1); }
+.seats-role-access-option:has(input:checked) > .seats-role-hint { color: var(--text-1); }
+.seats-role-access-option:has(input:disabled) { cursor: default; }
+.seats-role-access-option:has(input:disabled:not(:checked)) .seats-role-access-name { color: var(--text-disabled); }
+.seats-role-access-option:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+/* The shared rules: one quiet line that opens a read-only list. */
+.seats-role-rules { display: grid; gap: 8px; min-width: 0; }
+.seats-role-rules-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-2); font: inherit; font-size: 12px; text-align: start; cursor: pointer; transition: background .12s ease;
+}
+.seats-role-rules-toggle:hover { background: var(--bg-hover); color: var(--text-1); }
+.seats-role-rules-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.seats-role-rules-list { padding: 12px 16px; border-radius: 8px; background: var(--bg-input); color: var(--text-2); font-size: 12px; line-height: 20px; }
+.seats-role-rules-list ol { margin: 0; padding-inline-start: 20px; }
+.seats-role-rules-list p { margin: 8px 0 0; color: var(--text-3); }
+.seats-editor-save { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.seats-role-save-note { min-width: 0; overflow: hidden; color: var(--text-3); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
 .seats-role-advanced { display: grid; justify-items: start; gap: 8px; }
 .seats-role-advanced > div { justify-self: stretch; }
 .seats-role-fields :is(input:not([type="checkbox"]), textarea) {
@@ -319,6 +328,7 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
   background: var(--bg-input); color: var(--text-1); font: inherit; min-height: 32px;
 }
 .seats-role-fields textarea { resize: vertical; }
+.seats-role-fields :is(input, textarea)[readonly] { color: var(--text-2); }
 .seats-role-counter { color: var(--text-3); font-size: 12px; line-height: 16px; text-align: end; }
 .seats-role-error { grid-column: 1 / -1; margin: 0; color: var(--danger); font-size: 12px; line-height: 16px; }
 .seats-role-fields :is(input, textarea, select)[aria-invalid="true"] { border-color: var(--danger); }
@@ -371,9 +381,3 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-add-role span { font-weight: 400; color: var(--text-3); }
 .seats-library-card[data-enabled="true"] { background: var(--bg-selected); }
 .seats-role-editor-body { flex: 1; min-height: 0; overflow: auto; }
-.seats-role-preview {
-  display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px;
-  background: var(--bg-card); overflow-wrap: anywhere;
-}
-.seats-role-preview h4 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
-.seats-role-preview pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); font-size: 12px; line-height: 20px; }

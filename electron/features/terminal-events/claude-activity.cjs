@@ -93,10 +93,10 @@ function findClaudeQueueInput(queue, capture, body, canBeOwner) {
   return format !== 'enqueue' ? candidates.find(input => pendingEnqueue(input) && input.at <= at + QUEUE_LOG_SKEW_MS) : null;
 }
 
-function linkClaudeQueueInput(queue, entry, capture, paired) {
+function linkClaudeQueueInput(queue, entry, capture, paired, key) {
   const { format, at } = capture;
   if (!paired) {
-    queue.push({ ...capture, entry, formats: new Set([format]) });
+    queue.push({ ...capture, key, entry, formats: new Set([format]) });
     if (queue.length > 1000) queue.shift();
     return entry;
   }
@@ -116,16 +116,28 @@ function linkClaudeQueueInput(queue, entry, capture, paired) {
   return final;
 }
 
+// Retires the queued inputs a queue operation takes out of Claude Code's queue. `dropped` are the ones it cleared or dropped
+// before Claude Code took them into a turn: a clear, a contentless popAll, a removal cleared on cancel or dropped by a hook.
+// `pulled` is the one a popOne put back into the input box for the owner to edit. A named handoff (remove or dequeue
+// without such a reason) took its input, and a later clear no longer drops it.
 function retireClaudeQueueInputs(state, value, at) {
+  const none = { dropped: [], pulled: [] };
   const resume = value.attachment?.type === 'hook_success' && value.attachment.hookName === 'SessionStart:resume';
-  if (resume || value.type === 'queue-operation' && (value.operation === 'clear' || value.operation === 'popAll' && value.content == null)) {
-    state.queue = state.queue.filter(input => !pendingEnqueue(input) || input.at > at);
-    return;
+  const operation = value.type === 'queue-operation' ? value.operation : null;
+  if (resume || operation === 'clear' || operation === 'popAll' && value.content == null) {
+    const cleared = state.queue.filter(input => pendingEnqueue(input) && input.at <= at);
+    state.queue = state.queue.filter(input => !cleared.includes(input));
+    return resume ? none : { dropped: cleared.filter(input => !input.handedOff), pulled: [] };
   }
-  if (value.type !== 'queue-operation' || !['cleared_on_cancel', 'dropped_by_hook'].includes(value.reason) && value.operation !== 'popOne') return;
+  const dropped = ['cleared_on_cancel', 'dropped_by_hook'].includes(value.reason);
+  const handoff = !dropped && ['remove', 'dequeue'].includes(operation) && value.content != null;
+  if (!operation || !dropped && !handoff && operation !== 'popOne') return none;
   const body = terminalText(value.content);
-  const index = state.queue.findIndex(input => pendingEnqueue(input) && input.at <= at && input.entry.body === body);
-  if (index >= 0) state.queue.splice(index, 1);
+  const index = state.queue.findIndex(input => pendingEnqueue(input) && !input.handedOff && input.at <= at && input.entry.body === body);
+  if (index < 0) return none;
+  if (handoff) { state.queue[index].handedOff = true; return none; }
+  const [input] = state.queue.splice(index, 1);
+  return dropped ? { dropped: [input], pulled: [] } : { dropped: [], pulled: [input] };
 }
 
 function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurredAt) {
@@ -141,6 +153,8 @@ function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurre
   const capture = format && { format, at, commandUuid: deliveryKey(origin.source_uuid || origin.commandUuid), deliveryId: deliveryKey(origin.delivery_id || origin.deliveryId) };
   const resumed = restoreContinuation(s, state.sessionId, body, at);
   const system = !enqueued && !attachment && deps.terminalRolePrompt?.(s, state.sessionId, body, at, 'record', record.uuid || String(occurredAt));
+  // Claude Code writes the enqueue the moment it takes what was typed during a turn: a role notice is received then.
+  if (enqueued || attachment) deps.terminalRolePrompt?.(s, state.sessionId, body, at, 'queue', record.uuid || id);
   if (resumed) s.memoryRestoringPrompt = null;
   const inferred = transcriptSource(deps, body, origin, resumed || system ? 'system' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
   const canBeOwner = !resumed && !system && canMatchOwner(origin);
@@ -167,7 +181,7 @@ function recordClaudeInput(deps, project, s, cwd, state, record, id, at, occurre
     turn_id: enqueued ? null : round?.id ?? paired?.entry.turn_id ?? null,
     ...inputFields(source), occurred_at: occurredAt, provenance, metadata };
   const observed = mergeInputReceipt(entry, canBeOwner || hook?.receipt?.speaker_kind !== 'owner' ? hook?.receipt : null);
-  const final = capture ? linkClaudeQueueInput(state.queue, observed, capture, paired) : observed;
+  const final = capture ? linkClaudeQueueInput(state.queue, observed, capture, paired, id) : observed;
   deps.recordMemoryRound(project, cwd, { entries: [final],
     ...(!system && !paired && final === entry && !hook?.receipt && { inputLookup: inputLookup('claude-terminal', state.sessionId, promptId, { time: true }) }) });
 }
@@ -252,7 +266,11 @@ function createClaudeMemory(deps) {
     if (state.seen.has(seenId)) return;
     state.seen.add(seenId);
     if (state.seen.size > 1000) state.seen.delete(state.seen.values().next().value);
-    retireClaudeQueueInputs(state, value, at);
+    // A role notice received by its enqueue alone is due again once Claude Code drops it from its queue, and is not received
+    // while a popOne holds it in the input box: the owner sends it, or it is typed again once the input is clear.
+    const retired = retireClaudeQueueInputs(state, value, at);
+    for (const input of retired.dropped) deps.terminalRoleDropped?.(s, sessionId, input.key);
+    for (const input of retired.pulled) deps.terminalRolePulled?.(s, sessionId, input.key);
     if (value.type === 'user' || value.attachment?.type === 'queued_command' || value.type === 'queue-operation' && value.operation === 'enqueue') {
       recordClaudeInput(deps, project, s, cwd, state, value, id, at, occurredAt);
       const end = state.turn?.end;
@@ -501,7 +519,8 @@ function createClaudeActivity(deps) {
     // A delayed hook must not outrank a screen drawn after it was sent. Keep publication time monotone in this PTY.
     s.cliState = { sessionId: s.sessionId, revision: s.cliStateRevision,
       updatedAt: Math.max(before?.sessionId === s.sessionId ? before.updatedAt : 0, Math.min(observedAt, Date.now())),
-      state, ...(message ? { message } : {}), ...(hooksOf(s) ? cliFields(meta.machine, state, backgroundOf(s)) : {}) };
+      state, ...(message ? { message } : {}), ...(hooksOf(s) ? cliFields(meta.machine, state, backgroundOf(s)) : {}),
+      ...(s.roleNoticeHeld ? { noticeHeld: s.roleNoticeHeld } : {}) };
     s.observeNativeSwitch?.();
     broadcast();
     return true;

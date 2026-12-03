@@ -114,13 +114,25 @@ function refusalWord(code?: string) {
 }
 
 // A dispatched worker that did not finish cleanly, in words in the state column (skills/agent-dispatch).
-export function failureWord(failure: NonNullable<AgentCall['items'][number]['failure']>) {
+// How a run ended badly, from main's end reason: a live row's failure, or a kept run's (memory runView, which has no exit code).
+type FailureFacts = { reason: string; exitCode?: number | null; refusal?: string; detail?: string | null };
+export function failureWord(failure: FailureFacts) {
+  // A clean exit without the role's handback (finish_role) is a failure, not an error exit with code 0.
+  if (failure.reason === 'no-result') return t('没交回结果');
+  if (failure.reason === 'lost') return t('已失去联系');
   if (failure.reason === 'unconfirmed') return t('未能启动');
   if (failure.reason === 'capacity') return t('模型满载');
   if (failure.reason === 'killed') return t('已停止');
   if (failure.reason === 'scope') return t('越界');
   if (failure.reason === 'permission') return refusalWord(failure.refusal);
   return failure.exitCode == null ? t('出错退出') : t('出错退出（代码 {code}）', { code: failure.exitCode });
+}
+
+// The failure with what main says about it; for a run that did not hand back, that is the role's last words.
+export function failureText(failure: FailureFacts) {
+  const word = failureWord(failure), detail = failure.detail;
+  if (!detail) return word;
+  return failure.reason === 'no-result' ? t('{word} · 最后说：{words}', { word, words: detail }) : `${word} · ${detail}`;
 }
 
 // 停止 on a starting worker: the button waits while the request is out, and a refusal is said in words beside it.
@@ -130,11 +142,13 @@ async function stopWorker(terminalId: string, callId: string) {
   setStopState(terminalId, callId, result.ok ? null : { pending: false, refusal: result.error });
 }
 
-// The 15-second notice under a starting worker, with 停止 and 再等等.
-export function lateNotice(terminalId: string, callId: string, now: number) {
+// The 15-second notice under a starting worker, with 停止 and 再等等. title names the run where the notice is not drawn in that run's own row
+// (a member card speaks for one of its runs and can hold several).
+export function lateNotice(terminalId: string, callId: string, now: number, title?: string) {
   const stop = stopState(terminalId, callId);
   return <div className="activity-call-notice" role="status">
-    <WarningCircle size={14} aria-hidden="true" /><span>{t('已等 15 秒仍未确认，可能没有启动。')}</span>
+    <WarningCircle size={14} aria-hidden="true" />
+    <span>{title ? t('{title}：已等 15 秒仍未确认，可能没有启动。', { title }) : t('已等 15 秒仍未确认，可能没有启动。')}</span>
     <span className="activity-call-notice-actions">
       <button type="button" className="button secondary small" disabled={stop?.pending} onClick={() => void stopWorker(terminalId, callId)}>{t('停止')}</button>
       <button type="button" className="button secondary small" disabled={stop?.pending} onClick={() => waitMore(terminalId, callId, now)}>{t('再等等')}</button>

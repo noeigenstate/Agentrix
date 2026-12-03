@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { validDispatch, dispatchKeyId, dispatchFrame, verifyDispatchFrame } = require('./dispatch-events.cjs');
+const { admitDispatch, dispatchKeyId, dispatchFrame, verifyDispatchFrame } = require('./dispatch-events.cjs');
 
 const uuid = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
 const REFUSAL_LIMIT = 4096, REFUSAL_COUNT_LIMIT = 2048;
@@ -58,34 +58,48 @@ class DispatchInbox {
     let run = this.runs.get(frame.id);
     const key = run?.admitted ? run.key : this.sessionKey;
     if (!key || frame.keyId !== dispatchKeyId(key)) return this.refuse(frame, 'dispatch.session_mismatch');
-    if (!verifyDispatchFrame(frame, key) || !validDispatch(frame)) return this.refuse(frame, 'dispatch.invalid_event');
+    if (!verifyDispatchFrame(frame, key)) return this.refuse(frame, 'dispatch.invalid_event');
     if (!run) { run = { key, seq: 0, pending: new Map(), admitted: false, ended: false }; this.runs.set(frame.id, run); }
     if (run.ended && frame.seq > run.seq) return this.refuse(frame, 'dispatch.late_after_end');
+    // A signed event that fails its checks still takes its place in the run's sequence: it is applied without the
+    // optional fields main cannot trust, or skipped with a record, so it never holds back the events after it.
+    const admitted = admitDispatch(frame), skipped = admitted ? null : this.refuse(frame, 'dispatch.invalid_event');
+    if (admitted?.dropped.length) this.refuse(frame, 'dispatch.invalid_event');
     if (frame.seq > run.seq) {
       const previous = run.pending.get(frame.seq);
-      if (previous && previous.mac !== frame.mac) return this.refuse(frame, 'dispatch.invalid_event');
-      run.pending.set(frame.seq, frame);
-      for (;;) {
-        const next = run.pending.get(run.seq + 1);
-        if (!next) break;
-        if (!run.admitted && !(next.type === 'dispatch-declared' || next.type === 'dispatch-start' && next.unconfirmed === true)) {
-          return this.refuse(next, 'dispatch.unknown_run');
-        }
-        if (run.ended) return this.refuse(next, 'dispatch.late_after_end');
-        if (this.disposed) return { accepted: false };
-        // The callback may decline an already represented fact; it is still consumed. A thrown application retries.
-        await this.apply(next, run.key);
-        run.admitted = true; run.seq = next.seq; run.pending.delete(next.seq);
-        if (next.type === 'dispatch-end') run.ended = true;
-      }
+      if (previous && previous.frame.mac !== frame.mac) return this.refuse(frame, 'dispatch.invalid_event');
+      run.pending.set(frame.seq, { frame, event: admitted?.event ?? null });
+      if (!await this.advance(run)) return { accepted: false };
     }
-    if (!run.seq || !(this.directory || acknowledge)) return { accepted: true, seq: run.seq };
+    if (skipped) return skipped;
+    if (!run.admitted && run.seq) return this.refuse(frame, 'dispatch.unknown_run');
+    if (!run.admitted || !(this.directory || acknowledge)) return { accepted: true, seq: run.seq };
     const ack = dispatchFrame({ type: 'dispatch-ack', id: frame.id }, { projectId: this.projectId, sessionKey: run.key, seq: run.seq });
     try {
       if (this.directory) await this.writeAck(frame.id, ack, run);
       else await acknowledge(ack);
     } catch { return this.refuse(frame, 'dispatch.outbox_unreadable'); }
     return { accepted: true, seq: run.seq };
+  }
+  // Apply the run's pending events in sequence. An event that could not be admitted, or that comes before the run is
+  // known, is consumed with its record already made. False when the inbox was disposed.
+  async advance(run) {
+    for (;;) {
+      const next = run.pending.get(run.seq + 1);
+      if (!next) return true;
+      if (run.ended) { this.refuse(next.frame, 'dispatch.late_after_end'); return true; }
+      if (this.disposed) return false;
+      const { event } = next;
+      if (event && !run.admitted && !(event.type === 'dispatch-declared' || event.type === 'dispatch-start' && event.unconfirmed === true)) {
+        this.refuse(event, 'dispatch.unknown_run');
+      } else if (event) {
+        // The callback may decline an already represented fact; it is still consumed. A thrown application retries.
+        await this.apply(event, run.key);
+        run.admitted = true;
+        if (event.type === 'dispatch-end') run.ended = true;
+      }
+      run.seq = next.frame.seq; run.pending.delete(next.frame.seq);
+    }
   }
   async writeAck(id, ack, run) {
     const folder = path.join(this.directory, id), stat = await fs.lstat(folder);

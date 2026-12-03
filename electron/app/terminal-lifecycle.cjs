@@ -399,7 +399,6 @@ function bindTerminalEvents(deps, s, project, env) {
   s.flush = flush;
   terminal.onData(data => {
     if (deps.sessions.get(id) !== s) return;
-    s.roleNoticeOutputAt = Date.now();
     // Before the 16 ms transport batch and the renderer's 100 ms publication: even coalesced A/B/A output
     // invalidates old tickets. Identical bytes can be a new request; terminal mode provides no native request ID.
     s.approval.invalidate();

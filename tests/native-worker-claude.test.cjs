@@ -7,6 +7,7 @@ const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { run } = require('../integration/dispatch.cjs');
+const { roleResultServer } = require('../integration/role-artifacts.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { createInterventions } = require('../electron/features/agents/interventions.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
@@ -18,6 +19,13 @@ const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.c
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
 
+// The synthetic role hands back as a real one does, through its result server's finish_role.
+function handBack(f, answer = 'Synthetic answer') {
+  const { command, args, env } = f.sdk.calls[0].options.mcpServers.agentrix_role;
+  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer } } };
+  const reply = JSON.parse(execFileSync(command, args, { input: JSON.stringify(request) + '\n', encoding: 'utf8', env: { ...process.env, ...env } }));
+  assert.equal(JSON.parse(reply.result.content[0].text).saved, true);
+}
 async function until(predicate) {
   for (let n = 0; n < 500; n++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
   throw new Error('Synthetic Claude worker timed out');
@@ -126,6 +134,7 @@ async function fixture(t, { late = false, lateStop = false, reopenFailure = fals
   lifetime.defer('close Claude runtime', () => claude.close());
   let api, target, sentLate = false;
   registerClaudeWorker({ control, claude, settings: () => ({ claudePath: 'api-only', monthlyBudgetUsd: null }),
+    roleResultServer: (runId, folder) => roleResultServer(require.resolve('../integration/dispatch.cjs'), runId, folder),
     env: () => ({ PATH: '', NODE_ENV: 'test', BUILD_PROFILE: 'release-preview', SYNTHETIC_TOKEN: 'synthetic-private-env', SHORT_KEY: 'tiny' }) });
   const bootstrap = path.join(root, 'bootstrap.json'), brief = path.join(root, 'brief.md'), out = path.join(repo, '.dispatch/answer.md');
   fs.mkdirSync(path.dirname(out)); fs.writeFileSync(brief, 'Synthetic task');
@@ -178,7 +187,7 @@ test('a denied SDK tool reaches the dispatch end and leaves a successful process
   await preTool({ tool_name: 'WebSearch', tool_input: { query: 'synthetic-secret' } });
   await preTool({ tool_name: 'PowerShell', tool_input: { command: 'git push synthetic-secret' } });
   for (let index = 0; index < 22; index++) await preTool({ tool_name: 'Bash', tool_input: { command: 'git push synthetic-secret' } });
-  f.sdk.finish();
+  handBack(f); f.sdk.finish();
   assert.equal(await f.result, 0);
   const end = await f.endEvent;
   assert.equal(end.reason, 'exit');
@@ -217,7 +226,7 @@ test('bookkeeping denied by the SDK hook leaves a successful dispatch without re
     assert.ok(!tools.includes(name), name);
     assert.equal((await preTool({ tool_name: name, tool_input: {} })).hookSpecificOutput.permissionDecision, 'deny', name);
   }
-  f.sdk.finish();
+  handBack(f); f.sdk.finish();
   assert.equal(await f.result, 0);
   const end = await f.endEvent;
   assert.equal(end.reason, 'exit');
@@ -231,7 +240,7 @@ test('B1: real Claude helper publishes started and a running activity row before
   assert.equal(f.finished(), false); assert.equal(f.calls.snapshot()[0].running, 1);
   const receipt = await f.api.interveneAgent('terminal', f.target.callId, 'Owner correction');
   assert.ok(['queued', 'delivered'].includes(receipt.status)); await until(() => f.sdk.inputs.length === 2);
-  f.sdk.finish(); assert.equal(await f.result, 0);
+  handBack(f); f.sdk.finish(); assert.equal(await f.result, 0);
   assert.match(f.stdout(), /exit 0 reason exit · scope ok/);
   assert.doesNotMatch(f.stdout(), / · refused /);
   assert.equal((await f.endEvent).refused, undefined);

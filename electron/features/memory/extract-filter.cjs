@@ -205,15 +205,16 @@ function findPrecedingOrchestratorReply(db, row) {
   return null;
 }
 
-function selectOwnerCandidates(db, { limit = 18, sinceSeq = 0, excludeIds = null } = {}) {
+// notBefore: the earliest time a candidate may come from; older rows after the cursor are not scanned.
+function selectOwnerCandidates(db, { limit = 18, sinceSeq = 0, notBefore = null, excludeIds = null } = {}) {
   const rows = rowStatement(db, `
     SELECT t.id, t.seq, t.kind, t.speaker_kind, t.speaker_seat, t.speaker_agent, t.provider_session_id,
       t.turn_id, t.task_id, t.run_id, t.title, t.body, t.files_json, t.metadata_json, t.provenance, t.occurred_at
     FROM timeline t
-    WHERE t.seq > ?
+    WHERE t.seq > ? AND coalesce(t.occurred_at, t.recorded_at) >= ?
       AND NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes_id=t.id)
     ORDER BY t.seq ASC
-  `).all(sinceSeq);
+  `).all(sinceSeq, notBefore ?? Number.MIN_SAFE_INTEGER);
 
   const extracted = new Set(
     rowStatement(db, "SELECT source_id FROM memory_extraction_sources WHERE source_type='timeline' AND role='primary'")
@@ -241,16 +242,16 @@ function selectOwnerCandidates(db, { limit = 18, sinceSeq = 0, excludeIds = null
   return { candidates, skipped, scannedCount, lastScannedSeq };
 }
 
-function selectRoleCandidates(db, { limit = 12, excludeIds = null } = {}) {
+function selectRoleCandidates(db, { limit = 12, excludeIds = null, notBefore = null } = {}) {
   const rows = rowStatement(db, `
     SELECT r.id, r.task_id, r.seat, r.role_type, r.agent, r.observed_model, r.small,
       r.allow_globs_json, r.answer_text, r.findings_json, r.unverified_json, r.end_reason,
       r.started_at, r.ended_at, t.title AS task_title, t.status AS task_status
     FROM runs r
     LEFT JOIN tasks t ON t.id=r.task_id
-    WHERE r.ended_at IS NOT NULL
+    WHERE r.ended_at IS NOT NULL AND r.ended_at >= ?
     ORDER BY r.ended_at ASC, r.rowid ASC
-  `).all();
+  `).all(notBefore ?? Number.MIN_SAFE_INTEGER);
 
   const extracted = new Set(
     rowStatement(db, "SELECT source_id FROM memory_extraction_sources WHERE source_type='run' AND role='primary'")

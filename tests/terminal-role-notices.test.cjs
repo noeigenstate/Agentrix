@@ -6,27 +6,42 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createTerminalRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { leadRunRegistry, roleEndText, roleWaitText } = require('../electron/features/agents/lead-runs.cjs');
+const { defineMain } = require('./helpers/main-modules.cjs');
+const { createClaudeActivity } = require('../electron/features/terminal-events/claude-activity.cjs');
+const { promptText } = require('../electron/prompt-queue.cjs');
+const { isLocalAgentCommand } = require('../electron/agent-commands.cjs');
+const { createHookServer } = require('../electron/features/terminal-events/hook-server.cjs');
+const { createHookIngest } = require('../electron/features/terminal-events/hook-ingest.cjs');
+const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const http = require('node:http');
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-role-notices-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const project = { id: 'project', kind: 'local', path: directory }, inputs = [], roles = [], receipts = new Map();
-  let now = 10000, conductor = true, phase = 'stable';
+  let now = 10000, conductor = true, phase = 'stable', broadcasts = 0;
   const screen = { sessionId: 'pty', inputPresent: true };
   const s = { terminalId: 'pane', sessionId: 'pty', cliProviderId: 'thread', cliActive: true, agent: 'claude', status: 'running',
-    roleNoticeScreen: screen, cliState: { sessionId: 'pty', state: 'idle', phase: 'ready', queue: 0 },
+    roleNoticeScreen: screen, cliState: { sessionId: 'pty', state: 'idle', phase: 'ready' },
     claudeTranscript: {}, roleNoticeTranscriptRead: true, activityMonitor: { async poll() {} }, promptQueue: { list: () => [] },
     terminal: { write: data => inputs.push(data) } };
   const sessions = new Map([[s.terminalId, s]]);
-  const create = extra => createTerminalRoleNotices({ sessions, now: () => now, directory,
+  const create = extra => createTerminalRoleNotices({ sessions, now: () => now, directory, broadcast: () => { broadcasts++; },
     routing: { seatsInfo: () => ({ conductor }) }, nativeSessions: { switchState: () => ({ phase }) },
     readLeadRoles: async () => roles.slice(), readRoleReceipt: async (_cwd, id) => receipts.get(id), report: assert.ifError, ...extra });
   const add = receipt => { const id = randomUUID(); roles.push({ id, cwd: directory }); receipts.set(id, receipt); return id; };
   const advance = () => { now += 1000; };
   const frame = () => { s.roleNoticeScreen = { ...screen }; advance(); };
   return { s, project, directory, inputs, roles, receipts, add, create, advance, frame, now: () => now, conductor: value => { conductor = value; },
-    phase: value => { phase = value; } };
+    phase: value => { phase = value; }, broadcasts: () => broadcasts };
 }
+// A Claude Code lead in a turn: its working line and queue hint on screen, owner messages waiting in its queue.
+const busy = f => {
+  Object.assign(f.s.cliState, { state: 'working', phase: 'working' });
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, busy: true, queueShown: true };
+  Object.assign(f.s, { conversation: { queue: [{}] }, promptQueue: { list: () => [{ state: 'queued' }] },
+    completionWork: { reading: true } });
+};
 
 const finished = { settled: true, ended: { reason: 'exit', exitCode: 0 } };
 const prompt = data => data.slice('\x1b[200~'.length, -'\x1b[201~\r'.length);
@@ -41,30 +56,108 @@ test('reading old owner messages in a fresh profile needs no terminal role notic
   assert.equal(fs.existsSync(path.join(f.directory, 'terminal-role-notices')), false);
 });
 
-test('terminal role notices accumulate while busy and wait for both terminal and reading drafts', async t => {
-  const f = fixture(t), delivery = f.create();
-  const poll = () => delivery.pollTerminalRoles(f.s, f.project);
-  const ended = f.add(finished);
-  f.s.cliState.state = 'working';
+test('a notice for a working lead is typed within one poll and is not typed again when the turn ends', async t => {
+  const f = fixture(t), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  const id = f.add(finished);
+  busy(f);
   await poll();
-  const waiting = f.add({ ownerWait: 'question', ownerWaitSequence: 1 });
-  const lost = f.add(null);
-  f.s.cliState.state = 'idle';
-  for (const key of ['busy', 'dialog', 'menu', 'queueShown', 'draft']) {
-    f.s.roleNoticeScreen[key] = true; await poll(); assert.deepEqual(f.inputs, [], key);
-    f.s.roleNoticeScreen[key] = false;
+  assert.equal(f.inputs.length, 1, 'Claude Code queues what is typed while it works');
+  const text = prompt(f.inputs[0]);
+  assert.equal(text.replace(TAG, ''), roleEndText({ id, reason: 'exit', exitCode: 0 }));
+  f.advance(); await poll();
+  assert.equal(f.inputs.length, 1, 'a batch waiting for its receipt is not typed again');
+  // Claude Code writes the enqueue as it takes the text: the journal records the notice as received then.
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', text, f.now(), 'queue', 'enqueue'));
+  for (let i = 0; i < 40; i++) f.advance();
+  Object.assign(f.s.cliState, { state: 'idle', phase: 'ready' });
+  f.frame(); await poll(); f.frame(); await f.create().pollTerminalRoles(f.s, f.project);
+  assert.equal(f.inputs.length, 1, 'neither the turn end nor a restart types it a second time');
+  // Its absorption, or the turn it runs as, is the same notice.
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', pasted(text), f.now(), 'hook', 'prompt'));
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', text, f.now(), 'record', 'entry'));
+});
+
+test('a notice is held while a dialog or menu is on screen and typed once it closes', async t => {
+  const f = fixture(t), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  f.add(finished); busy(f);
+  for (const key of ['dialog', 'menu']) {
+    f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, [key]: true }; await poll(); assert.deepEqual(f.inputs, [], key);
+    f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, [key]: false };
   }
-  for (const [key, value] of [['roleNoticeComposerBlocked', true], ['submissions', { history: true }],
-    ['roleNoticeKeyAt', f.now()], ['conversation', { queue: [{}] }], ['needsInput', {}]]) {
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, inputPresent: false }; await poll();
+  assert.deepEqual(f.inputs, [], 'a full-screen view hides the input');
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, inputPresent: true };
+  f.s.needsInput = {}; await poll(); assert.deepEqual(f.inputs, [], 'a permission prompt');
+  delete f.s.needsInput;
+  f.s.roleNoticeScreen = null; await poll(); assert.deepEqual(f.inputs, [], 'a screen not yet seen may hide a dialog');
+  f.frame(); await poll();
+  assert.equal(f.inputs.length, 1);
+});
+
+test('a notice is held while the owner has unsent words and typed once they are sent or cleared', async t => {
+  const f = fixture(t), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  f.add(finished); busy(f);
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, draft: true }; await poll(); assert.deepEqual(f.inputs, [], 'typed in the terminal');
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, draft: false };
+  for (const [key, value] of [['roleNoticeComposerBlocked', true], ['submissions', { history: true }], ['submissions', { pasting: true }],
+    ['gate', { held: ['x'] }], ['roleNoticeKeyAt', f.now()]]) {
     f.s[key] = value; await poll(); assert.deepEqual(f.inputs, [], key);
     delete f.s[key];
   }
-  f.s.cliState.phase = 'working'; await poll(); assert.deepEqual(f.inputs, [], 'a cosmetic idle light is insufficient');
-  f.s.cliState.phase = 'ready';
-  f.phase('waiting-turn'); await poll(); assert.deepEqual(f.inputs, [], 'a lead switch takes priority');
-  f.phase('stable'); f.conductor(false); await poll(); assert.deepEqual(f.inputs, []);
-  f.conductor(true); f.project.kind = 'ssh'; await poll(); assert.deepEqual(f.inputs, []);
-  f.project.kind = 'local'; f.frame();
+  await poll();
+  assert.equal(f.inputs.length, 1);
+  f.advance(); await poll();
+  assert.equal(f.inputs.length, 1);
+});
+
+test('a notice is not typed into a lead that is starting, exited, being switched, or not conducting', async t => {
+  const f = fixture(t), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  f.add(finished); busy(f);
+  const held = async (label, change, undo) => { change(); await poll(); assert.deepEqual(f.inputs, [], label); undo(); };
+  await held('a starting terminal', () => { f.s.status = 'starting'; }, () => { f.s.status = 'running'; });
+  for (const phase of ['starting', 'exited']) {
+    await held(`a lead ${phase}`, () => { f.s.cliState.phase = phase; }, () => { f.s.cliState.phase = 'working'; });
+  }
+  await held('an earlier session’s state', () => { f.s.cliState.sessionId = 'old-pty'; }, () => { f.s.cliState.sessionId = 'pty'; });
+  await held('an exited terminal', () => { f.s.status = 'exited'; }, () => { f.s.status = 'running'; });
+  await held('a lead switch', () => f.phase('waiting-turn'), () => f.phase('stable'));
+  await held('a host handing over', () => { f.s.switchPreviousHost = {}; }, () => { delete f.s.switchPreviousHost; });
+  await held('conducting off', () => f.conductor(false), () => f.conductor(true));
+  await held('over SSH', () => { f.project.kind = 'ssh'; }, () => { f.project.kind = 'local'; });
+  await poll();
+  assert.equal(f.inputs.length, 1);
+});
+
+test('a notice held over two minutes shows on the lead’s state with the reason it waits', async t => {
+  const f = fixture(t), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  f.add(finished); busy(f);
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, menu: true };
+  await poll();
+  const since = f.now();
+  for (let i = 0; i < 119; i++) { f.advance(); await poll(); }
+  assert.equal(f.s.cliState.noticeHeld, undefined, 'not before two minutes');
+  const before = f.broadcasts();
+  f.advance(); await poll();
+  assert.deepEqual(f.s.cliState.noticeHeld, { since, reason: 'dialog' });
+  assert.equal(f.broadcasts(), before + 1, 'the panes are told');
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, menu: false, draft: true };
+  f.advance(); await poll();
+  assert.deepEqual(f.s.cliState.noticeHeld, { since, reason: 'owner-text' }, 'the wait counts from the first hold');
+  assert.deepEqual(f.s.roleNoticeHeld, f.s.cliState.noticeHeld, 'what a republished state carries');
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, draft: false };
+  f.advance(); await poll();
+  assert.equal(f.inputs.length, 1);
+  assert.equal(f.s.cliState.noticeHeld, undefined); assert.equal(f.s.roleNoticeHeld, null);
+});
+
+test('terminal role notices of several roles go in one batch, and a told notice is not typed again', async t => {
+  const f = fixture(t), delivery = f.create();
+  const poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  const ended = f.add(finished);
+  const waiting = f.add({ ownerWait: 'question', ownerWaitSequence: 1 });
+  const lost = f.add(null);
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, menu: true }; await poll();
+  f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, menu: false };
   await Promise.all([poll(), poll()]);
   assert.equal(f.inputs.length, 1);
   const text = prompt(f.inputs[0]);
@@ -81,7 +174,7 @@ test('terminal role notices accumulate while busy and wait for both terminal and
   assert.equal(f.inputs.length, 1);
 });
 
-test('a CI notice waits for a clear Claude Code prompt, is typed once and stays single across a restart', async t => {
+test('a CI notice is typed into a working Claude Code lead at once, once, and stays single across a restart', async t => {
   const f = fixture(t), records = new Map([['pane', { id: 'pane', ownerShell: true }]]);
   const store = { findTerminal: id => records.has(id) ? { project: f.project, record: records.get(id) } : null };
   const delivery = f.create({ store }), notice = { key: 'ci:watch-1', text: '[Agentrix] CI watch abc1234 completed: passed 3, failed 0.' };
@@ -90,11 +183,8 @@ test('a CI notice waits for a clear Claude Code prompt, is typed once and stays 
   for (const bad of [{ ...notice, text: 'two\nlines' }, { ...notice, key: 'bad key' }, { key: notice.key, text: 'x'.repeat(1800) }]) {
     assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, bad), false);
   }
-  f.s.cliState.state = 'working';
+  busy(f);
   assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, notice), true);
-  await delivery.pollTerminalRoles(f.s, f.project);
-  assert.deepEqual(f.inputs, []);
-  f.s.cliState.state = 'idle'; f.frame();
   await delivery.pollTerminalRoles(f.s, f.project);
   assert.equal(f.inputs.length, 1);
   assert.equal(prompt(f.inputs[0]).replace(TAG, ''), notice.text);
@@ -111,15 +201,13 @@ test('a terminal end notice hands off completion only when its prompt is receive
   const f = fixture(t), delivery = f.create(), releases = [];
   const id = f.add(finished), poll = () => delivery.pollTerminalRoles(f.s, f.project);
   delivery.holdTerminalRoleCompletion(f.s, f.project, id, replay => releases.push(replay));
-  f.s.cliState.state = 'working';
+  busy(f);
   await poll();
-  assert.deepEqual(f.inputs, []);
-  f.s.cliState.state = 'idle'; f.frame();
-  await poll();
+  assert.equal(f.inputs.length, 1);
   assert.deepEqual(releases, []);
   const text = prompt(f.inputs[0]);
-  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', text, f.now(), 'hook', 'prompt'));
-  assert.deepEqual(releases, [false]);
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', text, f.now(), 'queue', 'enqueue'));
+  assert.deepEqual(releases, [false], 'Claude Code holds it in its own queue now');
 });
 
 test('a new terminal host does not repeat a notice already accepted by the native lead', async t => {
@@ -235,6 +323,124 @@ test('a role whose result the lead already read is told without typing, and only
   assert.equal(f.inputs.length, 1);
 });
 
+test('through the hooks and the transcript: a working lead gets the notice at once, and Claude Code’s enqueue is its receipt', async t => {
+  const f = fixture(t), delivery = f.create(), id = f.add(finished), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  const clock = class extends Date { static now() { return f.now(); } };
+  Object.assign(f.s, { projectId: f.project.id, activitySince: 0, activityInputAt: 0, hooks: { channel: 'http' }, promptQueue: { finish() {}, list: () => [] },
+    actions: { settle() {} }, conversation: { settle() {}, list: [], endHistory() {} },
+    completionWork: { tasks: new Map(), notifications: new Set(), begin() {}, end() {}, record() {}, state: snapshot => snapshot.state } });
+  const shared = { sessions: new Map([[f.s.terminalId, f.s]]), Date: clock, setTimeout: () => ({ unref() {} }), broadcast() {}, scheduleState() {},
+    store: { projects: [f.project], setRestore() {}, expectCompletion() {}, complete: () => false }, summarizeTask: () => '',
+    isLocalAgentCommand, promptText, refreshClaudeAccounts() {}, terminalRolePrompt: delivery.terminalRolePrompt };
+  const lead = defineMain({ ...shared, notifyCompletion() {}, followClaude() {}, scrubProjectSkills: async () => {}, memoryFolder: () => '',
+    memoryDir: () => '', remember: async () => {}, roundsOf: () => [], callsOf: () => ({ subagent() {}, finishContinuation() {} }) },
+  'publishCliState', 'applyActivity', 'claudeActivity', 'claudeHook');
+  let seq = 0;
+  const hook = (event, payload) => { f.advance(); lead.claudeHook({ seq: ++seq, terminalId: f.s.terminalId, event, at: f.now(), sessionId: 'thread',
+    transcriptPath: '', promptId: payload.prompt_id ?? 'p1', toolUseId: null, agentId: null, payload: { prompt_id: 'p1', ...payload } }); };
+  hook('UserPromptSubmit', { prompt: 'Do the task' });
+  hook('UserPromptSubmit', { prompt: 'Also check the docs' });
+  assert.equal(f.s.cliState.phase, 'working');
+  f.frame(); await poll();
+  assert.equal(f.inputs.length, 1, 'typed while the lead works');
+  const text = prompt(f.inputs[0]);
+  // Claude Code's transcript, read as main reads it: the enqueue it writes the moment it takes the typed batch.
+  const records = [{ type: 'queue-operation', operation: 'enqueue', sessionId: 'thread', timestamp: new Date(f.now()).toISOString(), content: text }];
+  f.s.terminal.request = async () => ({ records, historyDone: true });
+  const transcript = { ...shared, recordMemoryRound() {}, memoryFolder: () => '', memoryDir: () => '', usageHistory() {}, claudeConversation() {},
+    describeActions() {}, claudeRecord() {}, noteSettings() {}, monitorActivity: read => ({ poll: read, stop() {} }),
+    callsOf: () => ({ setFolder() {}, bindBackground() {}, backgroundRecord() {}, remoteRecords() {}, remoteSubagents: () => [], stopSubagents() {} }) };
+  Object.assign(transcript, createClaudeActivity(transcript));
+  f.s.activityMonitor.stop = () => {};
+  transcript.followClaude({ ...f.project, kind: 'ssh' }, f.s, { sessionId: 'thread', transcriptPath: '/fixture/thread.jsonl' });
+  await f.s.activityMonitor.poll();
+  assert.ok(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }), 'received when Claude Code queued it');
+  hook('Stop', {});
+  assert.equal(f.s.cliState.phase, 'ready');
+  for (let i = 0; i < 40; i++) f.advance();
+  f.frame(); await poll();
+  assert.equal(f.inputs.length, 1, 'the turn end types nothing again');
+  // A hold long enough to show rides every state the lead publishes.
+  f.s.roleNoticeHeld = { since: 1, reason: 'dialog' };
+  hook('UserPromptSubmit', { prompt: 'Next task', prompt_id: 'p2' });
+  assert.deepEqual(f.s.cliState.noticeHeld, { since: 1, reason: 'dialog' });
+});
+
+// A working lead whose Claude Code transcript main reads as it does over SSH: `write` adds records and reads them once.
+function leadTranscript(f, delivery) {
+  const records = [], clock = class extends Date { static now() { return f.now(); } };
+  Object.assign(f.s, { projectId: f.project.id, activitySince: 0, activityInputAt: 0, promptQueue: { finish() {}, list: () => [] },
+    actions: { settle() {} }, conversation: { settle() {}, list: [], endHistory() {} } });
+  Object.assign(f.s.cliState, { state: 'working', phase: 'working' });
+  f.s.terminal.request = async () => ({ records, historyDone: true });
+  f.s.activityMonitor.stop = () => {};
+  const deps = { sessions: new Map([[f.s.terminalId, f.s]]), Date: clock, setTimeout: () => ({ unref() {} }), broadcast() {}, scheduleState() {},
+    store: { projects: [f.project] }, isLocalAgentCommand, promptText, recordMemoryRound() {}, usageHistory() {}, claudeConversation() {},
+    describeActions() {}, claudeRecord() {}, noteSettings() {}, monitorActivity: read => ({ poll: read, stop() {} }),
+    terminalRolePrompt: delivery.terminalRolePrompt, terminalRoleDropped: delivery.terminalRoleDropped,
+    terminalRolePulled: delivery.terminalRolePulled,
+    callsOf: () => ({ setFolder() {}, bindBackground() {}, backgroundRecord() {}, remoteRecords() {}, remoteSubagents: () => [], stopSubagents() {} }) };
+  Object.assign(deps, createClaudeActivity(deps));
+  deps.followClaude({ ...f.project, kind: 'ssh' }, f.s, { sessionId: 'thread', transcriptPath: '/fixture/thread.jsonl' });
+  return async (...added) => {
+    for (const record of added) { f.advance(); records.push({ sessionId: 'thread', timestamp: new Date(f.now()).toISOString(), ...record }); }
+    await f.s.activityMonitor.poll();
+  };
+}
+const queueOp = (operation, extra) => ({ type: 'queue-operation', operation, ...extra });
+const DROPS = { clear: () => queueOp('clear'), popAll: () => queueOp('popAll'),
+  cleared_on_cancel: content => queueOp('remove', { reason: 'cleared_on_cancel', content }),
+  dropped_by_hook: content => queueOp('remove', { reason: 'dropped_by_hook', content }) };
+
+for (const [name, drop] of Object.entries(DROPS)) {
+  test(`a queued notice Claude Code drops (${name}) is typed again once, role end and CI result alike`, async t => {
+    const f = fixture(t), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+    const id = f.add(finished), waiting = f.add({ ownerWait: 'question', ownerWaitSequence: 1 });
+    const ci = { key: 'ci:watch-3', text: '[Agentrix] CI watch 1b2c3d4 completed: passed 2, failed 0.' };
+    const write = leadTranscript(f, delivery);
+    assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, ci), true);
+    f.frame(); await poll();
+    assert.equal(f.inputs.length, 1, 'typed while the lead works');
+    for (let round = 1; round <= 2; round++) {
+      const text = prompt(f.inputs.at(-1));
+      await write(queueOp('enqueue', { content: text }));
+      assert.ok(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }), 'received by its enqueue');
+      f.frame(); await poll();
+      assert.equal(f.inputs.length, round, 'a queued notice is not typed again');
+      await write(drop(text));
+      assert.equal(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }), false, 'the clearing takes the receipt back');
+      f.frame(); await poll(); f.frame(); await poll();
+      assert.equal(f.inputs.length, round + 1, `typed again exactly once after clearing ${round}`);
+      const again = prompt(f.inputs.at(-1));
+      assert.notEqual(again, text, 'a new batch with its own tag');
+      assert.ok(again.includes(roleEndText({ id, reason: 'exit', exitCode: 0 })));
+      assert.ok(again.includes(roleWaitText({ id: waiting })));
+      assert.ok(again.endsWith(ci.text));
+    }
+  });
+}
+
+test('a queued notice Claude Code absorbed into the turn or handed over is not typed again when its queue is cleared later', async t => {
+  const takes = { absorbed: text => [{ type: 'attachment', uuid: 'absorbed', attachment: { type: 'queued_command', prompt: text } }],
+    handoff: text => [queueOp('remove', { content: text })],
+    dequeued: text => [queueOp('dequeue'), { type: 'user', uuid: 'dequeued', promptSource: 'queued', message: { role: 'user', content: text } }] };
+  for (const [name, take] of Object.entries(takes)) {
+    for (const [dropName, drop] of Object.entries(DROPS)) {
+      await t.test(`${name}, then ${dropName}`, async st => {
+        const f = fixture(st), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+        const id = f.add(finished), write = leadTranscript(f, delivery);
+        f.frame(); await poll();
+        const text = prompt(f.inputs[0]);
+        await write(queueOp('enqueue', { content: text }), ...take(text), drop(text));
+        assert.ok(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }));
+        for (let i = 0; i < 40; i++) f.advance();
+        f.frame(); await poll(); f.frame(); await poll();
+        assert.equal(f.inputs.length, 1);
+      });
+    }
+  }
+});
+
 test('a batch typed by an older version is reconciled from its paste block, and old notice text reads as the system’s', async t => {
   const f = fixture(t), first = f.add(finished), second = f.add(finished);
   const text = [first, second].map(id => roleEndText({ id, reason: 'exit', exitCode: 0 })).join(' ');
@@ -251,4 +457,93 @@ test('a batch typed by an older version is reconciled from its paste block, and 
   assert.deepEqual(sender({ text: pasted(text) }), { kind: 'system' }, 'an old unmatched batch in its paste block');
   assert.deepEqual(sender({ text: roleEndText({ id: first, reason: 'exit', exitCode: 0 }) }), { kind: 'system' });
   assert.equal(sender({ text: `${text} — why twice?` }), undefined, 'owner words around a notice stay the owner’s');
+});
+
+// Claude Code's UserPromptSubmit HTTP hook for this pane, answered by the hook server.
+function submitPrompt(port, prompt) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ host: '127.0.0.1', port, path: '/h/pane/UserPromptSubmit', method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-agentrix-key': 'key' } }, response => {
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { text += chunk; });
+      response.on('end', () => resolve(JSON.parse(text).hookSpecificOutput?.additionalContext ?? null));
+    });
+    request.on('error', reject);
+    request.end(JSON.stringify({ session_id: 'thread', prompt_id: 'p', prompt }));
+  });
+}
+
+test('a notice absorbed five minutes after typing leaves the owner’s mode note and room summary for the owner’s next prompt', async t => {
+  const f = fixture(t), delivery = f.create(), id = f.add(finished);
+  Object.assign(f.s, { hooks: { channel: 'http', key: 'key' }, modeNote: 'Conductor mode is on.' });
+  busy(f); await delivery.pollTerminalRoles(f.s, f.project);
+  const text = prompt(f.inputs[0]);
+  for (let i = 0; i < 300; i++) f.advance();
+  // The lookup main hands the hook server: the pane's room summary, then the owner's mode note.
+  const host = createNativeHost({ sessions: new Map([[f.s.terminalId, f.s]]) });
+  let summary = 'Room: one role ended.';
+  const noteOf = paneId => {
+    const room = summary && { text: summary }, mode = host.takeModeNote(paneId);
+    summary = null;
+    return room ? { ...room, mode } : mode;
+  };
+  const server = await createHookServer(createHookIngest({ keyOf: paneId => paneId === 'pane' ? 'key' : null, deliver() {}, noteOf }));
+  t.after(() => server.close());
+  for (const absorbed of [text, pasted(text), `${pasted(text)}\nAlso check the docs`]) {
+    assert.equal(await submitPrompt(server.port, absorbed), null, 'a prompt carrying the notice takes no note');
+    assert.equal(f.s.modeNote, 'Conductor mode is on.', 'the owner’s note stays pending');
+  }
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', text, f.now(), 'hook', 'p'), 'the notice itself is received');
+  assert.ok(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }));
+  assert.equal(await submitPrompt(server.port, 'Next task'), 'Conductor mode is on.\n\nRoom: one role ended.');
+  assert.equal(await submitPrompt(server.port, 'And another'), null, 'handed over once');
+});
+
+test('a queued notice the owner pulls back into the input box is typed again once after the input is cleared', async t => {
+  const f = fixture(t), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  const id = f.add(finished), ci = { key: 'ci:watch-4', text: '[Agentrix] CI watch 1b2c3d4 completed: passed 2, failed 0.' };
+  const write = leadTranscript(f, delivery);
+  assert.equal(delivery.enqueueTerminalNotice(f.s, f.project, ci), true);
+  f.frame(); await poll();
+  const text = prompt(f.inputs[0]);
+  await write(queueOp('enqueue', { content: text }));
+  assert.ok(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }));
+  // The owner presses Up: Claude Code moves the queued batch into its input box.
+  await write(queueOp('popOne', { content: text }));
+  assert.equal(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }), false, 'not received while it is a draft');
+  for (let i = 0; i < 40; i++) {
+    f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, draft: true }; f.advance(); await poll();
+  }
+  assert.equal(f.inputs.length, 1, 'nothing is typed over the owner’s draft');
+  // The owner deletes it.
+  f.frame(); await poll(); f.frame(); await poll();
+  assert.equal(f.inputs.length, 2, 'typed again once the input is clear');
+  const again = prompt(f.inputs[1]);
+  assert.notEqual(again, text);
+  assert.ok(again.includes(roleEndText({ id, reason: 'exit', exitCode: 0 })));
+  assert.ok(again.endsWith(ci.text));
+  await write(queueOp('enqueue', { content: again }));
+  f.frame(); await poll(); f.frame(); await poll();
+  assert.equal(f.inputs.length, 2, 'and only once');
+});
+
+test('a queued notice the owner pulls back and sends is received and never typed again', async t => {
+  const sends = { 'as a new turn': text => ({ type: 'user', uuid: 'sent', message: { role: 'user', content: text } }),
+    'into the queue again': text => queueOp('enqueue', { content: text }) };
+  for (const [name, send] of Object.entries(sends)) {
+    await t.test(name, async st => {
+      const f = fixture(st), delivery = f.create(), poll = () => delivery.pollTerminalRoles(f.s, f.project);
+      const id = f.add(finished), write = leadTranscript(f, delivery);
+      f.frame(); await poll();
+      const text = prompt(f.inputs[0]);
+      await write(queueOp('enqueue', { content: text }), queueOp('popOne', { content: text }));
+      f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, draft: true }; await poll();
+      await write(send(text));
+      assert.ok(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }), 'the owner’s send is its receipt');
+      for (let i = 0; i < 40; i++) f.advance();
+      f.frame(); await poll(); f.frame(); await poll();
+      assert.equal(f.inputs.length, 1);
+    });
+  }
 });

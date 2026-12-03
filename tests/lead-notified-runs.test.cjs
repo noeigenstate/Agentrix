@@ -84,7 +84,7 @@ test('a run told to a resumed conversation under its previous manifest is taken 
     terminalId: 'pane', sessionId: 'pty', sessionKey: JSON.parse(fs.readFileSync(fx.bootstrap, 'utf8')).sessionKey, bootstrapFile: fx.bootstrap,
     agent: 'claude', cliActive: true, nativeStructured: false, status: 'running', claudeSessionId: thread,
     cliState: { sessionId: 'pty', state: 'idle', phase: 'ready', queue: 0 }, roleNoticeScreen: { sessionId: 'pty', inputPresent: true },
-    roleNoticeKeyAt: 0, roleNoticeOutputAt: 0, terminal: { write: data => written.push(data) },
+    roleNoticeKeyAt: 0, terminal: { write: data => written.push(data) },
   };
   const notices = createTerminalRoleNotices({ directory: fx.root, now: () => Date.now() + 1000, sessions: new Map([['pane', s]]),
     routing: { seatsInfo: () => ({ conductor: true }) }, readRoleReceipt: async () => ({ id: run.id, settled: true, exitCode: 0 }),

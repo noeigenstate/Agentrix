@@ -398,7 +398,7 @@ function roleNoticeFixture(t) {
     bootstrapFile, sessionKey,
     calls: { openDispatch: () => ({ count: openCount }) },
     roleNoticeScreen: { sessionId: 'pty', inputPresent: true },
-    cliState: { sessionId: 'pty', state: 'idle', phase: 'ready', queue: 0 },
+    cliState: { sessionId: 'pty', state: 'idle', phase: 'ready' },
     claudeTranscript: {}, roleNoticeTranscriptRead: true, activityMonitor: { async poll() {} },
     promptQueue: { list: () => [] }, terminal: { write: data => inputs.push(data) },
   };
@@ -480,19 +480,13 @@ test('terminal role notices still deliver end notices once and hand off completi
   await flushMicrotasks();
   assert.equal(intervals.count(1000), 0);
 
-  // Role runs and finishes while Claude is busy, holding completion.
-  f.s.cliState.state = 'working';
+  // Role runs and finishes while Claude works, holding completion: Claude Code queues what is typed, so the first poll
+  // types the end notice, and the timer waits for its receipt.
+  Object.assign(f.s.cliState, { state: 'working', phase: 'working' });
   const id = f.addRole(finishedReceipt);
   f.delivery.holdTerminalRoleCompletion(f.s, f.project, id, replay => releases.push(replay));
   await f.delivery.pollTerminalRoles(f.s, f.project);
   assert.equal(intervals.count(1000), 1);
-  assert.deepEqual(f.inputs, []);
-
-  // Prompt becomes clear: next 1s tick delivers end notice once.
-  f.s.cliState.state = 'idle';
-  f.tickNow();
-  t.mock.timers.tick(1000);
-  await flushMicrotasks();
   assert.equal(f.inputs.length, 1);
   assert.match(unwrapPrompt(f.inputs[0]), new RegExp(id));
   assert.deepEqual(releases, []);

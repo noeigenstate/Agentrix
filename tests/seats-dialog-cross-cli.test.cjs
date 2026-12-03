@@ -42,6 +42,7 @@ function compile(file, hooks, stubs) {
     if (name === '@phosphor-icons/react') return new Proxy({}, { get: () => () => null });
     if (name === '../../shared/i18n') return { currentLanguage: () => 'en', t: (text, values = {}) => (en[text] ?? text).replace(/\{(\w+)\}/g, (m, key) => values[key] ?? m) };
     if (name === './routing-seats') return seatsLib;
+    if (name === './role-definition') return require('../src/features/agents/role-definition.ts');
     if (['./RoleEditor', './RoutingReview'].includes(name)) return compile(name.slice(2) + '.tsx', hooks, stubs);
     if (name === '../../shared/agent-label.ts' || name === './AgentBrandIcon.ts' || name === '../native-session/native-bridge.ts'
       || name.endsWith('/seat-rules.mjs') || name.endsWith('/role-rules.mjs') || name.includes('/cli-adapters/')) return original(name);

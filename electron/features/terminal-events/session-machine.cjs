@@ -23,12 +23,12 @@ const KEPT = 32;
 const SCREEN_IDLE_MS = 1000;
 const remember = (list, value) => value == null || list.includes(value) ? list : [...list, value].slice(-KEPT);
 const quiet = { idleLooking: false, screenIdle: false };
-const ended = state => ({ ...state, ...quiet, phase: state.queue > 0 ? 'stopping' : 'ready', ended: remember(state.ended, state.prompt), dialog: null, busySeen: false });
+const ended = state => ({ ...state, ...quiet, phase: 'ready', ended: remember(state.ended, state.prompt), dialog: null, busySeen: false });
 const toolAt = (state, prompt) => state.toolAt.find(([id]) => id === prompt)?.[1] ?? 0;
 
 function createSessionMachine({ terminalSession = null, claudeSession = null, launch = 0 } = {}) {
   return { epoch: { terminalSession, claudeSession, launch }, phase: 'starting', turn: 0, prompt: null, promptAt: 0,
-    prompts: [], ended: [], toolAt: [], local: false, queue: 0, dialog: null, menu: false,
+    prompts: [], ended: [], toolAt: [], local: false, dialog: null, menu: false,
     screen: -1, busy: false, busySeen: false, quietSince: 0, ...quiet, screenIdleAt: 0, endedAt: 0, pending: null, completed: null };
 }
 
@@ -49,7 +49,7 @@ const turnStart = state => ({ ...state, ...quiet, phase: 'working', dialog: null
 function sight(state, { prompt, at, agent }) {
   if (!prompt || agent || state.prompts.includes(prompt)) return state;
   if (at < state.promptAt) return null;
-  return { ...turnStart(state), prompts: remember(state.prompts, prompt), prompt, promptAt: at, queue: Math.max(0, state.queue - 1), local: false };
+  return { ...turnStart(state), prompts: remember(state.prompts, prompt), prompt, promptAt: at, local: false };
 }
 
 function hook(state, signal) {
@@ -60,8 +60,7 @@ function hook(state, signal) {
     // A prompt sent while Claude works is queued: its UserPromptSubmit carries the running prompt's id.
     const queued = !signal.local && !!prompt && prompt === state.prompt && state.phase === 'working';
     const next = { ...state, prompts: remember(state.prompts, prompt), local: !!signal.local, turn: signal.local ? state.turn : state.turn + 1 };
-    return queued ? { ...next, queue: state.queue + 1 }
-      : { ...turnStart(next), prompt: prompt ?? state.prompt, promptAt: at, queue: 0, pending: null };
+    return queued ? next : { ...turnStart(next), prompt: prompt ?? state.prompt, promptAt: at, pending: null };
   }
   const seen = sight(state, signal);
   if (!seen) return null;
@@ -122,7 +121,7 @@ function reduce(state, signal) {
     // The transcript's queue is the authority here: a queued message Claude absorbed mid-turn or dropped runs no hook.
     // A held round stays pending until CompletionWork's final gate agrees, even after its queue and work clear.
     const blocked = signal.blocked || signal.queued || signal.background;
-    return { state: { ...state, queue: signal.queued ? state.queue : 0, ...(blocked ? {} : { pending: null, completed: state.turn }) },
+    return { state: { ...state, ...(blocked ? {} : { pending: null, completed: state.turn }) },
       effects: blocked ? [] : [{ type: 'completion', turn: state.turn }] };
   }
   let next;
@@ -146,7 +145,7 @@ function reduce(state, signal) {
 // reader that acts for the owner (a run-mode switch, a worker's intervention) takes it for idle.
 function cliFields(state, published, background) {
   const open = { ...(published === 'waiting' && state.dialog ? { [state.dialog]: true } : {}), ...(state.menu ? { menu: true } : {}) };
-  return { phase: state.phase, turn: state.turn, queue: state.queue, background, open, ...(state.screenIdle ? { screenIdle: true } : {}) };
+  return { phase: state.phase, turn: state.turn, background, open, ...(state.screenIdle ? { screenIdle: true } : {}) };
 }
 
 module.exports = { createSessionMachine, reduce, cliFields, SCREEN_IDLE_MS };
