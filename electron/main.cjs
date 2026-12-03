@@ -3,6 +3,7 @@ const { registerApplicationIpc } = require('./app/application-ipc.cjs');
 const { createRoomHistory } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
 const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
+const { stderrTail } = require('./features/agents/start-failure.cjs');
 const { createPublicState } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
 const { createWindowHost, createTranslator } = require('./app/window-host.cjs');
@@ -17,6 +18,7 @@ const { registerWindowZoom } = require('./app/window-zoom.cjs');
 const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
 const { createProjectHandoff } = require('./app/project-handoff.cjs');
+const { createMemorySeat } = require('./app/memory-seat.cjs');
 const { createMainMemory, registerMemoryIpc } = require('./features/memory/ipc.cjs');
 const { createCloseGuards, createTerminalLifecycle, restoreTerminals, isolateStagedRestore } = require('./app/terminal-lifecycle.cjs');
 const { registerClipboardIpc } = require('./shared/clipboard-ipc.cjs');
@@ -153,7 +155,19 @@ let sessionStore;
 let macTitlebar = null;
 const sessions = new Map();
 const readingHistory = new ReadingHistory(() => { if (window && store && !quitting) broadcast(); });
-const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
+const memorySeat = createMemorySeat({
+  dataDir: app.getPath('userData'), clientVersion: app.getVersion(),
+  getRouting: () => routing, getNativeSessions: () => nativeSessions, getAgents: () => agents,
+  getClaudeRuntime: () => claudeRuntime, getClaudeLocator: () => claudeLocator, getCodexExecutable: () => codexExecutable,
+  getProjectAccounts: () => projectAccounts, getClaudeAccounts: () => claudeAccounts, getCodexAccounts: () => codexAccounts,
+  readSubscriptionLimits: projectId => readNativeSubscriptionLimits(projectId),
+  getEnv: () => withoutAppImage(process.env), adapterOf,
+});
+const memory = createMainMemory({
+  userData: app.getPath('userData'), report: message => report(t(message)),
+  runMemoryCall: request => memorySeat.runMemoryCall(request),
+  findProject: projectId => store?.projects?.find(project => project.id === projectId) || null,
+});
 const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, legacyAgent: legacyRestoreAgent,
   readRoomRecords: (project, filter, cwd) => memory.openProjectMemory(project, 'room-records', filter, cwd),
   findTerminal: id => store?.findTerminal(id), getSession: id => sessions.get(id), report });
@@ -246,7 +260,7 @@ const { confirmTerminalClose, requestQuit, liveTerminalCount } = createCloseGuar
 // its scope, so its late values (the store, the event server, the native runtime) are current. Their functions join
 // it, which is how they reach each other.
 const host = {
-  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
+  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memorySeat, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
   launchCommand, prepareReading, usageHistory, noteSettings, describeActions, notifyCompletion,
   noteClaudeFastMode: echo => {
     try { store.recordClaudeFastMode(echo); } catch (error) { report(error); }
@@ -280,7 +294,7 @@ const host = {
   get agents() { return agents; },
   reportHookChannel, sshHandoff, startHookLaunch, startSkillSession, startUsage,
   claudeBackgroundEnvironment, createNativeSessions, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
-  inspectClaude, listAgentCommands, listModels, netRequest, resolveClaudeExecutable, seatModelRuntimes, support, updateBootstrapLead,
+  inspectClaude, listAgentCommands, listModels, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
   registerClaudeWorker(options) {
     registerClaudeWorker(options);
     let factory;
@@ -338,7 +352,10 @@ const { readNativeConnections, readNativeSubscriptionLimits, readNativeUsageInpu
 const clipboardWrites = new ClipboardWrites();
 const powershellPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const cmdPath = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-function send(channel, ...args) { if (window && !window.isDestroyed()) window.webContents.send(channel, ...args); }
+function send(channel, ...args) {
+  if (channel === 'agents:usage-changed') memorySeat.observeUsageSnapshot(args[0]?.projectId);
+  if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
+}
 // One Claude Code locator for the terminal and the native path (claude-runtime/BOUNDARY.md).
 const claudeLocator = createLocator({ storedPath });
 // A local terminal lead's Claude workers, each in a hidden terminal of its own, never in `sessions` (worker-terminals/BOUNDARY.md).
@@ -353,7 +370,8 @@ const workerTerminals = createWorkerTerminals({ spawn: (file, args, options) => 
     shell: { posix: process.platform !== 'win32', powershellPath, script: path.join(integrationDir, 'claude-hook.ps1'), node: process.execPath,
       helper: path.join(integrationDir, 'agent-event.cjs') } }) });
 const agyInstall = adapterOf('agy')?.install;
-const agents = new AgentsManager({ onChange: state => send('agents:changed', state), translate: t,
+const agents = new AgentsManager({
+  onChange: state => { send('agents:changed', state); memorySeat.observeAgentsState(state); }, translate: t,
   claude: () => claudeLocator.peek(), refreshClaude: () => checkClaude('refresh'), codex: () => codexLocator.peek(), refreshCodex: () => checkCodex('scan'),
   agy: agyInstall?.peek, refreshAgy: agyInstall?.refresh });
 // Published CLI releases, checked in the background after startup; an update runs only on the owner's click, never while a local session or role of that CLI runs.
@@ -443,13 +461,15 @@ if (!app.requestSingleInstanceLock()) {
       },
       getProjects: () => store.projects, getAgents: () => agents.getState(), getUsedSeats: runFacts.readUsedSeats,
       changed: (leadMoves, savedProjectId) => {
+        memorySeat.observeCatalog(routing.modelCatalog.timestamps());
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         send('routing:changed');
         return refreshed;
       }, report,
       routingNote: () => routingNote(app.getPath('userData')) });
     routing.syncWatchers();
-    Promise.all([codexFirst, manualInstalls]).then(() => routing.modelCatalog.refresh('startup')).catch(report);
+    Promise.all([codexFirst, manualInstalls]).then(() => routing.modelCatalog.refresh('startup'))
+      .then(() => memorySeat.observeCatalog(routing.modelCatalog.timestamps())).catch(report);
     projectImageAuto = autoProjectImages({ createProjectImageAuto, store, projectImageCandidates, broadcast, get quitting() { return quitting; } });
     voiceManager = new VoiceManager({ directory: voiceDirectory, model: store.settings.voiceModel, fetcher: (url, options) => electronNet.fetch(url, options), changed: state => send('voice:state', state) });
     // Download the offline model in the background after installation so dictation works on first use.

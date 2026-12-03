@@ -66,7 +66,7 @@ Open a project and you are talking to the **orchestrator**, the model that leads
 
 - **One group chat.** You, the orchestrator and every role talk in the same feed. Hand-offs, a role's questions, its results and roles answering each other all show up there, each with the speaker's name and model.
 - **`@` anyone, any number.** Type `@` anywhere in a message to pick one or more roles and talk to them directly, even while they work or while the orchestrator is replying. Pasted screenshots go with the message.
-- **Member directory.** The left column lists the group chat, the orchestrator and every member, so you can see who is working and who is waiting for you.
+- **Member directory.** The left column lists the orchestrator and every member, so you can see who is working and who is waiting for you.
 - **Plain reports.** Roles report back in plain words: what they did, what they checked, whether it passed, and anything they could not do and why. Pictures they make appear right in the chat.
 - **No idle waiting.** The orchestrator hands out work and moves on; Agentrix wakes it when a role finishes or gets stuck.
 

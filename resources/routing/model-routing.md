@@ -136,10 +136,11 @@ Agentrix decides how each role runs and is billed; billing follows the run mode 
 
 ### Calling roles
 
-Six tools call the team; they are yours alone, and a role cannot call them.
+Seven tools call the team; they are yours alone, and a role cannot call them.
 
 | Tool | What it does |
 | --- | --- |
+| `suggest_scope` | Suggests editable file globs, direct tests, conflicts and warnings from a task's title and brief before dispatch; pass the confirmed scope explicitly in `start_role`'s `allow`. |
 | `start_role` | Starts a role in the background and returns its run id after launch is confirmed. Give `seat` (from the team table, or `developer/<specialty>`), a one-line `title` and the `brief`. The seat forces read-only access when its definition requires it. Give a writable role the editable file globs in `allow`. Use `cwd` for an existing worktree. |
 | `roles_status` | Shows running roles and recent endings, with counts for older and omitted endings. Locally, repeated calls with the same status return `advice` to end the turn. |
 | `wait_roles` | Shows the selected roles on an ending, lost receipt, owner wait, or timeout. `ids` defaults to all running roles. Locally, `seconds` defaults to 0 and the wait is capped at 15 seconds. On SSH, it defaults to 240 and allows up to 540. |

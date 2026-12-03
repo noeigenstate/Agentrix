@@ -48,6 +48,7 @@ function summaryFields(result) {
 
 // A busy project record still carries what GitHub reported; only a failed GitHub read is an error.
 const observed = response => !!response && (response.available !== false || Number.isSafeInteger(response.total));
+const cwdKey = value => value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
 
 function watchReply(entry, alreadyWatching) {
   return {
@@ -63,6 +64,16 @@ function watchReply(entry, alreadyWatching) {
   };
 }
 
+function supersededReply(commit, initial) {
+  return {
+    available: true,
+    commit,
+    state: 'superseded',
+    alreadyFinished: true,
+    ...(initial.head ? { head: initial.head } : {}),
+  };
+}
+
 function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
   setTimeout: setTimer = globalThis.setTimeout, clearTimeout: clearTimer = globalThis.clearTimeout }) {
   const watches = new Map();
@@ -72,6 +83,15 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
     entry.active = false;
     if (entry.timer !== null) { clearTimer(entry.timer); entry.timer = null; }
     if (watches.get(entry.key) === entry) watches.delete(entry.key);
+  };
+
+  const cancelCwd = (terminalId, cwd, keepCommit) => {
+    const target = cwdKey(cwd);
+    for (const entry of [...watches.values()]) {
+      if (!entry.active || entry.terminalId !== terminalId || entry.commit === keepCommit) continue;
+      if (cwdKey(entry.cwd) !== target) continue;
+      clearEntry(entry);
+    }
   };
 
   const terminalCount = terminalId => {
@@ -134,6 +154,7 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
     catch (error) { failedError = error; }
     entry.inFlight = false;
     if (!entry.active || disposed) return;
+    if (!failedError && response?.superseded === true) { clearEntry(entry); return; }
     if (failedError || !observed(response)) {
       entry.consecutiveErrors++;
       const reason = response?.reason || failedError?.message || 'github_ci_unavailable';
@@ -164,13 +185,17 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
     try { initial = await syncCi({ project, cwd, sha: normalized ?? commitSha, limit: cappedLimit, details: true }); }
     catch { return unavailable('github_ci_unavailable'); }
     if (disposed) return { available: false, reason: 'ci_watch_disposed' };
-    if (!observed(initial)) {
+    if (!observed(initial) && initial?.superseded !== true) {
       return unavailable(initial?.reason || 'github_ci_unavailable');
     }
     const commit = (initial.commit || normalized || commitSha || '').toLowerCase();
     if (!commit) return { available: false, reason: 'commit_unavailable' };
     const key = `${terminalId}:${commit}`;
     const existing = watches.get(key);
+    if (initial.superseded === true) {
+      if (existing?.active) clearEntry(existing);
+      return supersededReply(commit, initial);
+    }
     if (existing?.active) {
       existing.lastResult = initial;
       return watchReply(existing, true);
@@ -185,6 +210,8 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
         ...summaryFields(initial),
       };
     }
+    // Starting a watch for a new commit in the same pane and repo replaces older commits there.
+    cancelCwd(terminalId, cwd, commit);
     if (terminalCount(terminalId) >= MAX_WATCHES_PER_TERMINAL) {
       return { available: false, reason: 'ci_watch_limit_reached', limit: MAX_WATCHES_PER_TERMINAL, active: list(terminalId) };
     }

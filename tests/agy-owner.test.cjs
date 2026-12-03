@@ -104,8 +104,11 @@ test('agy owner models change on the same session and restore from the workspace
     assert.deepEqual(new WorkspaceStore(file).findTerminal(id).record.restore.nativeModelOptions, { model: neon, effort: 'xhigh' });
     await router.stop(id, runtimeSessionId);
     const next = await router.start(id, { agent: agy, resume: true });
-    const applied = (await log()).filter(row => row.method === 'session/set_config_option').map(row => [row.params.configId, row.params.value]);
-    assert.deepEqual(applied.slice(-2), [['model', neon], ['thought_level', 'xhigh']], 'the resumed session starts on the restored choice');
+    const rows = await log(), loadIndex = rows.findLastIndex(row => row.method === 'session/load');
+    const applied = rows.slice(loadIndex + 1).filter(row => row.method === 'session/set_config_option').map(row => [row.params.configId, row.params.value]);
+    assert.deepEqual(applied, [['thought_level', 'xhigh']], 'the resumed session skips unchanged model and applies only the differing effort');
+    const routing = router.snapshot(id).events.findLast(event => event.type === 'routing.updated')?.payload;
+    assert.deepEqual(routing?.effective, { model: neon, effort: 'xhigh', fast: false }, 'the resumed session starts on the restored choice');
     await router.stop(id, next.runtimeSessionId);
     store.removeTerminal(id);
     const reopened = new WorkspaceStore(file).findTerminal(id);

@@ -1,11 +1,16 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { isUtf8 } = require('node:buffer');
 const { createHash, randomUUID } = require('node:crypto');
 const { stat } = require('node:fs/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
 const { retryFileOperation } = require('../../file-retry.cjs');
 const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
+const {
+  DEFAULT_PROJECT_DAILY_LIMIT, checkDailyBudget, extractOwnerBatch, extractRoleBatch,
+  pendingExtractionStats, recordConsolidationRun,
+} = require('./extract.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
 // Reads that open the database read-only for one request, beside the writer's connection.
 const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view']);
@@ -14,6 +19,14 @@ const QUIT_LIMIT = 1500;
 const CONTROL_WRITE_LIMIT = 1500;
 const LEGACY_IMPORT_VERSION = 3;
 const REPLAY_INTERVAL = 1000;
+const CONSOLIDATE_IDLE_MS = 60_000;
+const CONSOLIDATE_SLICE_GAP_MS = 250;
+const EXTRACT_IDLE_MS = 120_000;
+const EXTRACT_MIN_OWNER_TURNS = 3;
+const EXTRACT_MIN_ROLE_RUNS = 8;
+const EXTRACT_MAX_OWNER_AGE_MS = 15 * 60_000;
+const EXTRACT_LLM_TIMEOUT_MS = 120_000;
+const CATCHUP_TIMEOUT_MS = 8_000;
 const REBUILD_DELAYS = [60_000, 300_000, 1_800_000];
 const waitingWrites = new Set(['accept', 'git', 'ci']);
 const corruptWarning = '项目记录库已损坏。Agentrix 会尝试从备份恢复，请保留现有的记录和备份文件。';
@@ -80,7 +93,92 @@ function registerMemoryIpc({ handle, findProject, openProjectMemory, broadcast }
 }
 
 function memoryScope(project, cwd = project.path, folder) {
-  return { cwd, folder: folder ?? (project.kind === 'ssh' ? `ssh://${project.ssh?.host}${cwd}` : cwd), remote: project.kind === 'ssh' };
+  return {
+    projectId: project?.id ?? null,
+    cwd,
+    folder: folder ?? (project.kind === 'ssh' ? `ssh://${project.ssh?.host}${cwd}` : cwd),
+    remote: project.kind === 'ssh',
+  };
+}
+
+function emptyLlmReceipt(status = 'skipped', startedAt = Date.now(), endedAt = Date.now()) {
+  return {
+    seat: 'memory', configuredPrimary: null, actual: null, fallbackIndex: null, attempts: [],
+    usage: { inputTokens: null, cachedTokens: null, outputTokens: null, reportedCostUsd: null, durationMs: Math.max(0, endedAt - startedAt) },
+    startedAt, endedAt, status,
+  };
+}
+
+function createMainLlmBridge(runMemoryCall, isClosing) {
+  const active = new Map();
+  const safePost = (thread, payload) => { try { thread.postMessage(payload); } catch {} };
+
+  function abortEntry(reqId, reason) {
+    const entry = active.get(reqId);
+    if (!entry) return;
+    active.delete(reqId);
+    try { entry.controller.abort(reason); } catch {}
+    entry.replyOnce({ ok: false, skipped: true, reason, text: '', receipt: emptyLlmReceipt('skipped', entry.startedAt, Date.now()) });
+  }
+
+  function abortAll(reason) {
+    for (const reqId of [...active.keys()]) abortEntry(reqId, reason);
+  }
+
+  function abortCatchUp(catchUpId, reason) {
+    for (const [reqId, entry] of [...active]) {
+      if (entry.catchUpId === catchUpId) abortEntry(reqId, reason);
+    }
+  }
+
+  async function handleRequest(thread, msg) {
+    const { reqId, projectId, cwd, jobKind, prompt, systemPrompt, timeoutMs, catchUpId } = msg;
+    const startedAt = Date.now();
+    let replied = false;
+    const replyOnce = payload => {
+      if (replied) return;
+      replied = true;
+      safePost(thread, { type: 'memory_llm_response', reqId, ...payload });
+    };
+    if (isClosing()) {
+      replyOnce({ ok: false, skipped: true, reason: 'closing', text: '', receipt: emptyLlmReceipt('skipped', startedAt) });
+      return;
+    }
+    if (typeof runMemoryCall !== 'function') {
+      replyOnce({ ok: false, skipped: true, reason: 'no_model_available', text: '', receipt: emptyLlmReceipt('skipped', startedAt) });
+      return;
+    }
+    const controller = new AbortController();
+    active.set(reqId, { controller, catchUpId: catchUpId ?? null, startedAt, replyOnce });
+    try {
+      const res = await runMemoryCall({
+        projectId, cwd, jobKind, prompt, systemPrompt,
+        timeoutMs: timeoutMs ?? EXTRACT_LLM_TIMEOUT_MS,
+        signal: controller.signal,
+      });
+      active.delete(reqId);
+      if (controller.signal.aborted) {
+        replyOnce({ ok: false, skipped: true, reason: 'aborted', text: '', receipt: res?.receipt ?? emptyLlmReceipt('skipped', startedAt) });
+        return;
+      }
+      replyOnce({
+        ok: Boolean(res?.ok),
+        skipped: Boolean(res?.skipped),
+        reason: res?.reason ?? null,
+        text: typeof res?.text === 'string' ? res.text : '',
+        receipt: res?.receipt ?? null,
+      });
+    } catch {
+      active.delete(reqId);
+      const aborted = controller.signal.aborted;
+      replyOnce({
+        ok: false, skipped: aborted, reason: aborted ? 'aborted' : 'runner_error', text: '',
+        receipt: emptyLlmReceipt(aborted ? 'skipped' : 'failed', startedAt),
+      });
+    }
+  }
+
+  return { handleRequest, cancel: reqId => abortEntry(reqId, 'aborted'), abortAll, abortCatchUp };
 }
 
 function resolveMemoryLocation(storage, userData, scope) {
@@ -120,19 +218,81 @@ async function commitControlFact(request, report) {
   return false;
 }
 
-function createMainMemory({ userData, report, startWorker = () => new Worker(__filename, { workerData: { memoryHost: true, userData } }) }) {
+function resolveCatchUpTarget(projectOrId, options, knownProjects, findProject) {
+  if (projectOrId && typeof projectOrId === 'object' && projectOrId.path) {
+    return { project: projectOrId, cwd: options.cwd, folder: options.folder };
+  }
+  if (options.project && typeof options.project === 'object' && options.project.path) {
+    return { project: options.project, cwd: options.cwd, folder: options.folder };
+  }
+  if (typeof projectOrId === 'string' && projectOrId) {
+    const remembered = knownProjects.get(projectOrId);
+    if (remembered) return { project: remembered.project, cwd: options.cwd ?? remembered.cwd, folder: options.folder ?? remembered.folder };
+    const found = typeof findProject === 'function' ? findProject(projectOrId) : null;
+    if (found) return { project: found, cwd: options.cwd, folder: options.folder };
+  }
+  return null;
+}
+
+async function runBoundedCatchUp({
+  projectOrId, options, isClosing, hasModelRunner, knownProjects, findProject, openProjectMemory, abortCatchUp,
+  setTimer = setTimeout, clearTimer = clearTimeout,
+}) {
+  if (isClosing()) return { ran: false, skipped: true, reason: 'closing' };
+  const target = resolveCatchUpTarget(projectOrId, options, knownProjects, findProject);
+  if (!target) return { ran: false, skipped: true, reason: hasModelRunner ? 'unknown_project' : 'no_model_available' };
+  const limitMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? Math.trunc(options.timeoutMs) : CATCHUP_TIMEOUT_MS;
+  const catchUpId = randomUUID();
+  let timer, timedOut = false;
+  const task = openProjectMemory(target.project, 'extract-catch-up', { timeoutMs: limitMs, catchUpId, hasModelRunner }, target.cwd, target.folder);
+  const deadline = new Promise(resolve => {
+    timer = setTimer(() => {
+      timedOut = true;
+      abortCatchUp(catchUpId, 'timeout');
+      resolve({ ran: false, skipped: true, reason: 'timeout' });
+    }, limitMs);
+    timer?.unref?.();
+  });
+  try {
+    const res = await Promise.race([task, deadline]);
+    if (timedOut) { task.catch(() => {}); return { ran: false, skipped: true, reason: 'timeout' }; }
+    return res && typeof res === 'object' && Object.hasOwn(res, 'ran')
+      ? res
+      : { ran: false, skipped: true, reason: res?.reason || 'memory_unavailable' };
+  } catch {
+    return { ran: false, skipped: true, reason: 'error' };
+  } finally { clearTimer(timer); }
+}
+
+function createMainMemory({ userData, report, startWorker, runMemoryCall, findProject, projectDailyLimit, timers }) {
   const pending = new Map();
+  const knownProjects = new Map();
+  const setTimer = timers?.setTimeout ?? setTimeout;
+  const clearTimer = timers?.clearTimeout ?? clearTimeout;
+  const requestSignal = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+  const hasModelRunner = typeof runMemoryCall === 'function';
+  const spawnWorker = startWorker ?? (() => new Worker(__filename, {
+    workerData: { memoryHost: true, userData, requestSignal, hasModelRunner, projectDailyLimit },
+  }));
   let worker, id = 0, closing;
+  const llm = createMainLlmBridge(runMemoryCall, () => Boolean(closing));
   const fail = (thread, error) => {
     if (worker !== thread) return;
     worker = null;
+    llm.abortAll('worker_stopped');
     for (const task of pending.values()) task.reject(error);
     pending.clear();
   };
   function threadOf() {
     if (worker) return worker;
-    const thread = worker = startWorker();
-    thread.on('message', ({ id, result, error, warning }) => {
+    if (requestSignal) Atomics.store(requestSignal, 0, 0);
+    const thread = worker = spawnWorker(requestSignal);
+    thread.on('message', message => {
+      if (!message) return;
+      if (message.type === 'memory_llm_request') { void llm.handleRequest(thread, message); return; }
+      if (message.type === 'memory_llm_cancel') { llm.cancel(message.reqId); return; }
+      if (message.type === 'memory_idle_tick') return;
+      const { id, result, error, warning } = message;
       if (warning) { report?.(warning); return; }
       const task = pending.get(id);
       if (!task) return;
@@ -149,26 +309,36 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
     return new Promise((resolve, reject) => {
       const thread = threadOf(), key = ++id;
       pending.set(key, { resolve, reject });
-      try { thread.ref(); sendMemoryRequest(thread, { id: key, op, data, scope }); }
-      catch (error) { pending.delete(key); if (!pending.size) thread.unref(); reject(error); }
+      try {
+        thread.ref();
+        if (requestSignal) Atomics.add(requestSignal, 0, 1);
+        sendMemoryRequest(thread, { id: key, op, data, scope });
+      } catch (error) {
+        if (requestSignal) Atomics.sub(requestSignal, 0, 1);
+        pending.delete(key);
+        if (!pending.size) thread.unref();
+        reject(error);
+      }
     });
   }
   function openProjectMemory(project, op, data, cwd, folder) {
     if (!project) return Promise.resolve(unavailable(op));
+    if (project.id) knownProjects.set(project.id, { project, cwd, folder });
     const scope = memoryScope(project, cwd, folder);
     if (closing) return Promise.resolve(requestAfterClose(userData, scope, op, data));
     const result = request(op, data, scope);
     return Object.hasOwn(readRunOps, op) || directReads.has(op) ? result.catch(() => unavailable(op)) : result;
   }
   async function close(capMs) {
+    llm.abortAll('closing');
     if (!worker) return;
     const thread = worker;
     let timeout;
     const drain = request('flush', capMs).finally(() => thread.terminate());
     try {
-      await Promise.race([drain, new Promise(resolve => { timeout = setTimeout(resolve, capMs); })]);
+      await Promise.race([drain, new Promise(resolve => { timeout = setTimer(resolve, capMs); })]);
     } finally {
-      clearTimeout(timeout);
+      clearTimer(timeout);
       if (worker === thread) { thread.unref(); void thread.terminate(); }
     }
   }
@@ -203,7 +373,11 @@ function createMainMemory({ userData, report, startWorker = () => new Worker(__f
     if (project?.kind !== 'local' || closing) return Promise.resolve(null);
     return openProjectMemory(project, 'run-steps', { runId, steps }, cwd).catch(() => null);
   }
-  return { openProjectMemory, flush, record, sync, recordGrade, recordControl, recordControlFact, appendRunSteps };
+  const extractCatchUp = (projectOrId, options = {}) => runBoundedCatchUp({
+    projectOrId, options, isClosing: () => Boolean(closing), hasModelRunner,
+    knownProjects, findProject, openProjectMemory, abortCatchUp: llm.abortCatchUp, setTimer, clearTimer,
+  });
+  return { openProjectMemory, flush, record, sync, recordGrade, recordControl, recordControlFact, appendRunSteps, extractCatchUp };
 }
 
 function createMemoryRecovery({ rebuildFromBackup, legacySources, backups, report, warnReplay }) {
@@ -522,44 +696,422 @@ function createRetryScheduler(onTick, needsRetry) {
   return { sync, dispose() { stopped = true; stop(); } };
 }
 
-function createMemoryOperations(userData, modules, report) {
+function buildScrubContext(scope) {
+  const homes = [], users = [], hosts = [];
+  try { const home = os.homedir(); if (home) homes.push(home); } catch {}
+  try { const user = os.userInfo().username; if (user) users.push(user); } catch {}
+  if (scope?.remote && typeof scope.folder === 'string') {
+    const match = /^ssh:\/\/([^/]+)/i.exec(scope.folder);
+    if (match?.[1]) hosts.push(match[1]);
+  }
+  return { homes, users, hosts };
+}
+
+function createWorkerLlmBridge(port) {
+  const inflight = new Map();
+  let nextReq = 0;
+
+  function onResponse(msg) {
+    if (!msg || msg.type !== 'memory_llm_response') return false;
+    const entry = inflight.get(msg.reqId);
+    if (!entry) return true;
+    inflight.delete(msg.reqId);
+    entry.resolve({
+      ok: Boolean(msg.ok),
+      skipped: Boolean(msg.skipped),
+      reason: msg.reason ?? null,
+      text: typeof msg.text === 'string' ? msg.text : '',
+      receipt: msg.receipt ?? null,
+    });
+    return true;
+  }
+
+  function cancel(reqId) {
+    const entry = inflight.get(reqId);
+    if (!entry) return;
+    inflight.delete(reqId);
+    try { port.postMessage({ type: 'memory_llm_cancel', reqId }); } catch {}
+    entry.resolve({
+      ok: false, skipped: true, reason: 'aborted', text: '',
+      receipt: emptyLlmReceipt('skipped', entry.startedAt, Date.now()),
+    });
+  }
+
+  function cancelIdle() {
+    for (const [reqId, entry] of [...inflight]) if (entry.background) cancel(reqId);
+  }
+
+  function cancelAll() {
+    for (const reqId of [...inflight.keys()]) cancel(reqId);
+  }
+
+  function call({ projectId, cwd, jobKind, prompt, systemPrompt, timeoutMs, catchUpId, background = false }) {
+    const reqId = 'llm:' + (++nextReq) + ':' + randomUUID();
+    const startedAt = Date.now();
+    return new Promise(resolve => {
+      inflight.set(reqId, { resolve, background, startedAt });
+      try {
+        port.postMessage({
+          type: 'memory_llm_request',
+          reqId, projectId: projectId ?? null, cwd: cwd ?? null,
+          jobKind, prompt, systemPrompt,
+          timeoutMs: timeoutMs ?? EXTRACT_LLM_TIMEOUT_MS,
+          ...(catchUpId ? { catchUpId } : {}),
+        });
+      } catch {
+        inflight.delete(reqId);
+        resolve({
+          ok: false, skipped: true, reason: 'bridge_unavailable', text: '',
+          receipt: emptyLlmReceipt('skipped', startedAt, Date.now()),
+        });
+      }
+    });
+  }
+
+  return { call, onResponse, cancelIdle, cancelAll };
+}
+
+function recordExtractErrorBestEffort(db, error, now) {
+  try {
+    if (!db || db.available === false || db.readOnly) return;
+    db.prepare(`INSERT INTO consolidation_state(key,value,updated_at) VALUES(?,?,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)
+      .run('extract.last_error', JSON.stringify(String(error?.message ?? error)), now);
+    db.prepare(`INSERT INTO consolidation_state(key,value,updated_at) VALUES(?,?,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)
+      .run('extract.last_error_at', JSON.stringify(now), now);
+  } catch {}
+}
+
+function pickIdleExtractionJob(db, now, { minOwnerTurns, minRoleRuns, maxOwnerAgeMs }) {
+  const stats = pendingExtractionStats(db);
+  const ownerAged = stats.ownerCount > 0 && stats.earliestOwnerAt != null && (now - stats.earliestOwnerAt >= maxOwnerAgeMs);
+  const ownerReady = stats.ownerCount >= minOwnerTurns || ownerAged;
+  const roleReady = stats.roleCount >= minRoleRuns;
+  if (ownerReady) return { jobKind: 'extract_owner', inputItems: stats.ownerCount };
+  if (roleReady) {
+    return stats.ownerCount > 0
+      ? { jobKind: 'extract_owner', inputItems: stats.ownerCount }
+      : { jobKind: 'extract_role', inputItems: stats.roleCount };
+  }
+  const waitUntil = stats.ownerCount > 0 && stats.earliestOwnerAt != null ? stats.earliestOwnerAt + maxOwnerAgeMs : null;
+  return { jobKind: null, waitUntil };
+}
+
+function recordSkippedBudgetRun(db, jobKind, reason, inputItems, now) {
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      recordConsolidationRun(db, {
+        id: 'ext-run:' + randomUUID(), jobKind, status: 'skipped', skipReason: reason,
+        inputItems, outputItems: 0, startedAt: now, endedAt: now,
+      });
+      db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  } catch {}
+}
+
+function runConsolidationSlice(dbPath, state, now, { getDb, consolidateStep, shouldYield, idleMs, sliceGapMs, warn }) {
+  const db = getDb(dbPath);
+  if (!db || db.available === false || db.readOnly) { state.nextEligibleAt = now + idleMs; return { ran: false, skippedActiveRun: false }; }
+  try {
+    if (db.prepare('SELECT 1 FROM runs WHERE ended_at IS NULL LIMIT 1').get()) {
+      state.nextEligibleAt = now + idleMs;
+      return { ran: false, skippedActiveRun: true };
+    }
+  } catch (error) {
+    warn(`Memory consolidation check skipped (${dbPath}): ${error?.message ?? error}`);
+    state.nextEligibleAt = now + idleMs;
+    return { ran: false, skippedActiveRun: false };
+  }
+  try {
+    const res = consolidateStep(db, { skipGit: state.remote, shouldYield });
+    if (!res?.ok) {
+      warn(`Memory consolidation failed (${dbPath}): ${res?.error ?? 'unknown error'}`);
+      state.nextEligibleAt = now + idleMs;
+    } else if (res.hasMore) {
+      state.nextEligibleAt = shouldYield() ? now + idleMs : now + sliceGapMs;
+    } else {
+      state.needsRun = false;
+      state.nextEligibleAt = null;
+    }
+  } catch (error) {
+    warn(`Memory consolidation failed (${dbPath}): ${error?.message ?? error}`);
+    state.nextEligibleAt = now + idleMs;
+  }
+  return { ran: true, skippedActiveRun: false };
+}
+
+function prepareExtractionCandidate(dbPath, state, now, opts) {
+  const db = opts.getDb(dbPath);
+  if (!db || db.available === false || db.readOnly) { state.nextExtractAt = now + opts.extractIdleMs; return null; }
+  try {
+    if (db.prepare('SELECT 1 FROM runs WHERE ended_at IS NULL LIMIT 1').get()) {
+      state.nextExtractAt = now + opts.extractIdleMs;
+      return null;
+    }
+    const picked = pickIdleExtractionJob(db, now, opts);
+    if (!picked.jobKind) {
+      if (picked.waitUntil != null) state.nextExtractAt = Math.max(now + opts.extractIdleMs, picked.waitUntil);
+      else { state.extractNeedsRun = false; state.nextExtractAt = null; }
+      return null;
+    }
+    const budget = checkDailyBudget(db, { jobKind: picked.jobKind, catchUp: false, dailyLimit: opts.projectDailyLimit, now });
+    if (!budget.allowed) {
+      recordSkippedBudgetRun(db, picked.jobKind, budget.reason, picked.inputItems, now);
+      state.extractNeedsRun = false;
+      state.nextExtractAt = null;
+      return null;
+    }
+    return { db, jobKind: picked.jobKind };
+  } catch (error) {
+    opts.warn(`Memory extraction check skipped (${dbPath}): ${error?.message ?? error}`);
+    recordExtractErrorBestEffort(db, error, now);
+    state.nextExtractAt = now + opts.extractIdleMs;
+    return null;
+  }
+}
+
+async function settleExtractionRun({ db, dbPath, state, jobKind, runExtractionJob, isDisposed, extractIdleMs, sliceGapMs, warn, nowOf = Date.now }) {
+  try {
+    const res = await runExtractionJob({ db, dbPath, state, jobKind });
+    if (isDisposed()) return;
+    const doneAt = nowOf();
+    if (res?.reason === 'no_model_available' || res?.reason === 'disabled') {
+      state.extractNeedsRun = false; state.nextExtractAt = null;
+    } else if (res?.reason === 'aborted') {
+      state.nextExtractAt = doneAt + extractIdleMs;
+    } else if (!res?.ok) {
+      warn(`Memory extraction failed (${dbPath}): ${res?.error ?? res?.reason ?? 'unknown error'}`);
+      recordExtractErrorBestEffort(db, res?.error ?? res?.reason ?? 'extraction_failed', doneAt);
+      state.nextExtractAt = doneAt + extractIdleMs;
+    } else if (res.skipped) {
+      state.extractNeedsRun = false; state.nextExtractAt = null;
+    } else {
+      if (res.inserted > 0) { state.needsRun = true; state.nextEligibleAt = doneAt + sliceGapMs; }
+      state.nextExtractAt = doneAt + sliceGapMs;
+    }
+  } catch (error) {
+    const doneAt = nowOf();
+    warn(`Memory extraction failed (${dbPath}): ${error?.message ?? error}`);
+    recordExtractErrorBestEffort(db, error, doneAt);
+    state.nextExtractAt = doneAt + extractIdleMs;
+  }
+}
+
+function trackProjectState(projects, dbPath, scopeOrRemote, written, now) {
+  const scope = typeof scopeOrRemote === 'object' && scopeOrRemote !== null
+    ? scopeOrRemote : { remote: Boolean(scopeOrRemote), projectId: null, cwd: null, folder: null };
+  const existing = projects.get(dbPath);
+  if (!existing) {
+    projects.set(dbPath, {
+      remote: Boolean(scope.remote), projectId: scope.projectId ?? null, cwd: scope.cwd ?? null, folder: scope.folder ?? null,
+      lastWriteAt: now, needsRun: true, nextEligibleAt: null, extractNeedsRun: true, nextExtractAt: null,
+    });
+    return;
+  }
+  existing.remote = Boolean(scope.remote);
+  if (scope.projectId) existing.projectId = scope.projectId;
+  if (scope.cwd) existing.cwd = scope.cwd;
+  if (scope.folder) existing.folder = scope.folder;
+  if (!written) return;
+  existing.lastWriteAt = now;
+  existing.needsRun = true; existing.nextEligibleAt = null;
+  existing.extractNeedsRun = true; existing.nextExtractAt = null;
+}
+
+function createConsolidationScheduler({
+  getDb, consolidateStep, hasIncoming = () => false,
+  idleMs = CONSOLIDATE_IDLE_MS, sliceGapMs = CONSOLIDATE_SLICE_GAP_MS, warn = message => console.warn(message),
+  extractIdleMs = EXTRACT_IDLE_MS, minOwnerTurns = EXTRACT_MIN_OWNER_TURNS,
+  minRoleRuns = EXTRACT_MIN_ROLE_RUNS, maxOwnerAgeMs = EXTRACT_MAX_OWNER_AGE_MS,
+  projectDailyLimit = DEFAULT_PROJECT_DAILY_LIMIT, runExtractionJob = null, cancelIdleLlm = null,
+  clock = null, onTick = null,
+}) {
+  const projects = new Map();
+  const nowOf = clock?.now ?? Date.now, setTimer = clock?.setTimeout ?? setTimeout, clearTimer = clock?.clearTimeout ?? clearTimeout;
+  let timer = null, disposed = false, inFlight = 0, running = false, extractRunning = false, lastRequestEndAt = 0;
+  const stopTimer = () => { if (timer) { clearTimer(timer); timer = null; } };
+  const shouldYield = () => disposed || inFlight > 0 || hasIncoming();
+  const extractEligibleAt = state => state.nextExtractAt ?? (Math.max(state.lastWriteAt, lastRequestEndAt) + extractIdleMs);
+  const nextDelay = now => {
+    let minWait = null;
+    const consider = wait => { if (minWait == null || wait < minWait) minWait = wait; };
+    for (const state of projects.values()) {
+      if (state.needsRun) consider(Math.max(0, (state.nextEligibleAt ?? (state.lastWriteAt + idleMs)) - now));
+      if (runExtractionJob && !extractRunning && state.extractNeedsRun) consider(Math.max(0, extractEligibleAt(state) - now));
+    }
+    return minWait;
+  };
+  function schedule(delayMs) {
+    stopTimer();
+    if (disposed || inFlight > 0 || running || extractRunning || delayMs == null) return;
+    timer = setTimer(() => { timer = null; tick(); }, Math.max(0, delayMs));
+    timer?.unref?.();
+  }
+  const sliceOpts = { getDb, consolidateStep, shouldYield, idleMs, sliceGapMs, warn };
+  const extractOpts = { getDb, extractIdleMs, minOwnerTurns, minRoleRuns, maxOwnerAgeMs, projectDailyLimit, warn };
+
+  function tick() {
+    if (shouldYield() || running || extractRunning) return;
+    const now = nowOf();
+    let ran = false, skippedActiveRun = false;
+    running = true;
+    try {
+      for (const [dbPath, state] of projects) {
+        if (!state.needsRun || now < (state.nextEligibleAt ?? (state.lastWriteAt + idleMs))) continue;
+        const outcome = runConsolidationSlice(dbPath, state, now, sliceOpts);
+        if (outcome.skippedActiveRun) skippedActiveRun = true;
+        if (outcome.ran) { ran = true; return; }
+      }
+      if (!runExtractionJob) return;
+      for (const [dbPath, state] of projects) {
+        if (!state.extractNeedsRun || now < extractEligibleAt(state)) continue;
+        const candidate = prepareExtractionCandidate(dbPath, state, now, extractOpts);
+        if (!candidate) continue;
+        extractRunning = true;
+        stopTimer();
+        void settleExtractionRun({
+          db: candidate.db, dbPath, state, jobKind: candidate.jobKind, runExtractionJob,
+          isDisposed: () => disposed, extractIdleMs, sliceGapMs, warn, nowOf,
+        }).finally(() => { extractRunning = false; if (!disposed && inFlight === 0) schedule(nextDelay(nowOf())); });
+        ran = true;
+        return;
+      }
+    } finally {
+      running = false;
+      onTick?.({ ran, skippedActiveRun });
+      if (!disposed && inFlight === 0 && !extractRunning) schedule(nextDelay(nowOf()));
+    }
+  }
+
+  return {
+    track(dbPath, scopeOrRemote, { written = false } = {}) {
+      if (disposed || !dbPath) return;
+      const now = nowOf();
+      trackProjectState(projects, dbPath, scopeOrRemote, written, now);
+      if (inFlight === 0 && !running && !extractRunning) schedule(nextDelay(now));
+    },
+    beginRequest() { inFlight++; stopTimer(); if (extractRunning) cancelIdleLlm?.(); },
+    endRequest() {
+      if (inFlight > 0) inFlight--;
+      lastRequestEndAt = nowOf();
+      if (!disposed && inFlight === 0 && !running && !extractRunning) schedule(nextDelay(lastRequestEndAt));
+    },
+    dispose() { disposed = true; stopTimer(); if (extractRunning) cancelIdleLlm?.(); projects.clear(); },
+  };
+}
+
+async function runCatchUpExtractionOp({ db, data, scope, llmBridge, projectDailyLimit }) {
+  if (!llmBridge || data?.hasModelRunner === false) {
+    const stats = pendingExtractionStats(db);
+    if (stats.ownerCount > 0) {
+      await extractOwnerBatch(db, { runModel: null, skipGit: scope.remote, scrubContext: buildScrubContext(scope) });
+    }
+    return { ran: false, skipped: true, reason: 'no_model_available' };
+  }
+  const stats = pendingExtractionStats(db);
+  if (!stats.ownerCount) return { ran: false, skipped: true, reason: 'no_candidates' };
+  const now = Date.now();
+  const budget = checkDailyBudget(db, { jobKind: 'extract_owner', catchUp: true, dailyLimit: projectDailyLimit, now });
+  if (!budget.allowed) {
+    recordSkippedBudgetRun(db, 'extract_owner', budget.reason, stats.ownerCount, now);
+    return { ran: false, skipped: true, reason: budget.reason };
+  }
+  const res = await extractOwnerBatch(db, {
+    skipGit: scope.remote,
+    scrubContext: buildScrubContext(scope),
+    timeoutMs: data?.timeoutMs,
+    runModel: req => llmBridge.call({
+      projectId: scope.projectId, cwd: scope.cwd, jobKind: req.jobKind,
+      prompt: req.prompt, systemPrompt: req.systemPrompt,
+      timeoutMs: data?.timeoutMs ?? req.timeoutMs, catchUpId: data?.catchUpId, background: false,
+    }),
+  });
+  if (res.skipped) return { ran: false, skipped: true, reason: res.reason || 'skipped' };
+  if (!res.ok) return { ran: false, skipped: false, reason: res.reason || 'failed' };
+  return { ran: true, skipped: false, reason: null, inserted: res.inserted };
+}
+
+function createMemoryOperations(userData, modules, report, options = {}) {
   const { storage, applySpoolOperation, runFactRow, createMemoryWriter, createMemoryReader, createBackupScheduler,
-    rebuildFromBackup, appendRunSteps } = modules;
+    rebuildFromBackup, appendRunSteps, consolidateStep = require('./consolidate.cjs').consolidateStep } = modules;
   const dbs = new Map();
   const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
+  const llmBridge = options.llmBridge ?? null;
+  const projectDailyLimit = options.projectDailyLimit ?? DEFAULT_PROJECT_DAILY_LIMIT;
+  const runExtractionJob = llmBridge ? ({ db, state, jobKind }) => {
+    const fn = jobKind === 'extract_owner' ? extractOwnerBatch : extractRoleBatch;
+    return fn(db, {
+      skipGit: state.remote,
+      scrubContext: buildScrubContext(state),
+      runModel: req => llmBridge.call({
+        projectId: state.projectId, cwd: state.cwd, jobKind: req.jobKind,
+        prompt: req.prompt, systemPrompt: req.systemPrompt, timeoutMs: req.timeoutMs, background: true,
+      }),
+    });
+  } : null;
+  const consolidation = createConsolidationScheduler({
+    getDb: key => dbs.get(key), consolidateStep, hasIncoming: options.hasIncoming,
+    idleMs: options.idleMs ?? CONSOLIDATE_IDLE_MS, sliceGapMs: options.sliceGapMs ?? CONSOLIDATE_SLICE_GAP_MS, warn: options.warn,
+    extractIdleMs: options.extractIdleMs ?? EXTRACT_IDLE_MS,
+    minOwnerTurns: options.minOwnerTurns ?? EXTRACT_MIN_OWNER_TURNS,
+    minRoleRuns: options.minRoleRuns ?? EXTRACT_MIN_ROLE_RUNS,
+    maxOwnerAgeMs: options.maxOwnerAgeMs ?? EXTRACT_MAX_OWNER_AGE_MS,
+    projectDailyLimit, runExtractionJob, cancelIdleLlm: llmBridge ? () => llmBridge.cancelIdle() : null,
+    clock: options.clock, onTick: options.onTick,
+  });
   const gitSync = createGitSync(backups);
   const imports = createLegacyImports(userData, modules, backups);
   const { open, replay, recoverHandbacks, sweep, needsRetry } = createMemoryScopeResolver({
     userData, storage, dbs, backups, rebuildFromBackup, legacySources: imports.sources, applySpoolOperation, report,
   });
-  const retry = createRetryScheduler(() => sweep((db, scope, location) => imports.refresh(db, scope, location, true)), needsRetry);
+  const retry = createRetryScheduler(() => sweep((db, scope, location) => {
+    consolidation.track(db.dbPath, scope, { written: true });
+    imports.refresh(db, scope, location, true);
+  }), needsRetry);
 
   async function execute(op, data, scope) {
     const waits = waitingWrites.has(op);
     const opened = open(scope, undefined, waits);
     if (!opened) return unavailable(op);
     const { db, location, spoolDir, fresh } = opened;
+    if (db.available) consolidation.track(db.dbPath, scope);
     const readRun = Object.hasOwn(readRunOps, op) && readRunOps[op];
     const opening = fresh || op === 'handoff' || op === 'git';
     const hasQueued = opening ? storage.hasQueuedWrites : storage.hasPending;
     if (db.available && (opening || readRun || waits || op === 'write') && op !== 'control-fact' && hasQueued(spoolDir)) {
-      if (waits) storage.waitForMemoryWrite(db, () => replay(opened));
-      else replay(opened);
+      const replayed = waits ? storage.waitForMemoryWrite(db, () => replay(opened)) : replay(opened);
+      if (replayed.applied) consolidation.track(db.dbPath, scope, { written: true });
     }
     if (op !== 'control-fact') recoverHandbacks(opened);
     const legacy = db.available && (opening || readRun) ? imports.refresh(db, scope, location, opening) : null;
     if (op === 'write') {
       const result = writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data);
-      if (result.available && (data.entries?.length || data.change || Array.isArray(data.facts) && data.facts.length > result.dropped)) backups.markDirty(db.dbPath);
+      if (result.available && (data.entries?.length || data.change || Array.isArray(data.facts) && data.facts.length > result.dropped)) {
+        backups.markDirty(db.dbPath);
+        consolidation.track(db.dbPath, scope, { written: true });
+      }
       return result;
     }
     if (!db.available) return unavailable(op);
+    if (op === 'extract-catch-up') return runCatchUpExtractionOp({ db, data, scope, llmBridge, projectDailyLimit });
     // Messages are taken in arrival order and this runs without awaiting, so one run's batches are written in order.
-    if (op === 'run-steps') return appendRunSteps(db, data.runId, data.steps);
+    if (op === 'run-steps') {
+      const result = appendRunSteps(db, data.runId, data.steps);
+      if (result) consolidation.track(db.dbPath, scope, { written: true });
+      return result;
+    }
     if (op === 'control-fact') {
       // null asks the worker to consume the already durable queue entry. A fact asks for a direct SQLite fallback.
       const result = data === null ? replay(opened) : createMemoryWriter(db, { spoolDir: null }).run_fact(data);
-      if (result.added) backups.markDirty(db.dbPath);
+      if (result.added || result.applied) {
+        if (result.added) backups.markDirty(db.dbPath);
+        consolidation.track(db.dbPath, scope, { written: true });
+      }
       return { available: result.available !== false && !result.dropped && !result.failed };
     }
     if (op === 'lead-handoff') return require('./owner-inputs.cjs').readLeadHandoff(db, data);
@@ -577,17 +1129,20 @@ function createMemoryOperations(userData, modules, report) {
     }
     if (op === 'git') {
       await legacy;
-      return location.isGit ? gitSync(db, scope, writer) : { added: 0, head: null };
+      if (!location.isGit) return { added: 0, head: null };
+      const result = await gitSync(db, scope, writer);
+      if (result.added) consolidation.track(db.dbPath, scope, { written: true });
+      return result;
     }
     if (op === 'ci') {
       if (!location.isGit) return { available: false, checksAdded: 0, reason: 'git_unavailable' };
       const result = await syncGitHubCi(db, scope.cwd, { ...data, writer });
-      if (result.available) backups.markDirty(db.dbPath);
+      if (result.available) { backups.markDirty(db.dbPath); consolidation.track(db.dbPath, scope, { written: true }); }
       return result;
     }
     if (op === 'accept') {
       const result = storage.waitForMemoryWrite(db, () => writer.acceptTask(data));
-      if (result.available) backups.markDirty(db.dbPath);
+      if (result.available) { backups.markDirty(db.dbPath); consolidation.track(db.dbPath, scope, { written: true }); }
       return result;
     }
     return unavailable();
@@ -595,6 +1150,8 @@ function createMemoryOperations(userData, modules, report) {
 
   return async function operate(op, data, scope) {
     if (op === 'flush') {
+      llmBridge?.cancelAll();
+      consolidation.dispose();
       retry.dispose();
       try {
         await imports.flush();
@@ -603,29 +1160,47 @@ function createMemoryOperations(userData, modules, report) {
       } finally { backups.dispose(); }
       return true;
     }
-    if (directReads.has(op)) {
-      const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
-      if (!location) return unavailable(op);
-      const db = storage.openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
-      try {
-        if (op === 'run-view') return { available: db.available, view: db.available ? require('./query.cjs').runView(db, data?.runId) : null };
-        if (db.reason === 'memory_db_missing') return { available: true, rows: [], matches: [] };
-        if (!db.available) return unavailable(op);
-        if (op === 'room-timeline') return require('./room-timeline.cjs').readRoomTimeline(db, data);
-        const { readRoomRecords, readRoomHandback } = require('./room-records.cjs');
-        return op === 'room-records' ? readRoomRecords(db, data) : readRoomHandback(db, data);
-      } finally { db.close(); }
-    }
-    try { return await execute(op, data, scope); }
-    finally { retry.sync(); }
+    consolidation.beginRequest();
+    try {
+      if (directReads.has(op)) {
+        const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
+        if (!location) return unavailable(op);
+        const db = storage.openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
+        try {
+          if (op === 'run-view') return { available: db.available, view: db.available ? require('./query.cjs').runView(db, data?.runId) : null };
+          if (db.reason === 'memory_db_missing') return { available: true, rows: [], matches: [] };
+          if (!db.available) return unavailable(op);
+          if (op === 'room-timeline') return require('./room-timeline.cjs').readRoomTimeline(db, data);
+          const { readRoomRecords, readRoomHandback } = require('./room-records.cjs');
+          return op === 'room-records' ? readRoomRecords(db, data) : readRoomHandback(db, data);
+        } finally { db.close(); }
+      }
+      try { return await execute(op, data, scope); }
+      finally { retry.sync(); }
+    } finally { consolidation.endRequest(); }
   };
 }
 
 if (!isMainThread && workerData?.memoryHost) {
+  const signal = workerData.requestSignal instanceof Int32Array ? workerData.requestSignal : null;
+  let seenRequests = 0;
+  const llmBridge = createWorkerLlmBridge(parentPort);
   const operate = createMemoryOperations(workerData.userData, { storage: require('./db.cjs'),
     ...require('./write.cjs'), ...require('./query.cjs'), ...require('./backup.cjs'), ...require('./import-legacy.cjs'),
-    ...require('./legacy-files.cjs'), ...require('./legacy-cleanup.cjs') }, warning => parentPort.postMessage({ warning }));
-  parentPort.on('message', async ({ id, op, data, scope }) => {
+    ...require('./legacy-files.cjs'), ...require('./legacy-cleanup.cjs'), ...require('./consolidate.cjs') },
+    warning => parentPort.postMessage({ warning }), {
+      idleMs: workerData.consolidateIdleMs, sliceGapMs: workerData.consolidateSliceGapMs,
+      extractIdleMs: workerData.extractIdleMs, minOwnerTurns: workerData.extractMinOwnerTurns,
+      minRoleRuns: workerData.extractMinRoleRuns, maxOwnerAgeMs: workerData.extractMaxOwnerAgeMs,
+      projectDailyLimit: workerData.projectDailyLimit, llmBridge,
+      onTick: workerData.notifyIdleTick ? info => parentPort.postMessage({ type: 'memory_idle_tick', ...info }) : null,
+      hasIncoming: () => Boolean(signal && Atomics.load(signal, 0) > seenRequests),
+    });
+  parentPort.on('message', async message => {
+    if (llmBridge.onResponse(message)) return;
+    if (!message || message.op === undefined) return;
+    seenRequests++;
+    const { id, op, data, scope } = message;
     try { parentPort.postMessage({ id, result: await operate(op, data, scope) }); }
     catch (error) {
       const { code, errcode, syscall } = error;
@@ -634,4 +1209,8 @@ if (!isMainThread && workerData?.memoryHost) {
   });
 }
 
-module.exports = { createMainMemory, registerMemoryIpc };
+module.exports = {
+  createMainMemory, registerMemoryIpc, createConsolidationScheduler,
+  CONSOLIDATE_IDLE_MS, EXTRACT_IDLE_MS, EXTRACT_MIN_OWNER_TURNS, EXTRACT_MIN_ROLE_RUNS,
+  EXTRACT_MAX_OWNER_AGE_MS, CATCHUP_TIMEOUT_MS,
+};

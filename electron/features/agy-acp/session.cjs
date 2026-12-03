@@ -13,15 +13,48 @@ const errorWithCode = (code, message = code) => Object.assign(new Error(message)
 const config = (options, id) => Array.isArray(options) ? options.find(option => option?.id === id) : undefined;
 const TRANSPORT = 'agy-acp';
 const modelKey = model => model ? workerModelKey(model, 'agy') : null;
+const NOT_SESSION_MISSING = /\b(?:dir(?:ectory)?|folder|path|file|cwd|command|binary|executable|model)\b[\s\S]{0,20}\bnot found\b/i;
+const SESSION_NOT_FOUND = new RegExp([
+  String.raw`\b(?:session|conversation|thread|chat|resource)\b[\s\S]{0,40}\b(?:not found|missing|does not exist|doesn't exist|no longer exists|deleted)\b`,
+  String.raw`\b(?:no such|cannot find (?:the )?|unknown) (?:session|conversation|thread)\b`,
+  String.raw`^\s*not found\s*$`,
+].join('|'), 'i');
+const isConfigRejection = error => error?.code === 'agy_config_mismatch'
+  || (error?.message === 'rpc_rejected' && error?.code !== 'agy_auth_required');
+const choiceOf = (option, value) => option?.options?.find(item => item?.value === value);
+const choiceAvailable = (option, value) => !!option && (!Array.isArray(option.options) || !!choiceOf(option, value));
+const choiceLabel = (option, value) => choiceOf(option, value)?.name || value;
+const backendSend = (peer, method, params) => peer.backendRequest
+  ? peer.backendRequest(method, params)
+  : peer.request(method, params, SILENCE_DEADLINE);
+
+function isSessionNotFound(error) {
+  if (error?.message !== 'rpc_rejected' || error?.code === 'agy_auth_required') return false;
+  const text = error.serverMessage || '';
+  if (NOT_SESSION_MISSING.test(text)) return false;
+  return error.code === -32002 || SESSION_NOT_FOUND.test(text);
+}
+
+function fallbackNotice(fallback) {
+  if (!fallback) return null;
+  if (fallback.kind === 'model') {
+    return fallback.current
+      ? `原来的模型 ${fallback.requested} 已不可用，当前继续使用 ${fallback.current}。`
+      : `原来的模型 ${fallback.requested} 已不可用，已保留对话当前的模型。`;
+  }
+  return fallback.current
+    ? `原来的思考强度 ${fallback.requested} 已不可用，当前继续使用 ${fallback.current}。`
+    : `原来的思考强度 ${fallback.requested} 已不可用，已保留对话当前的思考强度。`;
+}
 function profileOf(dataDir, env) {
   const root = dataDir || env.AGENTRIX_DATA_DIR;
   if (!root) throw errorWithCode('agy_data_dir_required');
   return path.resolve(root, 'agy', 'role');
 }
 
-// agy answers its first session call only once its backend has started and signed in (about five seconds for agy 1.5.21 before
-// any reply, more on a slow network), and session/load first replays the whole conversation as notifications. Those calls
-// (backendRequest) use the shared silence deadline, not the short deadline of a control call.
+// agy answers its startup calls only once its backend has started and signed in (about five seconds for agy 1.5.21 before
+// any reply, more on a slow network), and session/load first replays the whole conversation as notifications. Handshake,
+// open/load and startup configuration calls (backendRequest) use the shared silence deadline, not the short 8s deadline.
 function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopProcess, onTreeStopFailure, launchRemote,
   silenceMs = SILENCE_DEADLINE.silenceMs } = {}) {
   async function launchLocal({ profile, cwd, env = process.env, checkOpen }) {
@@ -74,8 +107,8 @@ async function projectExtensions(cwd) {
   return { hooks, mcp: names.length > 0 };
 }
 
-async function initialize(rpc, version = '0.0.0') {
-  const result = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'Agentrix', title: 'Agentrix', version } });
+async function initialize(peer, version = '0.0.0') {
+  const result = await backendSend(peer, 'initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'Agentrix', title: 'Agentrix', version } });
   if (result?.protocolVersion !== 1) throw errorWithCode('agy_unsupported_protocol');
   return result;
 }
@@ -87,31 +120,59 @@ async function openSession(connection, spec, resumed = false) {
   if (resumed) params.sessionId = sessionId;
   else if (spec._meta) params._meta = spec._meta;
   const method = !resumed ? 'session/new' : spec.owner === 'gui' ? 'session/load' : 'session/resume';
-  const result = await connection.backendRequest(method, params);
+  let result;
+  try { result = await connection.backendRequest(method, params); }
+  catch (error) {
+    if (resumed && isSessionNotFound(error)) {
+      throw Object.assign(errorWithCode('agy_session_not_found', error.serverMessage || 'agy_session_not_found'),
+        { serverMessage: error.serverMessage, cause: error });
+    }
+    throw error;
+  }
   const id = result?.sessionId ?? sessionId;
   if (!SESSION_ID.test(id) || resumed && id !== sessionId) throw errorWithCode('agy_invalid_session');
   return { ...result, sessionId: id };
 }
 
-async function setConfig(rpc, sessionId, configId, value) {
-  const response = await rpc.request('session/set_config_option', { sessionId, configId, value });
+async function setConfig(peer, sessionId, configId, value) {
+  const send = peer.backendRequest ? peer.backendRequest : (method, params) => peer.request(method, params);
+  const response = await send('session/set_config_option', { sessionId, configId, value });
   if (!Array.isArray(response?.configOptions) || config(response.configOptions, configId)?.currentValue !== value)
     throw errorWithCode('agy_config_mismatch');
   return response.configOptions;
 }
 
-async function configure(rpc, session, spec, applied = () => {}) {
-  let options = session.configOptions;
+async function configure(peer, session, spec, hooks = {}) {
+  const { applied = () => {}, resumed = false, onFallback } = typeof hooks === 'function' ? { applied: hooks } : hooks;
+  let options = session.configOptions, fallback = null;
   const select = async (id, value) => {
-    options = await setConfig(rpc, session.sessionId, id, value);
+    options = await setConfig(peer, session.sessionId, id, value);
     applied(options);
   };
+  const applyChoice = async (id, value, kind) => {
+    const option = config(options, id);
+    if (option?.currentValue === value) return;
+    const note = () => {
+      const current = option?.currentValue ? choiceLabel(option, option.currentValue) : null;
+      fallback ||= { kind, requested: value, current };
+    };
+    if (resumed && !choiceAvailable(option, value)) { note(); return; }
+    try { await select(id, value); }
+    catch (error) {
+      if (resumed && isConfigRejection(error)) { note(); return; }
+      throw error;
+    }
+  };
   const model = spec.model && localModel(spec.model);
-  if (model && model !== 'default') await select('model', model);
+  if (model && model !== 'default') await applyChoice('model', model, 'model');
   const effort = config(options, 'thought_level');
-  if (effort?.options?.length && spec.effort && spec.effort !== 'default') await select('thought_level', spec.effort);
-  if (config(options, 'mode')?.currentValue !== 'default') await select('mode', 'default');
-  if (config(options, 'mode')?.currentValue !== 'default') throw errorWithCode('agy_config_mismatch');
+  if (effort?.options?.length && spec.effort && spec.effort !== 'default') await applyChoice('thought_level', spec.effort, 'effort');
+  const mode = config(options, 'mode');
+  if (mode && mode.currentValue !== 'default') {
+    await select('mode', 'default');
+    if (config(options, 'mode')?.currentValue !== 'default') throw errorWithCode('agy_config_mismatch');
+  }
+  if (fallback) onFallback?.(fallbackNotice(fallback), fallback);
   return options;
 }
 
@@ -121,6 +182,6 @@ function effectiveOptions(options) {
 }
 
 module.exports = {
-  SESSION_ID, ROLE_SERVER, ROLE_TOOLS, TRANSPORT, errorWithCode, config, modelKey, profileOf, createConnection, projectExtensions, initialize, openSession, setConfig, configure,
-  effectiveOptions,
+  SESSION_ID, ROLE_SERVER, ROLE_TOOLS, TRANSPORT, errorWithCode, config, modelKey, isSessionNotFound, profileOf, createConnection, projectExtensions,
+  initialize, openSession, setConfig, configure, effectiveOptions,
 };

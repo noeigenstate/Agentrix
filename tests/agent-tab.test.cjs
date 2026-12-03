@@ -150,19 +150,18 @@ async function directory(t, projectId, calls) {
   const html = () => { cursor = 0; return renderToStaticMarkup(element()); };
   nodes(); await settled();
   const button = label => nodes().find(node => node.type === 'button' && String(node.props['aria-label'] ?? '').startsWith(label));
-  const room = () => nodes().find(node => node.type === 'button' && node.props.className === 'team-room');
-  return { state, nodes, html, button, room };
+  return { state, nodes, html, button };
 }
 const names = html => [...html.matchAll(/team-member-name">([^<]+)</g)].map(match => match[1]);
 const mentions = () => events.filter(event => event.type === 'agentrix:room-mention').map(event => event.detail);
 const windows = () => events.filter(event => event.type === 'agentrix:member-window').map(event => event.detail);
 
-test('the directory pins the group chat, leads with the Orchestrator and sorts every member by what needs the owner', async t => {
+test('the directory leads with the Orchestrator and sorts every member by what needs the owner', async t => {
   const view = await directory(t, 'sort', workCalls()), html = view.html();
-  assert.ok(html.indexOf('class="team-room"') < html.indexOf('团队成员'), 'the group chat comes before the members');
-  assert.match(html, /aria-current="page"/, 'the room is on screen: no preview, no split');
+  assert.ok(html.startsWith('<div class="team-directory"><section class="team-directory-members"'), 'the members head the directory: no group-chat row above them');
+  assert.doesNotMatch(html, /项目群聊<\/b>|team-room/, 'no group-chat row anywhere');
   assert.ok(html.includes('团队成员 (6)'), 'the Orchestrator and the five enabled members; the disabled role and the temporary one are not counted');
-  assert.deepEqual(names(html), ['项目群聊', '总指挥', '前端', '设计师', '产品', '后端', '测试', '旧角色']);
+  assert.deepEqual(names(html), ['总指挥', '前端', '设计师', '产品', '后端', '测试', '旧角色']);
   assert.match(html, /旧角色<\/b><span class="team-member-tag">临时</, 'a call outside the team is a temporary member at the end');
 
   const { directoryMembers } = source('features/agents/team-directory.ts');
@@ -192,7 +191,7 @@ test('a card shows avatar, name, one indicator and one line, with speed and sett
   assert.match(html, /总指挥<\/b>[^]*?未启动/, 'the Orchestrator of a terminal with no CLI says so');
 });
 
-test('a member card opens its window, the hover @ asks for an @, and the group chat clears it', async t => {
+test('a member card opens its window, the hover @ asks for an @, and the Orchestrator’s card clears it', async t => {
   const splits = source('features/agents/subagent-splits.ts'), view = await directory(t, 'click', workCalls());
   events.length = 0;
   assert.equal(view.button('设计师').props['aria-haspopup'], 'dialog', 'a card says it opens a window');
@@ -219,15 +218,13 @@ test('a member card opens its window, the hover @ asks for an @, and the group c
   events.length = 0; look.props.onClick();
   assert.deepEqual(windows(), [{ projectId: 'click', seat: 'designer', trigger: 'designer-card' }], '看它在做什么 opens the member’s window');
   assert.equal(view.state.shown, 0, 'no preview open: the room is not asked for');
-  view.room().props.onClick(); await settled();
-  assert.deepEqual([splits.getSplits(), mentions().at(-1), view.state.shown], [[], { projectId: 'click', action: 'clear' }, 1],
-    'the group chat closes the splits and clears the @');
   view.button('总指挥').props.onClick({ currentTarget: 'lead-card' }); await settled();
-  assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'clear' });
+  assert.deepEqual([splits.getSplits(), mentions().at(-1), view.state.shown], [[], { projectId: 'click', action: 'clear' }, 1],
+    'the Orchestrator’s card brings the room back: the preview is asked to close, the splits close and the @ clears');
 
   view.state.previewOpen = true; view.state.allow = false; events.length = 0;
   view.button('在房间里 @ 产品').props.onClick(); await settled();
-  assert.deepEqual([view.state.shown, mentions()], [3, []], 'an open preview is closed first, and a refused close sends no @');
+  assert.deepEqual([view.state.shown, mentions()], [2, []], 'an open preview is closed first, and a refused close sends no @');
   view.state.allow = true;
   view.button('在房间里 @ 产品').props.onClick(); await settled();
   assert.deepEqual(mentions(), [{ projectId: 'click', action: 'toggle', seat: 'product' }]);
@@ -256,6 +253,19 @@ test('parallel work counts on its card, and unread marks stay in the window', as
   }
 });
 
+// The roles' talk among themselves is private (their member windows draw it): the unread mark says only that a result waits for the owner.
+test('the roles’ private talk lights no unread mark: the directory never reads the room', async t => {
+  touched.clear();
+  const view = await directory(t, 'talk', workCalls());
+  const talk = { id: 's:room:talk:a1', at: Date.now() + 1000, speaker: { kind: 'agent', role: 'role', seatId: 'frontend', runId: 'f1' },
+    blocks: [{ kind: 'role-talk', askId: 'a1', from: { seatId: 'frontend', runId: 'f1' }, to: { seatId: 'designer', runId: 'd1' }, question: '用哪种颜色？', answer: '主色' }] };
+  globalThis.window.agentrix.room = { onEntries: listener => { listener({ projectId: 'talk', terminalId: 't1', entries: [talk] }); return () => {}; },
+    entries: () => Promise.resolve({ ok: true, value: [talk] }) };
+  const html = view.html(); await settled();
+  assert.doesNotMatch(view.html() + html, /team-member-unread/, 'a question and its answer between two roles light no dot on either card');
+  assert.ok(!touched.has('room'), 'the directory never reads the room’s entries');
+});
+
 test('finished work stays on the member cards, with no 最近完成 fold at the foot', async t => {
   const splits = source('features/agents/subagent-splits.ts'), calls = workCalls();
   const view = await directory(t, 'recent', calls);
@@ -272,23 +282,21 @@ test('finished work stays on the member cards, with no 最近完成 fold at the 
   assert.equal(view.button('打开 后端 的工作分屏'), undefined, 'no split button on a card');
 });
 
-// The owner's screen after a restart: 项目群聊 said 498944 小时前, because main sends a round's time as 0 before the Orchestrator's first round.
-test('the group chat and the cards show no time when main gives none or gives 0, and a real time when it has one', async t => {
+// The owner's screen after a restart: the directory said 498944 小时前, because main sends a round's time as 0 before the Orchestrator's first round.
+test('the cards show no time when main gives none or gives 0, and a real time when it has one', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 2_000_000_000_000 });
-  const room = html => html.match(/项目群聊<\/b><span class="team-member-indicator">(.*?)<\/span><\/span><span class="team-member-preview">([^<]*)</).slice(1);
+  const leadTime = html => html.match(/总指挥<\/b><span class="team-member-indicator">(.*?)<\/span><\/span>/)[1];
   const view = await directory(t, 'no-time', []), lead = view.state.terminals[0];
   Object.assign(lead, { cliActive: true, mainTurn: { state: 'unknown', updatedAt: 0, background: null }, lastCompletedAt: null });
-  assert.deepEqual(room(view.html()), ['', '总指挥待命'], 'a round time of 0 is no time: nothing counted from 1970');
-  assert.doesNotMatch(view.html(), /总指挥<\/b><span class="team-member-indicator"><time>/, 'nor on the Orchestrator’s card');
+  assert.equal(leadTime(view.html()), '', 'a round time of 0 is no time: nothing counted from 1970');
   lead.lastCompletedAt = Date.now() - 3 * 3_600_000;
-  assert.deepEqual(room(view.html()), ['<time>3 小时前</time>', '总指挥待命'], 'a 0 round time does not hide the last completion behind it');
+  assert.equal(leadTime(view.html()), '<time>3 小时前</time>', 'a 0 round time does not hide the last completion behind it');
   Object.assign(lead, { mainTurn: null, lastCompletedAt: -5 });
-  assert.deepEqual(room(view.html()), ['', '总指挥待命'], 'a negative time is no time either');
+  assert.equal(leadTime(view.html()), '', 'a negative time is no time either');
   lead.mainTurn = { state: 'complete', updatedAt: Date.now() - 2 * 86_400_000, background: null };
-  assert.match(room(view.html())[0], /^<time>\d{4}\/\d{1,2}\/\d{1,2}<\/time>$/, 'long ago: its date');
+  assert.match(leadTime(view.html()), /^<time>\d{4}\/\d{1,2}\/\d{1,2}<\/time>$/, 'long ago: its date');
   const asking = await directory(t, 'no-start', [modelCall('claude-sonnet-5-5', [task('dispatch:ask', 'backend', { awaiting: 'owner', startedAt: null, title: '选一个' })])]);
-  assert.deepEqual(room(asking.html()), ['', '后端 等你确认：选一个'], 'a question whose start main does not know has no time');
-  assert.match(asking.html(), /后端<\/b><span class="team-member-indicator"><span class="team-member-badge">等你确认/);
+  assert.match(asking.html(), /后端<\/b><span class="team-member-indicator"><span class="team-member-badge">等你确认/, 'a question whose start main does not know shows its badge, no time');
 });
 
 // The owner's screen: three front-end calls, the newest just handed out and listed last by main (its model not reported yet), and a back-end

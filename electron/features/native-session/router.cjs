@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const { validEvent, validHistoryPageRequest } = require('./validate.cjs');
 const { createEventStream } = require('./events.cjs');
+const { readRuntimeDiagnostics } = require('./diagnostics.cjs');
 const { nextPath } = require('./usage.cjs');
 const { createSwitches, withinDeadline } = require('./switches.cjs');
 const { captureRoomSnapshot, modelOf, rememberRoomInput, SNAPSHOT_ENTRIES } = require('./room-snapshot.cjs');
@@ -142,12 +143,12 @@ function createRouter({
   prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
   rooms, roomRoles = () => [], roomTerminal = () => null, roomNoticeSender = null, roomError = () => {}, claimRoomNote = () => null, onOwnerReply,
-  retireTerminal = () => {}, settleStart = () => {}, switchOptions = {}, ...providers
+  retireTerminal = () => {}, settleStart = () => {}, diagnosticLog = null, switchOptions = {}, ...providers
 }) {
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
   const { native: api } = nativeAdapterOf(defaultNativeAgent);
-  const sessions = new Map(), terminalStreams = new Map(), busy = new Set(), occupied = new Set(), closing = new Map();
+  const sessions = new Map(), terminalStreams = new Map(), busy = new Set(), occupied = new Set(), closing = new Map(), reconnecting = new Map();
   const leadCandidates = new WeakSet(), restoredPanes = new Map();
   const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) => [id, { path: null, reason: null, limits: null }]));
   const projectLimits = new Map(), historyReads = new Map();
@@ -246,6 +247,86 @@ function createRouter({
     }
     observeRoom(record);
   }
+  function recordDiagnostic(eventName, record, { code = null, reason = null, error = null, diagnostics = null } = {}) {
+    if (!diagnosticLog || !record) return;
+    const { spec } = record;
+    const providerSessionId = record.providerSessionId ?? spec.providerSessionId ?? null;
+    const pending = diagnostics ? Promise.resolve(diagnostics) : readRuntimeDiagnostics(record.runtime, error);
+    void pending.then(info => diagnosticLog.record({
+      event: eventName, agent: spec.agent, kind: spec.kind || 'local', terminalId: spec.terminalId,
+      runtimeSessionId: spec.runtimeSessionId, providerSessionId,
+      code: code ?? error?.code ?? error?.message ?? null, reason: reason ?? error?.message ?? null,
+      exitCode: info?.exitCode ?? null, signal: info?.signal ?? null, stderr: info?.stderr ?? null,
+      hosts: record.runtime?.connection?.hosts,
+    })).catch(() => {});
+  }
+  function canAutoReconnectIdle(id, record, previousState) {
+    const providerSessionId = record.providerSessionId ?? record.spec.providerSessionId ?? null;
+    if (closed || record.releasing || record.retiring || busy.has(id) || reconnecting.has(id)) return false;
+    if (!record.nativePolicy.historyList || record.spec.owner === 'dispatch' || record.autoReconnected || !providerSessionId) return false;
+    if (previousState !== 'idle' || record.turnActive || record.lastTurnStatus === 'unknown') return false;
+    if (record.ownerSends || [...record.inputs.values()].includes('queued') || record.runtime.snapshot().requests?.length) return false;
+    const switchPhase = switches.state(id)?.phase;
+    return !switchPhase || switchPhase === 'stable';
+  }
+  function reconnectIdle(id, record, disconnectEvent) {
+    const { spec, nativePolicy } = record, { agent } = spec;
+    const providerSessionId = record.providerSessionId ?? spec.providerSessionId;
+    const disconnectDiag = diagnosticLog ? readRuntimeDiagnostics(record.runtime) : null;
+    recordDiagnostic('disconnected', record, { code: disconnectEvent.payload.reason, reason: disconnectEvent.payload.reason, diagnostics: disconnectDiag });
+    record.reconnecting = true;
+    record.releasing = true;
+    busy.add(id);
+    let next = null;
+    const entry = { cancel: () => Promise.resolve().then(() => next && closeRecord(next).catch(() => {})) };
+    const task = (async () => {
+      let nextSpec = null;
+      try {
+        await closeRecord(record).catch(() => {});
+        if (closed || sessions.get(id) !== record) return;
+        const lock = `${agent}:${providerSessionId}`;
+        if (occupied.has(lock)) throw Object.assign(new Error('该会话正在其他终端运行。'), { code: 'agy_session_in_use' });
+        nextSpec = { ...spec, runtimeSessionId: randomUUID(), providerSessionId, ...initialReplayPatch(spec, nativePolicy) };
+        next = makeRecord(nextSpec, true);
+        next.autoReconnected = true;
+        next.lock = lock;
+        occupied.add(lock);
+        const startup = await next.runtime.resume(nextSpec);
+        if (closed || sessions.get(id) !== record) { await closeRecord(next).catch(() => {}); return; }
+        sessions.set(id, next);
+        next.persisted = true;
+        next.staged = false;
+        next.roomReady = true;
+        next.roomProviderSessionId = startup?.providerSessionId ?? providerSessionId;
+        const buffered = next.buffered; next.buffered = [];
+        for (const [bufferedEvent, memoryOnly] of buffered) forward(next, bufferedEvent, memoryOnly);
+        observeRoom(next);
+        next.runtime.bindHost?.();
+        const selected = wirePath(nativePolicy.path);
+        next.stream.publish('path.changed', { previous: selected, selected, reason: null });
+        pathChanged(agent, nativePolicy.path, null);
+        changed();
+      } catch (error) {
+        if (next) {
+          const failDiag = diagnosticLog ? readRuntimeDiagnostics(next.runtime, error) : null;
+          recordDiagnostic('reconnect_failed', next, { error, diagnostics: failDiag });
+          await closeRecord(next).catch(() => {});
+        } else {
+          recordDiagnostic('reconnect_failed', record, { error });
+        }
+        if (closed || sessions.get(id) !== record || !record.reconnecting) return;
+        record.reconnecting = false;
+        const reason = nativePolicy.startupMessage?.(error, nextSpec || spec) || disconnectEvent.payload.reason || null;
+        record.stream.provider(providerSessionId);
+        record.stream.publish('session.state', { state: 'disconnected', reason });
+      } finally {
+        if (reconnecting.get(id) === entry) reconnecting.delete(id);
+        busy.delete(id);
+      }
+    })();
+    entry.task = task;
+    reconnecting.set(id, entry);
+  }
   function forward(record, event, memoryOnly = false) {
     const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
     const active = sessions.get(id) === record;
@@ -266,7 +347,7 @@ function createRouter({
     record.epoch = event.connectionEpoch; record.sequence = event.sequence;
     if (event.providerSessionId) record.providerSessionId = event.providerSessionId;
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
-    if (!active) return;
+    if (!active || record.reconnecting) return;
     if (event.provider === agent) roomEvent(record, event);
     const deferHistory = remoteNative(spec) && !nativePolicy.rememberModelOptions;
     // SSH has no local rollout check. A thread/start reply alone does not establish history.
@@ -274,9 +355,22 @@ function createRouter({
     if (nativePolicy.canContinueInterrupted && !event.replay && turnBoundary(event)) {
       saveInterrupted(id, !record.ownerStopped && (event.type === 'turn.started' || ['interrupted', 'unknown'].includes(event.payload.status)));
     }
+    if (event.type === 'turn.started') { record.turnActive = true; record.lastTurnStatus = null; }
+    if (event.type === 'turn.completed') {
+      record.turnActive = false; record.lastTurnStatus = event.payload.status;
+      if (!event.replay && event.payload.status === 'completed') record.autoReconnected = false;
+    }
     if (turnBoundary(event)) record.turnRevision = (record.turnRevision || 0) + 1;
     if (!record.retiring && event.type === 'session.state' && ended.has(event.payload.state)
       && switches.failed(id, spec.runtimeSessionId)) return;
+    if (event.type === 'session.state') {
+      const previousState = record.lastState;
+      record.lastState = event.payload.state;
+      if (event.payload.state === 'disconnected') {
+        if (canAutoReconnectIdle(id, record, previousState)) { reconnectIdle(id, record, event); return; }
+        recordDiagnostic('disconnected', record, { code: event.payload.reason, reason: event.payload.reason });
+      }
+    }
     if (nativePolicy.fallbackEnabled && (event.type === 'error' && event.payload.stage === 'startup' && nativePolicy.fallbackEnabled(settings.get())
       || record.failures?.length && event.type === 'session.state' && event.payload.state === 'failed')) {
       (record.failures ||= []).push(event); return;
@@ -323,6 +417,7 @@ function createRouter({
   // again. A failed session kept there shut the box and left the owner only a separate button.
   async function failStart(id, record, error, resume) {
     const { spec, nativePolicy, stream } = record, { agent } = spec;
+    const failDiag = diagnosticLog ? readRuntimeDiagnostics(record.runtime, error) : null;
     record.releasing = true;
     releaseLock(record);
     const target = !nativePolicy.startupMessage && nativePolicy.fallback?.(error, settings.get(), true);
@@ -335,7 +430,10 @@ function createRouter({
       terminalStreams.set(id, stream); pathChanged(agent, target, notice); changed();
       return { runtimeSessionId: spec.runtimeSessionId };
     }
+    recordDiagnostic('startup_failed', record, { error, diagnostics: failDiag });
     if (remoteNative(spec) && resume && nativePolicy.invalidateResume?.(error)) invalidateSession(id, spec.providerSessionId, agent);
+    // Drop the active slot before closing so teardown's stopped event cannot clear saved restore state.
+    if (sessions.get(id) === record) sessions.delete(id);
     await closeRecord(record).catch(() => {});
     const message = nativePolicy.startupMessage?.(error, spec);
     if (message) {
@@ -343,7 +441,6 @@ function createRouter({
       stream.publish('error', { code, message, retryable: true, willRetry: false, stage: 'startup' });
       stream.publish('session.state', { state: 'failed', reason: message });
     } else flushFailures(record);
-    if (sessions.get(id) === record) sessions.delete(id);
     // A bare code (rpc_timeout) is no reason for the owner.
     settleStart(spec, message ?? (/^[a-z][a-z0-9_.-]*$/i.test(error.message || '') ? '没有启动成功。' : error.message));
     throw message ? Object.assign(new Error(message), { code: error.code || nativePolicy.startupCode }) : error;
@@ -358,12 +455,7 @@ function createRouter({
       const spec = { ...resolved, agent, runtimeSessionId: randomUUID(), ...(resume ? initialReplayPatch(resolved, nativePolicy) : {}) };
       if (resume && !spec.providerSessionId && launch?.providerSessionId) spec.providerSessionId = launch.providerSessionId;
       if (sessionId && spec.providerSessionId !== sessionId) {
-        const rows = await history(id, { agent, list: true });
-        const matched = rows.find(row => row.id === sessionId);
-        if (!matched) throw new Error(nativePolicy.missingResume);
-        resolveSpec(id, agent, false, true);
         spec.providerSessionId = sessionId;
-        if (Number.isSafeInteger(matched.at) && matched.at >= 0) spec.historyAt = matched.at;
         if (nativePolicy.rememberModelOptions) Object.assign(spec, resolved.launchModelOptions);
       }
       if (resume && !spec.providerSessionId) {
@@ -372,7 +464,7 @@ function createRouter({
         if (Number.isSafeInteger(latest?.at) && latest.at >= 0) spec.historyAt = latest.at;
         resolveSpec(id, agent, false, true);
         if (!spec.providerSessionId) {
-          if (nativePolicy.missingResume && (launch?.resume || nativePolicy.historyList)) throw new Error(nativePolicy.missingResume);
+          if (nativePolicy.missingResume && launch?.resume) throw new Error(nativePolicy.missingResume);
           resume = false;
         }
       }
@@ -382,8 +474,8 @@ function createRouter({
       switches.forget(id);
       if (!restoring) { restoredPanes.delete(id); savePendingLeadSwitch(id, null); }
       if (previous) {
-        try { if (!previous.closeSettled) await closeRecord(previous); }
-        finally { sessions.delete(id); }
+        sessions.delete(id);
+        if (!previous.closeSettled) await closeRecord(previous);
       }
       if (nativePolicy.refresh) await nativePolicy.refresh(native);
       nativePolicy.claimTrial?.(native, spec, config);
@@ -967,7 +1059,19 @@ function createRouter({
       }
       return current(id, runtimeSessionId).runtime.answer(requestId, answer);
     },
-    async stop(id, runtimeSessionId) { const record = current(id, runtimeSessionId); switches.forget(id); await closeRecord(record); },
+    async stop(id, runtimeSessionId) {
+      const record = current(id, runtimeSessionId);
+      switches.forget(id);
+      const pending = reconnecting.get(id);
+      if (pending) {
+        reconnecting.delete(id);
+        await pending.cancel();
+        record.reconnecting = false;
+        record.stream.publish('session.state', { state: 'stopped', reason: null });
+        return;
+      }
+      await closeRecord(record);
+    },
     tokenRate(id, runtimeSessionId) { return current(id, runtimeSessionId).runtime.tokenRate?.() || null; },
     snapshot(id) {
       const record = sessions.get(id);
@@ -1042,7 +1146,9 @@ function createRouter({
     },
     keySave(key) { const result = api.credentials.save(key); for (const record of sessions.values()) record.rollbackFactory = null; reconcile(true); return result; },
     // The same settle point without asking for a pass: whatever was already requested has run and every change has settled.
-    settled: () => Promise.resolve(reconcileQueued).then(() => switches.settled()),
+    settled: () => Promise.resolve(reconcileQueued)
+      .then(() => Promise.allSettled([...reconnecting.values()].map(entry => entry.task)))
+      .then(() => switches.settled()),
     reconcile, reconcileLead, awaitingLeadInput: switches.awaitingLeadInput,
     reconcileRestored(id, pending, threadId) { restoredPanes.set(id, { ...pending, threadId }); return markRestoredLead(id); },
     observe(id) {
@@ -1065,12 +1171,14 @@ function createRouter({
       for (const [key, pending] of historyReads) if (pending.terminalId === id) {
         pending.abort.abort(); historyReads.delete(key); reads.push(pending.task);
       }
+      const pendingReconnect = reconnecting.get(id);
+      if (pendingReconnect) reconnecting.delete(id);
       const switchCleanup = switches.forget(id);
       const record = sessions.get(id); sessions.delete(id); terminalStreams.delete(id);
       const prior = closing.get(id);
       const task = (async () => {
         try {
-          await Promise.allSettled([prior, switchCleanup]);
+          await Promise.allSettled([prior, switchCleanup, pendingReconnect?.cancel(), pendingReconnect?.task]);
           if (record) await closeRecord(record);
         } finally {
           await Promise.allSettled(reads);
@@ -1086,8 +1194,11 @@ function createRouter({
     async close() {
       closed = true; unsubscribeAvailability?.();
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
+      const pendingReconnects = [...reconnecting.values()]; reconnecting.clear();
+      await Promise.allSettled(pendingReconnects.map(entry => entry.cancel()));
       await switches.close();
-      await Promise.allSettled([...sessions.values()].map(record => record.runtime.close()).concat([...closing.values()], reads.map(entry => entry.task)));
+      await Promise.allSettled([...sessions.values()].map(record => record.runtime.close())
+        .concat([...closing.values()], reads.map(entry => entry.task), pendingReconnects.map(entry => entry.task)));
       sessions.clear(); terminalStreams.clear(); closing.clear(); occupied.clear(); projectLimits.clear();
     },
     providerSessionId: id => {

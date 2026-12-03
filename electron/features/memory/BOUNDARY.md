@@ -10,6 +10,10 @@ A future schema is unavailable to readers. Writers can use the durable queue in 
 Both text backup generations store the extra table in the checksummed `runFacts` header field.
 A run's steps live in `run_steps`, `run_step_heads` and `run_steps_since`, added in place the same way. They are a rewritable view, not evidence:
 updated by step ID, merged past 300 steps, written without the durable queue and left out of the text backups.
+Derived consolidation outputs live in `memory_digests`, `memory_digest_sources`, `memory_annotations`, `digest_search_index` and `consolidation_state`,
+and derived extraction outputs live in `memory_extractions`, `memory_extraction_sources`, `extraction_search_index` and `consolidation_runs`,
+added in place on v5 the same way: rewritable, excluded from the durable queue and text backups, never mutating evidence tables or `rules`, and wipeable for full rebuild.
+The memory worker never spawns CLI processes; it pre-filters and scrubs batches, then sends `memory_llm_request` to the main thread (`runMemoryCall`) and persists validated results from `memory_llm_response`.
 
 `createMainMemory().recordControlFact(project, cwd, fact)` returns `true` after synchronously queuing a control, or a promise for the result of a bounded SQLite write.
 The caller waits before delivery. If both attempts fail, the desktop reports the failure and returns `false`.
@@ -23,33 +27,34 @@ It joins admitted role results and matches snapshot entries to durable records o
 - `electron/features/memory/**`
 
 ## Interface
-- `resolveDbPath` (`electron/features/memory/db.cjs`) — resolve local and desktop SSH paths. Keep pre-Git memory private and in place until a Git database exists. Return the Git team directory for runtime state and legacy import.
-- `openMemoryDb` (`electron/features/memory/db.cjs`) — synchronous handle exposing prepare, exec and close. Check available and reason before using SQL. Desktop and dispatch writers use waitForLock false. `runInTx` runs an immediate transaction for a synchronous callback. `spoolWrite` keeps a durable queued write and `drainSpool` replays it idempotently.
+- `openMemoryDb` (`electron/features/memory/db.cjs`) — synchronous handle exposing prepare, exec and close; `resolveDbPath` resolves local and desktop SSH paths, keeps pre-Git memory private until a Git database exists, and returns the Git team directory. Check available and reason before using SQL. Desktop and dispatch writers use waitForLock false. `runInTx` runs an immediate transaction. `spoolWrite` and `drainSpool` keep and replay durable queued writes idempotently.
 - `createMemoryWriter` (`electron/features/memory/write.cjs`) — accept trusted role, owner and CI evidence and keep recovery receipts. `run_fact` writes idempotent observations. `appendRunSteps(runId, steps, removed)` stores folded steps and returns `{ revision, current }`, or null when the database cannot take them. `provesOwnerTaskAction` checks the stored author, source, task and handback time.
-- `createMemoryReader` (`electron/features/memory/query.cjs`) — read project context and format recent role findings within a byte budget. `listWorkerSessions` lists proven role sessions. `listRunFacts` reads by run, all runs of a provider session, or exact message IDs. `runView` assembles one run with its steps and progress for the member window. `codeFingerprint` hashes tracked and Git-visible untracked checkout files by path, kind and content.
-- `readLeadHandoff` (`electron/features/memory/owner-inputs.cjs`) — read whole proven owner messages and confirm that the preceding reply reached storage.
+- `createMemoryReader` (`electron/features/memory/query.cjs`) — read project context, handoff (consuming active digests, annotations, `handoffOwnerExtractions` and `handoffCommitments` when present), `listRelevantExtractions`, `search` (with optional `digests`, `digest` and `extraction` kinds and read-only markers), `getEntry` (including `digest` and `extraction` with sources), `fileHistory` (attaching up to 3 relevant active extractions per path), `listActiveDigests`, `readAnnotations`, `countPendingRuleCandidates`, `listWorkerSessions`, `listRunFacts`, `runView`, `formatRecentRoleFindings` and `codeFingerprint`.
+- `readLeadHandoff` (`electron/features/memory/owner-inputs.cjs`) — read whole proven owner messages and confirm that the preceding reply reached storage. `readLeadProjectContext` builds lead-switch sections with extracted owner decisions and requirements, open commitments, consolidated clusters, key conclusions, candidate counts and period summaries.
 - `importLegacyProject` (`electron/features/memory/import-legacy.cjs`) — import old team, conversation and Git sources into deterministic rows. Check each team's legacy file against stored evidence for cleanup.
 - `listLegacyFiles` (`electron/features/memory/legacy-files.cjs`) — find historical team projections, check their file identities and read their formats for migration.
 - `cleanupLegacyFiles` (`electron/features/memory/legacy-cleanup.cjs`) — remove verified historical projections after refreshing both backups and checking active roles and file identity.
-- `exportBackupJsonl` (`electron/features/memory/backup.cjs`) — export a consistent v5 snapshot. `rebuildFromBackup` restores it and replays newer durable writes.
-- `createBackupScheduler` (`electron/features/memory/backup.cjs`) — schedule desktop backup exports and cap exit waiting.
-- `registerMemoryIpc` (`electron/features/memory/ipc.cjs`) — desktop integration and main-window identity checks. `memory:run-view` reads one run; SSH runs answer remote.
+- `exportBackupJsonl` (`electron/features/memory/backup.cjs`) — export a consistent v5 snapshot; `rebuildFromBackup` restores it and replays newer durable writes; `createBackupScheduler` schedules desktop backup exports and caps exit waiting.
+- `registerMemoryIpc` (`electron/features/memory/ipc.cjs`) — desktop integration, main-window identity checks, `createMainMemory({ runMemoryCall })` LLM bridge (`memory_llm_request`/`memory_llm_response`), `extractCatchUp(projectId, { timeoutMs })`, and idle background consolidation and extraction on the memory thread (yielding and cancelling on incoming requests, skipping Git for SSH, cancelling immediately on flush). `memory:run-view` reads one run; SSH runs answer remote.
 - `roomRecord` (`electron/features/memory/room-records.cjs`) — storage shapes and readers for room entries, delivery proofs and handbacks.
+- `consolidateStep` (`electron/features/memory/consolidate.cjs`) — Tier-1 rule-based sliced consolidation engine (`wipeConsolidation`, `rebuildConsolidation`, `getConsolidationState`), extraction maintenance (topic dedupe, stale facts, fulfilled/expired commitments, owner-quote rule candidates), full wipe/rebuild with retraction preservation, and shared predicates (`isStaleWaitingTask`, `isPlaceholderBug`, `isSupersededFailedCheck`, `supersededCheckVerdict`).
+- `extractOwnerBatch` (`electron/features/memory/extract.cjs`) — owner and role extraction batches (`extractRoleBatch`, `retractExtraction`, `wipeExtractions`, `loadRetractedKeys`, `checkDailyBudget`, `countDailyModelCalls`, `pendingExtractionStats`) with shared privacy scrubbing and `consolidation_runs` receipt auditing.
 
 ## May import
 - `electron/boundaries.cjs` — repository file scope syntax.
 - `electron/file-retry.cjs` — bounded retry of a durable queued write when Windows briefly holds the spool file.
 - `electron/features/run-steps/run-steps.mjs` — step vocabulary and the progress of a run, loaded by one loader in the writer when steps are written or read; beside the dispatch helper it is the carried `.cjs` copy.
+- `electron/shared/privacy-scrub.cjs` — shared text redactor (`scrubText`) applied before model calls and storage in memory extraction.
 
 ## Invariants
 - Concurrent WAL writes preserve evidence — durable appends across processes — test: `tests/memory-db.test.cjs` › "four processes initialize and write"
 - The desktop retries locked opens and drains durable writes, including a committed file still waiting to move into recovery. A receipt preserves one copy and queuing is silent — test: `tests/memory-db.test.cjs` › "unavailable runtimes queue writes" — test: `tests/memory-ipc.test.cjs` › "a busy project silently queues the terminal reply and retries after the lock clears without another request"
-- Role completion leaves task verification to evidence — owner confirms acceptance — test: `tests/memory-db.test.cjs` › "role completion keeps realization unverified"
-- Confirmed owner rules keep their history — only owner actions write — test: `tests/memory-db.test.cjs` › "rules refuse non-owner writes"
+- Role completion leaves task verification to evidence and confirmed owner rules keep their history; only owner actions accept tasks or write rules — test: `tests/memory-db.test.cjs` › "role completion keeps realization unverified" — test: `tests/memory-db.test.cjs` › "rules refuse non-owner writes"
 - Fingerprints key check reuse and surface current failures across tasks — test: `tests/memory-db.test.cjs` › "code state detects tracked"
 - Protection failures retain the observed run and move the current task to changes requested during handback, including replay — test: `tests/memory-dispatch.test.cjs` › "an unreadable database replays the handback, regression and task status together"
 - Legacy links need evidence and stable keys. Cleanup checks coverage, both backups, the live board and file stamps, and preserves runtime directories. A cleared project with an unchanged archive reuses its imports and backups — test: `tests/memory-import-legacy.test.cjs` › "legacy sources join only proven IDs and sessions" — test: `tests/memory-legacy-cleanup.test.cjs` › "legacy deletion waits for an empty board, backs up every projection, and keeps malformed or nonregular files" — test: `tests/memory-ipc.test.cjs` › "reopening a project whose legacy files were removed keeps both backups and the import stamp"
 - Recovery retains damaged files and newer writes. Source processes refuse their own checkout's Git record path before opening the database, creating backup directories, locking or replaying writes — test: `tests/memory-backup.test.cjs` › "corrupt databases rebuild" — test: `tests/memory-self-guard.test.cjs` › "direct backup export and rebuild refuse source memory before creating any destination"
+- Consolidation never modifies evidence tables or formal `rules`, isolates failures in `consolidation_state`, links every digest to source rows, rebuilds deterministically after wipe, and preserves concurrent WAL writes — test: `tests/memory-consolidate.test.cjs` › "evidence tables stay row-for-row unchanged across consolidation, wipe and rebuild" — test: `tests/memory-consolidate.test.cjs` › "concurrent writer and sliced consolidation preserve all evidence"
 
 ## Not ours
 - Capturing the code fingerprint at role admission and handback — Dispatch.

@@ -1,6 +1,8 @@
 /* A paragraph that calls the owner (it opens with the owner's @): a light wash and a rule at its side in the warning colour the other waiting states
    use, with the @ drawn as the members' @ is in a message (.reading-room-mark) hanging before the words; the rest of the message reads as before. The
    @ word and the rule say it without the colour. */
+/* The message's parts in one box, so a row it sits in never spreads them into columns (Markdown.tsx). */
+.reading-owner-parts { min-width: 0; }
 .reading-owner-ask { display: flex; align-items: baseline; gap: 6px; margin: 8px 0; padding: 6px 10px; border-radius: 8px;
   background: rgb(from var(--warning) r g b / .1); box-shadow: inset 3px 0 0 var(--warning); }
 .reading-owner-ask:first-child { margin-top: 0; }

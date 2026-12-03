@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { writeHandoff, startupNote } = require('../electron/features/agents/handoff.cjs');
+const { writeHandoff, startupNote, buildHandoffText, SWITCH_LIMIT } = require('../electron/features/agents/handoff.cjs');
 const { createProjectHandoff } = require('../electron/app/project-handoff.cjs');
 const { encodeClaudeCwd } = require('../electron/claude-sessions.cjs');
 
@@ -170,4 +170,132 @@ test('a round joins the memory once and later only grows; notices are not asks',
   assert.equal(await remember(dir, 'ssh://lab/srv/app', later), 1);
   const kept = await readArchive(dir, 'ssh://lab/srv/app');
   assert.equal(kept.length, 1); assert.equal(kept[0].reply, '限流加好了。');
+});
+
+test('buildHandoffText renders Key conclusions and prefers period summaries while staying byte-identical when absent', () => {
+  const dayOld = Date.UTC(2026, 10, 10, 12, 0), dayRecent = Date.UTC(2026, 10, 29, 8, 0);
+  const rounds = [
+    { at: dayRecent, owners: ['Latest owner'], replies: ['Latest reply'] },
+    { at: dayRecent - 1000, owners: ['Second owner'], replies: ['Second reply'] },
+    { at: dayRecent - 2000, owners: ['Third owner'], replies: ['Third reply'] },
+    { at: dayRecent - 3000, owners: ['Fourth recent owner'], replies: ['Fourth recent reply'] },
+    { at: dayOld + 2000, owners: ['Old compressed owner A'], replies: ['Old compressed reply A'] },
+    { at: dayOld + 1000, owners: ['Old compressed owner B'], replies: ['Old compressed reply B'] },
+  ];
+  const base = {
+    header: '# Project memory for <home>/app\n',
+    sections: [
+      { title: 'Owner rules', head: '## Owner rules\n', items: ['- Rule 1: keep tests green\n'] },
+      { title: 'Tasks', head: '## Tasks\n', items: ['- task-1 | running | Implement feature\n'] },
+    ],
+  };
+  const details = {
+    fromAgent: 'claude', fromModel: 'claude-opus-5-5', fromSessionId: 'sess-1',
+    toAgent: 'codex', toModel: 'gpt-6', at: dayRecent, activeRuns: [],
+    repo: { branch: 'main', head: 'abc1234', uncommitted: 0, unpushed: 0 },
+    terminalId: 'pane', rounds,
+  };
+  const baseline = buildHandoffText(base, details);
+  const emptySummaries = buildHandoffText(base, { ...details, periodSummaries: [] });
+  assert.equal(emptySummaries, baseline, 'empty periodSummaries matches baseline byte for byte');
+  assert.ok(baseline.includes('> Old compressed owner A'));
+  assert.ok(!baseline.includes('## Key conclusions'));
+
+  const withDigests = buildHandoffText({
+    ...base,
+    sections: [
+      ...base.sections,
+      {
+        title: 'Key conclusions',
+        items: ['- Session reconnect fixed via explicit history reload (based on 5 records)\n'],
+      },
+    ],
+  }, {
+    ...details,
+    periodSummaries: [{
+      id: 'digest:period_summary:2026-11-10',
+      title: 'Period summary 2026-11-10 (2 items)',
+      body: '- 2026-11-10 12:00 | owner | src/app.ts | Consolidated earlier discussion',
+      meta: { day: '2026-11-10', first_at: dayOld, last_at: dayOld + 5000 },
+    }],
+  });
+  assert.ok(Buffer.byteLength(withDigests) <= SWITCH_LIMIT);
+  assert.match(withDigests, /## Key conclusions\n- Session reconnect fixed/);
+  assert.match(withDigests, /## Earlier conversation\n[\s\S]*> Fourth recent owner[\s\S]*### Period summary 2026-11-10 \(2 items\) \[digest:digest:period_summary:2026-11-10\]/);
+  assert.ok(!withDigests.includes('Old compressed owner A'), 'covered old round replaced by period summary');
+  assert.ok(!withDigests.includes('Old compressed owner B'), 'covered old round replaced by period summary');
+});
+
+test('buildHandoffText orders extracted owner decisions and open commitments after Owner rules, trims in rank order, and stays identical when empty', () => {
+  const day = Date.UTC(2026, 10, 29, 8, 0);
+  const base = {
+    header: '# Project memory for <home>/app\n',
+    sections: [
+      { title: 'Owner rules', head: '## Owner rules\n', items: ['- Rule 1: keep tests green\n'] },
+      { title: 'Tasks', head: '## Tasks\n', items: Array.from({ length: 12 }, (_, i) => `- task-${i} | running | Task item ${i} ${'detail '.repeat(12)}\n`) },
+    ],
+  };
+  const details = {
+    fromAgent: 'claude', fromModel: 'claude-opus-5-5', fromSessionId: 'sess-ext',
+    toAgent: 'codex', toModel: 'gpt-6', at: day, activeRuns: [],
+    repo: { branch: 'main', head: 'abc1234', uncommitted: 0, unpushed: 0 },
+    terminalId: 'pane', rounds: [{ at: day, owners: ['Latest owner'], replies: ['Latest reply'] }],
+  };
+  const baseline = buildHandoffText(base, details);
+  const withEmpty = buildHandoffText({
+    ...base,
+    sections: [
+      ...base.sections,
+      { title: 'Owner decisions & requirements (extracted)', items: [] },
+      { title: 'Open commitments', items: [] },
+    ],
+  }, details);
+  assert.equal(withEmpty, baseline, 'empty extracted sections stay byte-for-byte identical');
+
+  const extractedBase = {
+    ...base,
+    sections: [
+      ...base.sections,
+      { title: 'Open commitments', items: Array.from({ length: 5 }, (_, i) => `- Ship benchmark ${i} (before release, run:r-${i})\n`) },
+      {
+        title: 'Owner decisions & requirements (extracted)',
+        items: Array.from({ length: 6 }, (_, i) => `- [要求] Keep metric ${i} — 原话：「必须对比数字 ${i}」 (2026-11-29, timeline:tl-${i})\n`),
+      },
+    ],
+  };
+  const rendered = buildHandoffText(extractedBase, details);
+  assert.ok(Buffer.byteLength(rendered) <= SWITCH_LIMIT);
+  const rulesIdx = rendered.indexOf('## Owner rules\n');
+  const decisionsIdx = rendered.indexOf('## Owner decisions & requirements (extracted)\n');
+  const commitmentsIdx = rendered.indexOf('## Open commitments\n');
+  const tasksIdx = rendered.indexOf('## Tasks\n');
+  assert.ok(rulesIdx >= 0 && rulesIdx < decisionsIdx && decisionsIdx < commitmentsIdx && commitmentsIdx < tasksIdx);
+
+  // Under tighter limits, Tasks trims before Open commitments, which trims before Owner decisions & requirements, while Owner rules stays last.
+  const tight = buildHandoffText(extractedBase, details, { limit: 1850 });
+  assert.ok(Buffer.byteLength(tight) <= 1850);
+  assert.match(tight, /## Owner rules\n- Rule 1: keep tests green/);
+  assert.match(tight, /## Owner decisions & requirements \(extracted\)\n/);
+  assert.match(tight, /Omitted: all 12 tasks of Tasks; find them with task_board\./);
+  assert.match(tight, /Omitted: .*commitments of Open commitments; find them with memory_search\./);
+
+  const tighter = buildHandoffText(extractedBase, details, { limit: 1400 });
+  assert.ok(Buffer.byteLength(tighter) <= 1400);
+  assert.match(tighter, /## Owner rules\n- Rule 1: keep tests green/);
+  assert.match(tighter, /Omitted: all 5 commitments of Open commitments; find them with memory_search\./);
+  assert.match(tighter, /Omitted: .*decisions of Owner decisions & requirements \(extracted\); find them with memory_search\./);
+});
+
+test('startupNote states memory priority whenever a handoff file or takeover is present and stays quote-free', () => {
+  const plain = startupNote('Reading view note.', null);
+  assert.equal(plain.includes('Memory priority:'), false);
+  for (const note of [
+    startupNote('Reading view note.', 'C:\\h\\t1.md', 'D:\\w\\skills'),
+    startupNote('Reading view note.', 'C:\\h\\t1.md', null, null, null, { fromAgent: 'claude', fromModel: 'claude-opus-5-5' }),
+  ]) {
+    assert.match(note, /Memory priority: repository rules and Owner rules come first/);
+    assert.match(note, /then Owner decisions & requirements \(extracted\) with the owner's verbatim quotes from project memory, and each CLI's own memory last\./);
+    assert.ok(!/["\\\n]/.test(note));
+    assert.ok(note.length < 2000);
+  }
 });

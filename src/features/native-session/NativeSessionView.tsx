@@ -28,7 +28,8 @@ import { takeFirstMessage } from '../../shared/first-message.ts';
 import { nativeEntries, nativePending, nextQueued, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
 import { composerAction, type ListLine } from './native-composer.ts';
 import { isNotice } from './native-notices.ts';
-import { canSend, isOver, isWorking, type NativeModel } from './native-model.ts';
+import { canSend, isCutOff, isOver, isWorking, type NativeModel, type RoutingNotice } from './native-model.ts';
+import { NativeCutOff } from './NativeCutOff';
 import { MAX_PICTURES, readPictures } from './native-pictures.ts';
 import { dismissNative, loadEarlierNativeHistory, nativeShown, resolveSwitch, useNativeEntry, type NativeEntry } from './native-store.ts';
 import { BillingLink } from './native-billing-link.ts';
@@ -48,22 +49,26 @@ const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ d
 const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
 const failure = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
 const NO_PICTURES: string[] = [];
-// The fast-fallback notice each session last told, by sequence: kept past a view's remount, so one notice pops once.
-const toldFallbacks = new Map<string, number>();
+// The routing notice each session last told, by sequence: kept past a view's remount, so one notice pops once.
+const toldRouting = new Map<string, number>();
 
-// The note that fast was asked for and the session runs the normal tier: two seconds for each new live notice (the model keeps no replayed one).
-function useFastFallbackNote(sessionId: string, sequence: number | null) {
-  const [shown, setShown] = useState<number | null>(null);
+// The note of a routing notice (the model keeps a replayed one only while it is news: native-model.ts), told once per sequence. Fast running the normal tier is two seconds; a resumed
+// conversation's model or thinking level gone is main's sentence, which names models and stays until the owner closes it or another notice comes.
+function useRoutingNote(sessionId: string, notice: RoutingNotice | null): { text: string; dismiss?: () => void } | null {
+  const [shown, setShown] = useState<{ sessionId: string; notice: RoutingNotice } | null>(null);
   useEffect(() => {
-    if (sequence === null || toldFallbacks.get(sessionId) === sequence) return;
-    toldFallbacks.set(sessionId, sequence); setShown(sequence);
-  }, [sessionId, sequence]);
+    if (!notice || toldRouting.get(sessionId) === notice.sequence) return;
+    toldRouting.set(sessionId, notice.sequence); setShown({ sessionId, notice });
+  }, [sessionId, notice]);
   useEffect(() => {
-    if (shown === null) return;
+    if (shown?.notice.reason !== 'fast_unsupported') return;
     const timer = setTimeout(() => setShown(null), 2000);
     return () => clearTimeout(timer);
   }, [shown]);
-  return shown !== null;
+  // A note belongs to the session that told it: another session in this view shows none of it.
+  if (shown?.sessionId !== sessionId) return null;
+  const told = shown.notice;
+  return told.reason === 'model_fallback' ? { text: told.text, dismiss: () => setShown(null) } : { text: fastFallbackText() };
 }
 
 // A function of one identity for the view's life that runs the newest `run`: what it is handed to never sees a new function.
@@ -158,12 +163,13 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   useLayoutEffect(() => { if (caret.current !== null) { box.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
   // Both providers use the same native controls; a new conversation shuts this binding's box until its replacement arrives.
   const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: () => edit(''), restore: words => setText(current => current || words), onError: setError });
-  const fastNote = useFastFallbackNote(sessionId, model.fastFallback);
+  const routingNote = useRoutingNote(sessionId, model.routingNotice);
   const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, over = isOver(model);
   const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
   const entries = useMemo(() => nativeEntries(model, sent), [model, sent]);
   const pending = useMemo(() => nativePending(model, sent, discarded), [model, sent, discarded]);
-  const shownHints = open ? hints() : [locked ? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : t('会话已结束，不能再发消息')];
+  const cutOff = isCutOff(model), closedHint = cutOff ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
+  const shownHints = open ? hints() : [locked ? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint];
   const hint = useFittingHint(box, shownHints) || shownHints.at(-1)!, hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
 
   // The box's helpers, the reading view's own: ↑↓ through what was sent (the replayed history included), the "/" list of the commands the session runs without
@@ -375,10 +381,11 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
         <button type="button" className="icon-button reading-jump" title={t('跳到最新消息')} aria-label={t('跳到最新消息')} onClick={() => toBottom('smooth')}><ArrowDown size={18} /></button>
       </div>}
       {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) box.current?.focus(); }} onRefresh={actions.refresh} />
-        : (actions.told || fastNote) && <NativeToast text={actions.told ?? fastFallbackText()} />}
+        : actions.told ? <NativeToast text={actions.told} /> : routingNote && <NativeToast text={routingNote.text} onDismiss={routingNote.dismiss} />}
     </div>
     {error && <p className="form-error native-error" role="alert">{error}</p>}
-    {over && <div className="native-ended"><span>{reasonWords(model.session?.reason) ?? t('这个会话已经结束')}</span>
+    {cutOff ? <NativeCutOff terminalId={terminalId} agent={kind} name={agent} reason={model.session?.reason ?? null} conversation={model.conversation} />
+      : over && <div className="native-ended"><span>{reasonWords(model.session?.reason) ?? t('这个会话已经结束')}</span>
       <button type="button" className="button secondary small" disabled={actions.renewing} onClick={() => dismissNative(terminalId)}>{t('开始新的对话')}</button>
     </div>}
     {carried.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: carried.length })}<UserImages images={carried} onRemove={index => setCarried(list => list.filter((_, at) => at !== index))} /></div>}

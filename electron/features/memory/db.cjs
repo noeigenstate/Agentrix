@@ -7,6 +7,17 @@ const { execFileSync } = require('node:child_process');
 const SCHEMA_VERSION = 5;
 const SELF_MEMORY_GUARD = 'memory_db_self_guard';
 const FULL_COMMIT_ID = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const FINAL_STATES = {
+  exit: 'handed_back', scope: 'changes_requested', permission: 'blocked', killed: 'cancelled',
+  error: 'failed', capacity: 'failed', unconfirmed: 'failed', lost: 'failed',
+};
+const END_EVIDENCE = {
+  scope: 'scope_violation', permission: 'permission_refusal', killed: 'stop_signal',
+  error: 'worker_error', capacity: 'worker_error', unconfirmed: 'worker_error', lost: 'worker_error',
+};
+const PLACEHOLDER_BUG_TITLES = new Set(['unknown', 'incident', 'finding']);
+const STALE_REPAIR_KEY = 'memory.stale_records_repaired_v1';
+const TRIM_WS = "char(9)||char(10)||char(13)||' '";
 const WAL_TRUNCATE_BYTES = 8 * 1024 ** 2;
 const BUSY_TIMEOUT = 5000;
 const LOCK_RETRY = new Set(['ENOENT', 'EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY']);
@@ -611,6 +622,216 @@ CREATE TABLE IF NOT EXISTS run_steps_since (id INTEGER PRIMARY KEY CHECK (id = 1
 INSERT OR IGNORE INTO run_steps_since(id, at) VALUES (1, ${Math.trunc(at)});
 `;
 
+// Rewritable consolidation layer: derived digests, annotations and FTS index added in place on v5.
+// Never mutates evidence tables, stays outside the durable spool and text backups, and can be wiped and rebuilt.
+const CONSOLIDATION_SCHEMA = `
+CREATE TABLE IF NOT EXISTS memory_digests (
+  id               TEXT PRIMARY KEY,
+  kind             TEXT NOT NULL CHECK (kind IN (
+                     'topic_summary','issue_cluster','period_summary',
+                     'module_hotspot','rule_candidate','skill_candidate'
+                   )),
+  tier             INTEGER NOT NULL CHECK (tier IN (1, 2)),
+  scope_key        TEXT NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','stale','superseded','dismissed','promoted')),
+  title            TEXT NOT NULL,
+  body             TEXT NOT NULL,
+  paths_json       TEXT NOT NULL DEFAULT '[]',
+  meta_json        TEXT NOT NULL DEFAULT '{}',
+  confidence       REAL,
+  source_watermark INTEGER,
+  superseded_by    TEXT REFERENCES memory_digests(id) ON DELETE SET NULL,
+  promoted_rule_id TEXT REFERENCES rules(id),
+  model_id         TEXT,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_digests_kind_status ON memory_digests(kind, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_digests_scope_kind ON memory_digests(scope_key, kind);
+
+CREATE TABLE IF NOT EXISTS memory_digest_sources (
+  digest_id   TEXT NOT NULL REFERENCES memory_digests(id) ON DELETE CASCADE,
+  source_type TEXT NOT NULL CHECK (source_type IN ('task','run','change','check','bug','timeline','rule')),
+  source_id   TEXT NOT NULL,
+  role        TEXT NOT NULL CHECK (role IN ('evidence','supersedes','invalidated_by','member')),
+  source_at   INTEGER,
+  PRIMARY KEY (digest_id, source_type, source_id, role)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_digest_sources_source ON memory_digest_sources(source_type, source_id);
+
+CREATE TABLE IF NOT EXISTS memory_annotations (
+  entity_type     TEXT NOT NULL CHECK (entity_type IN ('task','run','change','check','bug','timeline','rule')),
+  entity_id       TEXT NOT NULL,
+  annotation_kind TEXT NOT NULL CHECK (annotation_kind IN (
+                    'stale_path','stale_symbol','stale_waiting','placeholder_bug',
+                    'superseded','resolved_decision','duplicate_of','settled_task'
+                  )),
+  status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','cleared')),
+  detail_json     TEXT NOT NULL DEFAULT '{}',
+  evidence_type   TEXT,
+  evidence_id     TEXT,
+  repo_head       TEXT,
+  updated_at      INTEGER NOT NULL,
+  PRIMARY KEY (entity_type, entity_id, annotation_kind)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_annotations_kind_status ON memory_annotations(entity_type, annotation_kind, status);
+CREATE INDEX IF NOT EXISTS idx_memory_annotations_entity ON memory_annotations(entity_type, entity_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS digest_search_index USING fts5(
+  digest_id UNINDEXED,
+  kind      UNINDEXED,
+  title,
+  body,
+  paths,
+  tokenize = 'trigram'
+);
+CREATE TRIGGER IF NOT EXISTS digest_search_insert AFTER INSERT ON memory_digests WHEN new.status='active' BEGIN
+  INSERT INTO digest_search_index(rowid,digest_id,kind,title,body,paths)
+  VALUES(new.rowid,new.id,new.kind,new.title,new.body,new.paths_json);
+END;
+CREATE TRIGGER IF NOT EXISTS digest_search_delete AFTER DELETE ON memory_digests WHEN old.status='active' BEGIN
+  DELETE FROM digest_search_index WHERE rowid=old.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS digest_search_update_off AFTER UPDATE ON memory_digests
+  WHEN old.status='active' AND new.status<>'active' BEGIN
+  DELETE FROM digest_search_index WHERE rowid=old.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS digest_search_update_on AFTER UPDATE ON memory_digests
+  WHEN old.status<>'active' AND new.status='active' BEGIN
+  INSERT INTO digest_search_index(rowid,digest_id,kind,title,body,paths)
+  VALUES(new.rowid,new.id,new.kind,new.title,new.body,new.paths_json);
+END;
+CREATE TRIGGER IF NOT EXISTS digest_search_update_active AFTER UPDATE ON memory_digests
+  WHEN old.status='active' AND new.status='active'
+    AND (old.id IS NOT new.id OR old.kind IS NOT new.kind OR old.title IS NOT new.title
+      OR old.body IS NOT new.body OR old.paths_json IS NOT new.paths_json) BEGIN
+  DELETE FROM digest_search_index WHERE rowid=old.rowid;
+  INSERT INTO digest_search_index(rowid,digest_id,kind,title,body,paths)
+  VALUES(new.rowid,new.id,new.kind,new.title,new.body,new.paths_json);
+END;
+
+CREATE TABLE IF NOT EXISTS consolidation_state (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`;
+
+// Rewritable extraction layer: structured extractions, sources, FTS index and LLM run audit added in place on v5.
+// Never mutates evidence tables or rules, stays outside the durable spool and text backups, and can be wiped and rebuilt.
+const EXTRACTION_SCHEMA = `
+CREATE TABLE IF NOT EXISTS consolidation_runs (
+  id                      TEXT PRIMARY KEY,
+  job_kind                TEXT NOT NULL CHECK (job_kind IN ('extract_owner','extract_role','consolidate_tier2')),
+  configured_primary_json TEXT,
+  actual_agent            TEXT,
+  actual_model            TEXT,
+  observed_model          TEXT NOT NULL DEFAULT 'unreported',
+  effort                  TEXT,
+  fast                    INTEGER CHECK (fast IN (0, 1)),
+  billing_path            TEXT,
+  fallback_index          INTEGER,
+  attempts_json           TEXT,
+  status                  TEXT NOT NULL CHECK (status IN ('succeeded','skipped','failed')),
+  skip_reason             TEXT,
+  input_items             INTEGER,
+  output_items            INTEGER,
+  input_tokens            INTEGER,
+  cached_tokens           INTEGER,
+  output_tokens           INTEGER,
+  reported_cost_usd       REAL,
+  started_at              INTEGER NOT NULL,
+  ended_at                INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_consolidation_runs_kind_time ON consolidation_runs(job_kind, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS memory_extractions (
+  id                TEXT PRIMARY KEY,
+  category          TEXT NOT NULL CHECK (category IN (
+                      'owner_decision','owner_requirement','owner_correction',
+                      'project_fact','open_commitment'
+                    )),
+  authority         TEXT NOT NULL CHECK (authority IN ('owner_said','model_inferred')),
+  status            TEXT NOT NULL DEFAULT 'active' CHECK (status IN (
+                      'active','stale','superseded','fulfilled','retracted','promoted','dismissed'
+                    )),
+  scope_type        TEXT NOT NULL CHECK (scope_type IN ('project','module','seat','workflow')),
+  scope_seat        TEXT,
+  scope_paths_json  TEXT NOT NULL DEFAULT '[]',
+  topic_key         TEXT,
+  title             TEXT NOT NULL,
+  summary           TEXT NOT NULL,
+  verbatim_quote    TEXT NOT NULL CHECK (length(trim(verbatim_quote, ${TRIM_WS})) > 0),
+  source_type       TEXT NOT NULL CHECK (source_type IN ('timeline','run','task','bug')),
+  source_id         TEXT NOT NULL CHECK (length(trim(source_id, ${TRIM_WS})) > 0),
+  source_turn_id    TEXT,
+  source_at         INTEGER,
+  source_seat       TEXT,
+  source_agent      TEXT,
+  repo_head         TEXT,
+  meta_json         TEXT NOT NULL DEFAULT '{}',
+  confidence        REAL,
+  ttl_policy        TEXT,
+  expires_at        INTEGER,
+  superseded_by     TEXT REFERENCES memory_extractions(id) ON DELETE SET NULL,
+  promoted_rule_id  TEXT REFERENCES rules(id),
+  extraction_run_id TEXT REFERENCES consolidation_runs(id) ON DELETE SET NULL,
+  model_id          TEXT,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_extractions_status ON memory_extractions(status, authority, category, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_extractions_scope ON memory_extractions(scope_type, scope_seat, status);
+CREATE INDEX IF NOT EXISTS idx_memory_extractions_topic ON memory_extractions(topic_key, category);
+CREATE INDEX IF NOT EXISTS idx_memory_extractions_source ON memory_extractions(source_type, source_id);
+
+CREATE TABLE IF NOT EXISTS memory_extraction_sources (
+  extraction_id TEXT NOT NULL REFERENCES memory_extractions(id) ON DELETE CASCADE,
+  source_type   TEXT NOT NULL CHECK (source_type IN ('task','run','change','check','bug','timeline','rule')),
+  source_id     TEXT NOT NULL,
+  role          TEXT NOT NULL CHECK (role IN ('primary','context','corroborates','supersedes','invalidated_by','fulfilled_by')),
+  source_at     INTEGER,
+  PRIMARY KEY (extraction_id, source_type, source_id, role)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_extraction_sources_source ON memory_extraction_sources(source_type, source_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS extraction_search_index USING fts5(
+  extraction_id UNINDEXED,
+  category      UNINDEXED,
+  authority     UNINDEXED,
+  title,
+  summary,
+  verbatim_quote,
+  paths,
+  tokenize = 'trigram'
+);
+CREATE TRIGGER IF NOT EXISTS extraction_search_insert AFTER INSERT ON memory_extractions WHEN new.status='active' BEGIN
+  INSERT INTO extraction_search_index(rowid,extraction_id,category,authority,title,summary,verbatim_quote,paths)
+  VALUES(new.rowid,new.id,new.category,new.authority,new.title,new.summary,new.verbatim_quote,new.scope_paths_json);
+END;
+CREATE TRIGGER IF NOT EXISTS extraction_search_delete AFTER DELETE ON memory_extractions WHEN old.status='active' BEGIN
+  DELETE FROM extraction_search_index WHERE rowid=old.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS extraction_search_update_off AFTER UPDATE ON memory_extractions
+  WHEN old.status='active' AND new.status<>'active' BEGIN
+  DELETE FROM extraction_search_index WHERE rowid=old.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS extraction_search_update_on AFTER UPDATE ON memory_extractions
+  WHEN old.status<>'active' AND new.status='active' BEGIN
+  INSERT INTO extraction_search_index(rowid,extraction_id,category,authority,title,summary,verbatim_quote,paths)
+  VALUES(new.rowid,new.id,new.category,new.authority,new.title,new.summary,new.verbatim_quote,new.scope_paths_json);
+END;
+CREATE TRIGGER IF NOT EXISTS extraction_search_update_active AFTER UPDATE ON memory_extractions
+  WHEN old.status='active' AND new.status='active'
+    AND (old.id IS NOT new.id OR old.category IS NOT new.category OR old.authority IS NOT new.authority
+      OR old.title IS NOT new.title OR old.summary IS NOT new.summary
+      OR old.verbatim_quote IS NOT new.verbatim_quote OR old.scope_paths_json IS NOT new.scope_paths_json) BEGIN
+  DELETE FROM extraction_search_index WHERE rowid=old.rowid;
+  INSERT INTO extraction_search_index(rowid,extraction_id,category,authority,title,summary,verbatim_quote,paths)
+  VALUES(new.rowid,new.id,new.category,new.authority,new.title,new.summary,new.verbatim_quote,new.scope_paths_json);
+END;
+`;
+
 function loadSqlite(env = process.env) {
   if (env.AGENTRIX_REMOTE_ROLE_TOOLS === '1') return null;
   try { return require('node:sqlite'); } catch { return null; }
@@ -727,22 +948,53 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = 
   return { dbPath, dir, isGit: Boolean(common), teamDir, gitRoot: root };
 }
 
-function resolveCommitId(db, value) {
-  if (typeof value !== 'string') return value;
-  if (FULL_COMMIT_ID.test(value)) return value.toLowerCase();
-  if (!/^[a-f\d]{4,63}$/i.test(value) || !db.dbPath || db.dbPath === ':memory:') return value;
-  const dir = path.dirname(db.dbPath);
-  const gitLocation = path.basename(dir) === 'agentrix' ? path.dirname(dir)
-    : path.basename(dir) === '.agentrix' ? path.join(path.dirname(dir), '.git') : null;
-  if (!gitLocation || !fs.existsSync(gitLocation)) return value;
+function gitExecOptions() {
   const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
   for (const key of Object.keys(env)) {
     if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(key)) delete env[key];
   }
-  const options = { env, encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'] };
+  return { env, encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'] };
+}
+
+function resolveGitDir(db) {
+  if (!db?.dbPath || db.dbPath === ':memory:') return null;
+  const dir = path.dirname(db.dbPath);
+  const gitLocation = path.basename(dir) === 'agentrix' ? path.dirname(dir)
+    : path.basename(dir) === '.agentrix' ? path.join(path.dirname(dir), '.git') : null;
+  if (!gitLocation || !fs.existsSync(gitLocation)) return null;
   try {
-    const gitDir = fs.statSync(gitLocation).isDirectory() ? gitLocation
-      : execFileSync('git', ['rev-parse', '--resolve-git-dir', gitLocation], options).trim();
+    return fs.statSync(gitLocation).isDirectory() ? gitLocation
+      : execFileSync('git', ['rev-parse', '--resolve-git-dir', gitLocation], gitExecOptions()).trim();
+  } catch { return null; }
+}
+
+function currentRepoHead(db) {
+  const gitDir = resolveGitDir(db);
+  if (!gitDir) return null;
+  try {
+    const sha = execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], gitExecOptions()).trim().toLowerCase();
+    return FULL_COMMIT_ID.test(sha) ? sha : null;
+  } catch { return null; }
+}
+
+function isCommitAncestor(db, ancestor, descendant) {
+  if (!FULL_COMMIT_ID.test(ancestor || '') || !FULL_COMMIT_ID.test(descendant || '')) return false;
+  const gitDir = resolveGitDir(db);
+  if (!gitDir) return false;
+  try {
+    execFileSync('git', ['--git-dir', gitDir, 'merge-base', '--is-ancestor', ancestor, descendant], gitExecOptions());
+    return true;
+  } catch { return false; }
+}
+
+function resolveCommitId(db, value) {
+  if (typeof value !== 'string') return value;
+  if (FULL_COMMIT_ID.test(value)) return value.toLowerCase();
+  if (!/^[a-f\d]{4,63}$/i.test(value)) return value;
+  const gitDir = resolveGitDir(db);
+  if (!gitDir) return value;
+  const options = gitExecOptions();
+  try {
     const [match, ...others] = execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--disambiguate=' + value.toLowerCase()], options).trim().split(/\s+/);
     if (!FULL_COMMIT_ID.test(match) || others.length) return value;
     // Tags can peel to a commit too. Require Git to resolve the original object itself as a commit.
@@ -930,7 +1182,7 @@ function openMemoryDb(dbPath, {
     if (!sqlite) return unavailableAt(env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' ? 'ssh_memory_on_desktop' : 'node_sqlite_unavailable');
     if (dbPath === ':memory:') {
       db = new sqlite.DatabaseSync(dbPath);
-      runInTx(db, () => { migrate(db, 0); db.exec(RUN_FACTS + runStepsSql(Date.now())); });
+      runInTx(db, () => { migrate(db, 0); db.exec(RUN_FACTS + runStepsSql(Date.now()) + CONSOLIDATION_SCHEMA + EXTRACTION_SCHEMA); });
       return Object.assign(db, { available: true, dbPath, dir: spoolDir, readOnly, spoolDir, backupDir, db });
     }
     if (!inspectRecovery && fs.existsSync(recoveryMarkerOf(dbPath))) return unavailableAt('memory_db_corrupt');
@@ -954,10 +1206,13 @@ function openMemoryDb(dbPath, {
     Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
     if (!readOnly && !hasRunFacts(db)) runInTx(db, () => db.exec(RUN_FACTS));
     if (!readOnly && !hasRunSteps(db)) runInTx(db, () => db.exec(runStepsSql(Date.now())));
+    if (!readOnly && !hasConsolidation(db)) runInTx(db, () => db.exec(CONSOLIDATION_SCHEMA));
+    if (!readOnly && !hasExtractions(db)) runInTx(db, () => db.exec(EXTRACTION_SCHEMA));
     if (!readOnly && existing) {
       const writer = require('./write.cjs');
       db.repairedInputs = writer.repairClaudeBackfills(db);
       db.repairedReplies = writer.repairTranscriptReplies(db);
+      db.repairedStale = repairStaleRecords(db);
     }
     if (!readOnly && drain && spoolDir && hasQueuedWrites(spoolDir)) {
       const { applySpoolOperation } = require('./write.cjs');
@@ -980,6 +1235,24 @@ const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema W
 const hasRunFacts = db => hasTable(db, 'run_facts');
 // The marker is created last in the same transaction as the step tables.
 const hasRunSteps = db => hasTable(db, 'run_steps_since');
+// consolidation_state is created last in CONSOLIDATION_SCHEMA.
+const hasConsolidation = db => hasTable(db, 'consolidation_state');
+// extraction_search_index is created last in EXTRACTION_SCHEMA.
+const hasExtractions = db => hasTable(db, 'extraction_search_index');
+
+function ensureConsolidationSchema(db) {
+  if (isUnavailable(db) || db.readOnly) return false;
+  if (hasConsolidation(db)) return true;
+  runInTx(db, () => db.exec(CONSOLIDATION_SCHEMA));
+  return true;
+}
+
+function ensureExtractionSchema(db) {
+  if (isUnavailable(db) || db.readOnly) return false;
+  if (hasExtractions(db)) return true;
+  runInTx(db, () => db.exec(EXTRACTION_SCHEMA));
+  return true;
+}
 
 function syncDirectory(dir) {
   if (process.platform === 'win32') return;
@@ -1237,10 +1510,91 @@ function projectPath(file) {
   return normalized;
 }
 
+function validBugTitle(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if ([...trimmed].length < 2 || PLACEHOLDER_BUG_TITLES.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
+
+function clipBugTitle(value, max = 200) {
+  const flat = value.trim().replace(/\s+/g, ' ');
+  const prefix = prefixBytes(flat, max);
+  return prefix === flat ? flat : prefixBytes(prefix, max - 3) + '…';
+}
+
+function legacyIncidentInfo(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return { title: null, fixed: false };
+  const rawTitle = [row.title, row.cause, row.summary, row.category, row.fix].map(validBugTitle).find(Boolean) ?? null;
+  const fixed = row.fixed === true || typeof row.fix === 'string' && row.fix.trim().length > 0;
+  return { title: rawTitle ? clipBugTitle(rawTitle) : null, fixed };
+}
+
+function repairStaleWaitingTasks(db, now) {
+  const stale = db.prepare(`SELECT id, realized_state, updated_at FROM tasks
+    WHERE status='waiting' AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id=tasks.id AND r.ended_at IS NULL)`).all();
+  if (!stale.length) return 0;
+  const latest = db.prepare('SELECT id, end_reason, ended_at, answer_source, seat, observed_model FROM runs WHERE task_id=? ORDER BY ended_at DESC, rowid DESC LIMIT 1');
+  let repaired = 0;
+  for (const task of stale) {
+    const run = latest.get(task.id), reason = run?.end_reason ?? null;
+    const nextStatus = FINAL_STATES[reason] ?? 'handed_back';
+    const evidence = reason === 'exit' ? (run.answer_source === 'finish-role' ? 'finish_role' : 'worker_exit') : (END_EVIDENCE[reason] ?? 'worker_exit');
+    const at = run?.ended_at ?? task.updated_at ?? now;
+    updateRow(db, 'tasks', task.id, { status: nextStatus, updated_at: Math.max(task.updated_at, at) });
+    insertRow(db, 'task_events', {
+      id: 'repair:stale-waiting:' + task.id, task_id: task.id, run_id: run?.id ?? null, from_status: 'waiting', to_status: nextStatus,
+      realized_state: task.realized_state, actor_kind: 'system', actor_seat: run?.seat ?? null, actor_model: run?.observed_model ?? null,
+      evidence_kind: evidence, evidence_ref: run?.id ?? null, note: 'Closed stale waiting task with no active run.', occurred_at: at,
+    }, { duplicate: true });
+    repaired++;
+  }
+  return repaired;
+}
+
+function repairLegacyPlaceholderBugs(db, now) {
+  const candidates = db.prepare(`SELECT id, title, description, status, updated_at FROM bugs
+    WHERE (id LIKE 'legacy:bug:%' OR found_by_kind='legacy') AND status IN ('open','investigating')
+      AND (length(trim(title, ${TRIM_WS})) < 2 OR lower(trim(title, ${TRIM_WS})) IN ('unknown','incident','finding'))`).all();
+  let repaired = 0;
+  for (const bug of candidates) {
+    let parsed = null;
+    try { parsed = JSON.parse(bug.description); } catch {}
+    const info = legacyIncidentInfo(parsed);
+    const nextTitle = info.title ?? bug.title;
+    const nextStatus = info.title ? (info.fixed ? 'fixed' : bug.status) : 'wontfix';
+    const at = bug.updated_at ?? now;
+    updateRow(db, 'bugs', bug.id, { title: nextTitle, status: nextStatus, updated_at: Math.max(bug.updated_at, at) });
+    insertRow(db, 'bug_events', {
+      id: 'repair:legacy-bug:' + bug.id, bug_id: bug.id, event_kind: nextStatus === 'fixed' ? 'fixed' : 'status_changed',
+      payload_json: JSON.stringify({ from_title: bug.title, to_title: nextTitle, from_status: bug.status, to_status: nextStatus }),
+      actor_kind: 'system', occurred_at: at,
+    }, { duplicate: true });
+    repaired++;
+  }
+  return repaired;
+}
+
+function repairStaleRecords(db) {
+  if (db.prepare('SELECT 1 FROM meta WHERE key=?').get(STALE_REPAIR_KEY)) return { tasks: 0, bugs: 0 };
+  return runInTx(db, () => {
+    if (db.prepare('SELECT 1 FROM meta WHERE key=?').get(STALE_REPAIR_KEY)) return { tasks: 0, bugs: 0 };
+    const now = Date.now();
+    const tasks = repairStaleWaitingTasks(db, now);
+    const bugs = repairLegacyPlaceholderBugs(db, now);
+    insertRow(db, 'meta', { key: STALE_REPAIR_KEY, value: '1', updated_at: now });
+    return { tasks, bugs };
+  });
+}
+
 module.exports = {
   allowMissingTimelineRun, replayingTimeline, replayingHandback,
-  SCHEMA_VERSION, FULL_COMMIT_ID, isSqliteAvailable, resolveDbPath, resolveCommitId, openMemoryDb, runInTx, spoolWrite, drainSpool, enforceSingleActiveRun,
-  acquireInitLock, archiveWrite, batchChangedPaths, bytes, checkpointMemoryWal, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError, isUnavailable, memoryError,
-  checkSelfMemoryWrite, hasPending, hasQueuedWrites, hasRunFacts, hasRunSteps, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck, recoveryMarkerOf, rememberWrite,
-  quarantinedWrites, recoveryOrphans, replayRecoveryWrites, rowStatement, setLockWait, syncDirectory, timelineId, updateRow, waitForMemoryWrite,
+  SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, PLACEHOLDER_BUG_TITLES, TRIM_WS,
+  isSqliteAvailable, resolveDbPath, resolveCommitId, resolveGitDir, gitExecOptions, currentRepoHead, isCommitAncestor, openMemoryDb,
+  runInTx, spoolWrite, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,
+  bytes, checkpointMemoryWal, clipBugTitle, ensureConsolidationSchema, ensureExtractionSchema, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError,
+  isUnavailable, legacyIncidentInfo, memoryError, checkSelfMemoryWrite, hasPending, hasQueuedWrites,
+  hasConsolidation, hasExtractions, hasRunFacts, hasRunSteps, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck,
+  recoveryMarkerOf, rememberWrite, quarantinedWrites, recoveryOrphans, repairStaleRecords, replayRecoveryWrites,
+  rowStatement, setLockWait, syncDirectory, timelineId, updateRow, validBugTitle, waitForMemoryWrite,
 };

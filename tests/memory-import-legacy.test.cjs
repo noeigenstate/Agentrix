@@ -412,3 +412,37 @@ test('Git history imports actual operations, both sides of a rename and null bin
     assert.deepEqual({ ...commit }, { seat: 'unknown', model: 'unknown', task_id: null, parent_sha: git('rev-parse', 'HEAD^') });
   } finally { db.close(); }
 });
+
+test('legacy incident import derives real titles, marks entries with fix text as fixed and skips contentless rows', async t => {
+  const { teamDir } = location(t), db = openMemoryDb(':memory:');
+  const longCause = '长原因说明\n'.repeat(40);
+  try {
+    writeRows(path.join(teamDir, 'journal.jsonl'), [
+      { type: 'incident', cause: 'WAL file stayed large', fix: 'Added truncation checkpoint', time: 100 },
+      { type: 'incident', title: 'unknown', cause: 'Socket dropped on reload', fix: '', time: 101 },
+      { type: 'incident', summary: 'Startup race on Windows', fix: 'Serialized init lock', time: 102 },
+      { type: 'incident', category: 'terminal-resize', time: 103 },
+      { type: 'incident', fix: 'Guarded empty metadata payload', time: 104 },
+      { type: 'incident', cause: longCause, fix: 'Bounded buffer size', time: 105 },
+      { type: 'incident', time: 106 },
+      { type: 'finding', title: 'unknown', time: 107 },
+      { type: 'incident', cause: 'x', fix: '   ', time: 108 },
+    ]);
+    const first = await importLegacyProject(db, { teamDir });
+    assert.equal(first.bugs, 6);
+    assert.equal(first.skipped, 3);
+    assert.equal(first.unprojected, 0);
+    assert.equal((await importLegacyProject(db, { teamDir })).bugs, 0);
+    const rows = db.prepare('SELECT title,status FROM bugs ORDER BY created_at').all().map(row => [row.title, row.status]);
+    assert.deepEqual(rows.slice(0, 5), [
+      ['WAL file stayed large', 'fixed'],
+      ['Socket dropped on reload', 'open'],
+      ['Startup race on Windows', 'fixed'],
+      ['terminal-resize', 'open'],
+      ['Guarded empty metadata payload', 'fixed'],
+    ]);
+    const [clippedTitle, clippedStatus] = rows[5];
+    assert.equal(clippedStatus, 'fixed');
+    assert.ok(Buffer.byteLength(clippedTitle) <= 200 && clippedTitle.endsWith('…') && !clippedTitle.includes('\n') && !clippedTitle.includes('\uFFFD'));
+  } finally { db.close(); }
+});

@@ -67,7 +67,7 @@ function readRoomRecords(db, { terminalId, segmentId, key, before, limit = 100, 
     const suffix = `:room:${key}`;
     const row = db.prepare(`SELECT ${value('roomEntry')} AS entry FROM timeline WHERE ${entryScope}
       AND (${value('roomEntry.id')}=? OR substr(${value('roomEntry.id')}, -length(?))=?) ORDER BY seq DESC LIMIT 1`).get(terminalId, key, suffix, suffix);
-    return { available: true, entries: row ? [JSON.parse(row.entry)] : [] };
+    return { available: true, entries: row ? [withStopNext(db, JSON.parse(row.entry))] : [] };
   }
   const cutoff = before ? 'WHERE (at, first_seq) < (?, ?)' : '';
   const rows = db.prepare(`WITH revisions AS (
@@ -77,16 +77,41 @@ function readRoomRecords(db, { terminalId, segmentId, key, before, limit = 100, 
     FROM timeline WHERE ${entryScope} AND ${value('roomEntry.segmentId')}=?
   ) SELECT entry, at, first_seq AS seq FROM (SELECT * FROM revisions WHERE revision=1) ${cutoff}
     ORDER BY at DESC, first_seq DESC LIMIT ?`).all(terminalId, segmentId, ...(before ? [before.at, before.seq] : []), limit);
-  return { available: true, rows: rows.map(row => ({ entry: JSON.parse(row.entry), at: row.at, seq: row.seq })) };
+  return { available: true, rows: rows.map(row => ({ entry: withStopNext(db, JSON.parse(row.entry)), at: row.at, seq: row.seq })) };
+}
+
+// Next run of the same task after `run`, proven by the runs table (preferring the room dispatch title when recorded).
+function nextTaskRun(db, run) {
+  if (!run?.task_id || !Number.isSafeInteger(run.started_at)) return null;
+  const next = db.prepare(`SELECT r.id, t.title AS taskTitle FROM runs r JOIN tasks t ON t.id=r.task_id
+    WHERE r.task_id=? AND r.id<>? AND r.started_at IS NOT NULL
+      AND (r.started_at>? OR (r.started_at=? AND r.rowid>?))
+    ORDER BY r.started_at ASC, r.rowid ASC LIMIT 1`).get(run.task_id, run.id, run.started_at, run.started_at, run.rowid);
+  if (!next) return null;
+  const room = db.prepare(`SELECT ${value('roomRun.title')} AS title FROM timeline
+    WHERE id LIKE 'room:%' AND ${value('roomRun.id')}=? AND ${value('roomRun.title')} IS NOT NULL
+    ORDER BY seq DESC LIMIT 1`).get(next.id);
+  const title = (typeof room?.title === 'string' && room.title.trim()) || (typeof next.taskTitle === 'string' && next.taskTitle.trim()) || '';
+  return title ? { runId: next.id, title } : null;
+}
+
+function withStopNext(db, entry) {
+  const block = entry?.blocks?.[0];
+  if (block?.kind !== 'run-stop' || block.next || typeof block.runId !== 'string' || !block.runId) return entry;
+  const run = db.prepare('SELECT rowid, id, task_id, started_at FROM runs WHERE id=?').get(block.runId);
+  const next = nextTaskRun(db, run);
+  return next ? { ...entry, blocks: [{ ...block, next }, ...entry.blocks.slice(1)] } : entry;
 }
 
 function readRoomHandback(db, { runId }) {
-  const run = db.prepare('SELECT answer_text, needs_decision_json, answer_source FROM runs WHERE id=?').get(runId);
+  const run = db.prepare('SELECT rowid, id, task_id, started_at, answer_text, needs_decision_json, answer_source FROM runs WHERE id=?').get(runId);
   if (!run) return { available: true };
   const files = db.prepare(`SELECT COUNT(DISTINCT file_path) AS count FROM change_files JOIN changes ON changes.id=change_files.change_id
     WHERE changes.run_id=? AND changes.change_kind='worker_diff'`).get(runId).count;
   const checks = db.prepare("SELECT status, COUNT(*) AS count FROM checks WHERE run_id=? AND source='finish_role' GROUP BY status").all(runId);
-  return { available: true, run, files, checks };
+  const next = nextTaskRun(db, run);
+  const { rowid: _rowid, id: _id, started_at: _startedAt, ...summary } = run;
+  return { available: true, run: summary, files, checks, taskId: run.task_id ?? null, ...(next ? { next } : {}) };
 }
 
 module.exports = { roomRecord, roomTargetRecord, deferredRoomReply, roomRunRecord, readRoomRecords, readRoomHandback };

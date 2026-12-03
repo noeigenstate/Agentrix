@@ -4,7 +4,7 @@ import { IconButton } from '../../shared/IconButton';
 import { t } from '../../shared/i18n';
 import './native-panel.css';
 
-// The gentle note for a session that asked for fast and runs the normal tier (the model's fastFallback); it is information, not an error.
+// The gentle note for a session that asked for fast and runs the normal tier (the model's routingNotice); it is information, not an error.
 export const fastFallbackText = () => t('当前模型或账号不支持快速模式，已自动按普通模式运行');
 
 // A transient notice above the composer.

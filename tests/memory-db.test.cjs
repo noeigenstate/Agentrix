@@ -10,7 +10,7 @@ const { promisify } = require('node:util');
 require('./fixtures/team-isolation.cjs');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
-const { openMemoryDb, resolveDbPath, runInTx, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
+const { hasConsolidation, hasExtractions, openMemoryDb, repairStaleRecords, resolveDbPath, runInTx, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
 const { codeFingerprint, createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 
@@ -789,4 +789,164 @@ test('Chinese search, file filters, capped contexts and UTF-8 pages preserve the
     assert.equal(result.bytes, Buffer.byteLength(result.markdown));
     assert.ok(result.bytes <= maximum);
   }
+});
+
+test('finalizeRun marks exit with pending decisions as handed_back and keeps needs_decision_json on the run', t => {
+  const { db, write } = memory(t);
+  const run = begin(write, 'Task with owner decision');
+  const decisions = [{ question: 'Pick a default', recommendation: 'Option A' }];
+  write.finalizeRun({ ...run, end_reason: 'exit', needs_decision: true, needs_decision_json: decisions, answer_text: 'Ready for choice' });
+  assert.equal(db.prepare('SELECT status FROM tasks WHERE id=?').get(run.task_id).status, 'handed_back');
+  assert.deepEqual(JSON.parse(db.prepare('SELECT needs_decision_json FROM runs WHERE id=?').get(run.run_id).needs_decision_json), decisions);
+});
+
+test('reportBug rejects blank, short and placeholder titles with memory.invalid_input', t => {
+  const { write } = memory(t), actor = { kind: 'orchestrator' };
+  for (const title of ['', '   ', 'x', '错', 'unknown', 'Unknown', ' incident ', 'FINDING']) {
+    assert.throws(() => write.reportBug(actor, { title, description: 'Real description' }), { code: 'memory.invalid_input' }, JSON.stringify(title));
+  }
+  assert.ok(write.reportBug(actor, { title: '闪退', description: 'Two-character Chinese title is valid' }).bug_id);
+});
+
+test('writable startup repairs stale waiting tasks and legacy placeholder bugs idempotently', t => {
+  const dir = makeDir(t), dbDir = path.join(dir, 'store');
+  fs.mkdirSync(dbDir, { recursive: true, mode: 0o700 });
+  const filename = path.join(dbDir, 'memory.db');
+  {
+    using seed = openMemoryDb(filename);
+    const write = createMemoryWriter(seed, { spoolDir: null });
+    const exitRun = begin(write, 'Stale exit waiting');
+    write.finalizeRun({ ...exitRun, end_reason: 'exit', answer_source: 'finish-role', answer_text: 'Done', ended_at: 1000 });
+    seed.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(exitRun.task_id);
+    const scopeRun = begin(write, 'Stale scope waiting');
+    write.finalizeRun({ ...scopeRun, end_reason: 'scope', ended_at: 1001 });
+    seed.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(scopeRun.task_id);
+    const noRun = write.planTask({ title: 'Orphaned waiting without runs', description: 'Seed' }).task_id;
+    seed.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(noRun);
+    const live = begin(write, 'Live waiting task');
+    write.updateMyTask({ taskId: live.task_id, runId: live.run_id, seat: 'developer/core' }, { status: 'waiting', note: 'Still running' });
+
+    const insertBug = seed.prepare(`INSERT INTO bugs(id,title,description,severity,status,found_by_kind,created_at,updated_at)
+      VALUES(?,?,?,'unknown','open','legacy',100,100)`);
+    insertBug.run('legacy:bug:fixed', 'incident', JSON.stringify({ type: 'incident', cause: 'WAL file grew', fix: 'checkpoint after import' }));
+    insertBug.run('legacy:bug:open', 'unknown', JSON.stringify({ type: 'incident', cause: 'Missing timeout guard' }));
+    insertBug.run('legacy:bug:empty', 'incident', JSON.stringify({ type: 'incident' }));
+  }
+  let snapshot;
+  for (let pass = 0; pass < 2; pass++) {
+    using db = openMemoryDb(filename);
+    assert.deepEqual(db.repairedStale, pass === 0 ? { tasks: 3, bugs: 3 } : { tasks: 0, bugs: 0 });
+    const tasks = Object.fromEntries(db.prepare('SELECT title,status FROM tasks').all().map(row => [row.title, row.status]));
+    assert.deepEqual(tasks, {
+      'Stale exit waiting': 'handed_back', 'Stale scope waiting': 'changes_requested',
+      'Orphaned waiting without runs': 'handed_back', 'Live waiting task': 'waiting',
+    });
+    const bugs = Object.fromEntries(db.prepare('SELECT id,title,status FROM bugs').all().map(row => [row.id, [row.title, row.status]]));
+    assert.deepEqual(bugs, {
+      'legacy:bug:fixed': ['WAL file grew', 'fixed'],
+      'legacy:bug:open': ['Missing timeout guard', 'open'],
+      'legacy:bug:empty': ['incident', 'wontfix'],
+    });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM task_events WHERE id LIKE 'repair:stale-waiting:%'").get().n, 3);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM bug_events WHERE id LIKE 'repair:legacy-bug:%'").get().n, 3);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    const state = {
+      tasks: db.prepare('SELECT id,status,updated_at FROM tasks ORDER BY id').all(),
+      bugs: db.prepare('SELECT id,title,status,updated_at FROM bugs ORDER BY id').all(),
+      events: db.prepare('SELECT id FROM task_events ORDER BY id').all(),
+    };
+    if (pass === 0) snapshot = state;
+    else assert.deepEqual(state, snapshot);
+  }
+  // Removing the meta flag and running the repair again is still a no-op with identical state.
+  using db = openMemoryDb(filename);
+  db.exec("DELETE FROM meta WHERE key='memory.stale_records_repaired_v1'");
+  assert.deepEqual(repairStaleRecords(db), { tasks: 0, bugs: 0 });
+  assert.deepEqual(db.prepare('SELECT id,status,updated_at FROM tasks ORDER BY id').all(), snapshot.tasks);
+  assert.deepEqual(db.prepare('SELECT id,title,status,updated_at FROM bugs ORDER BY id').all(), snapshot.bugs);
+});
+
+test('consolidation tables are added in place on v5 without bumping schema version or blocking read-only opens', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  {
+    using seed = openMemoryDb(filename);
+    assert.equal(seed.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    assert.equal(hasConsolidation(seed), true);
+    seed.exec(`
+      DROP TABLE memory_digest_sources;
+      DROP TABLE memory_digests;
+      DROP TABLE digest_search_index;
+      DROP TABLE memory_annotations;
+      DROP TABLE consolidation_state;
+    `);
+  }
+  {
+    using readOnly = openMemoryDb(filename, { readOnly: true });
+    assert.equal(readOnly.available, true);
+    assert.equal(hasConsolidation(readOnly), false);
+  }
+  using writable = openMemoryDb(filename);
+  assert.equal(writable.available, true);
+  assert.equal(writable.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+  assert.equal(hasConsolidation(writable), true);
+  const tables = writable.prepare(`SELECT name FROM sqlite_schema WHERE type='table' AND name IN
+    ('memory_digests','memory_digest_sources','memory_annotations','consolidation_state','digest_search_index')
+    ORDER BY name`).all().map(row => row.name);
+  assert.deepEqual(tables, ['consolidation_state', 'digest_search_index', 'memory_annotations', 'memory_digest_sources', 'memory_digests']);
+});
+
+test('extraction tables are added in place on v5 with constraints, FKs and active-only FTS triggers', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  {
+    using seed = openMemoryDb(filename);
+    assert.equal(seed.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    assert.equal(hasExtractions(seed), true);
+    seed.exec(`
+      DROP TABLE memory_extraction_sources;
+      DROP TABLE memory_extractions;
+      DROP TABLE extraction_search_index;
+      DROP TABLE consolidation_runs;
+    `);
+  }
+  {
+    using readOnly = openMemoryDb(filename, { readOnly: true });
+    assert.equal(readOnly.available, true);
+    assert.equal(hasExtractions(readOnly), false);
+  }
+  using db = openMemoryDb(filename);
+  assert.equal(db.available, true);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+  assert.equal(hasExtractions(db), true);
+  const tables = db.prepare(`SELECT name FROM sqlite_schema WHERE type='table' AND name IN
+    ('consolidation_runs','memory_extractions','memory_extraction_sources','extraction_search_index')
+    ORDER BY name`).all().map(row => row.name);
+  assert.deepEqual(tables, ['consolidation_runs', 'extraction_search_index', 'memory_extraction_sources', 'memory_extractions']);
+
+  db.prepare(`INSERT INTO consolidation_runs(id,job_kind,status,started_at) VALUES('cr-1','extract_owner','succeeded',100)`).run();
+  assert.equal(db.prepare("SELECT observed_model FROM consolidation_runs WHERE id='cr-1'").get().observed_model, 'unreported');
+
+  const insertExt = db.prepare(`INSERT INTO memory_extractions
+    (id,category,authority,scope_type,title,summary,verbatim_quote,source_type,source_id,extraction_run_id,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,100,100)`);
+  assert.throws(() => insertExt.run('bad-quote', 'owner_requirement', 'owner_said', 'project', 'T', 'S', '  \t\n ', 'timeline', 'tl-1', 'cr-1'), /CHECK/);
+  assert.throws(() => insertExt.run('bad-src', 'owner_requirement', 'owner_said', 'project', 'T', 'S', 'Quote', 'timeline', '  ', 'cr-1'), /CHECK/);
+
+  insertExt.run('ext-1', 'owner_requirement', 'owner_said', 'project', 'Numeric baseline', 'Always compare metrics before and after',
+    '改完必须用数字对比前后', 'timeline', 'tl-1', 'cr-1');
+  db.prepare(`INSERT INTO memory_extraction_sources(extraction_id,source_type,source_id,role,source_at)
+    VALUES('ext-1','timeline','tl-1','primary',100)`).run();
+  assert.equal(db.prepare("SELECT extraction_id FROM extraction_search_index WHERE extraction_search_index MATCH '\"数字对比\"'").get()?.extraction_id, 'ext-1');
+
+  db.prepare("UPDATE memory_extractions SET status='retracted',updated_at=200 WHERE id='ext-1'").run();
+  assert.equal(db.prepare("SELECT extraction_id FROM extraction_search_index WHERE extraction_search_index MATCH '\"数字对比\"'").get(), undefined);
+
+  db.prepare("UPDATE memory_extractions SET status='active',updated_at=201 WHERE id='ext-1'").run();
+  assert.equal(db.prepare("SELECT extraction_id FROM extraction_search_index WHERE extraction_search_index MATCH '\"数字对比\"'").get()?.extraction_id, 'ext-1');
+
+  db.prepare("DELETE FROM consolidation_runs WHERE id='cr-1'").run();
+  assert.equal(db.prepare("SELECT extraction_run_id FROM memory_extractions WHERE id='ext-1'").get().extraction_run_id, null);
+
+  db.prepare("DELETE FROM memory_extractions WHERE id='ext-1'").run();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM memory_extraction_sources WHERE extraction_id='ext-1'").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM extraction_search_index").get().n, 0);
 });

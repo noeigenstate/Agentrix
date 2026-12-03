@@ -27,7 +27,7 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
       if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !target.confirmed || target.done) throw new Error('子代理已结束或尚未就绪。');
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
       const room = runId(ownerMessageId) ? { ownerMessageId, ...(images?.length && { images }) } : null;
-      const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop' } : { text, ...(room && { room }) }) };
+      const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop', reason: 'owner' } : { text, ...(room && { room }) }) };
       const receipt = { id: control.id, callId, text: stopping ? '停下' : text, at: control.at, route: target.route, status: 'queued' };
       const record = recorder(target, receipt);
       const notify = async () => {

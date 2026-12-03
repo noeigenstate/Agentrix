@@ -372,7 +372,7 @@ test('failed native restart leaves no session in main or router and exposes a si
 test('a pane whose resume times out at startup comes back without a session, with one sentence and no code, and is tried once', async t => {
   const f = createHarness(t, { legacyRestoreAgent: 'codex' });
   const ids = { agy: f.project.id, codex: f.store.addTerminal(f.project.id), claude: f.store.addTerminal(f.project.id) };
-  const words = { agy: '无法续接 Google Antigravity CLI（agy）会话，请重试或开始新的对话。' };
+  const words = { agy: 'Google Antigravity CLI（agy）等待回应超时，请重试。' };
   for (const [agent, id] of Object.entries(ids)) {
     f.store.setRestore(id, { agent, threadId: '88888888-8888-4888-8888-888888888888', cwd: f.project.path, nativeTransport: adapterOf(agent).nativePolicy.transport });
     f[agent].failWith(Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout' }));

@@ -431,12 +431,14 @@ class AgentCalls {
       kind: taskKind(event),
       meeting: event.meeting ?? null, skipMeeting: event.skipMeeting ?? null, unconfirmed: event.unconfirmed === true,
       role: event.role, title: event.title, task: short(event.title), sessionId: event.sessionId, cwd: event.cwd, ...labels,
+      taskId: typeof event.taskId === 'string' && event.taskId ? event.taskId : (call?.taskId ?? null),
       roomOwner: call?.roomOwner === true || event.roomOwner === true,
       artifacts: this.local ? { brief: event.brief && bindArtifact(event.brief, true),
         log: event.log && event.log === `${event.out}.log` ? bindArtifact(event.log, false) : null } : null,
       // A declared run keeps the time it was dispatched, so its clock runs on from there through the start confirmation.
       startedAt: call?.startedAt ?? time(event.startedAt),
-      helperPid: Number.isSafeInteger(event.helperPid) && event.helperPid > 0 ? event.helperPid : null,
+      helperPid: Number.isSafeInteger(event.helperPid) && event.helperPid > 0
+        ? event.helperPid : (Number.isSafeInteger(call?.helperPid) && call.helperPid > 0 ? call.helperPid : null),
       done: false, rate: null, meter: new TokenRates(event.agent) };
     if (call) {
       clearTimeout(call.startNotice);
@@ -456,6 +458,7 @@ class AgentCalls {
         model: 'unreported', effort: null, fast: null, requestedModel: event.requested.model, requested: event.requested,
         planner: event.planner || UNKNOWN_PLANNER, kind: taskKind(event), meeting: event.meeting ?? null,
         role: event.role, title: event.title, task: short(event.title), sessionId: null, cwd: event.cwd, worktree: event.worktree,
+        taskId: typeof event.taskId === 'string' && event.taskId ? event.taskId : null,
         declaredSpelling: event.seat, ...declaredSeat(event.seat, this.roles),
         expected: event.seat ? seatExpectation(event.expected) : null,
         helperPid: event.helperPid, starting: true, unconfirmed: true, resumed: event.resumed === true, source: event.source, roomOwner: event.roomOwner === true,
@@ -508,9 +511,11 @@ class AgentCalls {
     call.rate = event.outputTokens === null || event.activeMs === null ? null
       : call.meter.totals(call.model, event.outputTokens, event.activeMs, event.endedAt);
     const refusal = event.reason === 'permission' ? (event.refusal ?? event.refused?.[0]?.reason) : undefined;
+    const stoppedBy = event.reason === 'killed' && ['lead', 'owner'].includes(event.stoppedBy) ? event.stoppedBy : undefined;
     call.failure = event.reason === 'exit' && event.exitCode === 0 ? null
       : { reason: event.reason === 'exit' ? 'error' : event.reason, exitCode: event.exitCode,
         ...(refusal ? { refusal } : {}), ...(event.detail ? { detail: event.detail } : {}),
+        ...(stoppedBy ? { stoppedBy } : {}),
         ...(event.outOfScope ? { files: event.outOfScope } : {}) };
     call.pendingReview = !!call.failure;
     this.feeds.update(call); this.refresh(event.id);

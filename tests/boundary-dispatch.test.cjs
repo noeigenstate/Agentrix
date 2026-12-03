@@ -53,7 +53,7 @@ test('the carried intercept runtime includes the nine launchers in a CJS envelop
   const install = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agx-packed-shims-'));
   t.after(() => fs.promises.rm(install, { recursive: true, force: true }));
   await require('../scripts/after-pack.cjs').copyDispatchRuntime(install);
-  const localMemory = ['features/agents/dispatch-memory.cjs', ...['db.cjs', 'query.cjs', 'write.cjs'].map(file => `features/memory/${file}`)];
+  const localMemory = ['features/agents/dispatch-memory.cjs', ...['db.cjs', 'query.cjs', 'write.cjs', 'consolidate.cjs', 'extract.cjs', 'extract-filter.cjs'].map(file => `features/memory/${file}`)];
   for (const relative of localMemory) {
     assert.equal(fs.readFileSync(path.join(install, 'electron', relative), 'utf8'), read(`electron/${relative}`));
   }
@@ -184,7 +184,7 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
     read('electron/features/agents/owner-mention.mjs').replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;'));
   assert.ok(count <= limit('DISPATCH_MODULE_COUNT') * 0.75, `${count} runtime modules leave under 25% of DISPATCH_MODULE_COUNT`);
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
-  assert.ok(count === 59, `SSH carries ${count} runtime modules; expected 59`);
+  assert.ok(count === 61, `SSH carries ${count} runtime modules; expected 61`);
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);

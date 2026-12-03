@@ -168,7 +168,7 @@ test('a hidden terminal owner prompt reaches the real detached receipt and wakes
   await tools.start_role({ seat: 'reviewer', title: 'Review', brief: 'Inspect', readOnly: true });
   f.hook('UserPromptSubmit');
   await f.started;
-  assert.match(f.stdout(), /started .* model unreported .* routing unverified/);
+  assert.match(f.stdout(), /started .* model synthetic-model \(requested, awaiting first reply\) .* routing unverified/);
   assert.equal((await tools.roles_status()).roles[0].routing, undefined);
   const writes = f.pty.writes.length;
   const waiting = tools.wait_roles({ ids: [f.id], seconds: 30 });

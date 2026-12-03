@@ -1,5 +1,5 @@
 /* The room's live items in the conversation's own rail: the role at work is one light line, a question stands out without a popup, a run that ended is
-   the role's own message with one quiet line of facts, the roles' talk one folded line. */
+   the role's own message with one quiet line of facts. */
 .room-live { display: flex; flex-direction: column; min-width: 0; }
 /* A small card shows only the newest role in progress, and of it only the role's line: not the role's words or its question. */
 .project-panel:not(.is-focused) .room-live:not(.is-current) { display: none; }
@@ -22,7 +22,7 @@
 /* The role's name on its own message opens the member window on that run: a label with a dotted underline. */
 .room-who { padding: 0; border: 0; background: none; font-family: inherit; cursor: pointer; text-decoration: underline dotted var(--text-3); text-underline-offset: 4px; }
 .room-who:hover { text-decoration-color: currentColor; }
-:is(.room-run-line, .room-who, .room-talk-head):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+:is(.room-run-line, .room-who):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 /* A question waits in the role's own words: a tinted rule at its side, never a dialog. */
 .room-question { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-left: 3px solid var(--warning); border-radius: 0 8px 8px 0;
@@ -36,26 +36,20 @@
 /* A handback goes to the lead: "@总指挥" hangs before its words, marked as the members' @ is in a message (.reading-room-mark). */
 .room-handback-to { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .room-handback-to > .reading-room-to { flex: none; }
-.room-handback-to > :is(.reading-markdown, .reading-plain) { flex: 1; min-width: 0; margin: 0; }
+/* The words are one box that takes the rest of the row: a summary that calls the owner is several blocks (its @主人 paragraph set apart), stacked in it. */
+.room-handback-words { flex: 1; min-width: 0; }
+.room-handback-words > .reading-plain { margin: 0; }
 .room-handback-facts { margin: 0; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .room-handback-facts .has-failed { color: var(--danger); }
 
-.room-talk-head { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0; border: 0; background: none; font: inherit;
-  font-size: calc(12px * var(--reading-text, 1)); color: var(--text-2); cursor: pointer; }
-.room-talk-head:hover { color: var(--text-1); }
-.room-talk-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0 0 0 12px; border-left: 2px solid var(--divider); list-style: none; }
-.room-talk-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.room-talk-line > :last-child { flex: 1 1 auto; min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.room-talk-line > b { flex: none; font-weight: 600; color: var(--text-2); }
-.room-talk-list .is-quiet { color: var(--text-3); }
 /* A role's words open the message menu (引用 / 复制) from the keyboard as a reply does, with the standard focus ring. */
-:is(.room-question-body, .room-handback-summary, .room-talk-said):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+:is(.room-question-body, .room-handback-summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .room-said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Markdown in a room item stays as compact as a short reply: small headings, tight paragraphs and lists, nothing wider than the card. */
-:is(.room-question-body, .room-handback-summary, .room-talk-line) .reading-markdown :is(p, ul, ol, pre, blockquote, table) { margin: 4px 0; }
-:is(.room-question-body, .room-handback-summary, .room-talk-line) .reading-markdown :is(h1, h2, h3, h4, h5, h6) {
+:is(.room-question-body, .room-handback-summary) .reading-markdown :is(p, ul, ol, pre, blockquote, table) { margin: 4px 0; }
+:is(.room-question-body, .room-handback-summary) .reading-markdown :is(h1, h2, h3, h4, h5, h6) {
   margin: 6px 0 2px; font-size: calc(13.5px * var(--reading-text, 1)); }
-:is(.room-question-body, .room-handback-summary, .room-talk-line) .reading-markdown li { margin: 1px 0; }
-:is(.room-question-body, .room-handback-summary, .room-talk-line) .reading-markdown pre { max-width: 100%; overflow-x: auto; }
-:is(.room-question-body, .room-handback-summary, .room-talk-line) .reading-markdown > :first-child { margin-top: 0; }
-:is(.room-question-body, .room-handback-summary, .room-talk-line) .reading-markdown > :last-child { margin-bottom: 0; }
+:is(.room-question-body, .room-handback-summary) .reading-markdown li { margin: 1px 0; }
+:is(.room-question-body, .room-handback-summary) .reading-markdown pre { max-width: 100%; overflow-x: auto; }
+:is(.room-question-body, .room-handback-summary) .reading-markdown > :first-child { margin-top: 0; }
+:is(.room-question-body, .room-handback-summary) .reading-markdown > :last-child { margin-bottom: 0; }

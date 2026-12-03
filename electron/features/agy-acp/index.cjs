@@ -102,11 +102,12 @@ class AgySession {
     this.events.publish('session.state', { state, reason });
   };
 
-  checkOpen = () => { if (this.closing || this.disconnected) throw errorWithCode(this.closing ? 'session_closed' : 'disconnected'); };
+  checkOpen = () => { if (this.closing || this.disconnected) throw errorWithCode(this.closing ? 'session_closed' : this.disconnectReason || 'disconnected'); };
 
   disconnect = code => {
     if (this.closing || this.disconnected) return;
     this.disconnected = true;
+    this.disconnectReason = code;
     this.rejectRouting(code);
     this.turns.end('unknown', code);
     if (this.state !== 'starting') this.setState('disconnected', code);
@@ -121,8 +122,11 @@ class AgySession {
     else this.turns.update(params.update);
   };
 
-  model(actual) {
-    this.routing = { ...this.routing, observed: observedModel(actual, this.routing.effective), reason: actual ? null : 'model_unverified' };
+  model(actual, fallback = null) {
+    const { notice: _ignored, ...base } = this.routing;
+    this.routing = { ...base, observed: observedModel(actual, base.effective),
+      reason: fallback ? 'model_fallback' : actual ? null : 'model_unverified',
+      ...(fallback && { notice: fallback }) };
     this.events.publish('routing.updated', this.routing);
   }
 
@@ -166,18 +170,20 @@ class AgySession {
         : await fs.realpath(this.profile).catch(error => { if (local.profile) throw error; return this.profile; });
       this.checkOpen();
       if (resumed) this.reserve(physicalProfile, spec.providerSessionId);
-      await initialize(rpc, this.clientVersion);
+      await initialize(this.connection, this.clientVersion);
       this.checkOpen();
       const session = await this.openProtocolSession(spec, resumed);
       this.checkOpen();
       this.sessionId = session.sessionId;
       if (!resumed) this.reserve(physicalProfile, this.sessionId);
       this.events.provider(this.sessionId);
-      this.options = await configure(rpc, session, spec);
+      let fallbackNotice = null;
+      this.options = await configure(this.connection, session, spec, { resumed, onFallback: text => { fallbackNotice = text; } });
       this.checkOpen();
       this.turns.bind({ rpc, requests: this.requests, profile: this.profile, sessionId: this.sessionId, turnTimeoutMs: spec.turnTimeoutMs });
       this.routing = { declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: null }, effective: effectiveOptions(this.options) };
-      this.model(null);
+      this.model(null, fallbackNotice);
+      if (!owner && fallbackNotice) this.events.publish('worker.notice', { text: fallbackNotice });
       if (this.historyContext) { this.events.context(this.historyContext); this.historyContext = null; }
       const activeExtensions = [local.extensions?.hooks && 'agy hooks', local.extensions?.mcp && 'MCP servers'].filter(Boolean);
       if (!owner && activeExtensions.length) {

@@ -671,6 +671,12 @@ function structuredEvent(deps, id, event, autoContinue) {
   let s = deps.sessions.get(id);
   if (!s || !s.nativeStructured || s.nativeRuntimeSessionId !== event.runtimeSessionId) {
     if (event.type !== 'session.state' || event.payload.state !== 'starting') return;
+    const refreshCompletion = () => {
+      if (deps.replayCompletion) deps.replayCompletion(project, s);
+      else if (deps.sessions.get(id) === s && s.cliActive && (s.activityRawSnapshot || s.activitySnapshot)) {
+        deps.applyActivity?.(project, s, s.activityRawSnapshot || s.activitySnapshot, { replay: true });
+      }
+    };
     s = { nativeStructured: true, nativeSpec: spec, terminalId: id, projectId: project.id, sessionId: spec.sessionId, skillSessionId: spec.skillSessionId,
       sessionKey: spec.sessionKey, controlCapability: spec.controlCapability, bootstrapFile: spec.bootstrapFile,
       status: 'codex', ready: false, cliActive: true, agent: spec.agent, nativeMode: event.transport,
@@ -678,7 +684,17 @@ function structuredEvent(deps, id, event, autoContinue) {
       recordRun: (call, value) => deps.dashboard.run(project, call, value),
       terminal: { kill: () => { void deps.nativeSessions.stop(id, event.runtimeSessionId).catch(deps.report); }, resize() {} },
       gate: { dispose() {} },
-      promptQueue: new deps.PromptQueue(() => deps.scheduleState()), completionWork: new deps.CompletionWork(),
+      promptQueue: new deps.PromptQueue(expired => {
+        if (deps.sessions.get(id) !== s) return;
+        deps.scheduleState();
+        if (expired?.length) {
+          s.activityInputAt = Math.max(s.activityConfirmedInputAt || 0, ...s.promptQueue.items.map(item => item.at));
+          queueMicrotask(refreshCompletion);
+          return;
+        }
+        if (s.activitySnapshot?.state === 'complete') queueMicrotask(refreshCompletion);
+      }),
+      completionWork: new deps.CompletionWork({ changed: refreshCompletion }),
       actions: new deps.ActionLog(() => {}), conversation: new deps.ConversationLog(() => {}) };
     if (spec.switchHost) { deps.retainAgentState(s, spec.switchHost); delete spec.switchHost; }
     deps.sessions.set(id, s);
@@ -728,7 +744,7 @@ function structuredEvent(deps, id, event, autoContinue) {
       s.nativeMessages.clear();
       s.calls?.endSession();
       s.status = 'exited'; s.cliActive = false;
-      deps.store.setRestore(id, { terminal: false, codex: false });
+      if (event.payload.state === 'stopped') deps.store.setRestore(id, { terminal: false, codex: false });
     }
     if (event.payload.state === 'failed') s.error = event.payload.reason;
   }

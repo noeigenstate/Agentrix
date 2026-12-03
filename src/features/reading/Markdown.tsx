@@ -77,13 +77,15 @@ export function usePaced(text: string, growing: boolean) {
 }
 // ownerAsk: main marked the message as calling the owner (mentionsOwner); its paragraph that opens with the owner's @ is set apart, the @ drawn as
 // the members' @ is in a message, and the rest of the message reads as before. growing: an answer still being written, laid out at usePaced's pace.
+// The parts stay in one box: handed to a row as siblings, they became its columns, the owner's paragraph took the width and the others were
+// laid out zero wide, a tall blank their paint containment clipped to nothing.
 export function Markdown({ text: whole, softBreaks = false, ownerAsk = false, growing = false }: { text: string; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean }) {
   const text = usePaced(whole, growing);
   const parts = useMemo(() => ownerAsk ? ownerAskParts(text) : null, [text, ownerAsk]);
   if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} />;
-  return <>{parts.filter(part => part.token || part.text.trim()).map((part, index) => part.token
+  return <div className="reading-owner-parts">{parts.filter(part => part.token || part.text.trim()).map((part, index) => part.token
     ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span><MarkdownText text={part.text} softBreaks={softBreaks} /></div>
-    : <MarkdownText key={index} text={part.text} softBreaks={softBreaks} />)}</>;
+    : <MarkdownText key={index} text={part.text} softBreaks={softBreaks} />)}</div>;
 }
 
 function MarkdownText({ text, softBreaks }: { text: string; softBreaks: boolean }) {

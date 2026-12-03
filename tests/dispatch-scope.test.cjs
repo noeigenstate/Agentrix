@@ -8,6 +8,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { run, openDispatchMemory } = require('../integration/dispatch.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
+const { workerRefusal } = require('../electron/features/cli-adapters/workers.cjs');
 
 async function until(predicate) {
   for (let n = 0; n < 600; n++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -30,13 +31,18 @@ function boardEvent(t, kind) {
     return handle;
   });
 }
-function fixture(t) {
+function fixture(t, extraFiles = {}) {
   const lifetime = resources(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-scope-'))), main = path.join(root, 'main'), linked = path.join(root, 'linked');
   fs.mkdirSync(main); fs.writeFileSync(path.join(main, '.gitignore'), '.dispatch/\n');
   for (const name of ['a', 'b']) { fs.mkdirSync(path.join(main, name)); fs.writeFileSync(path.join(main, name, 'base.txt'), 'original'); }
   fs.mkdirSync(path.join(main, 'skills/sample'), { recursive: true });
   fs.writeFileSync(path.join(main, 'skills/sample/SKILL.md'), 'Original skill.');
+  for (const [relative, content] of Object.entries(extraFiles)) {
+    const full = path.join(main, relative);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
   const git = args => execFileSync('git', args, { cwd: main, stdio: 'ignore', windowsHide: true });
   git(['init', '-q']); git(['add', '-A']); git(['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'Synthetic fixture']);
   git(['worktree', 'add', '-qb', 'synthetic-linked', linked]);
@@ -52,19 +58,29 @@ function fixture(t) {
       writeGate: base + '.write', written: base + '.written', release: base + '.release' };
     fs.writeFileSync(brief, 'Synthetic task'); fs.writeFileSync(configFile, JSON.stringify(config));
     fs.mkdirSync(path.join(cwd, '.dispatch'), { recursive: true });
-    let stdout = '', end;
+    let stdout = '', stdin = '', startEvent, end;
     const started = Promise.withResolvers();
+    const allowArgs = (Array.isArray(allow) ? allow : [allow]).flatMap(glob => ['--allow', glob]);
     const result = run(['claude', '--role', 'exec', '--title', name, '--model', 'synthetic-model', '--effort', 'high', '--permission', permission,
-      '--cwd', cwd, '--brief', brief, '--out', path.join(cwd, '.dispatch', name + '.md'), '--allow', allow, ...flags], {
+      '--cwd', cwd, '--brief', brief, '--out', path.join(cwd, '.dispatch', name + '.md'), ...allowArgs, ...flags], {
       env: { PATH: '', DISPATCH_SCOPE_FIXTURE: configFile, AGENTRIX_DATA_DIR: path.join(root, 'profile') }, stdout: { write: text => { stdout += text; } },
       onEvent(event) {
-        if (event.type === 'dispatch.started') started.resolve();
+        if (event.type === 'dispatch.started') { startEvent = event; started.resolve(event); }
         if (event.type === 'dispatch.ended') end = event;
       },
       resolveExecutable: () => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server-scope.cjs')] }),
-      launch: (file, args, options) => lifetime.child(spawn(file, args, options)),
+      launch: (file, args, options) => {
+        const child = lifetime.child(spawn(file, args, options));
+        const endStdin = child.stdin.end.bind(child.stdin);
+        child.stdin.end = (chunk, ...rest) => {
+          if (chunk) stdin += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+          return endStdin(chunk, ...rest);
+        };
+        return child;
+      },
     });
-    const worker = { ...config, result, started: started.promise, end: () => end, stdout: () => stdout }; workers.push(worker); return worker;
+    const worker = { ...config, result, started: started.promise, startEvent: () => startEvent, end: () => end, stdout: () => stdout, brief: () => stdin };
+    workers.push(worker); return worker;
   }
   return { root, main, linked, start };
 }
@@ -253,4 +269,101 @@ test('N1: unavailable board history makes a linked worktree report-only', { time
   assert.match(worker.stdout(), /files changed during run: 2 \(author unknown\)/);
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/base.txt'), 'utf8'), 'uncertain author edit');
   assert.equal(fs.readFileSync(path.join(f.linked, 'b/new.txt'), 'utf8'), 'uncertain author new');
+});
+
+const autoTestRepoFiles = {
+  'src/features/sample/BOUNDARY.md': '# Boundary: Sample\n\n## Owns\n- `src/features/sample/**`\n',
+  'src/features/sample/widget.css': '.sample-widget { color: var(--warning); }\n',
+  'tests/BOUNDARY.md': '# Boundary: Tests\n\n## Owns\n- `tests/**`\n',
+  'tests/widget.test.cjs': "const css = readCss('src/features/sample/widget.css');\n",
+  'tests/indirect.test.cjs': "const other = require('../a/base.txt');\n",
+  'tests/boundary-sample.test.cjs': "const css = readCss('src/features/sample/widget.css');\n",
+};
+
+test('auto-allowed direct tests pass runtime and post-run scope checks without widening BOUNDARY.md', { timeout: 20000 }, async t => {
+  const f = fixture(t, autoTestRepoFiles);
+  const updatedTest = "const css = readCss('src/features/sample/widget.css'); // updated\n";
+  const worker = f.start('auto-direct', 'src/features/sample/widget.css', [
+    ['src/features/sample/widget.css', '.sample-widget { color: var(--info); }\n'],
+    ['tests/widget.test.cjs', updatedTest],
+  ], f.linked, ['--small']);
+  const started = await worker.started;
+  assert.deepEqual(started.autoAllowedTests, ['tests/widget.test.cjs']);
+  assert.equal(started.autoTestsSkipped, undefined);
+
+  const live = projectTeam(f.linked).live().find(entry => entry.id === started.id);
+  assert.deepEqual(live.allow, ['src/features/sample/widget.css', 'tests/widget.test.cjs']);
+  assert.equal(workerRefusal({ cwd: f.linked, readOnly: false, allow: live.allow },
+    { operation: 'edit', paths: ['tests/widget.test.cjs'] }), null);
+  assert.equal(workerRefusal({ cwd: f.linked, readOnly: false, allow: live.allow },
+    { operation: 'edit', paths: ['tests/indirect.test.cjs'] }), 'outside_scope');
+  assert.equal(workerRefusal({ cwd: f.linked, readOnly: false, allow: live.allow },
+    { operation: 'edit', paths: ['tests/boundary-sample.test.cjs'] }), 'outside_scope');
+
+  assert.match(worker.brief(), /# Auto-allowed direct tests[\s\S]*- `tests\/widget\.test\.cjs`/);
+  assert.match(worker.brief(), /# Module boundary: src\/features\/sample\/BOUNDARY\.md/);
+  assert.doesNotMatch(worker.brief(), /# Module boundary: tests\/BOUNDARY\.md/);
+
+  fs.writeFileSync(worker.writeGate, 'go');
+  fs.writeFileSync(worker.release, 'done');
+  assert.equal(await worker.result, 0);
+  assert.equal(worker.end().reason, 'exit');
+  assert.equal(worker.end().scope.state, 'ok');
+  assert.equal(fs.readFileSync(path.join(f.linked, 'tests/widget.test.cjs'), 'utf8'), updatedTest);
+  const memory = openDispatchMemory(f.linked, { readOnly: true });
+  try {
+    const runRow = memory.db.prepare('SELECT allow_globs_json FROM runs WHERE id=?').get(worker.end().id);
+    assert.deepEqual(JSON.parse(runRow.allow_globs_json), ['src/features/sample/widget.css', 'tests/widget.test.cjs']);
+    const changeRow = memory.db.prepare('SELECT id, out_of_scope_count FROM changes WHERE run_id=?').get(worker.end().id);
+    assert.equal(changeRow.out_of_scope_count, 0);
+    const fileRow = memory.db.prepare('SELECT in_scope FROM change_files WHERE change_id=? AND file_path=?')
+      .get(changeRow.id, 'tests/widget.test.cjs');
+    assert.equal(fileRow.in_scope, 1);
+  } finally { memory.close(); }
+});
+
+test('--no-auto-tests disables automatic direct test expansion for runtime and post-run checks', { timeout: 20000 }, async t => {
+  const f = fixture(t, autoTestRepoFiles);
+  const worker = f.start('no-auto', 'src/features/sample/widget.css', [
+    ['tests/widget.test.cjs', 'unauthorized edit\n'],
+  ], f.linked, ['--no-auto-tests']);
+  const started = await worker.started;
+  assert.equal(started.autoAllowedTests, undefined);
+  assert.equal(started.autoTestsSkipped, undefined);
+
+  const live = projectTeam(f.linked).live().find(entry => entry.id === started.id);
+  assert.deepEqual(live.allow, ['src/features/sample/widget.css']);
+  assert.equal(workerRefusal({ cwd: f.linked, readOnly: false, allow: live.allow },
+    { operation: 'edit', paths: ['tests/widget.test.cjs'] }), 'outside_scope');
+  assert.doesNotMatch(worker.brief(), /# Auto-allowed direct tests/);
+
+  fs.writeFileSync(worker.writeGate, 'go');
+  fs.writeFileSync(worker.release, 'done');
+  assert.equal(await worker.result, 0);
+  assert.equal(worker.end().reason, 'scope');
+  assert.match(worker.stdout(), /OUT OF SCOPE: tests\/widget\.test\.cjs/);
+  assert.equal(fs.readFileSync(path.join(f.linked, 'tests/widget.test.cjs'), 'utf8'), autoTestRepoFiles['tests/widget.test.cjs']);
+});
+
+test('auto-allowed tests exclude tests owned by a running peer and report broad_scope skips', { timeout: 20000 }, async t => {
+  const f = fixture(t, autoTestRepoFiles);
+  const peer = f.start('peer-test-owner', 'tests/widget.test.cjs', []);
+  await peer.started;
+  const worker = f.start('css-editor', 'src/features/sample/widget.css', []);
+  const started = await worker.started;
+  assert.equal(started.autoAllowedTests, undefined);
+  assert.equal(started.autoTestsSkipped, undefined);
+  const live = projectTeam(f.linked).live().find(entry => entry.id === started.id);
+  assert.deepEqual(live.allow, ['src/features/sample/widget.css']);
+  fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
+  fs.writeFileSync(peer.writeGate, 'go'); fs.writeFileSync(peer.release, 'done');
+  assert.equal(await worker.result, 0);
+  assert.equal(await peer.result, 0);
+
+  const broad = f.start('broad-editor', 'src/**', []);
+  const broadStarted = await broad.started;
+  assert.equal(broadStarted.autoAllowedTests, undefined);
+  assert.equal(broadStarted.autoTestsSkipped, 'broad_scope');
+  fs.writeFileSync(broad.writeGate, 'go'); fs.writeFileSync(broad.release, 'done');
+  assert.equal(await broad.result, 0);
 });

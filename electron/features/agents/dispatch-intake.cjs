@@ -249,7 +249,7 @@ function createDispatchIntake(deps) {
               const entry = readBoard(files.readFileSync(file, 'utf8'));
               if (entry?.id !== call.key || path.resolve(entry.cwd) !== path.resolve(call.cwd)) return null;
               pid = entry.pid; helperPids.set(call, pid);
-            } catch (error) { return call.done && error.code === 'ENOENT' ? false : null; }
+            } catch (error) { return error.code === 'ENOENT' ? false : null; }
           }
           return AgentCalls.alive(pid);
         },

@@ -30,6 +30,13 @@ async function revision(execFile, cwd, name) {
   return SHA.test(value.trim()) ? value.trim().toLowerCase() : null;
 }
 
+async function isAncestor(execFile, cwd, ancestor, descendant) {
+  try {
+    await git(execFile, cwd, ['merge-base', '--is-ancestor', ancestor, descendant]);
+    return true;
+  } catch { return false; }
+}
+
 function commitsOf(output, branch) {
   const parts = output.split('\0'), commits = [];
   let change, files;
@@ -154,17 +161,23 @@ function runSummary(commit, observed) {
     runs: observed };
 }
 
-// details adds the run summary for the CI watch; callers without it keep the plain write result.
+// details adds the run summary and HEAD supersession state for the CI watch; callers without it keep the plain write result.
 async function syncGitHubCi(db, repoRoot, { sha, limit = 10, details = false, execFile = exec, writer = createMemoryWriter(db) } = {}) {
   if (sha !== undefined && (typeof sha !== 'string' || !SHA.test(sha))) return { available: false, checksAdded: 0, reason: 'invalid_commit' };
   const commit = await revision(execFile, repoRoot, sha || 'HEAD').catch(() => null);
   if (!commit) return { available: false, checksAdded: 0, reason: 'commit_unavailable' };
+  const head = details ? (sha ? await revision(execFile, repoRoot, 'HEAD').catch(() => null) : commit) : undefined;
+  const superseded = details ? Boolean(head && head !== commit && await isAncestor(execFile, repoRoot, commit, head)) : undefined;
+  const detailState = details ? { head, superseded } : {};
   const count = Number.isSafeInteger(limit) ? Math.min(30, Math.max(1, limit)) : 10;
   const gh = args => command(execFile, repoRoot, 'gh', args);
   let runs;
   try { runs = JSON.parse(await gh(['run', 'list', '--commit', commit, '--limit', String(count + 1), '--json', ciFields])); }
-  catch (error) { return { available: false, checksAdded: 0, reason: error.code === 'ENOENT' ? 'gh_unavailable' : 'github_ci_unavailable' }; }
-  if (!Array.isArray(runs)) return { available: false, checksAdded: 0, reason: 'invalid_ci_results' };
+  catch (error) {
+    const reason = error.code === 'ENOENT' ? 'gh_unavailable' : 'github_ci_unavailable';
+    return { available: false, checksAdded: 0, reason, ...(details && { commit, ...detailState }) };
+  }
+  if (!Array.isArray(runs)) return { available: false, checksAdded: 0, reason: 'invalid_ci_results', ...(details && { commit, ...detailState }) };
   const rows = [], observed = [];
   for (const run of runs.slice(0, count)) {
     if (run?.headSha !== commit || !Number.isSafeInteger(run.databaseId) || run.databaseId <= 0) continue;
@@ -179,7 +192,7 @@ async function syncGitHubCi(db, repoRoot, { sha, limit = 10, details = false, ex
       command: workflow, status, ci_run_id: String(run.databaseId), ci_url: url, started_at: dateOf(run.startedAt), finished_at: at,
       summary: [run.conclusion, ...jobs].filter(Boolean).join('\n') });
   }
-  const summary = details ? runSummary(commit, observed) : {};
+  const summary = details ? { ...runSummary(commit, observed), ...detailState } : {};
   return waitForMemoryWrite(db, () => {
     const checksAdded = rows.length ? writer.recordChecks(rows) : 0;
     if (typeof checksAdded !== 'number') return { available: false, checksAdded: 0, reason: checksAdded?.reason || 'memory_write_failed', ...summary };

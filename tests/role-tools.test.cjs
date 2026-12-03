@@ -189,8 +189,22 @@ test('start_role resolves a developer specialty through its enabled base seat', 
   });
   const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
   const started = await tools.start_role({ seat: 'developer/frontend', title: 'Inspect', brief: 'Read the code', readOnly: true });
-  assert.deepEqual(started, { id: 'run-1', seat: 'developer/frontend', title: 'Inspect',
-    started: 'codex model gpt-6.2-sol effort high fast unreported · routing ok · pid 7 session synthetic' });
+  assert.deepEqual(started, {
+    id: 'run-1',
+    seat: 'developer/frontend',
+    title: 'Inspect',
+    started: 'codex model gpt-6.2-sol effort high fast unreported · routing ok · pid 7 session synthetic',
+    routing: {
+      model: 'gpt-6.2-sol',
+      effort: 'high',
+      fast: null,
+      source: 'observed',
+      requested: { model: 'gpt-6.2-sol', effort: 'high', fast: true },
+      effective: null,
+      observed: { model: 'gpt-6.2-sol', effort: 'high', fast: null },
+      verdict: 'ok',
+    },
+  });
 });
 
 test('start_role returns the engine error for a missing working directory', async t => {
@@ -810,7 +824,7 @@ test('the MCP server lists the role tools and answers a call as an error result'
   assert.match(start.description, /never commit, push, or run git reset --hard.*Read-only roles must leave project files untouched/);
   assert.match(start.inputSchema.properties.readOnly.description, /Leave project files untouched.*Claude roles can run commands and tests/);
   assert.deepEqual(replies[1].result.tools.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name),
-    ['roles_status', 'wait_roles', 'role_result', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result']);
+    ['suggest_scope', 'roles_status', 'wait_roles', 'role_result', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result']);
   assert.equal(replies[2].result.isError, true);
   assert.match(replies[2].result.content[0].text, /Conductor mode is off/);
   assert.equal(replies[3].error.code, -32601);
@@ -894,4 +908,198 @@ test('watch_ci resolves the commit and makes one lead control request; SSH, nati
   const synced = await syncing.sync_ci({});
   assert.deepEqual([synced.running, synced.checksAdded], [1, 0]);
   assert.match(synced.advice, /call watch_ci and end your turn/);
+});
+
+test('suggest_scope returns boundaries, direct tests, live conflicts and optional memory fallback while start_role still requires allow', async t => {
+  const { env, folder } = session(t, 'conductor');
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(path.join(repo, 'electron/features/payout'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'electron/features/payout/BOUNDARY.md'), [
+    '# Boundary: Payout worker', '', 'Schedules bank payout batches and retries.', '',
+    '## Owns', '- `electron/features/payout/**`', '',
+    '## Interface', '- `runPayoutBatch` (`electron/features/payout/worker.cjs`) — runs payout queue', '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(repo, 'electron/features/payout/worker.cjs'), 'module.exports = { runPayoutBatch: () => true };\n');
+  fs.writeFileSync(path.join(repo, 'electron/features/payout/shared.cjs'), 'module.exports = {};\n');
+  fs.writeFileSync(path.join(repo, 'tests/payout.test.cjs'), "require('../electron/features/payout/worker.cjs');\n");
+  fs.writeFileSync(path.join(repo, 'tests/payout-peer.test.cjs'), "require('../electron/features/payout/worker.cjs');\n");
+  const git = gitFixture(repo);
+  git(['add', '--', 'electron', 'tests']);
+  git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '--no-gpg-sign', '-m', 'add payout']);
+
+  const { projectTeam } = require('../electron/features/team/team.cjs');
+  const team = projectTeam(repo, true);
+  team.register({ title: 'Peer payout work', role: 'exec', agent: 'codex', model: 'gpt-6.2-sol', cwd: repo,
+    allow: ['electron/features/payout/worker.cjs', 'tests/payout-peer.test.cjs'] }, 'peer-run-1');
+  t.after(() => team.release('peer-run-1'));
+
+  let memoryOpened = 0;
+  const openMemory = () => {
+    memoryOpened++;
+    return {
+      available: true,
+      reader: { search: () => ({ items: [{ paths: ['electron/features/payout/shared.cjs'] }] }) },
+      close() {},
+    };
+  };
+  const fake = engine(() => startEvent('run-1'));
+  const { tools } = createRoleTools({ env, cwd: repo, engine: fake.run, openMemory });
+
+  const suggested = await tools.suggest_scope({ title: 'Fix runPayoutBatch retries', seat: 'backend', files: ['electron/features/payout/worker.cjs'] });
+  assert.deepEqual(suggested.allow, ['electron/features/payout/worker.cjs']);
+  assert.deepEqual(suggested.directTests, ['tests/payout.test.cjs']);
+  assert.equal(suggested.modules[0].boundary, 'electron/features/payout/BOUNDARY.md');
+  assert.equal(suggested.conflicts.length, 1);
+  assert.equal(suggested.conflicts[0].runId, 'peer-run-1');
+  assert.deepEqual(suggested.conflicts[0].paths, ['electron/features/payout/worker.cjs']);
+  assert.equal(suggested.confidence, 'high');
+  assert.equal(typeof suggested.advice, 'string');
+  assert.ok(memoryOpened >= 1);
+
+  const fallback = await tools.suggest_scope({ title: 'Unrelated mysterious symptom' });
+  assert.deepEqual(fallback.allow, ['electron/features/payout/shared.cjs']);
+  assert.equal(fallback.confidence, 'medium');
+
+  const remote = createRoleTools({ env, cwd: repo, engine: fake.run, ssh: true, openMemory: () => assert.fail('SSH must not open local memory') }).tools;
+  const remoteResult = await remote.suggest_scope({ title: 'Unrelated mysterious symptom' });
+  assert.deepEqual(remoteResult.allow, []);
+
+  await assert.rejects(tools.suggest_scope({ title: '   ' }), /Invalid suggest_scope arguments/);
+  await assert.rejects(tools.suggest_scope({ title: 'Ok', extra: 1 }), /Invalid suggest_scope arguments/);
+  await assert.rejects(tools.start_role({ seat: 'developer', title: 'Fix payout', brief: 'Fix it' }), /needs allow/);
+});
+
+test('start_role forwards autoAllowTests to --no-auto-tests and surfaces auto test fields in receipt', async t => {
+  const { env, folder } = session(t, 'conductor');
+  let eventExtra = {};
+  const fake = engine(args => startEvent('run-1', args[0], { model: 'gpt-6.2-sol', effort: 'high', fast: true, ...eventExtra }));
+  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+  const schema = TOOLS.find(tool => tool.name === 'start_role').inputSchema.properties;
+  assert.equal(schema.autoAllowTests.type, 'boolean');
+
+  await assert.rejects(tools.start_role({ seat: 'developer', title: 'Build', brief: 'Work', allow: ['src/a.js'], autoAllowTests: 'no' }),
+    /autoAllowTests must be a boolean/);
+  assert.equal(fake.calls.length, 0);
+
+  eventExtra = { autoAllowedTests: ['tests/a.test.cjs'] };
+  const enabled = await tools.start_role({ seat: 'developer', title: 'Build', brief: 'Work', allow: ['src/a.js'] });
+  assert.ok(!fake.calls.at(-1).includes('--no-auto-tests'));
+  assert.deepEqual(enabled.autoAllowedTests, ['tests/a.test.cjs']);
+  assert.equal(enabled.autoTestsSkipped, undefined);
+
+  eventExtra = { autoTestsSkipped: 'broad_scope' };
+  const disabled = await tools.start_role({ seat: 'developer', title: 'Build', brief: 'Work', allow: ['src/**'], autoAllowTests: false });
+  assert.ok(fake.calls.at(-1).includes('--no-auto-tests'));
+  assert.equal(argumentsOf(fake.calls.at(-1), env).noAutoTests, true);
+  assert.equal(disabled.autoAllowedTests, undefined);
+  assert.equal(disabled.autoTestsSkipped, 'broad_scope');
+});
+
+test('start_role returns structured routing details and roles_status updates source from configured to observed', async t => {
+  const { env, folder } = session(t, 'conductor', {
+    developer: { model: 'gpt-6.2-sol', effort: 'high', fast: true },
+    reviewer: { model: 'sonnet', effort: 'medium' },
+  });
+  let observedUpdate = null;
+  let nextStart;
+  const fake = engine((args, onTiming) => {
+    if (args.includes('--detach')) return nextStart();
+    if (observedUpdate) onTiming({ id: 'run-cfg', routing: observedUpdate });
+    return runningEvent('run-cfg');
+  });
+  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+
+  nextStart = () => startEvent('run-cfg', 'codex', {
+    model: 'unreported',
+    effort: null,
+    fast: null,
+    modelSource: 'configured',
+    effective: { model: 'gpt-6.2-sol', effort: 'high', fast: true },
+    routing: { verdict: 'unverified', unverified: ['model', 'effort', 'fast'], fallback: false },
+  });
+  const configured = await tools.start_role({ seat: 'developer', title: 'Build', brief: 'Work', allow: ['src/a.js'] });
+  assert.deepEqual(configured.routing, {
+    model: 'gpt-6.2-sol',
+    effort: 'high',
+    fast: true,
+    source: 'configured',
+    requested: { model: 'gpt-6.2-sol', effort: 'high', fast: true },
+    effective: { model: 'gpt-6.2-sol', effort: 'high', fast: true },
+    observed: null,
+    verdict: 'unverified',
+  });
+
+  const beforeReply = (await tools.roles_status()).roles.find(role => role.id === 'run-cfg');
+  assert.equal(beforeReply.routing.source, 'configured');
+  assert.equal(beforeReply.routing.observed, null);
+
+  observedUpdate = { model: 'gpt-6.2-sol', effort: 'high', fast: true, verdict: 'ok' };
+  const afterReply = (await tools.roles_status()).roles.find(role => role.id === 'run-cfg');
+  assert.deepEqual(afterReply.routing, {
+    model: 'gpt-6.2-sol',
+    effort: 'high',
+    fast: true,
+    source: 'observed',
+    requested: { model: 'gpt-6.2-sol', effort: 'high', fast: true },
+    effective: { model: 'gpt-6.2-sol', effort: 'high', fast: true },
+    observed: { model: 'gpt-6.2-sol', effort: 'high', fast: true },
+    verdict: 'ok',
+  });
+
+  nextStart = () => startEvent('run-pending', 'claude', {
+    model: 'unreported',
+    effort: 'medium',
+    fast: null,
+    routing: { verdict: 'unverified', unverified: ['model', 'fast'], fallback: false },
+  });
+  const pending = await tools.start_role({ seat: 'reviewer', title: 'Review', brief: 'Inspect', readOnly: true });
+  assert.deepEqual(pending.routing, {
+    model: null,
+    effort: 'medium',
+    fast: null,
+    source: 'pending',
+    requested: { model: 'sonnet', effort: 'medium', fast: false },
+    effective: null,
+    observed: null,
+    verdict: 'unverified',
+  });
+});
+
+test('stop_role passes reason lead into the stop command and queues a lead stop control message', async t => {
+  const { env, folder } = session(t, 'conductor');
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  gitFixture(repo);
+  const { projectTeam } = require('../electron/features/team/team.cjs');
+  const { RunInbox } = require('../electron/features/team/inbox.cjs');
+  const team = projectTeam(repo, true);
+  const runUuid = '11111111-1111-4111-8111-111111111111';
+  team.register({ title: 'Stoppable', role: 'exec', agent: 'codex', model: 'gpt-6.2-sol', cwd: repo, allow: ['source'] }, runUuid);
+  const inbox = new RunInbox(team, runUuid);
+  await inbox.open();
+  t.after(() => team.release(runUuid));
+
+  let stopped = false;
+  const fake = engine(async (args, onTiming, context) => {
+    if (args.includes('--detach')) return startEvent(runUuid, 'codex');
+    if (args[0] === 'stop') {
+      stopped = true;
+      await run(args, { env: {}, onEvent: context.onEvent });
+      return [];
+    }
+    return stopped ? endEvent(runUuid, 'killed', { stoppedBy: 'lead' }) : runningEvent(runUuid);
+  });
+  const { tools } = createRoleTools({ env, cwd: repo, engine: fake.run });
+  await tools.start_role({ seat: 'developer', title: 'Stoppable', brief: 'Work', allow: ['source'] });
+  const stopReceipt = await tools.stop_role({ id: runUuid });
+
+  const stopCall = fake.calls.find(args => args[0] === 'stop');
+  assert.deepEqual(stopCall, ['stop', runUuid, '--reason', 'lead', '--cwd', repo]);
+  assert.equal(stopReceipt.reason, 'killed');
+  assert.equal(stopReceipt.stoppedBy, 'lead');
+  const controls = await inbox.take(false);
+  assert.equal(controls.length, 1);
+  assert.equal(controls[0].type, 'stop');
+  assert.equal(controls[0].reason, 'lead');
 });

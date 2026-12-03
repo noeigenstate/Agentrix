@@ -45,7 +45,7 @@ function useMemberWindow(projectId: string, terminalIds: string) {
   return { request, close };
 }
 
-// Conductor mode: the team's member directory (the group chat, every member, the folded lists and 团队与模型). A single model keeps the detailed
+// Conductor mode: the team's member directory (every member, the folded lists and 团队与模型). A single model keeps the detailed
 // Orchestrator block and its sub-agents by model. The lead follows the selected terminal; worker and background rows span the whole project.
 // previewOpen and onShowRoom come from the app: whether a file preview covers the room, and closing it (with the unsaved-edits question).
 export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRoomAlways, children }: {

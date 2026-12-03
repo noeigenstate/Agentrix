@@ -121,6 +121,15 @@ export function shortPath(path: string, max = 32) {
 const CODE = /^[a-z][a-z0-9_.-]*$/i;
 export const reasonWords = (reason: string | null | undefined) => (!reason ? null : REASON_WORDS[reason] ? t(REASON_WORDS[reason]) : CODE.test(reason) ? null : t(reason));
 
+// Why a session was cut off without the owner's stop, by the code its provider's connection gave; any other reason as reasonWords tells it.
+const CUT_OFF_WORDS: Record<string, string> = {
+  process_exited: '{name} 的后台程序意外退出了。', process_failed: '{name} 的后台程序意外退出了。',
+  disconnected: '和 {name} 的连接断开了。', write_failed: '和 {name} 的连接断开了。', invalid_response: '和 {name} 的连接断开了。',
+  rpc_timeout: '{name} 很久没有回应，连接已断开。', input_delivery_unknown: '发消息时连接断开了，不确定 {name} 有没有收到。',
+};
+export const cutOffWords = (reason: string | null | undefined, name: string) =>
+  (reason && CUT_OFF_WORDS[reason] ? t(CUT_OFF_WORDS[reason], { name }) : reasonWords(reason) ?? t('和 {name} 的连接意外断开了。', { name }));
+
 export const routeWord = (route: string | null | undefined) => (route === 'api' ? 'API' : route === 'terminal' ? t('终端') : route === 'native' ? t('原生模式') : route === 'subscription' ? t('订阅') : t('未知'));
 
 export const isCrossCliSwitch = (state: SwitchState | null | undefined): state is SwitchState & { fromAgent: NativeAgent; toAgent: NativeAgent } =>

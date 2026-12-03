@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone } from '@phosphor-icons/react';
-import type { AgentsState, Project, Result, RolePermissionsNotice, Settings } from '../../shared/types';
+import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, Terminal, UsersThree } from '@phosphor-icons/react';
+import type { AgentCall, AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice, Settings } from '../../shared/types';
 import { nativeTells, useNativeValue } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
 import { terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
@@ -8,6 +8,8 @@ import { setActiveTerminal, useActiveTerminal } from '../terminal/active-termina
 import { ActivityPane } from '../agents/ActivityPane';
 import { SubagentChip } from '../agents/SubagentChip';
 import { BackgroundBadge } from '../agents/BackgroundBadge';
+import { validCliState } from '../agents/agent-screen-state.ts';
+import { routingRoleName } from '../../shared/routing-command.ts';
 import { brandIconOf } from '../agents/AgentBrandIcon.ts';
 import { toggleDictation, useVoice } from '../voice/voice-input';
 import { t } from '../../shared/i18n';
@@ -22,10 +24,38 @@ import { IconButton } from '../../shared/IconButton';
 import { relativeTime, relativeTimeChange } from '../../shared/time';
 
 
-function statusText(project: Project) {
+// Who keeps a working project busy, for the card's corner: the Orchestrator while any terminal is in its own round, else the roles still at work,
+// else background commands alone. A working state with none of them stays the Orchestrator's: the card never declares a round finished itself.
+type CallItem = AgentCall['items'][number];
+export type WorkingBy = { by: 'lead' } | { by: 'roles'; items: CallItem[] } | { by: 'background' };
+const ROLE_AT_WORK: ReadonlySet<string> = new Set(['starting', 'preparing', 'running', 'reviewing']);
+function leadWorking(terminal: ProjectTerminal) {
+  if (!terminal.cliActive) return false;
+  // The host's signal decides, as it does for the Agent tab's Orchestrator row; without one, the Orchestrator's own round as main published it.
+  const signal = validCliState(terminal);
+  if (signal && !signal.screenIdle) return signal.state !== 'idle';
+  return (terminal.mainTurn?.state ?? terminal.codexActivity) === 'working';
+}
+export function workingBy(terminals: readonly ProjectTerminal[]): WorkingBy {
+  if (terminals.some(leadWorking)) return { by: 'lead' };
+  const items = terminals.flatMap(terminal => (terminal.agentUsage?.calls ?? []).flatMap(call => call.items.filter(item => !item.hidden && ROLE_AT_WORK.has(item.state))));
+  if (items.length) return { by: 'roles', items };
+  // The same running background commands the header's background badge counts.
+  const background = terminals.some(terminal => (terminal.agentUsage as { background?: { state: string }[] } | null | undefined)?.background?.some(task => task.state === 'running'));
+  return background ? { by: 'background' } : { by: 'lead' };
+}
+function workingText(working: WorkingBy) {
+  if (working.by === 'lead') return t('正在处理');
+  if (working.by === 'background') return t('后台处理中');
+  // One role is named by its seat; a role without a recorded seat name, or several, are counted.
+  const seat = working.items.length === 1 ? working.items[0].seatName : undefined;
+  return seat ? t('{seat}处理中', { seat: routingRoleName(seat, t) }) : t('{count} 个角色处理中', { count: working.items.length });
+}
+
+function statusText(project: Project, working: WorkingBy | null) {
   // An agent's message that calls the owner (@主人) and has no answer yet comes first: it is what the project waits on.
   if (project.awaitingDecision) return t('需要你决定');
-  if (project.cliActive && project.codexActivity === 'working') return t('正在处理');
+  if (working) return workingText(working);
   if (project.unread) return t('等待你查看');
   if (project.error) return t('需要检查');
   if (project.status === 'codex') return project.codexActivity === 'complete' ? t('本轮已完成') : project.codexActivity === 'interrupted'
@@ -106,9 +136,11 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
   const signalKey = `${working ? 'working' : 'rest'}:${project.lastCompletedAt}`;
   const decision = project.awaitingDecision ?? null;
   const badgeClass = `status-badge ${decision ? 'is-decide' : working ? 'is-working' : roundComplete ? 'is-complete' : project.unread ? 'is-review' : project.error ? 'is-error' : ''}`;
-  const status = statusText(project);
-  const Brand = project.cliActive && project.agent ? brandIconOf(project.agent) : null;
-  const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={14} />}<span>{status}</span></>;
+  const by = working ? workingBy(project.terminals) : null;
+  const status = statusText(project, by);
+  // Roles or background commands at work are not the Orchestrator's: a neutral mark stands in for its brand there.
+  const Brand = by?.by === 'roles' ? UsersThree : by?.by === 'background' ? Terminal : project.cliActive && project.agent ? brandIconOf(project.agent) : null;
+  const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={14} aria-hidden="true" />}<span>{status}</span></>;
   // 需要你决定 is the way to the message: it expands a small card (an explicit action, as the header is), picks the pane it is in and goes to it.
   const showDecision = () => {
     if (!decision) return;

@@ -1,5 +1,5 @@
 // A native session's conversation, folded from the events the main process publishes (contract §1). Pure: the same events give the same
-// model, and a replayed or repeated event changes nothing. Nothing is invented — a field the events do not carry stays null.
+// model, and a replayed or repeated event changes nothing. Nothing is invented �?a field the events do not carry stays null.
 //
 // The payload fields read here (the contract fixes the envelope and the event types, not these; native-words.ts reads the item content):
 //   item.upsert  kind, status, content (content.discarded: a stream a newer message replaced; content.internal: main's own message, no entry)     item.delta  channel (text|output|plan; a reasoning summary is no part of the model), text
@@ -9,7 +9,8 @@
 //   error  code, message, willRetry     switch.updated  a SwitchState (the whole payload)     limits.updated  providerStatus, notice { code, message, resetsAtMs }
 //   context.compacting  active     context.compacted  trigger, preTokens, postTokens     item.dropped  bytes  (the last two become a line of the conversation: native-notices.ts)
 //   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under), reason ('fast_unsupported':
-//                    fast was asked for and Codex runs the normal tier instead)
+//                    fast was asked for and Codex runs the normal tier instead; 'model_fallback': a resumed conversation's saved model or thinking level is
+//                    gone and it keeps its own, told by main's sentence in notice)
 // turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs).
 // usage.updated is not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
 // the provider's own notice that a limit was reached is kept, to be said in the conversation.
@@ -30,6 +31,8 @@ export type NativeRequest = { id: string; kind: string; blocking: boolean; title
 export type NativeModel = {
   identity: { runtimeSessionId: string; epoch: string; provider: AgentProvider; transport: string } | null;
   lastSequence: number | null; refused: string[];
+  // The provider's own number for the conversation (the envelope's providerSessionId, the newest one given): what a reconnection resumes.
+  conversation: string | null;
   session: { state: string; reason: string | null } | null;
   turn: { running: boolean; status: string | null; error: string | null; end: TurnEnd | null };
   order: string[]; items: Record<string, NativeItem>; requests: NativeRequest[]; receipts: Record<string, string>;
@@ -43,18 +46,21 @@ export type NativeModel = {
   compacting: boolean;
   // The model routing last said speaks (null until it says), which the items begun after it keep.
   model: string | null;
-  // The sequence of the last live notice that fast was asked for and the session runs without it (null until one): the view tells it once per sequence.
-  fastFallback: number | null;
+  // The last notice that routing runs other than asked (null until one): the view tells it once per sequence. A live one of either kind; a replayed
+  // one only as main's fallback sentence while it is still the latest routing state with no turn after it (a snapshot taken right after a resume).
+  routingNotice: RoutingNotice | null;
   // The session's earlier events main keeps out of the snapshot's tail: whether there are any, the cursor that asks for the page before, and that ask.
   history: NativeHistory;
 };
+// Fast asked for and the normal tier in effect (the view's own words), or a resumed conversation's saved model or thinking level gone (main's sentence).
+export type RoutingNotice = { sequence: number } & ({ reason: 'fast_unsupported' } | { reason: 'model_fallback'; text: string });
 export type NativeHistory = { hasEarlier: boolean; cursor: string | null; loading: boolean; error: string | null };
 const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: false, error: null };
 
 export const emptyModel = (): NativeModel => ({
-  identity: null, lastSequence: null, refused: [], session: null, turn: { running: false, status: null, error: null, end: null },
+  identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null },
   order: [], items: {}, requests: [], receipts: {}, path: null, error: null,
-  limits: null, switchState: null, compacting: false, model: null, fastFallback: null, history: NO_HISTORY,
+  limits: null, switchState: null, compacting: false, model: null, routingNotice: null, history: NO_HISTORY,
 });
 
 const SEND_STATES = new Set(['starting', 'idle', 'running', 'waiting']);
@@ -114,6 +120,13 @@ function note(draft: NativeModel, event: AgentEvent, kind: string, content: Payl
   draft.items[id] = { id, kind, status: 'completed', content, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, model: draft.model, deltas: { text: '', output: '', plan: '' } };
 }
 
+// What a routing update tells the owner. A model fallback without main's sentence says nothing.
+function routingNotice(sequence: number, payload: Payload): RoutingNotice | null {
+  if (payload.reason === 'fast_unsupported') return { sequence, reason: 'fast_unsupported' };
+  const notice = text(payload.notice);
+  return payload.reason === 'model_fallback' && notice?.trim() ? { sequence, reason: 'model_fallback', text: notice.trim() } : null;
+}
+
 function handle(draft: NativeModel, event: AgentEvent) {
   const payload = object(event.payload);
   switch (event.type) {
@@ -123,7 +136,11 @@ function handle(draft: NativeModel, event: AgentEvent) {
       if (OVER_STATES.has(state)) { draft.requests = []; draft.compacting = false; }
       break;
     }
-    case 'turn.started': draft.turn = { running: true, status: null, error: null, end: null }; draft.error = null; break;
+    case 'turn.started':
+      draft.turn = { running: true, status: null, error: null, end: null }; draft.error = null;
+      // Main's fallback sentence is about the resume; once a turn begins it is no longer news (main's next routing state drops it too).
+      if (draft.routingNotice?.reason === 'model_fallback') draft.routingNotice = null;
+      break;
     case 'turn.completed': draft.turn = { running: false, status: text(payload.status), error: text(payload.error), end: endOf(payload) }; draft.compacting = false; break;
     case 'item.upsert': upsert(draft, event, payload); break;
     case 'item.delta': delta(draft, event, payload); break;
@@ -147,11 +164,15 @@ function handle(draft: NativeModel, event: AgentEvent) {
       break;
     }
     // The same reading as the usage meter's (electron/features/native-session/agent-usage.cjs): what was observed, else what is in effect.
-    case 'routing.updated':
+    case 'routing.updated': {
       draft.model = text(object(payload.observed).model) ?? text(object(payload.effective).model) ?? draft.model;
-      // A replayed fallback is old news: it is not told again.
-      if (payload.reason === 'fast_unsupported' && !event.replay) draft.fastFallback = event.sequence;
+      // A resume's snapshot replays every event, the fallback main just told included: replayed, only that sentence counts, and only while it is the
+      // latest routing state. Fast running the normal tier is told live only. A later state without the sentence ends a fallback, never a fast notice.
+      const told = routingNotice(event.sequence, payload);
+      if (told && (!event.replay || told.reason === 'model_fallback')) draft.routingNotice = told;
+      else if (draft.routingNotice?.reason === 'model_fallback') draft.routingNotice = null;
       break;
+    }
     case 'context.compacting': draft.compacting = payload.active === true && !event.replay; break;
     case 'context.compacted':
       draft.compacting = false;
@@ -178,6 +199,7 @@ export function applyEvents(model: NativeModel, events: AgentEvent[], strict = t
     if (draft.lastSequence !== null && event.sequence <= draft.lastSequence) continue;
     if (strict && draft.lastSequence !== null && event.sequence > draft.lastSequence + 1) { resync = true; break; }
     draft.lastSequence = event.sequence;
+    if (event.providerSessionId) draft.conversation = event.providerSessionId;
     handle(draft, event);
   }
   return { model: draft, resync };
@@ -216,4 +238,6 @@ export function keepEarlier(known: NativeModel, fresh: NativeModel): NativeModel
 
 export const canSend = (model: NativeModel) => !!model.session && SEND_STATES.has(model.session.state);
 export const isOver = (model: NativeModel) => !!model.session && OVER_STATES.has(model.session.state);
+// Cut off while it ran, not stopped by the owner nor failed to start: its process exited or the connection broke. The provider still holds the conversation.
+export const isCutOff = (model: NativeModel) => model.session?.state === 'disconnected';
 export const isWorking = (model: NativeModel) => model.turn.running || model.session?.state === 'running' || model.session?.state === 'stopping';

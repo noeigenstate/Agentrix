@@ -14,12 +14,12 @@ const empty = { ...running, total: 0, running: 0 };
 
 // A fake clock: timers fire only when a test advances to them, so delays and unref are observable.
 function harness(answer = () => running) {
-  let at = 0, next = 0, active = 0;
-  const timers = new Map(), calls = [], wakes = [];
+  let at = 0, next = 0;
+  const timers = new Map(), calls = [], wakes = [], activeBySha = new Map(), pending = new Set();
   // The latest poll's reply, and whether the test holds it open. The watch awaited the reply before settle does,
   // so settle resumes only after the watch has handled the answer.
-  let last = Promise.resolve(), held = false;
-  const settle = () => last.then(() => {}, () => {});
+  let held = false;
+  const settle = () => Promise.allSettled([...pending]);
   const watch = createCiWatch({
     now: () => at,
     setTimeout(fn, ms) {
@@ -30,12 +30,18 @@ function harness(answer = () => running) {
     clearTimeout: timer => timers.delete(timer?.id),
     syncCi(request) {
       calls.push(request);
-      active++;
-      assert.equal(active, 1, 'polls never overlap');
+      const key = request.sha ?? '';
+      const count = (activeBySha.get(key) ?? 0) + 1;
+      activeBySha.set(key, count);
+      assert.equal(count, 1, 'polls never overlap for a commit');
       const value = answer(request, calls.length);
       held = typeof value?.then === 'function';
-      last = Promise.resolve(value).finally(() => { active--; });
-      return last;
+      const task = Promise.resolve(value).finally(() => {
+        activeBySha.set(key, activeBySha.get(key) - 1);
+        pending.delete(task);
+      });
+      pending.add(task);
+      return task;
     },
     wakeLead: (terminalId, owner, notice) => { wakes.push({ terminalId, owner, notice }); },
   });
@@ -64,9 +70,9 @@ test('deduplicates by terminal and commit, caps at three per pane, and skips tim
   assert.equal(h.calls.length, 1, 'a known full commit answers without another gh call');
   assert.deepEqual(h.calls[0], { project, cwd, sha: sha('a'), limit: 10, details: true });
 
-  await h.start('pane-1', sha('b'));
-  await h.start('pane-1', sha('c'));
-  const capped = await h.start('pane-1', sha('d'));
+  await h.start('pane-1', sha('b'), { cwd: '/repo-2' });
+  await h.start('pane-1', sha('c'), { cwd: '/repo-3' });
+  const capped = await h.start('pane-1', sha('d'), { cwd: '/repo-4' });
   assert.equal(capped.reason, 'ci_watch_limit_reached');
   assert.equal(capped.active.length, 3);
   assert.equal((await h.start('pane-2', sha('d'))).state, 'watching', 'the cap is per pane');
@@ -127,14 +133,14 @@ test('cancel, terminal close, project close, and dispose clear timers and never 
   let release;
   const h = harness((request, call) => call === 5 ? new Promise(resolve => { release = resolve; }) : running);
   const first = await h.start('pane-1', sha('a'));
-  await h.start('pane-1', sha('b'));
+  await h.start('pane-1', sha('b'), { cwd: '/repo-b' });
   await h.start('pane-2', sha('c'));
   assert.deepEqual(h.watch.cancel({ terminalId: 'pane-1', watchId: first.watchId }).cancelled, [{ watchId: first.watchId, commit: sha('a') }]);
   assert.equal(h.watch.cancel({ terminalId: 'pane-1', commitSha: 'bbbbbbb' }).count, 1, 'a short commit prefix cancels');
   assert.equal(h.watch.cancel({ terminalId: 'pane-1' }).count, 0, 'another pane keeps its watch');
   assert.equal(h.timers.size, 1);
 
-  await h.start('pane-2', sha('d'));
+  await h.start('pane-2', sha('d'), { cwd: '/repo-d' });
   await h.advance();
   assert.ok(release, 'one poll is in flight');
   assert.equal(h.watch.cancelTerminal('pane-2'), 2);
@@ -150,4 +156,64 @@ test('cancel, terminal close, project close, and dispose clear timers and never 
   assert.equal(h.timers.size, 0);
   assert.deepEqual(await h.start('pane-3', sha('a')), { available: false, reason: 'ci_watch_disposed' });
   assert.deepEqual(h.wakes, []);
+});
+
+test('superseded commits clear silently without waking the lead and newer commits replace older watches in the same directory', async () => {
+  const stale = harness((request, call) => {
+    if (request.sha === sha('a')) return { ...done, commit: sha('a'), head: sha('b'), superseded: true };
+    if (request.sha === sha('c') && call === 2) return { ...running, commit: sha('c'), superseded: false };
+    if (request.sha === sha('c')) return { ...done, commit: sha('c'), head: sha('d'), superseded: true };
+    return { ...running, commit: request.sha };
+  });
+  const initialStale = await stale.start('pane-1', sha('a'));
+  assert.deepEqual(initialStale, { available: true, commit: sha('a'), state: 'superseded', alreadyFinished: true, head: sha('b') });
+  assert.equal(stale.timers.size, 0);
+  assert.deepEqual(stale.watch.list(), []);
+  assert.deepEqual(stale.wakes, []);
+
+  await stale.start('pane-1', sha('c'));
+  assert.equal(stale.watch.list('pane-1').length, 1);
+  await stale.advance();
+  assert.equal(stale.timers.size, 0, 'superseded tick clears its timer and stops polling');
+  assert.deepEqual(stale.watch.list('pane-1'), []);
+  assert.deepEqual(stale.wakes, [], 'superseded finished/failed commit never wakes the lead');
+
+  // When superseded is omitted (field absent) or false, normal completion still wakes the lead once.
+  const current = harness((request, call) => call === 1 ? { ...running, commit: sha('e') } : { ...done, commit: sha('e'), superseded: false });
+  await current.start('pane-1', sha('e'));
+  await current.advance();
+  assert.equal(current.wakes.length, 1);
+  assert.match(current.wakes[0].notice.text, /^\[Agentrix\] CI watch eeeeeee completed:/);
+
+  // Starting a new commit in the same terminal and directory cancels the older watch even with an in-flight poll or at the per-pane cap.
+  let releaseOld;
+  const replace = harness((request, call) => {
+    if (request.sha === sha('1') && call === 5) return new Promise(resolve => { releaseOld = resolve; });
+    return { ...running, commit: request.sha };
+  });
+  await replace.start('pane-1', sha('1'), { cwd: '/repo-1' });
+  await replace.start('pane-1', sha('2'), { cwd: '/repo-2' });
+  await replace.start('pane-1', sha('3'), { cwd: '/repo-3' });
+  await replace.start('pane-2', sha('4'), { cwd: '/repo-1' });
+  await replace.advance();
+  assert.ok(releaseOld, 'old commit poll is in flight');
+
+  const newer = await replace.start('pane-1', sha('5'), { cwd: '/repo-1/' });
+  assert.equal(newer.state, 'watching');
+  assert.deepEqual(replace.watch.list('pane-1').map(item => item.commit).sort(), [sha('2'), sha('3'), sha('5')]);
+  assert.deepEqual(replace.watch.list('pane-2').map(item => item.commit), [sha('4')], 'other panes in the same directory stay active');
+
+  releaseOld({ ...done, commit: sha('1') });
+  await replace.settle();
+  assert.deepEqual(replace.wakes, [], 'cancelled older watch never wakes the lead when its in-flight poll returns');
+
+  // Re-checking an active commit without a full SHA also clears it silently when superseded.
+  let turn = 0;
+  const recheck = harness(() => (++turn === 1 ? { ...running, commit: sha('9') } : { ...done, commit: sha('9'), superseded: true }));
+  await recheck.start('pane-1', sha('9'));
+  const superseded = await recheck.start('pane-1', undefined);
+  assert.deepEqual(superseded, { available: true, commit: sha('9'), state: 'superseded', alreadyFinished: true });
+  assert.equal(recheck.timers.size, 0);
+  assert.deepEqual(recheck.watch.list(), []);
+  assert.deepEqual(recheck.wakes, []);
 });

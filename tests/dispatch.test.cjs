@@ -11,7 +11,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { createHash, randomUUID } = require('node:crypto');
 const { argumentsOf, commandOf, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput, runDetached, waitDetached,
-  dispatchCompanions, RATE_INTERVAL } = require('../integration/dispatch.cjs');
+  dispatchCompanions, runtimeFiles, renderDispatchStart, RATE_INTERVAL } = require('../integration/dispatch.cjs');
 const { renderDispatchLine } = require('../integration/dispatch.cjs');
 const { DetachedRuns, DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
 const { createRoleArtifacts, createRoleResultTools, sweepRoleArtifacts, RETENTION } = require('../integration/role-artifacts.cjs');
@@ -425,7 +425,7 @@ test('reported mismatches and missing settings never borrow the declaration', as
   assert.deepEqual(f.events[0].declared, { model: 'gpt-6.1-sol', effort: 'max', fast: true });
   const missing = await fixture(t, [codex[0], { rollout: rollout[0] }, { rollout: { type: 'turn_context', payload: {} } }]);
   const unreported = await missing.finished;
-  assert.match(unreported.stdout, /model unreported effort unreported fast unreported · routing unverified \(model, effort, fast\)/);
+  assert.match(unreported.stdout, /model gpt-6\.1-sol \(requested, awaiting first reply\) effort unreported fast unreported · routing unverified \(model, effort, fast\)/);
   assert.equal(missing.events[0].model, 'unreported'); assert.equal(missing.events[0].effort, null);
   assert.equal(missing.events[0].fast, null); assert.equal(missing.events[0].declared, undefined);
   assert.match(unreported.stdout, /token\/s unreported/);
@@ -461,13 +461,13 @@ test('an unreported model leaves routing unverified unless a reported value mism
   delete settings.model; delete turn.model; delete turn.collaboration_mode.settings.model;
   const missing = await fixture(t, [codex[0], ...noModel.map(record => ({ rollout: record }))]);
   const missingResult = await missing.finished;
-  assert.match(missingResult.stdout, /model unreported effort max fast on · routing unverified \(model\)/);
+  assert.match(missingResult.stdout, /model gpt-6\.1-sol \(requested, awaiting first reply\) effort max fast on · routing unverified \(model\)/);
   assert.equal(missing.events[0].model, 'unreported'); assert.equal(missing.events[0].declared, undefined);
 
   settings.reasoning_effort = 'high'; turn.effort = 'high'; turn.collaboration_mode.settings.reasoning_effort = 'high';
   const mixed = await fixture(t, [codex[0], ...noModel.map(record => ({ rollout: record }))]);
   const mixedResult = await mixed.finished;
-  assert.match(mixedResult.stdout, /model unreported effort high fast on · routing MISMATCH \(declared gpt-6\.1-sol max fast on\) \(model unverified\)/);
+  assert.match(mixedResult.stdout, /model gpt-6\.1-sol \(requested, awaiting first reply\) effort high fast on · routing MISMATCH \(declared gpt-6\.1-sol max fast on\) \(model unverified\)/);
   assert.deepEqual(mixed.events[0].declared, { model: 'gpt-6.1-sol', effort: 'max', fast: true });
 });
 
@@ -479,7 +479,7 @@ test('a model app-server reports after the start reaches the called-models row a
   // The turn starts before its session file names the model (as the owner's beta.2 run did): the start goes out without one.
   const afterStart = [{ turnStarted: true }, { waitForStart: true }];
   const late = await fixture(t, [...afterStart, ...rollout.map(record => ({ rollout: record }))]);
-  assert.match((await late.finished).stdout, /started [\w-]+ codex model unreported /);
+  assert.match((await late.finished).stdout, /started [\w-]+ codex model gpt-6\.1-sol \(requested, awaiting first reply\) /);
   const [start, ...rest] = late.events, routes = rest.filter(event => event.type === 'dispatch-routing');
   assert.equal(start.model, 'unreported'); assert.equal(start.requestedModel, 'gpt-6.1-sol');
   assert.ok(routes.length > 0, 'the model the session file names afterwards is sent on while the worker runs');
@@ -560,7 +560,7 @@ test('Claude reports the launched effort while verifying model and fast mode fro
   assert.equal(mixed.events[0].effort, 'high'); assert.equal(mixed.events[0].fast, null);
 
   const missingModel = await fixture(t, [{ record: { ...claude[0], model: undefined } }, { record: claude.at(-1) }], { agent: 'claude' });
-  assert.match((await missingModel.finished).stdout, /model unreported effort high fast off · routing unverified \(model\)/);
+  assert.match((await missingModel.finished).stdout, /model claude-sonnet-5-5 \(requested, awaiting first reply\) effort high fast off · routing unverified \(model\)/);
 
   const literal = await fixture(t, [{ record: { ...claude[0], model: 'unreported' } }, { record: claude.at(-1) }], { agent: 'claude' });
   const literalResult = await literal.finished;
@@ -1023,6 +1023,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) test(`${signal} forwards to the work
   f.child.send(signal);
   const result = await f.finished;
   assert.notEqual(result.code, 0); assert.equal(f.events.at(-1).reason, 'killed');
+  assert.equal(Object.hasOwn(f.events.at(-1), 'stoppedBy'), false);
   assert.throws(() => process.kill(pid, 0), /ESRCH/);
 });
 
@@ -1455,4 +1456,173 @@ test('dispatch keeps in-scope skill edits on successful and failed runs', async 
     assert.match(result.stdout, /scope ok/);
     assert.equal(await fs.readFile(path.join(f.directory, 'skills/sample/SKILL.md'), 'utf8'), 'Worker edit.');
   }
+});
+
+test('WorkerOutput tracks effective modelSource and renderDispatchStart formats observed, configured and pending starts', () => {
+  const { workerOf } = require('../electron/features/cli-adapters/workers.cjs');
+  const declared = { model: 'gemini-4-neon', effort: 'high', fast: false };
+  const output = new WorkerOutput('agy');
+  assert.equal(output.effective, null);
+  assert.equal(output.modelSource(), 'pending');
+  output.nativeRouting({ effective: declared, observed: { model: null, effort: null, fast: null } });
+  assert.deepEqual(output.effective, declared);
+  assert.deepEqual(output.routing(), { model: 'unreported', effort: null, fast: null });
+  assert.deepEqual(output.memoryRouting(), { model: 'unreported', effort: null, fast: null });
+  assert.equal(output.modelSource(), 'configured');
+  assert.equal(workerOf('agy').routingVerdict(output, declared), 'unverified');
+  output.nativeRouting({ effective: declared, observed: { model: 'gemini-4-neon', effort: 'high', fast: null } });
+  assert.equal(output.modelSource(), 'observed');
+  assert.equal(workerOf('agy').routingVerdict(output, declared), 'ok');
+
+  const base = { agent: 'agy', model: 'unreported', effort: null, fast: null, pid: 'broker', session: 'sess-1' };
+  assert.equal(renderDispatchStart({
+    ...base, model: 'gemini-4-neon', effort: 'high', modelSource: 'observed',
+    routing: { verdict: 'ok', unverified: ['fast'], fallback: false },
+  }), 'agy model gemini-4-neon effort high fast unreported · routing ok (fast unverified) · pid broker session sess-1');
+  assert.equal(renderDispatchStart({
+    ...base, modelSource: 'configured', effective: declared,
+    routing: { verdict: 'unverified', unverified: ['model', 'effort', 'fast'], fallback: false, declared },
+  }), 'agy model gemini-4-neon (configured, awaiting response) effort high fast off · routing unverified (model, effort, fast) · pid broker session sess-1');
+  assert.equal(renderDispatchStart({
+    ...base, modelSource: 'configured', effective: { model: 'gemini-3.8-flash', effort: 'low', fast: false },
+    routing: { verdict: 'unverified', unverified: ['model', 'effort', 'fast'], fallback: false, declared },
+  }), 'agy model gemini-3.8-flash (configured, awaiting response) effort low fast off'
+    + ' · routing MISMATCH (declared gemini-4-neon high fast off) (model, effort, fast unverified) · pid broker session sess-1');
+  assert.equal(renderDispatchStart({
+    ...base, agent: 'codex', modelSource: 'pending',
+    routing: { verdict: 'unverified', unverified: ['model', 'effort', 'fast'], fallback: false, declared: { model: 'gpt-6.1-sol', effort: 'max', fast: true } },
+  }), 'codex model gpt-6.1-sol (requested, awaiting first reply) effort unreported fast unreported · routing unverified (model, effort, fast) · pid broker session sess-1');
+  assert.equal(renderDispatchStart({
+    ...base, agent: 'claude', effort: 'high', fast: false,
+    routing: { verdict: 'unverified', unverified: ['model'], fallback: false },
+  }), 'claude model unreported effort high fast off · routing unverified (model) · pid broker session sess-1');
+  assert.ok(Object.hasOwn(runtimeFiles(), 'features/agents/dispatch-scope.cjs'));
+});
+
+test('observed-routing broker worker reports configured model without verifying it and flags configured mismatches immediately', async t => {
+  const syncFs = require('node:fs');
+  const folder = syncFs.mkdtempSync(path.join(os.tmpdir(), 'agx-dispatch-configured-'));
+  t.after(() => syncFs.rmSync(folder, { recursive: true, force: true }));
+  const brief = path.join(folder, 'brief.md'), out = path.join(folder, 'answer.md'), bootstrap = path.join(folder, 'bootstrap.json');
+  syncFs.writeFileSync(brief, 'Synthetic agy brief');
+  syncFs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'not-connected', controlAddress: 'synthetic-control',
+    controlCapability: 'synthetic-cap', projectId: 'synthetic-project', sessionKey: 'synthetic-key' }));
+
+  const runCase = async effective => {
+    const signed = [], stream = [];
+    let stdout = '';
+    const loaded = loadWithStubs(helper, (name, local) => {
+      name = name.replaceAll('\\', '/');
+      if (name.endsWith('features/team/team.cjs')) return { ...local(name), projectTeam: () => null };
+      if (name.endsWith('dispatch-outbox.cjs')) return { DispatchOutbox: class { append(event) { signed.push(event); } } };
+      if (name.endsWith('features/agents/dispatch-control.cjs')) {
+        return { connectDispatchControl: async ({ onEvent }) => ({
+          close() {},
+          request: async method => {
+            if (method === 'agy-acp.run') {
+              onEvent({ type: 'routing.updated', providerSessionId: session,
+                payload: { declared: { model: 'gemini-4-neon', effort: 'high', fast: false }, effective, observed: { model: null, effort: null, fast: null } } });
+              onEvent({ type: 'turn.started', providerSessionId: session, turnId: 't1', payload: { clientMessageId: 'c1' } });
+              onEvent({ type: 'item.upsert', providerSessionId: session, turnId: 't1',
+                payload: { kind: 'agent-message', status: 'completed', content: { text: 'Done.' } } });
+              onEvent({ type: 'turn.completed', providerSessionId: session, turnId: 't1', payload: { status: 'completed' } });
+              return { status: 'completed' };
+            }
+            return { status: 'completed' };
+          },
+        }) };
+      }
+      return local(name);
+    });
+    const code = await loaded.run(['agy', '--role', 'exec', '--title', 'Configured model check', '--model', 'gemini-4-neon', '--effort', 'high',
+      '--cwd', folder, '--brief', brief, '--out', out], {
+      env: { PATH: '', AGENTRIX_BOOTSTRAP: bootstrap },
+      onEvent: event => stream.push(event),
+      stdout: { write: chunk => { stdout += chunk; } },
+    });
+    return { code, signed, stream, stdout };
+  };
+
+  const matching = await runCase({ model: 'gemini-4-neon', effort: 'high', fast: false });
+  assert.equal(matching.code, 0, matching.stdout);
+  const matchStarted = matching.stream.find(event => event.type === 'dispatch.started');
+  assert.equal(matchStarted.model, 'unreported');
+  assert.equal(matchStarted.modelSource, 'configured');
+  assert.deepEqual(matchStarted.effective, { model: 'gemini-4-neon', effort: 'high', fast: false });
+  assert.equal(matchStarted.routing.verdict, 'unverified');
+  assert.match(matching.stdout, /agy model gemini-4-neon \(configured, awaiting response\) effort high fast off · routing unverified \(model, effort, fast\)/);
+  assert.equal(matching.signed.find(event => event.type === 'dispatch-start').model, 'unreported');
+  assert.equal(matching.signed.find(event => event.type === 'dispatch-end').verdict, 'unverified');
+
+  const mismatched = await runCase({ model: 'gemini-3.8-flash', effort: 'low', fast: false });
+  assert.equal(mismatched.code, 0, mismatched.stdout);
+  const mismatchStarted = mismatched.stream.find(event => event.type === 'dispatch.started');
+  assert.equal(mismatchStarted.model, 'unreported');
+  assert.equal(mismatchStarted.modelSource, 'configured');
+  assert.equal(mismatchStarted.routing.verdict, 'mismatch');
+  assert.deepEqual(mismatchStarted.routing.declared, { model: 'gemini-4-neon', effort: 'high', fast: false });
+  assert.match(mismatched.stdout,
+    /agy model gemini-3\.8-flash \(configured, awaiting response\) effort low fast off · routing MISMATCH \(declared gemini-4-neon high fast off\) \(model, effort, fast unverified\)/);
+  assert.equal(mismatched.signed.find(event => event.type === 'dispatch-start').model, 'unreported');
+  assert.equal(mismatched.signed.find(event => event.type === 'dispatch-end').verdict, 'mismatch');
+});
+
+test('stop control reason records stoppedBy on dispatch-end and dispatch.ended while unattributed stops omit it', async t => {
+  const { projectTeam } = require('../electron/features/team/team.cjs');
+  for (const [reason, expected] of [['lead', 'lead'], ['owner', 'owner'], ['manual', undefined]]) {
+    const f = await fixture(t, codex.slice(0, 5), {
+      hold: 20000, extra: ['--events', 'jsonl'],
+      setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES }),
+    });
+    await until(() => f.events.some(event => event.type === 'dispatch-start'));
+    const runId = f.events.find(event => event.type === 'dispatch-start').id;
+    const team = projectTeam(f.directory);
+    await team.queueControl(runId, { id: randomUUID(), type: 'stop', at: Date.now(), reason, noResume: true });
+    const result = await f.finished;
+    const signedEnd = f.events.find(event => event.type === 'dispatch-end');
+    const jsonlEnd = result.stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.ended');
+    assert.equal(signedEnd.reason, 'killed', reason);
+    assert.equal(jsonlEnd.reason, 'killed', reason);
+    assert.equal(validDispatch(signedEnd), true, reason);
+    if (expected) {
+      assert.equal(signedEnd.stoppedBy, expected, reason);
+      assert.equal(jsonlEnd.stoppedBy, expected, reason);
+    } else {
+      assert.equal(Object.hasOwn(signedEnd, 'stoppedBy'), false, reason);
+      assert.equal(Object.hasOwn(jsonlEnd, 'stoppedBy'), false, reason);
+    }
+  }
+});
+
+test('dispatch-start and dispatch.started include taskId when known and omit it otherwise', async t => {
+  const admitted = await fixture(t, claude.map(record => ({ record })), {
+    agent: 'claude', hold: 0, extra: ['--events', 'jsonl'],
+  });
+  const admittedResult = await admitted.finished;
+  assert.equal(admittedResult.code, 0, admittedResult.stdout);
+  const admittedSigned = admitted.events.find(event => event.type === 'dispatch-start');
+  const admittedJsonl = admittedResult.stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.started');
+  assert.match(admittedSigned.taskId, /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i);
+  assert.equal(admittedJsonl.taskId, admittedSigned.taskId);
+  assert.equal(validDispatch(admittedSigned), true);
+
+  const taskId = randomUUID();
+  const explicit = await fixture(t, claude.map(record => ({ record })), {
+    agent: 'claude', hold: 0, lab: true, bootstrap: false, extra: ['--task-id', taskId, '--events', 'jsonl'],
+  });
+  const explicitResult = await explicit.finished;
+  assert.equal(explicitResult.code, 0, explicitResult.stdout);
+  const explicitSigned = explicit.events.find(event => event.type === 'dispatch-start');
+  const explicitJsonl = explicitResult.stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.started');
+  assert.equal(explicitSigned.taskId, taskId);
+  assert.equal(explicitJsonl.taskId, taskId);
+  assert.equal(validDispatch(explicitSigned), true);
+
+  const absent = await fixture(t, claude.map(record => ({ record })), {
+    agent: 'claude', hold: 0, lab: true, bootstrap: false, extra: ['--events', 'jsonl'],
+  });
+  const absentResult = await absent.finished;
+  assert.equal(absentResult.code, 0, absentResult.stdout);
+  assert.equal(Object.hasOwn(absent.events.find(event => event.type === 'dispatch-start'), 'taskId'), false);
+  assert.equal(Object.hasOwn(absentResult.stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.started'), 'taskId'), false);
 });

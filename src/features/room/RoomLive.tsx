@@ -1,10 +1,10 @@
 // The room's live items drawn in the current conversation, between its turns by time (ConversationFeed's `inserts`): a role at work as one light line
 // with its phase and clock under the role's name (the lead's own words say it sent the role), its question with the way to answer it, a run that ended as
 // the role's own message (its name opens the member window on that run), its answer to the owner under the quote of what it answers, the owner's words
-// to a role, and the roles' talk folded to one line. A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands
-// a project or writes to a terminal.
+// to a role. The roles' talk among themselves is in their member windows (RoomTalk.tsx); only its words that call the owner (@主人) are said here, as the
+// role's own message. A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
-import { CaretDown, CaretUp, ChatsCircle, Robot } from '@phosphor-icons/react';
+import { Robot } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { RoomAgentSpeaker } from '../../shared/room-types';
 import type { Phase } from '../../shared/types';
@@ -17,7 +17,8 @@ import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
 import { AgentMark, FileCards, Markdown, ReplyQuote, replyFiles, RoomTo, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
-import { withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type TalkItem } from './room-live';
+import { withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem } from './room-live';
+import { nameOf } from './RoomTalk';
 import { historyShown, subscribeShown } from './room-shown';
 import { useRoomLive } from './useRoomLive';
 import './room-live.css';
@@ -30,8 +31,6 @@ const IN_PROGRESS = new Set<RunState>(['running', 'waiting']);
 // The words of the eight phases a run goes through (electron/features/run-steps/run-steps.mjs); the member window uses the same words.
 const PHASES: Record<Phase, string> = { learn: '了解情况', research: '查资料', edit: '改文件', command: '运行命令', check: '跑检查', look: '看界面', ask: '等你确认', report: '写汇报' };
 const verified = (speaker: RoomAgentSpeaker | null) => speaker?.modelVerified && speaker.model ? speaker.model : null;
-const nameOf = (team: Team, seat: string | null | undefined, speaker?: RoomAgentSpeaker | null) =>
-  roleName(team.names, seat ?? speaker?.seatId ?? undefined, t) ?? speaker?.seatName ?? seat ?? t('角色');
 // The lead by its seat's name in the team (总指挥 / Orchestrator), as the history's switch line names it.
 const leadOf = (team: Team) => roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
 const markOf =(speaker: RoomAgentSpeaker | null, fallback: ReactNode) => speaker?.agent ? <AgentMark agent={speaker.agent} model={verified(speaker)} /> : fallback;
@@ -63,10 +62,22 @@ function RunLine({ item, dispatch, projectId }: { item: RunItem; dispatch: Dispa
   </button>;
 }
 
-// What the role says when a run ended with nothing handed back.
-const ENDED: Partial<Record<RunState, string>> = { done: '已完成。', failed: '执行失败。', stopped: '已停止。' };
+// What the role says when a run ended with nothing handed back (a stopped run is a change of task: StopNote).
+const ENDED: Partial<Record<RunState, string>> = { done: '已完成。', failed: '执行失败。' };
 
-// A role's question, report and talk are its words in the conversation: each is quoted in its name the way a reply is (Message). The owner answers a
+// A run stopped midway is a change of task, said as the conversation's own note (as a routing notice is), never as the role's report: whose task stopped,
+// by whom when main proved it, after how long, the files it left in the working tree when there are any, and the task that carries it on when main
+// proved one. Nothing is guessed: with no proof the note names no one who stopped it and no task after it.
+function StopNote({ stop, name, lead }: { stop: Extract<LiveBlock, { kind: 'run-stop' }>; name: string; lead: string }) {
+  const who = stop.by === 'lead' ? lead : stop.by === 'owner' ? t('你') : null, task = { role: name, title: stop.title };
+  const facts = [who ? t('{role}的任务「{title}」被{who}中途停止', { ...task, who }) : t('{role}的任务「{title}」中途停止', task)];
+  if (stop.endedAt != null && Number.isFinite(stop.startedAt)) facts.push(t('已用时 {span}', { span: elapsedClock(stop.endedAt - stop.startedAt) }));
+  if (stop.changedFiles > 0) facts.push(t('改动了 {files} 个文件，仍留在工作区', { files: stop.changedFiles }));
+  if (stop.next) facts.push(t('改为：{title}', { title: stop.next.title }));
+  return <p className="reading-status reading-routing-notice room-stop" role="note">{facts.join(' · ')}</p>;
+}
+
+// A role's question and report are its words in the conversation: each is quoted in its name the way a reply is (Message). The owner answers a
 // role waiting on it in the member window, where the wait and the role's terminal are.
 function Question({ item, name, projectId, onError }: { item: RunItem; name: string } & Omit<Props, 'terminalId'>) {
   const { block: { text, awaiting }, mentionsOwner } = item.question!;
@@ -98,13 +109,15 @@ function withoutLeadMark(summary: string, lead: string) {
 }
 
 // A handback (Markdown) is shown whole (the summary is main's opening of the answer, 600 characters at most), the lead's mark hanging before it. The
-// pictures, pages and videos it names show as cards under the summary, so a role's picture is seen without opening a link.
+// words are one box beside the mark: Markdown gives several blocks when a paragraph calls the owner, and they stack in it rather than share the mark's
+// row. The pictures, pages and videos it names show as cards under the summary, so a role's picture is seen without opening a link.
 function Handback({ item, name, lead, projectId, onError }: { item: RunItem; name: string; lead: string } & Omit<Props, 'terminalId'>) {
   const { summary } = item.handback!.block, named = useMemo(() => replyFiles(summary), [summary]);
   const words = useMemo(() => withoutLeadMark(summary, lead), [summary, lead]);
   return <div className="room-handback">
     {summary && <Message id={`${item.key}:handback`} className="room-handback-summary" text={words} who={name} onError={onError}>
-      <div className="room-handback-to"><RoomTo names={[lead]} /><Markdown text={words} ownerAsk={item.handback!.mentionsOwner} /></div></Message>}
+      <div className="room-handback-to"><RoomTo names={[lead]} />
+        <div className="room-handback-words"><Markdown text={words} ownerAsk={item.handback!.mentionsOwner} /></div></div></Message>}
     {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet />}
   </div>;
 }
@@ -120,10 +133,12 @@ function RoleHead({ item, name, model, projectId }: { item: RunItem; name: strin
   </>;
 }
 
-// A run as one message under the role's name: its line while it works (its question under it), or its own message once the run ended. The lead's
+// A run as one message under the role's name: its line while it works (its question under it), or its own message once the run ended, or the
+// conversation's note of the change when it was stopped midway. The lead's
 // sending is its own words in its conversation, so the room draws no second "@角色 任务" for it.
 function RunEntry({ item, projectId, onError }: { item: RunItem } & Omit<Props, 'terminalId'>) {
   const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
+  if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} />;
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
   const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) };
   return <>
@@ -136,23 +151,6 @@ function RunEntry({ item, projectId, onError }: { item: RunItem } & Omit<Props, 
         <Facts item={item} />
       </TimelineStep>}
   </>;
-}
-
-// The roles' talk: "前端 问 后端 · 2 条", its questions and answers on 展开; talk that calls the owner (@主人) comes open, so its question is seen.
-function TalkEntry({ item, projectId, onError }: { item: TalkItem } & Omit<Props, 'terminalId'>) {
-  const team = useTeam(projectId), [open, setOpen] = useState(item.talks.some(talk => talk.mentionsOwner));
-  const from = nameOf(team, item.from.seatId, item.from), to = nameOf(team, item.to.seatId, item.to);
-  const words = t('{from} 问 {to} · {count} 条', { from, to, count: item.talks.length });
-  return <TimelineStep at={item.at} kind="agent" mark={<ChatsCircle size={16} />} showTime={false}>
-    <button type="button" className="room-talk-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-      <span>{words}</span>{open ? <CaretUp size={12} aria-hidden="true" /> : <CaretDown size={12} aria-hidden="true" />}</button>
-    {open && <ul className="room-talk-list">{item.talks.map(talk => <li key={talk.askId}>
-      <div className="room-talk-line"><b>{t('问')}</b><Message id={`talk:${talk.askId}:question`} className="room-talk-said" text={talk.question} who={from} onError={onError}>
-        <Markdown text={talk.question} ownerAsk={talk.mentionsOwner} /></Message></div>
-      <div className="room-talk-line"><b>{t('答')}</b>{talk.answer === null ? <p className="is-quiet">{t('还没有回答')}</p>
-        : <Message id={`talk:${talk.askId}:answer`} className="room-talk-said" text={talk.answer} who={to} onError={onError}><Markdown text={talk.answer} ownerAsk={talk.mentionsOwner} /></Message>}</div>
-    </li>)}</ul>}
-  </TimelineStep>;
 }
 
 // The owner's words to a role (its quote, then whom they went to as @marks before its words, and pictures, as a sent bubble shows them), and a role's words in the
@@ -180,8 +178,7 @@ function SayEntry({ item, projectId, onError }: { item: SayItem; projectId: stri
 export function RoomLiveItem({ item, projectId, onError }: { item: LiveItem } & Omit<Props, 'terminalId'>) {
   const current = item.kind === 'run' && item.current;
   return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}`} data-room-entry={item.key}>
-    {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} onError={onError} />
-      : item.kind === 'talk' ? <TalkEntry item={item} projectId={projectId} onError={onError} /> : <SayEntry item={item} projectId={projectId} onError={onError} />}
+    {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} onError={onError} /> : <SayEntry item={item} projectId={projectId} onError={onError} />}
   </div>;
 }
 

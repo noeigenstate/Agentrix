@@ -1,6 +1,7 @@
 const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
 
-const DONE = new Set(['done', 'failed', 'stopped']);
+// The ends a role reports on; a stopped run is a change of task (run-stop), with nothing handed back.
+const HANDED_BACK = new Set(['done', 'failed']);
 const HANDBACK_SUMMARY_LIMIT = 16000;
 const excerpt = (text, limit) => String(text ?? '').trim().slice(0, limit);
 
@@ -62,16 +63,19 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
   }
 
   async function run(room, row) {
-    const { id, seat, title, state, readOnly, startedAt, endedAt, speaker, question, handback } = row;
+    const { id, seat, title, state, readOnly, startedAt, endedAt, speaker, question, handback, stop } = row;
     // speaker: the role sent, so the window draws its answer in its own name and model from the first second.
     const block = { kind: 'dispatch', runId: id, seat, title, state: state === 'starting' ? 'running' : state,
       readOnly: !!readOnly, startedAt, endedAt: endedAt ?? null, ...(speaker && { speaker }) };
-    const { question: _question, handback: _handback, ...binding } = row;
+    const { question: _question, handback: _handback, stop: _stop, ...binding } = row;
     const source = { run: binding, revision: row.revision };
     if (!row.ownerStarted) await put(room, entryFor(room, `dispatch:${id}`, startedAt, room.lead, block), source);
     if (question?.text) await put(room, entryFor(room, `question:${id}:${question.id ?? question.at ?? startedAt}`, question.at ?? startedAt, speaker,
       { kind: 'role-question', runId: id, text: question.text, awaiting: question.awaiting }));
-    if (DONE.has(state) && handback) {
+    // A run stopped midway hands nothing back: its end is the task's change, never the role's report.
+    if (state === 'stopped' && stop) await put(room, entryFor(room, `stop:${id}`, endedAt, speaker,
+      { kind: 'run-stop', runId: id, seat, title, startedAt, endedAt: endedAt ?? null, ...stop }), source);
+    if (HANDED_BACK.has(state) && handback) {
       const { mentionsOwner: flagged, ownerMentionExcerpt, ...handbackBody } = handback;
       const summary = handbackSummary(handbackBody.summary);
       const mention = detectOwnerMention(summary);
@@ -105,7 +109,7 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
       const block = previous?.blocks[0];
       if (block?.kind !== 'role-talk' || block.to.runId !== from.runId || block.from.runId !== to.runId || block.answer !== null) return false;
       const mention = detectOwnerMention(text);
-      const updated = { ...previous, ...(mention && { mentionsOwner: true }), blocks: [{ ...block, answer: text }] };
+      const updated = { ...previous, ...(mention && { mentionsOwner: true }), blocks: [{ ...block, answer: text, answeredAt: at ?? null }] };
       if (!await put(room, updated, event)) throw new Error('角色回答暂时无法保存。');
       said(room, { id, at, from, to, text });
       if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });

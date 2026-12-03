@@ -64,16 +64,15 @@ function blocked(agent: AgentProvider, agents: AgentsState | null, remote: boole
   return null;
 }
 
-type History = Partial<Record<AgentProvider, { id: string; at: number } | null>>;
-const folderHistory = (id: string) => window.agentrix.agentHistory(id).then((result): History => result.ok ? result.value : {}, (): History => ({}));
+const refusal = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
 
-async function startNative(bridge: NativeBridge, id: string, agent: AgentProvider, fresh: boolean) {
-  // Antigravity lists its own conversations and continues the newest; the others continue the folder's latest one main found.
-  if (!adapterOf(agent)!.manifest.install.npm && bridge.history && bridge.resume) {
-    const listed = fresh ? null : await bridge.history(id, agent).catch(() => null), latest = listed?.ok ? listed.value[0] : undefined;
-    return latest ? bridge.resume(id, { agent, sessionId: latest.id }) : bridge.start(id, { agent });
-  }
-  return bridge.start(id, { agent, resume: !fresh && !!(await folderHistory(id))[agent] });
+// The latest conversation is continued through main's resume, which takes the number it saved and else the newest in the history. A lookup that
+// fails is a refusal with its reason, told with 重试: it never starts a new conversation in place of the one it could not find. Only main's empty
+// answer (it looked, and there is none) starts a new one.
+async function startNative(bridge: NativeBridge, id: string, agent: AgentProvider, fresh: boolean): Promise<Result<unknown>> {
+  if (fresh) return bridge.start(id, { agent });
+  const resumed = bridge.resume ? await bridge.resume(id, { agent }) : await bridge.start(id, { agent, resume: true });
+  return resumed.ok && !resumed.value?.runtimeSessionId ? bridge.start(id, { agent }) : resumed;
 }
 
 // A start that fails is told in the pane it leaves, in main's words: not again as a message in the corner. Only a small card's
@@ -104,13 +103,15 @@ async function startIn(id: string, projectId: string, agent: AgentProvider, remo
   const fresh = terminals.some(item => item.id !== id && item.agent === agent && (item.cliActive || !!item.agentStarting || !!item.nativeRuntimeSessionId));
   const bridge = nativeBridge();
   if (!bridge || !support(adapterOf(agent)!.manifest, remote ? 'ssh.native' : 'native').ok) {
-    const mode = !fresh && (await folderHistory(id))[agent] ? 'continue' : 'new';
-    return await onAction(window.agentrix.agentLaunch(id, agent, mode)) === undefined ? failed() : null;
+    // The folder's history read: one that fails is told with 重试, never taken for "no history".
+    const history = fresh ? null : await window.agentrix.agentHistory(id).catch(refusal);
+    if (history && !history.ok) return { text: failedWords(history.error), retry: true };
+    return await onAction(window.agentrix.agentLaunch(id, agent, history?.value[agent] ? 'continue' : 'new')) === undefined ? failed() : null;
   }
   // Main refuses a Claude start with no path only for a missing key under API-only.
   const usage = await bridge.usage(projectId).catch(() => null), next = usage?.ok ? usage.value.agents[agent]?.next : null;
   if (next?.reason === 'no_key' && !next.path) return { text: t('只用 API 运行，但还没有保存 API key。请到设置的「运行方式」里保存。'), section: 'runtime', retry: true };
-  const started = await startNative(bridge, id, agent, fresh).catch(error => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
+  const started = await startNative(bridge, id, agent, fresh).catch(refusal);
   refreshNativeSession(id);
   return started.ok ? null : { text: failedWords(started.error), section: 'agents', retry: true };
 }

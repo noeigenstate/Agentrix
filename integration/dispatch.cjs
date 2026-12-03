@@ -16,7 +16,7 @@ const { agentSettings } = require(path.join(runtime, 'features/agents/agent-sett
 const { rolloutFiles, sessionMeta, isOwnedDirectory } = require(path.join(runtime, 'session-files.cjs'));
 const { TranscriptTail } = require(path.join(runtime, 'transcript-tail.cjs'));
 const { imageMetadata } = require(path.join(runtime, 'oversized-record.cjs'));
-const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles } = require(path.join(runtime, 'boundaries.cjs'));
+const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
 const { projectTeam, recordFindings, roleChanges } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { DISPATCH_TASK_KINDS, taskKind, fastDowngraded } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
@@ -43,20 +43,21 @@ const dispatchCompanions = Object.freeze(['role-tools.cjs', 'role-artifacts.cjs'
 const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-path.cjs', 'session-files.cjs', 'transcript-tail.cjs', 'transcript-window.cjs', 'completion-history.cjs',
   'oversized-record.cjs', 'prompt-queue.cjs', 'features/agents/token-rate.cjs', 'features/agents/agent-settings.cjs', 'features/agents/agent-command.cjs',
   'features/team/team.cjs', 'features/team/inbox.cjs', 'features/dashboard/records-routing.cjs',
-  'features/agents/dispatch-control.cjs', 'features/agents/dispatch-events.cjs',
+  'features/agents/dispatch-control.cjs', 'features/agents/dispatch-events.cjs', 'features/agents/dispatch-scope.cjs',
   'features/routing/agent-seat.cjs', 'features/agents/call-seat.cjs', 'features/agents/role-definition.cjs',
   'features/agents/codex-account-usage.cjs', 'features/agents/usage-observation.cjs', 'features/codex-app-server/index.cjs', 'features/codex-app-server/codex-rpc.cjs',
   'features/codex-app-server/events.cjs', 'features/codex-app-server/requests.cjs', 'features/codex-app-server/account.cjs', 'features/codex-app-server/compatibility.cjs', 'features/codex-app-server/environment.cjs', 'features/codex-app-server/status.cjs',
   'features/agents/start-failure.cjs', 'features/agents/skill-privacy.cjs', 'features/codex-runtime/locator.cjs', 'features/claude-runtime/locator.cjs', 'features/claude-runtime/path-env.cjs',
   'features/cli-adapters/workers.cjs', 'features/cli-adapters/worker-git.cjs', 'features/cli-adapters/manifests/worker.cjs',
   'shared/reason.cjs', 'shared/reasons/claude.cjs', 'shared/reasons/dispatch.cjs', 'shared/reasons/term.cjs', 'shared/reasons/codex.cjs',
-  'shared/agentrix-shims.cjs', 'shared/stdio-rpc.cjs', 'shared/native-events.cjs',
+  'shared/agentrix-shims.cjs', 'shared/stdio-rpc.cjs', 'shared/native-events.cjs', 'shared/privacy-scrub.cjs',
   'features/agy-acp/index.cjs', 'features/agy-acp/session.cjs', 'features/agy-acp/events.cjs', 'features/agy-acp/requests.cjs',
   'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs'];
 const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
 const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs',
+  'features/memory/consolidate.cjs', 'features/memory/extract.cjs', 'features/memory/extract-filter.cjs',
   'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
 
 function carriedEsm(cjsPath, mjsPath) {
@@ -162,6 +163,7 @@ const USAGE = `Usage: node dispatch.cjs <${workerIds().join('|')}> --role <执�
   [--seat <id>[/<specialty>]] the team role for this run, for example --seat x-mobile
                              uses the launch seat for omitted --model, --effort and --fast
   [--allow <glob> ...]    the only files it may change; any other change is reported as out of scope
+  [--no-auto-tests]       do not automatically add direct tests of allowed source files to the editable scope
   [--small]              shorten the brief for a lookup or an edit to one or two named files
   [--ledger <file>]       the task's shared context: given to the worker, its findings appended after
   [--resume <session>]    continue that worker session (same context) instead of starting a new one
@@ -303,7 +305,7 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   const keys = ['role', 'title', 'model', 'effort', 'cwd', 'brief', 'out', 'permission', 'ledger', 'resume', 'kind', 'seat'];
   const names = new Map(keys.map(key => [`--${key}`, key]));
   names.set('--task-id', 'taskId').set('--parent-task-id', 'parentTaskId').set('--depends-on', 'dependsOn');
-  const switches = new Map([['--fast', 'fast'], ['--read-only', 'readOnly'], ['--detach', 'detach'], ['--small', 'small']]);
+  const switches = new Map([['--fast', 'fast'], ['--read-only', 'readOnly'], ['--detach', 'detach'], ['--small', 'small'], ['--no-auto-tests', 'noAutoTests']]);
   const seen = new Set();
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i];
@@ -480,7 +482,7 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
   }
   if (smallReadOnly) parts.push('# Files you may change\n\nNone.');
   else if (options.allow.length) {
-    const boundaries = boundariesFor(options.cwd, options.allow, repo);
+    const boundaries = boundariesFor(options.cwd, options.declaredAllow ?? options.allow, repo);
     // A wide scope matches most modules; their full text would outgrow the brief main accepts at launch.
     const inline = !options.small && boundaries.reduce((sum, { text }) => sum + Buffer.byteLength(text.trim()), 0) <= BOUNDARY_LIMIT;
     for (const boundary of boundaries) {
@@ -489,6 +491,11 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
     }
     parts.push(`# Files you may change\n\n${options.allow.map(glob => `- \`${glob}\``).join('\n')}\n\nChange nothing else. Any other changed file is `
       + 'reported to the lead as out of scope and the work is rejected. If the task cannot be done within these paths, stop and say which file you would need and why.');
+    if (options.autoAllowedTests?.length) {
+      parts.push('# Auto-allowed direct tests\n\n'
+        + 'These direct test files were automatically added to your editable scope because they reference your allowed source files:\n\n'
+        + options.autoAllowedTests.map(file => `- \`${file}\``).join('\n'));
+    }
   }
   parts.push(standingRules(options));
   if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
@@ -501,15 +508,36 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
 const oneLine = message => String(message).replace(/[\r\n]+/g, ' ');
 const quoted = text => JSON.stringify(text).slice(1, -1);
 const dispatchEvent = (type, id, fields = {}) => ({ v: 1, type: 'dispatch.' + type, id, at: Date.now(), ...fields });
+const fastLabel = fast => fast === null ? 'unreported' : fast ? 'on' : 'off';
 const routeText = ({ agent, model, effort, fast }) =>
-  `${agent} model ${model} effort ${effort || 'unreported'} fast ${fast === null ? 'unreported' : fast ? 'on' : 'off'}`;
+  `${agent} model ${model} effort ${effort || 'unreported'} fast ${fastLabel(fast)}`;
+
+function effectiveModelMismatch(effective, declared, options) {
+  if (!effective?.model || !declared?.model) return false;
+  return workerOf(agentOfModel(declared.model))?.routingVerdict({ model: effective.model, effort: null, fast: null }, declared, options) === 'mismatch';
+}
+
+function startRouteText(event) {
+  if (event.modelSource === 'configured' && event.effective?.model) {
+    const effort = event.effort || event.effective.effort || 'unreported';
+    const fast = event.fast ?? event.effective.fast ?? null;
+    return `${event.agent} model ${event.effective.model} (configured, awaiting response) effort ${effort} fast ${fastLabel(fast)}`;
+  }
+  if (event.modelSource === 'pending' && event.routing?.declared?.model) {
+    const effort = event.effort || 'unreported';
+    return `${event.agent} model ${event.routing.declared.model} (requested, awaiting first reply) effort ${effort} fast ${fastLabel(event.fast)}`;
+  }
+  return routeText(event);
+}
 
 function renderDispatchStart(event) {
-  const { routing: { verdict, declared, fallback, unverified }, pid, session } = event;
+  const { routing: { verdict: rawVerdict, declared, fallback, unverified }, pid, session } = event;
+  const verdict = rawVerdict === 'unverified' && event.modelSource === 'configured' && effectiveModelMismatch(event.effective, declared)
+    ? 'mismatch' : rawVerdict;
   const route = verdict === 'mismatch' ? `MISMATCH (declared ${declared.model} ${declared.effort} fast ${declared.fast ? 'on' : 'off'})` : verdict;
   const notes = unverified.length ? ` (${unverified.join(', ')}${verdict === 'unverified' ? '' : ' unverified'})` : '';
   const routedFallback = fallback && verdict === 'ok' ? ' · fallback' : '';
-  return `${routeText(event)} · routing ${route}${routedFallback}${notes} · pid ${pid} session ${session}${fallbackText(event.fallback)}`;
+  return `${startRouteText(event)} · routing ${route}${routedFallback}${notes} · pid ${pid} session ${session}${fallbackText(event.fallback)}`;
 }
 
 function fallbackText(fallback) {
@@ -760,7 +788,7 @@ class WorkerOutput {
     this.worker = workerOf(agent); this.changed = changed; this.meter = new TokenRates(agent);
     this.launchEffort = launchEffort;
     this.observedEffort = null;
-    this.model = null; this.effort = launchEffort; this.fast = null; this.sessionId = null;
+    this.model = null; this.effort = launchEffort; this.fast = null; this.sessionId = null; this.effective = null;
     this.outputTokens = null; this.activeMs = null; this.failed = false; this.capacity = false; this.confirmed = false;
     this.stdoutUsage = null; this.rolloutUsage = null; this.reportedCostUsd = null;
     this.baseline = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
@@ -779,6 +807,14 @@ class WorkerOutput {
     else if (['fast', 'priority', 'standard', 'default', 'flex', 'auto'].includes(tier)) this.fast = ['fast', 'priority'].includes(tier);
   }
   nativeRouting({ observed, effective }) {
+    if (effective && typeof effective === 'object') {
+      const model = word(effective.model), effort = word(effective.effort);
+      const fast = typeof effective.fast === 'boolean' ? effective.fast : null;
+      const validModel = model && model !== '<synthetic>' ? model : null;
+      this.effective = validModel || effort || fast !== null ? { model: validModel, effort, fast } : null;
+    } else if (effective === null) {
+      this.effective = null;
+    }
     if (this.worker.observedRouting) {
       this.model = this.effort = this.fast = null;
       this.settings(observed ?? {});
@@ -787,6 +823,7 @@ class WorkerOutput {
     this.settings({ model: observed?.model ?? effective?.model,
       effort: observed?.effort ?? effective?.effort, fast: observed?.fast ?? effective?.fast });
   }
+  modelSource() { return this.model ? 'observed' : this.effective?.model ? 'configured' : 'pending'; }
   measure(record) {
     this.meter.apply(record);
     const rates = [...this.meter.rates.values()];
@@ -885,7 +922,7 @@ class CodexRollout {
       this.output.baseline = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
       this.output.resumed = false; this.output.lastCounters = {}; this.output.invalidCounters.clear();
       this.output.rolloutUsage = null; this.output.stdoutUsage = null; this.output.outputTokens = null; this.output.activeMs = null;
-      this.output.model = null; this.output.effort = null; this.output.fast = null; this.output.confirmed = false;
+      this.output.model = null; this.output.effort = null; this.output.fast = null; this.output.effective = null; this.output.confirmed = false;
       this.output.meter.reset();
     }
     if (!this.tail) {
@@ -1466,6 +1503,21 @@ function isCarriedSshHelper() {
   catch { return false; }
 }
 
+function expandAutoTests(options, team, id, repo, readOnly) {
+  const declaredAllow = [...options.allow];
+  options.declaredAllow = declaredAllow;
+  if (!declaredAllow.length || options.noAutoTests) {
+    options.autoAllowedTests = [];
+    return { autoAllowedTests: [], autoTestsSkipped: null };
+  }
+  let peers = [];
+  if (team) try { peers = team.live().filter(worker => worker.id !== id); } catch { peers = []; }
+  const { tests, skipped } = directTestsFor(options.cwd, declaredAllow, repo, { readOnly, peers });
+  options.autoAllowedTests = tests;
+  options.allow = [...new Set([...declaredAllow, ...tests])];
+  return { autoAllowedTests: tests, autoTestsSkipped: skipped };
+}
+
 async function runWorker(argv, { env = process.env, source = 'dispatch', launch = spawn, resolveExecutable = executable,
   locate = locateCodex, locateClaude: findClaude = locateClaude, startTimeout = START_TIMEOUT, rateInterval = RATE_INTERVAL,
   stepInterval = STEP_INTERVAL, pipeWakeTimeout = PIPE_WAKE_TIMEOUT_MS, detached = null, roleArtifacts, launchTreeStop, labMeter,
@@ -1480,8 +1532,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, pollTimer, rateTimer, lastRate, sentRoute, endSent = false;
   let started = false, unconfirmed = false, killed = false, exited = false, spawnError = null, before = null, drain;
   let workerStartedAt;
-  let team = null, registered = false, teamFinished = false;
-  let inbox = null, inboxTimer, inboxRead = Promise.resolve(), messages = [], noResume = false, segmentStopped = false;
+  let team = null, registered = false, teamFinished = false, autoAllowedTests = [], autoTestsSkipped = null;
+  let inbox = null, inboxTimer, inboxRead = Promise.resolve(), messages = [], noResume = false, segmentStopped = false, stoppedBy = null;
   let interventions = 0, stops = 0, completedUsage = null, resumeSession = null, segmentConfirmed = false;
   let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed;
   let artifacts, localArtifacts, roleFolder, roleServer, roleConfig, roomRole;
@@ -1586,11 +1638,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   };
   let drained = new Promise(resolve => { drain = resolve; });
   const declared = () => ({ model: options.model, effort: options.effort, fast: options.fast });
-  const assignment = () => ({ type: 'dispatch-start', id, helperPid: process.pid, agent: options.agent, role: options.role, title: options.title,
-    ...billing(),
-    kind: taskKind(options),
-    seat: options.seat ?? null, cwd: options.cwd, brief: options.brief, out: options.out, log: options.out + '.log',
-    requestedModel: options.model, sessionId: output.sessionId, startedAt: Date.now() });
+  const knownTaskId = () => taskId ?? options?.taskId ?? null;
+  const assignment = () => {
+    const currentTaskId = knownTaskId();
+    return { type: 'dispatch-start', id, helperPid: process.pid, agent: options.agent, role: options.role, title: options.title,
+      ...billing(),
+      kind: taskKind(options),
+      seat: options.seat ?? null, cwd: options.cwd, brief: options.brief, out: options.out, log: options.out + '.log',
+      requestedModel: options.model, sessionId: output.sessionId, startedAt: Date.now(),
+      ...(currentTaskId && { taskId: currentTaskId }) };
+  };
   const failed = (reason, exitCode = null, code = 'unconfirmed') => {
     if (unconfirmed || started) return;
     unconfirmed = true; emit(startFailed(id, code, reason));
@@ -1606,18 +1663,23 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   };
   const reported = () => ({ agent: options.agent, ...(unconfirmed ? declared() : output.routing()) });
   const ended = ({ exitCode, reason, rate = null, scope = scopeReport(false), bookkeeping, restore,
-    resultSource = 'final-text', needsDecision = null, routing = null, treeStopFailure }) => {
+    resultSource = 'final-text', needsDecision = null, routing = null, treeStopFailure, stoppedBy }) => {
     const warnings = [restore, bookkeeping].filter(Boolean);
     const result = { source: resultSource, out: options.out };
     const gitChange = beforeGit && compareGit(beforeGit, gitState(options.cwd));
     signal('ended', { ...reported(), exitCode, reason, rate, scope, needsDecision, routing, result,
       refused: { count: refused.length, ...(refused.length && { first: refused[0] }) }, interventions, stops,
       ...(gitChange && { gitChange }), ...(treeStopFailure && { treeStopFailure }),
+      ...(stoppedBy && { stoppedBy }),
       ...(warnings.length && { warnings }) });
   };
   let fastDowngradeNoticed = false;
   const fastDowngradeAllowed = () => Boolean(worker?.allowFastDowngrade);
-  const routeVerdict = () => workerOf(agentOfModel(options.model)).routingVerdict(output, declared(), { allowFastDowngrade: fastDowngradeAllowed() });
+  const routeVerdict = () => {
+    const requested = declared(), verdictOptions = { allowFastDowngrade: fastDowngradeAllowed() };
+    const verdict = workerOf(agentOfModel(requested.model)).routingVerdict(output, requested, verdictOptions);
+    return verdict === 'unverified' && output.model === null && effectiveModelMismatch(output.effective, requested, verdictOptions) ? 'mismatch' : verdict;
+  };
   const noticeFastDowngrade = (decision = routeVerdict()) => {
     if (fastDowngradeNoticed || decision !== 'ok' || !fastDowngradeAllowed() || !fastDowngraded(output, declared())) return false;
     fastDowngradeNoticed = true;
@@ -1635,19 +1697,23 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!output.confirmed) { if (!final && usesAppServer) void rollout.read(); return; }
     segmentConfirmed = true; clearTimeout(startTimer);
     if (!activeRuntime) for (const messageId of resumeControlIds) recordReceipt(messageId, 'delivered');
-    const actual = output.routing(), requested = declared();
+    const actual = output.routing(), requested = declared(), modelSource = output.modelSource(), effective = output.effective;
     const unverified = Object.keys(requested).filter(key => output[key] === null);
     const decision = routeVerdict(), mismatch = decision === 'mismatch';
     const downgraded = decision === 'ok' && fastDowngradeAllowed() && fastDowngraded(output, requested);
-    const routing = { verdict: decision, unverified, fallback: downgraded, ...(mismatch && { declared: requested }) };
+    const routing = { verdict: decision, unverified, fallback: downgraded, ...(mismatch || modelSource !== 'observed' ? { declared: requested } : {}) };
     if (!started) {
       started = true;
-      const confirmedAt = Date.now();
+      const confirmedAt = Date.now(), currentTaskId = knownTaskId();
       recordMemoryConfirmation(confirmedAt);
       detached?.confirmed?.(workerStartedAt, confirmedAt, roleRouting());
       sentRoute = actual; send({ ...assignment(), ...actual, ...(mismatch ? { declared: requested } : {}) });
       if (roomRole && !final) roomRole.ready = inbox?.readyRoom(roomRole.group, roomRole.seat).catch(() => notice('room_unavailable'));
-      signal('started', { ...reported(), routing, pid: child.pid, session: output.sessionId });
+      signal('started', { ...reported(), routing, pid: child.pid, session: output.sessionId,
+        ...(effective && { effective }), modelSource,
+        ...(currentTaskId && { taskId: currentTaskId }),
+        ...(autoAllowedTests.length && { autoAllowedTests }),
+        ...(autoTestsSkipped && { autoTestsSkipped }) });
       if (downgraded) noticeFastDowngrade(decision);
       for (const fact of inputFacts.values()) send(fact);
       if (heldLimits !== undefined) { reportAccount(heldLimits); heldLimits = undefined; }
@@ -1814,6 +1880,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       for (const control of controls) {
         if (control.type === 'stop') {
           stops++; segmentStopped = true; noResume ||= !!control.noResume;
+          if (control.reason === 'lead' || control.reason === 'owner') stoppedBy ??= control.reason;
           notice('stop_requested', { reason: control.reason, noResume: control.noResume });
           const direct = !!activeRuntime;
           stop('SIGTERM', false);
@@ -1912,6 +1979,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         checkBoard();
       } catch { scopeRestoreBlocked = true; }
     }
+    const repo = options.allow.length > 0 || options.readOnly ? repoFiles(options.cwd) : undefined;
+    ({ autoAllowedTests, autoTestsSkipped } = expandAutoTests(options, team, id, repo, roleReadOnly()));
     if (team) {
       team.register(options, id);
       registered = true;
@@ -1940,7 +2009,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
     }
-    const repo = scoped || options.readOnly ? repoFiles(options.cwd) : undefined;
     if (!isSshDispatch(env)) {
       stepTracker = createStepTracker({ id, cwd: options.cwd, repo, env, send: frame => { if (!endSent) send(frame); }, interval: stepInterval });
     }
@@ -2261,12 +2329,14 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const measured = usage(), { outputTokens, activeMs } = measured;
       const rate = outputTokens !== null && activeMs > 0 ? { outputTokens, activeMs } : null;
       const stopFailure = stopFailureFor(reason);
+      const endStoppedBy = reason === 'killed' && stoppedBy ? stoppedBy : undefined;
       const ownerMention = detectOwnerMention(finalAnswer);
       const refusal = reason === 'permission' ? refused[0]?.reason : undefined;
       const endedAt = Date.now();
       stepTracker?.flush(endedAt);
       if (!endSent) send(reportChangedFiles({ type: 'dispatch-end', id, ...route, ...billing(), exitCode, reason, ...measured,
         ...(stopFailure && { treeStopFailure: stopFailure }),
+        ...(endStoppedBy && { stoppedBy: endStoppedBy }),
         verdict: routeVerdict(), ...(needsDecision && { needsDecision: true }),
         ...(ownerMention && { mentionsOwner: true, ownerMentionExcerpt: ownerMention.excerpt }),
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
@@ -2276,7 +2346,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       attributable ? null : changed));
       endSent = true;
       ended({ exitCode, reason, rate, scope, bookkeeping, restore: scopeRestoreReport, needsDecision, resultSource,
-        routing: worker.brokerMethod && !unconfirmed ? routeVerdict() : null, treeStopFailure: stopFailure });
+        routing: worker.brokerMethod && !unconfirmed ? routeVerdict() : null, treeStopFailure: stopFailure, stoppedBy: endStoppedBy });
       await new Promise((resolve, reject) => {
         if (log.closed) return resolve();
         log.once('close', resolve); log.once('error', reject); log.end();
@@ -2299,7 +2369,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const pendingImages = resumeControlIds.flatMap(id => controlImages.get(id) || []);
         resumeImages = pendingImages.length ? pendingImages : undefined;
         for (const id of resumeControlIds) retriedControls.add(id);
-        segmentConfirmed = false; segmentStopped = false; exited = false;
+        segmentConfirmed = false; segmentStopped = false; stoppedBy = null; exited = false;
         drained = new Promise(resolve => { drain = resolve; });
         const codeState = memory?.reader ? readCodeFingerprint(options.cwd, env, memory.gitRoot) : null;
         const memoryContext = taskId && memory?.reader
@@ -2557,6 +2627,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (options) {
       const reason = unconfirmed ? 'unconfirmed' : stoppedOnRequest() ? 'killed' : 'error';
       const stopFailure = stopFailureFor(reason);
+      const endStoppedBy = reason === 'killed' && stoppedBy ? stoppedBy : undefined;
       const bookkeeping = await recordTeam({ answer: '', header: '' });
       finishMemory({ answer: '', reason }, null, null, 1);
       const detail = oneLine(error?.message).slice(0, 300);
@@ -2564,9 +2635,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       stepTracker?.flush(endedAt);
       if (!endSent) send({ type: 'dispatch-end', id, ...output.routing(), exitCode: 1, reason, ...(detail && { detail }), ...usage(),
         ...(stopFailure && { treeStopFailure: stopFailure }),
+        ...(endStoppedBy && { stoppedBy: endStoppedBy }),
         verdict: routeVerdict(), ...(refused.length && { refused }), endedAt });
       endSent = true;
-      ended({ exitCode: 1, reason, bookkeeping, treeStopFailure: stopFailure });
+      ended({ exitCode: 1, reason, bookkeeping, treeStopFailure: stopFailure, stoppedBy: endStoppedBy });
     }
     log?.destroy();
     return 1;

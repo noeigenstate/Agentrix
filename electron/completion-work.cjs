@@ -5,6 +5,13 @@ const LOST_WORK_TIMEOUT = 12 * 60 * 60 * 1000;
 const transcriptOf = agent => adapterOf(agent)?.transcript ?? adapterOf('codex').transcript;
 const { isServiceCommand } = adapterOf('claude').transcript;
 
+class TimedSet extends Set {
+  constructor(now) { super(); this.now = now; this.at = new Map(); }
+  add(value) { if (!this.has(value)) this.at.set(value, this.now()); return super.add(value); }
+  delete(value) { this.at.delete(value); return super.delete(value); }
+  clear() { this.at.clear(); super.clear(); }
+}
+
 class CompletionWork {
   constructor({ now = Date.now, changed = () => {}, timeout = LOST_WORK_TIMEOUT } = {}) {
     this.now = now; this.changed = changed; this.timeout = timeout; this.reset();
@@ -12,8 +19,9 @@ class CompletionWork {
   reset() {
     const pending = !!(this.tasks?.size || this.notifications?.size || this.reviewAt || this.reading);
     clearTimeout(this.timer); this.timer = null;
-    this.tasks = new Map(); this.calls = new Map(); this.services = new Set(); this.notifications = new Set();
-    this.deliveries = new Map();
+    this.tasks = new Map(); this.calls = new Map(); this.services = new Set();
+    this.notifications = new TimedSet(() => this.recordAt ?? this.now());
+    this.deliveries = new Map(); this.recordAt = null;
     this.reviewAt = 0; this.endedAt = 0; this.turn = null; this.reading = false;
     this.expired = false; this.heldDeadline = null; this.version = 0;
     this.uncertain = false;
@@ -49,7 +57,9 @@ class CompletionWork {
   record(record, agent, clockOffset = 0) {
     if (!record || record.isSidechain || record.type === 'api-request-blob') return;
     const timestamp = Date.parse(record.timestamp), at = Number.isFinite(timestamp) ? timestamp + clockOffset : this.now();
-    transcriptOf(agent).completion(this, record, at);
+    this.recordAt = at;
+    try { transcriptOf(agent).completion(this, record, at); }
+    finally { this.recordAt = null; }
     this.version++;
   }
   // Publish the main round before the project-completion gate folds in workers and queued receipts.
@@ -71,13 +81,17 @@ class CompletionWork {
     const pending = this.tasks.size || this.notifications.size || this.reviewAt || this.reading || queued || heldPending;
     if (this.uncertain) this.expired = true;
     clearTimeout(this.timer); this.timer = null;
-    if (this.tasks.size && ['complete', 'interrupted'].includes(snapshot.state) && !this.expired) {
-      const deadline = Math.min(...[...this.tasks.values()].map(task => task.startedAt + this.timeout));
-      const remaining = deadline - this.now();
+    const deadlines = [
+      ...[...this.tasks.values()].map(task => task.startedAt + this.timeout),
+      ...[...this.notifications].map(id => (this.notifications.at.get(id) ?? now) + this.timeout),
+      ...(this.reviewAt > 0 ? [this.reviewAt + this.timeout] : []),
+    ];
+    if (deadlines.length && ended && !this.expired) {
+      const remaining = Math.min(...deadlines) - now;
       if (remaining <= 0) {
-        for (const [key, task] of this.tasks) if (task.startedAt + this.timeout <= this.now()) {
-          this.tasks.delete(key);
-        }
+        for (const [key, task] of this.tasks) if (task.startedAt + this.timeout <= now) this.tasks.delete(key);
+        for (const id of [...this.notifications]) if ((this.notifications.at.get(id) ?? now) + this.timeout <= now) this.notifications.delete(id);
+        if (this.reviewAt > 0 && this.reviewAt + this.timeout <= now) this.reviewAt = 0;
         this.expired = true;
       } else {
         this.timer = setTimeout(() => { this.timer = null; this.changed(); }, remaining);

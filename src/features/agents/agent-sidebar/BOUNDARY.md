@@ -1,6 +1,6 @@
 # Boundary: Agent sidebar
 
-Composes the Agent tab. In conductor mode it is the team's member directory: the project group chat pinned at the top, the Orchestrator and every enabled member in the middle, and the folded background tasks, 最近完成 and 团队与模型 at the bottom.
+Composes the Agent tab. In conductor mode it is the team's member directory: the Orchestrator and every enabled member on top, and the folded background tasks, 最近完成 and 团队与模型 at the bottom.
 A single model keeps the detailed Orchestrator block and its sub-agents by model. The composer's @ is asked for through the `agentrix:room-mention` window event `{ projectId, action: 'toggle' | 'add' | 'clear', seat? }`; the reading view listens.
 A member's window (what it is doing now, step by step) is asked for through the `agentrix:member-window` window event `{ projectId, seat, runId?, trigger? }`, sent by the directory and the conversation; AgentSidebar listens and mounts it beside the tab, so it opens while the bar is folded or shows the files.
 A called model's row in the model list or the narrow window's chip asks by its call (`openCall` in `subagent-splits.ts`); AgentSidebar answers for its own project's terminals with the member (`memberSeat`) and the run.
@@ -28,6 +28,7 @@ A called model's row in the model list or the narrow window's chip asks by its c
 - `src/features/agents/AgentBrandIcon.ts`
 - `src/features/agents/action-text.ts`
 - `src/features/agents/WorkerTerminal.tsx` (a waiting worker's terminal, in its member window)
+- `src/features/room/RoomTalk.tsx` (the roles' talk of the run a member window shows, and its messages)
 - `src/features/terminal/active-terminal.ts`
 - `src/features/terminal/terminal-visibility.ts`
 - `src/shared/**`
@@ -35,15 +36,16 @@ A called model's row in the model list or the narrow window's chip asks by its c
 ## Invariants
 - The Orchestrator follows terminal selection and the called models span all project terminals — test: `tests/activity-route.test.cjs` › "the Agent tab leads with the selected terminal’s Orchestrator above calls from every terminal"
 - App supplies the rendered node and counts to the files module. Switching to Agent clears file-tree focus and pauses hidden tree loads — test: `tests/boundary-activity-pane.test.cjs` › "the files module imports nothing from the agents module: the Agent tab gets its list as a node and a count from the app"
-- The group chat is pinned first and the Orchestrator leads every enabled member, idle ones included; members sort waiting for the owner, then working or failed, then unread, then idle in routing order, with calls outside the team last as 临时 — test: `tests/agent-tab.test.cjs` › "the directory pins the group chat, leads with the Orchestrator and sorts every member by what needs the owner"
+- The directory has no group-chat row: the Orchestrator leads every enabled member, idle ones included; members sort waiting for the owner, then working or failed, then unread, then idle in routing order, with calls outside the team last as 临时 — test: `tests/agent-tab.test.cjs` › "the directory leads with the Orchestrator and sorts every member by what needs the owner"
 - A card shows four things and no token/s, effort or mode on its face; those are in its tooltip — test: `tests/agent-tab.test.cjs` › "a card shows avatar, name, one indicator and one line, with speed and settings only in its tooltip"
-- A click on a member card or its menu's 看它在做什么 opens that member's window and opens no split; the hover @ asks the composer for an @ without sending, and the group chat closes the preview and splits and clears the @ — test: `tests/agent-tab.test.cjs` › "a member card opens its window, the hover @ asks for an @, and the group chat clears it"
+- A click on a member card or its menu's 看它在做什么 opens that member's window and opens no split; the hover @ asks the composer for an @ without sending, and the Orchestrator's card closes the preview and splits and clears the @ — test: `tests/agent-tab.test.cjs` › "a member card opens its window, the hover @ asks for an @, and the Orchestrator’s card clears it"
 - An unread mark is this window's own: it never writes project.unread or calls the main process — test: `tests/agent-tab.test.cjs` › "parallel work counts on its card, and unread marks stay in the window"
 - A single model keeps the detailed Orchestrator and its calls by model, and 团队与模型 opens the routing dialog — test: `tests/agent-tab.test.cjs` › "a single model keeps the detailed view, and 团队与模型 opens the routing dialog"
-- The member window lists only the tasks in progress (the one waiting for the owner first and chosen, a list only when there are several), stands a finished run opened by id alone with its report on top, reads a run only while it shows it and again only on a newer revision of that run, holds no timer while nothing it shows runs, and returns focus to its opener on Esc or close — test: `tests/member-window.test.cjs` › "the window lists only work in progress, the waiting task first, and a finished run opened from the conversation alone"
+- The member window lists only the tasks in progress (the one waiting for the owner first and chosen, a list only when there are several), stands a finished run opened by id alone with its report on top, reads a run only while it shows it and again only on a newer revision of that run, holds no timer while nothing it shows runs, and returns focus to its opener on Esc or close; the roles' talk the shown run took part in, asking or answering, is drawn among its steps by time as chat messages opening with "@对方", and lights no unread mark — test: `tests/member-window.test.cjs` › "the window lists only work in progress, the waiting task first, and a finished run opened from the conversation alone"; test: `tests/member-window.test.cjs` › "the asker’s and the answerer’s windows both draw their talk among the steps as chat messages, two roles of one seat apart, and no unread mark lights"
 
 ## Not ours
 - Rendering the lead model and prompts — Agent tab.
 - Opening and rendering worker splits — Activity pane and Sub-agent view.
 - The composer's @ list and sending to members — Reading view.
 - A run's steps, progress and their storage — Run steps (`electron/features/run-steps`) and the memory module.
+- The roles' talk, its entries and how one message is drawn — Room history (`src/features/room/RoomTalk.tsx`).

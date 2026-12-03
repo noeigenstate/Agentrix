@@ -99,6 +99,8 @@ button.member-window-step:hover { background: var(--bg-hover); }
 .member-window-mark.is-ask { color: var(--warning); }
 .member-window-caret { color: var(--text-3); transition: transform 120ms ease; }
 .member-window-step[aria-expanded="true"] .member-window-caret { transform: rotate(90deg); }
+/* The roles' talk of the run: chat messages among the steps (RoomTalk.tsx draws them). */
+.member-window-talk { margin: 4px 0; }
 .member-window-detail { margin: 0 0 4px 32px; padding: 8px 12px; border-radius: 8px; background: var(--bg-input); color: var(--text-2); font-size: 12px; line-height: 20px; }
 .member-window-detail code { display: block; font-family: var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }
 .member-window-detail p { margin: 0; }

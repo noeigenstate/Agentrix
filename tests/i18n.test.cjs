@@ -31,3 +31,33 @@ test('Skill activity uses the plural label and the GPT sub-agent changelog key a
   const key = 'GPT 子代理显示 token/s，已停止的后台调用不再一直显示运行中，有命令失败时头像不再出现红圈。';
   assert.equal(source.split(JSON.stringify(key) + ':').length - 1, 1);
 });
+
+test('placeholder matching prefers templates with more fixed text regardless of dictionary order', () => {
+  const i18nPath = require.resolve('../electron/i18n.cjs');
+  const enPath = require.resolve('../electron/locales/en.json');
+  const prevI18n = require.cache[i18nPath];
+  const prevEn = require.cache[enPath];
+  require.cache[enPath] = {
+    id: enPath,
+    filename: enPath,
+    loaded: true,
+    exports: {
+      '{role} {title}，{state}': '{role}: {title}, {state}',
+      '原来的模型 {from} 已不可用，当前继续使用 {to}。': 'Previous model {from} is unavailable; continuing with {to}.',
+    },
+  };
+  delete require.cache[i18nPath];
+  try {
+    const { translate: translateOrdered } = require(i18nPath);
+    assert.equal(
+      translateOrdered('en', '原来的模型 gemini-3.8-flash 已不可用，当前继续使用 Gemini 4 Carbon。'),
+      'Previous model gemini-3.8-flash is unavailable; continuing with Gemini 4 Carbon.',
+    );
+    assert.equal(translateOrdered('en', '后端 接口调整，已完成'), '后端: 接口调整, 已完成');
+  } finally {
+    if (prevI18n) require.cache[i18nPath] = prevI18n;
+    else delete require.cache[i18nPath];
+    if (prevEn) require.cache[enPath] = prevEn;
+    else delete require.cache[enPath];
+  }
+});

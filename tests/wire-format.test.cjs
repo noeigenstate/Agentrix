@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { WIRE_FIELDS, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat } =
+const { WIRE_FIELDS, validDispatch, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat } =
   require('../electron/features/agents/dispatch-events.cjs');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { importLegacyProject } = require('../electron/features/memory/import-legacy.cjs');
@@ -209,9 +209,36 @@ test('the wire field tables declare the envelope, payload and optional keys', ()
   }
   assert.ok(WIRE_FIELDS.inbox.intervention.optional.includes('type'));
   assert.ok(!WIRE_FIELDS.inbox.intervention.required.includes('type'));
+  for (const key of ['autoAllowedTests', 'autoTestsSkipped', 'effective', 'modelSource', 'taskId']) {
+    assert.ok(WIRE_FIELDS.dispatch['dispatch.started'].optional.includes(key), key);
+    assert.ok(!WIRE_FIELDS.dispatch['dispatch.started'].required.includes(key), key);
+  }
+  assert.ok(WIRE_FIELDS.dispatch['dispatch.ended'].optional.includes('stoppedBy'));
+  assert.ok(!WIRE_FIELDS.dispatch['dispatch.ended'].required.includes('stoppedBy'));
   assert.ok(!Object.hasOwn(WIRE_FIELDS.dispatch, 'dispatch-start'));
   for (const type of ['meeting', 'skip', 'end', 'consolidate', 'incident', 'finding', 'issues']) {
     assert.ok(Object.hasOwn(WIRE_FIELDS.journal, type));
   }
   assert.equal(WIRE_FIELDS.files['agentrix.detached-run'].version, 2);
+});
+
+test('dispatch-start taskId and dispatch-end stoppedBy are optional and validated', () => {
+  const id = '00000000-0000-4000-8000-000000000001', taskId = '00000000-0000-4000-8000-000000000002';
+  const start = {
+    type: 'dispatch-start', id, agent: 'codex', role: '执行', title: 'Task', cwd: '/repo', brief: '/repo/brief.md', out: '/repo/out.md',
+    model: 'gpt-6.1-sol', effort: 'high', fast: false, sessionId: 'sess-1', startedAt: 1000,
+  };
+  assert.equal(validDispatch(start), true);
+  assert.equal(validDispatch({ ...start, taskId }), true);
+  assert.equal(validDispatch({ ...start, taskId: 'not-a-uuid' }), false);
+
+  const end = {
+    type: 'dispatch-end', id, model: 'gpt-6.1-sol', effort: 'high', fast: false,
+    exitCode: 1, reason: 'killed', endedAt: 2000, outputTokens: null, activeMs: null,
+  };
+  assert.equal(validDispatch(end), true);
+  assert.equal(validDispatch({ ...end, stoppedBy: 'lead' }), true);
+  assert.equal(validDispatch({ ...end, stoppedBy: 'owner' }), true);
+  assert.equal(validDispatch({ ...end, stoppedBy: 'system' }), false);
+  assert.equal(validDispatch({ ...end, reason: 'exit', exitCode: 0, stoppedBy: 'lead' }), false);
 });

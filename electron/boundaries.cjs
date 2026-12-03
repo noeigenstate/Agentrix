@@ -163,4 +163,199 @@ function boundariesFor(cwd, allow, repo = repoFiles(cwd)) {
   });
 }
 
-module.exports = { globRegExp, matches, posix, repoFiles, snapshot, changedBetween, diffStatsBetween, ownsOf, boundariesFor };
+const MAX_AUTO_ALLOW_SOURCES = 40;
+const MAX_AUTO_ALLOW_TESTS = 12;
+const BROAD_ROOTS = new Set(['src', 'electron', 'integration', 'scripts', 'resources']);
+const TEST_FILE = /^tests\/[^/]+(?:\.test\.[cm]?[jt]sx?|_test\.py)$/;
+const GUARD_TESTS = new Set([
+  'module-boundaries', 'affected-tests', 'self-format-guard', 'cli-branch-guard',
+  'wire-format', 'test-hygiene', 'undeclared-names', 'memory-fixture-isolation',
+]);
+const SOURCE_EXTS = ['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx', '.json'];
+const INDEX_EXTS = ['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx'];
+const REGEX_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'await', 'yield', 'else']);
+
+const normalizeGlob = glob => String(glob).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+
+function isBroadGlob(glob) {
+  const normalized = normalizeGlob(glob);
+  if (!normalized) return false;
+  const parts = normalized.split('/');
+  if (parts[0].includes('*')) return true;
+  return parts.length >= 2 && BROAD_ROOTS.has(parts[0]) && parts[1].startsWith('*');
+}
+
+function isGuardTest(file) {
+  const stem = path.posix.basename(file).replace(/(?:\.test\.[cm]?[jt]sx?|_test\.py)$/, '');
+  return GUARD_TESTS.has(stem) || stem.startsWith('boundary-');
+}
+
+function globalTestsOf(root) {
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(root, 'scripts/affected-tests-map.json'), 'utf8'));
+    if (!Array.isArray(data?.globalTests)) return new Set();
+    return new Set(data.globalTests.filter(file => typeof file === 'string').map(file => file.replace(/\\/g, '/')));
+  } catch { return new Set(); }
+}
+
+function scanJsStrings(source) {
+  const out = [];
+  let i = 0;
+  const walk = stopAtBrace => {
+    let prev = '', depth = 0;
+    while (i < source.length) {
+      const ch = source[i], next = source[i + 1];
+      if (stopAtBrace) {
+        if (ch === '{') { depth++; prev = ch; i++; continue; }
+        if (ch === '}') { if (depth === 0) { i++; return; } depth--; prev = ch; i++; continue; }
+      }
+      if (ch === '/' && next === '/') { while (i < source.length && source[i] !== '\n') i++; continue; }
+      if (ch === '/' && next === '*') { const end = source.indexOf('*/', i + 2); i = end < 0 ? source.length : end + 2; continue; }
+      if (ch === '/' && (prev === '' || '([{,;:?!=&|^~+-*/%<>'.includes(prev) || REGEX_KEYWORDS.has(prev))) {
+        i++;
+        let inClass = false;
+        while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
+          if (source[i] === '\\') { i += 2; continue; }
+          if (source[i] === '[') inClass = true;
+          else if (source[i] === ']') inClass = false;
+          else if (source[i] === '/' && !inClass) { i++; break; }
+          i++;
+        }
+        prev = 'regex'; continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        const quote = ch; i++;
+        let value = '', ok = true;
+        while (i < source.length && source[i] !== quote) {
+          if (quote === '`' && source[i] === '$' && source[i + 1] === '{') { ok = false; i += 2; walk(true); continue; }
+          if (source[i] === '\n' || source[i] === '\r') { ok = false; if (quote !== '`') break; i++; continue; }
+          if (source[i] === '\\') {
+            const esc = source[i + 1];
+            if (esc === undefined) break;
+            if (esc === '\\' || esc === quote || esc === '/') value += esc; else ok = false;
+            i += 2; continue;
+          }
+          value += source[i++];
+        }
+        if (source[i] === quote) i++;
+        if (ok && value) out.push(value);
+        prev = 'str'; continue;
+      }
+      if (/[A-Za-z0-9_$]/.test(ch)) {
+        let end = i + 1;
+        while (end < source.length && /[A-Za-z0-9_$]/.test(source[end])) end++;
+        prev = source.slice(i, end); i = end; continue;
+      }
+      if (!/\s/.test(ch)) prev = ch;
+      i++;
+    }
+  };
+  walk(false);
+  return out;
+}
+
+function scanPythonStrings(source) {
+  const out = [];
+  let prevStr = null, sawSlash = false;
+  for (let i = 0; i < source.length; ) {
+    const ch = source[i];
+    if (ch === '#') { while (i < source.length && source[i] !== '\n') i++; continue; }
+    if ((ch === "'" || ch === '"') && source[i + 1] === ch && source[i + 2] === ch) {
+      const end = source.indexOf(ch.repeat(3), i + 3);
+      i = end < 0 ? source.length : end + 3;
+      prevStr = null; sawSlash = false; continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch; i++;
+      let value = '', ok = true;
+      while (i < source.length && source[i] !== quote) {
+        if (source[i] === '\n' || source[i] === '\r') { ok = false; break; }
+        if (source[i] === '\\') {
+          const esc = source[i + 1];
+          if (esc === undefined) break;
+          if (esc === '\\' || esc === quote || esc === '/') value += esc; else ok = false;
+          i += 2; continue;
+        }
+        value += source[i++];
+      }
+      if (source[i] === quote) i++;
+      if (ok && value) {
+        out.push(value);
+        if (sawSlash && prevStr) {
+          const joined = `${prevStr}/${value}`;
+          out.push(joined);
+          prevStr = joined;
+        } else prevStr = value;
+      } else prevStr = null;
+      sawSlash = false; continue;
+    }
+    if (ch === '/') { sawSlash = Boolean(prevStr); i++; continue; }
+    if (!/\s/.test(ch)) { prevStr = null; sawSlash = false; }
+    i++;
+  }
+  return out;
+}
+
+function resolveSource(candidate, allowedSet) {
+  const norm = path.posix.normalize(candidate);
+  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) return false;
+  if (allowedSet.has(norm)) return true;
+  for (const ext of SOURCE_EXTS) if (allowedSet.has(norm + ext)) return true;
+  for (const ext of INDEX_EXTS) if (allowedSet.has(norm + '/index' + ext)) return true;
+  return false;
+}
+
+function literalMatchesSource(raw, testDir, allowedSet) {
+  if (raw.length > 260 || /[\s\0*?<>|:]/.test(raw)) return false;
+  const s = raw.replace(/\\/g, '/');
+  if (s.startsWith('./') || s.startsWith('../')) return resolveSource(path.posix.join(testDir, s), allowedSet);
+  if (s.startsWith('/')) return false;
+  if (s.includes('/')) return resolveSource(s, allowedSet) || resolveSource('src/' + s, allowedSet);
+  return /^[\w.-]+\.[a-z0-9]{1,10}$/i.test(s) && allowedSet.has(s);
+}
+
+function sourceNeedle(file) {
+  const base = path.posix.basename(file), ext = path.posix.extname(base);
+  const stem = ext ? base.slice(0, -ext.length) : base;
+  if (stem === 'index') {
+    const dir = path.posix.dirname(file);
+    if (dir && dir !== '.') return path.posix.basename(dir);
+  }
+  return stem || base;
+}
+
+// Strict 1-hop direct tests for an editable scope: never recursive, never broad, excluding guards and live peer scopes.
+function directTestsFor(cwd, allow, repo = repoFiles(cwd), opts = {}) {
+  const { readOnly = false, peerAllow = [], peers = [], maxSources = MAX_AUTO_ALLOW_SOURCES, maxTests = MAX_AUTO_ALLOW_TESTS } = opts;
+  if (readOnly) return { tests: [], skipped: 'read_only', candidateCount: 0 };
+  const normalizedAllow = Array.isArray(allow) ? allow.map(normalizeGlob).filter(Boolean) : [];
+  if (!normalizedAllow.length) return { tests: [], skipped: 'no_sources', candidateCount: 0 };
+  if (normalizedAllow.some(isBroadGlob)) return { tests: [], skipped: 'broad_scope', candidateCount: 0 };
+  if (!repo?.root || !Array.isArray(repo.files)) return { tests: [], skipped: 'no_sources', candidateCount: 0 };
+  const allowedSources = repo.files.filter(file => matches(normalizedAllow, file)
+    && !file.startsWith('tests/') && path.posix.basename(file) !== 'BOUNDARY.md');
+  if (!allowedSources.length) return { tests: [], skipped: 'no_sources', candidateCount: 0 };
+  if (allowedSources.length > maxSources) return { tests: [], skipped: 'broad_scope', candidateCount: 0 };
+  const peerGlobs = [
+    ...(Array.isArray(peerAllow) ? peerAllow : []),
+    ...(Array.isArray(peers) ? peers.flatMap(peer => Array.isArray(peer?.allow) ? peer.allow : []) : []),
+  ].map(normalizeGlob).filter(Boolean);
+  const allowedSet = new Set(allowedSources);
+  const needles = [...new Set(allowedSources.map(sourceNeedle))];
+  const globals = globalTestsOf(repo.root);
+  const matched = [];
+  for (const file of repo.files) {
+    if (!TEST_FILE.test(file) || matches(normalizedAllow, file) || isGuardTest(file) || globals.has(file)) continue;
+    if (peerGlobs.length && matches(peerGlobs, file)) continue;
+    let text;
+    try { text = fs.readFileSync(path.join(repo.root, file), 'utf8'); } catch { continue; }
+    if (!needles.some(needle => text.includes(needle))) continue;
+    const strings = file.endsWith('.py') ? scanPythonStrings(text) : scanJsStrings(text);
+    if (strings.some(value => literalMatchesSource(value, 'tests', allowedSet))) matched.push(file);
+  }
+  matched.sort();
+  if (matched.length > maxTests) return { tests: [], skipped: 'cap_exceeded', candidateCount: matched.length };
+  return { tests: matched, skipped: null, candidateCount: matched.length };
+}
+
+module.exports = { globRegExp, matches, posix, repoFiles, snapshot, changedBetween, diffStatsBetween, ownsOf, boundariesFor, directTestsFor, MAX_AUTO_ALLOW_TESTS };

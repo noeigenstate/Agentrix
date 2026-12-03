@@ -70,8 +70,7 @@ async function probeModels(connect, { cwd, env, profile, spec, signal, clientVer
     checkOpen();
     connection = await connect({ spec, purpose: 'catalog', signal, cwd, env, profile: catalogProfile, rpcTimeoutMs });
     checkOpen();
-    const { rpc } = connection;
-    initialized = await initialize(rpc, clientVersion);
+    initialized = await initialize(connection, clientVersion);
     const session = await openSession(connection, { cwd: connection.cwd });
     sessionId = session.sessionId;
     const model = config(session.configOptions, 'model');
@@ -79,7 +78,7 @@ async function probeModels(connect, { cwd, env, profile, spec, signal, clientVer
     const rows = [];
     for (const { value, name } of model.options) {
       if (!isCatalogModel(value)) continue;
-      const options = value === model.currentValue ? session.configOptions : await setConfig(rpc, sessionId, 'model', value);
+      const options = value === model.currentValue ? session.configOptions : await setConfig(connection, sessionId, 'model', value);
       const thinking = config(options, 'thought_level');
       const efforts = thinking?.options?.map(option => option.value) || [];
       rows.push({ model: modelKey(value), label: name, efforts: efforts.length ? efforts : ['default'],

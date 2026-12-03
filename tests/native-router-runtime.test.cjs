@@ -410,11 +410,11 @@ test('router preserves replay occurredAtMs, passes historyAt on resume and keeps
     };
   } };
   const router = createRouter({ agy, claude: { usage: { summary: () => ({}) } }, settings: { get: () => ({}) }, now: () => 1700000500000,
-    readHistory: async () => [{ id: sessionId, title: 'Earlier', at: historyAt }],
+    readHistory: async () => ({ agy: { id: sessionId, title: 'Earlier', at: historyAt } }),
     resolveSpec: (terminalId, agent) => ({ owner: 'gui', projectId: 'p', terminalId, cwd: '/fake', agent, providerSessionId: null }),
     emit: event => emitted.push(event) });
   t.after(() => router.close());
-  await router.start('t', { agent: 'agy', resume: true, sessionId });
+  await router.start('t', { agent: 'agy', resume: true });
   assert.equal(seenSpec.historyAt, historyAt);
   assert.deepEqual(emitted.map(event => [event.type, event.payload.state ?? null, event.replay]), [
     ['session.state', 'starting', false],

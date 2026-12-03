@@ -1,9 +1,9 @@
 const { createHash, randomUUID } = require('node:crypto');
 const {
-  FULL_COMMIT_ID, allowMissingTimelineRun, replayingTimeline, replayingHandback,
+  FINAL_STATES, FULL_COMMIT_ID, allowMissingTimelineRun, replayingTimeline, replayingHandback,
   archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
-  normalizeTimelineKind, prefixBytes,
-  projectPath, rememberWrite, resolveCommitId, rowStatement, runInTx, spoolWrite, timelineId, updateRow,
+  normalizeTimelineKind, prefixBytes, projectPath, rememberWrite, resolveCommitId, rowStatement,
+  runInTx, spoolWrite, timelineId, updateRow, validBugTitle,
 } = require('./db.cjs');
 
 const RUN_COLUMNS = 'seat role_type task_kind agent requested_model observed_model effort routing_verdict provider_session_id cwd worktree_branch base_commit brief_text';
@@ -18,13 +18,14 @@ const VERIFIED_REALIZATIONS = new Set(['verified_local', 'verified_ci', 'accepte
 const LOCAL_EVIDENCE = new Set(['check_pass', 'review_pass']);
 const USER_TRANSITIONS = new Set(['planned', 'verified', 'changes_requested', 'blocked', 'cancelled']);
 const CURRENT_BUG = "b.status NOT IN ('wontfix','duplicate') AND NOT EXISTS (SELECT 1 FROM bugs newer WHERE newer.supersedes_id=b.id)";
-const FINAL_STATES = {
-  exit: 'handed_back', scope: 'changes_requested', permission: 'blocked', killed: 'cancelled',
-  error: 'failed', capacity: 'failed', unconfirmed: 'failed', lost: 'failed',
-};
 
 const fail = (code, message) => { throw memoryError('memory.' + code, message); };
 const text = (value, name) => typeof value === 'string' && value.trim() ? value : fail('invalid_input', name + ' must be a nonempty string');
+function bugTitle(value) {
+  const raw = text(value, 'Bug title');
+  if (!validBugTitle(raw)) fail('invalid_input', 'Bug title must be descriptive');
+  return raw;
+}
 const optional = (value, fallback) => typeof value === 'string' && value.trim() ? value : fallback;
 const stamp = (value, fallback) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
 const shape = row => Object.fromEntries(Object.entries(row || {}).map(([key, value]) => [
@@ -605,7 +606,6 @@ function finalizeRun(db, context, input) {
   if (answer != null && (typeof answer !== 'string' || bytes(answer) > 200 * 1024)) fail('invalid_input', 'Role answer exceeds 200 KiB');
   const reason = row.end_reason ?? row.reason ?? 'unknown';
   const decision = row.needs_decision_json == null ? row.needs_decision ?? null : decoded(row.needs_decision_json);
-  const waiting = row.needs_decision ?? (Array.isArray(decision) ? decision.length > 0 : Boolean(decision));
   const findings = array(row.findings_json ?? row.findings);
   const finalRoute = pick(row, 'observed_model provider_session_id routing_verdict effort confirmed_at');
   if (finalRoute.observed_model === 'unreported' && recorded.observed_model !== 'unreported') delete finalRoute.observed_model;
@@ -622,7 +622,7 @@ function finalizeRun(db, context, input) {
     unverified_json: listJson(row.unverified_json ?? row.unverified ?? row.verification?.unverified),
   });
   handbackFindings(db, at, run, task, findings);
-  const status = reason === 'exit' && waiting ? 'waiting' : FINAL_STATES[reason] ?? 'failed';
+  const status = FINAL_STATES[reason] ?? 'failed';
   const evidence = {
     scope: 'scope_violation', permission: 'permission_refusal', killed: 'stop_signal', exit: answerSource === 'finish-role' ? 'finish_role' : 'worker_exit',
   }[reason] ?? 'worker_error';
@@ -693,7 +693,7 @@ function reportBug(db, context, actor, input) {
   const old = getRow(db, 'bugs', id), byLead = (actor?.kind ?? 'orchestrator') === 'orchestrator';
   if ('fixed_by_commit' in row) row.fixed_by_commit = resolveCommitId(db, row.fixed_by_commit);
   const bug = {
-    ...pick(row, BUG_COLUMNS), ...attrs, id, title: text(row.title, 'Bug title'), description: text(row.description, 'Bug description'),
+    ...pick(row, BUG_COLUMNS), ...attrs, id, title: bugTitle(row.title), description: text(row.description, 'Bug description'),
     severity: row.severity ?? 'unknown', status: 'open', found_by_kind: foundBy,
     found_by_seat: actor?.seat ?? row.found_by_seat ?? (old ? old.found_by_seat : byLead ? 'orchestrator' : null),
     found_by_model: actor?.model ?? row.found_by_model ?? (old ? old.found_by_model : byLead ? 'unreported' : null),

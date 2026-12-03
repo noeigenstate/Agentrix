@@ -111,6 +111,7 @@ The wire contract and its baseline are checked by `tests/wire-format.test.cjs` a
 - `electron/features/agents/dispatch-control.cjs`
 - `electron/features/agents/dispatch-registration.cjs`
 - `electron/features/agents/dispatch-memory.cjs`
+- `electron/features/agents/dispatch-scope.cjs`
 
 ## Interface
 - `createDispatchControl` (`electron/features/agents/dispatch-control.cjs`) — the authenticated execution-control channel and its helper client, connectDispatchControl; registration refusals carry a closed code, and authenticated refusals also carry leadMode on the frame and client error.
@@ -124,6 +125,7 @@ The wire contract and its baseline are checked by `tests/wire-format.test.cjs` a
 - `dispatchAccount` (`electron/features/agents/dispatch-events.cjs`) — a Codex worker's dispatch-account report (its own app-server's account kind, observation time, account name and merged quota, read afresh for each report, sent only between dispatch-start and dispatch-end; an accepted report makes main send `agents:usage-changed` for the project) rebuilt from known fields as the limits payload an account read gives; acceptDispatch takes it only for a running Codex call and hands it to main's per-project store. The pane's Codex section uses it only when the project has no running Codex session and its own account read named no account, or named the same one; a report past two account intervals reads as stale. The name is made in the helper with main's account key, which the control registration gives only to local runs: without it (no control channel, an SSH run) the report names no account; account identifiers never leave the helper — test: `tests/dispatch-codex-usage.test.cjs` › "a dispatched Codex worker reports its app-server account and quota, and the pane shows them without a native session"
 - `shellEvent` (`integration/agent-event.cjs`) — a Bash terminal's own reports, as zsh-integration.zsh sends them: shell-ready, shell-prompt, agent-started, agent-exited, and hook-channel (the claude wrapper fell back to command hooks; command names the proxy variable)
 - `readRoleResult` (`electron/features/agents/dispatch-events.cjs`) — reads a versioned result object from JSON text or a parsed value. Also exports readSessionMode and readLeadSeat for shell text.
+- `suggestScope` (`electron/features/agents/dispatch-scope.cjs`) — suggests minimal editable allow globs and direct test files from explicit paths, BOUNDARY.md ownership, active-run conflicts and optional project memory.
 
 ## May import
 - `electron/features/agents/token-rate.cjs`

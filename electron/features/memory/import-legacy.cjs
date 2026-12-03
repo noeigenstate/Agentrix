@@ -3,7 +3,10 @@ const path = require('node:path');
 const { execFile: execute } = require('node:child_process');
 const { isDeepStrictEqual, promisify } = require('node:util');
 const { createHash } = require('node:crypto');
-const { batchChangedPaths, checkpointMemoryWal, getRow, insertRow, isUnavailable, projectPath, runInTx, timelineId, updateRow } = require('./db.cjs');
+const {
+  FINAL_STATES, batchChangedPaths, checkpointMemoryWal, getRow, insertRow, isUnavailable,
+  legacyIncidentInfo, projectPath, runInTx, timelineId, updateRow,
+} = require('./db.cjs');
 const { registerLegacyReply, repairTimelineRounds, recordRunFact, runFactRow, runFactTypes } = require('./write.cjs');
 const { MARKDOWN_VIEW, listLegacyFiles, readLegacyFile, readMarkdownEntries, generatedMemoryView, regularStamp } = require('./legacy-files.cjs');
 
@@ -12,10 +15,6 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const SESSION = /\bsession\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b/i;
 const CONTROL = new Set(['intervention', 'stop', 'withdrawn', 'control-receipt']);
 const RETIRED = new Set(['meeting', 'skip', 'consolidate']);
-const END_STATUS = {
-  exit: 'handed_back', scope: 'changes_requested', permission: 'blocked', killed: 'cancelled',
-  error: 'failed', unconfirmed: 'failed', capacity: 'failed', lost: 'failed',
-};
 const ROLES_ENDED = new Set(['end', 'roundtable', 'review', 'investigate', 'core', 'ui-check', 'frontend', 'test', 'docs', 'small']);
 
 const number = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -138,7 +137,7 @@ function makeLegacyRun(journal, receipt, now, agentHint) {
   const began = time(receipt?.startedAt, started?.at);
   const finished = detachedEndTime(receipt) ?? time(journal?.time);
   const reason = string(ended?.reason, receipt?.endReason, journal?.reason);
-  const status = finished != null || journal ? END_STATUS[reason] ?? 'handed_back' : started || receipt?.confirmedAt ? 'running' : 'queued';
+  const status = finished != null || journal ? FINAL_STATES[reason] ?? 'handed_back' : started || receipt?.confirmedAt ? 'running' : 'queued';
   const origin = receipt ? 'legacy_detached' : 'legacy_journal';
   const title = string(journal?.title, flag('--title')) ?? 'unknown';
   const role = string(journal?.role, flag('--role')) ?? 'unknown';
@@ -268,11 +267,13 @@ function isIncident(row) {
 }
 
 function importIncident(db, summary, now, row) {
+  const info = legacyIncidentInfo(row);
+  if (!info.title) return 'retired';
   const id = 'legacy:bug:' + hash(row), at = time(row.time, row.at) ?? now;
   summary.bugs += insertRow(db, 'bugs', {
-    id, title: string(row.title, row.category, row.type) ?? 'unknown', description: json(row), found_by_kind: 'legacy',
-    severity: ['critical', 'high', 'medium', 'low'].includes(row.severity) ? row.severity : 'unknown', status: row.fixed === true ? 'fixed' : 'open',
-    attribution_evidence: 'legacy_journal_unverified', created_at: at, updated_at: at,
+    id, title: info.title, description: json(row), found_by_kind: 'legacy',
+    severity: ['critical', 'high', 'medium', 'low'].includes(row.severity) ? row.severity : 'unknown',
+    status: info.fixed ? 'fixed' : 'open', attribution_evidence: 'legacy_journal_unverified', created_at: at, updated_at: at,
   }, { duplicate: true });
   insertRow(db, 'bug_events', {
     id, bug_id: id, event_kind: 'created', payload_json: json(row), actor_kind: 'legacy', occurred_at: at,

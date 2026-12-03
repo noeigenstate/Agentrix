@@ -6,6 +6,14 @@ const { errorWithCode } = require('./session.cjs');
 const MAX_QUEUE = 32;
 const MAX_RECEIPTS = 256;
 const TURN_TIMEOUT = 30 * 60 * 1000;
+const MODEL_PROBE_LIMIT = 4;
+const MODEL_PROBE_INTERVAL_MS = 5000;
+const MODEL_UPDATE_PHASE = new Map([
+  ['agent_thought_chunk', 'thought'],
+  ['tool_call', 'tool'],
+  ['tool_call_update', 'tool'],
+  ['agent_message_chunk', 'message'],
+]);
 const STOP_STATUS = new Map([['end_turn', 'completed'], ['cancelled', 'interrupted']]);
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
 
@@ -39,8 +47,38 @@ class TurnQueue {
     return !!turn && !turn.cancelling && !turn.settling;
   }
 
+  async safeReadModel(offset) {
+    try { return await readActualModel(this.profile, this.sessionId, offset); }
+    catch { return null; }
+  }
+
+  reportModel(turn, actual) {
+    if (!actual || this.active !== turn || turn.settling || turn.reportedModel === actual) return;
+    turn.reportedModel = actual;
+    this.onModel(actual);
+  }
+
+  maybeProbeModel(turn, update) {
+    const phase = MODEL_UPDATE_PHASE.get(update?.sessionUpdate);
+    if (!phase || !this.profile || turn.cancelling || turn.offset === undefined
+      || turn.reportedModel || turn.modelProbing || turn.modelProbes >= MODEL_PROBE_LIMIT) return;
+    const at = this.now();
+    if (turn.modelProbes > 0 && phase === turn.lastProbePhase && at - turn.lastProbeAt < MODEL_PROBE_INTERVAL_MS) return;
+    turn.modelProbing = true;
+    turn.modelProbes += 1;
+    turn.lastProbePhase = phase;
+    turn.lastProbeAt = at;
+    void this.safeReadModel(turn.offset).then(actual => {
+      turn.modelProbing = false;
+      this.reportModel(turn, actual);
+    });
+  }
+
   update(update) {
-    if (!this.active?.settling) this.active?.items.update(update);
+    const turn = this.active;
+    if (!turn || turn.settling) return;
+    turn.items.update(update);
+    this.maybeProbeModel(turn, update);
   }
 
   receipt(entry, status) {
@@ -74,6 +112,7 @@ class TurnQueue {
     try {
       const offset = await transcriptOffset(this.profile, this.sessionId);
       if (this.active !== turn || turn.cancelling) return;
+      turn.offset = offset;
       turn.submitted = true;
       turn.result = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: entry.content }, this.turnTimeoutMs, {
         timeoutFromWrite: true, onWritten: () => {
@@ -81,9 +120,9 @@ class TurnQueue {
           this.receipt(entry, 'delivered');
         },
       });
-      const actual = await readActualModel(this.profile, this.sessionId, offset);
+      const actual = await this.safeReadModel(offset);
       if (this.active !== turn) return;
-      this.onModel(actual);
+      this.reportModel(turn, actual);
       this.complete(turn, turn.result);
     } catch (error) {
       if (this.active !== turn) return;
@@ -100,7 +139,10 @@ class TurnQueue {
     const entry = this.queue.shift();
     if (!entry) { this.setState('idle'); return; }
     const turnId = randomUUID();
-    const turn = { entry, items: turnItems(this.events, turnId), startedAt: this.now() };
+    const turn = {
+      entry, items: turnItems(this.events, turnId), startedAt: this.now(),
+      reportedModel: null, modelProbes: 0, modelProbing: false, lastProbePhase: null, lastProbeAt: 0,
+    };
     this.active = turn;
     this.events.turn(turnId);
     if (this.owner) this.events.beginRound();

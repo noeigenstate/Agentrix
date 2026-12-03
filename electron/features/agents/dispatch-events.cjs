@@ -153,6 +153,7 @@ function validDispatch(event) {
     (line(event.sessionId, 160) || event.unconfirmed === true && event.sessionId === null) &&
     number(event.startedAt) && (event.declared === undefined || routing(event.declared)) && (event.requestedModel == null || line(event.requestedModel, 160)) &&
     (event.kind == null || TASK_KINDS.includes(event.kind)) &&
+    (event.taskId == null || uuid(event.taskId)) &&
     (event.meeting == null || typeof event.meeting === 'string' && /^[\w.-]{1,64}$/.test(event.meeting)) &&
     (event.skipMeeting == null || line(event.skipMeeting, 1024));
   return event.type === 'dispatch-end' && ['exit', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission'].includes(event.reason) &&
@@ -163,6 +164,7 @@ function validDispatch(event) {
     (event.refusal === undefined || event.reason === 'permission' && validRefusalReason(event.refusal)) &&
     (event.checks === undefined || validChecks(event.checks)) &&
     (event.treeStopFailure === undefined || event.reason === 'killed' && line(event.treeStopFailure, 160)) &&
+    (event.stoppedBy === undefined || event.reason === 'killed' && ['lead', 'owner'].includes(event.stoppedBy)) &&
     (event.detail === undefined || line(event.detail, 300)) &&
     (event.outOfScope === undefined || Array.isArray(event.outOfScope) && event.outOfScope.length <= 50 && event.outOfScope.every(file => line(file, 4096))) &&
     (event.exitCode === null || Number.isSafeInteger(event.exitCode) && Math.abs(event.exitCode) <= 0xffffffff) && number(event.endedAt) &&
@@ -225,11 +227,11 @@ const fileFields = (required = '', optional, version = 1) => Object.freeze({ ...
 // Field names for the unsigned channels. Signed frames retain their own admission and version checks above.
 const WIRE_FIELDS = Object.freeze({
   dispatch: Object.freeze({
-    'dispatch.started': dispatchFields('agent model effort fast routing pid session', 'fallback'),
+    'dispatch.started': dispatchFields('agent model effort fast routing pid session', 'fallback autoAllowedTests autoTestsSkipped effective modelSource taskId'),
     'dispatch.waiting': dispatchFields('kind message', 'menu'),
     'dispatch.start-failed': dispatchFields('code message'),
     'dispatch.ended': dispatchFields('agent model effort fast exitCode reason rate scope refused needsDecision result routing',
-      'interventions stops treeStopFailure warnings fallback'),
+      'interventions stops treeStopFailure warnings fallback stoppedBy'),
     'dispatch.running': dispatchFields('seconds lastActivityAt', 'waiting'),
     'dispatch.unknown-run': dispatchFields(),
     'dispatch.detached': dispatchFields(),

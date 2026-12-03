@@ -1,10 +1,10 @@
-// The Agent tab in conductor mode, laid out like a chat app's group: the project's group chat pinned at the top, every member of the team in the
-// middle (the Orchestrator first, idle members too), and the folded background tasks and 团队与模型 at the bottom. A card says four things:
+// The Agent tab in conductor mode, laid out like a chat app's member list: every member of the team (the Orchestrator first, idle members
+// too), and the folded background tasks and 团队与模型 at the bottom. A card says four things:
 // who (avatar and state dot), its name (×N for parallel work), one indicator and one line of what it does; speed, effort and service are in its
 // tooltip and its window. A click opens the member's window (agentrix:member-window); the hover @ puts it in the room's composer
 // (agentrix:room-mention). Nothing here writes to a terminal, expands a project, raises a notice or changes project.unread.
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { At, CaretRight, Eye, GearSix, Robot, UsersThree } from '@phosphor-icons/react';
+import { At, CaretRight, Eye, GearSix, Robot } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
@@ -24,7 +24,7 @@ import {
   callSources, closeSplit, hasWaitTimer, noticeShown, projectCalls, recentChange, splitsOf, startingWord, useClock, useSplits, useUiVersion,
 } from './subagent-splits.ts';
 import {
-  type Member, directoryMembers, isUnread, latestNews, leadingRow, markSeen, memberIndicator, roomMention, seatModel,
+  type Member, directoryMembers, isUnread, leadingRow, markSeen, memberIndicator, roomMention, seatModel,
   teamRoles, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
 import { openMemberWindow } from './member-window.ts';
@@ -149,22 +149,6 @@ function LeadCard({ terminal, now, onOpen, seat, act }: {
 // When the Orchestrator's last round ended, when main knows it: its round's time, else the last completion; a missing one is no time.
 const leadEndedAt = (terminal: ProjectTerminal | undefined) => knownTime(terminal?.mainTurn?.updatedAt) ?? knownTime(terminal?.lastCompletedAt);
 
-// The group chat: the room's newest news (a question, a handback, a failure), else what the Orchestrator does.
-function leadNews(terminal: ProjectTerminal | undefined) {
-  const working = terminal?.prompts?.find(prompt => prompt.state === 'working');
-  if (working) return { at: knownTime(working.at), text: t('总指挥处理中：{summary}', { summary: working.summary }) };
-  return { at: leadEndedAt(terminal), text: t('总指挥待命') };
-}
-
-function RoomAnchor({ active, news, now, onOpen }: { active: boolean; news: { at: number | null; text: string }; now: number; onOpen: () => void }) {
-  return <button type="button" className="team-room" aria-current={active ? 'page' : undefined} title={t('回到项目群聊：关闭文件预览和右侧分屏')} onClick={onOpen}>
-    <span className="team-room-avatar" aria-hidden="true"><UsersThree size={20} /></span>
-    <span className="team-member-line"><b className="team-member-name">{t('项目群聊')}</b>
-      <span className="team-member-indicator">{news.at !== null && <time>{relativeTime(news.at, now)}</time>}</span></span>
-    <span className="team-member-preview">{news.text}</span>
-  </button>;
-}
-
 function Fold({ open, label, onToggle, children }: { open: boolean; label: string; onToggle: () => void; children: ReactNode }) {
   return <div className="team-fold">
     <button type="button" className="team-fold-head" aria-expanded={open} onClick={onToggle}><span>{label}</span><CaretRight size={14} aria-hidden="true" /></button>
@@ -218,8 +202,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   const finished = recent.flatMap(entry => entry.call ? [entry.call] : []);
   const members = directoryMembers({ roles: teamRoles(info), active: groups.flatMap(group => group.rows), finished, t,
     unread: (seat, row) => isUnread(projectId, seat, row) });
-  const roomActive = !previewOpen && !project.terminals.some(terminal => splitsOf(open, terminal.id).length);
-  // The group chat and the Orchestrator: the file preview closes (asking about unsaved edits), the splits close, and the composer drops its @.
+  // The Orchestrator's card brings the room back: the file preview closes (asking about unsaved edits), the splits close, and the composer drops its @.
   const toRoom = async () => {
     if (!await onShowRoom()) return;
     for (const terminal of project.terminals) for (const split of splitsOf(open, terminal.id)) closeSplit(split.terminalId, split.callId);
@@ -238,9 +221,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   const leadSeat: Member | null = info?.lead
     ? { seat: info.lead, name: t('总指挥'), temporary: false, status: 'idle', unread: false, active: [], finished: null, order: -1 } : null;
   const closeMenu = (refocus: boolean) => { if (refocus) menu?.opener?.focus(); setMenu(null); };
-  const news = latestNews(members, t) ?? leadNews(lead);
   return <div className="team-directory">
-    <RoomAnchor active={roomActive} news={news} now={now} onOpen={() => void toRoom()} />
     <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
       <h3 id={`team-members-${projectId}`}>{t('团队成员 ({count})', { count: members.filter(member => !member.temporary).length + 1 })}</h3>
       <ul className="team-directory-list">

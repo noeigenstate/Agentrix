@@ -98,19 +98,6 @@ export function seatModel(info: SeatsInfo | null | undefined, seat: string) {
   return model ? modelLabel(info?.catalog ?? [], model) : null;
 }
 
-// The newest thing the room heard from a member, for the group chat's preview: a question for the owner, a handback or a failure. A question
-// whose start main does not know has no time and sorts as the oldest.
-export function latestNews(members: readonly Member[], t: Translate): { at: number | null; text: string } | null {
-  const news = members.flatMap(member => {
-    const asking = member.active.find(isAwaiting), done = member.finished, ended = knownTime(done?.item.endedAt);
-    return [
-      asking && { at: knownTime(asking.item.startedAt), text: t('{role} 等你确认：{title}', { role: member.name, title: asking.item.title }) },
-      done && ended !== null && { at: ended, text: t(done.item.failure ? '{role} 出错：{title}' : '{role} 交回：{title}', { role: member.name, title: done.item.title }) },
-    ].filter((entry): entry is { at: number | null; text: string } => !!entry);
-  });
-  return news.sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity))[0] ?? null;
-}
-
 // ---- unread replies: this window's own marks, never the project's unread count ---------------------------------------------------------
 // A reply is unread when it finished after the directory first saw the project and after the owner last looked at that member. Opening the
 // member's window counts as looking.

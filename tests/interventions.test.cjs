@@ -48,12 +48,12 @@ test('send persists exact text without a planner paste; stop is a separate contr
   assert.deepEqual(await f.inbox.take(), [{ id: receipt.id, text, at: 1000 }]);
   assert.deepEqual(await f.inbox.take(), []);
   const stopped = await f.api.stopAgent('terminal', f.target.callId);
-  assert.deepEqual(await f.inbox.take(), [{ id: stopped.id, type: 'stop', at: 1000 }]);
+  assert.deepEqual(await f.inbox.take(), [{ id: stopped.id, type: 'stop', at: 1000, reason: 'owner' }]);
   assert.equal(stopped.text, '停下'); assert.deepEqual(f.accepted, [receipt.id, stopped.id]);
   assert.deepEqual(f.observedInputs, [{ callId: f.target.callId, id: receipt.id }], 'only an admitted owner message marks its sender; stop is not a user message');
   assert.deepEqual(f.audit(), [
     { type: 'intervention', id: f.id, messageId: receipt.id, at: 1000, text, origin: 'owner' },
-    { type: 'stop', id: f.id, messageId: stopped.id, at: 1000, origin: 'owner', reason: 'owner_requested' },
+    { type: 'stop', id: f.id, messageId: stopped.id, at: 1000, origin: 'owner', reason: 'owner' },
   ]);
 });
 
@@ -77,7 +77,7 @@ test('a desktop stop can be recovered from its queue before the database worker 
   const db = openMemoryDb(path.join(f.team.directory, 'memory.db'));
   try {
     assert.deepEqual(createMemoryReader(db).listRunFacts({ runId: f.id }), [
-      { type: 'stop', id: f.id, messageId: sent.id, at: 1000, origin: 'owner', reason: 'owner_requested' },
+      { type: 'stop', id: f.id, messageId: sent.id, at: 1000, origin: 'owner', reason: 'owner' },
     ]);
   } finally { db.close(); }
 });
@@ -150,6 +150,7 @@ test('Task calls require a direct transport and never paste a prompt into the pa
   assert.equal(direct[0].control.text, 'Use the existing parser.');
   await api.stopAgent('terminal', f.target.callId);
   assert.equal(direct[1].control.type, 'stop');
+  assert.equal(direct[1].control.reason, 'owner');
   assert.equal(fs.statSync(f.inbox.file).size, 0);
   assert.deepEqual(f.audit(f.target.callId).map(fact => fact.type), ['intervention', 'stop']);
 });

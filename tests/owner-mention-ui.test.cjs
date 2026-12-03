@@ -134,22 +134,22 @@ test('the terminal conversation, the native session and the room all carry main�
   const handback = { id: 'handback:run1', roomId: 'r', segmentId: 's', turnId: null, at: 5, speaker: role, provenance: 'runtime_event', mentionsOwner: true,
     blocks: [{ kind: 'handback', runId: 'run1', summary: '做完了。\n\n@主人 超时选 30 秒还是 60 秒？', changedFiles: 1, checks: { passed: 1, failed: 0 }, needsDecision: 0 }] };
   const talk = { id: 'talk:a1', roomId: 'r', segmentId: 's', turnId: null, at: 6, speaker: role, provenance: 'runtime_event', mentionsOwner: true,
-    blocks: [{ kind: 'role-talk', askId: 'a1', from: role, to: { ...role, seatId: 'frontend', runId: 'run2' }, question: '@主人 要不要加重试？', answer: null }] };
+    blocks: [{ kind: 'role-talk', askId: 'a1', from: role, to: { ...role, seatId: 'frontend', runId: 'run2' }, question: '@主人 要不要加重试？', answer: '先不加。', answeredAt: 7 }] };
   const said = record('reply:x:run1', role, '@主人 已按你说的改。', { mentionsOwner: true });
   const items = live.liveItems([handback, talk, said]);
-  const run = items.find(item => item.kind === 'run'), folded = items.find(item => item.kind === 'talk'), say = items.find(item => item.kind === 'say');
-  assert.deepEqual([run.handback.mentionsOwner, folded.talks[0].mentionsOwner, say.mentionsOwner], [true, true, true]);
+  // The roles' talk is private to their member windows: only its question that calls the owner is said, as the asking role's own message.
+  const run = items.find(item => item.kind === 'run'), says = items.filter(item => item.kind === 'say');
+  const asked = says.find(item => item.key === 'talk:a1:question'), say = says.find(item => item.key === 'reply:x:run1');
+  assert.deepEqual(says.map(item => item.key).sort(), ['reply:x:run1', 'talk:a1:question'], 'the answer that does not call the owner stays out of the room');
+  assert.deepEqual([asked.speaker.seatId, asked.text], ['backend', '@主人 要不要加重试？']);
+  assert.deepEqual([run.handback.mentionsOwner, asked.mentionsOwner, say.mentionsOwner], [true, true, true]);
   const { RoomLiveItem } = load('src/features/room/RoomLive.tsx');
-  for (const item of [run, folded, say]) {
+  for (const item of [run, asked, say]) {
     seen.length = 0;
     renderToStaticMarkup(React.createElement(RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
-    assert.ok(seen.some(props => props.ownerAsk === true && /@主人/.test(props.text)), `${item.kind}: its @主人 paragraph is marked`);
+    assert.ok(seen.some(props => props.ownerAsk === true && /@主人/.test(props.text)), `${item.key}: its @主人 paragraph is marked`);
   }
-  assert.equal(folded.talks.length, 1);
-  seen.length = 0;
-  const unmarked = live.liveItems([{ ...talk, mentionsOwner: undefined }]).find(item => item.kind === 'talk');
-  renderToStaticMarkup(React.createElement(RoomLiveItem, { item: unmarked, projectId: 'p', terminalId: 't', onError() {} }));
-  assert.equal(seen.length, 0, 'the roles’ talk stays folded to one line unless it calls the owner');
+  assert.deepEqual(live.liveItems([{ ...talk, mentionsOwner: undefined }]), [], 'talk main did not mark as calling the owner is not said in the room');
 });
 
 test('where the message waiting on the owner is drawn: a reading or native entry by its id, a role’s handback or words by its run', () => {

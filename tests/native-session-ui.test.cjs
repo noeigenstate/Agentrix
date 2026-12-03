@@ -467,12 +467,12 @@ test('Codex running the normal tier after fast was asked for is told gently once
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream({ provider: 'codex', transport: 'codex-app-server' });
   const routing = (reason, fast) => ({ declared: { model: 'gpt-6.2-sol', effort: 'high', fast: true }, effective: { model: 'gpt-6.2-sol', effort: 'high', fast }, observed: { model: null, effort: null, fast: null }, reason });
   const started = applyEvents(emptyModel(), [ev('routing.updated', routing(null, true))]).model;
-  assert.equal(started.fastFallback, null, 'a fast session that runs fast says nothing');
+  assert.equal(started.routingNotice, null, 'a fast session that runs fast says nothing');
   const fell = applyEvents(started, [ev('routing.updated', routing('fast_unsupported', false))]).model;
-  assert.deepEqual([fell.fastFallback, fell.model], [2, 'gpt-6.2-sol'], 'the live notice is kept by its sequence, and the model stays');
-  assert.equal(applyEvents(fell, [ev('routing.updated', routing(null, false))]).model.fastFallback, 2, 'a later plain update neither repeats nor clears it');
+  assert.deepEqual([fell.routingNotice, fell.model], [{ sequence: 2, reason: 'fast_unsupported' }, 'gpt-6.2-sol'], 'the live notice is kept by its sequence, and the model stays');
+  assert.deepEqual(applyEvents(fell, [ev('routing.updated', routing(null, false))]).model.routingNotice, fell.routingNotice, 'a later plain update neither repeats nor clears it');
   const replayed = applyEvents(emptyModel(), [ev('routing.updated', routing('fast_unsupported', false), { replay: true })]).model;
-  assert.equal(replayed.fastFallback, null, 'a replayed fallback is not told again');
+  assert.equal(replayed.routingNotice, null, 'a replayed fallback is not told again');
 
   const { NativeToast, fastFallbackText } = load('features/native-session/NativeToast.tsx');
   assert.equal(fastFallbackText(), '当前模型或账号不支持快速模式，已自动按普通模式运行');
@@ -988,7 +988,7 @@ test('Antigravity has its own reading identity, approval and usage, without a Cl
 function sessionView(events, bridge, base = {}) {
   const model = require('../src/features/native-session/native-model.ts'), ev = stream(base), dismissed = [], refreshed = [], handoff = handoffStub(), toBottom = [];
   let change = null, voice = null;
-  const VoiceButton = () => null, NativePanel = function NativePanel() {}, NativeToast = function NativeToast() {};
+  const VoiceButton = () => null, NativePanel = function NativePanel() {}, NativeToast = function NativeToast() {}, NativeCutOff = function NativeCutOff() {};
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge, room: base.room } }) });
   const build = list => ({ model: model.applyEvents(model.emptyModel(), list).model, dismissed: null, noteDismissed: false, handoff: null });
@@ -1017,7 +1017,7 @@ function sessionView(events, bridge, base = {}) {
     './Timeline': { AgentMark() {} },
     './native-entries.ts': load('features/native-session/native-entries.ts'), './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast, fastFallbackText: () => '快速模式不可用' },'./panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
     './native-store.ts': { dismissNative: id => dismissed.push(id), refreshNativeSession: id => refreshed.push(id), nativeItem: (terminal, id) => entry.model.items[id], nativeShown: () => true, useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, resolveSwitch: terminal => terminal },
-    './native-composer.ts': load('features/native-session/native-composer.ts'),
+    './NativeCutOff': { NativeCutOff }, './native-composer.ts': load('features/native-session/native-composer.ts'),
     './native-notices.ts': load('features/native-session/native-notices.ts'),
     // The hook of the Claude commands runs on the same hooks as the view (the harness is made just below).
     './useComposerActions.ts': { get useComposerActions() { return harness.load('src/features/native-session/useComposerActions.ts').useComposerActions; } },
@@ -1030,7 +1030,7 @@ function sessionView(events, bridge, base = {}) {
     switchState: change, handoff, onError() {}, onOpenLink() {} }).result;
   const find = predicate => elements(tree()).find(predicate), box = () => find(node => node.type === 'textarea');
   return {
-    ev, find, box, tree, dismissed, refreshed, handoff, parts, toBottom, show(list) { entry = build(list); }, switching(state) { change = state; },
+    ev, find, box, tree, dismissed, refreshed, handoff, parts, toBottom, NativeCutOff, show(list) { entry = build(list); }, switching(state) { change = state; },
     // The result window the view shows (props: state, onClose, onRefresh) and the note after a setting was changed.
     panel: () => find(node => node.type === NativePanel)?.props, toasts: () => elements(tree()).filter(node => node.type === NativeToast).map(node => node.props.text),
     voice: () => { tree(); return voice; }, voiceButton: () => find(node => node.type === VoiceButton)?.props,
@@ -1305,6 +1305,66 @@ test('Stop is the composer’s button while it works, Esc does the same, neither
     ended.find(node => node.type === 'button' && node.props.children === '开始新的对话').props.onClick();
     assert.deepEqual(ended.dismissed, ['t1']);
   } finally { ended.done(); }
+});
+
+// A session cut off while it ran (its process exited, its connection broke) still has its conversation at the provider: the way back is to reconnect
+// to the same one, never a new conversation. The owner's own stop and a start that failed keep their line (the tests around these).
+const CONVERSATION = '0f8fad5b-d9cb-469f-a165-70867728950e';
+test('a cut-off session keeps its conversation number; only a disconnected one is cut off, not the owner’s stop or a failed start', () => {
+  const model = require('../src/features/native-session/native-model.ts'), ev = stream({ provider: 'agy', transport: 'agy-acp' });
+  const fold = state => model.applyEvents(model.emptyModel(), [ev('session.state', { state: 'idle' }, { providerSessionId: CONVERSATION }),
+    ev('session.state', { state, reason: 'process_exited' })]).model;
+  assert.equal(fold('disconnected').conversation, CONVERSATION, 'an event without the number keeps the one given before');
+  assert.deepEqual(['disconnected', 'stopped', 'failed', 'idle'].map(state => model.isCutOff(fold(state))), [true, false, false, false]);
+  const { cutOffWords } = words();
+  assert.deepEqual([cutOffWords('process_exited', 'Antigravity'), cutOffWords('rpc_timeout', 'Antigravity'), cutOffWords('disconnected', 'Antigravity'),
+    cutOffWords('agy_mystery_code', 'Antigravity'), cutOffWords(null, 'Antigravity'), cutOffWords('agy_auth_required', 'Antigravity')],
+  ['Antigravity 的后台程序意外退出了。', 'Antigravity 很久没有回应，连接已断开。', '和 Antigravity 的连接断开了。',
+    '和 Antigravity 的连接意外断开了。', '和 Antigravity 的连接意外断开了。', '请先登录 Google Antigravity CLI（agy）。'], 'a code is told in plain words, never as the code');
+});
+
+test('a session cut off offers 重新连接此对话 with its own conversation, and no 开始新的对话', () => {
+  const view = sessionView(ev => [ev('session.state', { state: 'idle' }, { providerSessionId: CONVERSATION }), ev('session.state', { state: 'disconnected', reason: 'process_exited' })],
+    {}, { provider: 'agy', transport: 'agy-acp' });
+  try {
+    const cut = view.find(node => node.type === view.NativeCutOff);
+    assert.deepEqual(cut?.props, { terminalId: 't1', agent: 'agy', name: 'Antigravity', reason: 'process_exited', conversation: CONVERSATION });
+    assert.equal(view.find(node => node.type === 'button' && node.props.children === '开始新的对话'), undefined, 'no new conversation is offered');
+    assert.equal(view.box().props.disabled, true);
+    assert.equal(view.box().props.placeholder, '连接已断开，重新连接后可以继续发消息', 'the box says how to go on, not that the session is over');
+  } finally { view.done(); }
+  const stopped = sessionView(ev => [ev('session.state', { state: 'stopped', reason: 'user' })], {}, { provider: 'agy', transport: 'agy-acp' });
+  try {
+    assert.equal(stopped.find(node => node.type === stopped.NativeCutOff), undefined, 'the owner’s stop is not a cut-off');
+    assert.ok(stopped.find(node => node.type === 'button' && node.props.children === '开始新的对话'));
+  } finally { stopped.done(); }
+});
+
+test('重新连接此对话 resumes the same agent and conversation, shows it is under way, and a refusal says main’s reason and can be tried again', async () => {
+  const calls = [], refreshed = [], answers = [];
+  const bridge = { resume: (...args) => { calls.push(args); return new Promise(resolve => answers.push(resolve)); } };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { agentrix: { nativeSession: bridge } } });
+  const reconnect = makeLoader({ './native-store.ts': { refreshNativeSession: id => refreshed.push(id) } })('features/native-session/native-reconnect.ts');
+  const harness = hookHarness('src/features/native-session/NativeCutOff.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
+    './native-reconnect.ts': reconnect, './native-words': words() });
+  const props = { terminalId: 't1', agent: 'agy', name: 'Antigravity', reason: 'process_exited', conversation: CONVERSATION };
+  const tree = () => elements(harness.render('NativeCutOff', props).result), button = () => tree().find(node => node.type === 'button');
+  const text = () => renderToStaticMarkup(harness.render('NativeCutOff', props).result);
+  try {
+    assert.match(text(), /Antigravity 的后台程序意外退出了。 对话内容还在，可以重新连接后接着聊。/);
+    assert.equal(button().props.children, '重新连接此对话');
+    button().props.onClick(); await settle();
+    assert.deepEqual(calls, [['t1', { agent: 'agy', sessionId: CONVERSATION }]], 'the same agent and conversation number');
+    assert.equal(button().props.disabled, true); assert.match(text(), /正在重新连接…/);
+    answers.shift()({ ok: false, error: '读取 Antigravity 的历史对话超时，请重试。' }); await settle();
+    assert.match(text(), /<span class="form-error" role="alert"> 读取 Antigravity 的历史对话超时，请重试。<\/span>/, 'main’s reason, as main said it');
+    assert.deepEqual([button().props.disabled, button().props.children, refreshed], [false, '重新连接此对话', []], 'it can be tried again; the view stays');
+    button().props.onClick(); await settle();
+    answers.shift()({ ok: true, value: { runtimeSessionId: 'rs2' } }); await settle();
+    assert.deepEqual([calls.length, refreshed], [2, ['t1']], 'a reconnection that works reads the new session in');
+    assert.doesNotMatch(text(), /form-error/);
+  } finally { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; }
 });
 
 // Main no longer keeps a session that failed to start; one the window still shows as failed is put away, leaving the conversation and its box.
@@ -3226,6 +3286,66 @@ test('a live notice that fast is unsupported is a note of two seconds, once per 
     assert.deepEqual(view.toasts(), [], 'the same sequence is not told again');
     view.show([...later, routing(ev)]); view.tree(); view.tree();
     assert.deepEqual(view.toasts(), ['快速模式不可用'], 'a newer live notice is told');
+  } finally { view.done(); }
+});
+
+test('a resumed agy conversation whose saved model is gone tells main’s sentence once, as a note the owner closes; an old replayed one or one without a sentence tells nothing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const agy = { provider: 'agy', transport: 'agy-acp' }, words = '原来的模型 gemini-old 已不可用，当前继续使用 gemini-new。';
+  const routing = (ev, extra = {}, notice = words) => ev('routing.updated', { declared: { model: 'gemini-old' }, effective: { model: 'gemini-old' },
+    observed: { model: 'gemini-new' }, reason: 'model_fallback', ...(notice !== null && { notice }) }, extra);
+  const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), mv = stream(agy);
+  const told = applyEvents(emptyModel(), [routing(mv)]).model;
+  assert.deepEqual([told.routingNotice, told.model], [{ sequence: 1, reason: 'model_fallback', text: words }, 'gemini-new'], 'main’s sentence is kept as given');
+  const replay = { replay: true }, plain = (ev, extra) => ev('routing.updated', { effective: { model: 'gemini-new' }, observed: { model: 'gemini-new' }, reason: null }, extra);
+  assert.equal(applyEvents(emptyModel(), [routing(mv, replay), mv('turn.started', {}, replay)]).model.routingNotice, null, 'a replayed fallback a turn followed is old news');
+  assert.equal(applyEvents(emptyModel(), [routing(mv, replay), plain(mv, replay)]).model.routingNotice, null, 'and so is one a later routing state replaced');
+  for (const notice of [null, '', '  ']) assert.equal(applyEvents(emptyModel(), [routing(mv, {}, notice)]).model.routingNotice, null, 'no sentence, nothing invented');
+
+  const old = ev => [...idle(ev), routing(ev, replay), ev('turn.started', {}, replay), ev('turn.completed', { status: 'completed', error: null }, replay), plain(ev, replay)];
+  const view = sessionView(old, {}, agy), ev = view.ev;
+  const toast = () => view.find(node => node.type?.name === 'NativeToast')?.props;
+  try {
+    view.tree(); view.tree(); assert.deepEqual(view.toasts(), [], 'a fallback told long ago, before later rounds, pops nothing when the history is read again');
+    const live = [...idle(ev), routing(ev)];
+    view.show(live); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), [words], 'the live notice is main’s sentence');
+    assert.equal(typeof toast().onDismiss, 'function', 'the owner can close it');
+    t.mock.timers.tick(10000); view.tree(); assert.deepEqual(view.toasts(), [words], 'a sentence naming models stays to be read');
+    assert.equal(view.box().props.disabled, false, 'the box stays open: information, not an error');
+    toast().onDismiss(); view.tree(); assert.deepEqual(view.toasts(), [], 'closed by the owner');
+    view.show([...live, ev('session.state', { state: 'idle', reason: null })]); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), [], 'the same notice is not told again');
+  } finally { view.done(); }
+});
+
+// A resume is read in through a snapshot, and main marks every event of a snapshot as replayed, the fallback it told a moment ago included.
+test('a conversation taken back through a snapshot tells main’s fallback sentence while it is the latest routing state and no turn came after; once only', async t => {
+  const agy = { provider: 'agy', transport: 'agy-acp' }, words = '原来的模型 gemini-ghost 已不可用，当前继续使用 gemini-new。', replay = { replay: true };
+  const fallback = ev => ev('routing.updated', { declared: { model: 'gemini-ghost' }, effective: { model: 'gemini-ghost' }, observed: { model: null }, reason: 'model_fallback', notice: words }, replay);
+  const resumed = ev => [ev('session.state', { state: 'starting', reason: null }, replay),
+    ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: '上次的话', clientMessageId: 'c1' } }, { itemId: 'u1', ...replay }),
+    ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '上次的回答' } }, { itemId: 'a1', ...replay }),
+    fallback(ev), ev('session.state', { state: 'idle', reason: null }, replay)];
+  const sev = stream(agy), events = resumed(sev);
+  const bridge = { onEvent: () => () => {}, snapshot: async () => ({ ok: true, value: { runtimeSessionId: 'rs1', lastSequence: events.length, events } }) };
+  await withBridge(bridge, async store => {
+    store.ensureNativeSession('t1'); await settle();
+    assert.deepEqual(entriesOf(store).get('t1').model.routingNotice, { sequence: 4, reason: 'model_fallback', text: words }, 'the snapshot of a resume keeps main’s sentence');
+  });
+  const { fromSnapshot } = load('features/native-session/native-model.ts'), later = stream(agy), after = [...resumed(later), later('turn.started', {}, replay)];
+  assert.equal(fromSnapshot({ lastSequence: after.length, events: after }).routingNotice, null, 'a snapshot with a turn after the fallback has nothing to tell');
+
+  const view = sessionView(resumed, {}, agy), ev = view.ev;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    view.tree(); view.tree(); assert.deepEqual(view.toasts(), [words], 'just taken back: main’s sentence over the box');
+    t.mock.timers.tick(10000); view.tree(); assert.deepEqual(view.toasts(), [words], 'it stays to be read');
+    view.find(node => node.type?.name === 'NativeToast').props.onDismiss(); view.tree();
+    view.show(resumed(stream(agy))); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), [], 'a new snapshot of the same events tells it no second time');
+    view.show([...resumed(stream(agy)), ev('turn.started', {}, replay)]); view.tree(); view.tree();
+    assert.deepEqual(view.toasts(), [], 'nor does one where a turn followed');
   } finally { view.done(); }
 });
 

@@ -30,6 +30,7 @@
     "tests/claude-hook-url.test.cjs",
     "tests/cli-branch-guard.test.cjs",
     "tests/clipboard-writes.test.cjs",
+    "tests/collab-metrics.test.cjs",
     "tests/css-rules.test.cjs",
     "tests/delivery.test.cjs",
     "tests/design-audit.test.cjs",
@@ -592,21 +593,21 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "b0a259eb8b93cb95c7228a14a0b3c6d9040b5bb6a172690ba46f568226ef3f9c"
+      "digest": "a3d45ba644377aefdf27df60b66d257d65c0f35eb41632c09e8323d36dd5b49a"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "133379a46c7623d417a49226b9a671278afa09e6564ef5269bed4ac470904c57"
+      "digest": "4bbe04845215efd047e5727e828b8adc7d40d9853cbafe4f1fcdb53e6e6ba0a6"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "72dcfcd3537bb8236253568a82f7d8840a01d15b687563aad1c590d912707943"
+      "digest": "7d6f0dbc2ef4ebcf0deaa1245e25e63541e6ac2f0cf7cd92a3710e7afb476f8f"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -620,7 +621,7 @@
         "electron/features/agents/agent-command.cjs"
       ],
       "reason": "The shell event handler loads the Codex argument mapper when admitting a native launch.",
-      "digest": "b7993cbb3d8be5efc37989580b99133e32a0ca806424206732b2ae2bebd06af6"
+      "digest": "c8ab42c9b0e91f3c3be42d19e6b0860cb24515f236cea4cfb4d8906879034e56"
     },
     "electron/features/agents/agent-command.cjs": {
       "targets": [
@@ -683,7 +684,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "368d6be37ff1202e154f21e80cd5a9dff632e534dd07bbd765afbf1dd66b7bb1",
+      "digest": "d3d59b00d710bb6e1c42dbf498d57b21d29cdbbd78790e1c636f1cadc27a0242",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -714,6 +715,7 @@
         "electron/features/cli-adapters/workers.cjs",
         "electron/features/cli-adapters/worker-git.cjs",
         "electron/features/agents/dispatch-memory.cjs",
+        "electron/features/agents/dispatch-scope.cjs",
         "electron/features/agents/lead-runs.cjs",
         "electron/features/run-steps/run-steps.mjs",
         "electron/features/run-steps/redact.cjs",
@@ -774,8 +776,10 @@
       "reason": "A worker terminal applies the installed intercept module the parent terminal's bootstrap names (withShims at depth 1)."
     },
     "integration/role-tools.cjs": {
-      "digest": "82ef232b1f2a8627f8aaaa3e6705c0e6e8eaa88f2df78b6ae85c2a236f024b7a",
+      "digest": "ebc538ef9310e4bfc70ccdd6477dd0279d2893c04e7a4148780aac07f817fb2c",
       "targets": [
+        "electron/boundaries.cjs",
+        "electron/features/agents/dispatch-scope.cjs",
         "electron/features/agents/call-seat.cjs",
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/cli-adapters/workers.cjs",
@@ -784,7 +788,7 @@
         "electron/features/agents/dispatch-control.cjs",
         "electron/features/agents/lead-runs.cjs"
       ],
-      "reason": "The role tools load seat readers, worker policy, dispatch event validators, inbox identity, local room messaging and the control channel's one-request client from the helper runtime. Only a bound local lead loads the signed role manifest."
+      "reason": "The role tools load repository boundaries, scope suggestions, seat readers, worker policy, dispatch event validators, inbox identity, local room messaging and the control channel's one-request client from the helper runtime. Only a bound local lead loads the signed role manifest."
     }
   },
   "unresolvedImports": {

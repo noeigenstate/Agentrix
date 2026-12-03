@@ -315,7 +315,7 @@ function createClaudeActivity(deps) {
   }
   function replayCompletion(project, s) {
     if (s && deps.sessions.get(s.terminalId) === s && s.cliActive && (s.activityRawSnapshot || s.activitySnapshot)) {
-      deps.applyActivity(project, s, s.activityRawSnapshot || s.activitySnapshot);
+      deps.applyActivity(project, s, s.activityRawSnapshot || s.activitySnapshot, { replay: true });
     }
   }
   // Claude Code writes each tool call to its transcript; follow it while the session lasts.
@@ -508,7 +508,7 @@ function createClaudeActivity(deps) {
   }
 
   // One place turns an agent's turn state into lights and completion alerts, for Codex and Claude alike.
-  function applyActivity(project, s, snapshot) {
+  function applyActivity(project, s, snapshot, { replay = false } = {}) {
     deps.observeLeadTerminalActivity?.(s, snapshot);
     const { sessions, store, scheduleState, publishCliState, summarizeTask, refreshClaudeAccounts, notifyCompletion, memoryFolder, memoryDir,
       remember, roundsOf, scrubProjectSkills, broadcast } = deps;
@@ -523,7 +523,11 @@ function createClaudeActivity(deps) {
     // input so that expiring that submission can replay it without another record.
     if (snapshot.updatedAt >= (s.activityRawSnapshot?.updatedAt || 0)) s.activityRawSnapshot = snapshot;
     // Neither a polled result from before new input nor a result from before newer attention can end this interaction.
-    if (snapshot.updatedAt < Math.max(s.activityInputAt || 0, s.cliStateMeta?.at || 0)) return;
+    // A completion replay may re-evaluate an ended snapshot after idle-time hooks or local commands advanced cliStateMeta.at,
+    // provided the lead is not working and no newer input arrived.
+    const endedSnapshot = snapshot.ended || ['complete', 'interrupted'].includes(snapshot.state);
+    const metaGuard = replay && endedSnapshot && s.cliState?.state !== 'working' ? 0 : (s.cliStateMeta?.at || 0);
+    if (snapshot.updatedAt < Math.max(s.activityInputAt || 0, metaGuard)) return;
     // Nor can a terminal's Claude transcript record the session machine finds late: one dated before its turn ended.
     if (hooksOf(s) && !s.nativeStructured && !feed(s, { type: 'record', at: snapshot.updatedAt, state: snapshot.state })) return;
     if (snapshot.ended || ['working', 'complete', 'interrupted'].includes(snapshot.state)) publishCliState(s, snapshot.state === 'working' ? 'working' : 'idle',
@@ -659,9 +663,8 @@ function createClaudeActivity(deps) {
           s.completionWork?.begin(); store.expectCompletion(project.id);
         }
       }
-    } else if (before.local) { publishCliState(s, 'idle', evidence); return; }
+    } else if (before.local) { publishCliState(s, 'idle', evidence); if (s.codexActivity === 'working') replayCompletion(project, s); return; }
     if (event.state === 'complete' && !publishCliState(s, 'idle', evidence)) return;
-    const revision = s.cliState.revision;
     const turnId = event.eventId.slice(event.sessionId.length + 1);
     // Remember the conversation and whether its turn is still open, so a restart can resume it and continue.
     store.setRestore(s.terminalId, { threadId: event.sessionId, interrupted: event.state === 'working' && !system });
@@ -672,12 +675,13 @@ function createClaudeActivity(deps) {
       prompt: typed && !system ? event.prompt.slice(0, 2000) : undefined, ...(stopped ? { hookStop: true } : {}) };
     if (!stopped || !s.activityMonitor) { applyActivity(project, s, snapshot); return; }
     // Stop can beat the last tool-result write. Read it before granting a completion,
-    // and let a newer turn/input win if it started while the read was in flight.
+    // and let a newer turn, input or waiting dialog win if it started while the read was in flight.
     const promptEvent = s.claudePromptEventId;
     void Promise.resolve(s.activityMonitor.poll()).then(() => {
-      if (hooksOf(s) !== hooks || s.cliState?.revision !== revision || s.claudeSessionId && s.claudeSessionId !== event.sessionId
-        || s.claudePromptEventId !== promptEvent || s.activityRawSnapshot?.updatedAt > snapshot.updatedAt) return;
-      applyActivity(project, s, { ...snapshot, state: s.completionWork?.turn?.state === 'interrupted' ? 'interrupted' : snapshot.state, transcriptRead: true });
+      if (hooksOf(s) !== hooks || s.cliState?.state !== 'idle' || s.claudeSessionId && s.claudeSessionId !== event.sessionId
+        || s.claudePromptEventId !== promptEvent || s.activityInputAt > snapshot.updatedAt
+        || s.activityRawSnapshot?.updatedAt > snapshot.updatedAt) return;
+      applyActivity(project, s, { ...snapshot, state: s.completionWork?.turn?.state === 'interrupted' ? 'interrupted' : snapshot.state, transcriptRead: true }, { replay: true });
     }).catch(() => {});
   }
 

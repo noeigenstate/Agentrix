@@ -19,8 +19,8 @@ async function listHistory(connect, spec, { signal, clientVersion }) {
     checkOpen();
     connection = await connect({ spec, purpose: 'history', signal, cwd, env, profile: geminiDir, rpcTimeoutMs, checkOpen });
     checkOpen();
-    const { rpc, cwd: directory } = connection;
-    await initialize(rpc, clientVersion);
+    const { cwd: directory } = connection;
+    await initialize(connection, clientVersion);
     const rows = new Map(), cursors = new Set();
     let cursor;
     for (let page = 0; page < 20; page++) {

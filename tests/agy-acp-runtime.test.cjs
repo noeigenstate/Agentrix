@@ -272,9 +272,9 @@ test('blocks a second connection to the same session until the first closes', { 
   } finally { await Promise.all([second.close(), third.close()]); }
 });
 
-// An agy that answers initialize and leaves session/load to the test, in memory, so a fake clock drives every deadline. What it says
-// reaches the connection at once, so each message re-arms the deadline before the clock moves on.
-function scriptedAgy() {
+// An agy that optionally answers initialize and leaves other calls to the test, in memory, so a fake clock drives every deadline.
+// What it says reaches the connection at once, so each message re-arms the deadline before the clock moves on.
+function scriptedAgy({ autoInitialize = true } = {}) {
   const child = new EventEmitter(), written = [], waiters = new Map();
   Object.assign(child, { stdin: new PassThrough(), stdout: new EventEmitter(), stderr: new PassThrough(), pid: 1 });
   const say = message => child.stdout.emit('data', Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`));
@@ -282,8 +282,9 @@ function scriptedAgy() {
     for (const line of String(chunk).split('\n').filter(Boolean)) {
       const row = JSON.parse(line);
       written.push(row);
-      if (row.method === 'initialize') say({ id: row.id, result: { protocolVersion: 1 } });
-      waiters.get(row.method)?.(row);
+      if (autoInitialize && row.method === 'initialize') say({ id: row.id, result: { protocolVersion: 1 } });
+      const waiter = waiters.get(row.method);
+      if (waiter) { waiters.delete(row.method); waiter(row); }
     }
   });
   const until = method => new Promise(resolve => waiters.set(method, resolve));
@@ -292,13 +293,17 @@ function scriptedAgy() {
   return { child, written, say, until, settle };
 }
 
-async function resumeScripted(t) {
-  const agy = scriptedAgy(), dataDir = await temporary(t);
-  const { runtime, events } = session(dataDir, { owner: 'gui', providerSessionId: SESSION, geminiDir: path.join(dataDir, 'profile') },
+async function resumeScripted(t, spec = {}, scriptOptions = {}) {
+  const agy = scriptedAgy(scriptOptions), dataDir = await temporary(t);
+  const fullSpec = { owner: 'gui', providerSessionId: SESSION, geminiDir: path.join(dataDir, 'profile'), ...spec };
+  const { runtime, events } = session(dataDir, fullSpec,
     { resolveExecutable: () => 'agy', spawnProcess: () => agy.child, stopChild: async () => {} });
   t.after(() => runtime.close());
-  const loaded = agy.until('session/load'), resumed = runtime.resume();
-  return { ...agy, runtime, events, resumed, load: await loaded };
+  const openMethod = fullSpec.owner === 'gui' ? 'session/load' : 'session/resume';
+  const loaded = scriptOptions.autoInitialize === false ? null : agy.until(openMethod);
+  const init = scriptOptions.autoInitialize === false ? agy.until('initialize') : null;
+  const resumed = runtime.resume();
+  return { ...agy, runtime, events, resumed, ...(loaded ? { load: await loaded } : {}), ...(init ? { init: await init } : {}) };
 }
 
 test('a resume waits for agy as long as it replays, and fails once after a silence of thirty seconds without trying again', { timeout: 10000 }, async t => {
@@ -324,6 +329,135 @@ test('a resume waits for agy as long as it replays, and fails once after a silen
   await silent.settle();
   assert.equal(silent.written.filter(row => row.method === 'session/load').length, 1, 'no second attempt');
   assert.equal(silent.runtime.snapshot().state, 'failed');
+});
+
+test('initialize and startup configuration use the silence deadline and survive waits longer than eight seconds', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const choices = [
+    { id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] },
+    { id: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'low' }, { value: 'high', name: 'high' }] },
+    { id: 'mode', currentValue: 'default', options: [{ value: 'default' }] },
+  ];
+  const slow = await resumeScripted(t, { model: 'gemini-3.8-flash', effort: 'low' }, { autoInitialize: false });
+  t.mock.timers.tick(15000);
+  await slow.settle();
+  const loadWait = slow.until('session/load');
+  slow.say({ id: slow.init.id, result: { protocolVersion: 1 } });
+  const load = await loadWait;
+  const modelWait = slow.until('session/set_config_option');
+  slow.say({ id: load.id, result: { sessionId: SESSION, configOptions: choices } });
+  const modelReq = await modelWait;
+  assert.deepEqual([modelReq.params.configId, modelReq.params.value], ['model', 'gemini-3.8-flash']);
+  t.mock.timers.tick(15000);
+  await slow.settle();
+  const effortWait = slow.until('session/set_config_option');
+  const afterModel = [{ ...choices[0], currentValue: 'gemini-3.8-flash' }, choices[1], choices[2]];
+  slow.say({ id: modelReq.id, result: { configOptions: afterModel } });
+  const effortReq = await effortWait;
+  assert.deepEqual([effortReq.params.configId, effortReq.params.value], ['thought_level', 'low']);
+  t.mock.timers.tick(15000);
+  await slow.settle();
+  const afterEffort = [afterModel[0], { ...choices[1], currentValue: 'low' }, choices[2]];
+  slow.say({ id: effortReq.id, result: { configOptions: afterEffort } });
+  assert.deepEqual(await slow.resumed, { providerSessionId: SESSION });
+  await slow.runtime.close();
+
+  const stuck = await resumeScripted(t, {}, { autoInitialize: false });
+  t.mock.timers.tick(30000);
+  await assert.rejects(stuck.resumed, { code: 'rpc_timeout' });
+});
+
+test('resuming skips unchanged config values and falls back with a non-fatal notice when saved options are unavailable or rejected', { timeout: 10000 }, async t => {
+  const carbonOptions = [
+    { id: 'model', currentValue: 'gemini-4-carbon', options: [{ value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' }, { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] },
+    { id: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'low' }, { value: 'medium', name: 'medium' }, { value: 'high', name: 'high' }] },
+    { id: 'mode', currentValue: 'default', options: [{ value: 'default' }] },
+  ];
+
+  const unchanged = await resumeScripted(t, { model: 'agy:gemini-4-carbon', effort: 'high' });
+  unchanged.say({ id: unchanged.load.id, result: { sessionId: SESSION, configOptions: carbonOptions } });
+  assert.deepEqual(await unchanged.resumed, { providerSessionId: SESSION });
+  assert.deepEqual(unchanged.written.filter(row => row.method === 'session/set_config_option'), []);
+  const unchangedRouting = unchanged.events.all.find(event => event.type === 'routing.updated')?.payload;
+  assert.equal(unchangedRouting.reason, 'model_unverified');
+  assert.equal(unchangedRouting.notice, undefined);
+  await unchanged.runtime.close();
+
+  const retired = await resumeScripted(t, { model: 'agy:gemini-retired-1', effort: 'xhigh' });
+  retired.say({ id: retired.load.id, result: { sessionId: SESSION, configOptions: carbonOptions } });
+  assert.deepEqual(await retired.resumed, { providerSessionId: SESSION });
+  assert.equal(retired.runtime.snapshot().state, 'idle');
+  assert.deepEqual(retired.written.filter(row => row.method === 'session/set_config_option'), []);
+  assert.equal(retired.events.all.some(event => event.type === 'error'), false);
+  const retiredRouting = retired.events.all.find(event => event.type === 'routing.updated')?.payload;
+  assert.deepEqual(retiredRouting.effective, { model: 'gemini-4-carbon', effort: 'high', fast: false });
+  assert.equal(retiredRouting.reason, 'model_fallback');
+  assert.equal(retiredRouting.notice, '原来的模型 gemini-retired-1 已不可用，当前继续使用 Gemini 4 Carbon。');
+  await retired.runtime.close();
+
+  const rejected = await resumeScripted(t, { owner: 'dispatch', model: 'gemini-3.8-flash', effort: 'high' });
+  const setReq = rejected.until('session/set_config_option');
+  rejected.say({ id: rejected.load.id, result: { sessionId: SESSION, configOptions: carbonOptions } });
+  rejected.say({ id: (await setReq).id, error: { code: -32602, message: 'Model deprecated' } });
+  assert.deepEqual(await rejected.resumed, { providerSessionId: SESSION });
+  assert.equal(rejected.runtime.snapshot().state, 'idle');
+  assert.equal(rejected.events.all.find(event => event.type === 'routing.updated')?.payload.notice, '原来的模型 gemini-3.8-flash 已不可用，当前继续使用 Gemini 4 Carbon。');
+  assert.equal(rejected.events.all.find(event => event.type === 'worker.notice')?.payload.text, '原来的模型 gemini-3.8-flash 已不可用，当前继续使用 Gemini 4 Carbon。');
+  await rejected.runtime.close();
+
+  const effortOnly = await resumeScripted(t, { model: 'gemini-4-carbon', effort: 'xhigh' });
+  effortOnly.say({ id: effortOnly.load.id, result: { sessionId: SESSION, configOptions: carbonOptions } });
+  assert.deepEqual(await effortOnly.resumed, { providerSessionId: SESSION });
+  assert.deepEqual(effortOnly.written.filter(row => row.method === 'session/set_config_option'), []);
+  const effortRouting = effortOnly.events.all.find(event => event.type === 'routing.updated')?.payload;
+  assert.equal(effortRouting.reason, 'model_fallback');
+  assert.equal(effortRouting.notice, '原来的思考强度 xhigh 已不可用，当前继续使用 high。');
+  await effortOnly.runtime.close();
+});
+
+test('startup and resume errors map each real cause to a plain message without advising a new conversation', { timeout: 10000 }, async t => {
+  const { translate } = require('../electron/i18n.cjs');
+  const spec = { providerSessionId: SESSION };
+
+  const missing = await resumeScripted(t);
+  missing.say({ id: missing.load.id, error: { code: -32002, message: 'Session not found' } });
+  const missingError = await missing.resumed.catch(error => error);
+  assert.equal(missingError.code, 'agy_session_not_found');
+  assert.equal(nativePolicy.startupMessage(missingError, spec), 'Google Antigravity CLI（agy）确认找不到这条对话，已无法接回（原对话可能已被删除或清理）。');
+  await missing.runtime.close();
+
+  const exited = await resumeScripted(t);
+  exited.child.emit('exit', 1);
+  const exitedError = await exited.resumed.catch(error => error);
+  assert.equal(exitedError.code, 'process_exited');
+  assert.equal(nativePolicy.startupMessage(exitedError, spec), 'Google Antigravity CLI（agy）进程意外退出，请重试。');
+  await exited.runtime.close();
+
+  const cases = [
+    [Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout', waitedMs: 30000 }), 'Google Antigravity CLI（agy）等待 30 秒后仍未回应，请重试。'],
+    [Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout' }), 'Google Antigravity CLI（agy）等待回应超时，请重试。'],
+    [Object.assign(new Error('frame_limit'), { code: 'frame_limit' }), 'Google Antigravity CLI（agy）返回的单条内容过大，超出通信上限，暂时无法加载。'],
+    [Object.assign(new Error('disconnected'), { code: 'disconnected' }), '与 Google Antigravity CLI（agy）的连接已断开，请重试。'],
+    [Object.assign(new Error('rpc_rejected'), { code: -32000, serverMessage: 'Working directory not found' }), '暂时无法连回 Google Antigravity CLI（agy）会话，请重试。'],
+    [Object.assign(new Error('rpc_rejected'), { code: -32000, serverMessage: 'Internal server error' }), '暂时无法连回 Google Antigravity CLI（agy）会话，请重试。'],
+  ];
+  for (const [error, expected] of cases) {
+    const message = nativePolicy.startupMessage(error, spec);
+    assert.equal(message, expected);
+    assert.doesNotMatch(message, /开始新的对话|无法接回/);
+    assert.doesNotMatch(translate('en', message), /[\u4e00-\u9fff]/, `English translation missing for: ${message}`);
+  }
+  assert.equal(nativePolicy.missingResume, '没有找到可恢复的 Google Antigravity CLI（agy）会话。');
+  assert.doesNotMatch(nativePolicy.missingResume, /开始新的对话/);
+  for (const phrase of [
+    nativePolicy.missingResume,
+    nativePolicy.startupMessage(missingError, spec),
+    nativePolicy.startupMessage(exitedError, spec),
+    '原来的模型 gemini-retired-1 已不可用，当前继续使用 Gemini 4 Carbon。',
+    '原来的思考强度 xhigh 已不可用，当前继续使用 high。',
+  ]) {
+    assert.doesNotMatch(translate('en', phrase), /[\u4e00-\u9fff]/, `English translation missing for: ${phrase}`);
+  }
 });
 
 test('interactive answers and cancellation resolve each approval once', { timeout: 10000 }, async t => {
@@ -496,4 +630,151 @@ test('agy replay prioritizes ACP timestamps, aligns transcript tail, buffers dro
   fallback.replay.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'U2' } });
   fallback.replay.finish('completed', { nowMs: 10000 });
   assert.deepEqual(fallback.published.map(event => event.occurredAtMs), [9997, 9998, 9999]);
+});
+
+async function startScriptedRole(t, { now = Date.now } = {}) {
+  const agy = scriptedAgy(), dataDir = await temporary(t), profile = path.join(dataDir, 'profile');
+  const { runtime, events } = session(dataDir, { ...flash, geminiDir: profile },
+    { resolveExecutable: () => 'agy', spawnProcess: () => agy.child, stopChild: async () => {}, now });
+  t.after(() => runtime.close());
+  const opened = agy.until('session/new');
+  const starting = runtime.start();
+  const options = [
+    { id: 'model', currentValue: flash.model, options: [{ value: flash.model, name: 'Gemini 3.8 Flash' }] },
+    { id: 'thought_level', currentValue: flash.effort, options: [{ value: flash.effort, name: flash.effort }] },
+    { id: 'mode', currentValue: 'default', options: [{ value: 'default' }] },
+  ];
+  agy.say({ id: (await opened).id, result: { sessionId: SESSION, configOptions: options } });
+  await starting;
+  const update = payload => agy.say({ method: 'session/update', params: { sessionId: SESSION, update: payload } });
+  const writeModel = async model => {
+    const folder = path.join(profile, 'antigravity-cli', 'brain', SESSION, '.system_generated', 'logs');
+    await fs.promises.mkdir(folder, { recursive: true });
+    await fs.promises.appendFile(path.join(folder, 'transcript_full.jsonl'), `${JSON.stringify({ type: 'PLANNER_RESPONSE', model })}\n`);
+  };
+  return { ...agy, runtime, events, profile, update, writeModel };
+}
+
+test('verifies actual agy model mid-turn on first update without duplicate reports', { timeout: 10000 }, async t => {
+  const { runtime, events, say, until, settle, update, writeModel } = await startScriptedRole(t);
+  let reads = 0, pendingRead = Promise.resolve();
+  const realRead = fs.createReadStream;
+  const mock = t.mock.method(fs, 'createReadStream', (file, options) => {
+    const stream = realRead(file, options);
+    if (String(file).endsWith('transcript_full.jsonl')) {
+      reads += 1;
+      pendingRead = new Promise(resolve => stream.once('close', resolve));
+    }
+    return stream;
+  });
+  t.after(() => mock.mock.restore());
+
+  const prompt1 = until('session/prompt');
+  await runtime.send(input('early', 'early'));
+  const req1 = await prompt1;
+  await writeModel('gemini-3.8-flash-low');
+  const verified1 = events.wait(event => event.type === 'routing.updated' && event.payload.observed.model === flash.model);
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking' } });
+  const firstRouting = await verified1;
+  await pendingRead;
+  assert.deepEqual(firstRouting.payload.observed, { model: flash.model, effort: flash.effort, fast: null });
+  assert.equal(firstRouting.payload.reason, null);
+  assert.equal(events.all.some(event => event.type === 'turn.completed'), false, 'must report before turn ends');
+  const readsAfterVerify = reads;
+  update({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'read_file', rawInput: { Path: 'a.txt' }, status: 'in_progress' });
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } });
+  await settle();
+  assert.equal(reads, readsAfterVerify, 'stops mid-turn reads once verified');
+  const done1 = events.wait(event => event.type === 'turn.completed');
+  const idle1 = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
+  say({ id: req1.id, result: { stopReason: 'end_turn' } });
+  assert.equal((await done1).payload.status, 'completed');
+  await idle1;
+  const confirmed1 = events.all.filter(event => event.type === 'routing.updated' && event.payload.observed.model === flash.model);
+  assert.equal(confirmed1.length, 1, 'same model reported once per turn');
+
+  const prompt2 = until('session/prompt');
+  await runtime.send(input('later-phase', 'later-phase'));
+  const req2 = await prompt2;
+  const beforeTurn2 = events.all.length;
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Still streaming' } });
+  await pendingRead;
+  await settle();
+  assert.equal(events.all.slice(beforeTurn2).some(event => event.type === 'routing.updated' && event.payload.observed.model), false);
+  await writeModel('gemini-3.8-flash-low');
+  const verified2 = events.wait(event => event.type === 'routing.updated' && event.payload.observed.model === flash.model);
+  update({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'read_file', rawInput: { Path: 'b.txt' }, status: 'in_progress' });
+  await verified2;
+  assert.equal(events.all.filter(event => event.type === 'turn.completed').length, 1, 'second turn reports before completing');
+  const done2 = events.wait(event => event.type === 'turn.completed');
+  const idle2 = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
+  say({ id: req2.id, result: { stopReason: 'end_turn' } });
+  assert.equal((await done2).payload.status, 'completed');
+  await idle2;
+  const confirmed2 = events.all.slice(beforeTurn2).filter(event => event.type === 'routing.updated' && event.payload.observed.model === flash.model);
+  assert.equal(confirmed2.length, 1);
+});
+
+test('throttles unwritten mid-turn probes, keeps turn-end fallback, and survives read errors', { timeout: 10000 }, async t => {
+  let clock = 1000, reads = 0, failReads = false, pendingRead = Promise.resolve();
+  const { runtime, events, say, until, settle, update, writeModel } = await startScriptedRole(t, { now: () => clock });
+  const realRead = fs.createReadStream;
+  const mock = t.mock.method(fs, 'createReadStream', (file, options) => {
+    if (String(file).endsWith('transcript_full.jsonl')) {
+      reads += 1;
+      if (failReads) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      const stream = realRead(file, options);
+      pendingRead = new Promise(resolve => stream.once('close', resolve));
+      return stream;
+    }
+    return realRead(file, options);
+  });
+  t.after(() => mock.mock.restore());
+
+  const prompt1 = until('session/prompt');
+  await runtime.send(input('throttled', 'throttled'));
+  const req1 = await prompt1;
+  const turn1Start = events.all.length;
+  for (let i = 0; i < 15; i += 1) update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `t${i}` } });
+  await pendingRead;
+  await settle();
+  assert.equal(reads, 1, 'rapid updates in same phase trigger one read');
+  update({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'read_file', rawInput: { Path: 'a.txt' }, status: 'in_progress' });
+  await pendingRead;
+  await settle();
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'part 1' } });
+  await pendingRead;
+  await settle();
+  for (let step = 0; step < 5; step += 1) {
+    clock += 10000;
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `part ${step + 2}` } });
+    await pendingRead;
+    await settle();
+  }
+  assert.equal(reads, 4, 'mid-turn probes stay bounded across long turns');
+  assert.equal(events.all.slice(turn1Start).some(event => event.type === 'routing.updated' && event.payload.observed.model), false);
+
+  await writeModel('gemini-3.8-flash-low');
+  const done1 = events.wait(event => event.type === 'turn.completed');
+  const idle1 = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
+  say({ id: req1.id, result: { stopReason: 'end_turn' } });
+  assert.equal((await done1).payload.status, 'completed');
+  await idle1;
+  assert.deepEqual(runtime.snapshot().events.find(event => event.type === 'routing.updated').payload.observed,
+    { model: flash.model, effort: flash.effort, fast: null }, 'turn-end fallback still verifies model');
+
+  failReads = true;
+  const prompt2 = until('session/prompt');
+  await runtime.send(input('read-error', 'read-error'));
+  const req2 = await prompt2;
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thought' } });
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Still OK' } });
+  await settle();
+  const done2 = events.wait(event => event.type === 'turn.completed');
+  const idle2 = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
+  say({ id: req2.id, result: { stopReason: 'end_turn' } });
+  assert.equal((await done2).payload.status, 'completed');
+  await idle2;
+  assert.equal(events.all.some(event => event.type === 'error'), false);
+  assert.equal(runtime.snapshot().events.find(event => event.type === 'routing.updated').payload.reason, 'model_unverified');
 });

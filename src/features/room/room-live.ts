@@ -1,8 +1,10 @@
 // The room's live voices in the current conversation, from main's `room:entries` packets (electron/app/room-entries.cjs): the lead's dispatch of a run,
-// the run's question and handback, a role's answer to the owner, the owner's words to a role, and the roles' talk. A repeated id is an update. One run is one
-// item that changes in place (never a second bubble), each role holds at most one item in progress, and tool steps never enter. Pure, so the view and its
-// tests share it.
+// the run's question and handback, a role's answer to the owner and the owner's words to a role. A repeated id is an update. One run is one item that
+// changes in place (never a second bubble), each role holds at most one item in progress, and tool steps never enter. The roles' talk among themselves is
+// private: it goes to the member windows of its two runs (runTalk), and only its words that call the owner (@主人) are said in the room. Pure, so the
+// views and their tests share it.
 import type { RoomAgentSpeaker, RoomBlock, RoomEntry, RoomSpeaker } from '../../shared/room-types';
+import { ownerAskParts } from '../../shared/owner-mention.ts';
 
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 // The blocks the room adds to a record (the contract in .test-output/plans/room-contract.md), read here until src/shared/room-types.ts carries them.
@@ -12,21 +14,29 @@ export type LiveBlock =
       speaker?: RoomAgentSpeaker | null }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number }
-  | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null };
+  | Extract<RoomBlock, { kind: 'run-stop' }>
+  | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null;
+      answeredAt?: number | null };
 export type LiveEntry = Omit<RoomEntry, 'blocks'> & { blocks: ReadonlyArray<RoomBlock | LiveBlock>; replyTo?: { entryId: string; excerpt: string } | null };
 export type RoomEntriesPacket = { projectId: string; terminalId: string; entries: LiveEntry[] };
 
 type Of<K extends LiveBlock['kind']> = Extract<LiveBlock, { kind: K }>;
 // mentionsOwner: main marked the entry as calling the owner (@主人); the view marks that paragraph.
 type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeaker | null; at: number | null; mentionsOwner: boolean };
-// others: the role's other runs in progress, drawn on this one item; current: the newest item in progress, the one a small card shows.
+// others: the role's other runs in progress, drawn on this one item; current: the newest item in progress, the one a small card shows; stop: the run was
+// stopped midway, a change of task with nothing handed back.
 export type RunItem = { kind: 'run'; key: string; at: number | null; runId: string; seat: string | null; dispatch: Of<'dispatch'> | null; lead: RoomAgentSpeaker | null;
-  question: Said<'role-question'> | null; handback: Said<'handback'> | null; speaker: RoomAgentSpeaker | null; others: number; current: boolean };
-export type TalkItem = { kind: 'talk'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker; talks: Array<Of<'role-talk'> & { mentionsOwner: boolean }> };
+  question: Said<'role-question'> | null; handback: Said<'handback'> | null; stop: Of<'run-stop'> | null; speaker: RoomAgentSpeaker | null; others: number;
+  current: boolean };
 // to: the seats the owner's message went to (null for a run main named whose seat is not in the room's entries); images and imagesOmitted as the record keeps them.
 export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null;
   to: Array<string | null>; images: string[]; imagesOmitted: boolean; mentionsOwner: boolean };
-export type LiveItem = RunItem | TalkItem | SayItem;
+export type LiveItem = RunItem | SayItem;
+// One message of the roles' talk as a member window draws it: who said it to whom, its words, and each side's task title, given only while that side's
+// seat had more than one role at work when the talk began (and its dispatch is in the room); null when one role of the seat worked, or the room holds no
+// dispatch for that run, so the view names the seat alone and never guesses.
+export type TalkMessage = { key: string; at: number | null; speaker: RoomAgentSpeaker; to: RoomAgentSpeaker; text: string; speakerTask: string | null;
+  toTask: string | null; mentionsOwner: boolean };
 
 export const paneKey = (projectId: string, terminalId: string) => JSON.stringify([projectId, terminalId]);
 // Main names a record of the room by its message as `<segment>:room:<message>` and a live entry by the message alone; both are the same entry.
@@ -48,15 +58,19 @@ export function mergePacket(panes: ReadonlyMap<string, ReadonlyMap<string, LiveE
 const IN_PROGRESS = new Set<RunState>(['running', 'waiting']);
 const latest = (...times: Array<number | null | undefined>) => times.reduce<number | null>((max, time) => time != null && (max == null || time > max) ? time : max, null);
 const agentOf = (speaker: RoomSpeaker) => speaker.kind === 'agent' ? speaker : null;
-const liveBlock = (entry: LiveEntry) => entry.blocks.find((block): block is LiveBlock => ['dispatch', 'role-question', 'handback', 'role-talk'].includes(block.kind));
+const liveBlock = (entry: LiveEntry) => entry.blocks.find((block): block is LiveBlock => ['dispatch', 'role-question', 'handback', 'run-stop', 'role-talk'].includes(block.kind));
 const words = (entry: LiveEntry) => entry.blocks.flatMap(block => block.kind === 'text' && block.text.trim() ? [block.text] : []).join('\n\n');
 const byTime = (a: { at: number | null }, b: { at: number | null }) => (a.at ?? Infinity) - (b.at ?? Infinity);
 
-// A run's parts as one item. Its question shows while the run waits (or, for a run with no dispatch line, until it hands back); a handback ends it.
+const stopOf = ({ runId, seat, title, startedAt, endedAt }: Of<'dispatch'>, changedFiles: number): Of<'run-stop'> =>
+  ({ kind: 'run-stop', runId, seat, title, startedAt, endedAt, changedFiles });
+
+// A run's parts as one item. Its question shows while the run waits (or, for a run with no dispatch line, until it hands back); a handback or a stop
+// ends it. A stopped run is a change of task even in a record from before main told the two apart: the empty report kept for it gives only its files.
 function runItems(entries: readonly LiveEntry[]): RunItem[] {
   const runs = new Map<string, RunItem>();
   const runOf = (runId: string) => runs.get(runId) ?? runs.set(runId, { kind: 'run', key: `run:${runId}`, at: null, runId, seat: null, dispatch: null, lead: null,
-    question: null, handback: null, speaker: null, others: 0, current: false }).get(runId)!;
+    question: null, handback: null, stop: null, speaker: null, others: 0, current: false }).get(runId)!;
   for (const entry of entries) {
     const block = liveBlock(entry), speaker = agentOf(entry.speaker);
     if (!block || block.kind === 'role-talk') continue;
@@ -66,14 +80,19 @@ function runItems(entries: readonly LiveEntry[]): RunItem[] {
     if (block.kind === 'dispatch') { run.dispatch = block; run.lead = speaker; run.seat = block.seat; run.speaker ??= block.speaker ?? null; continue; }
     run.speaker = speaker ?? run.speaker; run.seat ??= speaker?.seatId ?? null;
     const said = { speaker, at: entry.at, mentionsOwner: entry.mentionsOwner === true };
-    if (block.kind === 'handback') run.handback = { block, ...said };
+    if (block.kind === 'run-stop') run.stop = block;
+    else if (block.kind === 'handback') run.handback = { block, ...said };
     else if (!run.question || (entry.at ?? 0) >= (run.question.at ?? 0)) run.question = { block, ...said };
   }
-  for (const run of runs.values()) if (run.handback || run.dispatch && run.dispatch.state !== 'waiting') run.question = null;
+  for (const run of runs.values()) {
+    if (run.dispatch?.state === 'stopped') run.stop ??= stopOf(run.dispatch, run.handback?.block.changedFiles ?? 0);
+    if (run.stop) run.handback = null;
+    if (run.handback || run.stop || run.dispatch && run.dispatch.state !== 'waiting') run.question = null;
+  }
   return [...runs.values()];
 }
 
-const inProgress = (run: RunItem) => run.dispatch ? IN_PROGRESS.has(run.dispatch.state) : !run.handback;
+const inProgress = (run: RunItem) => run.dispatch ? IN_PROGRESS.has(run.dispatch.state) : !run.handback && !run.stop;
 const awaitsOwner = (run: RunItem) => run.question?.block.awaiting === 'owner' ? 1 : 0;
 
 // Each role keeps one item in progress: the run that waits on the owner, else its newest; the others are counted on it.
@@ -92,32 +111,63 @@ function onePerRole(runs: RunItem[]): RunItem[] {
   return shown;
 }
 
-// The roles' talk: one line per asking role and the role asked, for as long as no other pair talks between them.
-function talkItems(entries: readonly LiveEntry[]): TalkItem[] {
-  const items: TalkItem[] = [];
-  for (const entry of entries) {
-    const block = liveBlock(entry);
-    if (block?.kind !== 'role-talk') continue;
-    const last = items.at(-1), pair = (item: TalkItem) => item.from.seatId === block.from.seatId && item.to.seatId === block.to.seatId;
-    const talk = { ...block, mentionsOwner: entry.mentionsOwner === true };
-    if (last && pair(last)) last.talks.push(talk);
-    else items.push({ kind: 'talk', key: `talk:${block.askId}`, at: entry.at, from: block.from, to: block.to, talks: [talk] });
-  }
-  return items;
+// The title of each side's run, when its seat had another role at work at the talk's time (a run of the seat begun and not yet ended then, or the other
+// side of the talk itself): "后端 问 后端" or three 后端 at once name each by its task. A run with no dispatch in the room has no title to give.
+function talkTasks(dispatches: ReadonlyArray<Of<'dispatch'>>, from: RoomAgentSpeaker, to: RoomAgentSpeaker, at: number | null) {
+  const when = at ?? Infinity;
+  const task = (side: RoomAgentSpeaker) => {
+    if (!side.runId || !side.seatId) return null;
+    const working = new Set(dispatches.filter(run => run.seat === side.seatId && run.startedAt <= when && (run.endedAt ?? Infinity) >= when).map(run => run.runId));
+    for (const other of [from, to]) if (other.runId && other.seatId === side.seatId) working.add(other.runId);
+    return working.size > 1 ? dispatches.find(run => run.runId === side.runId)?.title ?? null : null;
+  };
+  return { fromTask: task(from), toTask: task(to) };
+}
+
+// Words that call the owner by main's own rule (a line opening with @主人 / @Owner outside code and quotes).
+const callsOwner = (text: string) => ownerAskParts(text).some(part => part.token !== null);
+const talkOf = (entry: LiveEntry) => { const block = liveBlock(entry); return block?.kind === 'role-talk' ? block : null; };
+
+// A talk's question and, once given, its answer: each said by its side to the other, the answer at its own time (an older record kept only the question's).
+function talkSaid(entry: LiveEntry, block: Of<'role-talk'>) {
+  const said = [{ part: 'question', at: entry.at, speaker: block.from, to: block.to, text: block.question }];
+  if (block.answer !== null) said.push({ part: 'answer', at: block.answeredAt ?? entry.at, speaker: block.to, to: block.from, text: block.answer });
+  return said.map(item => ({ ...item, mentionsOwner: entry.mentionsOwner === true && callsOwner(item.text) }));
+}
+
+// The talk one run took part in, asking or answering, for its member window: each question and answer one message, in time order. A run is one role, so
+// two roles of one seat never share a window's talk.
+export function runTalk(entries: Iterable<LiveEntry>, runId: string): TalkMessage[] {
+  const all = [...entries], dispatches = all.flatMap(entry => { const block = liveBlock(entry); return block?.kind === 'dispatch' ? [block] : []; });
+  return all.flatMap(entry => {
+    const block = talkOf(entry);
+    if (!block || block.from.runId !== runId && block.to.runId !== runId) return [];
+    const { fromTask, toTask } = talkTasks(dispatches, block.from, block.to, entry.at);
+    return talkSaid(entry, block).map(({ part, ...said }) => ({ ...said, key: `${block.askId}:${part}`,
+      speakerTask: part === 'question' ? fromTask : toTask, toTask: part === 'question' ? toTask : fromTask }));
+  }).sort(byTime);
+}
+
+// The one part of the roles' talk the room says: words that call the owner, as the speaking role's own message, since the owner is asked to answer them.
+function ownerCalls(entry: LiveEntry, block: Of<'role-talk'>): SayItem[] {
+  return talkSaid(entry, block).filter(said => said.mentionsOwner).map(said => ({ kind: 'say', key: `${entry.id}:${said.part}`, at: said.at, speaker: said.speaker,
+    text: said.text, replyTo: null, to: [], images: [], imagesOmitted: false, mentionsOwner: true }));
 }
 
 // What a role or the owner said in the room in words and pictures: the lead's own words are its conversation's, so is an owner's message the lead got as
-// well (withLead, drawn there with every mark), and a record of tool steps alone says nothing.
+// well (withLead, drawn there with every mark), and a record of tool steps alone says nothing. Of the roles' talk only the words calling the owner are said.
 function sayItems(entries: readonly LiveEntry[]): SayItem[] {
   const at = new Map(entries.map(entry => [entry.id, entry.at]));
   const seats = new Map(entries.flatMap(entry => { const block = liveBlock(entry); return block?.kind === 'dispatch' ? [[block.runId, block.seat] as const] : []; }));
-  return entries.flatMap(entry => {
+  return entries.flatMap((entry): SayItem[] => {
+    const talk = talkOf(entry);
+    if (talk) return ownerCalls(entry, talk);
     const text = words(entry), speaker = entry.speaker, pictures = entry.blocks.flatMap(block => block.kind === 'images' ? block.items.map(item => item.src) : []);
     const imagesOmitted = !pictures.length && entry.blocks.some(block => block.kind === 'images' && block.omitted);
     if (!text && !pictures.length && !imagesOmitted || liveBlock(entry) || entry.withLead || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
     const replyTo = entry.replyTo ? { ...entry.replyTo, at: at.get(entry.replyTo.entryId) ?? entry.at } : null;
     const to = (entry.targets ?? []).map(target => 'seat' in target ? target.seat : seats.get(target.runId) ?? null);
-    return [{ kind: 'say' as const, key: entry.id, at: entry.at, speaker, text, replyTo, to, images: pictures, imagesOmitted, mentionsOwner: speaker.kind === 'agent' && entry.mentionsOwner === true }];
+    return [{ kind: 'say', key: entry.id, at: entry.at, speaker, text, replyTo, to, images: pictures, imagesOmitted, mentionsOwner: speaker.kind === 'agent' && entry.mentionsOwner === true }];
   });
 }
 
@@ -132,7 +182,5 @@ export function withoutSent(items: readonly LiveItem[], sent: ReadonlyArray<{ me
 // Every item of a pane, in time order (one with no time last).
 export function liveItems(entries: Iterable<LiveEntry>): LiveItem[] {
   const sorted = [...entries].sort(byTime);
-  // A talk line is placed among the other items by its first time.
-  const talk = talkItems(sorted), rest: LiveItem[] = [...onePerRole(runItems(sorted)), ...sayItems(sorted)];
-  return [...rest, ...talk].sort(byTime);
+  return [...onePerRole(runItems(sorted)), ...sayItems(sorted)].sort(byTime);
 }

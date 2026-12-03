@@ -104,6 +104,24 @@ export function stepSections(steps: readonly RunStep[], progress: RunProgress, t
     title: item.visit > 1 ? t('{phase} · 第 {count} 次', { phase: t(PHASE_WORDS[item.phase]), count: item.visit }) : t(PHASE_WORDS[item.phase]) }))];
 }
 
+// A section's lines: its steps, and the roles' talk the run took part in placed among them by time.
+export type LogLine<T> = { kind: 'step'; step: RunStep } | { kind: 'talk'; talk: T };
+export type LogSection<T> = { key: string; title: string | null; lines: LogLine<T>[] };
+// Each message comes after the last step begun at or before it, in that step's stretch; one before every step opens the first stretch, one with no time
+// closes the last, and with no steps the talk stands alone.
+export function withTalk<T extends { at: number | null }>(sections: readonly StepSection[], talk: readonly T[]): LogSection<T>[] {
+  const after = new Map<string, T[]>(), first: T[] = [], last = sections.at(-1)?.steps.at(-1);
+  const steps = sections.flatMap(section => section.steps);
+  for (const message of talk) {
+    const at = message.at, step = at === null ? last : steps.filter(item => item.at <= at).at(-1);
+    if (step) after.set(step.id, [...after.get(step.id) ?? [], message]); else first.push(message);
+  }
+  const talkLines = (messages: readonly T[]) => messages.map(message => ({ kind: 'talk' as const, talk: message }));
+  if (!sections.length) return first.length ? [{ key: 'talk', title: null, lines: talkLines(first) }] : [];
+  return sections.map((section, index) => ({ key: section.key, title: section.title, lines: [...index ? [] : talkLines(first),
+    ...section.steps.flatMap(step => [{ kind: 'step' as const, step }, ...talkLines(after.get(step.id) ?? [])])] }));
+}
+
 const isCheck = (step: RunStep) => step.act === 'check' || step.act === 'run' && step.phase === 'check';
 function commandText(step: RunStep, t: Translate) {
   const phrase = t(step.phrase ?? '运行命令');

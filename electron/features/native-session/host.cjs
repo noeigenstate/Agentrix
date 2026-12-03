@@ -1,7 +1,9 @@
+const path = require('node:path');
 const { remoteGuide } = require('../routing/store.cjs');
 const { canLead, support } = require('../cli-adapters/capabilities.mjs');
 const { adapters, adapterOf } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
+const { createDiagnosticLog } = require('./diagnostics.cjs');
 const { isLeadRun, isLeadRunRead, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 
@@ -271,7 +273,7 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
     inspectCli: () => deps.inspectClaude('refresh'), resolveExecutable: () => deps.resolveClaudeExecutable({ locator: deps.claudeLocator }),
     connectionSpec: deps.connectionSpec,
     onCost: entry => {
-      if (entry.spec.owner === 'dispatch') return;
+      if (entry.spec.owner === 'dispatch' || entry.spec.owner === 'service') return;
       const project = deps.store.findTerminal(entry.spec.terminalId)?.project; if (!project) return;
       deps.dashboard.run(project, { source: 'native', sourceAgent: 'claude', title: 'Claude API', startedAt: Date.now(), model: entry.spec.model },
         { id: entry.usageRecordId, source: 'native', model: entry.spec.model, endedAt: Date.now(), reportedCostUsd: entry.deltaUsdMicros / 1e6,
@@ -290,6 +292,7 @@ function createCodexProvider(deps, createCodexRuntime) {
 
 function wireNativeSessions(deps, directory, codex, codexFactory, providers) {
   deps.nativeSessions = deps.createNativeSessions(nativeRouterOptions(deps, directory, codex, codexFactory, providers));
+  deps.memorySeat?.observeClaudeRuntime?.(deps.claudeRuntime);
   deps.registerClaudeWorker({ control: deps.dispatchControl, claude: deps.claudeRuntime, settings: deps.nativeSessions.getSettings, terminals: deps.workerTerminals,
     roleResultServer: deps.roleResultServer,
     env: () => deps.claudeBackgroundEnvironment(deps.withoutAppImage((deps.process ?? process).env), deps.store.settings?.claudeBackgroundTasks) });
@@ -378,7 +381,11 @@ function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
 }
 
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
-  return { directory, claude: deps.claudeRuntime, codex, ...providers, resolveSpec: deps.nativeSpec,
+  const diagnosticLog = deps.diagnosticLog || (directory ? createDiagnosticLog({
+    file: path.join(path.dirname(directory), 'logs', 'native-session.log'),
+    ...(deps.stderrTail && { redact: deps.stderrTail }),
+  }) : null);
+  return { directory, diagnosticLog, claude: deps.claudeRuntime, codex, ...providers, resolveSpec: deps.nativeSpec,
     ...(deps.refreshHandoff && { refreshHandoff: spec => refreshNativeHandoff(deps, spec) }),
     ...(deps.prepareHandoff && { prepareHandoff: (session, target, options) => deps.prepareHandoff(session, target, {
       ...options, roleEnds: () => deps.pendingRoleEnds?.(session.spec.terminalId),
@@ -466,8 +473,12 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const history = await provider.history({ agent, kind: project.kind, owner: 'gui', projectId: project.id, terminalId: id,
         cwd: bound?.cwd || saved?.cwd || project.path, env: bound?.env, geminiDir: bound?.geminiDir,
         sessionId: deps.randomUUID(), sessionKey: deps.randomUUID(), providerSessionId: null }, { signal }).catch(error => {
+        diagnosticLog?.record({ event: 'history_failed', agent, kind: project.kind, terminalId: id,
+          code: error.code || error.message, reason: error.message,
+          exitCode: error.ended?.exitCode ?? error.exitCode ?? null, signal: error.ended?.signal ?? error.signal ?? null,
+          stderr: error.ended?.lastError ?? error.stderr ?? error.detail ?? null });
         const message = project.kind === 'ssh' && nativePolicy.remoteHistoryError?.(error);
-        const detail = message || (nativePolicy.historyList && nativePolicy.startupMessage?.(error, { kind: project.kind }));
+        const detail = message || nativePolicy.startupMessage?.(error, { kind: project.kind });
         if (detail) throw Object.assign(new Error(deps.t(detail)), { code: error.code });
         throw error;
       });
@@ -519,6 +530,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     settleStart: (spec, reason) => settleNativeStart(deps, spec, reason),
     emit: event => deps.send('native:event', event), changed: (id, event) => {
       if (!event) { deps.scheduleState(); return; }
+      if (!event.replay) deps.memorySeat?.observeNativeEvent?.(event);
       const staged = deps.sessions.get(id), source = staged?.switchPreviousHost;
       const observeDecision = () => {
         if (event.replay) return;

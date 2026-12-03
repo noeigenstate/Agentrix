@@ -8,6 +8,7 @@ const { adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mj
 const { support } = require('../cli-adapters/capabilities.mjs');
 const { adapterOfModel, agentOfModel, allowsUltracode } = require('./seat-rules.mjs');
 const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
+const { resolveMemorySeat } = require('./service-seats.cjs');
 const { roleIds } = require('./role-defaults.cjs');
 const { readRouting, writeRouting, routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
 const { renderRoutingGuide, modelWords } = require('./guide-render.cjs');
@@ -387,9 +388,17 @@ class RoutingStore {
     if (cached?.entry === entry && cached.key === key) return structuredClone(cached.review);
     const proposed = withHistoricalRoles(entry, file.config, defaults, usedSeats);
     const next = resolveTeam(entry, proposed, defaults), previous = resolveTeam(entry, active, defaults);
-    const review = reviewFile(file, reason, next, previous, catalog);
+    const review = reviewFile(file, reason, next, previous, catalog, active);
     this.routingReviews.set(project.id, { entry, key, review });
     return structuredClone(review);
+  }
+
+  memorySeat(projectId = null) {
+    const context = this.routingContext();
+    if (!context) return null;
+    const project = this.getProjects().find(item => item.id === projectId);
+    const { config } = this.routingSelection(context, project, false);
+    return resolveMemorySeat(config ?? context.template, context.catalog);
   }
 
   seatsInfo(projectId = null, terminalId = null, review = false) {
@@ -399,7 +408,9 @@ class RoutingStore {
     const binding = terminalId ? this.seatSession(terminalId) : null;
     const project = this.getProjects().find(item => item.id === (projectId ?? binding?.projectId));
     const { config, source } = this.routingSelection(context, project, review);
-    const team = resolveTeam(entry, config ?? template, defaults), effective = team.effective;
+    const activeConfig = config ?? template;
+    const team = resolveTeam(entry, activeConfig, defaults), effective = team.effective;
+    const services = { memory: resolveMemorySeat(activeConfig, catalog) };
     const snapshot = binding && (!projectId || binding.projectId === projectId) ? this.sessionSnapshot(binding.projectId, binding.sessionId) : null;
     const roles = team.team.map(item => item.row);
     const leadConfig = modelSeats.leadConfiguration(effective, lead, installed, catalog);
@@ -410,8 +421,8 @@ class RoutingStore {
     const applied = snapshot && binding.appliedRouting;
     const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: restartLead || runningLead } : null;
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
-      ...leadConfig, defaults, template, config, routing: source, conductor: !!(config ?? template).conductor,
-      effective, current, currentRoles: current ? applied?.roles ?? roles : null,
+      ...leadConfig, defaults, template, config, routing: source, conductor: !!activeConfig.conductor,
+      effective, current, currentRoles: current ? applied?.roles ?? roles : null, services,
       catalog, installed, issues: modelSeats.seatIssues(effective, catalog),
       catalogAt: this.modelCatalog.timestamps(), catalogErrors: this.modelCatalog.errors() };
   }

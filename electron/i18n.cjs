@@ -6,7 +6,9 @@
 const en = require('./locales/en.json');
 
 const fill = (template, values) => template.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
-const patterns = Object.keys(en).filter(key => /\{\w+\}/.test(key)).map(key => {
+// The template with the most fixed text is tried first, so a long sentence is not taken by a short template such as "{role} {title}，{state}".
+const fixedLength = key => key.replace(/\{\w+\}/g, '').length;
+const patterns = Object.keys(en).filter(key => /\{\w+\}/.test(key)).sort((a, b) => fixedLength(b) - fixedLength(a)).map(key => {
   const names = [];
   const source = key.split(/(\{\w+\})/).map(part => {
     const name = /^\{(\w+)\}$/.exec(part)?.[1];

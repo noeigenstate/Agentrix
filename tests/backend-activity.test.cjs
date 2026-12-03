@@ -1346,3 +1346,164 @@ test('visual smoke fixture records arm only its two fresh submissions, while dup
   h.context.claudeActivity(h.project, h.s, { state: 'complete', sessionId: session, eventId: `${session}:replayed`, sentAt: 2500 });
   assert.equal(h.alerts(), 2); assert.equal(h.project.unread, 0); assert.equal(h.project.completionArmed, false);
 });
+
+test('role completion replay clears working state even after a local slash command or compact session hook', async t => {
+  for (const interruption of ['local-before-end', 'local-during-end', 'compact']) {
+    const h = await harness(t, 'local', 'claude'), { s, project, context } = h;
+    const calls = new AgentCalls({ terminalId: s.terminalId, local: true, now: () => context.Date.now(), dispatchAlive: () => true });
+    s.calls = calls; s.sessionKey = 'cap'; s.claudeSessionId = 'provider';
+    Object.assign(context, { AgentCalls, os: { homedir: context.memoryDir }, claudeConfigDir: context.memoryDir,
+      send() {}, rememberClaudeSource() {}, callsOf: () => calls });
+    Object.assign(context, createDispatchIntake(context));
+    defineMain(context, 'replayCompletion');
+    context.bindDispatchInbox(s, project);
+    t.after(() => { context.disposeDispatchInbox(); calls.dispose(); });
+    let serial = 0;
+    const hook = (state, extra = {}) => context.claudeActivity(project, s, { state, sessionId: 'provider',
+      eventId: `provider:ev-${++serial}`, sentAt: context.Date.now(), ...extra });
+    const runId = context.randomUUID();
+    const dispatch = value => context.acceptDispatchEvent(s, project, { projectId: s.terminalId, sessionKey: s.sessionKey, ...value });
+    hook('working', { prompt: 'Run background role' });
+    dispatch({ type: 'dispatch-declared', id: runId, agent: 'claude', role: '执行', title: 'Worker', cwd: project.path, worktree: project.path,
+      requested: { model: 'opus', effort: 'high', fast: true }, helperPid: 12345, source: 'dispatch', at: context.Date.now() });
+    h.now(2050); hook('complete');
+    assert.equal(s.cliState.state, 'idle'); assert.equal(s.codexActivity, 'working'); assert.equal(h.alerts(), 0);
+    if (interruption === 'local-before-end') {
+      h.now(2100); hook('working', { prompt: '/status' });
+      h.now(2110); hook('complete');
+      assert.equal(s.cliState.state, 'idle'); assert.equal(s.codexActivity, 'working');
+      h.now(2200); dispatch({ type: 'dispatch-end', id: runId, reason: 'exit', exitCode: 0, model: 'opus', effort: 'high', fast: true,
+        endedAt: 2200, outputTokens: null, activeMs: null });
+    } else if (interruption === 'local-during-end') {
+      h.now(2100); hook('working', { prompt: '/status' });
+      h.now(2105); dispatch({ type: 'dispatch-end', id: runId, reason: 'exit', exitCode: 0, model: 'opus', effort: 'high', fast: true,
+        endedAt: 2105, outputTokens: null, activeMs: null });
+      assert.equal(s.codexActivity, 'working', 'while local command runs the replay waits');
+      h.now(2110); hook('complete');
+    } else {
+      h.now(2100); hook('session', { sessionSource: 'compact' });
+      h.now(2200); dispatch({ type: 'dispatch-end', id: runId, reason: 'exit', exitCode: 0, model: 'opus', effort: 'high', fast: true,
+        endedAt: 2200, outputTokens: null, activeMs: null });
+    }
+    assert.equal(s.codexActivity, 'complete', interruption);
+    assert.equal(s.cliState.state, 'idle', interruption);
+    h.store.acknowledge(project.id);
+    const alertsAfter = h.alerts(), armingsAfter = h.armings();
+    h.now(2300); hook('working', { prompt: '/status' }); h.now(2310); hook('complete');
+    context.replayCompletion(project, s);
+    assert.equal(h.alerts(), alertsAfter, 'local command and replay never rearm completion');
+    assert.equal(h.armings(), armingsAfter);
+  }
+});
+
+test('Claude Stop poll still settles codexActivity when an idle-state hook advances revision mid-poll', async t => {
+  const h = await harness(t, 'local', 'claude'), { s, project, context } = h;
+  s.claudeSessionId = 'provider';
+  let finishPoll;
+  s.activityMonitor = { poll: () => new Promise(resolve => { finishPoll = resolve; }) };
+  let serial = 0;
+  const hook = (state, extra = {}) => context.claudeActivity(project, s, { state, sessionId: 'provider',
+    eventId: `provider:poll-${++serial}`, sentAt: context.Date.now(), ...extra });
+  hook('working', { prompt: 'Answer owner' });
+  assert.equal(s.codexActivity, 'working');
+  h.now(2050); hook('complete');
+  assert.equal(s.cliState.state, 'idle'); assert.equal(s.codexActivity, 'working');
+  // A compact SessionStart advances revision and cliStateMeta.at while leaving cliState idle.
+  h.now(2060); hook('session', { sessionSource: 'compact' });
+  assert.equal(s.cliState.state, 'idle');
+  finishPoll();
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(s.codexActivity, 'complete');
+  assert.equal(h.alerts(), 1);
+});
+
+test('dispatch-start without helperPid retains declared helperPid and ENOENT board releases missing local worker', async t => {
+  const s = { terminalId: 't', projectId: 'p', recordRun() {} }, project = { id: 'p', kind: 'local', path: '/synthetic' };
+  let now = 1000, statThrows = false;
+  const context = {
+    AgentCalls: class extends AgentCalls { static alive(pid) { return pid === 54321; } },
+    path, os: { homedir: () => '/synthetic' }, sessions: new Map([['t', s]]), scheduleState() {}, send() {},
+    loadTeamLocator: () => ({ locateTeam: async () => ({ board: '/synthetic/board' }) }),
+    fs: { statSync() { if (statThrows) throw Object.assign(new Error('missing'), { code: 'ENOENT' }); return { size: 100 }; },
+      readFileSync: () => JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', pid: 54321, allow: [], cwd: '/synthetic' }) },
+  };
+  Object.assign(context, createDispatchIntake(context));
+  const calls = context.callsOf(s, project); calls.now = () => now; calls.feeds.readDispatch = async () => {};
+  t.after(() => calls.dispose());
+  const idA = '11111111-1111-4111-8111-111111111111', idB = '22222222-2222-4222-8222-222222222222';
+  calls.dispatch({ type: 'dispatch-declared', id: idA, agent: 'codex', role: '执行', title: 'A', cwd: '/synthetic', worktree: '/synthetic',
+    requested: { model: 'gpt-test', effort: 'high', fast: true }, helperPid: 54321, source: 'dispatch', at: now });
+  calls.dispatch({ type: 'dispatch-start', id: idA, agent: 'codex', model: 'gpt-test', effort: 'high', fast: true,
+    role: '执行', title: 'A', sessionId: 'thread-a', cwd: '/synthetic', startedAt: now });
+  assert.equal(calls.byId(`dispatch:${idA}`).helperPid, 54321, 'missing helperPid on dispatch-start must not wipe declared pid');
+  // A running worker without helperPid whose team board entry vanished (ENOENT) is treated as gone.
+  statThrows = true;
+  calls.dispatch({ type: 'dispatch-start', id: idB, agent: 'codex', model: 'gpt-test', effort: 'high', fast: true,
+    role: '执行', title: 'B', sessionId: 'thread-b', cwd: '/synthetic', startedAt: now });
+  assert.equal(calls.openDispatch().count, 2);
+  calls.refresh(idB); await calls.work;
+  now += 1100;
+  calls.refresh(idB); await calls.work;
+  assert.equal(calls.byId(`dispatch:${idB}`).done, true);
+  assert.equal(calls.byId(`dispatch:${idB}`).failure.reason, 'killed');
+  assert.equal(calls.openDispatch().count, 1);
+});
+
+test('native structured session wires CompletionWork.changed and PromptQueue expiry to replayCompletion', async t => {
+  const h = await harness(t, 'local', 'claude'), { project, context } = h;
+  const spec = { agent: 'claude', sessionId: 'native-pty', skillSessionId: 'skill', sessionKey: 'cap', controlCapability: 'ctrl', env: {} };
+  Object.assign(context, {
+    nativeSpecs: new Map([[project.id, spec]]), quitting: false,
+    dashboard: { run() {} }, nativeSessions: { stop: async () => {}, tokenRate: () => null },
+    ActionLog: require('../electron/agent-actions.cjs').ActionLog,
+    createNativeUsage: require('../electron/features/native-session/agent-usage.cjs').createNativeUsage,
+    bindDispatchInbox() {},
+  });
+  defineMain(context, 'replayCompletion');
+  const emit = (type, payload, at = context.Date.now(), extra = {}) => context.structuredEvent(project.id, {
+    runtimeSessionId: 'rt-1', providerSessionId: 'prov-1', transport: 'claude-sdk', type, payload, receivedAtMs: at, ...extra,
+  });
+  emit('session.state', { state: 'starting' }, 2000);
+  const s = context.sessions.get(project.id);
+  s.completionWork.now = s.promptQueue.now = () => context.Date.now();
+  t.after(() => { s.promptQueue.reset(); s.completionWork.reset(); });
+  emit('turn.started', { origin: 'user' }, 2010, { turnId: 't1' });
+  s.completionWork.native({ type: 'system', subtype: 'task_started', tool_use_id: 'tu1', task_id: 'bg1' }, 'claude', 2020);
+  emit('turn.completed', { status: 'completed' }, 2050, { turnId: 't1' });
+  assert.equal(s.codexActivity, 'working'); assert.equal(h.alerts(), 0);
+  // Child finishes via nativeCompletion; CompletionWork.changed must replay and settle completion.
+  s.completionWork.finish('bg1');
+  s.completionWork.changed();
+  assert.equal(s.codexActivity, 'complete'); assert.equal(h.alerts(), 1);
+  // Next turn held only by an expiring unrecorded submission replays via PromptQueue.changed.
+  h.store.acknowledge(project.id);
+  h.now(3000); emit('turn.started', { origin: 'user' }, 3000, { turnId: 't2' });
+  s.promptQueue.submit('provisional answer', true, 3010);
+  emit('turn.completed', { status: 'completed' }, 3050, { turnId: 't2' });
+  assert.equal(s.codexActivity, 'working'); assert.equal(h.alerts(), 1);
+  h.now(3050 + 25000);
+  s.promptQueue.prune();
+  await Promise.resolve();
+  assert.equal(s.codexActivity, 'complete'); assert.equal(h.alerts(), 2);
+});
+
+test('retainAgentState clears completionWork.reading on switch to native structured host and replays raw snapshot', async t => {
+  const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
+  const h = await harness(t, 'local', 'claude'), { s: source, project, context } = h;
+  const switchHost = createSwitchHost(context);
+  source.completionWork.reading = true;
+  const target = { terminalId: source.terminalId, projectId: project.id, sessionId: 'native-2', agent: 'claude',
+    nativeStructured: true, cliActive: true, activitySince: 1000, actions: { settle() {} }, conversation: { settle() {}, list: [] } };
+  switchHost.retainAgentState(target, source);
+  context.sessions.set(target.terminalId, target);
+  assert.equal(target.completionWork.reading, false, 'native host has no transcript reader to clear reading');
+  target.completionWork.begin(2000); h.store.expectCompletion(project.id);
+  target.completionWork.start('bg', 2010);
+  context.applyActivity(project, target, { threadId: 'prov', turnId: 't1', state: 'complete', ended: true, updatedAt: 2050 });
+  assert.equal(target.codexActivity, 'working');
+  // Even when only activityRawSnapshot holds the completion, changed() must replay it.
+  target.activitySnapshot = null;
+  target.completionWork.finish('bg');
+  target.completionWork.changed();
+  assert.equal(target.codexActivity, 'complete'); assert.equal(h.alerts(), 1);
+});

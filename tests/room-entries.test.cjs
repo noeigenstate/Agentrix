@@ -38,6 +38,32 @@ test('dispatch updates keep their id and handback contains the actual reported c
     { kind: 'handback', runId: 'run-a', summary: '结论', changedFiles: 2, checks: { passed: 3, failed: 1 }, needsDecision: 1 });
 });
 
+test('a run stopped midway records the change of task with the files it left, never an empty handback; a run that ended still hands back', async () => {
+  const terminalId = 'pane', project = { id: 'project', path: 'unused' }, sent = [], reads = [];
+  const roles = [{ id: 'lead', name: '总指挥', enabled: true }, { id: 'review', name: '审查', enabled: true }];
+  const session = { terminalId, agent: 'claude', calls: { calls: new Map() } };
+  const context = () => ({ project, terminalId, segmentId: 'segment', segmentIds: ['segment'], session, lead });
+  const memory = { openProjectMemory: async (_project, op, data) => {
+    if (op !== 'room-handback') return { available: true, rows: [] };
+    reads.push(data.runId);
+    return { available: true, run: { answer_text: data.runId === 'run-done' ? '结论' : '' }, files: 2, checks: [] };
+  } };
+  const host = createRoomHost({ history: { context }, memory, routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: {} }) }),
+    send: (channel, packet) => channel === 'room:entries' && sent.push(...packet.entries), report: assert.fail });
+  const call = (key, failure) => ({ dispatch: true, key, seat: 'review', title: '检查', sourceAgent: 'claude', model: 'sonnet', startedAt: 100,
+    finishedAt: 144, done: true, failure });
+  await host.observe(project, session, call('run-stop', { reason: 'killed', exitCode: null }), { type: 'dispatch-end', filesChangedCount: 0 });
+  await host.observe(project, session, call('run-done', null), { type: 'dispatch-end' });
+  const blocks = sent.map(entry => [entry.id, entry.blocks[0]]);
+  assert.deepEqual(blocks.filter(([id]) => id.includes('run-stop')).map(([id, block]) => [id, block.kind, block.state ?? block.changedFiles]),
+    [['segment:room:dispatch:run-stop', 'dispatch', 'stopped'], ['segment:room:stop:run-stop', 'run-stop', 2]], 'the stop and its files, no handback');
+  assert.deepEqual(blocks.find(([id]) => id === 'segment:room:stop:run-stop')[1],
+    { kind: 'run-stop', runId: 'run-stop', seat: 'review', title: '检查', startedAt: 100, endedAt: 144, changedFiles: 2 });
+  assert.equal(host.needsLeadNotice('run-stop'), true, 'files a stopped run left still reach the lead');
+  assert.deepEqual(blocks.filter(([id]) => id.includes('run-done')).map(([, block]) => block.kind), ['dispatch', 'handback']);
+  assert.deepEqual(reads, ['run-stop', 'run-done']);
+});
+
 test('handback keeps summaries over 600 chars intact, safely caps extreme outputs, and keeps reply excerpts at 240 chars', async () => {
   const { room, entries } = setup();
   const baseRun = { seat: 'review', title: '检查', startedAt: 100, speaker: review };
@@ -82,6 +108,8 @@ test('role messages join only through the proved sender, recipient and reply ide
   await room.message(scope, { id: 'answer', kind: 'role-reply', at: 104, replyTo: 'ask', text: '手册' }, docs, review);
   assert.equal(entries.size, 1);
   assert.equal(pushed.at(-1).entries[0].blocks[0].answer, '手册');
+  assert.equal(pushed.at(-1).entries[0].blocks[0].answeredAt, 104, 'the answer keeps its own time; the record keeps the question’s');
+  assert.equal(pushed.at(-1).entries[0].at, 100);
   assert.equal(pushed[0].entries[0].id, pushed.at(-1).entries[0].id);
 });
 

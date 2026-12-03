@@ -1,9 +1,10 @@
 // The room's live entries of every pane, as main pushes them (`room:entries` through `window.agentrix.room.onEntries`): one subscription for the window,
 // started by the first view that asks, so a small card and its expanded view read the same items. A pane's entries main already holds are asked once
-// (`room.entries`, when main has it) after the subscription, so a reopened window still shows the runs of its conversation. Nothing is kept in the browser.
+// (`room.entries`, when main has it) after the subscription, so a reopened window still shows the runs of its conversation. The member window reads the
+// roles' talk of a run from the same entries (useRunTalk). Nothing is kept in the browser.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { Result } from '../../shared/types';
-import { liveItems, mergePacket, paneKey, type LiveEntry, type LiveItem, type RoomEntriesPacket } from './room-live';
+import { liveItems, mergePacket, paneKey, runTalk, type LiveEntry, type LiveItem, type RoomEntriesPacket, type TalkMessage } from './room-live';
 import { historyShown, roomKey, subscribeShown } from './room-shown';
 
 export type RoomLiveApi = {
@@ -43,4 +44,13 @@ export function useRoomLive(projectId: string, terminalId: string): LiveItem[] {
   const pane = useSyncExternalStore(subscribe, () => panes.get(key) ?? EMPTY, () => EMPTY);
   const drawn = useSyncExternalStore(subscribeShown, () => historyShown(projectId, terminalId), () => historyShown(projectId, terminalId));
   return useMemo(() => liveItems([...pane.values()].filter(entry => !drawn.has(roomKey(entry.id)))), [pane, drawn]);
+}
+
+// The roles' talk one run took part in, from the live entries of the project's panes (main records a talk in the pane of the lead that sent the runs):
+// what a member window shows of it. No run, no talk.
+export function useRunTalk(projectId: string, terminalIds: readonly string[], runId: string | null): TalkMessage[] {
+  const ids = terminalIds.join('\n');
+  useEffect(() => { for (const id of terminalIds) follow(projectId, id); }, [projectId, ids]);
+  const all = useSyncExternalStore(subscribe, () => panes, () => panes);
+  return useMemo(() => runId ? runTalk(terminalIds.flatMap(id => [...all.get(paneKey(projectId, id))?.values() ?? []]), runId) : [], [all, projectId, ids, runId]);
 }

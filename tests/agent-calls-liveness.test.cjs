@@ -67,3 +67,26 @@ test('an ended helper with a reused live PID retires when its run board is gone'
   t.mock.timers.tick(3000); await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.snapshot()[0].items.map(({ state, hidden }) => [state, hidden]), [['done', true]], 'retired from the live list, kept for 最近完成');
 });
+
+test('dispatch start keeps taskId and dispatch end keeps valid stoppedBy on killed failures', t => {
+  const f = tracker(t);
+  const ownerRun = '22222222-2222-4222-8222-222222222222', leadRun = '33333333-3333-4333-8333-333333333333';
+  const legacyRun = '44444444-4444-4444-8444-444444444444';
+  const taskId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  f.calls.dispatch({ ...start(123), id: ownerRun, taskId });
+  assert.equal(f.calls.byId(`dispatch:${ownerRun}`).taskId, taskId);
+  f.calls.dispatch({ type: 'dispatch-end', id: ownerRun, reason: 'killed', stoppedBy: 'owner', exitCode: null, model: 'gpt-test', endedAt: 200, outputTokens: null, activeMs: null });
+  assert.equal(f.calls.byId(`dispatch:${ownerRun}`).failure.stoppedBy, 'owner');
+
+  f.calls.dispatch({ type: 'dispatch-declared', id: leadRun, agent: 'codex', role: '执行', title: 'Declared', cwd: '/synthetic', worktree: '/synthetic',
+    requested: { model: 'gpt-test', effort: 'high', fast: false }, helperPid: 124, source: 'dispatch', at: 210, taskId });
+  f.calls.dispatch({ ...start(124), id: leadRun });
+  assert.equal(f.calls.byId(`dispatch:${leadRun}`).taskId, taskId, 'dispatch-start retains declared taskId when absent');
+  f.calls.dispatch({ type: 'dispatch-end', id: leadRun, reason: 'killed', stoppedBy: 'lead', exitCode: null, model: 'gpt-test', endedAt: 260, outputTokens: null, activeMs: null });
+  assert.equal(f.calls.byId(`dispatch:${leadRun}`).failure.stoppedBy, 'lead');
+
+  f.calls.dispatch({ ...start(125), id: legacyRun });
+  assert.equal(f.calls.byId(`dispatch:${legacyRun}`).taskId, null);
+  f.calls.dispatch({ type: 'dispatch-end', id: legacyRun, reason: 'killed', stoppedBy: 'system', exitCode: null, model: 'gpt-test', endedAt: 300, outputTokens: null, activeMs: null });
+  assert.equal('stoppedBy' in f.calls.byId(`dispatch:${legacyRun}`).failure, false);
+});

@@ -1,14 +1,12 @@
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 
 // The room's live voices in the current conversation: the lead's dispatches (one line each), a role's question, its handback and its answer to the
-// owner, and the roles' talk folded to one line; one run is one item that updates in place, each role holds at most one item in progress, and no
+// owner, and the roles' talk only where it calls the owner (the rest is the member windows'); one run is one item that updates in place, each role holds at most one item in progress, and no
 // tool step enters. Main's `room:entries` packets (electron/app/room-entries.cjs) are stood in for here.
 globalThis.document ??= { documentElement: { dataset: {}, lang: '' }, getElementById: () => null };
 const icons = new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
@@ -24,8 +22,6 @@ const i18n = load('src/shared/i18n.ts');
 const live = load('src/features/room/room-live.ts');
 const view = load('src/features/room/RoomLive.tsx');
 const { ConversationDecorations, ConversationFeed } = load('src/features/reading/ConversationFeed.tsx');
-const root = path.join(__dirname, '..');
-const source = file => fs.readFileSync(path.join(root, file), 'utf8');
 
 before(() => i18n.applyLanguage('zh'));
 
@@ -82,15 +78,31 @@ test('runs in parallel: each role holds at most one item in progress, the one wa
   assert.deepEqual(items.map(item => item.current), [false, false, true], 'the newest item in progress is the one a small card shows');
 });
 
-test('the roles’ talk folds into one line per pair in a row, and an owner-reply carries the quote of what it answers', () => {
+// The owner decided the roles' talk among themselves is private: it goes to the member windows of its two runs, and the room says only the words that
+// call the owner, since those ask the owner to answer.
+test('the roles’ talk is no item of the room: only its words calling the owner are said, as the role’s own message', () => {
   const owner = entry('s:room:m1', 5, { kind: 'owner' }, { kind: 'text', text: '@前端 按钮用什么颜色？' }, { targets: [{ seat: 'frontend' }] });
   const reply = entry('s:room:reply:r1', 6, fe, { kind: 'text', text: '用主色。' }, { replyTo: { entryId: 's:room:m1', excerpt: '@前端 按钮用什么颜色？' } });
+  const calling = { ...entry('s:room:talk:a4', 9, fe, { kind: 'role-talk', askId: 'a4', from: fe, to: be, question: '@主人 用哪个库？', answer: '先等主人。\n\n@主人 我也想知道。',
+    answeredAt: at(11) }), mentionsOwner: true };
+  const marked = { ...talk('a5', fe, be, 12, '好'), mentionsOwner: true };
   const items = live.liveItems([talk('a1', fe, be, 1, '叫 room.send'), talk('a2', fe, be, 2), talk('a3', be, fe, 3), owner, reply,
     entry('tools', 7, fe, { kind: 'tool-group', entries: [{ kind: 'command', label: 'Bash', status: 'done', detail: '', output: 'x' }] }),
-    entry('lead-words', 8, leadSpeaker, { kind: 'text', text: 'the lead’s own words are its conversation’s' })]);
-  assert.deepEqual(kinds(items), [['talk', 'talk:a1'], ['talk', 'talk:a3'], ['say', 's:room:m1'], ['say', 's:room:reply:r1']]);
-  assert.equal(items[0].talks.length, 2);
-  assert.deepEqual(items[3].replyTo, { entryId: 's:room:m1', excerpt: '@前端 按钮用什么颜色？', at: at(5) });
+    entry('lead-words', 8, leadSpeaker, { kind: 'text', text: 'the lead’s own words are its conversation’s' }), calling, marked]);
+  assert.deepEqual(kinds(items), [['say', 's:room:m1'], ['say', 's:room:reply:r1'], ['say', 's:room:talk:a4:question'], ['say', 's:room:talk:a4:answer']],
+    'no talk line, no count and no state: only the question and the answer that call the owner, each by itself');
+  assert.deepEqual(items[1].replyTo, { entryId: 's:room:m1', excerpt: '@前端 按钮用什么颜色？', at: at(5) });
+  const [asked, answered] = items.slice(2);
+  assert.deepEqual([asked.speaker, asked.text, asked.at, asked.mentionsOwner], [fe, '@主人 用哪个库？', at(9), true], 'the asker says it, at its time');
+  assert.deepEqual([answered.speaker, answered.text, answered.at], [be, '先等主人。\n\n@主人 我也想知道。', at(11)], 'the answerer says it, at the answer’s time');
+  const card = html(React.createElement(view.RoomLiveItem, { item: asked, projectId: 'p', terminalId: 't', onError() {} }));
+  const replyCard = html(React.createElement(view.RoomLiveItem, { item: answered, projectId: 'p', terminalId: 't', onError() {} }));
+  assert.match(card, /reading-step-label">前端</, 'an ordinary message under the role’s name');
+  assert.match(replyCard, /reading-step-label">后端</, 'the answer renders as an ordinary message under the answerer’s name');
+  assert.doesNotMatch(card, /room-talk|aria-expanded|问 后端/, 'nothing of the old talk line');
+  assert.doesNotMatch(replyCard, /room-talk|aria-expanded|问 后端|答 /, 'nothing of the old talk line on the answer');
+  assert.ok(!readCss('src/features/room/room-live.css').blocks.some(block => block.selectors.some(name => name.includes('room-talk'))), 'no rule is left for it');
+  assert.deepEqual(Object.keys(view).sort(), ['RoomLiveItem', 'RoomLiveSource', 'useRoomInserts'], 'no TalkEntry export remains');
 });
 
 // The elements a hook-free piece returns, depth first, with their props.
@@ -128,6 +140,31 @@ test('a dispatch is no second "@后端 任务" bubble from 总指挥: only 后�
   assert.match(two, /另有 1 个进行中/);
 });
 
+test('a run stopped midway is one note of the change of task, never the role’s empty report, drawn the same live and reopened', () => {
+  const sent = role('frontend', 'run-f'), task = { speaker: sent, title: '原生对话界面' }, endedAt = at(1) + 44000;
+  const stop = (minute, patch = {}) => entry('s:room:stop:run-f', minute, sent, { kind: 'run-stop', runId: 'run-f', seat: 'frontend', title: '原生对话界面',
+    startedAt: at(1), endedAt, changedFiles: 0, ...patch });
+  const stopped = dispatch('run-f', 'frontend', 'stopped', 1, { ...task, endedAt });
+  // Live: the packets come one by one, the dispatch updated in place; reopened: main's stored records of the segment, at once.
+  let panes = new Map();
+  for (const record of [dispatch('run-f', 'frontend', 'running', 1, task), stopped, stop(2)]) panes = live.mergePacket(panes, { projectId: 'p', terminalId: 't', entries: [record] });
+  const [item] = live.liveItems(panes.get(live.paneKey('p', 't')).values());
+  const note = drawRun(item);
+  assert.equal(drawRun(live.liveItems([stopped, stop(2)])[0]), note, 'reopened, the conversation draws the same note');
+  assert.match(note, /<p class="reading-status reading-routing-notice room-stop" role="note">前端的任务「原生对话界面」中途停止 · 已用时 0:44<\/p>/);
+  assert.doesNotMatch(note, /改动|检查通过|room-handback|room-who|reading-step-label/, 'no counts of a report and no message in the role’s name');
+  assert.equal(item.current, false, 'a stopped run is not in progress');
+  // A record from before main told a stop from a report kept an empty handback: the run is the same note, with the files it left.
+  const legacy = entry('s:room:handback:run-f', 2, sent, { kind: 'handback', runId: 'run-f', summary: '', changedFiles: 2, checks: { passed: 0, failed: 0 }, needsDecision: 0 });
+  assert.match(drawRun(live.liveItems([stopped, legacy])[0]),
+    /room-stop" role="note">前端的任务「原生对话界面」中途停止 · 已用时 0:44 · 改动了 2 个文件，仍留在工作区<\/p>/);
+  // Who stopped it and the task after it are said only when main proved them.
+  const proved = drawRun(live.liveItems([stopped, stop(2, { by: 'lead', changedFiles: 1, next: { runId: 'run-g', title: '成员窗口私聊' } })])[0]);
+  assert.match(proved, /前端的任务「原生对话界面」被总指挥中途停止 · 已用时 0:44 · 改动了 1 个文件，仍留在工作区 · 改为：成员窗口私聊<\/p>/);
+  // A run the owner started has no dispatch line: its stop alone is the note.
+  assert.match(drawRun(live.liveItems([stop(2)])[0]), /前端的任务「原生对话界面」中途停止 · 已用时 0:44<\/p>/);
+});
+
 test('the role’s line, question and own message stay under its name; a run that ended with nothing handed back says how it ended and how long it took', () => {
   const sent = role('backend', 'run-b');
   const waiting = drawRun(live.liveItems([dispatch('run-b', 'backend', 'waiting', 1, { speaker: sent }), question('run-b', 'backend', 3)])[0]);
@@ -140,7 +177,7 @@ test('the role’s line, question and own message stay under its name; a run tha
     + '<span class="reading-step-model"[^>]*>[^<]*</span><time [^>]*>22:04</time></div>'), 'its name is a button in the head, then its model and time');
   assert.match(back.split('room-who')[1], /已完成按钮。.*改动 3 个文件.*检查通过 5 失败 1.*用时 3:00/s);
   assert.doesNotMatch(back, /room-run-line|room-dispatch|已交回|可写/, 'a run that ended is no line and no state button');
-  for (const [state, said] of [['failed', '执行失败。'], ['stopped', '已停止。'], ['done', '已完成。']]) {
+  for (const [state, said] of [['failed', '执行失败。'], ['done', '已完成。']]) {
     const ended = drawRun(live.liveItems([dispatch('run-b', 'backend', state, 1, { speaker: sent, endedAt: at(2) })])[0]);
     assert.match(ended.split('room-who')[1], new RegExp(`<p class="room-run-said">${said}</p><p class="room-handback-facts"><span>用时 1:00</span></p>`), state);
     assert.equal(/reading-step is-agent is-codex is-failed/.test(ended), state === 'failed', `${state}: only a failed run marks its node`);
@@ -172,12 +209,13 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   assert.equal((card.match(/<button /g) ?? []).length, 1, 'the role’s name is the one button: it opens the member window on this run');
 });
 
-test('a handback, a question and the roles’ talk are laid out as Markdown, never as one plain paragraph; a handback is shown whole', () => {
+test('a handback and a question are laid out as Markdown, never as one plain paragraph; a handback is shown whole', () => {
   const summary = ['## 前端改动摘要', '- 改了 `<section>`', '- 第二条', '- 第三条'].join('\n'), ask = ['## 选哪种？', '- `<section>`'].join('\n');
   const md = text => `<div class="md">${text.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>`;
   const draw = item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
   const back = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, summary)])[0]);
-  const summaryCard = text => `<div data-reading-entry="run:run-f:handback" class="room-handback-summary"><div class="room-handback-to">${toLead}${md(text)}</div></div>`;
+  const summaryCard = text => '<div data-reading-entry="run:run-f:handback" class="room-handback-summary">'
+    + `<div class="room-handback-to">${toLead}<div class="room-handback-words">${md(text)}</div></div></div>`;
   assert.ok(back.includes(summaryCard(summary)), 'the summary goes to Markdown whole, not folded');
   assert.doesNotMatch(back, /<p[^>]*>## 前端改动摘要/, 'no raw heading in a paragraph');
   const short = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '**已完成**')])[0]);
@@ -188,7 +226,6 @@ test('a handback, a question and the roles’ talk are laid out as Markdown, nev
   assert.doesNotMatch(card, /<p>## 选哪种/, 'no raw question in a paragraph');
   const css = readCss('src/features/room/room-live.css');
   assert.ok(!css.blocks.some(block => block.selectors.some(name => name.includes('.room-handback-summary.is-folded'))), 'no fold rule is left for the handback');
-  assertRule(css, '.room-talk-line', { display: 'flex' });
 });
 
 test('a handback opens with the lead’s @ mark by the team’s name, never twice when its words already open with it', () => {
@@ -199,48 +236,148 @@ test('a handback opens with the lead’s @ mark by the team’s name, never twic
   };
   const marks = card => (card.match(/@总指挥|@Orchestrator|@指挥官/g) ?? []).length;
   const plain = draw('按钮已完成。');
-  assert.ok(plain.includes(`<div class="room-handback-to">${toLead}<div class="md">按钮已完成。</div></div>`), 'the mark hangs before the words');
+  assert.ok(plain.includes(`<div class="room-handback-to">${toLead}<div class="room-handback-words"><div class="md">按钮已完成。</div></div></div>`), 'the mark hangs before the words');
   assert.equal(marks(plain), 1);
   for (const own of ['@总指挥 按钮已完成。', '  @总指挥：按钮已完成。', '@Orchestrator, 按钮已完成。']) {
     const card = draw(own);
     assert.equal(marks(card), 1, `${own}: one mark`);
-    assert.ok(card.includes(`${toLead}<div class="md">按钮已完成。</div>`), `${own}: its own mark is taken off the words`);
+    assert.ok(card.includes(`${toLead}<div class="room-handback-words"><div class="md">按钮已完成。</div>`), `${own}: its own mark is taken off the words`);
   }
   assert.ok(draw('@总指挥们 按钮已完成。').includes('<div class="md">@总指挥们 按钮已完成。</div>'), 'another word that only begins the same stays');
   const renamed = { ...team, names: new Map([...team.names, ['lead', { name: '指挥官', custom: true }]]) };
   const custom = draw('@指挥官 按钮已完成。', renamed);
-  assert.ok(custom.includes('<span class="reading-room-mark">@指挥官</span></span><div class="md">按钮已完成。</div>'), 'a renamed lead is marked by its name, once');
+  assert.ok(custom.includes('<span class="reading-room-mark">@指挥官</span></span><div class="room-handback-words"><div class="md">按钮已完成。</div>'),
+    'a renamed lead is marked by its name, once');
   assert.equal(marks(custom), 1);
   const css = readCss('src/features/room/room-live.css');
   assertRule(css, '.room-handback-to', { display: 'flex', 'align-items': 'baseline' });
   assertRule(css, '.room-handback-to > .reading-room-to', { flex: 'none' });
 });
 
-test('the roles’ talk, once its 展开 button is pressed, lays each question and answer out as Markdown; a question not yet answered says so', () => {
-  // The view drawn on a useState that keeps its values between drawings, so the button's press opens the next drawing as a click would.
-  const slots = [];
-  let cursor = 0;
-  const useState = initial => {
-    const index = cursor++;
-    if (!(index in slots)) slots[index] = initial;
-    return [slots[index], next => { slots[index] = next; }];
-  };
-  const kept = rendererLoader({ ...stands, react: { ...React, useState } }, relative);
-  kept('src/shared/i18n.ts').applyLanguage('zh');
-  const { RoomLiveItem } = kept('src/features/room/RoomLive.tsx');
-  const [item] = live.liveItems([talk('a1', fe, be, 1, '叫 `room.send`'), talk('a2', fe, be, 2)]);
-  const props = { item, projectId: 'p', terminalId: 't', onError() {} };
-  const talkEntry = walk(RoomLiveItem(props)).find(node => typeof node.type === 'function' && node.props.item === item);
-  const draw = () => { cursor = 0; return html(React.createElement(RoomLiveItem, props)); };
-  assert.doesNotMatch(draw(), /接口叫什么/, 'folded before the press');
-  cursor = 0;
-  walk(talkEntry.type(talkEntry.props)).find(node => node.type === 'button').props.onClick();
-  const open = draw(), md = text => `<div class="md">${text}</div>`;
-  assert.match(open, /aria-expanded="true"/);
-  const said = (id, text) => `<div data-reading-entry="talk:${id}" class="room-talk-said">${md(text)}</div>`;
-  assert.ok(open.includes(`<div class="room-talk-line"><b>问</b>${said('a1:question', '接口叫什么？')}</div>`), 'the talk’s question goes to Markdown');
-  assert.ok(open.includes(`<div class="room-talk-line"><b>答</b>${said('a1:answer', '叫 `room.send`')}</div>`), 'an answer goes to Markdown');
-  assert.ok(open.includes('<div class="room-talk-line"><b>答</b><p class="is-quiet">还没有回答</p></div>'), 'no answer yet is said plainly');
+// The words of a handback that calls the owner are several blocks (Markdown sets the @主人 paragraph apart); laid out side by side in the mark's row
+// they shared its width, and the bullet list above the @主人 paragraph was squeezed to a column a few characters wide.
+test('a handback that calls the owner keeps its words in one box beside the lead’s mark, so its blocks stack at full width', () => {
+  // The reading view's own Markdown, which sets the @主人 paragraph apart; only its parser and sanitizer are stood in by the source text.
+  const { './Markdown': _stand, ...others } = stands;
+  const saved = { window: globalThis.window, create: document.createElement };
+  globalThis.window = { agentrix: {} };
+  document.createElement = () => ({ innerHTML: '', querySelectorAll: () => [] });
+  let card;
+  try {
+    const real = rendererLoader({ ...others, './useLongMarkdown': { QUICK: 1e6, useLongMarkdown: () => undefined }, './markdown-escape': { readingMarked: { parse: text => text } },
+      dompurify: { __esModule: true, default: () => ({ sanitize: text => text, isSupported: true }) } }, relative)('src/features/room/RoomLive.tsx');
+    const summary = ['- 修好了历史消息里汇报正文的宽度', '- 新增一条测试', '', '@主人 要不要放进下一个测试版？', '', '其余都已检查。'].join('\n');
+    const back = { ...handback('run-f', 'frontend', 6, summary), mentionsOwner: true };
+    card = html(React.createElement(real.RoomLiveItem, { item: live.liveItems([dispatch('run-f', 'frontend', 'done'), back])[0], projectId: 'p', terminalId: 't', onError() {} }));
+  } finally {
+    if (saved.window === undefined) delete globalThis.window; else globalThis.window = saved.window;
+    document.createElement = saved.create;
+  }
+  const row = card.slice(card.indexOf('<div class="room-handback-to">') + '<div class="room-handback-to">'.length);
+  // The row's own children: the opening tags met at depth 0 until the row's closing tag takes the depth below it.
+  const children = [], tag = /<(\/?)(\w+)[^>]*?(\/?)>/g;
+  for (let depth = 0, found; depth >= 0 && (found = tag.exec(row));) {
+    if (!found[1] && depth === 0) children.push(found[0]);
+    if (!found[3] && !['br', 'img', 'hr', 'input'].includes(found[2])) depth += found[1] ? -1 : 1;
+  }
+  assert.deepEqual(children, ['<span class="reading-room-to">', '<div class="room-handback-words">'], 'the mark and one box of words share the row');
+  assert.match(card, /class="reading-owner-ask"/, 'the @主人 paragraph is still set apart');
+  const css = readCss('src/features/room/room-live.css');
+  assertRule(css, '.room-handback-words', { flex: '1', 'min-width': '0' });
+  assert.ok(!css.blocks.some(block => block.selectors.some(name => /\.room-handback-to > :is\(/.test(name))), 'no rule sizes the words’ own blocks inside the row');
+});
+
+// The opening tags of the elements at the top of a piece of markup, in order, until the closing tag of the element it began inside.
+function topElements(markup) {
+  const found = [], tag = /<(\/?)(\w+)[^>]*?(\/?)>/g;
+  for (let depth = 0, match; depth >= 0 && (match = tag.exec(markup));) {
+    if (!match[1] && depth === 0) found.push(match[0]);
+    if (!match[3] && !['br', 'img', 'hr', 'input'].includes(match[2])) depth += match[1] ? -1 : 1;
+  }
+  return found;
+}
+
+// The blank the owner saw above a handback's facts: Markdown handed the row beside the lead's mark the @主人 paragraph and the words around it as
+// siblings, the row made them columns, the paragraph's one-line width took the row and the words around it were laid out zero wide, a tall column
+// each character on its own line, clipped to nothing by their paint containment. Markdown keeps its parts in one box, whatever its parent lays out.
+test('Markdown that sets the @主人 paragraph apart gives its parent one box, so no row spreads its words into columns', () => {
+  const { './Markdown': _stand, ...others } = stands;
+  const saved = { window: globalThis.window, create: document.createElement };
+  globalThis.window = { agentrix: {} };
+  document.createElement = () => ({ innerHTML: '', querySelectorAll: () => [] });
+  const summary = ['- 修好了上翻时的空白', '- 新增一条测试', '', '@主人 三件事要你定：发不发测试版、要不要改名、何时合并？', '', '其余都已检查。'].join('\n');
+  let words, card;
+  try {
+    const real = rendererLoader({ ...others, './useLongMarkdown': { QUICK: 1e6, useLongMarkdown: () => undefined }, './markdown-escape': { readingMarked: { parse: text => text } },
+      dompurify: { __esModule: true, default: () => ({ sanitize: text => text, isSupported: true }) } }, relative);
+    words = html(React.createElement(real('src/features/reading/Markdown.tsx').Markdown, { text: summary, ownerAsk: true }));
+    const back = { ...handback('run-f', 'frontend', 6, summary), mentionsOwner: true };
+    card = html(React.createElement(real('src/features/room/RoomLive.tsx').RoomLiveItem, { item: live.liveItems([dispatch('run-f', 'frontend', 'done'), back])[0],
+      projectId: 'p', terminalId: 't', onError() {} }));
+  } finally {
+    if (saved.window === undefined) delete globalThis.window; else globalThis.window = saved.window;
+    document.createElement = saved.create;
+  }
+  assert.deepEqual(topElements(words), ['<div class="reading-owner-parts">'], 'the words, the @主人 paragraph and the words after it are one box');
+  // Each part is laid out as Markdown, or shown plain until it is: words either way.
+  assert.deepEqual(topElements(words.slice('<div class="reading-owner-parts">'.length)).map(open => open.match(/class="([^"]+)"/)[1] === 'reading-owner-ask' ? 'ask' : 'words'),
+    ['words', 'ask', 'words'], 'stacked in order');
+  for (const said of ['修好了上翻时的空白', '三件事要你定', '其余都已检查。']) assert.ok(words.includes(said), `${said} is drawn`);
+  const box = card.slice(card.indexOf('<div class="room-handback-words">') + '<div class="room-handback-words">'.length);
+  assert.deepEqual(topElements(box), ['<div class="reading-owner-parts">'],
+    'the handback’s box beside the lead’s mark holds the one box');
+  assertRule(readCss('src/features/reading/owner-ask.css'), '.reading-owner-parts', { 'min-width': '0' });
+});
+
+// The roles' talk is private: a run's member window draws what that run asked and was asked, the asker's and the answerer's windows alike.
+test('a run’s talk is its member window’s: each question and answer one message to the other side, in time order, two roles of one seat apart', () => {
+  const be2 = role('backend', 'run-b2');
+  const answered = { ...talk('a1', fe, be, 1, '叫 room.send'), mentionsOwner: true };
+  answered.blocks = [{ ...answered.blocks[0], question: '@主人 接口叫什么？', answeredAt: at(4) }];
+  const entries = [answered, talk('a2', fe, be2, 2), talk('a3', be2, fe, 3, '好')];
+  const said = runId => live.runTalk(entries, runId).map(message => [message.key, message.speaker.runId, message.to.runId, message.at]);
+  assert.deepEqual(said('run-f'), [['a1:question', 'run-f', 'run-b', at(1)], ['a2:question', 'run-f', 'run-b2', at(2)], ['a3:question', 'run-b2', 'run-f', at(3)],
+    ['a3:answer', 'run-f', 'run-b2', at(3)], ['a1:answer', 'run-b', 'run-f', at(4)]], 'the asker’s window: its questions and the answers to it, by time');
+  assert.deepEqual(said('run-b'), [['a1:question', 'run-f', 'run-b', at(1)], ['a1:answer', 'run-b', 'run-f', at(4)]], 'the answerer’s window holds the same pair');
+  assert.deepEqual(said('run-b2').map(([key]) => key), ['a2:question', 'a3:question', 'a3:answer'], 'the other 后端 has its own talk, never the first’s');
+  assert.deepEqual(said('run-x'), []);
+  const [question, answer] = live.runTalk(entries, 'run-b');
+  assert.deepEqual([question.text, question.mentionsOwner, answer.text, answer.mentionsOwner], ['@主人 接口叫什么？', true, '叫 room.send', false],
+    'only words that call the owner are marked so');
+});
+
+const drawTalk = message => html(React.createElement(load('src/features/room/RoomTalk.tsx').RoomTalkMessage, { message, projectId: 'p' }));
+const atMark = name => `<span class="reading-room-to"><span class="reading-room-mark">@${name}</span></span>`;
+
+// Three 后端 at once: a message names each side by its task, so the owner reads which role said it to which; one role of a seat keeps the seat's name.
+test('a talk message reads as a chat message: the speaker’s name, its words opening with @对方 as a message’s @ is marked, each side by its task when its seat has several at work', () => {
+  const be2 = role('backend', 'run-b2'), be3 = role('backend', 'run-b3');
+  const titled = (runId, seat, title, minute = 0) => dispatch(runId, seat, 'running', minute, { title });
+  const runs = [titled('run-f', 'frontend', '原生对话界面：断线提示'), titled('run-b', 'backend', '原生会话路由：接回原对话'),
+    titled('run-b2', 'backend', 'agy 原生模块'), titled('run-b3', 'backend', '合作效率与质量统计')];
+  const [question, answer] = live.runTalk([...runs, talk('a1', fe, be, 1, '叫 room.send')], 'run-b');
+  const asked = drawTalk(question);
+  assert.match(asked, /<b>前端<\/b><time/, 'the speaker alone in its seat is named by the seat');
+  assert.ok(asked.includes(`<div class="room-talk-message-body">${atMark('后端（原生会话路由）')}<div class="room-talk-message-words"><div class="md">接口叫什么？</div></div></div>`),
+    'the words open with @ the other side, by its task, and go to Markdown');
+  const said = drawTalk(answer);
+  assert.match(said, /<b title="后端（原生会话路由：接回原对话）">后端（原生会话路由）<\/b>/, 'the answerer by its task, the full title its tooltip');
+  assert.ok(said.includes(`${atMark('前端')}<div class="room-talk-message-words"><div class="md">叫 room.send</div>`));
+  assert.doesNotMatch(said, /room-talk-head|aria-expanded|<b>[问答]<\/b>/, 'no fold, no 问/答 label');
+  const among = drawTalk(live.runTalk([...runs, talk('a2', be2, be3, 2)], 'run-b3')[0]);
+  assert.match(among, /<b title="后端（agy 原生模块）">后端（agy 原生模块）<\/b>/);
+  assert.ok(among.includes(atMark('后端（合作效率与质量统计）')), 'two roles of one seat, each by its task');
+  const lone = live.runTalk([titled('run-f', 'frontend', '界面'), titled('run-b', 'backend', '路由'), talk('a1', fe, be, 1)], 'run-f')[0];
+  assert.deepEqual([lone.speakerTask, lone.toTask], [null, null], 'one role per seat: the seat’s name alone');
+  assert.doesNotMatch(drawTalk(lone), /title=/);
+  const unknown = live.runTalk([titled('run-b2', 'backend', '统计'), talk('a3', fe, be, 1)], 'run-b')[0];
+  assert.equal(unknown.toTask, null, 'a run the room holds no dispatch for is not guessed');
+  const ended = live.runTalk([titled('run-b', 'backend', '路由'), dispatch('run-b2', 'backend', 'done', 0, { endedAt: at(0) }), talk('a1', fe, be, 1)], 'run-f')[0];
+  assert.equal(ended.toTask, null, 'a run of the seat that ended before the talk does not count');
+  const css = readCss('src/features/room/room-talk.css');
+  assertRule(css, '.room-talk-message-body', { display: 'flex', 'align-items': 'baseline' });
+  assertRule(css, '.room-talk-message-body > .reading-room-to', { flex: 'none' });
+  assertRule(css, '.room-talk-message-words', { flex: '1', 'min-width': '0' });
 });
 
 test('a picture a handback names shows as its card under the summary; a handback that names none has no cards', () => {
@@ -258,12 +395,7 @@ test('a picture a handback names shows as its card under the summary; a handback
   assert.doesNotMatch(plain, /file-cards/);
 });
 
-test('the talk line reads "前端 问 后端 · 2 条", and an owner-reply quotes the owner above its words', () => {
-  const items = live.liveItems([talk('a1', fe, be, 1, '叫 room.send'), talk('a2', fe, be, 2)]);
-  const line = html(React.createElement(view.RoomLiveItem, { item: items[0], projectId: 'p', terminalId: 't', onError() {} }));
-  assert.match(line, /前端 问 后端 · 2 条/);
-  assert.match(line, /aria-expanded="false"/);
-  assert.doesNotMatch(line, /接口叫什么/, 'folded by default');
+test('an owner-reply quotes the owner above its words', () => {
   const reply = live.liveItems([entry('s:room:reply:r1', 6, fe, { kind: 'text', text: '用主色。' }, { replyTo: { entryId: 's:room:m1', excerpt: '按钮用什么颜色？' } })]);
   const said = html(React.createElement(view.RoomLiveItem, { item: reply[0], projectId: 'p', terminalId: 't', onError() {} }));
   assert.match(said, /reply-quote.*按钮用什么颜色？.*用主色。/s);
@@ -310,8 +442,9 @@ const feed = inserts => renderToStaticMarkup(React.createElement(ConversationDec
 const marker = (key, minute) => ({ key, at: minute === null ? null : at(minute), node: React.createElement('p', { className: 'inserted' }, key) });
 
 // The owner quotes a role as a reply is quoted: the feed's one 引用 action reaches every word a role says in it (its handback, its question, its answer to the
-// owner, the roles' talk), under the role's name, and the quote sent with the next message names it, so the lead or the member reads whose words they are.
-test('a role’s handback, question, answer and talk are quoted the way the lead’s reply is, in the role’s name, and the sent quote names it', () => {
+// owner, its talk's words that call the owner), under the role's name, and the quote sent with the next message names it, so the lead or the member reads
+// whose words they are.
+test('a role’s handback, question, answer and words calling the owner are quoted the way the lead’s reply is, in the role’s name, and the sent quote names it', () => {
   const cards = [], picked = [];
   const MessageCard = ({ children, ...props }) => { cards.push(props); return React.createElement('div', { 'data-reading-entry': props.id }, children); };
   const spied = rendererLoader({ ...stands, './MessageMenu': { MessageCard } }, relative);
@@ -321,13 +454,15 @@ test('a role’s handback, question, answer and talk are quoted the way the lead
   const items = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '@总指挥 按钮已完成。'),
     dispatch('run-b', 'backend', 'waiting', 2), question('run-b', 'backend', 3),
     entry('s:room:reply:r1', 7, fe, { kind: 'text', text: '用主色。' }),
-    talk('a1', fe, be, 8, '叫 room.send'), { ...talk('a2', fe, be, 9), mentionsOwner: true }]);
+    talk('a1', fe, be, 8, '叫 room.send'), { ...entry('s:room:talk:a2', 9, fe, { kind: 'role-talk', askId: 'a2', from: fe, to: be, question: '@主人 用哪个库？', answer: null }),
+      mentionsOwner: true }]);
   const inserts = items.map(item => ({ key: item.key, at: item.at, node: React.createElement(spiedView.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }) }));
   renderToStaticMarkup(React.createElement(spiedFeed.ConversationDecorations.Provider, { value: { ...decorations, quote } },
     React.createElement(spiedFeed.ConversationFeed, { entries: feedEntries, agent: 'claude', projectId: 'p', live: false, onError() {}, inserts })));
   const said = cards.map(card => [card.id, card.who, card.text]);
   for (const expected of [['run:run-f:handback', '前端', '按钮已完成。'], ['run:run-b:question', '后端', '用哪种颜色？'], ['s:room:reply:r1', '前端', '用主色。'],
-    ['talk:a1:question', '前端', '接口叫什么？'], ['talk:a1:answer', '后端', '叫 room.send']]) assert.ok(said.some(card => JSON.stringify(card) === JSON.stringify(expected)), `${expected[0]} can be quoted`);
+    ['s:room:talk:a2:question', '前端', '@主人 用哪个库？']]) assert.ok(said.some(card => JSON.stringify(card) === JSON.stringify(expected)), `${expected[0]} can be quoted`);
+  assert.ok(!said.some(([id]) => id.includes('talk:a1')), 'the private talk is not in the conversation to quote');
   assert.ok(said.some(([, who, text]) => who === '总指挥' && text === '我派前端去做。'), 'the lead’s reply is quoted as before');
   const actions = new Set(cards.map(card => card.quote));
   assert.equal(actions.size, 1, 'one 引用 action for every speaker'); assert.ok([...actions][0], 'and the feed offers it');
@@ -474,14 +609,62 @@ test('an entry the history above the switch line draws is left to it: the live i
   } finally { delete globalThis.window; }
 });
 
-test('a small card shows only the newest item in progress, and nothing of the room expands a project or raises a notice', () => {
+test('a small card shows only the newest item in progress, and nothing of the room expands a project or raises a notice', t => {
   const css = readCss('src/features/room/room-live.css');
   assertRule(css, '.project-panel:not(.is-focused) .room-live:not(.is-current)', { display: 'none' });
   assertRule(css,'.project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question)', { display: 'none' });
-  for (const file of ['room-live.ts', 'RoomLive.tsx', 'useRoomLive.ts']) {
-    assert.doesNotMatch(source(`src/features/room/${file}`), /onExpand|expandProject|notify|Notification|completion|writeTerminal|localStorage|sessionStorage/, file);
-  }
   assert.ok(!css.blocks.some(block => block.selectors.some(name => /\.room-(dispatch|tag|order)\b/.test(name))),'no rule is left for the removed state button, tag and dispatch bubble');
+
+  const forbidden = [], pushed = [], events = [];
+  const trapStorage = name => new Proxy({}, {
+    get(_target, prop) { forbidden.push(`${name}.${String(prop)}`); return () => null; },
+    set(_target, prop) { forbidden.push(`${name}.${String(prop)}`); return true; },
+  });
+  const roomBridge = new Proxy({ onEntries: listener => { pushed.push(listener); return () => {}; } }, {
+    get(target, prop) { if (prop in target) return target[prop]; if (prop !== 'entries') forbidden.push(`agentrix.room.${String(prop)}`); return undefined; },
+  });
+  const agentrixBridge = new Proxy({ room: roomBridge, onRunSteps: () => () => {} }, {
+    get(target, prop) { if (prop in target) return target[prop]; forbidden.push(`agentrix.${String(prop)}`); return () => {}; },
+  });
+  const saved = ['window', 'Notification', 'localStorage', 'sessionStorage'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  globalThis.window = { agentrix: agentrixBridge, dispatchEvent: event => events.push(event) };
+  globalThis.Notification = function ForbiddenNotification() { forbidden.push('Notification'); };
+  globalThis.localStorage = trapStorage('localStorage');
+  globalThis.sessionStorage = trapStorage('sessionStorage');
+  t.after(() => {
+    for (const [name, desc] of saved) {
+      if (desc) Object.defineProperty(globalThis, name, desc);
+      else delete globalThis[name];
+    }
+  });
+
+  const renderer = miniRenderer();
+  const scoped = rendererLoader({ ...stands, react: renderer.hooks }, relative);
+  scoped('src/shared/i18n.ts').applyLanguage('zh');
+  const { RoomLiveSource } = scoped('src/features/room/RoomLive.tsx');
+  let latestInserts = [];
+  const sub = renderer.mount(React.createElement(RoomLiveSource, { projectId: 'p', terminalId: 't', onError() {}, onInserts: next => { latestInserts = next; } }));
+  pushed[0]({
+    projectId: 'p', terminalId: 't',
+    entries: [
+      dispatch('run-done', 'frontend', 'done', 0, { speaker: fe, endedAt: at(1) }), handback('run-done', 'frontend', 1),
+      dispatch('run-work', 'backend', 'running', 2, { speaker: be }),
+      dispatch('run-wait', 'designer', 'waiting', 3), question('run-wait', 'designer', 3),
+      entry('s:room:m1', 4, { kind: 'owner' }, { kind: 'text', text: '@前端 检查样式' }, { targets: [{ seat: 'frontend' }] }),
+      entry('s:room:r1', 5, fe, { kind: 'text', text: '样式已确认。' }, { replyTo: { entryId: 's:room:m1', excerpt: '@前端 检查样式' } }),
+    ],
+  });
+  const liveRoot = renderer.mount(React.createElement(RoomLiveSource, { projectId: 'p', terminalId: 't', onError() {}, onInserts: next => { latestInserts = next; } }));
+  const cards = renderer.mount(latestInserts.map(insert => insert.node));
+  t.after(() => { renderer.unmount(cards); renderer.unmount(liveRoot); renderer.unmount(sub); });
+
+  const roomButtons = renderer.hosts(cards).filter(node => node.tag === 'button'
+    && ['room-run-line', 'reading-step-label room-who', 'button small'].includes(node.props.className));
+  assert.ok(roomButtons.length >= 3, 'renders and exercises all interactive room controls');
+  for (const button of roomButtons) button.props.onClick?.({ currentTarget: button });
+  assert.deepEqual(forbidden, [], 'room modules never expand a project, raise a notification, write to a terminal, or touch browser storage');
+  assert.ok(events.length === roomButtons.length && events.every(event => event.type === 'agentrix:member-window'),
+    'every room button only opens the member window');
 });
 
 // React's rule in small: each function component keeps its own hooks, a state change draws that component (and what it returns) again and nothing
@@ -600,7 +783,7 @@ test('a role’s line at work alone redraws on its clock and on its own run’s 
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: at(1) + 42000 });
   const owner = entry('s:room:m1', 0, { kind: 'owner' }, { kind: 'text', text: '@前端 做按钮' }, { targets: [{ seat: 'frontend' }] });
   const items = live.liveItems([owner, dispatch('run-f', 'frontend', 'done', 0, { speaker: fe, endedAt: at(1) }), handback('run-f', 'frontend', 1),
-    talk('a1', fe, be, 1, '叫 room.send'), dispatch('run-b', 'backend', 'running', 1, { speaker: be })]);
+    dispatch('run-b', 'backend', 'running', 1, { speaker: be })]);
   const view = drawnRoom(t, items);
   const line = () => view.text(view.button(node => node.props.className === 'room-run-line'));
   assert.equal(line(), '正在处理 backend 的任务0:42');

@@ -58,13 +58,18 @@ function createSwitchHost(deps) {
       if (source[key] !== undefined) target[key] = source[key];
     }
     if (target.agent && source.agent && target.agent !== source.agent) target.calls?.endSession?.();
-    target.completionWork.changed = () => {
-      if (sessions.get(target.terminalId) === target && target.cliActive && target.activitySnapshot) applyActivity(findProject(target.terminalId), target, target.activitySnapshot);
+    if (target.nativeStructured && target.completionWork) target.completionWork.reading = false;
+    const refreshCompletion = () => {
+      if (sessions.get(target.terminalId) !== target || !target.cliActive) return;
+      const snapshot = target.activityRawSnapshot || target.activitySnapshot;
+      if (snapshot) applyActivity(findProject(target.terminalId), target, snapshot, { replay: true });
     };
+    target.completionWork.changed = refreshCompletion;
     target.promptQueue.changed = expired => {
       if (sessions.get(target.terminalId) !== target) return;
       if (expired?.length) target.activityInputAt = Math.max(target.activityConfirmedInputAt || 0, ...target.promptQueue.items.map(item => item.at));
       scheduleState();
+      if (expired?.length || target.activitySnapshot?.state === 'complete') queueMicrotask(refreshCompletion);
     };
   }
   function setHandoffNote(staged, spec) {

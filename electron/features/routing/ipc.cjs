@@ -8,6 +8,7 @@ function registerRoutingIpc({ handle, routing, claudeFastRefusal }) {
     return reason ? { ...info, claudeFastRefusal: reason } : info;
   }
   handle('routing:seats', (projectId, terminalId) => withFastRefusal(routing.seatsInfo(projectId, terminalId, true)));
+  handle('routing:memory-seat', projectId => routing.memorySeat(projectId));
   handle('routing:refresh', async (projectId, terminalId, reason = 'manual') =>
     withFastRefusal(await routing.refreshSeats(projectId, terminalId, reason === 'dialog' ? 'dialog' : 'manual')));
   handle('routing:save', (scope, projectId, config, base) => afterRefresh(routing.setRouting(scope, projectId, config, base)));

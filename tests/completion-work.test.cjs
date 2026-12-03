@@ -427,3 +427,35 @@ test('a summary-free delivered notification keeps its worker description through
   assert.equal(work.mainTurn().state, 'complete');
   assert.equal(work.state(work.turn), 'complete');
 });
+
+test('orphan notifications and clock-skewed reviewAt expire after 12 hours via timer without poisoning later rounds', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000 });
+  for (const mode of ['notification', 'reviewAt']) {
+    const base = Date.now();
+    let state;
+    const work = new CompletionWork({ changed: () => { state = work.state(complete); } });
+    t.after(() => work.reset());
+    if (mode === 'notification') {
+      work.record({ ...tool('Agent', 'child', { run_in_background: true }), timestamp: stamp(base) }, 'claude');
+      work.record({ ...result('child', { isAsync: true, agentId: 'worker' }), timestamp: stamp(base + 10) }, 'claude');
+      t.mock.timers.tick(100);
+      work.record({ ...notice('worker', 'enqueue', 'completed'), timestamp: stamp(base + 100) }, 'claude');
+      assert.equal(work.tasks.size, 0); assert.equal(work.notifications.size, 1);
+    } else {
+      t.mock.timers.tick(100);
+      work.begin(base + 100);
+      work.end(base + 90); // Earlier timestamp from clock skew leaves reviewAt pending.
+      assert.equal(work.reviewAt, base + 100);
+    }
+    state = work.state(complete);
+    assert.equal(state, 'working', `${mode} holds completion before deadline`);
+    t.mock.timers.tick(LOST_WORK_TIMEOUT - 1);
+    assert.equal(state, 'working', `${mode} still waits 1 ms before 12 h`);
+    t.mock.timers.tick(1);
+    assert.equal(state, 'interrupted', `${mode} fails closed at 12 h via timer`);
+    assert.equal(work.notifications.size, 0); assert.equal(work.reviewAt, 0);
+    work.begin(Date.now());
+    work.end(Date.now());
+    assert.equal(work.state({ ...complete, updatedAt: Date.now() }), 'complete', `${mode} expiry never poisons the next round`);
+  }
+});

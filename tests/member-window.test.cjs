@@ -145,6 +145,14 @@ const view = (runId, steps, patch = {}) => {
     report: null, result, missing: null, revision: 1, omitted: 0, ...patch };
 };
 
+// The reading view's parts a talk message is drawn with: its Markdown as plain text and the @ marks as the reading view draws them (the room's own test
+// draws them with the real parts).
+const feedParts = {
+  Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text),
+  RoomTo: ({ names }) => React.createElement('span', { className: 'reading-room-to' },
+    names.map(name => React.createElement('span', { key: name, className: 'reading-room-mark' }, `@${name}`))),
+};
+
 // One stand-in window and document per test, put back when the test ends (after every sidebar it drew is taken down).
 const environments = new WeakMap();
 function environment(t) {
@@ -166,16 +174,18 @@ function environment(t) {
 }
 
 // One window in a sidebar for project p, its bridge recording reads; the newest sidebar of a test has the bridge.
-async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = null }) {
+async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = null, room = [] }) {
   const ui = renderer(), reads = [], stepListeners = new Set(), env = environment(t), events = env.events, focus = env.focus;
   const terminal = props => React.createElement('div', { className: 'worker-terminal-stub', 'data-terminal': props.terminalId, 'data-call': props.callId });
   env.window.agentrix = {
     routingSeats: () => Promise.resolve(TEAM), onRouting: () => () => {},
     runView: (projectId, id) => { reads.push([projectId, id]); const value = typeof runs[id] === 'function' ? runs[id]() : runs[id]; return Promise.resolve(value ?? null); },
     onRunSteps: callback => { stepListeners.add(callback); return () => stepListeners.delete(callback); },
+    // The room's live entries main holds for the project's one pane.
+    room: { onEntries: () => () => {}, entries: (projectId, terminalId) => Promise.resolve({ ok: true, value: terminalId === 't1' ? room : [] }) },
   };
   env.disposers.push(() => ui.dispose());
-  const source = loader(ui.hooks, { './WorkerTerminal': { WorkerTerminal: terminal } });
+  const source = loader(ui.hooks, { './WorkerTerminal': { WorkerTerminal: terminal }, '../reading/feed-parts': feedParts });
   source('shared/i18n.ts').applyLanguage('zh');
   const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), windowRules = source('features/agents/member-window.ts');
   const state = { project: project(items) };
@@ -372,6 +382,42 @@ test('a run with no steps says why: on another computer, not kept, or not starte
   assert.ok((await said({ r: view('r', [], { state: 'starting', missing: 'not-started' }) }, [starting])).startsWith('还没开始'));
 });
 
+// The roles' talk is private to the two roles: the owner reads it in either one's window, among its steps, never as news in the directory.
+const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: null, modelVerified: false, runId: null };
+const speaker = (seat, runId, seatName) => ({ kind: 'agent', role: 'role', seatId: seat, seatName, agent: 'claude', model: null, modelVerified: false, runId });
+const record = (id, at, who, block, extra = {}) => ({ id: `s:room:${id}`, roomId: 't1', segmentId: 's', turnId: null, at, speaker: who, provenance: 'runtime_event',
+  blocks: [block], ...extra });
+const sent = (runId, seat) => record(`dispatch:${runId}`, NOW - 60_000, lead,
+  { kind: 'dispatch', runId, seat, title: `Task ${runId}`, state: 'running', readOnly: false, startedAt: NOW - 60_000, endedAt: null });
+
+test('the asker’s and the answerer’s windows both draw their talk among the steps as chat messages, two roles of one seat apart, and no unread mark lights', async t => {
+  const first = step('read', 'learn'), later = step('edit', 'edit');
+  const fe = speaker('frontend', 'f', '前端'), fe2 = speaker('frontend', 'f2', '前端'), be = speaker('backend', 'b', '后端');
+  const room = [sent('f', 'frontend'), sent('f2', 'frontend'), sent('b', 'backend'),
+    record('talk:a1', first.at + 100, fe, { kind: 'role-talk', askId: 'a1', from: fe, to: be, question: '接口叫什么？', answer: '叫 room.send', answeredAt: first.at + 200 }),
+    record('talk:a2', first.at + 300, be, { kind: 'role-talk', askId: 'a2', from: be, to: fe2, question: '按钮好了吗？', answer: null })];
+  const items = [task('f', 'frontend'), task('f2', 'frontend'), task('b', 'backend')];
+  const runs = { f: view('f', [first, later]), b: view('b', [step('read', 'learn', { at: first.at - 500 })], { seat: 'backend' }) };
+
+  const asker = await open(t, { items, runs, room, runId: 'f' });
+  const log = asker.ui.byClass('member-window-log')[0], text = asker.ui.text(log);
+  const messages = asker.ui.all(log).filter(node => classes(node).includes('room-talk-message'));
+  assert.deepEqual(messages.map(node => [asker.ui.text(node.children[0].children[0]), asker.ui.text(node.children[1])]),
+    [['前端（Task f）', '@后端接口叫什么？'], ['后端', '@前端（Task f）叫 room.send']], 'the asker’s window: the question and the answer, each opening with @ the other side');
+  assert.ok(text.indexOf('读了 1 个文件') < text.indexOf('接口叫什么？') && text.indexOf('叫 room.send') < text.indexOf('改了 1 个文件'), `among the steps by time: ${text}`);
+  assert.doesNotMatch(text, /按钮好了吗/, 'the other 前端’s talk is its own, never this one’s');
+  assert.equal(asker.ui.all(log).filter(node => node.props.className === 'member-window-talk').length, 2);
+
+  const answerer = await open(t, { items, runs, room, seat: 'backend', runId: 'b' });
+  const theirs = answerer.ui.text(answerer.ui.byClass('member-window-log')[0]);
+  assert.ok(theirs.indexOf('读了 1 个文件') < theirs.indexOf('@后端接口叫什么？') && theirs.indexOf('@后端接口叫什么？') < theirs.indexOf('@前端（Task f）叫 room.send')
+    && theirs.indexOf('叫 room.send') < theirs.indexOf('@前端（Task f2）按钮好了吗？'), `the answerer’s window holds the same pair, and its own question to the other 前端: ${theirs}`);
+  // The directory's unread mark comes from finished calls alone (tests/agent-tab.test.cjs): it never reads the room, so private talk cannot light it.
+  for (const file of ['features/agents/team-directory.ts', 'features/agents/TeamDirectory.tsx']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8'), /features\/room|useRunTalk|role-talk/, file);
+  }
+});
+
 test('the window draws only with theme colours, and the directory no longer uses the undefined accent', () => {
   for (const file of ['src/features/agents/member-window.css', 'src/features/agents/team-directory.css']) {
     const css = readCss(file);
@@ -380,5 +426,4 @@ test('the window draws only with theme colours, and the directory no longer uses
   const directory = readCss('src/features/agents/team-directory.css');
   assertRule(directory, '.team-member.is-working .team-member-dot', { background: 'var(--warning)' }, 'a working member’s dot is the warning (yellow) colour');
   assertRule(directory, '.team-member-main:focus-visible', { outline: '2px solid var(--focus-ring)' }, 'a focused card shows the focus ring');
-  assertRule(directory, '.team-room[aria-current="page"]', { 'box-shadow': 'inset 3px 0 0 var(--select-bar)' }, 'the group chat’s bar shows');
 });

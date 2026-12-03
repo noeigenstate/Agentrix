@@ -1,3 +1,8 @@
+const {
+  countPendingRuleCandidates, formatTopicConclusion, handoffCommitments, handoffFailedChecks, handoffOpenBugs,
+  handoffOwnerExtractions, listActiveDigests,
+} = require('./query.cjs');
+
 const ROUND_LIMIT = 12;
 const boardStatus = ['planned', 'queued', 'running', 'waiting', 'blocked', 'changes_requested', 'handed_back', 'verified', 'accepted'];
 const conversationScope = "provider_session_id=? AND speaker_agent=? AND json_valid(metadata_json) AND json_extract(metadata_json, '$.terminalId')=?";
@@ -43,22 +48,47 @@ function handoffSection(title, items, total, cap, maxItemBytes) {
 
 // Leave the general project handoff alone. The switch needs totals before caps, and its conversation is read separately.
 function readLeadProjectContext(db, reader, { folderLabel = '' } = {}) {
-  const rules = reader.listActiveRules(), board = reader.taskBoard({ status: boardStatus, include_done_limit: 5, lean: true });
+  const rules = reader.listActiveRules();
+  const board = reader.taskBoard({
+    status: boardStatus, include_done_limit: 5, lean: true, exclude_stale_waiting: true, exclude_settled: true,
+  });
   if (!Array.isArray(rules) || !board.tasks) return { available: false };
   const taskTitles = new Map(db.prepare('SELECT id,title FROM tasks WHERE id IN (SELECT value FROM json_each(?))')
     .all(JSON.stringify(board.tasks.map(task => task.id))).map(row => [row.id, row.title]));
-  const bugs = db.prepare(`SELECT title,severity,count(*) OVER () AS total FROM bugs
-    WHERE status IN ('open','investigating') ORDER BY updated_at DESC,id DESC LIMIT 12`).all();
-  const checks = db.prepare(`SELECT command,summary,count(*) OVER () AS total FROM checks
-    WHERE status IN ('fail','error') AND recorded_at>=? ORDER BY recorded_at DESC,id DESC LIMIT 12`).all(Date.now() - 7 * 86400000);
+  const { bugs, total: bugTotal } = handoffOpenBugs(db);
+  const { checks, total: checkTotal } = handoffFailedChecks(db);
+  const { lines: ownerDecisions, total: ownerDecisionTotal } = handoffOwnerExtractions(db);
+  const { lines: commitments, total: commitmentTotal } = handoffCommitments(db);
+  const topics = listActiveDigests(db, { kinds: ['topic_summary'], limit: 12 });
+  const pendingCandidates = countPendingRuleCandidates(db);
+  const periods = listActiveDigests(db, { kinds: ['period_summary'], limit: 6 });
+  const taskTotal = Object.values(board.counts).reduce((sum, count) => sum + count, 0) + (board.omitted_annotated ?? 0);
   const sections = [
     handoffSection('Owner rules', rules.slice(0, 50).map(rule => `- ${rule.title}: ${rule.body}\n`), rules.length, 3 * 1024, 1200),
+    ...(ownerDecisions.length
+      ? [handoffSection('Owner decisions & requirements (extracted)', ownerDecisions.map(line => line + '\n'), ownerDecisionTotal, 2560, 260)] : []),
+    ...(commitments.length
+      ? [handoffSection('Open commitments', commitments.map(line => line + '\n'), commitmentTotal, 1024, 260)] : []),
+    ...(pendingCandidates > 0
+      ? [handoffSection('Candidate rules', [`- ${pendingCandidates} 条候选规则待主人确认\n`], pendingCandidates, 256, 200)] : []),
+    ...(topics.length
+      ? [handoffSection('Key conclusions', topics.map(d => formatTopicConclusion(d) + '\n'), topics.length, 2 * 1024, 280)] : []),
     handoffSection('Tasks', board.tasks.map(task => `- ${task.id} | ${task.status} | ${taskTitles.get(task.id) ?? task.title}\n`),
-      Object.values(board.counts).reduce((sum, count) => sum + count, 0), 4 * 1024, 380),
-    handoffSection('Open issues', bugs.map(bug => `- ${bug.title} | ${bug.severity}\n`), bugs[0]?.total ?? 0, 2 * 1024, 540),
-    handoffSection('Failed checks', checks.map(check => `- ${check.command} | ${check.summary ?? ''}\n`), checks[0]?.total ?? 0, 2 * 1024, 540),
+      taskTotal, 4 * 1024, 380),
+    handoffSection('Open issues', bugs.map(bug => `- ${bug.title} | ${bug.severity}`
+      + `${bug.is_cluster ? ` (${bug.occurrence_count}x, ${bug.status})` : ''}\n`), bugTotal, 2 * 1024, 540),
+    handoffSection('Failed checks', checks.map(check => `- ${check.command} | ${check.summary ?? ''}`
+      + `${check.is_cluster ? ` (${check.occurrence_count}x, ${check.latest_status})` : ''}\n`), checkTotal, 2 * 1024, 540),
   ];
-  return { available: true, header: '# Project memory for ' + String(folderLabel).slice(0, 240) + '\n', sections };
+  const periodSummaries = periods.map(d => ({
+    id: d.id, title: d.title, body: d.body, day: d.meta?.day ?? null,
+    first_at: d.meta?.first_at ?? null, last_at: d.meta?.last_at ?? null,
+    item_count: d.meta?.item_count ?? 0, source_count: d.source_count,
+  }));
+  return {
+    available: true, header: '# Project memory for ' + String(folderLabel).slice(0, 240) + '\n', sections,
+    ...(periodSummaries.length ? { periodSummaries } : {}),
+  };
 }
 
 module.exports = { readLeadHandoff, readLeadProjectContext };

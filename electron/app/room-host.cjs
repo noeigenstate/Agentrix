@@ -100,7 +100,13 @@ function createRoomStorage(memory, send, { say }, getObserver) {
     if (!room.segmentId) return [];
     const stored = await read(room, 'room-records', { segmentId: room.segmentId });
     const entries = new Map(stored?.rows?.map(row => [row.entry.id, row.entry]) ?? []);
-    for (const { entry } of recent.values()) if (entry.roomId === room.terminalId && entry.segmentId === room.segmentId) entries.set(entry.id, entry);
+    for (const { entry } of recent.values()) {
+      if (entry.roomId !== room.terminalId || entry.segmentId !== room.segmentId) continue;
+      const next = entries.get(entry.id)?.blocks?.[0]?.next;
+      const merged = next && entry.blocks?.[0]?.kind === 'run-stop' && !entry.blocks[0].next
+        ? { ...entry, blocks: [{ ...entry.blocks[0], next }, ...entry.blocks.slice(1)] } : entry;
+      entries.set(entry.id, merged);
+    }
     return [...entries.values()].sort((a, b) => a.at - b.at).map(annotateRoomEntry);
   }
   function forgetTerminal(terminalId) {
@@ -185,8 +191,43 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
   };
 }
 
+const STOP_SOURCES = new Set(['lead', 'owner']);
+const stopSource = (call, event) => [call?.failure?.stoppedBy, event?.stoppedBy].find(value => STOP_SOURCES.has(value)) ?? null;
+const nextSummary = row => typeof row?.title === 'string' && row.title.trim() ? { runId: row.id, title: row.title.trim() } : null;
+
+const isAfterRun = (later, earlier) => Number.isSafeInteger(later?.startedAt) && Number.isSafeInteger(earlier?.startedAt)
+  && (later.startedAt > earlier.startedAt || later.startedAt === earlier.startedAt && later.order > earlier.order);
+
 function createRoomObservations({ context, read, write, feed, ownerRun, report }) {
   const observations = new Map();
+  let seq = 0;
+  const recordOf = item => {
+    const { rows: _rows, lead: _lead, terminalId: _terminalId, original: _original, order: _order, ...record } = item;
+    return record;
+  };
+  const findNextRun = item => {
+    if (!item.taskId) return null;
+    const candidates = [...observations.values()].filter(other => other.terminalId === item.terminalId && other.id !== item.id
+      && other.taskId === item.taskId && isAfterRun(other, item));
+    candidates.sort((a, b) => a.startedAt - b.startedAt || a.order - b.order);
+    return nextSummary(candidates[0]);
+  };
+  // Backfill `next` onto the most recent stopped run of the same task once its replacement run begins.
+  function linkStoppedTask(room, row) {
+    const next = nextSummary(row);
+    if (!row.taskId || !next) return;
+    const stopped = [...observations.values()].filter(item => item.terminalId === room.terminalId && item.id !== row.id
+      && item.taskId === row.taskId && item.state === 'stopped' && !item.stop?.next && isAfterRun(row, item));
+    const prior = stopped.sort((a, b) => (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt) || b.order - a.order)[0];
+    if (!prior) return;
+    const link = (prior.rows ?? Promise.resolve()).catch(report).then(async () => {
+      if (observations.get(prior.id) !== prior || prior.state !== 'stopped' || !prior.stop || prior.stop.next) return;
+      prior.stop = { ...prior.stop, next };
+      await feed.run(prior.original, recordOf(prior));
+    });
+    prior.rows = link.finally(() => { if (prior.rows === link) prior.rows = null; });
+    return link;
+  }
   async function observe(project, session, call, event) {
     if (!call?.dispatch) return;
     const room = context(project.id, session.terminalId);
@@ -194,12 +235,13 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
     let known = observations.get(call.key);
     if (known && !room.segmentIds.includes(known.segmentId)) return;
     const direct = ownerRun(call.key, session);
-    const row = callRun(room, call, { ...direct, segmentId: known?.segmentId ?? direct?.segmentId });
+    const row = callRun(room, call, { ...direct, segmentId: known?.segmentId ?? direct?.segmentId, taskId: known?.taskId });
     const previous = known?.rows ?? Promise.resolve();
-    if (known?.state === row.state && known.session === row.session && !event?.menu) return;
-    known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1 };
+    if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null) && !event?.menu) return;
+    known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq };
     const original = { ...room, segmentId: row.segmentId, lead: observations.get(call.key)?.lead ?? room.lead };
     known.lead = original.lead;
+    known.original = original;
     known.rows = previous.catch(report).then(async () => {
       if (row.state === 'waiting') {
         let receipt;
@@ -207,9 +249,14 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
         known.question = { id: receipt?.menu?.id ?? known.revision, at: Date.now(), text: receipt?.menu?.title ?? receipt?.ownerWait ?? '角色正在等主人确认。', awaiting: 'owner' };
       }
       if (row.endedAt) {
-        const saved = await read(room, 'room-handback', { runId: row.id });
-        known.handback = handback(saved, event);
-        if (known.handback.needsDecision) {
+        const saved = await read(room, 'room-handback', { runId: row.id }), facts = handback(saved, event);
+        known.taskId ??= saved?.taskId ?? saved?.run?.task_id ?? null;
+        // A run stopped midway reports nothing: its record is the change of task, with the files it left in the working tree.
+        if (row.state === 'stopped') {
+          const by = stopSource(call, event), next = saved?.next ?? findNextRun(known);
+          known.stop = { changedFiles: facts.changedFiles, ...(by ? { by } : {}), ...(next ? { next } : {}) };
+        } else known.handback = facts;
+        if (known.handback?.needsDecision) {
           known.question = { id: 'lead', at: row.endedAt, text: known.handback.decisionText || '角色有待总指挥决定的事项。', awaiting: 'lead' };
           delete known.handback.decisionText;
         }
@@ -221,9 +268,9 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
           if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
         }
       }
-      const { rows: _rows, lead: _lead, terminalId: _terminalId, ...record } = known;
       if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
-      await feed.run(original, record);
+      await feed.run(original, recordOf(known));
+      await linkStoppedTask(room, known);
     }).finally(() => {
       if (observations.get(call.key) === known) known.rows = null;
     });
@@ -252,8 +299,8 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
       for (const [key, item] of observations) if (item.terminalId === terminalId) observations.delete(key);
     },
     needsLeadNotice(id) {
-      const result = observations.get(id)?.handback;
-      return !!(result?.needsDecision || result?.changedFiles);
+      const { handback: result, stop } = observations.get(id) ?? {};
+      return !!(result?.needsDecision || result?.changedFiles || stop?.changedFiles);
     },
   };
 }

@@ -4,6 +4,8 @@ const { readLeadRoles, readLeadRolesSync } = require('../features/agents/lead-ru
 const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
 
 const modelObserved = model => typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
+// A synthetic process-loss end (reason 'killed' with an unexpected-exit detail and no proved stop source) is a failure, not a stop.
+const isStoppedFailure = failure => failure?.reason === 'killed' && (!failure.detail || !!failure.stoppedBy);
 
 function teamFor(room, routing) {
   const info = routing?.seatsInfo(room.project.id, room.terminalId), session = room.session;
@@ -26,8 +28,10 @@ function teamFor(room, routing) {
 function callRun(room, call, binding = {}) {
   const seat = call.seat ?? call.declaredSpelling ?? binding.seat ?? null;
   const model = modelObserved(call.model) ? call.model : null;
+  const taskId = typeof call.taskId === 'string' && call.taskId ? call.taskId : (binding.taskId ?? null);
   return { id: call.key, seat, title: call.title, startedAt: call.startedAt, endedAt: call.finishedAt ?? null,
-    state: call.done ? call.failure?.reason === 'killed' ? 'stopped' : call.failure ? 'failed' : 'done'
+    ...(taskId ? { taskId } : {}),
+    state: call.done ? isStoppedFailure(call.failure) ? 'stopped' : call.failure ? 'failed' : 'done'
       : call.awaiting ? 'waiting' : call.starting ? 'starting' : 'running',
     readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
     agent: call.sourceAgent, cwd: call.cwd, session: call.sessionId ?? null, segmentId: binding.segmentId ?? room.segmentId,
@@ -57,7 +61,8 @@ function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
   for (const run of registered) {
     if (runs.has(run.id)) continue;
     const saved = savedRuns.find(item => item.id === run.id);
-    const state = run.end || saved?.endedAt ? saved?.reason === 'killed' ? 'stopped' : saved?.exitCode ? 'failed' : 'done'
+    const state = run.end || saved?.endedAt
+      ? saved?.reason === 'killed' ? 'stopped' : saved?.exitCode || saved?.reason && saved.reason !== 'exit' ? 'failed' : 'done'
       : run.ownerWait ? 'waiting' : 'running';
     runs.set(run.id, { ...run, ...saved, seat: run.seat, startedAt: saved?.startedAt ?? run.startedAt ?? run.calledAt, state, session: saved?.session ?? null });
   }

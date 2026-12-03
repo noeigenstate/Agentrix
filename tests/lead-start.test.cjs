@@ -15,7 +15,7 @@ const routingOf = (model, conductor = true) => ({ conductor, lead: 'orchestrator
 const installed = (patch = {}) => ({ npm: true, installing: null, error: '', message: '', claude: { installed: true }, codex: { installed: true }, agy: { installed: true }, ...patch });
 
 function leadStart(calls, {
-  routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, history = {}, native = true, startError = null,
+  routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, history = {}, native = true, startError = null, resumed = null, historyError = null,
   next = { path: 'terminal', reason: 'set_terminal' }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
   hooks = {},
 } = {}) {
@@ -25,7 +25,8 @@ function leadStart(calls, {
   const bridge = {
     usage: async () => success({ agents: { claude: { next }, codex: { next: { path: 'native', reason: null } }, agy: { next: { path: 'native', reason: null } } } }),
     start: async (...args) => { calls.push(['start', ...args]); return startError ? { ok: false, error: startError } : success({ runtimeSessionId: 'rs1' }); },
-    resume: async (...args) => { calls.push(['resume', ...args]); return success({ runtimeSessionId: 'rs2' }); },
+    // A resume main refuses (its history could not be read) carries the reason; `resumed` is another answer of main's, such as the empty one.
+    resume: async (...args) => { calls.push(['resume', ...args]); return startError ? { ok: false, error: startError } : resumed ?? success({ runtimeSessionId: 'rs2' }); },
     history: async (...args) => { calls.push(['history', ...args]); return success(listed); },
   };
   // State changes the view made, and how many there were when the start read main's state: one more means it settled.
@@ -37,7 +38,7 @@ function leadStart(calls, {
       routingSeats: async () => routing, onRouting: () => () => {},
       getState: async () => { readAt = changes; return success({ projects: [{ id: 'p', terminals }] }); },
       addTerminal: async (...args) => { calls.push(['add', ...args]); return success('new'); },
-      agentHistory: async () => success(history),
+      agentHistory: async () => historyError ? { ok: false, error: historyError } : success(history),
       agentLaunch: async (...args) => { calls.push(['launch', ...args]); return success(true); },
       // Main's own receipt for a started terminal carries no value.
       startTerminal: async id => { calls.push(['terminal', id]); return success(undefined); },
@@ -87,7 +88,7 @@ test('a pane with no session starts the orchestrator seat’s CLI, continuing it
       const calls = [], view = leadStart(calls, { routing: { ...routingOf(model, conductor), leadAgent: other }, history });
       try {
         await view.started();
-        assert.deepEqual(calls, [['start', 't1', { agent, resume: !!history[agent] }], ['refresh', 't1']], `${model} ${conductor}`);
+        assert.deepEqual(calls, [['resume', 't1', { agent }], ['refresh', 't1']], `${model} ${conductor}: main picks the saved or latest conversation`);
         assert.doesNotMatch(view.text(), /选择助手|开始新开发|继承开发历史|只打开终端|点一下这里/);
         assert.match(view.text(), new RegExp(`正在启动 ${agent === 'claude' ? 'Claude Code' : 'Codex'}…`));
       } finally { view.done(); }
@@ -114,7 +115,7 @@ test('a pane not in use is the conversation: pressing, typing and Tab start noth
     for (const key of ['Tab', 'Escape', 'ArrowDown', 'a']) view.press({ key });
     assert.deepEqual(calls, [], 'opening the app and typing start no CLI');
     assert.equal(view.press(), 1, 'Enter is taken'); await view.started();
-    assert.deepEqual(calls, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']]);
+    assert.deepEqual(calls, [['resume', 't1', { agent: 'claude' }], ['refresh', 't1']]);
     assert.equal(first.heldFirstMessage('t1')?.text, '做个登录页', 'the trimmed words wait for the conversation that takes the pane over');
     assert.equal(view.box().props.value, '', 'the box emptied');
     assert.match(view.text(), /<div class="step is-user">[\s\S]*<p class="owner-words">做个登录页<\/p>[\s\S]*正在启动 Claude Code…/, 'the words show as the owner’s, then one line while the CLI starts');
@@ -167,7 +168,7 @@ test('a pane main left without a session (a restart that failed) tells main’s 
       assert.equal(view.box().props.disabled, undefined, 'the box is not locked');
       if (ask === 'message') { view.type('hello'); view.press(); } else view.button('重试').props.onClick();
       await view.started();
-      assert.deepEqual(calls, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']], ask);
+      assert.deepEqual(calls, [['resume', 't1', { agent: 'claude' }], ['refresh', 't1']], ask);
       assert.doesNotMatch(view.text(), /对话打不开。/, 'the reason the owner asked past is no longer told');
     } finally { view.done(); }
   }
@@ -203,7 +204,7 @@ test('a CLI that twice exits right after starting is not started again by itself
   const first = [], view = leadStart(first);
   try { await view.started(); } finally { view.done(); }
   const second = [], again = remount(second);
-  try { await again.started(); assert.equal(second.filter(([kind]) => kind === 'start').length, 1, 'one quick exit: started again'); } finally { again.done(); }
+  try { await again.started(); assert.equal(second.filter(([kind]) => kind === 'resume').length, 1, 'one quick exit: started again'); } finally { again.done(); }
   const calls = [], halted = remount(calls);
   try {
     await halted.waitFor(text => text.includes('连续两次一启动就退出了'));
@@ -214,18 +215,18 @@ test('a CLI that twice exits right after starting is not started again by itself
     assert.deepEqual(calls, [['new terminal'], ['event', 'agentrix:open-settings', { section: 'agents' }]]);
     calls.length = 0;
     halted.button('重试').props.onClick(); await halted.started();
-    assert.deepEqual(calls, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']], 'the owner’s retry starts it');
+    assert.deepEqual(calls, [['resume', 't1', { agent: 'claude' }], ['refresh', 't1']], 'the owner’s retry starts it');
   } finally { halted.done(); }
   starts.noteLeadStarted('t1'); starts.leadKeepsExiting('t1');
   starts.noteLeadStarted('t1', Date.now() - 60_000);
   const lasted = [], later = remount(lasted, { armed: true });
-  try { await later.started(); assert.equal(lasted.filter(([kind]) => kind === 'start').length, 1, 'a run that lasted resets the count'); } finally { later.done(); }
+  try { await later.started(); assert.equal(lasted.filter(([kind]) => kind === 'resume').length, 1, 'a run that lasted resets the count'); } finally { later.done(); }
   for (const id of ['t1']) { starts.forgetLeadStarts(id); starts.noteLeadStarted(id, Date.now() - 1000); starts.leadKeepsExiting(id); starts.noteLeadStarted(id, Date.now() - 1000); }
   const asked = [], message = remount(asked, { armed: false });
   try {
     await message.waitFor(text => text.includes('连续两次一启动就退出了'));
     message.type('hello'); message.press(); await message.started();
-    assert.equal(asked.filter(([kind]) => kind === 'start').length, 1, 'the owner’s message is the owner asking: it starts again');
+    assert.equal(asked.filter(([kind]) => kind === 'resume').length, 1, 'the owner’s message is the owner asking: it starts again');
   } finally { message.done(); }
 });
 
@@ -240,7 +241,7 @@ test('a seat CLI that is not installed is said in the pane with the settings but
       assert.deepEqual(calls, [['event', 'agentrix:open-settings', { section: 'agents' }]]);
       calls.length = 0;
       view.render({ agents: installed() }); await view.started();
-      assert.deepEqual(calls, [['start', 't1', { agent: 'claude', resume: false }], ['refresh', 't1']]);
+      assert.deepEqual(calls, [['resume', 't1', { agent: 'claude' }], ['refresh', 't1']]);
     } finally { view.done(); }
   }
 });
@@ -255,17 +256,35 @@ test('an incomplete install and an Antigravity too old to run say so; an old Cla
     try { await view.run(); assert.deepEqual(calls, []); assert.match(view.text(), words); assert.ok(view.button('打开智能体设置')); } finally { view.done(); }
   }
   const calls = [], old = leadStart(calls, { agents: installed({ claude: { installed: true, reason: 'too_old' } }) });
-  try { await old.started(); assert.deepEqual(calls[0], ['start', 't1', { agent: 'claude', resume: false }]); } finally { old.done(); }
+  try { await old.started(); assert.deepEqual(calls[0], ['resume', 't1', { agent: 'claude' }]); } finally { old.done(); }
 });
 
-test('Antigravity continues its newest listed conversation, or starts a new one when it has none', async () => {
-  for (const listed of [[{ id: 'newest', title: 'Newest', at: null }, { id: 'older', title: null, at: null }], []]) {
-    const calls = [], view = leadStart(calls, { routing: routingOf('agy:gemini-4-neon'), listed });
+test('Antigravity continues through main’s resume, and starts a new conversation only on main’s empty answer', async () => {
+  for (const [resumed, expected] of [[null, [['resume', 't1', { agent: 'agy' }]]], [{ ok: true, value: {} }, [['resume', 't1', { agent: 'agy' }], ['start', 't1', { agent: 'agy' }]]]]) {
+    const calls = [], view = leadStart(calls, { routing: routingOf('agy:gemini-4-neon'), resumed });
     try {
       await view.started();
-      assert.deepEqual(calls, [['history', 't1', 'agy'], listed.length ? ['resume', 't1', { agent: 'agy', sessionId: 'newest' }] : ['start', 't1', { agent: 'agy' }], ['refresh', 't1']]);
+      assert.deepEqual(calls, [...expected, ['refresh', 't1']], 'the renderer reads no history list of its own');
     } finally { view.done(); }
   }
+});
+
+test('a history that could not be read is told with 重试 and never starts a new conversation', async () => {
+  const reason = '读取 Antigravity 的历史对话超时，请重试。';
+  const calls = [], view = leadStart(calls, { routing: routingOf('agy:gemini-4-neon'), startError: reason });
+  try {
+    await view.waitFor(text => text.includes(reason));
+    assert.deepEqual(calls, [['resume', 't1', { agent: 'agy' }], ['refresh', 't1']]);
+    assert.match(view.text(), new RegExp(`<p class="lead-start-notice" role="alert">${reason}</p>`));
+    view.button('重试').props.onClick(); await view.waitFor(() => calls.filter(([kind]) => kind === 'refresh').length === 2);
+    assert.deepEqual(calls.map(([kind]) => kind), ['resume', 'refresh', 'resume', 'refresh'], 'the retry asks main again; nothing new starts');
+  } finally { view.done(); }
+  const terminal = [], plain = leadStart(terminal, { native: false, historyError: reason });
+  try {
+    await plain.waitFor(text => text.includes(reason));
+    assert.deepEqual(terminal, [], 'without the native path a failed history read launches no new conversation either');
+    assert.ok(plain.button('重试'));
+  } finally { plain.done(); }
 });
 
 test('API only without a saved key starts nothing and says where to save one', async () => {
@@ -283,11 +302,12 @@ test('a start main refuses is told once, in the pane and in main’s words, and 
   const calls = [], view = leadStart(calls, { kind: 'ssh', agents: null, routing: routingOf('gpt-6.2-sol'), startError: '远端未找到 Codex 程序。' });
   try {
     await view.waitFor(text => text.includes('远端未找到 Codex 程序。'));
-    assert.deepEqual([calls, view.errors], [[['start', 't1', { agent: 'codex', resume: false }], ['refresh', 't1']], []],
+    assert.deepEqual([calls, view.errors], [[['resume', 't1', { agent: 'codex' }], ['refresh', 't1']], []],
       'another computer’s install is not checked here, and no message goes to the corner');
     assert.match(view.text(), /<p class="lead-start-notice" role="alert">远端未找到 Codex 程序。<\/p>/);
     view.button('重试').props.onClick(); await view.waitFor(() => calls.filter(([kind]) => kind === 'refresh').length === 2);
-    assert.equal(calls.filter(([kind]) => kind === 'start').length, 2);
+    assert.equal(calls.filter(([kind]) => kind === 'resume').length, 2);
+    assert.equal(calls.filter(([kind]) => kind === 'start').length, 0, 'a refused resume never starts a new conversation');
   } finally { view.done(); }
 });
 

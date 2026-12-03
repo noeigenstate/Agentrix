@@ -1,6 +1,7 @@
 // A member's window, opened from its row in the directory or from the conversation: only the tasks it is doing now (a list only when there are
 // several, the one waiting for the owner first and chosen), each with its stages, counts and steps as they happen; an idle member shows one
-// sentence and its model. A finished run opened from the conversation stands alone, its report on top. A run that ends while the window is
+// sentence and its model. The roles' talk the shown run took part in (asking or answering) is drawn among its steps by time as chat messages; it is
+// private, so it lights no unread mark. A finished run opened from the conversation stands alone, its report on top. A run that ends while the window is
 // open keeps its steps, its report or reason now on top, until the window closes. There is no message box: @ puts the member in the room's
 // composer. Esc, the close button or a click outside closes it, and focus returns to what opened it.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
@@ -20,9 +21,10 @@ import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, ty
 import { WorkerTerminal } from './WorkerTerminal';
 import {
   type MemberWindowRequest, type Missing, type TaskState, LOG_START, STATE_WORDS, atLogEnd, clockOf, countWords, isAwaitingRow, isLiveRow, isLiveState,
-  isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stepSections, stepText, taskKey, taskState, windowLayout,
+  isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
+import { RoomTalkMessage, useRunTalk, type TalkMessage } from '../room/RoomTalk';
 import './member-window.css';
 
 const DOT: Record<TaskState, string> = { starting: 'is-starting', running: 'is-running', waiting: 'is-waiting', done: 'is-done', failed: 'is-failed', stopped: 'is-failed' };
@@ -51,6 +53,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const runId = layout.pinned ? layout.runId : row && runIdOf(row);
   const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, row.item.awaiting ?? null, !!row.item.failure]) : '';
   const read = useRunView(project.id, runId, stamp), view = read.view && !isRemote(read.view) ? read.view : null;
+  const talk = useRunTalk(project.id, project.terminals.map(terminal => terminal.id), runId);
   const state = taskState(row, view), moving = isLiveState(state) || layout.tasks.some(isLiveRow);
   const clock = useClock(moving), now = moving ? clock : Date.now();
   const box = useRef<HTMLDivElement>(null);
@@ -71,7 +74,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} now={now} onPick={key => choose(key)} />}
       <section className="member-window-main">
         {shown ? <RunBody key={runId ?? (row ? taskKey(row) : 'none')} row={row} runId={runId} read={read} view={view} state={state} now={now}
-          pinned={layout.pinned} name={name} />
+          pinned={layout.pinned} name={name} talk={talk} projectId={project.id} />
           : <Idle model={seatModel(info, request.seat)} />}
       </section>
     </div>
@@ -130,8 +133,9 @@ function Idle({ model }: { model: string | null }) {
 }
 
 // The run: title, state and time, its stages, 经过 and counts on top; the report (once it ended), then the steps by stretch, below.
-function RunBody({ row, runId, read, view, state, now, pinned, name }: {
+function RunBody({ row, runId, read, view, state, now, pinned, name, talk, projectId }: {
   row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; now: number; pinned: boolean; name: string;
+  talk: readonly TalkMessage[]; projectId: string;
 }) {
   const title = row?.item.title ?? view?.title ?? '', live = isLiveState(state);
   const time = durationOf(row?.item.startedAt ?? view?.startedAt ?? null, live ? null : view?.endedAt ?? row?.item.endedAt ?? null, now);
@@ -145,7 +149,7 @@ function RunBody({ row, runId, read, view, state, now, pinned, name }: {
       {progress && steps.length > 0 && <Stages progress={progress} />}
       {progress && <p className="member-window-counts">{countWords(progress.counts, t).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}
     </div>
-    <Log row={row} runId={runId} read={read} view={view} state={state} missing={missing} name={name} time={time} />
+    <Log row={row} runId={runId} read={read} view={view} state={state} missing={missing} name={name} time={time} talk={talk} projectId={projectId} />
   </>;
 }
 
@@ -180,9 +184,11 @@ const MARKS: Record<ReturnType<typeof stepMark>, ReactNode> = {
   say: null, done: <i className="member-window-dot is-plain" />,
 };
 
-// The steps under their stretch titles, the worker's terminal when it waits for the owner, and the "N 个新步骤" button while scrolled up.
-function Log({ row, runId, read, view, state, missing, name, time }: {
+// The steps under their stretch titles with the roles' talk of this run among them by time, the worker's terminal when it waits for the owner, and the
+// "N 个新步骤" button while scrolled up.
+function Log({ row, runId, read, view, state, missing, name, time, talk, projectId }: {
   row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; missing: Missing | null; name: string; time: string | null;
+  talk: readonly TalkMessage[]; projectId: string;
 }) {
   const steps = view?.steps ?? [], log = useRef<HTMLDivElement>(null), seen = useRef<number | null>(null);
   const [follow, setFollow] = useState(LOG_START), [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -208,7 +214,7 @@ function Log({ row, runId, read, view, state, missing, name, time }: {
   const toggle = (id: string) => setOpen(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
   const note = missing ? missingText(missing, t) : !read.loaded ? null : !view ? { title: t('读不到这次任务的过程'), detail: t('它的记录现在打不开，过一会儿再看。') }
     : !steps.length && state === 'starting' ? missingText('not-started', t) : null;
-  const sections = view && steps.length ? stepSections(steps, view.progress, t) : [];
+  const sections = withTalk(view && steps.length ? stepSections(steps, view.progress, t) : [], talk);
   return <div className="member-window-body">
     <div ref={log} className="member-window-log" tabIndex={0} role="log" aria-label={t('{title} 的处理过程', { title: row?.item.title ?? view?.title ?? name })}
       onScroll={event => { const end = atLogEnd(event.currentTarget); setFollow(current => logScrolled(current, end)); }}>
@@ -217,7 +223,9 @@ function Log({ row, runId, read, view, state, missing, name, time }: {
       {!live && sections.length > 0 && view?.report && <h3 className="member-window-stage">{t('处理过程')}</h3>}
       {sections.map(section => <section key={section.key}>
         {section.title && <h3 className="member-window-stage">{section.title}</h3>}
-        <ul className="member-window-steps">{section.steps.map(step => <StepRow key={step.id} step={step} open={open.has(step.id)} onToggle={() => toggle(step.id)} />)}</ul>
+        <ul className="member-window-steps">{section.lines.map(line => line.kind === 'step'
+          ? <StepRow key={line.step.id} step={line.step} open={open.has(line.step.id)} onToggle={() => toggle(line.step.id)} />
+          : <li key={`talk:${line.talk.key}`} className="member-window-talk"><RoomTalkMessage message={line.talk} projectId={projectId} /></li>)}</ul>
       </section>)}
       {row && runId && isAwaitingRow(row) && <Waiting row={row} name={name} />}
     </div>

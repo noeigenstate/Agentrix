@@ -47,5 +47,5 @@
 /* The latest picture is larger, rounded like the other results, with the agent's sentence under it and its prompt after. */
 .reading-generated.is-result { max-width: min(100%, 560px); margin: 0; }
 .reading-generated.is-result .reading-generated-picture { border-radius: 12px; }
-.reading-generated.is-result > :is(.reading-markdown, .reading-plain) { margin: 12px 0 0; }
+.reading-generated.is-result > :is(.reading-markdown, .reading-plain, .reading-owner-parts) { margin: 12px 0 0; }
 .reading-generated.is-result figcaption { margin-top: 8px; }

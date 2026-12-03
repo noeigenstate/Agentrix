@@ -1,0 +1,113 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const DEFAULT_MAX_BYTES = 512 * 1024;
+const STDERR_LIMIT = 600;
+const REASON_LIMIT = 300;
+const DIAGNOSTICS_TIMEOUT_MS = 500;
+const SECRETS = [
+  [/\b(Authorization[ \t]*[:=][ \t]*(?:(?:Basic|Bearer|Token|Digest)[ \t]+)?)[^\s,;]+/gi, '$1<secret>'],
+  [/\b(Basic[ \t]+)[A-Za-z0-9+/._~-]{8,}=*/g, '$1<secret>'],
+  [/\b((?:x-api-key|api-key|x-auth-token)[ \t]*[:=][ \t]*)[^\s,;]+/gi, '$1<secret>'],
+  [/([?&;](?:key|api[_-]?key|access[_-]?token|token|auth|sig|signature|secret|password|code)=)[^&\s#"'<>]+/gi, '$1<secret>'],
+  [/\b(?:sk-[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{16,})\b/g, '<secret>'],
+  [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '<email>'],
+];
+const localIdentity = (() => {
+  try { const { username, homedir } = os.userInfo(); return { user: username, home: homedir }; }
+  catch { return { user: '', home: os.homedir() }; }
+})();
+
+const cleanLine = value => value.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+const stripEscapes = value => value.replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
+const clip = (value, limit, fromEnd = false) => value.length <= limit ? value : fromEnd ? '…' + value.slice(1 - limit) : value.slice(0, limit - 1) + '…';
+
+function fallbackRedact(raw, { limit = STDERR_LIMIT, hosts = [] } = {}) {
+  let text = stripEscapes(String(raw ?? ''));
+  for (const [pattern, replacement] of SECRETS) text = text.replace(pattern, replacement);
+  if (localIdentity.home) text = text.replaceAll(localIdentity.home, '<home>').replaceAll(localIdentity.home.replace(/\\/g, '/'), '<home>');
+  if (localIdentity.user && localIdentity.user.length >= 2) {
+    text = text.replace(new RegExp(`\\b${localIdentity.user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), '<user>');
+  }
+  for (const host of hosts || []) {
+    if (typeof host === 'string' && host.length >= 3) text = text.replaceAll(host, '<host>');
+  }
+  return clip(text.split(/\r?\n/).map(cleanLine).filter(Boolean).slice(-3).join(' / '), limit, true);
+}
+
+function normalizeCode(value) {
+  if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120);
+  if (Number.isInteger(value)) return `rpc_${value}`;
+  return null;
+}
+
+async function readRuntimeDiagnostics(runtime, error) {
+  const ended = error?.ended;
+  let info = null;
+  const read = typeof runtime?.diagnostics === 'function' ? () => runtime.diagnostics()
+    : typeof runtime?.connection?.rpc?.diagnostics === 'function' ? () => runtime.connection.rpc.diagnostics({ writeFailed: true }) : null;
+  if (read) {
+    let timer;
+    try {
+      info = await Promise.race([
+        Promise.resolve().then(read),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), DIAGNOSTICS_TIMEOUT_MS); timer.unref?.(); }),
+      ]);
+    } catch {}
+    finally { clearTimeout(timer); }
+  }
+  const child = runtime?.connection?.child;
+  const stderr = [ended?.lastError, error?.stderr, info?.stderr, error?.detail, info?.processError].find(value => typeof value === 'string' && value.trim()) || null;
+  return {
+    exitCode: ended?.exitCode ?? error?.exitCode ?? info?.exitCode ?? child?.exitCode ?? null,
+    signal: ended?.signal ?? error?.signal ?? info?.signal ?? child?.signalCode ?? null,
+    stderr,
+  };
+}
+
+function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT_MAX_BYTES, now = () => new Date().toISOString() } = {}) {
+  const cap = Number.isSafeInteger(maxBytes) && maxBytes >= 256 ? maxBytes : DEFAULT_MAX_BYTES;
+  const scrub = (value, limit, hosts) => {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    try { return redact(value, { limit, hosts }) || null; }
+    catch { return fallbackRedact(value, { limit, hosts }) || null; }
+  };
+
+  function rotateIfNeeded(bytes) {
+    let size = 0;
+    try { size = fs.statSync(file).size; } catch { return; }
+    if (size + bytes <= cap) return;
+    try { fs.renameSync(file, `${file}.1`); }
+    catch { try { fs.rmSync(file, { force: true }); } catch {} }
+  }
+
+  function record(entry) {
+    if (!file || !entry || typeof entry !== 'object') return;
+    const hosts = Array.isArray(entry.hosts) ? entry.hosts : [];
+    const payload = {
+      at: now(),
+      event: entry.event || 'unknown',
+      agent: entry.agent || null,
+      kind: entry.kind || null,
+      terminalId: entry.terminalId || null,
+      runtimeSessionId: entry.runtimeSessionId || null,
+      providerSessionId: entry.providerSessionId || null,
+      code: normalizeCode(entry.code),
+      exitCode: Number.isInteger(entry.exitCode) ? entry.exitCode : null,
+      signal: typeof entry.signal === 'string' && entry.signal ? entry.signal : null,
+      reason: scrub(entry.reason, REASON_LIMIT, hosts),
+      stderr: scrub(entry.stderr, STDERR_LIMIT, hosts),
+    };
+    const line = JSON.stringify(payload) + '\n';
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      rotateIfNeeded(Buffer.byteLength(line));
+      fs.appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 });
+    } catch {}
+  }
+
+  return { file, record };
+}
+
+module.exports = { createDiagnosticLog, readRuntimeDiagnostics, fallbackRedact };

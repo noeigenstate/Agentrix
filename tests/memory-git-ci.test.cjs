@@ -255,3 +255,55 @@ test('bug writes resolve unique Git abbreviations and mark unresolved commit IDs
     assert.match(row.get(tagged).attribution_evidence, /Unresolved Git commit ID/);
   } finally { db.close(); }
 });
+
+test('syncGitHubCi details reports head and superseded using Git ancestry without altering non-detail results', async t => {
+  const { execFile: execFileCb } = require('node:child_process');
+  const { promisify } = require('node:util');
+  const realExec = promisify(execFileCb);
+  const { db, root } = fixture(t), commit = initGit(root);
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work, { mode: 0o700 });
+  fs.writeFileSync(path.join(work, 'file.txt'), 'v1\n', { mode: 0o600 });
+  const first = commit('first');
+  fs.writeFileSync(path.join(work, 'file.txt'), 'v2\n', { mode: 0o600 });
+  const second = commit('second', first);
+
+  const mockExec = (runsByCommit, { ghUnavailable = false } = {}) => async (file, args, options) => {
+    if (file === 'git') return realExec(file, args, options);
+    assert.equal(file, 'gh');
+    if (ghUnavailable) throw Object.assign(new Error('not installed'), { code: 'ENOENT' });
+    const sha = args[args.indexOf('--commit') + 1];
+    return { stdout: JSON.stringify(runsByCommit(sha)) };
+  };
+  const ghRun = sha => [run(10, 'success', { headSha: sha })];
+
+  // Current HEAD commit: head === commit, superseded === false.
+  const atHead = await syncGitHubCi(db, root, { sha: second, details: true, execFile: mockExec(ghRun) });
+  assert.equal(atHead.available, true);
+  assert.equal(atHead.head, second);
+  assert.equal(atHead.superseded, false);
+
+  // Ancestor commit behind HEAD: head === second, superseded === true.
+  const behind = await syncGitHubCi(db, root, { sha: first, details: true, execFile: mockExec(ghRun) });
+  assert.equal(behind.available, true);
+  assert.equal(behind.commit, first);
+  assert.equal(behind.head, second);
+  assert.equal(behind.superseded, true);
+
+  // Even when gh is unavailable, details still reports commit, head and superseded.
+  const offline = await syncGitHubCi(db, root, { sha: first, details: true, execFile: mockExec(ghRun, { ghUnavailable: true }) });
+  assert.deepEqual(offline, { available: false, checksAdded: 0, reason: 'gh_unavailable', commit: first, head: second, superseded: true });
+
+  // Diverged commit (sibling branch from first): second is NOT an ancestor of diverged HEAD, so superseded === false.
+  fs.writeFileSync(path.join(work, 'file.txt'), 'diverged\n', { mode: 0o600 });
+  const diverged = commit('diverged', first);
+  const sibling = await syncGitHubCi(db, root, { sha: second, details: true, execFile: mockExec(ghRun) });
+  assert.equal(sibling.head, diverged);
+  assert.equal(sibling.superseded, false);
+
+  // Non-details callers still do not receive head or superseded.
+  const plain = await syncGitHubCi(db, root, { sha: diverged, execFile: mockExec(ghRun) });
+  assert.deepEqual(plain, { available: true, checksAdded: 1 });
+  assert.equal('head' in plain, false);
+  assert.equal('superseded' in plain, false);
+});
