@@ -10,7 +10,7 @@ const SONNET_ROLES = new Set(['designer', 'qa', 'game-qa', 'level-content', 'res
 const refusal = (code, seat, message) => ({ ok: false, code, ...(seat ? { seat } : {}), message });
 const fail = (code, seat, message) => { throw Object.assign(new Error(message), refusal(code, seat, message)); };
 
-function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchestrator') {
+function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchestrator', remote = false) {
   if (!object(raw) || !validModel(raw.model)) fail('invalid-model', seat, 'Expected a valid model id of at most 160 characters.');
   const { manifest } = adapterOfModel(raw.model);
   if (isLead && !canLead(manifest)) fail('invalid-model', seat, 'This CLI is available only for dispatched roles.');
@@ -21,10 +21,11 @@ function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchest
     fail('invalid-effort', seat, unsupportedEffort(agent));
   }
   const { fast } = raw;
-  if (fast !== undefined && fast !== 'ultrafast' && (typeof fast !== 'boolean' || !stored && fast && !row?.fast)) {
+  const deferSpeed = stored || remote && manifest.models.sshRoutingCatalog;
+  if (fast !== undefined && fast !== 'ultrafast' && (typeof fast !== 'boolean' || !deferSpeed && fast && !row?.fast)) {
     fail('fast-not-allowed', seat, 'Fast mode is unavailable for this model.');
   }
-  const speed = fast === 'ultrafast' ? modelSeatFast(fast, manifest, row, stored) : fast;
+  const speed = fast === 'ultrafast' ? modelSeatFast(fast, manifest, row, deferSpeed) : fast;
   const ultracode = allowsUltracode(model, isLead);
   if (Object.hasOwn(raw, 'ultracode') && (typeof raw.ultracode !== 'boolean' || !stored && raw.ultracode && isLead && !ultracode)) {
     fail('ultracode-not-allowed', seat, 'Ultracode requires a Claude orchestrator and a boolean setting.');
@@ -156,40 +157,44 @@ function modelIdentity(models) {
   };
 }
 
-function resolveSeat(choice, fallback, installed, models, isLead = false) {
-  const selected = choice && installed[agentOfModel(choice.model)] ? choice : fallback;
+function resolveSeat(choice, fallback, installed, models, isLead = false, remote = false) {
+  const remoteChoice = remote && choice && adapterOfModel(choice.model).manifest.models.sshRoutingCatalog;
+  const selected = choice && (remoteChoice || installed[agentOfModel(choice.model)]) ? choice : fallback;
   if (!selected) return null;
   const seat = { ...selected, model: canonicalModelId(selected.model) };
   const row = models.find(row => row.model === seat.model);
   if (row && !row.efforts.includes(seat.effort)) seat.effort = row.defaultEffort || row.efforts[0];
-  if (seat.fast !== undefined) seat.fast = modelSeatFast(seat.fast, adapterOfModel(seat.model).manifest, row);
+  if (!remoteChoice && seat.fast !== undefined) seat.fast = modelSeatFast(seat.fast, adapterOfModel(seat.model).manifest, row);
   if (seat.ultracode !== true || !allowsUltracode(seat.model, isLead)) delete seat.ultracode;
   return seat;
 }
 
-function leadOptions(map, agent, installed, models = [], lead = 'orchestrator') {
+function leadOptions(map, agent, installed, models = [], lead = 'orchestrator', remote = false) {
   const adapter = adapterOf(agent);
-  if (!adapter || !installed[agent] || !canLead(adapter.manifest)) return null;
+  if (!adapter || !canLead(adapter.manifest)) return null;
+  const configured = Object.hasOwn(map, lead) && agentOfModel(map[lead].model) === agent;
+  if (!installed[agent] && !(remote && configured && adapter.manifest.models.sshRoutingCatalog)) return null;
   const fallback = providerDefault(adapter.manifest, models);
-  const selected = Object.hasOwn(map, lead) && agentOfModel(map[lead].model) === agent ? map[lead] : fallback;
-  return resolveSeat(selected, fallback, installed, models, true);
+  return resolveSeat(configured ? map[lead] : null, fallback, installed, models, true, remote);
 }
 
-function leadConfiguration(map, lead, installed, models) {
+function leadConfiguration(map, lead, installed, models, remote = false) {
   const ids = adapters().filter(({ manifest }) => canLead(manifest)).map(({ manifest }) => manifest.id);
-  const leads = Object.fromEntries(ids.map(id => [id, leadOptions(map, id, installed, models, lead)]));
+  const leads = Object.fromEntries(ids.map(id => [id, leadOptions(map, id, installed, models, lead, remote)]));
   const preferred = Object.hasOwn(map, lead) ? agentOfModel(map[lead].model) : null;
   return { leads, leadAgent: preferred && leads[preferred] ? preferred : ids.find(id => leads[id]) ?? null };
 }
 
-function seatIssues(map, models) {
+function seatIssues(map, models, remote = false) {
   const issues = [];
   for (const [slot, seat] of Object.entries(map)) {
     const row = models.find(row => row.model === seat.model);
     if (!row || row.listed === false) issues.push({ slot, code: 'model-unlisted', substitute: seat.model });
     if (row && !row.efforts.includes(seat.effort)) issues.push({ slot, code: 'effort-unsupported', substitute: row.defaultEffort || row.efforts[0] });
+    const manifest = adapterOfModel(seat.model).manifest;
+    if (remote && manifest.models.sshRoutingCatalog && (!row?.available || !row.listed || row.fastReason === 'unknown')) continue;
     if (seat.fast && (row || seat.fast === 'ultrafast')) {
-      const substitute = modelSeatFast(seat.fast, adapterOfModel(seat.model).manifest, row);
+      const substitute = modelSeatFast(seat.fast, manifest, row);
       if (seat.fast !== substitute) issues.push({ slot, code: 'fast-unsupported', substitute });
     }
   }

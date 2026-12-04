@@ -28,6 +28,20 @@ function timeline(writer, id, body) {
   return writer.appendTimeline({ id, kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body });
 }
 
+test('successive recovery receipts reuse their private directories and archive each write', t => {
+  const dir = path.dirname(location(t).filename);
+  const mkdir = t.mock.method(fs, 'mkdirSync');
+  for (const seq of [1, 2, 3]) {
+    const id = 'write-' + seq;
+    const file = spoolWrite(dir, 'appendTimeline', { args: [{ id }] }, id);
+    archiveWrite(dir, file, seq);
+    const archived = path.join(dir, 'recovery-writes', String(seq).padStart(16, '0') + '-' + path.basename(file));
+    assert.equal(JSON.parse(fs.readFileSync(archived, 'utf8')).id, id);
+    assert.equal(fs.existsSync(file), false);
+  }
+  assert.deepEqual(mkdir.mock.calls.map(call => path.basename(call.arguments[0])), ['pending-writes', 'recovery-writes']);
+});
+
 function rewriteBackupVersion(file, version, edit = () => {}) {
   const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
   records.pop();

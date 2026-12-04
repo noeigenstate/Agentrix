@@ -1279,10 +1279,18 @@ function syncDirectory(dir) {
 }
 
 let lastSpoolTime = 0, spoolSequence = 0;
+function inWriteDirectory(folder, write) {
+  try { return write(); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    return write();
+  }
+}
+
 function spoolWrite(dir, op, payload, id = randomUUID()) {
   checkSelfMemoryWrite(dir);
   const folder = path.join(dir, 'pending-writes');
-  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   // Keep dependent writes in order even when one process queues several in the same millisecond.
   const at = Math.max(Date.now(), lastSpoolTime);
   spoolSequence = at === lastSpoolTime ? spoolSequence + 1 : 0;
@@ -1290,7 +1298,7 @@ function spoolWrite(dir, op, payload, id = randomUUID()) {
   const file = path.join(folder, String(at).padStart(13, '0') + '-' + process.pid + '-' + String(spoolSequence).padStart(8, '0') + '-' + id + '.json');
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
-    const fd = fs.openSync(temporary, 'wx', 0o600);
+    const fd = inWriteDirectory(folder, () => fs.openSync(temporary, 'wx', 0o600));
     try {
       fs.writeFileSync(fd, JSON.stringify({ version: 1, id, op, payload }) + '\n');
       fs.fsyncSync(fd);
@@ -1331,10 +1339,9 @@ function rememberWrite(db, id) {
 function archiveWrite(dir, file, seq) {
   try {
     const folder = path.join(dir, 'recovery-writes');
-    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
     const original = path.dirname(file) === recoveryOrphans(dir) ? path.basename(file).replace(/^\d{16}-/, '') : path.basename(file);
     const name = String(seq).padStart(16, '0') + '-' + original;
-    fs.renameSync(file, path.join(folder, name));
+    inWriteDirectory(folder, () => fs.renameSync(file, path.join(folder, name)));
     syncDirectory(folder);
     syncDirectory(path.dirname(file));
   } catch {

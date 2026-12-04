@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { remoteGuide } = require('../routing/store.cjs');
+const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { canLead, support } = require('../cli-adapters/capabilities.mjs');
 const { adapters, adapterOf } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
@@ -380,6 +380,7 @@ function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
 }
 
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
+  const catalogProviders = { codex: codexFactory, ...providers };
   const diagnosticLog = deps.diagnosticLog || (directory ? createDiagnosticLog({
     file: path.join(path.dirname(directory), 'logs', 'native-session.log'),
     ...(deps.stderrTail && { redact: deps.stderrTail }),
@@ -486,15 +487,15 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       return { [agent]: history, [deps.defaultNativeAgent ?? 'claude']: null };
     },
     remoteModels: async (id, agent) => {
-      const project = deps.findProject(id), { nativePolicy } = deps.adapterOf(agent) || {};
-      const provider = providers[agent];
-      if (project.kind !== 'ssh' || !provider?.models || !nativePolicy?.remoteProcessOptions) throw new Error('此 CLI 不提供远端模型目录。');
+      const project = deps.findProject(id), { nativePolicy, manifest } = deps.adapterOf(agent) || {};
+      const provider = catalogProviders[agent];
+      if (project.kind !== 'ssh' || !(manifest?.models.remoteCatalog || manifest?.models.sshRoutingCatalog) || !provider?.models) throw new Error('此 CLI 不提供远端模型目录。');
       const rows = await provider.models({ agent, kind: project.kind, projectId: project.id, terminalId: id,
         cwd: project.path, sessionId: deps.randomUUID(), sessionKey: deps.randomUUID() }).catch(error => {
         throw Object.assign(new Error(deps.t(nativePolicy.startupMessage(error, { kind: project.kind }))), { code: error.code });
       });
       if (deps.findProject(id) !== project) throw new Error('项目已变化，请重试。');
-      return rows;
+      return manifest.models.sshRoutingCatalog ? rows.map(row => modelRow(row)).filter(row => row?.family === agent) : rows;
     },
     readCommands: spec => {
       if (spec.kind === 'ssh' && deps.adapterOf(spec.agent)?.nativePolicy.remoteProcessOptions) return Promise.resolve([]);

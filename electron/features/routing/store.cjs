@@ -4,7 +4,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
-const { adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
+const { adapters, adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
 const { support } = require('../cli-adapters/capabilities.mjs');
 const { adapterOfModel, agentOfModel, allowsUltracode, resolveSeatFast } = require('./seat-rules.mjs');
 const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
@@ -13,7 +13,7 @@ const { roleIds } = require('./role-defaults.cjs');
 const { readRouting, writeRouting, routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
 const { renderRoutingGuide, modelWords } = require('./guide-render.cjs');
 const { roleDefinitionText, roleCardKey, roleCardMarker } = require('../agents/role-definition.cjs');
-const { ModelCatalog, trackModelRuntime } = require('./model-catalog.cjs');
+const { ModelCatalog, modelRow, trackModelRuntime } = require('./model-catalog.cjs');
 const { probeCodex, probeClaude } = require('./model-probe.cjs');
 const { writeFileAtomic: writeFile } = require('../../atomic-write.cjs');
 const { MAX_BYTES } = require('../../shared/front-matter.cjs');
@@ -24,17 +24,23 @@ const { pruneGuides } = require('./guide-cleanup.cjs');
 const liveSessionSnapshots = new Map();
 const digest = value => createHash('sha256').update(value).digest('hex');
 const MAX_SSH_GUIDE_BYTES = MAX_BYTES;
+const sshCatalogAgents = adapters().filter(({ manifest }) => manifest.models.sshRoutingCatalog).map(({ manifest }) => manifest.id);
 
 const canonical = file => {
   const resolved = path.resolve(file);
   return process.platform === 'win32' ? resolved.replace(/\\/g, '/').toLowerCase() : resolved;
 };
 
-function launchSeatMap(map, catalog, roles, localCard) {
+function dispatchChoice(choice, catalog, remote) {
+  if (choice.fast !== 'ultrafast' || remote && adapterOfModel(choice.model).manifest.models.sshRoutingCatalog) return choice;
+  return { ...choice, fast: resolveSeatFast(choice.fast, catalog?.find(row => row.model === choice.model)) };
+}
+
+function launchSeatMap(map, catalog, roles, localCard, remote) {
   if (!map) return null;
   const byId = new Map(roles?.map(role => [role.id, role]));
   return Object.fromEntries(Object.entries(map).map(([id, choice]) => {
-    if (choice.fast === 'ultrafast') choice = { ...choice, fast: resolveSeatFast(choice.fast, catalog?.find(row => row.model === choice.model)) };
+    choice = dispatchChoice(choice, catalog, remote);
     const role = byId.get(id), agentModel = choice.model === 'fable' ? 'fable'
       : choice.model.includes('[') ? null : modelSeats.agentAlias(choice.model, catalog || []);
     if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel }];
@@ -167,7 +173,7 @@ function watchRoutingRoot(root, onChange) {
 
 class RoutingStore {
   constructor({ dataDir, guideFile, getProjects = () => [], getAgents = () => ({}), routingNote = () => '', changed = () => {}, report = () => {},
-    getModels = () => [], modelProbes = {}, now = Date.now, seatSession = () => null, getUsedSeats = () => [] }) {
+    getModels = () => [], modelProbes = {}, readRemoteModels, now = Date.now, seatSession = () => null, getUsedSeats = () => [] }) {
     Object.assign(this, { dataDir, getProjects, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, now });
     this.renderedDir = path.join(dataDir, 'routing', 'rendered');
     this.optionsFile = path.join(dataDir, 'routing-settings.json');
@@ -180,6 +186,8 @@ class RoutingStore {
     this.routingSeedTried = new Set();
     this.launches = new Map();
     this.localLeads = new Map();
+    this.remoteCatalogs = new WeakMap();
+    this.readRemoteModels = readRemoteModels;
     this.projectPaths = new Map();
     this.modelCatalog = new ModelCatalog({ dataDir, probes: modelProbes, now, report, changed: () => this.publish() });
     try {
@@ -275,7 +283,7 @@ class RoutingStore {
     const info = this.seatsInfo(projectId);
     if (!info || !remote) return info?.leads[agent] ?? null;
     // The SSH shell resolves the CLI on its own host.
-    return modelSeats.leadOptions(info.effective, agent, { ...info.installed, [agent]: true }, info.catalog, info.lead);
+    return modelSeats.leadOptions(info.effective, agent, { ...info.installed, [agent]: true }, info.catalog, info.lead, info.routing.remote);
   }
 
   // A terminal lead takes its seat only in conductor mode. In native mode it is the plain CLI, which /model and /effort change.
@@ -301,7 +309,7 @@ class RoutingStore {
         this.writeRendered(key, text);
         folder = this.renderedDir;
       } catch (error) { this.report(error); }
-    });
+    }, remote);
     if (folder && seats[info.lead]) seats[info.lead].roleDir = folder;
     return seats;
   }
@@ -317,10 +325,25 @@ class RoutingStore {
     return trackModelRuntime(runtime, { local, runtimes, observe: rows => this.observeModels(family, rows) });
   }
 
+  remoteCatalog(project) {
+    if (project?.kind !== 'ssh') return null;
+    if (!this.remoteCatalogs.has(project)) {
+      const key = digest(JSON.stringify([project.id, project.ssh, project.path]));
+      const probes = Object.fromEntries(sshCatalogAgents.map(id => [id, () => this.readRemoteModels(project.id, id)]));
+      const catalog = new ModelCatalog({ dataDir: path.join(this.dataDir, 'routing', 'ssh', key), probes, now: this.now, report: this.report,
+        changed: () => { if (this.getProjects().includes(project)) this.publish(); } });
+      this.remoteCatalogs.set(project, catalog);
+    }
+    return this.remoteCatalogs.get(project);
+  }
+
   async refreshSeats(projectId = null, terminalId = null, reason = 'manual') {
-    await this.modelCatalog.refresh(reason, { waitForBackground: false });
+    const id = projectId ?? (terminalId && this.seatSession(terminalId)?.projectId);
+    const project = this.getProjects().find(p => p.id === id);
+    const remote = this.remoteCatalog(project);
+    await Promise.all([this.modelCatalog.refresh(reason, { waitForBackground: false }), remote?.refresh(reason)]);
     const info = this.seatsInfo(projectId, terminalId, true);
-    if (!info) return null;
+    if (!info || remote) return info;
     const options = this.options, { seatDefaultModels: prior = {} } = options;
     const next = {}, moved = [];
     for (const [id, seat] of Object.entries(info.defaults)) {
@@ -337,12 +360,29 @@ class RoutingStore {
     return { ...info, ...(moved.length ? { defaultsMoved: moved } : {}) };
   }
 
-  routingContext() {
+  routingContext(project) {
     const entry = this.entry;
     if (!entry?.seats?.length) return null;
     const agents = this.getAgents(), installed = Object.fromEntries(agentIds().map(id => [id, !!agents[id]?.installed]));
-    const catalog = modelSeats.catalog(installed, [...(this.modelCatalog?.rows() || []), ...this.getModels()]);
-    const defaults = modelSeats.defaultsFor(installed, catalog, roleIds(entry));
+    const remote = this.remoteCatalog(project);
+    let rows = [...this.modelCatalog.rows(), ...this.getModels()], defaults;
+    const serviceCatalog = modelSeats.catalog(installed, rows);
+    const catalogAt = this.modelCatalog.timestamps(), catalogErrors = this.modelCatalog.errors();
+    if (remote) {
+      const observed = remote.rows(), errors = remote.errors(), timestamps = remote.timestamps();
+      // Keep inherited seats until the first remote inventory supplies defaults of its own.
+      if (sshCatalogAgents.every(agent => timestamps[agent] === null)) {
+        defaults = modelSeats.defaultsFor(installed, serviceCatalog, roleIds(entry));
+      }
+      rows = rows.filter(row => !sshCatalogAgents.includes(agentOfModel(row?.resolvedModel || row?.model || row?.value || ''))).concat(observed);
+      for (const agent of sshCatalogAgents) {
+        installed[agent] = observed.some(row => row.family === agent && row.listed);
+        catalogAt[agent] = timestamps[agent];
+        if (errors[agent]) catalogErrors[agent] = errors[agent]; else delete catalogErrors[agent];
+      }
+    }
+    const catalog = remote ? modelSeats.catalog(installed, rows) : serviceCatalog;
+    defaults ??= modelSeats.defaultsFor(installed, catalog, roleIds(entry));
     const stored = this.options.routing || {};
     const restore = (raw, options) => {
       if (raw === undefined || raw === null) return null;
@@ -352,7 +392,8 @@ class RoutingStore {
       } catch { return null; }
     };
     const template = restore(stored.template);
-    return { entry, installed, catalog, defaults, stored, restore, template: template ?? emptyConfig(), invalidTemplate: stored.template != null && !template };
+    return { entry, installed, catalog, serviceCatalog, catalogAt, catalogErrors, defaults, stored, restore,
+      template: template ?? emptyConfig(), invalidTemplate: stored.template != null && !template };
   }
 
   routingSelection(context, project, review = false) {
@@ -403,18 +444,18 @@ class RoutingStore {
   }
 
   seatsInfo(projectId = null, terminalId = null, review = false) {
-    const context = this.routingContext();
-    if (!context) return null;
-    const { entry, installed, catalog, defaults, template } = context, lead = entry.seats[0];
     const binding = terminalId ? this.seatSession(terminalId) : null;
     const project = this.getProjects().find(item => item.id === (projectId ?? binding?.projectId));
+    const context = this.routingContext(project);
+    if (!context) return null;
+    const { entry, installed, catalog, defaults, template } = context, lead = entry.seats[0];
     const { config, source } = this.routingSelection(context, project, review);
     const activeConfig = config ?? template;
     const team = resolveTeam(entry, activeConfig, defaults), effective = team.effective;
-    const services = { memory: resolveMemorySeat(activeConfig, catalog) };
+    const services = { memory: resolveMemorySeat(activeConfig, context.serviceCatalog) };
     const snapshot = binding && (!projectId || binding.projectId === projectId) ? this.sessionSnapshot(binding.projectId, binding.sessionId) : null;
     const roles = team.team.map(item => item.row);
-    const leadConfig = modelSeats.leadConfiguration(effective, lead, installed, catalog);
+    const leadConfig = modelSeats.leadConfiguration(effective, lead, installed, catalog, project?.kind === 'ssh');
     const runningLead = snapshot?.seatsMap?.[lead];
     const agent = runningLead && agentOfModel(runningLead.model), remote = project?.kind === 'ssh';
     // A seat that moved to another CLI leaves this conversation on the model it runs, not on its CLI's default.
@@ -424,8 +465,8 @@ class RoutingStore {
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
       ...leadConfig, defaults, template, config, routing: source, conductor: !!activeConfig.conductor,
       effective, current, currentRoles: current ? applied?.roles ?? roles : null, services,
-      catalog, installed, issues: modelSeats.seatIssues(effective, catalog),
-      catalogAt: this.modelCatalog.timestamps(), catalogErrors: this.modelCatalog.errors() };
+      catalog, installed, issues: modelSeats.seatIssues(effective, catalog, remote),
+      catalogAt: context.catalogAt, catalogErrors: context.catalogErrors };
   }
 
   sessionRoles(projectId, sessionId) {
@@ -524,14 +565,14 @@ class RoutingStore {
   setRouting(scope, projectId, raw, base) {
     const project = this.getProjects().find(item => item.id === projectId);
     if (scope !== 'template' && (scope !== 'project' || !project)) throw new Error('Invalid routing scope or project.');
-    const context = this.routingContext();
+    const context = this.routingContext(scope === 'project' ? project : null);
     if (!context) return routingFailure('unknown-seat');
     const { entry, catalog, defaults, stored } = context;
     const current = scope === 'project' ? this.routingSelection(context, project) : null;
     if (current && project.kind !== 'ssh' && current.file.digest !== base) return routingFailure('file-changed');
     let config, team;
     try {
-      ({ config } = cleanConfig(raw, entry, catalog));
+      ({ config } = cleanConfig(raw, entry, catalog, { remote: scope === 'project' && project.kind === 'ssh', serviceCatalog: context.serviceCatalog }));
       // The dialog omits library roles set to their shipped default (disabled).
       for (const id of current?.usedSeats ?? []) {
         const role = config.roles[id];
@@ -662,10 +703,9 @@ class RoutingStore {
     if (!info?.conductor) return null;
     const seats = map ?? info.effective;
     return info.roles.filter(role => role.enabled !== false && seats?.[role.id]).map(role => {
-      const seat = seats[role.id];
-      const fast = seat.fast === 'ultrafast' ? resolveSeatFast(seat.fast, info.catalog.find(row => row.model === seat.model)) : seat.fast;
+      const seat = dispatchChoice(seats[role.id], info.catalog, info.routing.remote);
       const ultracode = allowsUltracode(seat.model, role.id === info.lead) && seat.ultracode;
-      return `${role.name} (${role.id}): ${modelWords({ ...seat, fast, ultracode })}`;
+      return `${role.name} (${role.id}): ${modelWords({ ...seat, ultracode })}`;
     }).join('; ') || null;
   }
 
@@ -752,4 +792,4 @@ function remoteGuide(guide) {
   return { key: digest(guide.text), text: guide.text };
 }
 
-module.exports = { RoutingStore, MAX_SSH_GUIDE_BYTES, remoteGuide, probeCodex, probeClaude };
+module.exports = { RoutingStore, MAX_SSH_GUIDE_BYTES, remoteGuide, modelRow, probeCodex, probeClaude };

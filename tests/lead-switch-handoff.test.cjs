@@ -193,9 +193,9 @@ test('an oversized role list leaves an exact omission count and room for three s
   assert.match(text, new RegExp(`Omitted: ${400 - kept} of 400 roles of Roles you inherit.*roles_status`));
   assert.match(text, /Orchestrator reply 2/);
 });
-test('the plain startup note and the ordinary handoff stay byte for byte as they were', () => {
+test('the startup note includes the keyed memory instructions with a handoff and keeps the plain note unchanged', () => {
   assert.equal(digest(startupNote('Reading view note.', 'C:\\h\\t1.md', 'D:\\w\\skills', { note: 'Launch note.' }, 'C:\\a\\dispatch.cjs')),
-    'b2954bd0d47b0cb4e48c6cdadd0c22e58afdae9bb6591376db38c2ce629e4000');
+    '9aefa8f3896c55a818ae177045219cc5564e59b21a89b67f81c2ffa9de4f2712');
   assert.equal(digest(startupNote('R.', null)), '8caaa68fd9767db208fdcc3358cdc8b767a36399abbe0e2fec104bffd3d6d04b');
   // The 16 KiB file budgets three bytes for its UTF-8 BOM on Windows.
   const characters = process.platform === 'win32' ? 5459 : 5460;

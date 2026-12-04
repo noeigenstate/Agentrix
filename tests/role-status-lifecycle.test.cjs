@@ -36,7 +36,7 @@ function leadFixture(t, agent, { completionArmed = false } = {}) {
     report: assert.ifError,
     claudeConfigDir: () => path.join(os.tmpdir(), 'agentrix-unused-' + s.sessionKey),
     routing: { seatsInfo: () => ({ conductor: true }) },
-    loadTeamLocator: () => ({ locateTeam: async () => null }),
+    loadTeamLocator: () => ({ locateTeam: async () => ({ status: 'outside_git', team: null }) }),
     hasRoleNotice: (id, key) => marked.has(`${id}:${key.id}:${key.kind}`),
     markRoleNotice: (id, key) => marked.add(`${id}:${key.id}:${key.kind}`),
     replayCompletion() { replays++; },

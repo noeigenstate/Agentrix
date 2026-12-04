@@ -25,7 +25,7 @@ async function installHelper(folder) {
 const runRole = `
   const { spawn } = require('node:child_process');
   const { run } = require(process.argv[1]);
-  const [helper, cwd, server, trace, brief] = process.argv.slice(1);
+  const [helper, cwd, server, trace, brief, scenario] = process.argv.slice(1);
   const events = [];
   run(['agy', '--role', 'exec', '--title', 'SSH role', '--cwd', cwd, '--brief', brief, '--out', 'answer.md',
     '--model', 'gemini-3.8-flash', '--effort', 'low', '--allow', 'allowed.txt'], {
@@ -33,7 +33,7 @@ const runRole = `
     onEvent: event => events.push(event),
     resolveExecutable: (agent, args) => {
       if (agent !== 'agy') throw new Error('another CLI was selected');
-      return { file: process.execPath, args: [server, trace, 'ssh-role', ...args] };
+      return { file: process.execPath, args: [server, trace, scenario, ...args] };
     },
     launch: (file, args, options) => spawn(file, args, options),
   }).then(status => console.log(JSON.stringify({ status, events, node: process.versions.node })), error => {
@@ -41,7 +41,7 @@ const runRole = `
   });
 `;
 
-test('the carried SSH helper runs agy without a broker and enforces role scope in a private profile', { timeout: 15000 }, async t => {
+async function runCarriedRole(t, scenario) {
   const root = await temporary(t), cwd = path.join(root, 'project'), home = path.join(root, 'home');
   const dataDir = path.join(home, '.local', 'state', 'agentrix', 'ssh-dispatch');
   const trace = path.join(root, 'acp.jsonl'), brief = path.join(root, 'brief.md');
@@ -50,8 +50,12 @@ test('the carried SSH helper runs agy without a broker and enforces role scope i
   const node = process.env.AGENTRIX_TEST_NODE20 || process.execPath;
   const env = { ...process.env, HOME: home, USERPROFILE: home, TEMP: root, TMP: root, TMPDIR: root,
     GIT_CEILING_DIRECTORIES: root, AGENTRIX_BOOTSTRAP: '', AGENTRIX_REMOTE_ROLE_TOOLS: '1' };
-  const result = await exec(node, ['-e', runRole, helper, cwd, server, trace, brief], { cwd, env });
-  const { status, events, node: version } = JSON.parse(result.stdout);
+  const result = await exec(node, ['-e', runRole, helper, cwd, server, trace, brief, scenario], { cwd, env });
+  return { ...JSON.parse(result.stdout), trace, dataDir, home, helper };
+}
+
+test('the carried SSH helper runs agy without a broker and enforces role scope in a private profile', { timeout: 15000 }, async t => {
+  const { status, events, node: version, trace, dataDir, home, helper } = await runCarriedRole(t, 'ssh-role');
   if (process.env.AGENTRIX_TEST_NODE20) assert.equal(version, '20.3.0');
   assert.equal(status, 0, JSON.stringify(events));
   const rows = (await fs.promises.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
@@ -70,4 +74,13 @@ test('the carried SSH helper runs agy without a broker and enforces role scope i
   const prompts = rows.filter(row => row.method === 'session/prompt');
   assert.equal(prompts.length, 2);
   assert.match(prompts[1].params.prompt[0].text, /Agentrix denied this operation.*finish_role/);
+});
+
+test('an agy end_turn and ordinary answer alone cannot confirm a carried role handed back', { timeout: 15000 }, async t => {
+  const { status, events } = await runCarriedRole(t, 'no-handback');
+  const end = events.find(event => event.type === 'dispatch.ended');
+  assert.equal(status, 1);
+  assert.equal(end.reason, 'error');
+  assert.equal(end.detail, 'The provider ended the turn without confirming its outcome.');
+  assert.equal(end.result.source, 'final-text');
 });

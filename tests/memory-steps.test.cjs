@@ -120,11 +120,13 @@ test('a note written into Claude Code’s memory folder is told by where it is, 
     return { ok: true, value: { kind: 'markdown', path: file, outside: true, excerpt } };
   } } };
   t.after(() => { delete globalThis.window; });
+  const namedState = Promise.withResolvers();
   const harness = hookHarness('src/features/reading/MemoryLine.tsx', { '@phosphor-icons/react': icons, './Markdown': { Markdown: () => null }, './i18n': i18n,
-    './memory-steps.ts': load('src/shared/memory-steps.ts'), './file-popup': { showPopup() {} }, './ResultCard': { StepState: () => null }, './result-round': { unconfirmed: () => false } });
+    './memory-steps.ts': load('src/shared/memory-steps.ts'), './file-popup': { showPopup() {} }, './ResultCard': { StepState: () => null },
+    './result-round': { unconfirmed: () => false } }, {}, namedState.resolve);
   t.after(() => harness.dispose());
   assert.equal(harness.render('useMemoryFile', 'p', memory).result.line, '已记住：release');
-  await new Promise(resolve => setImmediate(resolve));
+  await namedState.promise;
   const named = harness.render('useMemoryFile', 'p', memory).result;
   assert.deepEqual(read, ['p', memory]);
   assert.equal(named.line, '已记住：release-flow — 只发测试版');

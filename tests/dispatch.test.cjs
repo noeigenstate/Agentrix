@@ -317,7 +317,7 @@ test('all Codex seat speeds survive dispatch, the start and turn requests, and r
       records[1].payload.thread_settings.service_tier = serviceTier;
       const seat = { model: 'gpt-6.1-sol', effort: 'max', fast };
       const f = await fixture(t, [codex[0], ...records.map(record => ({ rollout: record }))], {
-        fast: false, extra: ['--seat', 'developer'], thread: { model: seat.model, reasoningEffort: seat.effort, serviceTier },
+        captureWakes: true, fast: false, extra: ['--seat', 'developer'], thread: { model: seat.model, reasoningEffort: seat.effort, serviceTier },
         environment: () => ({ AGENTRIX_SEATS: JSON.stringify({ developer: seat }) }),
       });
       const result = await f.finished;

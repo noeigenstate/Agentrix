@@ -226,16 +226,21 @@ test('detached receipt watches use the physical Windows directory', async t => {
 
 test('concurrent reader process cannot break four hundred receipt replacements', async t => {
   const store = receipts(t), id = randomUUID(); store.create({ id, createdAt: Date.now() });
-  const code = `const fs=require('node:fs'); const file=process.argv[1];
-    const watcher=fs.watch(fs.realpathSync.native(require('node:path').dirname(file)),()=>{fs.readFile(file,()=>{});});
-    process.on('message',()=>{watcher.close();process.disconnect();});process.send('ready');`;
+  const code = `const fs = require('node:fs'), path = require('node:path'), file = process.argv[1];
+    let reads = 0;
+    const watcher = fs.watch(fs.realpathSync.native(path.dirname(file)), (_, name) => {
+      if (name && name !== path.basename(file)) return;
+      if (Number.isInteger(JSON.parse(fs.readFileSync(file, 'utf8')).index)) reads++;
+    });
+    process.on('message', () => { watcher.close(); process.exitCode = reads ? 0 : 1; process.disconnect(); });
+    process.send('ready');`;
   const reader = spawn(process.execPath, ['-e', code, store.file(id)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true });
   const closed = once(reader, 'close'); t.after(() => { if (reader.exitCode === null) reader.kill(); });
   await once(reader, 'message');
   try {
     for (let index = 0; index < 400; index++) await store.update(id, { index });
     assert.equal(store.read(id).index, 399);
-  } finally { reader.send('stop'); await closed; }
+  } finally { reader.send('stop'); assert.equal((await closed)[0], 0, 'the concurrent reader saw complete updated receipts'); }
 });
 
 test('receipt write failures cannot prevent the signed start and end events', async t => {
@@ -293,7 +298,7 @@ test('a failed Claude broker turn acknowledges finish and saves the failed recei
     return { connectDispatchControl: async ({ onEvent }) => ({ close() {}, async request(method, payload) {
       if (method === 'control.finish') {
         finishes.push(payload);
-        setImmediate(() => remote.resolve({ status: 'failed' }));
+        remote.resolve({ status: 'failed' });
         return { status: 'queued' };
       }
       assert.equal(method, 'claude-sdk.run');

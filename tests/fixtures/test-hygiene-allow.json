@@ -3,7 +3,6 @@
   "entries": [
     { "file": "tests/about-channel.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/activity-usage-observation.test.cjs", "rule": "setImmediate", "count": 1 },
-    { "file": "tests/agent-calls-liveness.test.cjs", "rule": "fixed-sleep", "count": 2 },
     { "file": "tests/agent-calls-liveness.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/agent-runtime-settings.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/backend-activity.test.cjs", "rule": "fixed-sleep", "count": 1 },
@@ -22,7 +21,7 @@
     { "file": "tests/claude-sdk-wire.test.cjs", "rule": "fixed-sleep", "count": 1 },
     { "file": "tests/claude-sessions.test.cjs", "rule": "setImmediate", "count": 5 },
     { "file": "tests/codex-account-usage-native.test.cjs", "rule": "setImmediate", "count": 1 },
-    { "file": "tests/codex-account-usage.test.cjs", "rule": "setImmediate", "count": 2 },
+    { "file": "tests/codex-account-usage.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/codex-activity.test.cjs", "rule": "elapsed-bound", "count": 1 },
     { "file": "tests/codex-activity.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/codex-auto-reset-runtime.test.cjs", "rule": "fixed-sleep", "count": 3 },

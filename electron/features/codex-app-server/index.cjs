@@ -38,6 +38,30 @@ function fastSupport(row) {
   const fast = speeds.includes('fast') || speeds.includes('priority');
   return { fast, ...(!fast && { fastReason: lists.length ? 'unsupported' : 'unknown' }), ...(speeds.includes('ultrafast') && { ultrafast: true }) };
 }
+
+async function listModelRows(rpc, check) {
+  const rows = new Map(), cursors = new Set();
+  let cursor = null;
+  do {
+    const page = await rpc.request('model/list', { cursor, limit: 100, includeHidden: false });
+    check();
+    for (const row of page.data || []) {
+      if (rows.size >= 300) break;
+      if (typeof row?.model === 'string' && row.model.length > 0 && row.model.length <= 160 && !rows.has(row.model)) rows.set(row.model, row);
+    }
+    cursor = page.nextCursor;
+    if (cursors.has(cursor)) break;
+    cursors.add(cursor);
+  } while (cursor && rows.size < 300 && cursors.size < 10);
+  return [...rows.values()];
+}
+
+function modelOption(row) {
+  return { value: row.model, displayName: String(row.displayName || row.model), description: String(row.description || ''),
+    efforts: (row.supportedReasoningEfforts || []).map(value => value.reasoningEffort).filter(value => typeof value === 'string'),
+    defaultEffort: row.defaultReasoningEffort, isDefault: row.isDefault, ...fastSupport(row),
+    additionalSpeedTiers: row.additionalSpeedTiers ?? row.additional_speed_tiers, serviceTiers: row.serviceTiers ?? row.service_tiers };
+}
 const dispatchRoleServer = ({ toolNames = ['finish_role'], ...server }) => ({ ...server,
   tools: Object.fromEntries(toolNames.map(name => [name, { approval_mode: 'approve' }])) });
 const SANDBOX_TYPES = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
@@ -141,60 +165,65 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
   renderImage, settleImage, resetAtLimit, translate = value => value, platform = process.platform, shellOf = ownerShell, accountKey,
   appServerArgs = ['app-server', '--listen', 'stdio://'], onTreeStopFailure, stopChild = stopProcess } = {}) {
   const scopes = new Map();
+  async function readOnly(spec, { signal } = {}, read) {
+    const abort = new AbortController(); let child, rpc;
+    const cancel = () => { abort.abort(); rpc?.close(); };
+    const check = () => { if (abort.signal.aborted) throw new Error('session_closed'); };
+    signal?.addEventListener('abort', cancel, { once: true }); if (signal?.aborted) cancel();
+    try {
+      check();
+      const remote = spec.kind === 'ssh' ? await launchRemote(spec, { signal: abort.signal, readOnly: true }) : null;
+      const cwd = spec.kind === 'ssh' ? remote?.cwd || spec.cwd : expandShortPath(spec.cwd);
+      if (remote) child = remote.child;
+      else {
+        const env = workerEnvironment(spec.env || process.env), file = await resolveExecutable(env);
+        check();
+        if (!file) throw new Error('codex_cli_required');
+        child = spawnProcess(file, ['app-server', '--listen', 'stdio://'], { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+      }
+      check(); rpc = createRpc(child);
+      await child.opened;
+      assertCompatible(await rpc.request('initialize', { clientInfo: { name: 'agentrix-lookup', version: '1.0.0' }, capabilities: { experimentalApi: true } },
+        LOADING_DEADLINE));
+      rpc.notify('initialized');
+      return await read(rpc, check, cwd, remote);
+    } finally {
+      signal?.removeEventListener('abort', cancel); rpc?.close();
+      try { await stopChild(child); } catch {}
+      finally { try { child?.dispose?.(); } finally { abort.abort(); } }
+    }
+  }
   return {
     limits: scope => scopes.get(scope) || null,
-    async history(spec, { signal } = {}) {
-      const abort = new AbortController(); let child, rpc;
-      const cancel = () => { abort.abort(); rpc?.close(); };
-      const check = () => { if (abort.signal.aborted) throw new Error('session_closed'); };
-      signal?.addEventListener('abort', cancel, { once: true }); if (signal?.aborted) cancel();
-      try {
-        check();
-        const remote = spec.kind === 'ssh' ? await launchRemote(spec, { signal: abort.signal, readOnly: true }) : null;
-        const cwd = spec.kind === 'ssh' ? remote?.cwd || spec.cwd : expandShortPath(spec.cwd);
-        if (remote) child = remote.child;
-        else {
-          const env = workerEnvironment(spec.env || process.env), file = await resolveExecutable(env);
-          check();
-          if (!file) throw new Error('codex_cli_required');
-          child = spawnProcess(file, ['app-server', '--listen', 'stdio://'], { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+    models: (spec, options) => readOnly(spec, options, listModelRows),
+    history: (spec, options) => readOnly(spec, options, async (rpc, check, cwd, remote) => {
+      const rows = new Map();
+      // Retain threads recorded under the caller's old alias as well as new
+      // threads created with the physical cwd. SSH paths stay remote-only.
+      for (const directory of new Set(remote ? [cwd] : [cwd, spec.cwd, physicalDirectory(spec.cwd)])) {
+        const page = await rpc.request('thread/list', { cwd: directory, limit: 100, sortKey: 'updated_at', sortDirection: 'desc', archived: false, sourceKinds: ['cli', 'vscode'] },
+          OPEN_DEADLINE);
+        if (!Array.isArray(page.data)) throw new Error('invalid_history');
+        for (const row of page.data) {
+          if (typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)
+            || (remote ? row.cwd !== cwd : !sameDirectory(row.cwd, cwd))) continue;
+          if (!rows.has(row.id) || row.updatedAt > rows.get(row.id).updatedAt) rows.set(row.id, row);
         }
-        check(); rpc = createRpc(child);
-        await child.opened;
-        assertCompatible(await rpc.request('initialize', { clientInfo: { name: 'agentrix-history', version: '1.0.0' }, capabilities: { experimentalApi: true } },
-          LOADING_DEADLINE));
-        rpc.notify('initialized');
-        const rows = new Map();
-        // Retain threads recorded under the caller's old alias as well as new
-        // threads created with the physical cwd. SSH paths stay remote-only.
-        for (const directory of new Set(remote ? [cwd] : [cwd, spec.cwd, physicalDirectory(spec.cwd)])) {
-          const page = await rpc.request('thread/list', { cwd: directory, limit: 100, sortKey: 'updated_at', sortDirection: 'desc', archived: false, sourceKinds: ['cli', 'vscode'] },
-            OPEN_DEADLINE);
-          if (!Array.isArray(page.data)) throw new Error('invalid_history');
-          for (const row of page.data) {
-            if (typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)
-              || (remote ? row.cwd !== cwd : !sameDirectory(row.cwd, cwd))) continue;
-            if (!rows.has(row.id) || row.updatedAt > rows.get(row.id).updatedAt) rows.set(row.id, row);
-          }
-        }
-        const ordered = [...rows.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-        let thread = ordered.find(thread => thread.id === spec.providerSessionId) || ordered[0];
-        if (spec.providerSessionId && thread?.id !== spec.providerSessionId) {
-          try { thread = (await rpc.request('thread/read', { threadId: spec.providerSessionId, includeTurns: false }, OPEN_DEADLINE)).thread; }
-          catch (error) { if (!error.missingThread) throw error; }
-        }
-        if (!thread || typeof thread.id !== 'string' || typeof thread.cwd !== 'string' || !path.isAbsolute(thread.cwd)
-          || (remote ? thread.cwd !== cwd : !sameDirectory(thread.cwd, cwd))) return null;
-        check();
-        return { id: thread.id, title: String(thread.name || thread.preview || '').slice(0, 200), at: Number.isSafeInteger(thread.updatedAt) ? thread.updatedAt * 1000 : null };
-      } finally {
-        signal?.removeEventListener('abort', cancel); rpc?.close();
-        try { await stopChild(child); } catch {}
-        finally { try { child?.dispose?.(); } finally { abort.abort(); } }
       }
-    },
+      const ordered = [...rows.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      let thread = ordered.find(thread => thread.id === spec.providerSessionId) || ordered[0];
+      if (spec.providerSessionId && thread?.id !== spec.providerSessionId) {
+        try { thread = (await rpc.request('thread/read', { threadId: spec.providerSessionId, includeTurns: false }, OPEN_DEADLINE)).thread; }
+        catch (error) { if (!error.missingThread) throw error; }
+      }
+      if (!thread || typeof thread.id !== 'string' || typeof thread.cwd !== 'string' || !path.isAbsolute(thread.cwd)
+        || (remote ? thread.cwd !== cwd : !sameDirectory(thread.cwd, cwd))) return null;
+      check();
+      return { id: thread.id, title: String(thread.name || thread.preview || '').slice(0, 200), at: Number.isSafeInteger(thread.updatedAt) ? thread.updatedAt * 1000 : null };
+    }),
     create(initialSpec, emit) {
       const spec = { ...initialSpec, runtimeSessionId: initialSpec.runtimeSessionId || randomUUID() };
+      let requestedFast = spec.fast;
       const render = (item, mode) => renderImage?.(item, spec, mode);
       // What a picture's later read and copy find reaches a session that is still open only.
       const settle = settleImage && (async (item, mode) => { const later = await settleImage(item, spec, mode); return closed ? null : later; });
@@ -253,7 +282,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
         events.publish('turn.started', { origin, clientMessageId }); setState('running');
       }
-      function publishRouting(effective, requested = spec.fast ?? null) {
+      function publishRouting(effective) {
+        const requested = requestedFast ?? spec.fast ?? null;
         const downgraded = fastDowngraded(effective, { fast: requested });
         if (downgraded) spec.fast = effective.fast;
         events.publish('routing.updated', {
@@ -296,7 +326,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             ...(settings.sandboxPolicy ? { sandbox: settings.sandboxPolicy } : {}), ...(settings.approvalPolicy ? { approvalPolicy: settings.approvalPolicy } : {}),
             ...(settings.approvalsReviewer ? { approvalsReviewer: settings.approvalsReviewer } : {}) };
           settingsSeen?.(settings, params.threadId);
-          const fast = settings.serviceTier === null && spec.fast ? false : fastFromTier(settings.serviceTier);
+          const fast = settings.serviceTier === null && (requestedFast ?? spec.fast) ? false : fastFromTier(settings.serviceTier);
           publishRouting({ model: settings.model ?? null, effort: settings.effort ?? null, fast });
           return;
         }
@@ -723,33 +753,20 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         effort: spec.effort ?? threadResponse?.reasoningEffort ?? null, fast: spec.fast ?? false });
       async function models() {
         assertOpen(); if (!rpc) throw new Error('session_unavailable');
-        {
-          const rows = [], cursors = new Set(); let cursor = null, pages = 0;
-          do {
-            const page = await rpc.request('model/list', { cursor, limit: 100, includeHidden: false }); assertOpen();
-            for (const row of page.data || []) {
-              if (rows.length >= 300) break;
-              if (typeof row.model === 'string' && row.model.length > 0 && row.model.length <= 160 && !rows.some(value => value.model === row.model)) rows.push(row);
-            }
-            cursor = page.nextCursor; if (cursors.has(cursor)) break; cursors.add(cursor);
-          } while (cursor && rows.length < 300 && ++pages < 10);
-          catalog = rows;
-        }
-        return catalog.map(row => ({ value: row.model, displayName: String(row.displayName || row.model), description: String(row.description || ''),
-          efforts: (row.supportedReasoningEfforts || []).map(value => value.reasoningEffort).filter(value => typeof value === 'string'),
-          defaultEffort: row.defaultReasoningEffort, isDefault: row.isDefault,
-          ...fastSupport(row),
-          additionalSpeedTiers: row.additionalSpeedTiers ?? row.additional_speed_tiers, serviceTiers: row.serviceTiers ?? row.service_tiers }));
+        catalog = await listModelRows(rpc, assertOpen);
+        return catalog.map(modelOption);
       }
       // The owner's session also reports the permissions it runs with now; the router keeps them for its next conversation.
       const permissionsField = () => ownPermissions() ? { permissions: spec.permissions } : {};
       async function applyRouting({ model, effort, fast }) {
         if (closed || !rpc || !events.binding.providerSessionId) {
+          requestedFast = fast;
           Object.assign(spec, { model, effort, fast });
           return optionsSnapshot();
         }
         const previous = changingOptions;
         const task = previous.catch(() => {}).then(async () => {
+          requestedFast = fast;
           Object.assign(spec, { model, effort, fast });
           if (closed || !rpc || !events.binding.providerSessionId) return optionsSnapshot();
           const seq = settingsUpdateSeq;

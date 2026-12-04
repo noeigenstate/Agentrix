@@ -7,6 +7,8 @@ const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { BETA_AGREEMENT_VERSION } = require('../electron/updates.cjs');
+const { shellExecutable } = require('../electron/features/claude-sdk/shell.cjs');
+const bash = () => process.env.AGENTRIX_TEST_BASH || (process.platform === 'win32' ? shellExecutable(process.env) : 'bash');
 
 test('main and renderer require the same beta agreement version', () => {
   const renderer = rendererLoader({ './i18n': { t: text => text } })('src/features/settings/beta-agreement.ts');
@@ -59,7 +61,7 @@ function releaseBody(version, changes = `## Changes in ${version}`) {
   const heredoc = 'cat > release-notes.md <<EOF';
   assert.equal(source.split(heredoc).length, 3, 'both body redirects are replaced before executing the shell');
   const script = source.replaceAll(heredoc, 'cat <<EOF');
-  const result = spawnSync(process.env.AGENTRIX_TEST_BASH || 'bash', ['-c', script], {
+  const result = spawnSync(bash(), ['-c', script], {
     encoding: 'utf8', windowsHide: true,
     env: { ...process.env, RELEASE_VERSION: version, RELEASE_INSTALLER: `Agentrix-Setup-${version}-x64.exe`, MAC_IMAGE: `Agentrix-${version}-mac-arm64.dmg`,
       changes, GITHUB_SHA: 'a'.repeat(40), GH_REPO: 'owner/repository', BUILD_RUN_ID: '123' },
@@ -75,7 +77,7 @@ function macVersionFromCommand(body) {
   const script = ['curl() {', "cat <<'INSTALLER'", 'printf \'%s\' "${AGENTRIX_VERSION:-latest}"', 'INSTALLER', '}', command].join('\n');
   const env = { ...process.env };
   delete env.AGENTRIX_VERSION;
-  const result = spawnSync(process.env.AGENTRIX_TEST_BASH || 'bash', ['-c', script], { encoding: 'utf8', windowsHide: true, env });
+  const result = spawnSync(bash(), ['-c', script], { encoding: 'utf8', windowsHide: true, env });
   assert.equal(result.status, 0, result.error?.message || result.stderr);
   return { command, version: result.stdout };
 }

@@ -304,6 +304,13 @@ def encode_seat_map(seats):
     return json.dumps({"format": "agentrix.seat-map", "version": 1, "seats": seats}, separators=(",", ":"))
 
 NOTIFY_SOURCE = 'CLAUDE_ROUTE_ENV = ' + repr(tuple(sorted(CLAUDE_ROUTE_ENV))) + '\n' + WIRE_SOURCE + r'''import hashlib,json,os,re,socket,stat,sys,time
+from functools import lru_cache
+@lru_cache(maxsize=1)
+def model_speed_tiers():
+    filename = os.path.join(os.path.dirname(os.path.abspath(__file__)), "terminal-wire.json")
+    with open(filename, encoding="utf-8") as source:
+        return read_terminal_wire(json.load(source))["value"].get("speedTiers", [])
+
 def seat_map(raw):
     try:
         size = len(raw.encode("utf-8"))
@@ -320,7 +327,11 @@ def seat_map(raw):
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name) or not isinstance(choice, dict): return None
         if not isinstance(choice.get("model"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@+/\[\]-]{0,159}", choice["model"]): return None
         if not isinstance(choice.get("effort"), str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", choice["effort"]): return None
-        if "fast" in choice and type(choice["fast"]) is not bool: return None
+        if "fast" in choice and type(choice["fast"]) is not bool:
+            try:
+                tier = next((tier for pattern, tier in model_speed_tiers() if re.match(pattern, choice["model"])), None)
+                if not isinstance(choice["fast"], str) or choice["fast"] != tier: return None
+            except (NameError, OSError, ValueError, TypeError, re.error): return None
         if choice.get("agentModel") not in (None, "sonnet", "opus", "haiku", "fable"): return None
     return data
 def live_seats():
@@ -448,7 +459,7 @@ try:
         tool_id=hook.get("tool_use_id", "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", tool_id): sys.exit(0)
         if phase=="PreToolUse":
-            event["expected"]={"model":model,"effort":effort,"fast":choice.get("fast") is True}
+            event["expected"]={"model":model,"effort":effort,"fast":choice.get("fast", False)}
             if not supported: alias, effort=None, None
         if phase=="PostToolUse":
             alias, effort=tool.get("model"), tool.get("effort")

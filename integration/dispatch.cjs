@@ -1657,7 +1657,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let continuedDeniedTurn = false;
   let bootstrap, controlOpening = false, controlAttemptAt = 0, ending = false;
   let controlFailure = 'bootstrap/missing_environment', controlLeadMode = null, transportFallback = false, lastControlFailure, lastControlNotice;
-  let nativeBilling = null, sshRuntime, roleDenial;
+  let nativeBilling = null, sshRuntime, roleDenial, nativeTerminalReason;
   let boardWatch, scopeRestoreBlocked = false, scopeRestoreReport;
   const roleReadOnly = () => options.readOnly || ['审查', '调查'].includes(options.role);
   const controlReceipts = new Map(), pendingRequests = new Set();
@@ -2333,7 +2333,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const warning = diagnosticLine(event.payload.text);
         if (warning && roleWarnings.size < 4) roleWarnings.add(warning.slice(0, 240));
       } else if (event.type === 'turn.started') {
-        roleDenial = null; lastNativeText = undefined;
+        roleDenial = null; lastNativeText = undefined; nativeTerminalReason = undefined;
         nativeTurn = event.turnId; nativeRunning = true; output.confirmed = true;
         if (usesAppServer) void rollout.read().then(() => confirm()); else confirm();
         if (resumeControlIds.length && !resumeInputId) resumeInputId = event.payload.clientMessageId;
@@ -2365,6 +2365,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           if (!content.phase || content.phase === 'final_answer') output.result = content.text;
         }
       } else if (event.type === 'turn.completed' && event.turnId === nativeTurn) {
+        nativeTerminalReason = event.replay ? undefined : event.payload.terminalReason;
         if (event.payload.status === 'failed' && lastNativeText) output.result = lastNativeText;
         output.failed ||= event.payload.status === 'failed' && !worker.recoversDeniedTurn;
         output.capacity ||= ['serverOverloaded', 'policyCapacityUnavailable', 'flexUnavailable'].includes(event.payload.terminalReason);
@@ -2417,6 +2418,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       const finalAnswer = roleResult?.source === 'finish-role' ? roleResult.answer : answer;
       const hasResult = roleResult?.source === 'finish-role' || Boolean(finalAnswer.trim());
+      // A normal end_turn alone has no verdict. A saved handback independently confirms the role finished.
+      if (result.outcome === 'unknown' && nativeTerminalReason === 'end_turn' && roleResult?.source === 'finish-role'
+          && !unconfirmed && !stoppedOnRequest() && !spawnError && !output.failed && !output.capacity && !result.killedBy) result.code = 0;
       const approvalBlocked = roleResult?.source === 'finish-role'
         ? roleResult.needsApproval.length > 0 : hasApprovalHeading(finalAnswer);
       const reason = endReason({
@@ -2474,7 +2478,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     let result;
     for (;;) {
       detached?.activity?.({}, true);
-      workerProcess = null; brokerExited = false; nativeTurn = null;
+      workerProcess = null; brokerExited = false; nativeTurn = null; nativeTerminalReason = undefined;
       const effective = { ...options, ...(resumeSession && { resume: resumeSession }) };
       if (resumeSession) {
         const nextOutput = workerOutput();

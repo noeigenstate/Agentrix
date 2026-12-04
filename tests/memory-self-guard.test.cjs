@@ -26,11 +26,12 @@ function initGit(checkout) {
 }
 
 function storageAt(root) {
-  const filename = path.join(root, 'electron', 'features', 'memory', 'db.cjs');
-  fs.mkdirSync(path.dirname(filename), { recursive: true });
-  fs.copyFileSync(dbModule, filename);
-  fs.copyFileSync(path.join(path.dirname(dbModule), 'write.cjs'), path.join(path.dirname(filename), 'write.cjs'));
-  return require(filename);
+  const memory = path.join(root, 'electron', 'features', 'memory');
+  fs.cpSync(path.dirname(dbModule), memory, { recursive: true });
+  const shared = path.join(root, 'electron', 'shared');
+  fs.mkdirSync(shared, { recursive: true });
+  fs.copyFileSync(require.resolve('../electron/shared/privacy-scrub.cjs'), path.join(shared, 'privacy-scrub.cjs'));
+  return require(path.join(memory, 'db.cjs'));
 }
 
 function assertGuarded(db) {
@@ -102,9 +103,6 @@ test('direct backup export and rebuild refuse source memory before creating any 
   initGit(checkout);
   storageAt(checkout);
   const files = path.join(checkout, 'electron', 'features', 'memory');
-  for (const name of ['backup.cjs', 'import-legacy.cjs', 'legacy-files.cjs']) {
-    fs.copyFileSync(path.join(path.dirname(dbModule), name), path.join(files, name));
-  }
   const { exportBackupJsonl, rebuildFromBackup } = require(path.join(files, 'backup.cjs'));
   const protectedDir = teamDir(checkout), protectedDb = path.join(protectedDir, 'memory.db');
   const protectedBackup = path.join(protectedDir, 'backups');

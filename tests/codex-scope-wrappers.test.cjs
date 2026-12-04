@@ -197,17 +197,18 @@ done
     }
   });
 
-  test(`${kind} wrapper runs the Codex CLI's management commands in the terminal: exact argv, its exit status and no native request`, available, async t => {
-    const results = await typed(t, [...managed.map(args => ['program', args]), ['absent', ['--version']], ['absent', ['resume', '--last']]]);
-    for (const [index, args] of managed.entries()) {
-      const result = results[index];
-      assert.deepEqual(result.ran, args); assert.equal(result.status, 7, JSON.stringify(args));
-      assert.equal(result.request, null); assert.doesNotMatch(result.stdout, /原生模式/);
-    }
+  // Each independent CLI invocation has its own watchdog, including slow Git Bash process starts on Windows.
+  for (const args of managed) test(`${kind} runs Codex ${args.join(' ')} in the terminal with its exact argv and exit status`, available, async t => {
+    const [result] = await typed(t, [['program', args]]);
+    assert.deepEqual(result.ran, args); assert.equal(result.status, 7);
+    assert.equal(result.request, null); assert.doesNotMatch(result.stdout, /原生模式/);
+  });
+
+  test(`${kind} reports a missing Codex CLI for management and still forwards conversations`, available, async t => {
+    const [absent, conversation] = await typed(t, [['absent', ['--version']], ['absent', ['resume', '--last']]]);
     // Not installed: said like Claude Code's wrapper says it, and a conversation is still the host's to open.
-    const absent = results.at(-2);
     assert.doesNotMatch(absent.stdout, /Codex CLI/); // The error is checked on stderr.
     assert.equal(absent.status, 127); assert.equal(absent.request, null); assert.equal(absent.ran, null);
-    assert.deepEqual(results.at(-1).request, ['resume', '--last']);
+    assert.deepEqual(conversation.request, ['resume', '--last']);
   });
 }

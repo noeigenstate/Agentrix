@@ -224,6 +224,7 @@ function createCooldownObserver({
   // change (sent by the dispatch intake and the native usage reader), so the shell stays unaware of that message.
   const observeWindowMessage = (channel, payload) => {
     if (channel === 'agents:usage-changed') observeUsageSnapshot(payload?.projectId);
+    if (channel === 'agents:changed' || channel === 'agents:usage-changed') changed();
   };
 
   return {

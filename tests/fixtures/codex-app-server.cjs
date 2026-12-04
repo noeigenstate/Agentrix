@@ -31,6 +31,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   else if (request.method === 'windowsSandbox/readiness') result = { status: 'ready' };
   else if (request.method === 'command/exec') result = { exitCode: 0, stdout: params.cwd };
   else if (request.method === 'thread/start' || request.method === 'thread/resume') {
+    if ((mode === 'fast-only' || mode === 'standard-only') && params.serviceTier === 'ultrafast'
+      || mode === 'standard-only' && params.serviceTier === 'fast') {
+      return send({ id: request.id, error: { code: -32602, message: 'Unsupported serviceTier ' + params.serviceTier } });
+    }
     if (mode === 'empty-thread' && request.method === 'thread/resume') return send({ id: request.id,
       error: { code: -32600, message: 'no rollout found for thread id ' + params.threadId } });
     threadId = params.threadId || threadId;
@@ -45,6 +49,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     result = { thread: { id: threadId, turns: [] }, cwd: params.cwd, model: params.model, serviceTier: params.serviceTier,
       reasoningEffort: params.config?.model_reasoning_effort, approvalPolicy: params.approvalPolicy || 'on-request', sandbox: { type: SANDBOX_TYPES[sandbox] } };
   } else if (request.method === 'turn/start') {
+    if (mode === 'fast-only' || mode === 'standard-only') {
+      notify('thread/settings/updated', { threadSettings: { model: params.model, effort: params.effort, serviceTier: params.serviceTier } });
+    }
     if (mode === 'skill-catalog') notify('skills/changed', {});
     if (mode === 'sandbox-persist' && JSON.parse(fs.readFileSync(process.env.SYNTHETIC_POLICY_FILE)).sandbox === 'workspace-write') fs.writeFileSync(path.join(process.cwd(), 'synthetic-write-proof.txt'), 'workspace-write');
     turnId = 'turn-' + ++turns;
@@ -134,7 +141,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         nextCursor: offset + count < total ? String(offset + count) : null, backwardsCursor: null };
     } else result = { data: [{ id: mode === 'race' ? turnId : 'history', status: 'completed', items: [] }], nextCursor: 'next-page', backwardsCursor: null };
   }
-  else if (request.method === 'model/list') result = { data: [{ model: 'synthetic-model' }] };
+  else if (request.method === 'model/list') result = { data: [{ model: 'synthetic-model',
+    ...(mode === 'ultrafast' && { serviceTiers: [{ id: 'priority' }, { id: 'ultrafast' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }) }] };
   else if (request.method === 'account/usage/read') result = { tokenUsage: { totalTokens: 50 } };
   // A synthetic account only when a test names one; otherwise account/read stays empty (an account nobody named).
   else if (request.method === 'account/read' && account) result = { account: JSON.parse(account) };

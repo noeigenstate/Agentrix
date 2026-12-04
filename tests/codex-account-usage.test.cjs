@@ -70,8 +70,9 @@ async function fakeRead(t, mode, extra = {}) {
       const write = child.stdin.write.bind(child.stdin);
       child.stdin.write = data => {
         const request = JSON.parse(data); sent.push(request);
+        const accepted = write(data);
         if (request.method === 'account/rateLimits/read') extra.onUsage?.();
-        return write(data);
+        return accepted;
       };
       return child;
     },
@@ -184,20 +185,26 @@ test('missing count, old protocol and missing executable have distinct reasons; 
 });
 
 test('hung read times out without blocking the event loop, kills its child, and abort/spawn errors settle', async t => {
-  const { timeoutScale } = await import('../scripts/wait.mjs');
-  let responding = false;
-  const timer = setTimeout(() => { responding = true; }, 20);
-  const value = await fakeRead(t, 'hang', { timeout: 3000 * timeoutScale }); clearTimeout(timer);
-  assert.equal(responding, true);
+  async function timedOutRead(defaultStop = false) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const reading = Promise.withResolvers();
+      const result = fakeRead(t, 'hang', { defaultStop, timeout: 3000, onUsage: reading.resolve });
+      assert.equal(await Promise.race([reading.promise.then(() => true), result.then(() => false)]), true);
+      t.mock.timers.tick(3000);
+      return await result;
+    } finally { t.mock.timers.reset(); }
+  }
+  const value = await timedOutRead();
   assert.equal(value.resetQuery.reason, 'timeout');
   const abort = new AbortController(); abort.abort();
   assert.equal((await readCodexAccount({ executable: 'fake', signal: abort.signal, launch: () => assert.fail('aborted') })).resetQuery.reason, 'cancelled');
   assert.equal((await readCodexAccount({ executable: 'fake', launch: () => { throw new Error('private'); } })).resetQuery.state, 'error');
   assert.equal((await readCodexAccount({ executable: path.join(os.tmpdir(), 'nonexistent-agentrix-codex-binary'), env: {} })).resetQuery.state, 'error');
   const running = new AbortController();
-  const cancelled = await fakeRead(t, 'hang', { signal: running.signal, onUsage: () => setImmediate(() => running.abort()) });
+  const cancelled = await fakeRead(t, 'hang', { signal: running.signal, onUsage: () => running.abort() });
   assert.equal(cancelled.resetQuery.reason, 'cancelled');
-  assert.equal((await fakeRead(t, 'hang', { timeout: 3000 * timeoutScale, defaultStop: true })).resetQuery.reason, 'timeout', 'production cleanup also terminates the owned child');
+  assert.equal((await timedOutRead(true)).resetQuery.reason, 'timeout', 'production cleanup also terminates the owned child');
 });
 
 test('cache deduplicates, isolates home/account environment and drops stale/disposed results', async t => {

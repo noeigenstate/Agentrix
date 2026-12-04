@@ -147,7 +147,7 @@ test('roomHost does not pin closed sessions in messages and forgetTerminal drops
     effective: { qa: { model: 'claude-sonnet-4-6' } },
   });
   const roomHost = createRoomHost({
-    history, memory, integrationDir: dir, send() {}, report: err => { throw err; },
+    history, memory, integrationDir: path.resolve(__dirname, '../integration'), send() {}, report: err => { throw err; },
     routing: () => ({ seatsInfo }),
     intervene: async () => ({ status: 'delivered' }),
   });

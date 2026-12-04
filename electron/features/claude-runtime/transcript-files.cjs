@@ -12,18 +12,17 @@ const encodeClaudeCwd = cwd => cwd.replace(/[^A-Za-z0-9]/gu, '-');
 const root = home => path.join(home, 'projects');
 const projectFolder = (cwd, home) => path.join(root(home), encodeClaudeCwd(cwd));
 
-async function projectIdentity(cwd) {
-  let parent = path.resolve(cwd), suffix = [];
-  for (;;) {
-    try {
-      const resolved = path.join(await fs.realpath(parent), ...suffix);
-      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-    } catch (error) {
+function projectIdentity(cwd, identities) {
+  const folder = path.resolve(cwd);
+  if (!identities.has(folder)) {
+    const resolved = fs.realpath(folder).catch(async error => {
       if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
-      if (path.dirname(parent) === parent) return process.platform === 'win32' ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
-      suffix.unshift(path.basename(parent)); parent = path.dirname(parent);
-    }
+      const parent = path.dirname(folder);
+      return parent === folder ? folder : path.join(await projectIdentity(parent, identities), path.basename(folder));
+    });
+    identities.set(folder, resolved.then(value => process.platform === 'win32' ? value.toLowerCase() : value));
   }
+  return identities.get(folder);
 }
 
 async function recordedProject(filename) {
@@ -60,7 +59,7 @@ async function folderOwner(folder, root) {
 }
 async function matchingFolders(cwd, home) {
   const directory = root(home), exact = projectFolder(cwd, home);
-  const identity = await projectIdentity(cwd), identities = new Map(), result = [exact];
+  const identities = new Map(), identity = await projectIdentity(cwd, identities), result = [exact];
   let directories;
   try { directories = (await fs.readdir(directory, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => path.join(directory, entry.name)); }
   catch (error) { if (error.code === 'ENOENT') return result; throw error; }
@@ -71,8 +70,7 @@ async function matchingFolders(cwd, home) {
       try {
         const recorded = await folderOwner(folder, directory);
         if (!recorded || !path.isAbsolute(recorded) || process.platform === 'win32' && /^[\\/]{2}/.test(recorded) && !/^[\\/]{2}/.test(identity)) return null;
-        if (!identities.has(recorded)) identities.set(recorded, projectIdentity(recorded).catch(() => null));
-        return await identities.get(recorded) === identity ? folder : null;
+        return await projectIdentity(recorded, identities).catch(() => null) === identity ? folder : null;
       } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
     }));
     result.push(...matching.filter(Boolean));

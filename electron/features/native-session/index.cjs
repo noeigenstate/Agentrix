@@ -106,6 +106,7 @@ function createNativeSessions(options) {
       return usage;
     },
   };
-  return { ...facade, getSettings: settings.get, register: handle => registerIpc({ handle, router: facade, settings, claude: options.claude, remoteModels: options.remoteModels }) };
+  return { ...facade, remoteModels: options.remoteModels, getSettings: settings.get,
+    register: handle => registerIpc({ handle, router: facade, settings, claude: options.claude, remoteModels: options.remoteModels }) };
 }
 module.exports = { createNativeSessions, createNativeUsage: require('./agent-usage.cjs').createNativeUsage };

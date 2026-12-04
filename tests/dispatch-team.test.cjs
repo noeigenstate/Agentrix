@@ -17,17 +17,12 @@ const { createEventServer } = require('../electron/events.cjs');
 
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
-const scale = Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
 const staleTime = new Date('2000-01-01T00:00:00Z');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 const json = async file => JSON.parse(await fs.readFile(file, 'utf8'));
 const exists = file => sync.existsSync(file);
 const legacyFiles = names => names.filter(name => /^(?:journal|memory)\.jsonl(?:\.|$)|^memory(?:\.legacy)?\.md$/.test(name));
 const output = async running => { const result = await running.finished; await delay(30); return result; };
-async function until(predicate) {
-  const end = Date.now() + 5000 * scale;
-  while (!await predicate()) { if (Date.now() > end) throw new Error('Timed out waiting for fake dispatch'); await delay(10); }
-}
 
 async function lab(t, inGit = true) {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-team-')));
@@ -44,7 +39,8 @@ async function lab(t, inGit = true) {
   await fs.writeFile(bootstrap, JSON.stringify({ pipeName: server.address, sessionKey: 'team-test', projectId: 'project' }));
   await fs.writeFile(runner, `const {run}=require(${JSON.stringify(helper)});
 process.on('message', signal => process.emit(signal));
-run(process.argv.slice(2), {resolveExecutable:(_,args)=>({file:process.env.DISPATCH_MISSING || process.execPath,args:[${JSON.stringify(worker)},...args]})})
+run(process.argv.slice(2), {stdout:process.stdout, onEvent:event=>{if(event.type==='dispatch.started')process.send('started');},
+  resolveExecutable:(_,args)=>({file:process.env.DISPATCH_MISSING || process.execPath,args:[${JSON.stringify(worker)},...args]})})
 .then(code=>{process.exitCode=code;process.disconnect?.();});\n`);
   t.after(async () => {
     for (const release of releases) await fs.writeFile(release, '').catch(() => {});
@@ -85,7 +81,8 @@ async function start(f, { cwd = f.repo, role = 'exec', resume, allow = ['src/a.j
   child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
   const finished = once(child, 'close').then(([code]) => ({ code, stdout, stderr }));
   f.runs.push(finished);
-  return { child, finished, capture, out, args, env, prompt, session, releaseFile, stdout: () => stdout, release: () => fs.writeFile(releaseFile, '') };
+  const started = release && Promise.race([once(child, 'message').then(([message]) => message), finished]);
+  return { child, finished, started, capture, out, args, env, prompt, session, releaseFile, release: () => fs.writeFile(releaseFile, '') };
 }
 
 function options(cwd, extra = []) {
@@ -210,7 +207,9 @@ test('worktrees share team state and outside git the helper behaves as before', 
   const plain = await start(f, { cwd: f.runtime, edits: [['a.js', 'outside git']] });
   const result = await output(plain), captured = await json(plain.capture);
   assert.equal(result.code, 0); assert.match(result.stdout, /scope unchecked/); assert.doesNotMatch(result.stdout, / · roundtable /);
-  assert.match(captured.brief, /^## Your task\n- [\da-f-]+ \| queued \| Task A\n- Allowed files src\/a\.js/);
+  const [memoryNote, task] = captured.brief.split('\n\n');
+  assert.equal(memoryNote, 'Save shared project knowledge with memory_remember instead of writing it to your CLI memory files.');
+  assert.match(task, /^## Your task\n- [\da-f-]+ \| queued \| Task A\n- Allowed files src\/a\.js/);
   const scope = captured.brief.indexOf('# Files you may change');
   assert.ok(scope > 0);
   assert.equal(captured.brief.slice(scope), briefOf({ cwd: f.runtime, allow: ['src/a.js'] }, Buffer.from('Whole plan.\n')).toString());
@@ -221,9 +220,9 @@ test('worktrees share team state and outside git the helper behaves as before', 
 test('a scoped build starts while a worker with overlapping scope is still running', async t => {
   const f = await lab(t), team = projectTeam(f.repo, true);
   const first = await start(f, { release: true, title: 'First' });
-  await until(() => /\[dispatch\] started /.test(first.stdout()));
+  assert.equal(await first.started, 'started');
   const second = await start(f, { release: true, title: 'Second' });
-  await until(() => /\[dispatch\] started /.test(second.stdout()));
+  assert.equal(await second.started, 'started');
   const entries = team.live();
   assert.deepEqual(entries.map(entry => entry.pid).sort(), [first.child.pid, second.child.pid].sort());
   assert.ok(entries.every(entry => entry.allow[0] === 'src/a.js'));
@@ -312,7 +311,7 @@ test('board entries leave on failed spawn and interruption', async t => {
   assert.match((await output(failed)).stdout, /failed to start .*ENOENT/);
   assert.deepEqual(team.live(), []);
   const active = await start(f, { release: true });
-  await until(() => /\[dispatch\] started /.test(active.stdout()));
+  assert.equal(await active.started, 'started');
   assert.equal(team.live().length, 1);
   active.child.send('SIGTERM');
   assert.match((await output(active)).stdout, /reason killed/);

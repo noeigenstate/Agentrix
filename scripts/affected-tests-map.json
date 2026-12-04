@@ -648,7 +648,7 @@
         "electron/features/memory/keyed-schema.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "ff360c68d6dd2aff1f26c5d9b8eba20ac0073052b5450294d053e61942f03421"
+      "digest": "5420f5323827580c96f290328994476f00f5f41f5ff678597016a7c61d320c81"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -725,7 +725,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "16efa9c56731fea34ef4ffcb4992c206a8c38031e7de9664f63f342739d10aa5",
+      "digest": "0cbceece8152c1fb0a95e420c25694cb4239e4aaac5bf0e4395398d9851704a2",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -803,7 +803,7 @@
       "reason": "The Lab loads the configured source or packaged dispatch helper to get its runtime bundle and render delegated events."
     },
     "integration/shims/intercept.cjs": {
-      "digest": "7f1029dbcbfa683cf17a7e519d6c38378d08c84e27ad95a8c02e58fcb0f66b61",
+      "digest": "cbfa71338ff016b05af9a7d803102c3ed3736e333751f3a4aad38074a1228355",
       "targets": [
         "integration/dispatch.cjs",
         "electron/features/agents/call-seat.cjs",

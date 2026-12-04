@@ -81,10 +81,11 @@ test('board liveness distinguishes dead, missing and temporarily unverifiable re
 test('N6: a forcibly terminated helper without dispatch-end becomes interrupted once, and late end packets cannot resurrect it', async t => {
   const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
   const closed = once(child, 'close'); t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await closed; });
-  const f = tracker(t); f.calls.dispatch(start(child.pid)); await f.poll(); assert.equal(activeCount(f.calls), 1);
+  let now = 100;
+  const f = tracker(t, { now: () => now }); f.calls.dispatch(start(child.pid)); await f.poll(); assert.equal(activeCount(f.calls), 1);
   child.kill('SIGKILL'); await closed; await f.poll();
   assert.equal(activeCount(f.calls), 1, 'allow the final pipe packet to arrive before inferring a missing end');
-  await new Promise(resolve => setTimeout(resolve, 1050)); await f.poll();
+  now += 1050; await f.poll();
   assert.equal(activeCount(f.calls), 0); assert.equal(f.calls.snapshot()[0].items[0].failure.reason, 'killed'); assert.equal(f.ended.length, 1);
   await f.poll(); assert.equal(f.ended.length, 1);
   assert.equal(f.calls.dispatch({ type: 'dispatch-end', id: start().id, reason: 'exit', exitCode: 0, model: 'gpt-test', endedAt: Date.now() }), false);

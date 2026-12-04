@@ -362,7 +362,9 @@ with tempfile.TemporaryDirectory(prefix='live-ssh-seats-') as directory:
     assert json.loads(sidecar.read_bytes()) == {'format':'agentrix.seat-map', 'version':1, 'seats':new}
     if os.name != 'nt': assert sidecar.stat().st_mode & 0o777 == 0o600
     assert invoke(old, hook_globals) == cases[2]['expected']
-    coder = {'reviewer': {'model': 'gpt-6.2-sol', 'effort': 'high', 'fast': True}}
+    (folder / 'terminal-wire.json').write_text(sys.argv[2], encoding='utf-8')
+    coder = {'reviewer': {'model': 'gpt-6.2-sol', 'effort': 'high', 'fast': 'ultrafast'},
+             'developer': {'model': 'sonnet', 'effort': 'high', 'fast': False}}
     channel.receive({'op': 'claude-lead', 'id': 2, 'claudeLead': {'seatsMap': coder}})
     assert messages[-1]['ok']
     denied = invoke(old, hook_globals)
@@ -373,6 +375,9 @@ with tempfile.TemporaryDirectory(prefix='live-ssh-seats-') as directory:
     assert 'use ToolSearch to load mcp__agentrix__start_role' in decision['permissionDecisionReason']
     assert 'Do not retry with an Agent call that omits [seat]' in decision['permissionDecisionReason']
     assert denied['observed']['expected'] == coder['reviewer']
+    assert invoke(dict(old, hook=dict(old['hook'], tool_input={'description':'[developer] Do it'})), hook_globals)['observed']['expected'] == coder['developer']
+    sidecar.write_text(json.dumps({'reviewer': dict(coder['reviewer'], model='opus')}))
+    assert invoke(dict(old, snapshot='null'), hook_globals) == {}
     sidecar.write_text(json.dumps({'format':'agentrix.seat-map', 'version':2, 'seats':new}))
     assert invoke(old, hook_globals) == {}
     sidecar.write_text(json.dumps(new))

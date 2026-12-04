@@ -14,10 +14,11 @@ const packagedRuntime = path.resolve(__dirname, '../electron');
 const runtimeRoot = fs.existsSync(packagedRuntime) ? packagedRuntime : path.resolve(__dirname, '../../electron');
 const wire = () => require(path.join(runtimeRoot, 'features/agents/dispatch-events.cjs'));
 
-function sourceWords() {
+function sourceManifests() {
   const { adapters } = require(path.join(sourceAdapters, 'registry.mjs'));
-  return Object.fromEntries(adapters().map(({ manifest }) => [manifest.id, manifest.words]));
+  return adapters().map(({ manifest }) => manifest);
 }
+const wordsOf = manifests => Object.fromEntries(manifests.map(manifest => [manifest.id, manifest.words]));
 
 let facets;
 function carriedEnvelope() {
@@ -27,7 +28,7 @@ function carriedEnvelope() {
 
 function terminalFacets() {
   if (facets) return facets;
-  if (fs.existsSync(terminalSource)) return facets = require(terminalSource).terminalAdapters(sourceWords());
+  if (fs.existsSync(terminalSource)) return facets = require(terminalSource).terminalAdapters(wordsOf(sourceManifests()));
   return facets = require(carriedEnvelope()).terminal;
 }
 
@@ -44,10 +45,11 @@ function hookFiles() { return Object.fromEntries(HOOK_FILES.map(name => [name, f
 function runtimeFiles() {
   const intercept = fs.readFileSync(__filename, 'utf8');
   if (!fs.existsSync(terminalSource)) return { 'shims/intercept.cjs': intercept, 'shims/launchers.cjs': fs.readFileSync(carriedEnvelope(), 'utf8') };
-  const words = sourceWords(), source = fs.readFileSync(terminalSource, 'utf8');
+  const manifests = sourceManifests(), words = wordsOf(manifests), source = fs.readFileSync(terminalSource, 'utf8');
   const { claudeWire } = require(terminalSource);
+  const speedTiers = manifests.map(({ models }) => [models.match.source, models.ultrafastTier ?? null]);
   const envelope = [
-    'const terminalWire = ' + JSON.stringify({ format: 'agentrix.terminal-wire', version: 1, words, claude: claudeWire }) + ';',
+    'const terminalWire = ' + JSON.stringify({ format: 'agentrix.terminal-wire', version: 1, words, claude: claudeWire, speedTiers }) + ';',
     'const terminalModule = { exports: {} };',
     '(function (module) {',
     source,

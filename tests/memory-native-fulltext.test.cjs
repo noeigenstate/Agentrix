@@ -190,12 +190,13 @@ for (const agent of ['codex', 'claude', 'agy']) test(`${agent} saves replies bef
   assert.ok(Buffer.byteLength(LONG) > READ_BUDGET && Buffer.byteLength(LONG) < MAX_FRAME);
   const streamed = await run('delta');
   assert.equal(streamed.body, agent === 'claude' ? '  ' + LONG : LONG);
-  assert.deepEqual(streamed.metadata, { status: 'completed', terminalId: 'terminal' });
+  const metadata = agent === 'agy' ? { status: 'unknown', possiblyIncomplete: true, terminalId: 'terminal' } : { status: 'completed', terminalId: 'terminal' };
+  assert.deepEqual(streamed.metadata, metadata);
   const delta = streamed.publicEvents.find(event => event.type === 'item.delta');
   assert.equal(delta.payload.text.length, preview);
   const final = await run('final');
   assert.equal(final.body, agent === 'agy' ? PARTS.join('') : LONG + (agent === 'claude' ? '<secret>' : ''));
-  assert.deepEqual(final.metadata, { status: 'completed', terminalId: 'terminal' });
+  assert.deepEqual(final.metadata, metadata);
   const finalItem = final.publicEvents.findLast(event => event.type === 'item.upsert' && event.payload.kind === 'agent-message');
   assert.equal(finalItem.payload.content.text.length, preview);
   assert.ok(!JSON.stringify(final.publicEvents).includes(SYNTHETIC_KEY));
@@ -212,7 +213,7 @@ for (const agent of ['codex', 'claude', 'agy']) test(`${agent} saves replies bef
   const lost = await run('lost');
   assert.equal(lost.body, SURVIVING);
   assert.equal(lost.metadata.possiblyIncomplete, true);
-  assert.equal(lost.metadata.status, agent === 'claude' ? 'unknown' : 'completed');
+  assert.equal(lost.metadata.status, agent === 'codex' ? 'completed' : 'unknown');
   if (agent !== 'claude') assert.ok(lost.publicEvents.some(event => event.type === 'item.dropped'));
 });
 

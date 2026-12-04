@@ -71,7 +71,7 @@ function customFields(id, raw, entry, stored, names) {
   return { name, definition, ...(raw.from && { from: raw.from }), ...(duty && { duty }), ...(outputs && { outputs }) };
 }
 
-function roleConfig(id, raw, entry, catalog, stored, ignored, file, names) {
+function roleConfig(id, raw, entry, catalog, stored, ignored, file, names, remote) {
   if (stored && !validRoleId(id)) fail('bad-format');
   if (!object(raw)) fail('invalid-role', id);
   if (unknownKey(raw, roleKeys)) fail('unknown-key', id);
@@ -101,7 +101,7 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, file, names) {
   if (seatKeys.some(key => Object.hasOwn(raw, key) && (key !== 'ultracode' || isLead))) {
     try {
       if (file && !fileEffort(raw, catalog)) fail('invalid-effort', id);
-      Object.assign(fields, modelSeats.cleanSeat(raw, id, catalog, stored, isLead));
+      Object.assign(fields, modelSeats.cleanSeat(raw, id, catalog, stored, isLead, remote));
     }
     catch (error) {
       if (!ignored) throw error;
@@ -111,7 +111,7 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, file, names) {
   return fields;
 }
 
-function cleanConfig(raw, entry, catalog, { stored = false, file = false, rejectIgnored = false, legacyCopies = [] } = {}) {
+function cleanConfig(raw, entry, catalog, { stored = false, file = false, rejectIgnored = false, legacyCopies = [], remote = false, serviceCatalog = catalog } = {}) {
   if (!object(raw) || !object(raw.roles)) fail('bad-format');
   // Tolerate legacy preset fields on read and strip them from the normalized config.
   if (unknownKey(raw, ['roles', 'conductor', 'order', 'services', 'preset'])) fail('unknown-key');
@@ -123,7 +123,7 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     if (file && unsafeFileModel(value?.model)) fail('bad-format', id);
     const input = stored && object(value) ? { ...value } : value;
     if (stored && object(input) && legacyCopies.includes(id)) delete input.definition;
-    const fields = roleConfig(id, input, entry, catalog, stored, ignored, file, names);
+    const fields = roleConfig(id, input, entry, catalog, stored, ignored, file, names, remote);
     if (!fields) return [];
     const configured = Object.keys(fields).some(key => key !== 'enabled') || Boolean(fields[LEGACY_DEFAULT]);
     delete fields[LEGACY_DEFAULT];
@@ -134,7 +134,7 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     }
     return [[id, fields]];
   }));
-  const services = cleanServices(raw.services, catalog, { stored, file, ignored });
+  const services = cleanServices(raw.services, serviceCatalog, { stored, file, ignored });
   const config = {
     roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }),
     ...(services && { services }),

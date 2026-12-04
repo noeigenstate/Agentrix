@@ -36,7 +36,7 @@ function teamRows(shipped, library, roles, spec, summary) {
   const specialties = roles.filter(role => role.inherits === 'developer' && !role.deprecated && role.id !== 'performance').map(role => role.id);
   const rows = roles.flatMap(role => {
     const { id, name } = role, old = known.get(id);
-    const seat = resolveSeat(Object.hasOwn(map, id) ? map[id] : null, Object.hasOwn(defaults, id) ? defaults[id] : null, installed, catalog, id === lead);
+    const seat = resolveSeat(Object.hasOwn(map, id) ? map[id] : null, Object.hasOwn(defaults, id) ? defaults[id] : null, installed, catalog, id === lead, spec.routing?.remote);
     if (!seat) return old ? [old] : [];
     const model = modelWords(seat), launch = launchWords(id, lead, specialties);
     summary.push((role.source === 'custom' ? id : name) + ' ' + model);

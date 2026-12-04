@@ -356,7 +356,6 @@ const powershellPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'Syste
 const cmdPath = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
 function send(channel, ...args) {
   memorySeat.observeWindowMessage(channel, args[0]);
-  if (channel === 'agents:changed' || channel === 'agents:usage-changed') refreshMemberPresence();
   if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
 }
 let presenceTimer, presenceDeadlineTimer, presenceDeadline = Infinity, leadPresence = '';
@@ -486,7 +485,7 @@ if (!app.requestSingleInstanceLock()) {
       get claudeRuntime() { return claudeRuntime; },
     });
     routing = new RoutingStore({ dataDir: app.getPath('userData'), guideFile: path.join(app.isPackaged ? process.resourcesPath : path.join(root, 'resources'), 'routing', 'model-routing.md'),
-      modelProbes,
+      modelProbes, readRemoteModels: (id, agent) => nativeSessions.remoteModels(id, agent),
       seatSession: id => {
         const session = sessions.get(id), spec = nativeSpecs.get(id);
         return session && session.status !== 'exited' && session.cliActive

@@ -854,8 +854,7 @@ function relatedFailures(db, args = {}) {
   return resultList({ checks: results.slice(0, limit).map(withReuse), has_more: results.length > limit }, 'checks');
 }
 
-function appendRelatedFailures(db, args, since, limit, results, inBrief) {
-  const taskId = args.task_id ?? args.taskId ?? null;
+function relatedFilePatterns(db, taskId, args) {
   const task = getRow(db, 'tasks', taskId);
   const supplied = args.files ?? args.paths ?? args.allow ?? args.allow_globs ?? [];
   const taskFiles = task ? db.prepare(
@@ -863,7 +862,11 @@ function appendRelatedFailures(db, args, since, limit, results, inBrief) {
     + ' UNION SELECT f.file_path FROM change_files f JOIN change_tasks l ON l.change_id=f.change_id WHERE l.task_id=?'
     + ' UNION SELECT f.file_path FROM check_files f JOIN checks c ON c.id=f.check_id LEFT JOIN runs r ON r.id=c.run_id WHERE c.task_id=? OR r.task_id=?',
   ).all(taskId, taskId, taskId, taskId).map(row => row.file_path) : [];
-  const patterns = scopesOf([...supplied, ...json(task?.allow_globs_json), ...taskFiles]);
+  return scopesOf([...supplied, ...json(task?.allow_globs_json), ...taskFiles]);
+}
+
+function appendRelatedFailures(db, args, since, limit, results, inBrief) {
+  const taskId = args.task_id ?? args.taskId ?? null;
   const rows = db.prepare(
     "WITH RECURSIVE wanted(id) AS (SELECT ? WHERE ? IS NOT NULL UNION SELECT d.depends_on_task_id FROM task_deps d JOIN wanted w ON w.id=d.task_id)"
     + ' SELECT ' + failedCheckColumns
@@ -879,12 +882,16 @@ function appendRelatedFailures(db, args, since, limit, results, inBrief) {
     + ' UNION SELECT f.file_path FROM change_files f JOIN changes c ON c.id=f.change_id WHERE c.run_id=? OR c.commit_sha=?',
   );
   const current = new Set(results.map(row => row.command));
+  let patterns;
   for (const candidate of rows.iterate(taskId, taskId, since)) {
     const { relevant, ...row } = candidate;
     if (current.has(row.command)) continue;
-    const matching = relevant || patterns.length &&
-      files.all(row.id, row.change_id, row.run_id, row.commit_sha).some(file => patterns.some(pattern => pattern.test(file.file_path)));
-    if (!matching) continue;
+    if (!relevant) {
+      // Task and dependency matches need no file lookup.
+      patterns ??= relatedFilePatterns(db, taskId, args);
+      if (!patterns.length || !files.all(row.id, row.change_id, row.run_id, row.commit_sha)
+        .some(file => patterns.some(pattern => pattern.test(file.file_path)))) continue;
+    }
     results.push(row);
     current.add(row.command);
     if (results.length > limit) break;

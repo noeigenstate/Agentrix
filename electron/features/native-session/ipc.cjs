@@ -26,7 +26,8 @@ function registerIpc({ handle, router, settings, claude, remoteModels }) {
     return router.openPrevious(terminalId, changeId);
   });
   if (remoteModels) handle('native:remote-models', (terminalId, agent) => {
-    assert(id(terminalId) && adapterOf(agent)?.nativePolicy.remoteProcessOptions);
+    const models = adapterOf(agent)?.manifest.models;
+    assert(id(terminalId) && (models?.remoteCatalog || models?.sshRoutingCatalog));
     return remoteModels(terminalId, agent);
   });
   handle('native:send', (terminalId, runtimeSessionId, clientMessageId, value, images) => {

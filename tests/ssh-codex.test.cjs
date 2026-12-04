@@ -73,6 +73,44 @@ test('SSH Codex starts, sends, resumes and reads accounts solely through its rem
   assert.equal(resume.params.config.mcp_servers, undefined);
 });
 
+test('SSH Codex reads the remote catalog without a conversation and reports the tier accepted by the remote process', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-remote-tiers-'));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const project = { id: 'project', kind: 'ssh', path: '/srv/project' };
+  const messages = f => f.calls.filter(([op]) => op === 'codex-input').flatMap(([, params]) =>
+    Buffer.from(params.data, 'base64').toString().trim().split('\n').map(JSON.parse));
+  const factory = f => createCodexRuntime({ resolveExecutable: assert.fail, spawnProcess: assert.fail,
+    launchRemote: async () => ({ cwd: root, child: createRemoteCodexProcess(f.connection) }) });
+  const lookup = transport(t, root, 'ultrafast');
+  const host = createNativeHost({ findProject: () => project, ...require('../electron/features/cli-adapters/registry.cjs'),
+    randomUUID: require('node:crypto').randomUUID, t: value => value });
+  const [row] = await host.nativeRouterOptions(null, null, factory(lookup)).remoteModels(project.id, 'codex');
+  assert.deepEqual([row.model, row.fast, row.ultrafast], ['synthetic-model', true, true]);
+  assert.deepEqual([row.efforts, row.defaultEffort], [['high'], 'high']);
+  assert.deepEqual(messages(lookup).map(msg => msg.method), ['initialize', 'initialized', 'model/list']);
+  assert.equal(lookup.connection.closed, true);
+  for (const [mode, tiers, actual] of [['ultrafast', ['ultrafast'], 'ultrafast'], ['fast-only', ['ultrafast', 'fast'], true],
+    ['standard-only', ['ultrafast', 'fast', 'default'], false]]) {
+    const f = transport(t, root, mode), updates = [];
+    const runtime = factory(f).create({ kind: 'ssh', projectId: project.id, cwd: project.path, owner: 'gui',
+      model: row.model, effort: 'high', fast: 'ultrafast' }, event => {
+      if (event.type === 'routing.updated') updates.push(event.payload);
+    });
+    try {
+      await runtime.start();
+      await runtime.send({ clientMessageId: 'owner', text: 'Hello' });
+      assert.deepEqual(messages(f).filter(msg => msg.method === 'thread/start').map(msg => msg.params.serviceTier), tiers);
+      assert.equal(messages(f).find(msg => msg.method === 'turn/start' && msg.params.threadId).params.serviceTier, tiers.at(-1));
+      assert.equal(updates.length, actual === 'ultrafast' ? 1 : 2);
+      for (const update of updates) {
+        assert.equal(update.declared.fast, 'ultrafast');
+        assert.equal(update.effective.fast, actual);
+        assert.equal(update.reason, actual === 'ultrafast' ? null : 'fast_unsupported');
+      }
+    } finally { await runtime.close(); }
+  }
+});
+
 test('a missing rollout refusal keeps its typed resume evidence across the remote byte channel', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-ssh-empty-'));
   t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));

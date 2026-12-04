@@ -32,6 +32,47 @@ const routeFile = project => path.join(project.path, '.agentrix', 'routing.json'
 const routeDocument = roles => JSON.stringify({ format: 'agentrix-routing', version: 1, ...routing(roles) });
 const seat = model => ({ model, effort: 'high' });
 
+test('SSH Codex routing uses the project catalog and keeps the requested speed through a cold launch', async t => {
+  const { store, projects, options, changes } = fixture(t);
+  const remote = projects[2], model = 'gpt-6.2-sol';
+  store.observeModels('codex', [{ model, serviceTiers: ['fast'] }]);
+  store.readRemoteModels = async (id, agent) => {
+    assert.equal(id, remote.id); assert.equal(agent, 'codex');
+    return [{ model, serviceTiers: [{ id: 'ultrafast' }, { id: 'priority' }] }];
+  };
+  const before = changes.length, info = await store.refreshSeats(remote.id);
+  assert.ok(changes.length > before, 'the remote result wakes dialogs that already read the local refresh');
+  assert.equal(info.catalog.find(row => row.model === model)?.ultrafast, true);
+  assert.equal(info.installed.codex, true);
+  assert.equal(store.seatsInfo('p1').catalog.find(row => row.model === model).ultrafast, undefined);
+  for (const fast of [false, true, 'ultrafast']) {
+    const choice = { ...seat(model), fast };
+    assert.deepEqual(store.setRouting('project', remote.id, { conductor: true, roles: { orchestrator: choice, developer: choice } }, null), { ok: true });
+    assert.equal(store.seatsInfo(remote.id).config.roles.developer.fast, fast);
+    assert.deepEqual(store.leadOptions(remote.id, 'codex'), choice);
+    assert.equal(store.launch(remote, true).agentSeats.developer.fast, fast);
+  }
+  const cold = new RoutingStore(options);
+  t.after(() => cold.close());
+  assert.equal(cold.leadOptions(remote.id, 'codex')?.fast, 'ultrafast');
+  assert.equal(cold.dispatchSeats(remote.id).developer.fast, 'ultrafast');
+  assert.match(cold.launch(remote, true).guide.text, /gpt-6\.2-sol · high · ultrafast/);
+  const other = { ...remote, id: 'other-remote' };
+  projects.push(other);
+  assert.deepEqual(store.setRouting('project', other.id, store.seatsInfo(remote.id).config, null), { ok: true });
+  assert.equal(store.leadOptions(other.id, 'codex').fast, 'ultrafast');
+  assert.ok(!store.seatsInfo(other.id).issues.some(issue => issue.code === 'fast-unsupported'), 'an unread remote catalog cannot report a downgrade');
+  store.readRemoteModels = async () => [{ model, serviceTiers: ['fast'] }];
+  const fastOnly = await store.refreshSeats(other.id);
+  assert.equal(fastOnly.catalog.find(row => row.model === model).ultrafast, undefined);
+  assert.equal(fastOnly.issues.find(issue => issue.slot === 'developer' && issue.code === 'fast-unsupported')?.substitute, true);
+  assert.equal(store.seatsInfo(remote.id).catalog.find(row => row.model === model).ultrafast, true);
+  await store.refreshSeats(remote.id);
+  assert.deepEqual(store.setRouting('project', remote.id, store.seatsInfo(remote.id).config, null), { ok: true });
+  assert.equal(store.leadOptions(remote.id, 'codex').fast, 'ultrafast', 'a catalog change leaves the saved request for the server to confirm');
+  assert.equal(store.dispatchSeats(remote.id).developer.fast, 'ultrafast');
+});
+
 test('Antigravity model IDs are canonical in routing.json and the generated team table, including the lead', t => {
   const { store, projects: [project] } = fixture(t);
   store.getAgents = () => ({ claude: { installed: true }, agy: { installed: true } });

@@ -28,6 +28,7 @@ type Manifest = Readonly<{
     defaultRoles?: readonly string[];
     catalogBackground?: boolean;
     remoteCatalog?: boolean;
+    sshRoutingCatalog?: boolean;
     fileEfforts: readonly string[];
     catalogAge: Readonly<{ startup: number | null; dialog: number; manual: number }>;
     aliases: readonly string[];

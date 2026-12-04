@@ -15,7 +15,7 @@ export default Object.freeze({
   models: {
     match: /^/, efforts: ['low', 'medium', 'high', 'xhigh'], ultracodeLead: false,
     prefix: '', fallback: 'gpt-6.1-sol', preferred: /^gpt-(\d+)(?:\.(\d+))?-sol$/, fastDefault: true, ultrafastTier: 'ultrafast',
-    defaultRoles: ['developer', 'devops', 'gameplay', 'engine-tools', 'tech-art'],
+    sshRoutingCatalog: true, defaultRoles: ['developer', 'devops', 'gameplay', 'engine-tools', 'tech-art'],
     fileEfforts: ['minimal', 'max', 'ultra'], catalogAge: { startup: 6 * 3600000, dialog: 3600000, manual: 0 }, aliases: [],
   },
   words: {
