@@ -141,7 +141,8 @@ function onMessage(message) {
   if (method !== 'session/cancel') assert.equal(typeof id, 'string');
   switch (method) {
     case 'initialize':
-      sendResult(id, { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } }, agentInfo: { version: '1.5.18' } });
+      sendResult(id, { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} },
+        ...(scenario !== 'text-only' && { promptCapabilities: { image: true } }) }, agentInfo: { version: '1.5.18' } });
       break;
     case 'session/new':
     case 'session/resume':

@@ -443,9 +443,11 @@ test('an offline member fades and wears a clock where its dot was, says why on i
   assert.deepEqual(marks(item('产品')), ['team-member-dot'], 'an online member keeps its green dot');
   assert.equal(item('后端').props.className, 'team-member is-stuck');
   assert.deepEqual(marks(item('后端')), ['team-member-dot']);
-  assert.match(view.html(), /后端<\/b>[^]*?<span class="team-member-preview">任务已经停下，但没能正常结束 · 修复记录保存</);
+  assert.match(view.html(), /后端<\/b>[^]*?<span class="team-member-preview">任务已经停下，但没能正常结束<\/span>/, 'the card says the reason alone');
+  assert.match(item('后端').props.title, /\n卡在：修复记录保存\n?/, 'the task it is stuck on is in the tooltip');
   assert.ok(names(view.html()).indexOf('后端') < names(view.html()).indexOf('产品'), 'a stuck member sorts with the working ones');
   const css = readCss('src/features/agents/team-directory.css');
   assertRule(css, '.team-member.is-offline .team-member-avatar > svg:not(.team-member-clock)', { opacity: '.45' }, 'the avatar fades');
   assertRule(css, '.team-member-clock', { color: 'var(--text-2)', background: 'var(--bg-sidebar)' }, 'a grey clock on the bar’s colour');
+  assertRule(css, '.team-member.is-stuck .team-member-preview', { 'white-space': 'normal' }, 'a stuck reason wraps instead of being cut');
 });

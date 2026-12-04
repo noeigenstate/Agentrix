@@ -166,7 +166,11 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
       }
       if (value.type === 'receipt' && validId(value.messageId) && status(value.status)) {
         const task = client.pending.get(value.messageId);
-        if (task) { clearTimeout(task.timer); client.pending.delete(value.messageId); task.resolve({ messageId: value.messageId, status: value.status }); }
+        if (task) {
+          clearTimeout(task.timer); client.pending.delete(value.messageId);
+          task.resolve({ messageId: value.messageId, status: value.status,
+            ...(value.status === 'rejected' && typeof value.reason === 'string' && { reason: value.reason.slice(0, 300) }) });
+        }
       } else if (value.type === 'request' && validId(value.requestId) && typeof value.method === 'string') {
         if (client.requests.has(value.requestId) || !makeReceiptRoom(client.requests, 4000)) return socket.destroy();
         const request = { settled: false };
@@ -293,7 +297,9 @@ function connectDispatchControl({ address, runId, projectId, sessionKey, capabil
         serial = serial.catch(() => {}).then(async () => {
           let receipt;
           try { receipt = await onControl(value.messageId); } catch { receipt = 'unknown'; }
-          send({ type: 'receipt', messageId: value.messageId, status: status(receipt) ? receipt : 'unknown' });
+          const result = typeof receipt === 'string' ? { status: receipt } : receipt;
+          send({ type: 'receipt', messageId: value.messageId, status: status(result?.status) ? result.status : 'unknown',
+            ...(result?.status === 'rejected' && typeof result.reason === 'string' && { reason: result.reason.slice(0, 300) }) });
         });
         void serial.catch(() => {});
       } else if (registered && value.type === 'event') onEvent(value.event);

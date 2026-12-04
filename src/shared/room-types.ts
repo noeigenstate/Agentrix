@@ -63,6 +63,8 @@ export type RoomEntry = {
   provenance: RoomProvenance;
   blocks: RoomBlock[];
   targets?: RoomTarget[];
+  deliveries?: RoomDelivery[];
+  delivery?: 'failed';
   replyTo?: { entryId: string; excerpt: string };
   // An agent's entry with a paragraph that opens with the owner's @ (@主人 / @Owner): the window marks that paragraph.
   mentionsOwner?: true;

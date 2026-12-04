@@ -198,7 +198,10 @@ async function driveWorker({ spec, payload, stream, create, startupFallback, pat
       const receipt = await runtime.send({ clientMessageId: randomUUID(), text: payload.prompt, images: payload.images });
       deciding = false;
       for (const event of identityFailure.splice(0)) onEvent(event);
-      if (approval && receipt?.status === 'rejected') finish({ status: 'failed' });
+      if (receipt?.status === 'rejected') {
+        if (payload.images?.length) throw new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。');
+        if (approval) finish({ status: 'failed' });
+      }
     }
     catch (error) {
       if (cancelled) return await completed;

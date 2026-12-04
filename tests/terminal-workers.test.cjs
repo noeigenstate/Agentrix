@@ -23,6 +23,7 @@ const { started: dispatchStarted } = require('./helpers/dispatch-events.cjs');
 const { workerPermission } = require('../integration/agent-event.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { createInterventions } = require('../electron/features/agents/interventions.cjs');
+const { createRoomSend } = require('../electron/app/room-send.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { acceptDispatch } = require('../electron/features/agents/dispatch-events.cjs');
 const { createEventServer } = require('../electron/events.cjs');
@@ -719,7 +720,45 @@ function launchHarness(t, configure, onEvent = () => {}, supportsFinish = false)
   const stream = { supportsFinish, emit: event => { events.push(event); onEvent(event); }, onControl: fn => { control = fn; return () => {}; } };
   return { root, parent, spawned, events, clock, terminals, launched: launched.promise,
     hook: (event, payload = {}) => terminals.hook({ terminalId: 'worker-launch', event, sessionId: SESSION, payload }),
-    start: (prompt = 'Synthetic brief', readOnly = false) => handler({ ...binding, readOnly }, { prompt }, stream), control: message => control(message) };
+    start: (prompt = 'Synthetic brief', readOnly = false, options = {}) => handler({ ...binding, readOnly }, { prompt, ...options }, stream),
+    control: message => control(message) };
+}
+
+for (const state of ['new', 'done', 'running']) {
+  test(`a room picture reaches a ${state} Claude terminal role as a private file attachment`, async t => {
+    const turnEnded = Promise.withResolvers();
+    const f = launchHarness(t, (deps, root) => { deps.runtimeDir = () => path.join(root, 'worker files'); },
+      event => { if (event.type === 'turn.completed') turnEnded.resolve(); }, true);
+    const images = ['data:image/png;base64,AQID', 'data:image/webp;base64,BAUG'];
+    const role = { id: 'review', agent: 'claude' }, prior = { id: 'launch', seat: role.id, state, session: SESSION, agent: role.agent };
+    let result, saved;
+    if (state === 'running') { result = f.start(); await f.launched; f.hook('UserPromptSubmit'); }
+    const room = createRoomSend({
+      scope: () => ({ project: { id: 'p' }, session: { agent: 'claude' }, roles: [role], runs: state === 'new' ? [] : [prior] }),
+      record: (_room, entry) => { saved = entry; return true; },
+      async launch(_room, _role, request) {
+        result = f.start(request.text, true, { images: request.images, resume: request.previous?.session });
+        await f.launched;
+        return { runId: prior.id };
+      },
+      async intervene(_pane, _call, text, messageId, images) {
+        const status = await f.control({ type: 'intervene', messageId, text, images });
+        return { status };
+      },
+    });
+    const sent = await room.send('p', 'pane', { text: '请查看原图', images, targets: [{ seat: role.id }] });
+    assert.equal(sent.deliveries[0].status, { new: 'started', done: 'resumed', running: 'queued' }[state]);
+    const pty = await f.launched;
+    if (state === 'running') { f.hook('StopFailure'); await turnEnded.promise; }
+    const prompt = state === 'running' ? pty.writes[0] : pty.args.at(-1);
+    const files = [...prompt.matchAll(/@"([^"]+)"/g)].map(match => match[1]);
+    assert.deepEqual(files.map(file => [...fs.readFileSync(file)]), [[1, 2, 3], [4, 5, 6]]);
+    assert.deepEqual(files.map(file => path.extname(file)), ['.png', '.webp']);
+    assert.deepEqual(saved.blocks[1].items.map(item => item.src), images);
+    if (state === 'done') assert.equal(pty.args[pty.args.indexOf('--resume') + 1], SESSION);
+    pty.exit({ exitCode: 1 }); await result;
+    assert.ok(files.every(file => !fs.existsSync(file)));
+  });
 }
 
 test('worker shell checks run before Bash and PowerShell tools and share the SDK Git policy', async t => {

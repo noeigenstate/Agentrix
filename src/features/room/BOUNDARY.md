@@ -20,7 +20,7 @@ What the history draws, the live items leave to it (`room-shown.ts`), so one thi
 - `src/shared/**`
 - `electron/features/cli-adapters/registry.mjs` (CLI labels for a switch line whose model main did not verify)
 - `src/features/reading/ConversationFeed.tsx` (the feed and its decorations; `Message`, which makes a role's question and handback quotable in its name)
-- `src/features/reading/feed-parts.ts` (TimelineStep, AgentMark, UserImages, UserMessage, RoomTo and ReplyQuote: the parts a room item is drawn with, RoomTo the "@总指挥" a handback opens with; roomSent, watchRoomSent and withRoomSent: the owner's bubbles sent from this window)
+- `src/features/reading/feed-parts.ts` (TimelineStep, AgentMark, UserImages, UserMessage, RoomTo, DeliveryNotes and ReplyQuote: the parts a room item is drawn with, RoomTo the "@总指挥" a handback opens with, DeliveryNotes main's receipt per member on the owner's recorded message; roomSent, watchRoomSent and withRoomSent: the owner's bubbles sent from this window)
 
 ## Invariants
 - Only words and pictures are drawn: a record of tool steps alone is left out, and no tool step, result card or action appears — the owner wants a pure conversation — test: `tests/room-view.test.cjs` › "a record becomes a conversation entry with its words and pictures only; a record of tool steps alone is left out"; test: `tests/room-view.test.cjs` › "the history speaks as the live conversation does: the lead by role and model mark, a role by its name, the owner as 你 and an unproven input never as 你"

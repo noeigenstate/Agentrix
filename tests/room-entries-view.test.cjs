@@ -437,6 +437,25 @@ test('the owner’s message to a role says whom it went to (→ 前端), and the
   assert.deepEqual(live.liveItems([both, owner]).filter(item => item.kind === 'say').map(item => item.key), ['s:room:m1']);
 });
 
+test('the owner’s message to roles, drawn from the room’s record once the window that sent it is gone, still says each role’s receipt', () => {
+  const sent = entry('s:room:m4', 5, { kind: 'owner' }, { kind: 'text', text: '看下这张图' }, { targets: [{ seat: 'frontend' }, { runId: 'run-b' }],
+    deliveries: [{ target: { seat: 'frontend' }, runId: 'run-f', status: 'resumed' },
+      { target: { runId: 'run-b' }, runId: 'run-b', status: 'failed', reason: '远程项目暂不支持从群聊直接发送给角色。' }] });
+  sent.blocks.push({ kind: 'images', items: [{ status: 'ready', src: 'data:image/jpeg;base64,AA' }], count: 1 });
+  const [say] = live.liveItems([dispatch('run-b', 'backend', 'running'), sent]).filter(item => item.kind === 'say');
+  assert.deepEqual(say.deliveries, [{ seat: 'frontend', status: 'resumed' }, { seat: 'backend', status: 'failed', reason: '远程项目暂不支持从群聊直接发送给角色。' }],
+    'a run’s receipt by its seat, main’s reason as main gave it');
+  const bubble = html(React.createElement(view.RoomLiveItem, { item: say, projectId: 'p', terminalId: 't', onError() {} }));
+  assert.match(bubble, /<small role="status">前端 已接着上次的会话<\/small>/);
+  assert.match(bubble, /<div class="reading-undelivered" role="alert"><small>后端 未送达：远程项目暂不支持从群聊直接发送给角色。<\/small><\/div>/);
+  assert.match(bubble, /<img src="data:image\/jpeg;base64,AA"/, 'its picture stays');
+  const words = entry('s:room:reply:r2', 6, fe, { kind: 'text', text: '收到' }, { deliveries: sent.deliveries });
+  assert.deepEqual(live.liveItems([words])[0].deliveries, [], 'a role’s words carry no receipt');
+  const plain = html(React.createElement(view.RoomLiveItem, { item: live.liveItems([entry('s:room:m5', 7, { kind: 'owner' }, { kind: 'text', text: 'hi' },
+    { targets: [{ seat: 'frontend' }] })])[0], projectId: 'p', terminalId: 't', onError() {} }));
+  assert.equal(/role="status"|reading-undelivered/.test(plain), false, 'a record without receipts says none');
+});
+
 const feedEntries = [
   { id: 'u1', at: at(0), role: 'user', text: '做一个按钮', sender: { kind: 'owner' } },
   { id: 'a1', at: at(1), role: 'assistant', text: '我派前端去做。', model: 'claude-opus-5-5' },

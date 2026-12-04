@@ -3,6 +3,8 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "给角色发图", text: "在群聊里附上图片并 @ 任意角色，图片会随消息送到它那里，不再只能发给总指挥；发不出去时文字、图片和收件人都留在输入框里，历史消息也会写明每个角色收没收到。", highlight: true },
+  { title: "界面修正", text: "@ 成员名单恢复成图标在左、名字紧跟其后；卡死的成员会把原因完整写出来；报错提示挪到输入框上方，不再挡住输入框和发送按钮。", highlight: true },
   { title: "按键记忆", text: "总指挥和角色把要记住的事按一个读得懂的键存进项目记忆，每次新对话开头带一张“键加一句话”的目录，需要时按键取回全文和你的原话；群聊里只显示一行“已记住”，不再弹出文件卡片。", highlight: true },
   { title: "卡死看得见", text: "成员头像右下角只留一个状态点：在线绿、干活蓝、等你确认黄、卡死或出错红，离线显示时钟；点红色的成员可以结束这次任务、结束后让它接着做，或再等等。", highlight: true },
   { title: "直接叫角色", text: "在群聊里 @ 一个已经做完的角色，会接着它上次的对话把它叫起来，不再退回“未送达”；模型拒答或出错的任务也会正常结束，不再一直显示在干活。", highlight: true },

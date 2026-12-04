@@ -16,7 +16,7 @@ import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, FileCards, Markdown, ReplyQuote, replyFiles, RoomTo, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
+import { AgentMark, DeliveryNotes, FileCards, Markdown, ReplyQuote, replyFiles, RoomTo, roomSent, TimelineStep, UserMessage, watchRoomSent, withRoomSent } from '../reading/feed-parts';
 import { withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem } from './room-live';
 import { nameOf } from './RoomTalk';
 import { historyShown, subscribeShown } from './room-shown';
@@ -158,14 +158,15 @@ function RunEntry({ item, projectId, onError }: { item: RunItem } & Omit<Props, 
   </>;
 }
 
-// The owner's words to a role (its quote, then whom they went to as @marks before its words, and pictures, as a sent bubble shows them), and a role's words in the
-// room: its answer to the owner under the quote of what it answers.
+// The owner's words to a role (its quote, then whom they went to as @marks before its words, pictures and main's receipt for each, as a sent bubble
+// shows them), and a role's words in the room: its answer to the owner under the quote of what it answers.
 function SayEntry({ item, projectId, onError }: { item: SayItem; projectId: string; onError: (message: string) => void }) {
   const team = useTeam(projectId), speaker = item.speaker;
   const owner = speaker.kind === 'owner';
   if (speaker.kind !== 'agent') return <TimelineStep at={item.at} kind="user" who={t(owner ? '你' : '来源未确认的输入')} mark={owner ? <UserAvatar /> : <Robot size={18} />}>
     <div className="reading-user room-said" data-reading-entry={item.key}>
       <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} to={item.to.map(seat => nameOf(team, seat))} />
+      {item.deliveries.length > 0 && <DeliveryNotes deliveries={item.deliveries.map(({ seat, ...said }) => ({ name: nameOf(team, seat), ...said }))} />}
     </div>
   </TimelineStep>;
   const name = nameOf(team, speaker.seatId, speaker), model = verified(speaker), agent: AgentProvider = speaker.agent ?? 'claude';

@@ -18,9 +18,6 @@ function createRoomLaunch({ integrationDir, current, admit, report, tempRoot = o
     const { previous, messageId, text, images = [], includeBackground } = request;
     if (previous && previous.agent !== role.agent) return { resumeUnavailable: true };
     if (previous?.cwd && !await fs.stat(previous.cwd).then(stat => stat.isDirectory(), () => false)) return { resumeUnavailable: true };
-    if (images.length && workerOf(role.agent).terminalAnswers && workerOf(session.agent)?.leadMode(session.nativeStructured) === 'terminal') {
-      return { reason: '这条会话使用终端角色通道，只能发送文字。' };
-    }
     const dispatch = require(path.join(integrationDir, 'dispatch.cjs'));
     const { createRoleArtifacts, readRoleBinding, stampRoleArtifacts } = require(path.join(integrationDir, 'role-artifacts.cjs'));
     const runs = new Map(), registry = leadRunRegistry(session.bootstrapFile, tempRoot, runs, Date.now, readRoleBinding);

@@ -34,17 +34,19 @@ function createRoomDelivery({ intervene, launch, authorize, awaitStart }) {
     if (!role || role.id === room.leadSeat) return failed(target, '这个席位或运行在本窗格中不可用。');
     const marked = ownerText(messageId, text);
     try {
-      if (prior && active(prior)) {
-        if (images.length && workerOf(role.agent).terminalAnswers && workerOf(room.session?.agent)?.leadMode(room.session.nativeStructured) === 'terminal') {
-          return failed(target, '终端中的角色只能接收文字插话。', prior.id);
-        }
+      const running = prior && active(prior);
+      const agent = running ? prior.agent ?? role.agent : role.agent;
+      if (images.length && !workerOf(agent)?.roomImages) {
+        return failed(target, '这个角色收不了图片：当前使用的工具没有图片输入。', prior?.id);
+      }
+      if (running) {
         if (images.reduce((size, image) => size + image.length, 0) > 2 * 1024 * 1024) {
           return failed(target, '发给运行中角色的附件合计不得超过 2 MB。', prior.id);
         }
         if (!await authorize(room, messageId, prior.id)) return failed(target, '项目记录暂时无法保存投递凭据。', prior.id);
         if (prior.state === 'starting' && !await awaitStart(room, prior.id)) return failed(target, '角色未能确认启动。', prior.id);
         const receipt = await intervene(room.terminalId, `dispatch:${prior.id}`, marked, messageId, images);
-        if (receipt.status === 'rejected') return failed(target, receipt.reason || (images.length ? '角色未能接收这次附件投递。' : '角色结束前未收到消息。'), prior.id);
+        if (receipt.status === 'rejected') return failed(target, receipt.reason || (images.length ? '这个角色收不了图片：当前会话拒绝了附件。' : '角色结束前未收到消息。'), prior.id);
         return { target, runId: prior.id, status: ['delivered', 'consumed'].includes(receipt.status) ? 'delivered' : 'queued' };
       }
       const previous = prior?.session ? prior : null;
@@ -70,7 +72,7 @@ function memberOf(room, role) {
 }
 
 function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true,
-  authorize = () => true, awaitStart = () => true, completeTargets = () => {}, now = Date.now,
+  authorize = () => true, awaitStart = () => true, completeTargets = () => {}, previewImage = src => src, now = Date.now,
   translate = (text, { title }) => text.replace('{title}', title) }) {
   const resuming = new Set(), sending = new Map();
   const keyOf = (room, seat) => JSON.stringify([room.project.id, room.terminalId, seat]);
@@ -93,9 +95,10 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
 
   async function send(room, { text, images, targets, withLead }, sendTo = deliverToRoom) {
     const messageId = randomUUID();
+    const items = await Promise.all(images.map(async image => ({ status: 'ready', src: await previewImage(image) })));
     const entry = { id: messageId, roomId: room.terminalId, segmentId: room.segmentId, turnId: null,
       at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets, ...(withLead && { withLead: true }),
-      blocks: [{ kind: 'text', text }, ...(images.length ? [{ kind: 'images', items: [], omitted: true, count: images.length }] : [])] };
+      blocks: [{ kind: 'text', text }, ...(items.length ? [{ kind: 'images', items, count: items.length }] : [])] };
     if (!await record(room, entry)) throw new Error('项目记录暂时无法保存消息，请重试。');
     const seen = new Map();
     const deliveries = await Promise.all(targets.map(async target => {
@@ -142,7 +145,8 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     async send(projectId, terminalId, payload) {
       const { text, images, targets, withLead } = checkSend(payload);
       const room = await getScope(projectId, terminalId);
-      if (room.project.kind === 'ssh') throw new Error('SSH 窗格暂不支持主人直接 @ 角色。');
+      if (room.project.kind === 'ssh') throw new Error(images.length
+        ? '这个角色收不了图片：远程项目暂不支持从群聊直接发送给角色。' : 'SSH 窗格暂不支持主人直接 @ 角色。');
       return send({ ...room, terminalId }, { text, images, targets, withLead });
     },
     stopAndResume,

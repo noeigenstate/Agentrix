@@ -82,7 +82,8 @@ function memberAvatar(member: Member, info: SeatsInfo | null) {
 
 function memberPreview(member: Member, info: SeatsInfo | null, now: number) {
   const row = leadingRow(member), finished = member.finished?.item, failure = row?.item.failure;
-  if (member.status === 'stuck' && member.stuck) return [stuckWords(member.stuck.stuck, now, t), member.stuck.row.item.title].join(' · ');
+  // The reason alone, never cut (it wraps): the owner decides from it. The task it is stuck on is in the tooltip and the dialog.
+  if (member.status === 'stuck' && member.stuck) return stuckWords(member.stuck.stuck, now, t);
   if (row && failure) return [failureText(failure), row.item.title].join(' · ');
   if (row) return row.item.state === 'starting' ? `${t(startingWord(row.item))} · ${row.item.title}` : row.item.title;
   if (member.unread && finished) return t('已交回：{title}', { title: finished.title });
@@ -98,8 +99,12 @@ function memberTitle(member: Member, info: SeatsInfo | null, labels: boolean) {
     : seat ? [modelLabel(info?.catalog ?? [], seat.model), seat.effort, fastWord(seat.fast, t), seat.ultracode && 'Ultracode'] : [];
   const rate = rateValue(row?.call.rate);
   const terminals = labels ? [...new Set(member.active.map(entry => entry.title ?? t('终端 {number}', { number: entry.number })))].join('、') : '';
-  return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t(STATUS_WORDS[member.status]), terminals].filter(Boolean).join('\n');
+  return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t(STATUS_WORDS[member.status]), stuckTask(member), terminals]
+    .filter(Boolean).join('\n');
 }
+
+// "卡在：task" for a stuck member, the part of its line the card leaves to the tooltip and its label.
+const stuckTask = (member: Member) => member.status === 'stuck' && member.stuck ? t('卡在：{title}', { title: member.stuck.row.item.title }) : null;
 
 type Actions = {
   mention: (member: Member, action: 'add' | 'toggle') => void; menu: (member: Member, event: MouseEvent | KeyboardEvent) => void;
@@ -124,7 +129,7 @@ function MemberCard({ member, info, now, labels, act, projectId }: {
   const preview = memberPreview(member, info, now), word = t(STATUS_WORDS[member.status]);
   return <Card avatar={memberAvatar(member, info)} status={member.status} unread={member.unread} name={member.name} count={member.active.length} temporary={member.temporary}
     indicator={indicatorOf(memberIndicator(member, now), now)} preview={preview} title={memberTitle(member, info, labels)}
-    label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), preview].filter(Boolean).join('，')}
+    label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), preview, stuckTask(member)].filter(Boolean).join('，')}
     popup onOpen={onOpen} onMenu={event => act.menu(member, event)} actions={!member.temporary && <MentionButton member={member} act={act} />}>
     {member.active.filter(row => noticeShown(row.terminalId, row.item, now)).map(row =>
       <div key={row.item.id} className="team-member-notice">{lateNotice(row.terminalId, row.item.id, now, row.item.title)}</div>)}

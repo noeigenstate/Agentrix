@@ -322,6 +322,7 @@ function workerRules(rules) {
 }
 
 const claudeWorker = Object.freeze({
+  roomImages: true,
   command: claudeCommand, policy: claudePolicy, validate: claudeOptions, ...workerOutput(claudeRecord),
   resultServer: roleResultConfig,
   roleArgs: readOnly => ['--permission', claudePermission(readOnly)],
@@ -339,6 +340,7 @@ const claudeWorker = Object.freeze({
   }),
 });
 const codexWorker = Object.freeze({
+  roomImages: true,
   command: () => 'native', leadMode: () => 'codex', allowFastDowngrade: true,
   validate: options => { if (options.permission) throw new Error('--permission is only for Claude'); },
   ...workerOutput(codexRecord), roleArgs: readOnlyArgs,
@@ -350,6 +352,7 @@ const codexWorker = Object.freeze({
 });
 
 const agyWorker = Object.freeze({
+  roomImages: true,
   command: () => 'broker', leadMode: structured => structured ? 'native-independent' : null, brokerMethod: 'agy-acp.run', observedRouting: true, recoversDeniedTurn: true,
   sshRuntime: true,
   resultServer: agyBrokerRequired, cliEnvironment: agyBrokerRequired,

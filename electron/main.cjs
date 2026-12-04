@@ -199,7 +199,7 @@ const { findProject, folderOf, publicState: readPublicState, reorderTerminals, d
   get localShell() { return localShell; }, get dispatchedOnly() { return dispatchedOnly; }, get disposeTerminal() { return disposeTerminal; },
 });
 const previewResources = new PreviewResources({ remote: project => remoteFor(project.id), getProjects: () => store?.projects || [] });
-const { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom } = createImageTools({ nativeImage, BrowserWindow, previewResources });
+const { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom, roomPreview } = createImageTools({ nativeImage, BrowserWindow, previewResources });
 const { generatedPreview, projectImageCandidates } = createProjectPreviews({
   isGeneratedImage, fs, path, previewResources, listProjectImageCandidates, PROJECT_IMAGE_LIMITS, projectSvgForTheme, thumbnailProjectImage,
 });
@@ -442,6 +442,7 @@ host.memberPresence = (info, projectId, terminalId) => {
   return decorated;
 };
 const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, memberPresence: host.memberPresence, send, report,
+  previewImage: src => roomPreview(window.webContents, src),
   intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t });
 host.roomHost = roomHost;
 // The agent chosen on a new project's card, typed at its terminal's first prompt (see agent:launch).

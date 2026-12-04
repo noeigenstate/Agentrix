@@ -24,6 +24,21 @@ const { workerToolEnvironment } = require('../electron/features/claude-runtime/d
 const { harness, opening, textBlock, finish, stream, toolThenDone, thinkingThenText } = require('./fixtures/claude-real.cjs');
 const { observeShellChild, windowsTreeStopError } = require('./fixtures/shell-child.cjs');
 
+test('Claude Code expands a terminal role local image mention into a provider image block', { skip, timeout: 60000 }, async t => {
+  const blocks = [];
+  const f = await harness(t, data => {
+    blocks.push(...data.messages.flatMap(message => Array.isArray(message.content) ? message.content : []));
+    return [opening(data), ...textBlock(0, 'OK'), ...finish('end_turn')];
+  });
+  const folder = path.join(path.dirname(f.cwd), 'worker pictures'), file = path.join(folder, 'image.png');
+  fs.mkdirSync(folder, { mode: 0o700 });
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  fs.writeFileSync(file, Buffer.from(png, 'base64'), { mode: 0o600 });
+  await promisify(execFile)(cli, ['-p', '--add-dir', folder, '--permission-mode', 'dontAsk', '--tools', 'Read',
+    '--allowedTools', 'Read', '--', `@"${file}" Inspect this picture.`], { cwd: f.cwd, env: f.env, windowsHide: true, timeout: 45000 });
+  assert.ok(blocks.some(block => block.type === 'image' && block.source?.type === 'base64' && block.source.data));
+});
+
 test('SDK requests retain the default CLI entrypoint even with an inherited owner marker', { skip, timeout: 60000 }, async t => {
   const requests = [], f = await harness(t, data => { requests.push(data); return [opening(data), ...textBlock(0, 'DEFAULT ENTRYPOINT'), ...finish('end_turn')]; });
   f.env.CLAUDE_CODE_ENTRYPOINT = 'agentrix-sdk';

@@ -243,13 +243,13 @@ test('the list draws each member with its model’s mark and name, one status do
     files: [FILES[0]], items: [{ kind: 'member', member: TEAM[0], lead: true }, { kind: 'member', member: TEAM[1], lead: false }, { kind: 'member', member: TEAM[2], lead: false },
       { kind: 'file', file: FILES[0] }] });
   const html = renderToStaticMarkup(React.createElement(MentionPalette, { mentions: mentions() }));
-  const options = [...html.matchAll(/<div id="list-\d"[^>]*class="([^"]+)"[^>]*>(.*?)<\/div>/g)].map(([, kind, body]) => [kind.split(' ')[1], body.replace(/<b>|<\/b>/g, '')]);
+  const options = [...html.matchAll(/<div id="list-\d"[^>]*class="([^"]+)"[^>]*>(.*?)<\/div>(?=<div id="list-|<\/div>$)/g)].map(([, kind, body]) => [kind.split(' ')[1], body.replace(/<b>|<\/b>/g, '')]);
   assert.deepEqual(options.map(([kind]) => kind), ['reading-member', 'reading-member', 'reading-member', 'reading-file']);
-  const mark = (agent, model, word) => `<span class="reading-member-mark" role="img" aria-label="${word}" title="${word}"><i class="mark-${agent}" data-model="${model}"></i>`;
-  assert.ok(options[1][1].startsWith(`${mark('claude', 'claude-opus-5-5', '干活中')}<i class="reading-member-dot"></i></span><span>后端</span>`), options[1][1]);
-  assert.ok(options[2][1].startsWith(`${mark('codex', 'gpt-6.1-sol', '在线')}<i class="reading-member-dot"></i></span><span>前端</span>`), 'a member that does not run is online: one green dot');
-  assert.match(html, new RegExp('aria-selected="true"[^>]*class="reading-command reading-member is-working"><span class="reading-member-mark"[^>]*>'
-    + '<i class="mark-claude"[^>]*></i><i class="reading-member-dot"></i></span><span>后端'));
+  const mark = (agent, model, word) => `<div class="reading-member-mark" role="img" aria-label="${word}" title="${word}"><i class="mark-${agent}" data-model="${model}"></i>`;
+  assert.ok(options[1][1].startsWith(`${mark('claude', 'claude-opus-5-5', '干活中')}<i class="reading-member-dot"></i></div><span>后端</span>`), options[1][1]);
+  assert.ok(options[2][1].startsWith(`${mark('codex', 'gpt-6.1-sol', '在线')}<i class="reading-member-dot"></i></div><span>前端</span>`), 'a member that does not run is online: one green dot');
+  assert.match(html, new RegExp('aria-selected="true"[^>]*class="reading-command reading-member is-working"><div class="reading-member-mark"[^>]*>'
+    + '<i class="mark-claude"[^>]*></i><i class="reading-member-dot"></i></div><span>后端'));
   assert.doesNotMatch(html, /role="status"/, 'a team’s list says nothing about files');
   const files = extra => renderToStaticMarkup(React.createElement(MentionPalette, { mentions: { ...mentions(), items: [], files: [], searchesFiles: true, ...extra } }));
   assert.match(files({ loading: true }), /<span>正在搜索文件…<\/span>/); assert.match(files({}), /<span>没有匹配的文件<\/span>/);
@@ -355,7 +355,7 @@ test('the @ list shows the member list’s one mark at each member’s logo: wai
     member('d', '丁', { presence: offline }), member('e', '戊', { presence: { state: 'online' } })];
   const items = team.map(entry => ({ kind: 'member', member: entry, lead: false }));
   const html = renderToStaticMarkup(React.createElement(MentionPalette, { mentions: { open: true, items, files: [], selection: 0, listId: 'l', optionId: index => `l-${index}`, complete() {} } }));
-  const rows = [...html.matchAll(/class="reading-command reading-member is-(\w+)"><span class="reading-member-mark" role="img" aria-label="([^"]+)"[^>]*><i class="mark-claude"><\/i>(<[^>]+>)/g)]
+  const rows = [...html.matchAll(/class="reading-command reading-member is-(\w+)"><div class="reading-member-mark" role="img" aria-label="([^"]+)"[^>]*><i class="mark-claude"><\/i>(<[^>]+>)/g)]
     .map(([, mark, word, corner]) => [mark, word, corner]);
   assert.deepEqual(rows, [['awaiting', '等你确认', '<i class="reading-member-dot">'], ['stuck', '卡住了', '<i class="reading-member-dot">'],
     ['working', '干活中', '<i class="reading-member-dot">'], ['offline', '离线 · 远程电脑连不上', '<svg data-icon="Clock">'], ['online', '在线', '<i class="reading-member-dot">']]);
@@ -364,4 +364,28 @@ test('the @ list shows the member list’s one mark at each member’s logo: wai
   assert.deepEqual(['working', 'awaiting', 'stuck'].map(dot), ['var(--running)', 'var(--warning)', 'var(--danger)']);
   assertRule(css, '.reading-member-dot', { background: 'var(--success)' });
   assertRule(css, '.reading-member.is-offline .reading-member-mark > :first-child', { opacity: '.45' });
+});
+
+test('an @ row keeps the logo left with its whole mark at the corner and the name right after it: no label rule reaches the mark', () => {
+  const harness = hookHarness('src/features/reading/MentionPalette.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => ({ className }) => React.createElement('svg', { className }) }), './i18n': { t: fill },
+    './Timeline': { AgentMark: () => React.createElement('svg', { 'data-mark': '' }) }, './mention-tokens': tokens,
+  });
+  const { MentionPalette } = harness.load('src/features/reading/MentionPalette.tsx');
+  const items = [member('a', '甲'), member('b', '乙', { presence: { state: 'offline', reason: 'ssh' } })].map(entry => ({ kind: 'member', member: entry, lead: false }));
+  const html = renderToStaticMarkup(React.createElement(MentionPalette, { mentions: { open: true, items, files: [], selection: 0, listId: 'l', optionId: index => `l-${index}`, complete() {} } }));
+  // Each row: the mark holding the logo and its one corner mark, then the name; nothing else, so nothing sits between them.
+  const rows = [...html.matchAll(/class="reading-command reading-member is-\w+"><(\w+) class="reading-member-mark"[^>]*><svg data-mark=""><\/svg><(i|svg) class="reading-member-(dot|clock)"><\/\2><\/\1><span>([^<]+)<\/span><\/div>/g)];
+  assert.deepEqual(rows.map(([, , , corner, name]) => [corner, name]), [['dot', '甲'], ['clock', '乙']]);
+  const shared = readCss('src/features/reading/reading.css'), css = readCss('src/features/reading/room-mentions.css');
+  // The list's label rule grows and clips each span child; the mark must not be one, or it fills the row, pushes the name right and cuts its dot.
+  assertRule(shared, '.reading-command > span', { flex: '1', overflow: 'hidden' });
+  assert.notEqual(rows[0][1], 'span', 'the mark is not a span the label rule reaches');
+  assertRule(css, '.reading-member-mark', { position: 'relative', flex: 'none' });
+  assert.equal(css.rule('.reading-member-mark')?.overflow, undefined, 'the mark never clips its corner');
+  assertRule(css, '.reading-member-dot', { position: 'absolute' });
+  assertRule(css, '.reading-member-mark > svg.reading-member-clock', { position: 'absolute' });
+  const pushers = [...shared.declarations, ...css.declarations].filter(({ selector, property, value }) =>
+    /\.reading-(member|command)(?![\w-])/.test(selector) && /^margin(-left|-inline-start)?$/.test(property) && /auto/.test(value));
+  assert.deepEqual(pushers.map(({ selector }) => selector), [], 'no auto margin pushes a row part to the right');
 });

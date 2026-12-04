@@ -10,6 +10,7 @@ const { run, argumentsOf, openDispatchMemory } = require('../integration/dispatc
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
 const { createInterventions } = require('../electron/features/agents/interventions.cjs');
+const { createRoomSend } = require('../electron/app/room-send.cjs');
 const { createEventServer } = require('../electron/events.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { createRunFacts } = require('../electron/app/run-facts.cjs');
@@ -34,7 +35,10 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       if (['thread/resume','turn/start','turn/steer','turn/interrupt'].includes(request.method) && !p.threadId) return rpc({id:request.id,error:{code:-32600,message:'Invalid request: missing field \`threadId\`'}});
       fs.appendFileSync(path.join(fixture.root, 'rpc-methods'), request.method + '\\n');
       if (request.method === 'turn/start') {turnRequest=request; resolve(p.input.map(x=>x.text||'').join('\\n'));return;}
-      if (request.method === 'turn/steer') return rpc({id:request.id,error:{code:-32602,message:'Turn ended'}});
+      if (request.method === 'turn/steer') {
+        fs.writeFileSync(path.join(fixture.root, 'steer.json'), JSON.stringify(p.input));
+        return rpc({id:request.id,error:{code:-32602,message:'Turn ended'}});
+      }
       if (request.method === 'turn/interrupt') rpc({method:'turn/completed',params:{threadId:fixture.session,turn:{id:'fixture-turn',status:'interrupted'}}});
       let result={};
       if(request.method==='initialize')result={userAgent:'codex/0.166.0'};
@@ -52,7 +56,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const countFile = path.join(fixture.root, 'count');
   const round = (fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, 'utf8')) : 0) + 1;
   fs.writeFileSync(countFile, String(round));
-  fs.appendFileSync(path.join(fixture.root, 'captures'), JSON.stringify({ round, args: process.argv.slice(2), brief, pid: process.pid, threadRequest }) + '\\n');
+  fs.appendFileSync(path.join(fixture.root, 'captures'), JSON.stringify({ round, args: process.argv.slice(2), brief, pid: process.pid, threadRequest,
+    input: turnRequest?.params.input }) + '\\n');
   const id = round > 1 && fixture.badSession ? fixture.otherSession : fixture.session;
   if (fixture.agent === 'codex') {
     const directory = path.join(process.env.CODEX_HOME, 'sessions/2026/01/01'); fs.mkdirSync(directory, {recursive:true});
@@ -143,6 +148,24 @@ async function fixture(t, { agent = 'codex', descendant = false, badSession = fa
   const captures = () => fs.existsSync(path.join(root, 'captures')) ? fs.readFileSync(path.join(root, 'captures'), 'utf8').trim().split('\n').map(JSON.parse) : [];
   return { root, repo, team, id, api, facts, target, notifications, result, events, children, completedAtExit, release, captures, stdout: () => stdout, out, session };
 }
+
+test('a running Codex role takes the room image in steer and retains it when the turn has just ended', async t => {
+  const f = await fixture(t);
+  const role = { id: 'review', agent: 'codex' }, image = 'data:image/png;base64,AQID';
+  const api = createRoomSend({ scope: () => ({ project: { id: 'p' }, roles: [role],
+    runs: [{ id: f.id, seat: role.id, agent: role.agent, state: 'running' }] }), record: () => true, intervene: f.api.interveneRoom });
+  await api.send('p', 'terminal', { text: '检查截图', targets: [{ seat: role.id }], images: [image] });
+  const capture = path.join(f.root, 'steer.json');
+  await until(() => fs.existsSync(capture));
+  const steer = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.match(steer[0].text, /检查截图/);
+  assert.deepEqual(steer.slice(1), [{ type: 'image', url: image }]);
+  f.release(1);
+  await until(() => f.captures().length === 2);
+  assert.deepEqual(f.captures()[1].input.slice(1), steer.slice(1));
+  f.release(2);
+  assert.equal(await f.result, 0);
+});
 
 test('default send leaves the child running and joins ordered messages in same-session resumes', async t => {
   for (const agent of ['codex', 'claude']) {

@@ -260,6 +260,18 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    ("stream did not contain valid UTF-8"), so no installer was built and no desktop suite ran. Before committing a
    release, decode every `git ls-files` text file with `new TextDecoder('utf-8', { fatal: true })` and run
    `npx vite build` with an output folder outside the checkout.
+35. **Merged work from several roles: the whole unit suite once, locally, before the commit.** Each role runs only
+   the tests of its own change, so their combined result is untested. 1.6.12-beta.3 failed its first remote run on
+   one guard and 1.6.12-beta.4 on 15 unit tests, and a local full run then found 10 more; each cost a 30–40 minute
+   remote round. When a release carries the work of more than one role run, hand a role this one job before
+   committing: `node scripts/ci-preflight.mjs local --only "npm test"` (the unit suite as CI runs it, no GUI, no
+   clipboard suites), then fix every failure at its cause and rerun only the failed files. This is the one case
+   where the whole unit suite runs locally; a single role's change still runs only its own tests.
+36. **Changed UI is looked at in a real window before the commit.** 1.6.12-beta.4 shipped a mention list whose
+   names were pushed to the far edge and whose status dot was clipped; the tests checked text and colour only.
+   Follow `skills/ui-acceptance` for every view the release changed: isolated data folder, one app at a time,
+   screenshots plus layout checks, in dark and light and at 1024×768. A release report names the views that were
+   looked at; a view that was not looked at is listed as not verified.
 34. **Push protection rejects token-shaped test fixtures.** GitHub refused a push for a fixture string shaped like a
    real provider token. Assemble such a fixture at run time (join its prefix and body) so no token-shaped literal is
    in the repository; never use the unblock link for it.

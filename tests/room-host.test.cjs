@@ -39,7 +39,7 @@ test('a run with no known role keeps the dispatch as before, and a run the owner
   assert.equal(dispatches().length, 1);
 });
 
-function hostFixture(t) {
+function hostFixture(t, intervene) {
   const base = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(base, { recursive: true });
   const root = fs.mkdtempSync(path.join(base, 'room-stop-'));
@@ -59,8 +59,8 @@ function hostFixture(t) {
   const context = () => ({ project, cwd, terminalId, segmentId: 'segment', segmentIds: ['segment'], session, lead });
   const makeHost = (mem = memory) => {
     const pushed = [];
-    const host = createRoomHost({ history: { context }, memory: mem, report: assert.fail,
-      routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: {} }) }),
+    const host = createRoomHost({ history: { context }, memory: mem, intervene, report: assert.fail,
+      routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: { backend: { model: 'sonnet' } } }) }),
       send: (channel, packet) => channel === 'room:entries' && pushed.push(...packet.entries) });
     return { host, pushed };
   };
@@ -68,6 +68,31 @@ function hostFixture(t) {
     getSession: () => session, readRoomRecords: (proj, filter, dir) => mem.openProjectMemory(proj, 'room-records', filter, dir) });
   return { cwd, project, terminalId, session, memory, openMemory, makeHost, history: makeHistory(), makeHistory };
 }
+
+test('plain-text room messages reopen with the original text and each target’s delivery status and failure reason', async t => {
+  let receipt = { status: 'delivered' };
+  const f = hostFixture(t, async () => receipt);
+  f.session.calls.calls.set('run-b', { dispatch: true, key: 'run-b', seat: 'backend', sourceAgent: 'claude', model: 'sonnet', startedAt: 100 });
+  const { host } = f.makeHost();
+  const text = '请复查\n保留第二行。', target = { seat: 'backend' };
+  const send = targets => host.send(f.project.id, f.terminalId, { text, targets });
+  const delivered = await send([target]);
+  const mixed = await send([target, { seat: 'retired' }]);
+  receipt = { status: 'rejected', reason: '角色已离线。' };
+  const failed = await send([target]);
+  assert.deepEqual(delivered.deliveries.map(item => item.status), ['delivered']);
+  assert.deepEqual(mixed.deliveries.map(item => item.status), ['delivered', 'failed']);
+  assert.deepEqual(failed.deliveries, [{ target, runId: 'run-b', status: 'failed', reason: receipt.reason }]);
+
+  const reopened = f.makeHost(f.openMemory()).host;
+  const entries = await reopened.entries(f.project.id, f.terminalId);
+  for (const result of [delivered, mixed, failed]) {
+    const entry = entries.find(item => item.id === result.messageId);
+    assert.deepEqual(entry.blocks, [{ kind: 'text', text }]);
+    assert.deepEqual(entry.deliveries, result.deliveries);
+    assert.equal(entry.delivery, result === failed ? 'failed' : undefined);
+  }
+});
 
 test('room host records owner/lead/unattributed stops, marks process loss as failed, and backfills next across live and reopened history', async t => {
   const f = hostFixture(t);

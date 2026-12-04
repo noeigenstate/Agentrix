@@ -52,7 +52,10 @@ test('a worker loads normal setting sources while blocking failed policy hooks',
   const { runtime, spec, fake } = setup(t, { auto: false });
   const session = runtime.create({ ...spec, owner: 'dispatch', readOnly: false, allow: ['**'] }, () => {}); t.after(() => session.close());
   await session.start();
-  await session.send({ clientMessageId: randomUUID(), text: 'worker' });
+  await session.send({ clientMessageId: randomUUID(), text: 'worker', images: ['data:image/png;base64,AQID'] });
+  await until(() => fake.inputs.length === 1);
+  assert.deepEqual(fake.inputs[0].message.content, [{ type: 'text', text: 'worker' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } }]);
   assert.deepEqual(fake.calls[0].options.settingSources, ['user', 'project', 'local']);
   assert.equal(fake.calls[0].options.hooks.PreToolUse[0].onFailure, 'block');
   assert.ok(fake.calls[0].options.disallowedTools.includes('EnterPlanMode'));

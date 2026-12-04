@@ -97,6 +97,19 @@ test('running and newly launched roles receive the validated room attachments', 
   await assert.rejects(api.send('project', 'pane', { text: '', images: ['C:/outside.png'], targets: [{ seat: 'docs' }] }));
 });
 
+test('image refusal keeps the owner text and picture, and SSH explains why role images cannot be sent', async () => {
+  const payload = { text: '保留原文', images: ['data:image/png;base64,AQID'], targets: [{ seat: 'docs' }] };
+  const room = { project: { id: 'p' }, roles, runs: [{ id: runId, seat: 'docs', state: 'running', agent: 'unregistered' }] };
+  const api = setup([], { scope: () => room });
+  const { deliveries } = await api.send('p', 'pane', payload);
+  assert.match(deliveries[0].reason, /这个角色收不了图片.*工具/);
+  assert.deepEqual(api.stored[0].blocks[0], { kind: 'text', text: payload.text });
+  assert.equal(api.stored[0].blocks[1].items[0].src, payload.images[0]);
+  assert.equal(api.sent.length, 0);
+  room.project.kind = 'ssh';
+  await assert.rejects(api.send('p', 'pane', payload), /这个角色收不了图片.*远程项目/);
+});
+
 test('resumes a finished role and falls back to a new read-only run only on explicit resume failure', async () => {
   let attempts = 0;
   const options = [];
@@ -183,17 +196,19 @@ test('room launches and resumes pass read-only arguments and an empty write scop
   const parsed = [];
   t.mock.method(dispatch, 'startDetached', async (argv, { env, store, roleArtifacts, beforeLaunch, onEvent }) => {
     const options = dispatch.argumentsOf(argv, env), id = randomUUID();
-    parsed.push({ agent: options.agent, readOnly: options.readOnly, allow: options.allow, resume: options.resume });
+    const images = await require('../electron/features/agents/dispatch-memory.cjs').roomImages(roleArtifacts.folder);
+    parsed.push({ agent: options.agent, readOnly: options.readOnly, allow: options.allow, resume: options.resume, images });
     store.create({ id, argv, cwd, out: options.out, createdAt: Date.now(), roleArtifacts });
     await beforeLaunch();
     onEvent({ id, type: 'dispatch.started' });
   });
   for (const role of roles.slice(1)) {
     for (const session of [undefined, 'previous-session']) {
-      const result = await launch(room, role, { messageId: randomUUID(), text: '请复查',
+      const images = ['data:image/png;base64,AQID'];
+      const result = await launch(room, role, { messageId: randomUUID(), text: '请复查', images,
         previous: session && { agent: role.agent, cwd, session, readOnly: false, allow: ['src/**'] } });
       assert.match(result.runId ?? '', /^[\da-f-]{36}$/, result.reason);
-      assert.deepEqual(parsed.at(-1), { agent: role.agent, readOnly: true, allow: [], resume: session });
+      assert.deepEqual(parsed.at(-1), { agent: role.agent, readOnly: true, allow: [], resume: session, images });
     }
   }
 });

@@ -188,7 +188,8 @@ class AgySession {
         : await fs.realpath(this.profile).catch(error => { if (local.profile) throw error; return this.profile; });
       this.checkOpen();
       if (resumed) this.reserve(physicalProfile, spec.providerSessionId);
-      await initialize(this.connection, this.clientVersion);
+      const initialized = await initialize(this.connection, this.clientVersion);
+      this.imagePrompts = initialized.agentCapabilities?.promptCapabilities?.image === true;
       this.checkOpen();
       const session = await this.openProtocolSession(spec, resumed);
       this.checkOpen();
@@ -329,6 +330,9 @@ class AgySession {
   start(override) { return this.begin(false, override); }
   resume(override) { return this.begin(true, override); }
   send(input) {
+    if (this.spec.owner === 'dispatch' && input?.images?.length && !this.imagePrompts) {
+      return Promise.resolve({ clientMessageId: input.clientMessageId, status: 'rejected', reason: '这个角色收不了图片：当前 Antigravity 会话没有提供图片输入。' });
+    }
     const available = !this.closing && (!this.configuring || this.routingChanges.length > 0) && ['idle', 'running', 'waiting'].includes(this.state);
     return this.turns.send(input, available);
   }

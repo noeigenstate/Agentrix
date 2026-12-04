@@ -605,7 +605,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "5a0628c6f50cc180bc928db79d5daa809fc7e562617a00d6963372c86fd702d6",
+      "digest": "ff31d94edd543208d2d8850124280e445e7b7e0fdb51b9f21f5031747f725082",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -619,7 +619,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "39aaf567ea52d135322dd28ee8da651cbab9cfc02c6cb8932f8e5d7225697659",
+      "digest": "74d0414c4e4a05c0793b6348c9c0f31eb6acbc297a495a4b211cec4c58952363",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -725,7 +725,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "0cbceece8152c1fb0a95e420c25694cb4239e4aaac5bf0e4395398d9851704a2",
+      "digest": "94a6bc252a8c9590e41467d072e0f5b2d5c3fd38a815a002bfc3d963ce607f39",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -814,7 +814,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "electron/features/worker-terminals/worker-terminals.cjs": {
-      "digest": "8793447d037e8cadb22e4f8c67c43f13d1f7cf9d20d1c8f39d26eea39b050df1",
+      "digest": "e1d9437a50b03d1b34961ba2f88ac71aede2dc816ef77ae051ad4c0968ea85ff",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

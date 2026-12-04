@@ -5,11 +5,26 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { createInstall } = require('../electron/features/agy-acp/adapter.cjs');
+const { createConnection, initialize } = require('../electron/features/agy-acp/session.cjs');
 const { createRoleArtifacts, readRoleResultFile, roleResultServer } = require('../integration/role-artifacts.cjs');
 const { temporary, session, projectExtensions } = require('./helpers/agy-runtime.cjs');
 
 const AUTH = 'agy_auth_required';
 const realAgy = { skip: !process.env.AGENTRIX_REAL_AGY && 'set AGENTRIX_REAL_AGY to use the installed CLI', timeout: 120000 };
+
+test('installed agy reports whether this role connection accepts image prompts', realAgy, async t => {
+  const install = await createInstall().locate();
+  if (!install.installed) return t.skip('agy is not installed');
+  const cwd = await temporary(t);
+  const connect = createConnection({ resolveExecutable: () => install.file, silenceMs: 15000 });
+  const peer = await connect({ cwd, profile: path.join(cwd, 'role'), env: { ...process.env, HOME: cwd, USERPROFILE: cwd,
+    APPDATA: cwd, LOCALAPPDATA: cwd, XDG_CONFIG_HOME: cwd, XDG_CACHE_HOME: cwd } });
+  try {
+    const result = await initialize(peer);
+    t.diagnostic(`agy ${install.version} image prompts: ${result.agentCapabilities?.promptCapabilities?.image === true}`);
+    assert.equal(result.protocolVersion, 1);
+  } finally { await peer.close(); }
+});
 
 async function turn(runtime, events, text) {
   const done = events.wait(event => event.type === 'turn.completed');

@@ -37,6 +37,22 @@ async function sendTurn(runtime, events, text, id) {
   return completion;
 }
 
+test('a role sends ACP image blocks only when the connected tool offers image prompts', async t => {
+  const input = { clientMessageId: 'room-picture', text: '保留原文', images: ['data:image/png;base64,AQID'] };
+  const accepting = await fake(t, { owner: 'dispatch' });
+  await accepting.runtime.start();
+  const completed = accepting.events.wait(event => event.type === 'turn.completed');
+  await accepting.runtime.send(input); await completed;
+  const sent = accepting.wire().find(row => row.method === 'session/prompt');
+  assert.deepEqual(sent.params.prompt, [{ type: 'text', text: input.text }, { type: 'image', mimeType: 'image/png', data: 'AQID' }]);
+  const textOnly = await fake(t, { owner: 'dispatch' }, 'text-only');
+  await textOnly.runtime.start();
+  const result = await textOnly.runtime.send(input);
+  assert.equal(result.status, 'rejected');
+  assert.match(result.reason, /这个角色收不了图片.*Antigravity/);
+  assert.ok(!textOnly.wire().some(row => row.method === 'session/prompt'));
+});
+
 test('finds agy on PATH and in its platform installation directory', async t => {
   const root = await temporary(t), pathFolder = path.join(root, 'path');
   const windows = process.platform === 'win32', name = windows ? 'agy.exe' : 'agy';

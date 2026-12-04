@@ -31,6 +31,8 @@
 /* A fresh reply the owner has not opened: no second dot; its time and line read in the strong text colour (a failure's line stays red). */
 .team-member.is-unread :is(.team-member-indicator, .team-member-preview) { color: var(--text-1); font-weight: 600; }
 .team-member:is(.is-failed, .is-stuck) .team-member-preview { color: var(--danger); }
+/* A stuck member's line is its reason alone, which the owner acts on: it wraps instead of being cut. */
+.team-member.is-stuck .team-member-preview { white-space: normal; }
 
 /* The stuck dialog (StuckDialog.tsx), on the shared dialog card: what it is stuck on, then 再等等 left and the two ends right. */
 .settings-dialog.stuck-dialog { width: min(440px, calc(100vw - 32px)); }

@@ -190,7 +190,8 @@ test('the project record marks an undelivered owner message and a retry has only
   const host = createRoomHost({ history: { context }, memory, send() {}, report: assert.fail,
     routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: { review: { model: 'sonnet' } } }) }),
     intervene: async () => ({ status: released ? 'delivered' : 'rejected' }) });
-  const send = () => host.send(project.id, terminalId, { text: '请复查', targets: [{ seat: 'review' }] });
+  const images = ['data:image/png;base64,AQID'];
+  const send = () => host.send(project.id, terminalId, { text: '请复查', images, targets: [{ seat: 'review' }] });
   const first = await send();
   assert.equal(first.deliveries[0].status, 'failed');
   assert.equal(host.claimNote(project.id, terminalId), null);
@@ -201,8 +202,13 @@ test('the project record marks an undelivered owner message and a retry has only
   const entries = new Map(rows.map(({ entry }) => [entry.id, entry]));
   assert.equal(entries.size, 2);
   assert.equal(entries.get(first.messageId).delivery, 'failed');
-  assert.equal(entries.get(first.messageId).blocks[0].text, '未送达\n请复查');
+  assert.equal(entries.get(first.messageId).blocks[0].text, '请复查');
   assert.equal(entries.get(retry.messageId).blocks[0].text, '请复查');
+  for (const result of [first, retry]) {
+    const entry = entries.get(result.messageId);
+    assert.deepEqual(entry.blocks[1].items, [{ status: 'ready', src: images[0] }]);
+    assert.deepEqual(entry.deliveries, result.deliveries);
+  }
   // Sent to the lead as well: the lead read it itself, so no note of it waits for the lead's next input, and the record says so.
   host.claimNote(project.id, terminalId);
   const both = await host.send(project.id, terminalId, { text: '目前还有遗留问题吗', targets: [{ seat: 'review' }], withLead: true });

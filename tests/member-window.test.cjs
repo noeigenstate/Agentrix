@@ -10,7 +10,8 @@ const { progressOf } = require('../electron/features/run-steps/run-steps.mjs');
 
 // The member window, rendered without Electron or a DOM: a small renderer walks the element tree, keeps each component's hooks by its place in
 // the tree, runs effects when their dependencies change and draws again until nothing changes. Hosts are plain objects; an element with a ref
-// gets a stand-in node that keeps its scroll position between draws. The bridge is a stand-in that records every read.
+// gets a stand-in node that keeps its scroll position between draws and, like a dialog, opens and closes. The bridge is a stand-in that records
+// every read.
 const REACT_LAZY = Symbol.for('react.lazy');
 function renderer() {
   const instances = new Map(), nodes = new Map(), pending = [];
@@ -62,7 +63,10 @@ function renderer() {
     if (typeof type !== 'string') return expand(props.children, where);
     const key = `${where}/${type}`, host = { type, props, children: [expand(props.children, key)].flat(Infinity).filter(child => child != null) };
     if (props.ref) {
-      if (!nodes.has(key)) nodes.set(key, { scrollTop: 0, scrollHeight: 1000, clientHeight: 300, querySelector: () => null, querySelectorAll: () => [] });
+      if (!nodes.has(key)) {
+        nodes.set(key, { scrollTop: 0, scrollHeight: 1000, clientHeight: 300, querySelector: () => null, querySelectorAll: () => [],
+          open: false, showModal() { this.open = true; }, close() { this.open = false; } });
+      }
       props.ref.current = nodes.get(key);
     }
     return host;
@@ -489,10 +493,17 @@ test('a stuck member has one red dot and its reason on the card and in the windo
   const item = () => win.ui.find(node => node.type === 'li' && String(node.props.title).startsWith('前端'));
   assert.ok(classes(item()).includes('is-stuck'));
   assert.equal(win.ui.all().filter(node => classes(node).includes('team-member-dot')).length, 4, 'one dot per card: the Orchestrator and three members');
-  assert.equal(win.ui.text(win.ui.byClass('team-member-preview').find(node => win.ui.text(node).endsWith('Task s'))), '已 12 分钟没有动静 · Task s');
+  const line = win.ui.all(item()).find(node => classes(node).includes('team-member-preview'));
+  assert.equal(win.ui.text(line), '已 12 分钟没有动静', 'the card says the reason alone');
+  assert.match(item().props.title, /\n卡在：Task s/, 'the task is in the tooltip');
   const card = () => win.ui.find(node => String(node.props['aria-label'] ?? '').startsWith('前端，'));
-  assert.match(card().props['aria-label'], /卡住了/);
-  const press = async () => { card().props.onClick({ currentTarget: { focus: () => { focused++; } } }); await win.redraw(); };
+  assert.match(card().props['aria-label'], /卡住了，已 12 分钟没有动静，卡在：Task s/);
+  // As in a window: while the modal dialog is open the card is inert, so focusing it does nothing.
+  let modal = null;
+  const press = async () => {
+    card().props.onClick({ currentTarget: { focus: () => { if (!modal?.open) focused++; } } }); await win.redraw();
+    modal = dialog()?.props.ref.current ?? null;
+  };
   const dialog = () => win.ui.find(node => node.type === 'dialog');
   const button = word => win.ui.all().find(node => node.type === 'button' && win.ui.text(node) === word);
   await press();
@@ -504,6 +515,14 @@ test('a stuck member has one red dot and its reason on the card and in the windo
   button('结束并让它接着做').props.onClick(); await win.redraw();
   assert.deepEqual(calls.splice(0), [['resume', 'p', 't1', 's']], 'main owns stopping and resuming the exact run');
   assert.deepEqual([dialog(), focused], [undefined, 1], 'the dialog closes and focus goes back to the card');
+  const shutters = { Esc: () => dialog().props.onCancel({ preventDefault() {} }), 关闭: () => win.ui.find(node => node.props['aria-label'] === '关闭').props.onClick() };
+  for (const [how, shut] of Object.entries(shutters)) {
+    await press();
+    assert.equal(modal.open, true, `${how}: the dialog opens modal`);
+    const before = focused;
+    shut(); await win.redraw();
+    assert.deepEqual([dialog(), modal.open, focused - before], [undefined, false, 1], `${how}: the dialog closes before the card takes focus back`);
+  }
 
   await press(); button('结束这次任务').props.onClick(); await win.redraw();
   assert.deepEqual(calls.splice(0), [['stop', 't1', 'dispatch:s']], 'ending the task only stops it');

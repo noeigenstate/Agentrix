@@ -105,10 +105,18 @@ kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; fon
 .explorer-context-menu button > span { margin-left: auto; font-size: 11px; color: var(--text-3); }
 .explorer-context-menu button:disabled { opacity: .4; cursor: default; }
 
-/* Messages: the popup colour, the text in primary ink; the icon says what it is. */
+/* Messages: the popup colour, the text in primary ink; the icon says what it is.
+   Place, one rule for every view: above the chat input, never over it. The conversation area ends where the input area begins (pictures, unsent
+   messages, the quote, the command list, then the box), so the message stands 56px above that edge: clear of everything below it and of the
+   jump-to-latest button (12px up, 36px high). It grows up with the input area and keeps the box's right edge and at most its width. Several
+   conversations on screen: the last one, in the bottom row. No chat input on screen: 56px above the window's bottom, 22px from its right. It never
+   leaves the window. */
+.reading-scroll-area { anchor-name: --conversation-end; }
+.reading-composer { anchor-name: --chat-input; }
 .notice-toast {
-  position: fixed; z-index: 100; right: 22px; bottom: 48px; display: flex; align-items: center; gap: 12px;
-  max-width: 520px; padding: 12px 12px 12px 16px; border: 1px solid var(--border); border-radius: 16px;
+  position: fixed; z-index: 100; display: flex; align-items: center; gap: 12px;
+  right: max(12px, anchor(--chat-input right, 22px)); bottom: clamp(16px, calc(anchor(--conversation-end bottom, 0px) + 56px), calc(100vh - 120px));
+  max-width: min(520px, anchor-size(--chat-input width, 520px), calc(100vw - 24px)); padding: 12px 12px 12px 16px; border: 1px solid var(--border); border-radius: 16px;
   font-size: 12px; color: var(--text-1); background: var(--bg-menu);
 }
 .notice-toast > svg { flex-shrink: 0; color: var(--text-2); }

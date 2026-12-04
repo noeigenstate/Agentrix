@@ -174,7 +174,7 @@ async function confirmRoleStop(run, stillCurrent, readReceipt, { now = Date.now,
   } while (true);
 }
 
-function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, ownerDecision = null }) {
+function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, previewImage, ownerDecision = null }) {
   let decisionObserver = ownerDecision;
   const ownerRuns = new Map(), messages = new Map(), notes = createRoomNotes(history);
   const { feed, read, write, entries, forgetTerminal: forgetStorage } = createRoomStorage(memory, send, notes, () => decisionObserver);
@@ -224,16 +224,14 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       decisionObserver?.clear?.(room.terminalId);
       return true;
     },
-    intervene, authorize, launch, awaitStart: starts.wait, stop, current, translate,
+    intervene, authorize, launch, awaitStart: starts.wait, stop, current, translate, previewImage,
     confirmStop: (run, stillCurrent) => confirmRoleStop(run, stillCurrent, readReceipt),
     async completeTargets(room, entry, deliveries) {
       const delivered = deliveries.filter(item => item.status !== 'failed');
       // A message the lead got as well needs no note of it for the lead's next input: the lead read it, with every mark, itself.
-      if (delivered.length) return entry.withLead ? undefined : notes.delivered(room, entry, delivered);
-      const [block, ...blocks] = entry.blocks;
-      const failed = { ...entry, delivery: 'failed', blocks: [{ ...block, text: `未送达\n${block.text}` }, ...blocks] };
-      const supersedesId = roomRecord(room.terminalId, entry).id;
-      if (!await feed.put(room, failed, { supersedesId })) report(new Error('项目记录暂时无法标记消息未送达。'));
+      if (delivered.length && !entry.withLead) notes.delivered(room, entry, delivered);
+      const updated = { ...entry, deliveries, ...(!delivered.length && { delivery: 'failed' }) };
+      if (!await feed.put(room, updated, { supersedesId: roomRecord(room.terminalId, entry).id })) report(new Error('项目记录暂时无法保存送达状态。'));
     },
   });
   const ownerRun = (id, session) => ownerRuns.get(id) ?? ownerRunBinding(session, id);

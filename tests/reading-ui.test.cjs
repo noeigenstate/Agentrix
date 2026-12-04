@@ -2491,7 +2491,8 @@ test('an unconfirmed image receipt advises checking the conversation instead of 
 // Code 2.1.333 did on 2026-12-01 (bare, quoted and several paths; a path pasted with words stays words). attach: 'accept'
 // makes the chips, 'text' keeps the paths as words, 'ignore' shows nothing, 'defer' waits for acceptPaste().
 let imageComposerSequence = 0;
-function imageComposerHarness(t, agent, { decode = file => Promise.resolve(file.preview), remote = false, attach = 'accept', agentVersion, folder } = {}) {
+// modules: more module stand-ins (the @ hook, a reader of the picture itself).
+function imageComposerHarness(t, agent, { decode = file => Promise.resolve(file.preview), remote = false, attach = 'accept', agentVersion, folder, modules = {} } = {}) {
   let text = '', next = 0, heldScreen = null, overriddenRows;
   const attached = [], waiting = [];
   const rows = () => composerRows(agent, 'idle', heldScreen ?? text);
@@ -2499,6 +2500,7 @@ function imageComposerHarness(t, agent, { decode = file => Promise.resolve(file.
   const h = dictationHarness(t, {
     './terminal-screen': { useScreen: frame, readScreen: frame },
     './agent-screen': { parseAgentScreen }, './image-thumbnail': { ...require('../src/shared/image-thumbnail.ts'), thumbnail: decode },
+    ...modules,
   });
   h.props.terminal.agent = agent; h.props.remote = remote;
   const where = folder ?? `${remote ? '/remote' : '/profile/attachments'}/paste-${++imageComposerSequence}`, picturePath = image => `${where}/image-${image}.png`;
@@ -2597,6 +2599,63 @@ for (const agent of ['claude', 'codex']) {
     await h.paste(1); h.press('Enter'); await h.settle();
     assert.deepEqual(h.pasted.map(item => item.text), [h.picturePath(1)]);
     assert.deepEqual(h.received, { text: '[Image #1]', images: [1] }); assert.deepEqual(h.echoed, [{ text: '', images: thumbnails([1]) }]);
+  });
+
+  // @ a role with pictures: main's room takes each picture whole (the file itself, not its thumbnail), and the box lets go of nothing until it answered.
+  const mentionImages = (t, sequence) => {
+    let mention;
+    const h = imageComposerHarness(t, agent, { modules: {
+      './useMentions': { useMentions: options => { mention = options; return { open: false, keys: () => false }; } },
+      './image-thumbnail': { thumbnail: file => Promise.resolve(file.preview), dataUrl: file => file.whole ? Promise.resolve(file.whole) : Promise.reject(new Error('unreadable')) },
+    } });
+    const talks = [], errors = [], person = (seat, name, extra) => ({ seat, name, model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription', ...extra });
+    h.props.onError = message => errors.push(message); h.props.terminal.id = `room-pictures-${sequence}-${agent}`; h.render();
+    const picture = (image, type = 'image/png') => ({ size: 1, type, preview: `data:image/png;base64,${image}`, whole: `data:${type};base64,whole${image}`,
+      arrayBuffer: async () => new Uint8Array([image]).buffer });
+    return Object.assign(h, { talks, errors, picture, lead: person('lead', '总指挥', { lead: true }), backend: person('backend', '后端'),
+      mark(targets) { mention.onTargets(targets); h.render(); }, marks: () => mention.targets.map(target => target.seat) });
+  };
+
+  test(agent + ': @ a role with pictures sends each picture whole; a refusal keeps the words, pictures and mark, a receipt lets go of them', async t => {
+    const h = mentionImages(t, 1), { roomSent } = require('../src/features/reading/room-mentions.ts');
+    let answer = { ok: false, error: '这个角色收不了图片：原图合计超过 1.5 MB。' };
+    window.agentrix.room = { send: async (...args) => { h.talks.push(args); return answer; } };
+    for (const image of [1, 2]) await h.paste(image, h.picture(image, image === 2 ? 'image/jpeg' : 'image/png'));
+    h.mark([h.backend]); h.edit('look at these'); h.press('Enter'); await h.settle();
+    assert.deepEqual(h.talks.map(args => args[2]), [{ text: 'look at these', images: ['data:image/png;base64,whole1', 'data:image/jpeg;base64,whole2'],
+      targets: [{ seat: 'backend' }] }], 'the pictures themselves go in the request');
+    assert.deepEqual([h.node.value, h.marks(), h.previews(), h.errors], ['look at these', ['backend'], thumbnails([1, 2]), ['这个角色收不了图片：原图合计超过 1.5 MB。']],
+      'main’s reason is said as it came, and nothing is lost');
+    assert.deepEqual([h.pasted, h.written], [[], []], 'nothing reaches the lead’s terminal');
+
+    answer = { ok: true, value: { messageId: 'm1', deliveries: [{ target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' }] } };
+    h.press('Enter'); await h.settle();
+    assert.equal(h.talks.length, 2); assert.deepEqual(h.talks[1][2].images, ['data:image/png;base64,whole1', 'data:image/jpeg;base64,whole2']);
+    assert.deepEqual([h.node.value, h.marks(), h.previews()], ['', [], []], 'once main took it the box lets go');
+    assert.deepEqual(roomSent(h.props.terminal.id).map(message => [message.text, message.images.length, message.deliveries.map(item => item.status)]),
+      [['look at these', 2, ['delivered']]], 'the bubble shows the pictures and the receipt');
+  });
+
+  test(agent + ': a picture a role cannot take is said before anything is sent, and the box keeps everything', async t => {
+    const h = mentionImages(t, 2);
+    window.agentrix.room = { send: async (...args) => { h.talks.push(args); return { ok: true, value: { messageId: 'm', deliveries: [] } }; } };
+    await h.paste(1, h.picture(1, 'image/gif'));
+    h.mark([h.backend]); h.edit('a gif'); h.press('Enter'); await h.settle();
+    assert.deepEqual([h.talks, h.node.value, h.marks(), h.previews().length], [[], 'a gif', ['backend'], 1]);
+    assert.match(h.errors[0], /PNG.{1,3}JPEG.{1,4}WebP/);
+  });
+
+  test(agent + ': the lead and a role marked together both get the pictures of the one batch the Enter took', async t => {
+    const h = mentionImages(t, 3);
+    window.agentrix.room = { send: async (...args) => { h.talks.push(args); return { ok: true, value: { messageId: 'm3', deliveries: [
+      { target: { seat: 'backend' }, runId: null, status: 'started' }] } }; } };
+    await h.paste(1, h.picture(1));
+    h.mark([h.lead, h.backend]); h.edit('both of you'); h.press('Enter'); await h.settle(); await h.settle();
+    assert.deepEqual(h.talks.map(args => args[2]), [{ text: 'both of you', images: ['data:image/png;base64,whole1'], targets: [{ seat: 'backend' }], withLead: true }],
+      'the role gets the picture');
+    assert.deepEqual(h.pasted.map(item => item.text), [h.picturePath(1), '@总指挥 @后端 both of you'], 'the lead gets the same picture, then the words');
+    assert.deepEqual(h.received.images, [1]);
+    assert.deepEqual([h.previews(), h.node.value, h.errors], [[], '', []], 'one send lets go of the batch once');
   });
 
   test(agent + ': a CLI that keeps the paths as words still sends them, with the words after', async t => {

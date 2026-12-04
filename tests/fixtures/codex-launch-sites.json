@@ -704,8 +704,8 @@
     "id": "electron/features/worker-terminals/worker-terminals.cjs:d1e27d1ceeae5521e0fa308b"
   },
   {
-    "text": "launch(w, text, clientMessageId)",
-    "id": "electron/features/worker-terminals/worker-terminals.cjs:ca07277d7a5409c096f89e59"
+    "text": "launch(w, text, clientMessageId, images)",
+    "id": "electron/features/worker-terminals/worker-terminals.cjs:62d06a78cdf15705abd13c7d"
   },
   {
     "text": "w.pty.write(data)",

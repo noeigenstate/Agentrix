@@ -4042,7 +4042,7 @@
   "已启动": "Started",
   "已接着上次的会话": "Continued in its last session",
   "未送达：{reason}": "Not delivered: {reason}",
-  "图片只能随发给总指挥的消息发送。请先移除图片，或去掉 @。": "Pictures can only go with a message to the orchestrator. Remove the pictures or the @ first.",
+  "有图片没法发给角色：角色只收 5 MB 以内、能读取的 PNG、JPEG 或 WebP 图片。请换一张，或只发给总指挥。": "A picture cannot go to the roles: they take only readable PNG, JPEG or WebP pictures up to 5 MB. Use another picture, or send it to the orchestrator only.",
   "等回答": "Waiting for an answer",
   "已交回": "Handed back",
   "打开分屏": "Open split",
@@ -4472,6 +4472,7 @@
   "无效的角色运行。": "Invalid role run.",
   "{name} 卡住了": "{name} is stuck",
   "卡在": "Stuck on",
+  "卡在：{title}": "Stuck on: {title}",
   "情况": "What happened",
   "卡了多久": "Stuck for",
   "{minutes} 分钟": "{minutes} min",
@@ -4483,5 +4484,9 @@
   "卡死看得见": "Stuck roles show",
   "成员头像右下角只留一个状态点：在线绿、干活蓝、等你确认黄、卡死或出错红，离线显示时钟；点红色的成员可以结束这次任务、结束后让它接着做，或再等等。": "Each member has one status mark at the avatar corner: green online, blue working, yellow waiting for you, red stuck or failed, and a clock when offline. Click a red member to end the task, end it and let it carry on, or wait longer.",
   "直接叫角色": "Call a role directly",
-  "在群聊里 @ 一个已经做完的角色，会接着它上次的对话把它叫起来，不再退回“未送达”；模型拒答或出错的任务也会正常结束，不再一直显示在干活。": "Mentioning a role that has finished now wakes it and continues its last conversation instead of returning \"not delivered\". A task whose model refused or failed also ends properly instead of showing as working forever."
+  "在群聊里 @ 一个已经做完的角色，会接着它上次的对话把它叫起来，不再退回“未送达”；模型拒答或出错的任务也会正常结束，不再一直显示在干活。": "Mentioning a role that has finished now wakes it and continues its last conversation instead of returning \"not delivered\". A task whose model refused or failed also ends properly instead of showing as working forever.",
+  "给角色发图": "Pictures for roles",
+  "在群聊里附上图片并 @ 任意角色，图片会随消息送到它那里，不再只能发给总指挥；发不出去时文字、图片和收件人都留在输入框里，历史消息也会写明每个角色收没收到。": "Attach a picture and mention any role: the picture travels with the message instead of reaching only the conductor. If it cannot be sent, the text, the pictures and the recipients stay in the input, and past messages show whether each role received them.",
+  "界面修正": "Layout fixes",
+  "@ 成员名单恢复成图标在左、名字紧跟其后；卡死的成员会把原因完整写出来；报错提示挪到输入框上方，不再挡住输入框和发送按钮。": "The mention list is back to icon first with the name right after it, a stuck member shows its full reason, and error notices sit above the input instead of covering it and the send button."
 }

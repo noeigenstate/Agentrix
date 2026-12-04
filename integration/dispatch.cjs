@@ -1688,13 +1688,13 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const cliInput = uuid => recordInput(`u:${uuid}`, uuid, 'planner', resumeControlIds.filter(id => !roomControls.has(id)));
   function recordReceipt(messageId, status, reason) {
     if (!['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(status)) status = 'unknown';
-    const previous = controlReceipts.get(messageId);
+    const previous = controlReceipts.get(messageId)?.status;
     if (previous === status || previous === 'consumed' || previous === 'delivered' && status === 'queued') return;
-    controlReceipts.set(messageId, status);
+    const detail = diagnosticLine(reason);
+    controlReceipts.set(messageId, { status, ...(status === 'rejected' && detail && { reason: detail }) });
     if (['queued', 'delivered'].includes(status)) unreadControls.add(messageId);
     if (['consumed', 'rejected'].includes(status)) unreadControls.delete(messageId);
     if (roomControls.has(messageId)) return;
-    const detail = diagnosticLine(reason);
     const receipt = { id, messageId, status, at: Date.now(), ...(detail && { reason: detail }) };
     emit(dispatchEvent('intervention', id, receipt));
     send({ type: 'dispatch-receipt', ...receipt });
@@ -1702,7 +1702,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
   function rejectDeferredControls() {
     for (const messageId of controlInputs.keys()) {
-      if (['queued', 'delivered'].includes(controlReceipts.get(messageId))) recordReceipt(messageId, 'rejected', 'worker_ended_without_resume');
+      if (['queued', 'delivered'].includes(controlReceipts.get(messageId)?.status)) recordReceipt(messageId, 'rejected', 'worker_ended_without_resume');
     }
   }
   function queueUnreadControls() {

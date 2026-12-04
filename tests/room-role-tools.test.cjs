@@ -215,7 +215,8 @@ test('a running role answers the owner through the inbox and signed outbox, with
   const [frame] = outbox.pending();
   assert.equal(verifyDispatchFrame(frame, 'fixture-key'), true);
   assert.equal(await host.message(project, session, roomMessageOf(frame)), true);
-  assert.deepEqual(entries[1].replyTo, { entryId: messageId, excerpt: 'How far did you get?' });
+  assert.deepEqual(entries.find(entry => entry.id === messageId && entry.deliveries)?.deliveries, deliveries);
+  assert.deepEqual(entries.find(entry => entry.replyTo)?.replyTo, { entryId: messageId, excerpt: 'How far did you get?' });
   assert.equal(saved.find(row => row.metadata.roomEvent?.kind === 'owner-reply').body, '');
   assert.deepEqual(notices, []);
   const note = host.claimNote(project.id, terminalId);

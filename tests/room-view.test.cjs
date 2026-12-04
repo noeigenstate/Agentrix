@@ -194,6 +194,23 @@ test('an owner’s message to members still says whom it went to once it is in t
   assert.equal(reopened.match(/目前还有遗留问题吗/g).length, 1, 'one message of the owner’s');
 });
 
+test('an owner’s message to members, reopened in the history, still says each member’s receipt with main’s reason', () => {
+  team = lead;
+  const sent = { ...record('s1:room:m3', 1, owner, [text('看下这张图'), { kind: 'images', items: [{ status: 'ready', src: 'data:image/jpeg;base64,AA' }], count: 1 }]),
+    targets: [{ seat: 'frontend' }, { seat: 'tester' }],
+    deliveries: [{ target: { seat: 'frontend' }, runId: 'r1', status: 'delivered' },
+      { target: { seat: 'tester' }, runId: null, status: 'failed', reason: '这个角色收不了图片：原图合计超过 1.5 MB。' }] };
+  const names = targets => targets.map(target => target.seat === 'frontend' ? '前端' : '测试');
+  assert.deepEqual(entries.historyEntry(sent, names).deliveries, [{ name: '前端', status: 'delivered' },
+    { name: '测试', status: 'failed', reason: '这个角色收不了图片：原图合计超过 1.5 MB。' }]);
+  assert.equal(entries.historyEntry({ ...sent, speaker: fable }, names).deliveries, undefined, 'only the owner’s message carries receipts');
+  const html = groups({ groups: [group([sent, record('a1', 2, fable, [text('ok')])])] });
+  assert.match(html, /<small role="status">前端 已送达<\/small>/, 'a member it reached, by name');
+  assert.match(html, /<div class="reading-undelivered" role="alert"><small>tester 未送达：这个角色收不了图片：原图合计超过 1\.5 MB。<\/small><\/div>/,
+    'a member it never reached in the warning line, with main’s reason as main gave it');
+  assert.equal(groups({ groups: [group([record('u1', 1, owner, [text('to the lead')])])] }).includes('reading-undelivered'), false, 'no receipt, no line');
+});
+
 test('the room asks for a page only when the view lets it: not while the conversation below has earlier pages, nor while one is on its way', () => {
   const asked = [], told = [], harness = hookHarness('src/features/room/RoomHistory.tsx', {
     '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room, ROOM_PAGE: 20 }, './room.css': {},

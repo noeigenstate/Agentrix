@@ -188,7 +188,10 @@ test('persistent channel authenticates a binding, streams events and deduplicate
   const { address } = await control.listen(); t.after(() => control.close());
   await assert.rejects(connectDispatchControl({ address, runId: id, projectId: 'p', sessionKey: 'wrong' }));
   const events = [], client = await connectDispatchControl({ address, runId: id, projectId: 'p', sessionKey: 'synthetic-key',
-    onEvent: event => events.push(event), onControl: messageId => { controls.push(messageId); return 'delivered'; } });
+    onEvent: event => events.push(event), onControl: messageId => {
+      controls.push(messageId);
+      return controls.length === 1 ? 'delivered' : { status: 'rejected', reason: '这个角色收不了图片。' };
+    } });
   t.after(() => client.close());
   control.onRequest('synthetic.run', async (binding, payload, stream) => {
     assert.deepEqual(binding, run); assert.deepEqual(payload, { text: 'brief' }); stream.emit({ type: 'test-event' });
@@ -198,6 +201,9 @@ test('persistent channel authenticates a binding, streams events and deduplicate
   const [a, b] = await Promise.all([control.pushControl(id, message), control.pushControl(id, message)]);
   assert.deepEqual(a, b); assert.equal(a.status, 'delivered'); assert.equal(controls.length, 1);
   await assert.rejects(control.pushControl(id, { ...message, text: 'conflict' }), /conflict/);
+  const refused = await control.pushControl(id, { ...message, messageId: randomUUID() });
+  assert.equal(refused.status, 'rejected');
+  assert.equal(refused.reason, '这个角色收不了图片。');
 });
 
 test('broker forwards later controls to the registered provider handler without an SDK in the helper', async t => {

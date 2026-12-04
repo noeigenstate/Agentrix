@@ -88,9 +88,14 @@ let nextWaitingMessage = 0;
 // Retain actual message text across reading/terminal switches, bounded to this terminal's current conversation.
 const sentMessages = new Map<string, { session: string | null; thread?: string; texts: string[] }>();
 // A picture waits in this box, saved as a file where the agent runs, until its message is sent. original: the picture
-// itself for a run-mode switch (src is its thumbnail); id: this picture among all (offerKey).
-type Picture = { id: number; generation: number; src: string; original?: string; path?: string; error?: string; ready?: Promise<void>; sent?: boolean };
+// itself for a run-mode switch (src is its thumbnail); whole: that picture once read, or null when it cannot go whole (wholePicture);
+// id: this picture among all (offerKey).
+type Picture = { id: number; generation: number; src: string; original?: string; path?: string; error?: string; ready?: Promise<void>; sent?: boolean;
+  whole?: Promise<string | null> };
 let nextPicture = 0;
+// The picture itself as a data URL, where a native session and main's room can take it (PNG, JPEG or WebP up to 5 MB); otherwise, or unreadable, null.
+const wholePicture = (file: Blob) => /^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= 5 * 1024 * 1024
+  ? dataUrl(file).catch(() => null) : Promise.resolve(null);
 // The entries on screen when /clear (or Codex's /new) was sent from here, per conversation. The agent starts a new
 // conversation at once, but its file only appears with the next message; until then these stay hidden.
 const cleared = new Map<string, ReadonlySet<string>>();
@@ -257,6 +262,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   };
   // The composer's draft a send in flight took, until the composer changes: another Enter on it is that same message.
   const sendingDraft = useRef<string | null>(null);
+  // A message to roles reading its pictures whole: the box holds its pictures and takes no second send meanwhile.
+  const talking = useRef(false);
   const pictureGeneration = useRef(0);
   const native = useCliInput({ owner: conversation, terminalId: terminal.id, sessionId: readingSession, agent: kind,
     onParsed: () => drainOutbox.current(true),
@@ -265,6 +272,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // Reserve file-backed slots before saving, so Send can await them in order.
   const pictures = useRef<Picture[]>([]), [, setPictureTick] = useState(0);
   const clearPictures = () => { pictures.current = []; setPictureTick(tick => tick + 1); };
+  // A send lets go of the pictures it took only: one put in the box since stays.
+  const dropPictures = (sent: readonly Picture[]) => { pictures.current = pictures.current.filter(picture => !sent.includes(picture)); setPictureTick(tick => tick + 1); };
   useLayoutEffect(() => { pictureGeneration.current++; clearPictures(); }, [conversation]);
   // One quoted message waits for the next message; the newest wins. The ref is what a send in flight reads.
   const [quote, setQuote] = useState<MessageQuote | null>(null), quoteRef = useRef<MessageQuote | null>(null);
@@ -465,13 +474,15 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     return true;
   };
   const send = async (text = draft.trim(), own = true, automatic = false, attempt?: WaitingAttempt, retryId?: string) => {
-    if (inputBlocked || !text && !pictures.current.length) return false;
+    if (inputBlocked || talking.current || !text && !pictures.current.length) return false;
     // A command keeps the marks for the next message.
     if (own && targets.length && !isTypedCommand(text)) return mentioned(text);
     return toLead(text, own, automatic, attempt, retryId);
   };
-  // mark: the names the owner marked, the lead's first, so its message goes as "@总指挥 @测试 <words>", as the box showed it.
-  const toLead = async (text: string, own = true, automatic = false, attempt?: WaitingAttempt, retryId?: string, mark: readonly string[] = []) => {
+  // mark: the names the owner marked, the lead's first, so its message goes as "@总指挥 @测试 <words>", as the box showed it; batch: the pictures
+  // the send took when it began (mentioned), else the box's own.
+  const toLead = async (text: string, own = true, automatic = false, attempt?: WaitingAttempt, retryId?: string, mark: readonly string[] = [],
+    batch?: readonly Picture[]) => {
     const unavailable = blockedCommand(text);
     if (unavailable) { onError(unavailable); return false; }
     if (routeCommand(text, own)) return true;
@@ -487,7 +498,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     const owner = ++sendCounter.current, place = ++nextWaitingMessage;
     sending.current = true; sendingDraft.current = own ? text : null;
     try {
-      const sent = await deliver(text, own, owner, automatic, place, attempt, retryId, mark);
+      const sent = await deliver(text, own, owner, automatic, place, attempt, retryId, mark, batch);
       // The input went away between this render and the write (a dialog came up): the message waits, as one sent then would.
       if (sent === false && !automatic && ownsSend(owner) && !pictures.current.length && (!own || input.current?.value.trim() === text)) {
         hold(text, own, undefined, undefined, mark);
@@ -498,33 +509,49 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     }
   };
   // A message with marks: main's room takes it for the marked roles at once, never waiting on the lead (no outbox, no terminal), and @总指挥
-  // sends it the box's own way as well, each way on its own. Pictures go only through the lead's CLI, so they can only go to the lead.
-  // With the lead marked its way owns the box and the quote: words it did not take stay there. What a way did not take comes back to the
-  // box with its marks (the roles' words and quote too when the lead was not marked). The lead's words carry its mark and the roles' marked with it
-  // ("@总指挥 @测试 帮我看下"): the lead's message is the send's one message, and the room records the roles' copy as part of it (withLead), never as a
-  // second bubble. Pictures alone carry none, since a bare "@…" left last in the CLI's input would open its file list under the Enter.
+  // sends it the box's own way as well, each way on its own. Both ways take the pictures of one batch, taken at the Enter: the lead's CLI as files,
+  // main's room each picture whole, read before anything leaves the box (main gives a plain reason for one a role cannot take, said as it is).
+  // So neither way empties the other's pictures: the lead's way lets go of the batch once its CLI took it; the roles' way only when the lead
+  // was not marked. With the lead marked its way owns the box and the quote: words and pictures it did not take stay there. What a way did not
+  // take comes back to the box with its marks (the roles' words, pictures and quote too when the lead was not marked). The lead's words carry its
+  // mark and the roles' marked with it ("@总指挥 @测试 帮我看下"): the lead's message is the send's one message, and the room records the roles' copy as
+  // part of it (withLead), never as a second bubble. Pictures alone carry none, since a bare "@…" left last in the CLI's input would open its file list.
   const mentioned = async (text: string) => {
+    if (!pictures.current.length) return mentionedWith(text, [], []);
+    talking.current = true;
+    try {
+      const batch = pictures.current.slice(), images = await roomPictures(splitTargets(targets).roles.length ? batch : []);
+      if (!mounted.current) return false;
+      if (images) return await mentionedWith(text, batch, images);
+      onError(t('有图片没法发给角色：角色只收 5 MB 以内、能读取的 PNG、JPEG 或 WebP 图片。请换一张，或只发给总指挥。'));
+      return false;
+    } finally { talking.current = false; }
+  };
+  const mentionedWith = async (text: string, batch: readonly Picture[], images: string[]) => {
     const to = targets, { lead, roles } = splitTargets(to), quoted = quoteRef.current;
     const mark = text && lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [];
-    if (roles.length && pictures.current.length) {
-      onError(t('图片只能随发给总指挥的消息发送。请先移除图片，或去掉 @。')); return false;
-    }
     setTargets([]);
     if (!lead) { edit(''); holdQuote(null); }
     toBottom();
     const talk = async () => {
-      const sent = await sendToRoom({ projectId, terminalId: terminal.id, text: withQuote(quoted?.excerpt, text, quoted?.who), targets: roles, withLead: lead });
+      const sent = await sendToRoom({ projectId, terminalId: terminal.id, text: withQuote(quoted?.excerpt, text, quoted?.who), images, targets: roles, withLead: lead });
       const said = sent.error ?? (sent.missed.length ? missedWords(sent.missed) : null);
       if (said) onError(said);
       return sent.delivered;
     };
-    const [led, talked] = await Promise.all([lead && toLead(text, true, false, undefined, undefined, mark), roles.length > 0 && talk()]);
+    const [led, talked] = await Promise.all([lead && toLead(text, true, false, undefined, undefined, mark, batch), roles.length > 0 && talk()]);
     if (!mounted.current) return led === true || talked;
     const leadKept = lead && led !== true && input.current?.value.trim() === text;
+    if (!lead && talked) dropPictures(batch);
     if (!lead && !talked) { setDraft(current => current || text); if (!quoteRef.current) holdQuote(quoted); }
     const missed = to.filter(target => target.lead ? leadKept : !talked && (leadKept || !lead));
     if (missed.length) setTargets(current => current.length ? current : missed);
     return led === true || talked;
+  };
+  // Each picture of a batch whole, as main's room takes it, or null when one of them cannot go whole (wholePicture).
+  const roomPictures = async (batch: readonly Picture[]) => {
+    const whole = await Promise.all(batch.map(picture => picture.whole ?? null));
+    return whole.every((src): src is string => !!src) ? whole : null;
   };
   // The message waits in its conversation's outbox, in the order its send began, with the quote it was sent with. The
   // composer and the quote chip let go of it only while they still show it: what the owner wrote or picked since stays.
@@ -636,12 +663,13 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   // The CLI recognises slash commands and shell mode from typed keys, not bracketed paste.
   // own: written in the composer here (it is cleared, with its pictures); otherwise a message sent again, which leaves
   // whatever is being written now alone and takes no pictures with it.
-  const deliver = async (words: string, own: boolean, owner: number, automatic: boolean, place: number, attempt?: WaitingAttempt, retryId?: string, mark: readonly string[] = []) => {
+  const deliver = async (words: string, own: boolean, owner: number, automatic: boolean, place: number, attempt?: WaitingAttempt, retryId?: string,
+    mark: readonly string[] = [], batch: readonly Picture[] = pictures.current) => {
     if (inputBlocked || shownBlocked && !automatic) return false;
     const unavailable = blockedCommand(words);
     if (unavailable) { if (!automatic) onError(unavailable); return; }
     if (routeCommand(words, own)) return true;
-    const uploads = own ? pictures.current.slice() : [], pictureSend = uploads.length > 0;
+    const uploads = own ? batch.slice() : [], pictureSend = uploads.length > 0;
     // A command is typed key by key and cannot carry a picture; the pictures wait for an ordinary message.
     if (pictureSend && isTypedCommand(words)) { onError(t('请先发送或移除输入框中的图片，再发送这条消息。')); return; }
     if (pictureSend) {
@@ -743,7 +771,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     if (automatic) echo(text, [], 0, retryId); // These words were already pasted by the earlier send.
     uploads.forEach(picture => { picture.sent = true; });
     if (pictureSend) clearSentDraft(message);
-    if (own) clearPictures();
+    if (own) dropPictures(uploads);
     if (attempt) attempt.phase = 'entered';
     toBottom(); window.agentrix.writeTerminal(terminal.id, '\r');
     // Recovery owns this Enter and waits for a receipt before removing the outbox entry.
@@ -882,7 +910,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       return;
     }
     uploads.forEach(picture => { picture.sent = true; });
-    if (own) clearPictures();
+    if (own) dropPictures(uploads);
     if (attempt) attempt.phase = 'entered';
     window.agentrix.writeTerminal(terminal.id, '\r');
     if (direct) saveOutbox((waitingMessages.get(ownHistory) ?? []).filter(message => message.id !== place));
@@ -1021,11 +1049,9 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       picture.path = saved.value;
       if (picture.src) rememberPicture(saved.value, picture.src);
     }).catch(error => { if (retained()) { picture.error = String(error instanceof Error ? error.message : error); if (!sending.current) onError(picture.error); } });
+    // What a switch to a native session carries and main's room sends a role: the picture itself, when they can take it.
+    picture.whole = src ? Promise.resolve(src) : wholePicture(file).then(original => { if (original && retained()) picture.original = original; return original; });
     if (src) return;
-    // What a switch to a native session carries: the picture itself, when that session can take it.
-    if (/^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= 5 * 1024 * 1024) {
-      void dataUrl(file).then(original => { if (retained()) picture.original = original; }).catch(() => {});
-    }
     void thumbnail(file).catch(() => dataUrl(file)).then(small => {
       if (!retained()) return;
       picture.src = small;
@@ -1041,7 +1067,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     const item = [...data.items].find(item => item.kind === 'file' && item.type.startsWith('image/'));
     if (!item) return;
     event.preventDefault();
-    if (sending.current || inputBlocked) return;
+    if (sending.current || talking.current || inputBlocked) return;
     if (!terminal.cliActive || !terminal.sessionId) { onError(t('助手启动后才能粘贴图片。')); return; }
     const file = item.getAsFile();
     if (!file) return;
@@ -1052,7 +1078,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
   const shownImages = pictures.current.map(picture => picture.src), attachedCount = pictures.current.length;
   const removeImage = (index: number) => {
     input.current?.focus();
-    if (sending.current) return;
+    if (sending.current || talking.current) return;
     pictures.current.splice(index, 1); setPictureTick(tick => tick + 1);
   };
   // What a switch carries: the draft's words, its pictures and the messages not yet written — the waiting ones (one whose delivery is

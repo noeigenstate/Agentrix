@@ -160,6 +160,17 @@ test('C3 unreadable dispatch files are detected before attaching an SSH connecti
   assert.equal(connects, 0);
 });
 
+test('room history keeps small originals and scales the longest side of large attachments', async () => {
+  const resized = [], image = { isEmpty: () => false, getSize: () => ({ width: 600, height: 4800 }),
+    resize(size) { resized.push(size); return { toJPEG: () => Buffer.from([1, 2, 3]) }; } };
+  const { roomPreview } = createImageTools({ nativeImage: { createFromDataURL: () => image } });
+  const small = 'data:image/png;base64,AQID';
+  assert.equal(await roomPreview(null, small), small);
+  const original = 'data:image/png;base64,' + 'AAAA'.repeat(17 * 1024);
+  assert.equal(await roomPreview(null, original), 'data:image/jpeg;base64,AQID');
+  assert.deepEqual(resized, [{ height: 480 }]);
+});
+
 test('C6 oversized network images cancel before decoding, including without Content-Length', async () => {
   const { pictureFrom } = createImageTools({ nativeImage: { createFromBuffer: () => assert.fail('Oversized image was decoded.') },
     previewResources: { hasUrl: () => false } });

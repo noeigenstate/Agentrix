@@ -18,7 +18,7 @@ import { PathText } from './PathText';
 import { useReadingPaths } from './useReadingPaths';
 import { generatedCopies, openReplyLink, replyLinkPath } from './reply-links.ts';
 import { pathTooltip } from './reading-paths';
-import { UserMessage, type MessageEntry } from './PendingPromptEntries';
+import { DeliveryNotes, UserMessage, type MessageEntry } from './PendingPromptEntries';
 import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
 import { MessageCard, type MessageQuoteAction } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
@@ -297,7 +297,8 @@ const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, 
     <Message id={entry.id} text={entry.omitted ? undefined : entry.text} who={who} className={`reading-user${entry.answer ? ' is-answer' : ''}`} onError={onError}>
       {entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
       <UserMessage text={entry.text || ''} images={entry.images} imagesOmitted={(entry as MessageEntry).imagesOmitted} rendered={planner}
-        to={(entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} /></Message>
+        to={(entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} />
+      {(entry as MessageEntry).deliveries?.length ? <DeliveryNotes deliveries={(entry as MessageEntry).deliveries!} /> : null}</Message>
   </TimelineStep>;
 });
 

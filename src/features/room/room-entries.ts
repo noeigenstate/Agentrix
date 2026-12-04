@@ -3,16 +3,20 @@
 // Only words and pictures are kept: tool steps never enter the conversation (the owner's pure conversation). Pure, so the view and its tests share it.
 import type { ConversationEntry } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
-import type { RoomAgentSpeaker, RoomBlock, RoomEntry, RoomHistoryPage, RoomTarget } from '../../shared/room-types';
+import type { RoomAgentSpeaker, RoomBlock, RoomDelivery, RoomDeliveryStatus, RoomEntry, RoomHistoryPage, RoomTarget } from '../../shared/room-types';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { modelName } from '../../shared/model-name.ts';
 
 export type RoomGroup = RoomHistoryPage['segments'][number];
 type Seam = Extract<RoomBlock, { kind: 'seam' }>;
-// to: the members an owner's message to the room went to, by name (the reading view's MessageEntry).
-export type HistoryEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[] };
+// to: the members an owner's message to the room went to, by name; deliveries: main's receipt for each, by name (the reading view's MessageEntry).
+export type HistoryEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[];
+  deliveries?: ReadonlyArray<{ name: string; status: RoomDeliveryStatus; reason?: string }> };
 // The names of the members a message went to, as the view knows the team.
 export type TargetNames = (targets: readonly RoomTarget[]) => string[];
+// Main's receipt for each member, by name, with main's reason when it never arrived.
+const deliveryNotes = (deliveries: readonly RoomDelivery[], names: TargetNames) => deliveries.map(({ target, status, reason }) =>
+  ({ name: names([target])[0], status, ...(reason ? { reason } : {}) }));
 // role: the team role a feed speaks as (null for the lead, named by the live conversation's rule); model: only a model main verified.
 export type RoomPart =
   | { kind: 'feed'; key: string; agent: AgentProvider; role: 'lead' | 'role' | 'subagent'; seatId: string | null; seatName: string | null; model: string | null; entries: HistoryEntry[] }
@@ -36,7 +40,8 @@ export function historyEntry(entry: RoomEntry, names?: TargetNames): HistoryEntr
     ...(agent && generated ? { generated: { path: generated.path, prompt: generated.prompt } } : {}), ...(model ? { model } : {}),
     ...(agent && entry.mentionsOwner === true ? { mentionsOwner: true as const } : {}),
     ...(entry.speaker.kind === 'owner' ? { sender: { kind: 'owner' as const } } : {}), ...(omitted ? { imagesOmitted: true } : {}),
-    ...(entry.speaker.kind === 'owner' && entry.targets?.length && names ? { to: names(entry.targets) } : {}) };
+    ...(entry.speaker.kind === 'owner' && entry.targets?.length && names ? { to: names(entry.targets) } : {}),
+    ...(entry.speaker.kind === 'owner' && entry.deliveries?.length && names ? { deliveries: deliveryNotes(entry.deliveries, names) } : {}) };
 }
 
 // A segment's records as parts: a feed runs while the same agent speaks, the owner's words join the feed they answer or open, and an input of

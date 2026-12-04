@@ -75,7 +75,15 @@ function createImageTools({ nativeImage, BrowserWindow, previewResources }) {
     })(${JSON.stringify(`data:${(type || 'image/png').split(';')[0]};base64,${bytes.toString('base64')}`)})`, true);
     return typeof png === 'string' ? nativeImage.createFromDataURL(png) : null;
   }
-  return { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom };
+  async function roomPreview(contents, src) {
+    if (src.length <= 64 * 1024) return src;
+    const image = await pictureFrom(contents, src);
+    if (!image || image.isEmpty()) throw new Error('无法读取群聊图片，请重新附图。');
+    const { width, height } = image.getSize();
+    const size = width >= height ? { width: Math.min(width, 480) } : { height: Math.min(height, 480) };
+    return `data:image/jpeg;base64,${image.resize(size).toJPEG(80).toString('base64')}`;
+  }
+  return { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom, roomPreview };
 }
 
 function registerImageIpc({ handle, app, findProject, getSession, clipboard, nativeImage, isGeneratedImage, remoteImage }) {

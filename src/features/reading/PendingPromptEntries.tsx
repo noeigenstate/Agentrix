@@ -43,8 +43,8 @@ export function UserText({ text, rendered = false, before = null }: { text: stri
 // shows as that picture. Only the words fold: the quote is bounded when it is made.
 // imagesOmitted: the message had pictures the session's record could not keep; the words are all there is, and it says so.
 // A CLI's "[Image #N]" words go where their picture shows under them, and stay where it cannot, so the owner still sees there was one.
-// to: the team members a message to the room went to, by name (@后端).
-export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[] };
+// to: the team members a message to the room went to, by name (@后端); deliveries: main's receipt for each, as the room's record keeps it.
+export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[]; deliveries?: readonly DeliveryNote[] };
 // Whom the owner's message went to, as the box showed it: "@后端 @前端" at the start of its words, each name lightly marked.
 export const RoomTo = ({ names }: { names: readonly string[] }) => names.length ? <span className="reading-room-to">
   {names.map((name, index) => <Fragment key={index}>{index > 0 && ' '}<span className="reading-room-mark">@{name}</span></Fragment>)}</span> : null;
@@ -109,26 +109,37 @@ export function PendingPromptEntries({ prompts, queued = () => false, queuedNote
   });
 }
 
+// One member's receipt: whom (by name) and what main said of it, with main's reason when it never arrived.
+export type DeliveryNote = RoomSent['deliveries'][number];
 const DELIVERY_WORDS = { delivered: '已送达', queued: '已排队', started: '已启动', resumed: '已接着上次的会话', failed: '未送达' } as const;
-const deliveryWords = ({ name, status, reason }: RoomSent['deliveries'][number], named: boolean) => {
+const deliveryWords = ({ name, status, reason }: DeliveryNote, named: boolean) => {
   const words = status === 'failed' && reason ? t('未送达：{reason}', { reason }) : t(DELIVERY_WORDS[status]);
   return named ? `${name} ${words}` : words;
 };
 // The members a message the lead got as well never reached, by name ("测试 未送达：会话无法恢复"): that message has no bubble of its own to say it.
-export const missedWords = (missed: RoomSent['deliveries']) => missed.map(delivery => deliveryWords(delivery, true)).join('；');
+export const missedWords = (missed: readonly DeliveryNote[]) => missed.map(delivery => deliveryWords(delivery, true)).join('；');
 
-// Your messages to team members, as your bubbles with whom they went to (@后端 before the words) and main's receipt for each, in the pending bubbles' own
-// words and colours: sending, then delivered, started or resumed, and in the warning colour with its reason when one never arrived.
+// Main's receipt for each member a message went to, in the pending bubbles' own words and colours: delivered, queued, started or resumed, and in the
+// warning colour with main's reason when one never arrived; each named when it went to more than one. A sent bubble and a recorded message share it.
+export function DeliveryNotes({ deliveries }: { deliveries: readonly DeliveryNote[] }) {
+  const named = deliveries.length > 1, failed = deliveries.filter(delivery => delivery.status === 'failed');
+  const reached = deliveries.filter(delivery => delivery.status !== 'failed');
+  return <>
+    {reached.length > 0 && <small role="status">{reached.map(delivery => deliveryWords(delivery, named)).join('；')}</small>}
+    {failed.length > 0 && <div className="reading-undelivered" role="alert"><small>{failed.map(delivery => deliveryWords(delivery, named)).join('；')}</small></div>}
+  </>;
+}
+
+// Your messages to team members, as your bubbles with whom they went to (@后端 before the words) and main's receipt for each (DeliveryNotes), after
+// "sending" while main has not answered.
 export function RoomSentEntries({ messages }: { messages: readonly RoomSent[] }) {
   return messages.map(message => {
-    const named = message.to.length > 1, failed = message.deliveries.filter(delivery => delivery.status === 'failed');
-    const reached = message.deliveries.filter(delivery => delivery.status !== 'failed'), lost = message.state === 'answered' && !reached.length;
+    const lost = message.state === 'answered' && message.deliveries.every(delivery => delivery.status === 'failed');
     return <TimelineStep key={message.id} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
       <div className={`reading-user reading-pending reading-room-sent${message.state === 'sending' ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
         <UserMessage text={message.text} images={message.images} to={message.to} />
         {message.state === 'sending' && <small role="status">{t('发送中')}</small>}
-        {reached.length > 0 && <small role="status">{reached.map(delivery => deliveryWords(delivery, named)).join('；')}</small>}
-        {failed.length > 0 && <div className="reading-undelivered" role="alert"><small>{failed.map(delivery => deliveryWords(delivery, named)).join('；')}</small></div>}
+        <DeliveryNotes deliveries={message.deliveries} />
       </div>
     </TimelineStep>;
   });

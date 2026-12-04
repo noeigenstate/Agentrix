@@ -119,6 +119,18 @@ function fitsInitialArgument(file, args, prompt, platform) {
   return [file, ...args, '--', prompt].reduce((length, arg) => length + 2 * arg.length + 3, 1) <= 30_000;
 }
 
+// Claude Code expands @file mentions into attachments. Only paths we created in this run's private brief folder enter the prompt.
+function imageMentions(folder, images = []) {
+  return images.map(image => {
+    const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image);
+    if (!match) throw new Error('这个角色收不了图片：附件格式无效。');
+    const file = path.join(folder, `image-${randomUUID()}.${match[1]}`);
+    if (CONTROL.test(file) || file.includes('"')) throw new Error('这个角色收不了图片：终端无法引用当前附件目录。');
+    fs.writeFileSync(file, Buffer.from(match[2], 'base64'), { flag: 'wx', mode: 0o600 });
+    return /\s/.test(file) ? `@"${file}" ` : `@${file} `;
+  }).join('');
+}
+
 function workerShellHook(file, platform) {
   const quote = value => platform === 'win32' ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
   const invocation = [process.execPath, file].map(quote).join(' ');
@@ -250,7 +262,7 @@ function createWorkerTerminals({ spawn, claudeFile, parent, calls, hooks, runtim
     return text;
   }
 
-  function launch(w, prompt, clientMessageId) {
+  function launch(w, prompt, clientMessageId, images) {
     const env0 = parent(w.run);
     if (!env0?.env || !env0.sessionKey || !env0.bootstrapFile) throw new Error('worker_parent_unavailable');
     let file = claudeFile();
@@ -290,10 +302,11 @@ try {
     const args = [...toolArgs, ...(w.resume ? ['--resume', w.resume] : []), '--settings', settings, '--add-dir', w.briefs,
       '--permission-mode', mode,
       ...(w.spec.model ? ['--model', w.spec.model] : []), ...(w.spec.effort ? ['--effort', w.spec.effort] : [])];
-    if (fitsInitialArgument(file, args, prompt, platform)) args.push('--', prompt);
+    const attachments = imageMentions(w.briefs, images);
+    if (fitsInitialArgument(file, args, attachments + prompt, platform)) args.push('--', attachments + prompt);
     else {
       fs.writeFileSync(brief, prompt, { mode: 0o600 });
-      args.push(sentence(`Read the task brief in ${brief} and carry it out.`));
+      args.push(sentence(`${attachments}Read the task brief in ${brief} and carry it out.`));
     }
     const command = launchCommand(file, args, { platform, cmdPath, powershellPath });
     w.pty = spawn(command.file, command.args, { name: 'xterm-256color', cols: w.cols, rows: w.rows, cwd: w.spec.cwd, env: w.env,
@@ -360,7 +373,7 @@ try {
   // while the CLI waits for a prompt. UserPromptSubmit confirms it.
   function write(w, input) {
     const file = path.join(w.briefs, `message-${++w.messages}.md`);
-    const reference = sentence(`Read the owner's message in ${file} and act on it.`);
+    const reference = sentence(`${input.attachments}Read the owner's message in ${file} and act on it.`);
     try { fs.writeFileSync(file, input.text, { mode: 0o600 }); }
     catch (error) {
       try { fs.rmSync(file, { force: true }); } catch {}
@@ -667,14 +680,16 @@ try {
       get executionExited() { return w.exited === true && !w.stopFailure; },
       answerRole: input => w.menu.answer(input, w.seq),
       async send({ clientMessageId, text, images }) {
-        if (images?.length) return { status: 'rejected', reason: 'worker_attachments_unavailable' };
         if (w.closed || w.exited || w.failed) return { status: 'rejected', reason: 'worker_ended' };
         if (!w.pty) {
-          try { launch(w, text, clientMessageId); }
+          try { launch(w, text, clientMessageId, images); }
           catch (error) { error.beforeInput = !w.pty; throw error; }
           return { status: 'delivered' };
         }
-        const input = { clientMessageId, text, attempts: 0 };
+        let attachments;
+        try { attachments = imageMentions(w.briefs, images); }
+        catch { return { status: 'rejected', reason: '这个角色收不了图片：终端无法保存或引用这次附件。' }; }
+        const input = { clientMessageId, text, attachments, attempts: 0 };
         w.pending.push(input); flushInput(w);
         if (w.failed) return { status: 'rejected', reason: 'worker_input_write_failed' };
         return { status: w.inFlight === input ? 'delivered' : 'queued' };
