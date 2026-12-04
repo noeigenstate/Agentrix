@@ -120,7 +120,7 @@ function createSessionPresentation(host) {
       if (!s.nativeStructured && s.agent === 'claude' && s.cliActive && project.kind !== 'ssh') {
         queueRoutingNote(s, project, info?.leadAgent, !!(moving || changing));
       }
-      if (lead) nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast === true }).catch(report);
+      if (lead) nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast ?? false }).catch(report);
       if (project.kind === 'ssh') {
         const remote = s.remoteConnection || s.terminal;
         if (remote?.request && !remote.closed) {

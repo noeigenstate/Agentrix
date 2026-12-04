@@ -85,6 +85,8 @@ test('the Codex panels read main’s facts: the quota used up is the alert, the 
   assert.match(quota.quotas[0].when, /^重置于 /); assert.match(quota.quotas[1].when, /^恢复于 /, 'a quota at 100% is used up and says when it recovers');
   assert.deepEqual(rowsOf(session), [['模型', 'gpt-6.1-sol', undefined], ['思考强度', 'high', undefined], ['快速模式', '开', undefined], ['工作目录', '/offline/project', undefined]]);
   assert.deepEqual(permissions.chips, [{ text: '审批：从不询问' }, { text: '沙箱：只读', warn: false }]);
+  const ultra = codexPanel(statusLocal({ session: { ...statusLocal().session, fast: 'ultrafast' } }), NOW).groups[1];
+  assert.equal(rowsOf(ultra)[2][1], '极速', 'ultrafast is named apart from fast');
   assert.deepEqual(rowsOf(account), [['登录方式', 'ChatGPT 订阅', undefined], ['模型服务', 'OpenAI', undefined]]);
   assert.deepEqual(rowsOf(tokens), [['合计', '130', undefined], ['输入', '100', '其中缓存 20'], ['输出', '30', '其中推理 10']]);
   assert.deepEqual(codexPanel(statusLocal({ session: { ...statusLocal().session, sandbox: 'dangerFullAccess' } }), NOW).groups[2].chips[1], { text: '沙箱：完全访问', warn: true }, 'full access is the one chip that warns');
@@ -469,14 +471,18 @@ test('Codex running the normal tier after fast was asked for is told gently once
   const started = applyEvents(emptyModel(), [ev('routing.updated', routing(null, true))]).model;
   assert.equal(started.routingNotice, null, 'a fast session that runs fast says nothing');
   const fell = applyEvents(started, [ev('routing.updated', routing('fast_unsupported', false))]).model;
-  assert.deepEqual([fell.routingNotice, fell.model], [{ sequence: 2, reason: 'fast_unsupported' }, 'gpt-6.2-sol'], 'the live notice is kept by its sequence, and the model stays');
+  assert.deepEqual([fell.routingNotice, fell.model], [{ sequence: 2, reason: 'fast_unsupported', fast: false }, 'gpt-6.2-sol'], 'the live notice is kept by its sequence, and the model stays');
   assert.deepEqual(applyEvents(fell, [ev('routing.updated', routing(null, false))]).model.routingNotice, fell.routingNotice, 'a later plain update neither repeats nor clears it');
   const replayed = applyEvents(emptyModel(), [ev('routing.updated', routing('fast_unsupported', false), { replay: true })]).model;
   assert.equal(replayed.routingNotice, null, 'a replayed fallback is not told again');
+  const ultra = (fast) => ({ ...routing('fast_unsupported', fast), declared: { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' } });
+  assert.deepEqual([true, false].map(fast => applyEvents(emptyModel(), [ev('routing.updated', ultra(fast))]).model.routingNotice.fast), [true, false],
+    'the notice keeps the tier main runs instead: fast, or normal');
 
   const { NativeToast, fastFallbackText } = load('features/native-session/NativeToast.tsx');
-  assert.equal(fastFallbackText(), '当前模型或账号不支持快速模式，已自动按普通模式运行');
-  const toast = renderToStaticMarkup(React.createElement(NativeToast, { text: fastFallbackText() }));
+  assert.deepEqual([false, true].map(fastFallbackText), ['当前模型或账号不支持快速模式，已自动按普通模式运行', '当前模型或账号不支持极速模式，已自动按快速模式运行'],
+    'ultrafast that runs fast says so; fast or ultrafast that runs normal says normal');
+  const toast = renderToStaticMarkup(React.createElement(NativeToast, { text: fastFallbackText(false) }));
   assert.match(toast, /role="status"/); assert.doesNotMatch(toast, /false|true|fast_unsupported/);
   const { codexPanel } = load('features/native-session/panel-codex.ts');
   assert.deepEqual(codexPanel(statusLocal({ session: { ...statusLocal().session, fast: false } }), NOW).groups[1].rows[2], { label: '快速模式', value: '关' }, '/status shows the fast main says is in effect');

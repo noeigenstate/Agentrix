@@ -9,11 +9,13 @@
 //   error  code, message, willRetry     switch.updated  a SwitchState (the whole payload)     limits.updated  providerStatus, notice { code, message, resetsAtMs }
 //   context.compacting  active     context.compacted  trigger, preTokens, postTokens     item.dropped  bytes  (the last two become a line of the conversation: native-notices.ts)
 //   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under), reason ('fast_unsupported':
-//                    fast was asked for and Codex runs the normal tier instead; 'model_fallback': a resumed conversation's saved model or thinking level is
+//                    a faster tier was asked for (declared.fast) and Codex runs a slower one (effective.fast: fast, or normal); 'model_fallback': a resumed conversation's saved model or thinking level is
 //                    gone and it keeps its own, told by main's sentence in notice)
 // turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs).
 // usage.updated is not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
 // the provider's own notice that a limit was reached is kept, to be said in the conversation.
+import { fastValue } from '../../shared/fast-mode.ts';
+import type { FastMode } from '../../shared/types';
 import type { AgentEvent, AgentProvider, LimitsPayload, NativeHistoryPage, SwitchState, TokenCounts } from '../../shared/agent-events';
 
 export type Payload = Record<string, unknown>;
@@ -53,7 +55,7 @@ export type NativeModel = {
   history: NativeHistory;
 };
 // Fast asked for and the normal tier in effect (the view's own words), or a resumed conversation's saved model or thinking level gone (main's sentence).
-export type RoutingNotice = { sequence: number } & ({ reason: 'fast_unsupported' } | { reason: 'model_fallback'; text: string });
+export type RoutingNotice = { sequence: number } & ({ reason: 'fast_unsupported'; fast: FastMode } | { reason: 'model_fallback'; text: string });
 export type NativeHistory = { hasEarlier: boolean; cursor: string | null; loading: boolean; error: string | null };
 const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: false, error: null };
 
@@ -122,7 +124,8 @@ function note(draft: NativeModel, event: AgentEvent, kind: string, content: Payl
 
 // What a routing update tells the owner. A model fallback without main's sentence says nothing.
 function routingNotice(sequence: number, payload: Payload): RoutingNotice | null {
-  if (payload.reason === 'fast_unsupported') return { sequence, reason: 'fast_unsupported' };
+  // The tier it runs instead, as main resolved it (resolveSeatFast): fast for ultrafast where only fast is offered, otherwise normal.
+  if (payload.reason === 'fast_unsupported') return { sequence, reason: 'fast_unsupported', fast: fastValue(object(payload.effective).fast as FastMode | null) };
   const notice = text(payload.notice);
   return payload.reason === 'model_fallback' && notice?.trim() ? { sequence, reason: 'model_fallback', text: notice.trim() } : null;
 }

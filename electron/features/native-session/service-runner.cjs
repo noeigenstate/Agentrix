@@ -204,7 +204,7 @@ function buildReceipt({ chain, actual, fallbackIndex, attempts, usage, startedAt
   const first = Array.isArray(chain) && chain.length ? chain[0] : null;
   return {
     seat: 'memory',
-    configuredPrimary: first ? { model: first.model, effort: first.effort ?? null, fast: first.fast === true } : null,
+    configuredPrimary: first ? { model: first.model, effort: first.effort ?? null, fast: first.fast ?? false } : null,
     actual,
     fallbackIndex,
     attempts,
@@ -307,7 +307,7 @@ async function executeMemoryCall(ctx, { projectId = null, cwd = process.cwd(), p
           observedModel: model.model,
           modelSource: model.source,
           effort: candidate.effort ?? null,
-          fast: candidate.fast === true,
+          fast: result.fast ?? candidate.fast ?? false,
           billingPath: result.billingPath || check.billingPath || 'unknown',
         };
         return {

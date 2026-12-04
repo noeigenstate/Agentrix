@@ -35,7 +35,7 @@ function fixture(t) {
     getProjects: () => projects,
     getAgents: () => ({ claude: { installed: true }, codex: { installed: true }, agy: { installed: true } }),
     getModels: () => [
-      { model: 'gpt-6.2-sol', efforts: ['low', 'medium', 'high', 'xhigh'], fast: true },
+      { model: 'gpt-6.2-sol', efforts: ['low', 'medium', 'high', 'xhigh'], additionalSpeedTiers: ['fast', 'ultrafast'] },
       { model: 'gemini-4-neon', efforts: ['low', 'medium', 'high', 'xhigh'], fast: false },
       { model: 'claude-opus-5-5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], fast: false },
     ],
@@ -49,6 +49,32 @@ function fixture(t) {
 
 const routeFile = project => path.join(project.path, '.agentrix', 'routing.json');
 const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+
+test('routing files preserve ultrafast for Codex roles, lead and memory and resolve unsupported tiers', t => {
+  const { store, projects: [project] } = fixture(t);
+  const seat = { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' };
+  const memory = { ...seat, fallbacks: [{ model: 'gemini-4-neon', effort: 'high', fast: 'ultrafast' }] };
+  const config = { conductor: true, roles: { orchestrator: seat, developer: seat }, services: { memory } };
+  assert.deepEqual(store.setRouting('project', project.id, config, null), { ok: true });
+  const saved = JSON.parse(fs.readFileSync(routeFile(project), 'utf8'));
+  assert.equal(saved.roles.developer.fast, 'ultrafast');
+  assert.equal(saved.services.memory.fast, 'ultrafast');
+  assert.equal(store.dispatchSeats(project.id).developer.fast, 'ultrafast');
+  assert.equal(store.leadOptions(project.id, 'codex').fast, 'ultrafast');
+  assert.match(store.seatTable(project.id), /gpt-6\.2-sol · high · ultrafast/);
+  assert.deepEqual(store.memorySeat(project.id).chain.map(item => item.fast), ['ultrafast', false]);
+
+  const { resolveSeatFast } = require('../electron/features/routing/seat-rules.mjs');
+  assert.deepEqual([true, false].map(fast => resolveSeatFast('ultrafast', { fast })), [true, false]);
+  assert.equal(resolveSeatFast('ultrafast', undefined), false);
+  assert.equal(sameSeatChain(seat, { ...seat, fast: true }), false);
+  const { catalog } = store.seatsInfo(project.id);
+  for (const fast of [true, false]) {
+    const models = catalog.map(row => row.model === seat.model ? { ...row, fast, ultrafast: undefined } : row);
+    assert.equal(modelSeats.cleanSeat(seat, 'developer', models).fast, fast);
+    assert.equal(resolveSeatChain(memory, models)[0].fast, fast);
+  }
+});
 
 test('missing services.memory resolves to the 3-tier default chain even with conductor mode off', t => {
   const { store, projects: [project] } = fixture(t);

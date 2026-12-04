@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 
-test('live Codex models preserve efforts, default effort and priority capability through the real adapter', async t => {
+test('live Codex models preserve effort and both advertised speed tiers through the real adapter', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-runtime-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -22,7 +22,7 @@ test('live Codex models preserve efforts, default effort and priority capability
         sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never', approvalsReviewer: 'user' };
       else if (method === 'model/list') result = { data: [
         { model: 'gpt-6.2-sol', displayName: 'New Sol', supportedReasoningEfforts: [{ reasoningEffort: 'ultra' }],
-          defaultReasoningEffort: 'ultra', isDefault: true, additionalSpeedTiers: [], serviceTiers: [{ id: 'priority' }] },
+          defaultReasoningEffort: 'ultra', isDefault: true, additionalSpeedTiers: [], serviceTiers: [{ id: 'priority' }, { id: 'ultrafast' }] },
         { model: 'gpt-6.2-plain', displayName: 'Plain', additionalSpeedTiers: [], serviceTiers: [] },
         { model: 'gpt-6.2-unknown', displayName: 'Unknown' },
       ] };
@@ -37,11 +37,13 @@ test('live Codex models preserve efforts, default effort and priority capability
   const { modelRow } = require('../electron/features/routing/model-catalog.cjs');
   assert.deepEqual(sol.efforts, ['ultra']); assert.equal(sol.defaultEffort, 'ultra'); assert.equal(sol.isDefault, true);
   assert.equal(sol.fast, true); assert.equal(sol.fastReason, undefined);
+  assert.equal(sol.ultrafast, true); assert.equal(plain.ultrafast, undefined); assert.equal(unknown.ultrafast, undefined);
   assert.equal(plain.fast, false); assert.equal(plain.fastReason, 'unsupported');
   assert.equal(unknown.fast, false); assert.equal(unknown.fastReason, 'unknown');
   for (const row of [sol, plain, unknown]) {
     const normalized = modelRow(row);
     assert.equal(normalized.fast, row.fast);
+    assert.equal(normalized.ultrafast, row.ultrafast);
     assert.equal(normalized.fastReason, row.fastReason);
   }
 });

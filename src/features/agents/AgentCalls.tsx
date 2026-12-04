@@ -3,8 +3,9 @@ import { createContext, Fragment, useEffect, useState, type ReactNode, type RefO
 import {
   CaretDown, CaretRight, CheckCircle, Circle, CircleNotch, DotsThreeCircle, GearSix, Record as RecordDot, Stop, Terminal, WarningCircle,
 } from '@phosphor-icons/react';
-import type { AgentCall, ProjectTerminal, SeatsInfo, SeatRole, TokenRate } from '../../shared/types';
+import type { AgentCall, FastMode, ProjectTerminal, SeatsInfo, SeatRole, TokenRate } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { fastWord } from '../../shared/fast-mode.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { modelName } from '../../shared/model-name';
@@ -42,13 +43,13 @@ function Rate({ rate, quiet }: { rate: TokenRate | null | undefined; quiet?: boo
 
 // A head row: the name, recorded effort and speed, any non-default service (which gives way first), and a fixed rate column.
 export function ModelHead({ agent, name, effort, fast, ultracode, provider, title, rate, quiet }: {
-  agent: string; name: string; effort?: string | null; fast?: boolean | null; ultracode?: boolean | null;
+  agent: string; name: string; effort?: string | null; fast?: FastMode | null; ultracode?: boolean | null;
   provider: string | null | undefined; title: string; rate: TokenRate | null | undefined; quiet?: boolean;
 }) {
   const id = agentIdForLabel(agent);
   const Mark = id ? brandIconOf(id) : Circle;
   const visibleProvider = provider === (agent === 'Codex' ? 'OpenAI' : agent === 'Claude Code' ? 'Anthropic' : undefined) ? null : provider;
-  const how = [effort === 'default' ? t('默认') : effort, fast != null && (fast ? t('快速') : t('普通')), ultracode === true && 'Ultracode'].filter(Boolean).join(' · ');
+  const how = [effort === 'default' ? t('默认') : effort, fast != null && fastWord(fast, t, t('普通')), ultracode === true && 'Ultracode'].filter(Boolean).join(' · ');
   return <li className="activity-call-head" title={[title, how].filter(Boolean).join('\n')}>
     <span className="activity-row-icon"><Mark size={16} /></span>
     <p><b>{name}</b>{how && <span className="activity-call-settings">{how}</span>}{visibleProvider && <span className="activity-call-provider">{visibleProvider}</span>}</p>
@@ -167,7 +168,8 @@ export function callItem({ row, now, label, onOpen }: { row: CallRow; now: numbe
   const state = item.state as RowState, awaiting = item.awaiting === 'owner' && state !== 'done';
   const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? t(awaiting ? AWAITING_WORD : stateWord(item));
   // A dispatched worker that runs other settings than the lead declared says so in its tooltip.
-  const declared = item.declared && t('分派时声明 {model} · {effort} · {mode}', { model: modelName(item.declared.model), effort: item.declared.effort ?? t('未报告'), mode: item.declared.fast == null ? t('未报告') : t(item.declared.fast ? '快速' : '普通') });
+  const declared = item.declared && t('分派时声明 {model} · {effort} · {mode}', { model: modelName(item.declared.model), effort: item.declared.effort ?? t('未报告'),
+    mode: item.declared.fast == null ? t('未报告') : fastWord(item.declared.fast, t, t('普通')) });
   const outside = item.failure?.files?.length ? t('改了允许范围之外的文件：{files}', { files: item.failure.files.join('、') }) : null;
   const cells = <>
     <span className="activity-row-icon">{failure ? <WarningCircle size={14} weight="fill" aria-hidden="true" /> : awaiting ? awaitingIcon : CALL_STATES[state].icon}</span>
@@ -250,7 +252,7 @@ function teamCallState(item: CallRow['item']) {
 function teamCallModel({ call }: CallRow, info?: SeatsInfo | null) {
   const catalogLabel = call.model && modelRow(info?.catalog ?? [], call.model)?.label;
   const name = callModelName({ ...call, model: call.model && (catalogLabel ? modelLabel(info?.catalog ?? [], call.model) : routingModelName(call.model)) });
-  return { name, label: [name, call.effort ?? '—', call.fast == null ? '—' : t(call.fast ? '快速' : '普通')].join(' · ') };
+  return { name, label: [name, call.effort ?? '—', call.fast == null ? '—' : fastWord(call.fast, t, t('普通'))].join(' · ') };
 }
 
 // A role call: the Orchestrator's task line (a click opens its worker session), then a quiet note line only for what the line cannot say — its specialty or other

@@ -51,6 +51,7 @@ function compile(file, hooks, stubs) {
       routingRoleName: text => en['席位 · ' + text] ?? en[text] ?? text, openSeats: () => {} };
     if (name === '../../shared/model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/lead-routing-notices.ts') return require('../src/shared/lead-routing-notices.ts');
+    if (name === '../../shared/fast-mode.ts') return require('../src/shared/fast-mode.ts');
     if (name === '../cli-screens/index.ts') return require('../src/features/cli-screens/index.ts');
     if (name.endsWith('.css')) return {};
     if (name in stubs) return stubs[name];
@@ -90,7 +91,7 @@ function dialog(t, info, frame) {
 
 const inline = new Set(['RoutingTabs', 'MenuHeader', 'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'PresetChoice', 'RetiredTag',
   'ModelPalette', 'DialogMenu', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview',
-  'RoleTextFields', 'RoleModel', 'ProviderMark', 'PathText']);
+  'RoleTextFields', 'RoleModel', 'RoleFast', 'FastTiers', 'ProviderMark', 'PathText']);
 const childrenOf = node => inline.has(node.type?.name) ? node.type(node.props) : node.props.children;
 function find(node, match) {
   if (Array.isArray(node)) { for (const child of node) { const found = find(child, match); if (found) return found; } return undefined; }

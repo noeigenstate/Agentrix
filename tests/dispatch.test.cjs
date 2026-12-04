@@ -309,6 +309,29 @@ test('worker app-server settings verify effort and speed before rollout records 
   assert.deepEqual([f.events[0].effort, f.events[0].fast], ['max', true]);
 });
 
+test('all Codex seat speeds survive dispatch, the start and turn requests, and readback', async t => {
+  for (const [fast, serviceTier] of [[false, 'default'], [true, 'fast'], ['ultrafast', 'ultrafast']]) {
+    await t.test(serviceTier, async t => {
+      const records = structuredClone(rollout);
+      records[1].payload.thread_settings.service_tier = serviceTier;
+      const seat = { model: 'gpt-6.1-sol', effort: 'max', fast };
+      const f = await fixture(t, [codex[0], ...records.map(record => ({ rollout: record }))], {
+        fast: false, extra: ['--seat', 'developer'], thread: { model: seat.model, reasoningEffort: seat.effort, serviceTier },
+        environment: () => ({ AGENTRIX_SEATS: JSON.stringify({ developer: seat }) }),
+      });
+      const result = await f.finished;
+      assert.equal(result.code, 0, result.stdout);
+      const capture = JSON.parse(await fs.readFile(f.capture, 'utf8'));
+      assert.deepEqual(capture.requests.filter(row => row.params?.serviceTier).map(row => [row.method, row.params.serviceTier]),
+        [['thread/start', serviceTier], ['turn/start', serviceTier]]);
+      assert.equal(f.visibility.find(row => row.type === 'dispatch-declared').expected.fast, fast);
+      assert.equal(f.events.find(row => row.type === 'dispatch-start').fast, fast);
+      assert.equal(f.events.find(row => row.type === 'dispatch-end').fast, fast);
+      if (fast === 'ultrafast') assert.match(result.stdout, /fast ultrafast · routing ok/);
+    });
+  }
+});
+
 test('help prints all role aliases without launching a worker', async () => {
   const { run } = require('../integration/dispatch.cjs');
   for (const args of [['--help'], ['codex', '--help'], ['claude', '--help']]) {
@@ -451,6 +474,15 @@ test('Codex fast downgrade reports fallback without mismatch while unexpected fa
   assert.match(result.stdout, /fast mode unavailable for gpt-6\.1-sol; running standard tier/);
   assert.equal(f.events[0].declared, undefined);
   assert.equal(f.events.find(event => event.type === 'dispatch-end').verdict, 'ok');
+
+  const fastSeat = { model: 'gpt-6.1-sol', effort: 'max', fast: 'ultrafast' };
+  const ultrafastFallback = await fixture(t, codex, {
+    fast: false, extra: ['--seat', 'developer'], thread: { model: fastSeat.model, reasoningEffort: fastSeat.effort, serviceTier: 'priority' },
+    environment: () => ({ AGENTRIX_SEATS: JSON.stringify({ developer: fastSeat }) }),
+  });
+  const fallback = await ultrafastFallback.finished;
+  assert.match(fallback.stdout, /ultrafast unavailable for gpt-6\.1-sol; running fast tier/);
+  assert.equal(ultrafastFallback.events.find(event => event.type === 'dispatch-end').verdict, 'ok');
 
   const unexpectedFast = await fixture(t, codex, { fast: false, thread: { model: 'gpt-6.1-sol', reasoningEffort: 'max', serviceTier: 'fast' } });
   const mismatch = await unexpectedFast.finished;

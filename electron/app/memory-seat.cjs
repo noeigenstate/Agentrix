@@ -5,7 +5,7 @@ const { createServiceRunner, modelsMatch, normalizeTimestampMs } = require('../f
 const { readJson: readNativeJson } = require('../features/native-session/storage.cjs');
 const { adapters, adapterOf, defaultNativeAgent } = require('../features/cli-adapters/registry.cjs');
 const { localModel } = require('../features/cli-adapters/registry.mjs');
-const { createRpc, stopProcess, workerEnvironment } = require('../features/codex-app-server/index.cjs');
+const { createRpc, stopProcess, workerEnvironment, tierOfFast, fastFromTier, requestWithServiceTier } = require('../features/codex-app-server/index.cjs');
 const { apiEnvironment } = require('../features/claude-sdk/index.cjs');
 const { resolveClaudeExecutable } = require('../features/claude-sdk/executable.cjs');
 
@@ -262,16 +262,16 @@ function createCodexMemoryProvider(deps) {
       rpc.notify('initialized');
 
       const requestedModel = safeLocalModel(spec.model);
-      const started = await rpc.request('thread/start', {
+      const { result: started, serviceTier } = await requestWithServiceTier(params => rpc.request('thread/start', params, openTimeout), {
         cwd: spec.cwd, model: requestedModel, ephemeral: true, sandbox: 'read-only',
         approvalPolicy: 'never', approvalsReviewer: 'user',
-        ...(spec.fast ? { serviceTier: 'fast' } : {}),
+        serviceTier: tierOfFast(spec.fast),
         config: {
           ...(spec.effort && spec.effort !== 'default' ? { model_reasoning_effort: spec.effort } : {}),
           ...(systemPrompt ? { developer_instructions: systemPrompt } : {}),
           mcp_servers: {},
         },
-      }, openTimeout);
+      });
       if (started?.sandbox?.type && started.sandbox.type !== 'readOnly') {
         return { ok: false, error: Object.assign(new Error('sandbox_mismatch'), { code: 'sandbox_mismatch' }) };
       }
@@ -281,13 +281,13 @@ function createCodexMemoryProvider(deps) {
         return { ok: true, text: '', modelSwapped: { to: preSnap.effectiveModel, reason: 'effective_model_mismatch' } };
       }
 
-      await rpc.request('turn/start', {
+      const { serviceTier: turnTier } = await requestWithServiceTier(params => rpc.request('turn/start', params, openTimeout), {
         threadId: started.thread.id,
         input: [{ type: 'text', text: prompt, text_elements: [] }],
         model: requestedModel,
         ...(spec.effort && spec.effort !== 'default' ? { effort: spec.effort } : {}),
-        ...(spec.fast ? { serviceTier: 'fast' } : {}),
-      }, openTimeout);
+        serviceTier: tierOfFast(fastFromTier(started?.serviceTier)) ?? serviceTier,
+      });
 
       const outcome = await turnDone.promise;
       if (outcome.type === 'aborted') return { ok: false, error: Object.assign(new Error('aborted'), { code: 'aborted' }) };
@@ -297,7 +297,7 @@ function createCodexMemoryProvider(deps) {
       const snap = collector.snapshot();
       const modelSwapped = snap.effectiveModel && !modelsMatch(spec.model, snap.effectiveModel, spec.effort)
         ? { to: snap.effectiveModel, reason: 'effective_model_mismatch' } : null;
-      return { ok: true, text: snap.text, observedModel: snap.observedModel, modelSwapped, usage: snap.usageRaw };
+      return { ok: true, text: snap.text, observedModel: snap.observedModel, modelSwapped, fast: fastFromTier(turnTier), usage: snap.usageRaw };
     } catch (error) {
       return { ok: false, error, detail: stderr || error?.serverMessage || error?.message };
     } finally {

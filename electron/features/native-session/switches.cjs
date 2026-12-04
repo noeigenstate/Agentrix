@@ -13,7 +13,7 @@ const changeError = () => new Error('session_changed');
 const location = session => ({ agent: session.spec.agent, path: session.path });
 const sameLocation = (left, right) => left.agent === right.agent && left.path === right.path;
 const sameTarget = (left, right) => sameLocation(left, right) && (left.model ?? null) === (right.model ?? null)
-  && (left.effort ?? null) === (right.effort ?? null) && !!left.fast === !!right.fast;
+  && (left.effort ?? null) === (right.effort ?? null) && (left.fast ?? false) === (right.fast ?? false);
 const missingHandoff = () => Object.assign(new Error('无法保存交接文件，已保留原会话。'), { code: 'handoff_file_unavailable', beforeInput: true });
 const sourceBusy = () => Object.assign(new Error('switch_source_busy'), { code: 'switch_source_busy' });
 function readableHandoff(file) {

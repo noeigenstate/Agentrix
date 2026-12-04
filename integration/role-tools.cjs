@@ -537,7 +537,7 @@ const routeTriple = value => value && typeof value === 'object'
   : null;
 
 function buildStartRouting(started, choice) {
-  const requested = { model: choice.model ?? null, effort: choice.effort ?? null, fast: choice.fast === true };
+  const requested = { model: choice.model ?? null, effort: choice.effort ?? null, fast: choice.fast ?? false };
   if (!started) {
     return { model: null, effort: null, fast: null, source: 'pending', requested, effective: null, observed: null, verdict: null };
   }

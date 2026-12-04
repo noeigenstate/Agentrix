@@ -93,6 +93,16 @@ test('start_role launches the seat on its own agent in the background and checks
   assert.equal(fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8'), 'Do the fix');
 });
 
+test('start_role reports the requested and observed ultrafast seat', async t => {
+  const choice = { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' };
+  const { env, folder } = session(t, 'conductor', { developer: choice });
+  const fake = engine(() => startEvent('ultrafast-run', 'codex', choice));
+  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+  const started = await tools.start_role({ seat: 'developer', title: 'Inspect routing', brief: 'Inspect', readOnly: true });
+  assert.equal(started.routing.requested.fast, 'ultrafast');
+  assert.equal(started.routing.observed.fast, 'ultrafast');
+});
+
 test('a read seat starts read-only from its access level, while scoped and all seats still need allow', async t => {
   const seat = access => ({ model: 'opus', effort: 'high', access });
   const { env, folder } = session(t, 'conductor', { auditor: seat('read'), builder: seat('scoped'), owner: seat('all') });

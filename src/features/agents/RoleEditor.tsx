@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type R
 import type { RoleConfig, RoleDefinition, Seat, SeatMap, SeatModel, TeamRole } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
+import { fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { routingRoleName } from '../../shared/routing-command.ts';
 import {
   checkTeamRules, nextRoleId, normalizeRoleText, ROLE_TEXT_LIMITS, validCustomRoleId,
@@ -139,18 +140,28 @@ function RoleModel({ catalog, seat, inherited, update }: {
   const choose = (model: string) => {
     if (!model) { update(undefined); return; }
     const prior = seat ?? inherited, result = assignModel(prior ? { role: prior } : {}, 'role', model, catalog);
-    if (result.ok) update({ ...result.map.role, fast: !!prior?.fast && !!result.map.role.fast });
+    if (result.ok) update({ ...result.map.role, fast: fastValue(isFast(prior?.fast) && result.map.role.fast) });
   };
   return <div className="seats-role-model">
     <Select label={t('模型')} value={seat?.model ?? ''} options={options} onChange={choose} />
     {seat && selected && <>
       <Select label={t('强度')} value={seat.effort} options={selected.efforts.map(effort => ({ value: effort, label: effort }))}
         onChange={effort => update({ ...seat, effort })} />
-      <label className="seats-check">
-        <input type="checkbox" checked={!!seat.fast} disabled={!selected.fast} onChange={event => update({ ...seat, fast: event.target.checked })} />{t('快速')}
-      </label>
+      <RoleFast seat={seat} row={selected} update={update} />
     </>}
   </div>;
+}
+
+// A model with ultrafast picks off, fast or ultrafast from a list; any other keeps the one fast check box.
+function RoleFast({ seat, row, update }: { seat: Seat; row: SeatModel; update: (seat: Seat) => void }) {
+  const tiers = fastTiers(row), value = fastValue(seat.fast);
+  if (tiers.length > 2) {
+    return <Select label={t('快速')} value={String(value)} options={tiers.map(tier => ({ value: String(tier), label: fastWord(tier, t, t('关')) }))}
+      onChange={next => update({ ...seat, fast: tiers.find(tier => String(tier) === next) ?? false })} />;
+  }
+  return <label className="seats-check">
+    <input type="checkbox" checked={isFast(value)} disabled={!row.fast} onChange={event => update({ ...seat, fast: event.target.checked })} />{t('快速')}
+  </label>;
 }
 
 type EditorProps = {

@@ -47,6 +47,9 @@ function bit(value) {
   return fail('invalid_input', 'Expected a boolean');
 }
 
+// The run table records whether acceleration was active. Live routing receipts carry the exact tier.
+const runFastBit = value => bit(value === 'ultrafast' ? true : value);
+
 function decoded(value) {
   return typeof value === 'string' ? JSON.parse(value) : value;
 }
@@ -164,7 +167,7 @@ function createRun(db, context, input) {
   const run = {
     ...pick(row, RUN_COLUMNS), id, task_id: taskId, seat: row.seat ?? task.seat, role_type: row.role_type ?? row.role ?? task.role_type ?? 'unknown',
     agent: row.agent ?? 'unknown', requested_model: row.requested_model ?? row.model ?? null, observed_model: row.observed_model ?? 'unreported',
-    worktree_branch: row.worktree_branch ?? row.branch ?? null, fast: bit(row.fast),
+    worktree_branch: row.worktree_branch ?? row.branch ?? null, fast: runFastBit(row.fast),
     allow_globs_json: listJson(row.allow_globs_json ?? row.allow_globs ?? row.allow ?? task.allow_globs_json),
     read_only: bit(row.read_only) ?? task.read_only, small: bit(row.small) ?? 0, brief_text: row.brief_text ?? row.brief ?? task.description, started_at: started,
   };
@@ -195,7 +198,7 @@ function confirmRun(db, context, runId, evidence) {
   if (row.model != null || route.model != null) patch.observed_model ??= row.model ?? route.model;
   if (row.session != null) patch.provider_session_id ??= row.session;
   if (route.verdict != null) patch.routing_verdict ??= route.verdict;
-  if (row.fast != null || route.fast != null) patch.fast = bit(row.fast ?? route.fast);
+  if (row.fast != null || route.fast != null) patch.fast = runFastBit(row.fast ?? route.fast);
   patch.confirmed_at = run.confirmed_at ?? stamp(row.confirmed_at ?? row.at, context.at);
   if (Object.entries(patch).every(([key, value]) => run[key] === value)) return;
   updateRow(db, 'runs', runId, patch);
@@ -609,7 +612,7 @@ function finalizeRun(db, context, input) {
   const findings = array(row.findings_json ?? row.findings);
   const finalRoute = pick(row, 'observed_model provider_session_id routing_verdict effort confirmed_at');
   if (finalRoute.observed_model === 'unreported' && recorded.observed_model !== 'unreported') delete finalRoute.observed_model;
-  if (row.fast != null) finalRoute.fast = bit(row.fast);
+  if (row.fast != null) finalRoute.fast = runFastBit(row.fast);
   const observed = Object.fromEntries(Object.entries(finalRoute).filter(([, value]) => value != null));
   const run = { ...recorded, ...observed };
   updateRow(db, 'runs', run.id, observed);

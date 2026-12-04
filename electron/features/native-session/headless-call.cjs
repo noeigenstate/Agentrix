@@ -197,7 +197,7 @@ function buildProviderSpec(request, deps) {
     cwd,
     model: candidate.model,
     effort: candidate.effort ?? null,
-    fast: candidate.fast === true,
+    fast: candidate.fast ?? false,
     context: typeof systemPrompt === 'string' ? systemPrompt : '',
     readOnly: true,
     allow: [],
@@ -320,7 +320,7 @@ function createAbortRace({ signal, timeoutMs, timers }) {
   };
 }
 
-function finalizeSuccess({ spec, text, observedModel, modelSwapped, usageRaw, billingPath, durationMs }) {
+function finalizeSuccess({ spec, text, observedModel, modelSwapped, fast, usageRaw, billingPath, durationMs }) {
   const realObserved = isRealModelName(observedModel) ? observedModel.trim() : null;
   if (modelSwapped) {
     return {
@@ -344,6 +344,7 @@ function finalizeSuccess({ spec, text, observedModel, modelSwapped, usageRaw, bi
     ok: true,
     text: typeof text === 'string' ? text : '',
     observedModel: realObserved ?? UNREPORTED_MODEL,
+    ...(fast != null && { fast }),
     billingPath: ['api', 'subscription', 'unknown'].includes(billingPath) ? billingPath : 'unknown',
     usage: normalizeUsage(usageRaw, durationMs),
     durationMs,
@@ -449,6 +450,7 @@ async function runDirectProvider(runner, { spec, prompt, systemPrompt, timeoutMs
       text: result.text,
       observedModel: result.observedModel,
       modelSwapped: result.modelSwapped || null,
+      fast: result.fast,
       usageRaw: result.usage,
       billingPath: result.billingPath || billingPath,
       durationMs: elapsed(),

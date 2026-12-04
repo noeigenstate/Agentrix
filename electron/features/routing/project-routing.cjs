@@ -202,7 +202,7 @@ function reviewRoleState(item) {
   if (!item) return null;
   const { row, seat } = item, { enabled, fresh, from, name, duty, outputs, definition } = row;
   return {
-    enabled, fresh, ...(seat && { model: seat.model, effort: seat.effort }), fast: seat?.fast === true,
+    enabled, fresh, ...(seat && { model: seat.model, effort: seat.effort }), fast: seat?.fast ?? false,
     ...(seat?.ultracode === true && { ultracode: true }),
     ...(from && { from }), ...(row.source === 'custom' && { custom: { name, duty, outputs } }), definition,
   };
@@ -261,7 +261,7 @@ function reviewFile(file, reason, team, previous, catalog, previousConfig = null
     const modelChanged = !old?.enabled || before.seat?.model !== seat.model;
     if (modelChanged && rank(seat.model) === 3) flag('expensive-model', id, seat.model);
     if (modelChanged && !listed(seat.model)) flag('unlisted-model', id, seat.model);
-    if (seat.fast && (!old?.enabled || !before.seat?.fast)) flag('fast-on', id, seat.model);
+    if (seat.fast && (!old?.enabled || !before.seat?.fast || seat.fast === 'ultrafast' && before.seat.fast !== seat.fast)) flag('fast-on', id, seat.model);
     if (['xhigh', 'max'].includes(seat.effort) && (!old?.enabled || before.seat?.effort !== seat.effort)) flag('high-effort', id);
   }
   const serviceChanges = reviewServices(config, previousConfig, rank, listed, diff, flag);

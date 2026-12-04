@@ -608,7 +608,7 @@
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "4bbe04845215efd047e5727e828b8adc7d40d9853cbafe4f1fcdb53e6e6ba0a6"
+      "digest": "e85cb30b1a910d1f2bc1bead86c43a053b8c2a79189b1c48369a2d3947069f16"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
@@ -692,7 +692,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "c5cd2306299d9eed257cd3adf27778b893f586406e21cc2c76955423f77dc0b9",
+      "digest": "85b549890493e64d6e66c1276ca1efbeced238b7a48a23a7fdf39663e31bd05f",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -708,6 +708,7 @@
         "electron/features/agents/role-definition.cjs",
         "electron/features/agents/owner-mention.mjs",
         "electron/features/codex-app-server/index.cjs",
+        "electron/features/codex-app-server/codex-rpc.cjs",
         "electron/features/agy-acp/index.cjs",
         "electron/features/agy-acp/usage-reader.cjs",
         "electron/shared/stdio-rpc.cjs",
@@ -744,7 +745,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "efb6c27f9883971c6660ea6206768bd16727917d3a2d55fb4e5117cbe6860ba4",
+      "digest": "97693b050ab850a659aa344fd6c216f56d3bd3372041a2815304ee72afe73874",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

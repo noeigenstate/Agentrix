@@ -4,7 +4,7 @@ const { physicalDirectory, sameDirectory, expandShortPath } = require('../../ses
 const { spawn, execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { homedir } = require('node:os');
-const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE } = require('./codex-rpc.cjs');
+const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
 const { createEvents, itemPayload, settleReplayed, turnCompletion } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { mergeLimits, accountConnection, restrictedLimits } = require('./account.cjs');
@@ -13,6 +13,7 @@ const { scopePathKey, usageAtLimit, resetCreditMessage } = require('../agents/co
 const { codexExecutable } = require('../codex-runtime/locator.cjs');
 const { workerEnvironment } = require('./environment.cjs');
 const { statusPanel } = require('./status.cjs');
+const { fastDowngraded } = require('../dashboard/records-routing.cjs');
 
 const { startupDetail, stderrTail } = require('../agents/start-failure.cjs');
 const { routingCommand, routingPatch, routingOwned } = require('../agents/agent-command.cjs');
@@ -30,17 +31,13 @@ const PERMISSIONS = {
   ask: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
 };
 const permissionMode = value => typeof value === 'string' && Object.hasOwn(PERMISSIONS, value) ? value : 'full';
-const fastFromTier = tier => ['fast', 'priority'].includes(tier) ? true : tier === 'default' ? false : null;
-const tierOfFast = fast => fast === true ? 'fast' : fast === false ? 'default' : null;
-const fastDowngradedBy = (requested, source, fast) => requested === true && Object.hasOwn(source, 'serviceTier') && fast !== true;
 const tierId = tier => typeof tier === 'string' ? tier : tier?.id;
 function fastSupport(row) {
-  const lists = [row.serviceTiers, row.additionalSpeedTiers].filter(Array.isArray);
-  if (lists.some(list => list.some(tier => ['fast', 'priority'].includes(tierId(tier))))) return { fast: true };
-  return { fast: false, fastReason: lists.length ? 'unsupported' : 'unknown' };
+  const lists = [row.serviceTiers, row.additionalSpeedTiers, row.service_tiers, row.additional_speed_tiers].filter(Array.isArray);
+  const speeds = lists.flat().map(tierId);
+  const fast = speeds.includes('fast') || speeds.includes('priority');
+  return { fast, ...(!fast && { fastReason: lists.length ? 'unsupported' : 'unknown' }), ...(speeds.includes('ultrafast') && { ultrafast: true }) };
 }
-const isServiceTierError = error => [-32600, -32602].includes(error?.code)
-  && /service[_ ]?tier|\bfast\b|\bpriority\b/i.test(error.serverMessage || '');
 const dispatchRoleServer = ({ toolNames = ['finish_role'], ...server }) => ({ ...server,
   tools: Object.fromEntries(toolNames.map(name => [name, { approval_mode: 'approve' }])) });
 const SANDBOX_TYPES = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
@@ -256,6 +253,25 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
         events.publish('turn.started', { origin, clientMessageId }); setState('running');
       }
+      function publishRouting(effective, requested = spec.fast ?? null) {
+        const downgraded = fastDowngraded(effective, { fast: requested });
+        if (downgraded) spec.fast = effective.fast;
+        events.publish('routing.updated', {
+          declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: requested },
+          effective, observed: { model: null, effort: null, fast: null }, reason: downgraded ? 'fast_unsupported' : null,
+        });
+      }
+      async function sendTurn(params) {
+        const requested = tierOfFast(spec.fast);
+        const { result, serviceTier } = await requestWithServiceTier(value => rpc.request('turn/start', value), {
+          ...params, model: spec.model ?? null, effort: spec.effort ?? null, serviceTier: requested,
+        });
+        if (serviceTier !== requested && tierOfFast(spec.fast) === requested) {
+          threadResponse = { ...threadResponse, serviceTier };
+          publishRouting({ model: threadResponse.model ?? null, effort: threadResponse.reasoningEffort ?? null, fast: fastFromTier(serviceTier) });
+        }
+        return result;
+      }
       function notification(method, params) {
         if (closed) return;
         if (method === 'codex/event/item_completed' && params.msg?.item?.kind === 'image_gen.generation') {
@@ -280,15 +296,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             ...(settings.sandboxPolicy ? { sandbox: settings.sandboxPolicy } : {}), ...(settings.approvalPolicy ? { approvalPolicy: settings.approvalPolicy } : {}),
             ...(settings.approvalsReviewer ? { approvalsReviewer: settings.approvalsReviewer } : {}) };
           settingsSeen?.(settings, params.threadId);
-          const fast = fastFromTier(settings.serviceTier);
-          const downgraded = fastDowngradedBy(spec.fast, settings, fast);
-          if (downgraded) spec.fast = false;
-          events.publish('routing.updated', {
-            declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: downgraded ? true : spec.fast ?? null },
-            effective: { model: settings.model ?? null, effort: settings.effort ?? null, fast: downgraded ? false : fast },
-            observed: { model: null, effort: null, fast: null },
-            reason: downgraded ? 'fast_unsupported' : null,
-          });
+          const fast = settings.serviceTier === null && spec.fast ? false : fastFromTier(settings.serviceTier);
+          publishRouting({ model: settings.model ?? null, effort: settings.effort ?? null, fast });
           return;
         }
         if (active && (method.startsWith('item/') && params.item?.type !== 'userMessage'
@@ -375,8 +384,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             resetCredit: { status: result.status, outcome: result.outcome || null, remaining: result.remaining ?? null, confirmed: !!result.confirmed } } }, { itemId: randomUUID() });
           if (!retry) return;
           entry.retried = true; clientMessageId = entry.id; origin = 'user';
-          const response = await rpc.request('turn/start', { threadId: events.binding.providerSessionId, clientUserMessageId: entry.id, input: entry.input,
-            model: spec.model ?? null, effort: spec.effort ?? null, serviceTier: tierOfFast(spec.fast) });
+          const response = await sendTurn({ threadId: events.binding.providerSessionId, clientUserMessageId: entry.id, input: entry.input });
           started(response.turn); inputReceipt(entry.id, 'delivered');
         }).catch(error => {
           if (!entry?.retried) return;
@@ -415,7 +423,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         return compatibility;
       }
 
-      function acceptThread(result, options, { threadId, resumed, resuming, fastDowngraded = false }) {
+      function acceptThread(result, options, { threadId, resumed, resuming }) {
         if (typeof result?.thread?.id !== 'string' || resumed && result.thread.id !== threadId || result.cwd
           && (spec.kind === 'ssh' ? path.resolve(result.cwd) !== path.resolve(wireCwd) : !sameDirectory(result.cwd, wireCwd))) throw new Error('invalid_thread');
         assertSandbox(options.sandbox, result.sandbox, place());
@@ -427,19 +435,13 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         assertOpen();
         bind(result.thread.id); threadResponse = result;
         permissionEvidence = [result.sandbox, result.approvalPolicy, result.approvalsReviewer];
-        const fast = fastFromTier(result.serviceTier);
-        const downgraded = fastDowngraded || fastDowngradedBy(spec.fast, result, fast);
-        const declaredFast = downgraded ? true : spec.fast ?? fast;
+        const fallback = options.serviceTier !== tierOfFast(spec.fast) ? fastFromTier(options.serviceTier) : null;
+        const fast = result.serviceTier === null && spec.fast ? false : fastFromTier(result.serviceTier) ?? fallback;
         spec.model ??= result.model ?? null;
         spec.effort ??= result.reasoningEffort ?? null;
-        spec.fast = downgraded ? false : spec.fast ?? fast;
+        spec.fast ??= fast;
         threadKnown();
-        events.publish('routing.updated', {
-          declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: declaredFast },
-          effective: { model: result.model ?? null, effort: result.reasoningEffort ?? null, fast: downgraded ? false : fast },
-          observed: { model: null, effort: null, fast: null },
-          reason: downgraded ? 'fast_unsupported' : null,
-        });
+        publishRouting({ model: result.model ?? null, effort: result.reasoningEffort ?? null, fast });
       }
 
       // Why a start failed: error.detail keeps the stage, codes and stderr tail for logs; error.ended, only when Codex exited or was
@@ -497,24 +499,19 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             ...(spec.roleServer && { mcp_servers: spec.owner === 'dispatch'
               ? { agentrix_role: dispatchRoleServer(spec.roleServer) }
               : { agentrix: spec.roleServer } }) };
-          const requestThread = (options, resumeId) => rpc.request(resumeId ? 'thread/resume' : 'thread/start', {
-            ...options, ...(resumeId && { threadId: resumeId, excludeTurns: true }), config: { ...config, ...options.config },
-          }, resumeId ? LOADING_DEADLINE : OPEN_DEADLINE);
-          let result, resumed = resuming, fastDowngraded = false;
-          const startThread = async () => {
-            try { return await requestThread(options, null); }
-            catch (error) {
-              if (options.serviceTier !== 'fast' || !isServiceTierError(error)) throw error;
-              options = { ...options, serviceTier: 'default' }; fastDowngraded = true;
-              return await requestThread(options, null);
-            }
+          const requestThread = async (params, resumeId) => {
+            const { result, serviceTier } = await requestWithServiceTier(value => rpc.request(resumeId ? 'thread/resume' : 'thread/start', {
+              ...value, ...(resumeId && { threadId: resumeId, excludeTurns: true }), config: { ...config, ...value.config },
+            }, resumeId ? LOADING_DEADLINE : OPEN_DEADLINE), params);
+            options = { ...params, serviceTier };
+            return result;
           };
-          if (!resuming) result = await startThread();
-          else try { result = await requestThread(options, threadId); }
+          let result, resumed = resuming;
+          try { result = await requestThread(options, resuming ? threadId : null); }
           catch (error) {
-            if (!spec.allowFreshResume || !error.missingThread) throw error;
+            if (!resuming || !spec.allowFreshResume || !error.missingThread) throw error;
             occupied.delete(lockKey); lockKey = null; events.binding.providerSessionId = null; resumed = false;
-            result = await startThread();
+            result = await requestThread(options, null);
           }
           assertOpen();
           const retry = unelevated(options, result);
@@ -529,7 +526,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             result = await requestThread(retry, resumed && threadId);
             assertOpen();
           }
-          acceptThread(result, options, { threadId, resumed, resuming, fastDowngraded });
+          acceptThread(result, options, { threadId, resumed, resuming });
           // Dispatch needs the resumed model context, not a copy of its historical output.
           if (resumed && spec.owner !== 'dispatch') await replayHistory();
           assertOpen();
@@ -685,7 +682,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             if (canReset) entry.input = userInput;
             clientMessageId = clientId; origin = 'user';
             const base = { threadId: events.binding.providerSessionId, clientUserMessageId: clientId, input: userInput };
-            const startTurn = () => rpc.request('turn/start', { ...base, model: spec.model ?? null, effort: spec.effort ?? null, serviceTier: tierOfFast(spec.fast) });
+            const startTurn = () => sendTurn(base);
             let result, newTurn = !steering;
             try { result = steering ? await rpc.request('turn/steer', { ...base, expectedTurnId: events.binding.turnId }) : await startTurn(); }
             catch (error) {
@@ -723,7 +720,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         sending = promise; return promise;
       }
       const optionsSnapshot = () => ({ model: spec.model ?? threadResponse?.model ?? null,
-        effort: spec.effort ?? threadResponse?.reasoningEffort ?? null, fast: spec.fast === true });
+        effort: spec.effort ?? threadResponse?.reasoningEffort ?? null, fast: spec.fast ?? false });
       async function models() {
         assertOpen(); if (!rpc) throw new Error('session_unavailable');
         {
@@ -742,7 +739,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           efforts: (row.supportedReasoningEfforts || []).map(value => value.reasoningEffort).filter(value => typeof value === 'string'),
           defaultEffort: row.defaultReasoningEffort, isDefault: row.isDefault,
           ...fastSupport(row),
-          additionalSpeedTiers: row.additionalSpeedTiers, serviceTiers: row.serviceTiers }));
+          additionalSpeedTiers: row.additionalSpeedTiers ?? row.additional_speed_tiers, serviceTiers: row.serviceTiers ?? row.service_tiers }));
       }
       // The owner's session also reports the permissions it runs with now; the router keeps them for its next conversation.
       const permissionsField = () => ownPermissions() ? { permissions: spec.permissions } : {};
@@ -764,7 +761,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
               ...(spec.fast !== undefined ? { serviceTier: tierOfFast(spec.fast) } : {}),
             };
             if (Object.keys(params).length > 1) {
-              try { await rpc.request('thread/settings/update', params); }
+              try {
+                const { serviceTier } = await requestWithServiceTier(value => rpc.request('thread/settings/update', value), params);
+                if (!closed && settingsUpdateSeq === seq && serviceTier !== params.serviceTier) {
+                  threadResponse = { ...threadResponse, serviceTier };
+                  publishRouting({ model: model ?? null, effort: effort ?? null, fast: fastFromTier(serviceTier) });
+                  return optionsSnapshot();
+                }
+              }
               catch (error) { if (![-32601, -32602].includes(error?.code)) throw error; }
             }
           }
@@ -873,7 +877,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const values = await Promise.allSettled([readAccount(true), readLimits()]); assertOpen();
         const [account, limits] = values.map(value => value.status === 'fulfilled' ? value.value : null);
         const errors = values.flatMap((value, index) => value.status === 'rejected' ? [[['account/read', 'account/rateLimits/read'][index], value.reason]] : []);
-        const options = { ...optionsSnapshot(), fast: typeof spec.fast === 'boolean' ? spec.fast : null, ...permissionsField() };
+        const options = { ...optionsSnapshot(), fast: spec.fast ?? null, ...permissionsField() };
         const local = { command: name, ...statusPanel({ options, thread: threadResponse || {}, cwd: wireCwd, usage: currentUsage, account, limits, errors }, translate) };
         return { clientMessageId: input.clientMessageId, status: 'consumed', local };
       }
@@ -1005,4 +1009,5 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
   };
 }
 
-module.exports = { createCodexRuntime, workerEnvironment, createRpc, stopProcess, replaceContextCwd, releaseTurnInputs };
+module.exports = { createCodexRuntime, workerEnvironment, createRpc, stopProcess, replaceContextCwd, releaseTurnInputs,
+  tierOfFast, fastFromTier, requestWithServiceTier };

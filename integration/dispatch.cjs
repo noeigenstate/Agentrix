@@ -21,6 +21,7 @@ const { projectTeam, recordFindings, roleChanges } = require(path.join(runtime, 
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { DISPATCH_TASK_KINDS, taskKind, fastDowngraded } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
 const { createCodexRuntime, workerEnvironment } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
+const { fastFromTier } = require(path.join(runtime, 'features/codex-app-server/codex-rpc.cjs'));
 const { createAgyRuntime } = require(path.join(runtime, 'features/agy-acp/index.cjs'));
 const { connectDispatchControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
 const { createCodexLocator } = require(path.join(runtime, 'features/codex-runtime/locator.cjs'));
@@ -227,7 +228,7 @@ function applySeatDefaults(options, env, pinnedLive, explicitFast) {
     options.roleCard = readRoleCard(choice, (live || baseline)?.orchestrator?.roleDir, isSshDispatch(env));
     if (!options.roleCard) throw new Error('The accepted role definition is unavailable. Reopen the conductor session and retry.');
   }
-  options.expectedSeat = { model: choice.model, effort: choice.effort, fast: choice.fast === true };
+  options.expectedSeat = { model: choice.model, effort: choice.effort, fast: choice.fast ?? false };
   const agent = agentOfModel(choice.model);
   if (agent !== options.agent) {
     if (live && (!options.model || agentOfModel(options.model) !== options.agent || options.model === launch?.model)) {
@@ -239,7 +240,7 @@ function applySeatDefaults(options, env, pinnedLive, explicitFast) {
   const stale = live && launch && (options.model == null || options.model === launch.model);
   if (options.model == null || stale) options.model = choice.model;
   if (options.effort == null || stale && options.effort === launch.effort) options.effort = choice.effort;
-  if ((!explicitFast || stale && launch.fast === true) && typeof choice.fast === 'boolean') {
+  if ((!explicitFast || stale && launch.fast === true) && choice.fast !== undefined) {
     options.fast = choice.fast;
     options.fastFromSeat = true;
   }
@@ -510,7 +511,7 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
 const oneLine = message => String(message).replace(/[\r\n]+/g, ' ');
 const quoted = text => JSON.stringify(text).slice(1, -1);
 const dispatchEvent = (type, id, fields = {}) => ({ v: 1, type: 'dispatch.' + type, id, at: Date.now(), ...fields });
-const fastLabel = fast => fast === null ? 'unreported' : fast ? 'on' : 'off';
+const fastLabel = fast => fast === 'ultrafast' ? fast : fast === null ? 'unreported' : fast ? 'on' : 'off';
 const routeText = ({ agent, model, effort, fast }) =>
   `${agent} model ${model} effort ${effort || 'unreported'} fast ${fastLabel(fast)}`;
 
@@ -536,7 +537,7 @@ function renderDispatchStart(event) {
   const { routing: { verdict: rawVerdict, declared, fallback, unverified }, pid, session } = event;
   const verdict = rawVerdict === 'unverified' && event.modelSource === 'configured' && effectiveModelMismatch(event.effective, declared)
     ? 'mismatch' : rawVerdict;
-  const route = verdict === 'mismatch' ? `MISMATCH (declared ${declared.model} ${declared.effort} fast ${declared.fast ? 'on' : 'off'})` : verdict;
+  const route = verdict === 'mismatch' ? `MISMATCH (declared ${declared.model} ${declared.effort} fast ${fastLabel(declared.fast)})` : verdict;
   const notes = unverified.length ? ` (${unverified.join(', ')}${verdict === 'unverified' ? '' : ' unverified'})` : '';
   const routedFallback = fallback && verdict === 'ok' ? ' · fallback' : '';
   return `${startRouteText(event)} · routing ${route}${routedFallback}${notes} · pid ${pid} session ${session}${fallbackText(event.fallback)}`;
@@ -646,7 +647,9 @@ function renderNotice({ id, code, detail }) {
     case 'runtime_failed': return `runtime failed ${id}: ${detail}`;
     case 'finalization_failed': return `finalization failed: ${detail}`;
     case 'deferred_control_unavailable': return 'deferred control receipts unavailable';
-    case 'fast_downgraded': return `fast mode unavailable for ${detail}; running standard tier`;
+    case 'fast_downgraded': return typeof detail === 'object' && detail
+      ? `ultrafast unavailable for ${detail.model}; running ${detail.fast ? 'fast' : 'standard'} tier`
+      : `fast mode unavailable for ${detail}; running standard tier`;
   }
 }
 
@@ -804,15 +807,15 @@ class WorkerOutput {
     this.observedEffort = effort || this.observedEffort;
     this.effort = this.launchEffort ?? (effort || this.effort);
     const tier = value.service_tier ?? value.serviceTier ?? value.speed ?? value.usage?.speed;
-    if (typeof value.fast === 'boolean') this.fast = value.fast;
+    if (typeof value.fast === 'boolean' || value.fast === 'ultrafast') this.fast = value.fast;
     else if (typeof value.fast_mode === 'boolean') this.fast = value.fast_mode;
     else if (['on', 'off'].includes(value.fast_mode_state)) this.fast = value.fast_mode_state === 'on';
-    else if (['fast', 'priority', 'standard', 'default', 'flex', 'auto'].includes(tier)) this.fast = ['fast', 'priority'].includes(tier);
+    else this.fast = fastFromTier(tier) ?? this.fast;
   }
   nativeRouting({ observed, effective }) {
     if (effective && typeof effective === 'object') {
       const model = word(effective.model), effort = word(effective.effort);
-      const fast = typeof effective.fast === 'boolean' ? effective.fast : null;
+      const fast = typeof effective.fast === 'boolean' || effective.fast === 'ultrafast' ? effective.fast : null;
       const validModel = model && model !== '<synthetic>' ? model : null;
       this.effective = validModel || effort || fast !== null ? { model: validModel, effort, fast } : null;
     } else if (effective === null) {
@@ -1690,7 +1693,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const noticeFastDowngrade = (decision = routeVerdict()) => {
     if (fastDowngradeNoticed || decision !== 'ok' || !fastDowngradeAllowed() || !fastDowngraded(output, declared())) return false;
     fastDowngradeNoticed = true;
-    notice('fast_downgraded', output.model || options.model);
+    const model = output.model || options.model;
+    notice('fast_downgraded', options.fast === 'ultrafast' ? { model, fast: output.fast } : model);
     return true;
   };
   const roleRouting = () => worker.observedRouting || worker.pinEffort && output.model !== null

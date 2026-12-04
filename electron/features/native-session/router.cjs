@@ -908,7 +908,7 @@ function createRouter({
       const { model = null, effort = null, fast = false } = seat;
       const update = Promise.resolve(record.routing).catch(() => {}).then(async () => {
         if (sessions.get(id) !== record || record.releasing || ended.has(record.runtime.snapshot().state)) return null;
-        if (record.spec.model === model && record.spec.effort === effort && (record.spec.fast === true) === fast) return null;
+        if (record.spec.model === model && record.spec.effort === effort && (record.spec.fast ?? false) === fast) return null;
         const result = await record.runtime.applyRouting({ model, effort, fast });
         Object.assign(record.spec, { model, effort, fast });
         return result;

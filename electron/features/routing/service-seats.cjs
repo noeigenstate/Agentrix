@@ -59,7 +59,7 @@ function cleanServices(raw, catalog, { stored = false, file = false, ignored = n
 }
 
 function compactEntry({ model, effort, fast }) {
-  return { model, effort, ...(fast === true && { fast: true }) };
+  return { model, effort, ...(fast && { fast }) };
 }
 
 function compactMemorySeat(raw) {
@@ -79,7 +79,7 @@ function compactServices(services) {
   return memory ? { memory } : undefined;
 }
 
-function resolveMemorySeat(config, catalog = []) {
+function resolveMemorySeat(config, catalog) {
   const raw = config?.services?.memory;
   const enabled = raw?.enabled !== false;
   const hasChain = raw?.model !== undefined;

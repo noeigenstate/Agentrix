@@ -1,10 +1,11 @@
 // A local view of provider-reported state, handed to the owner's popup and never written to the conversation. Missing
 // values stay null (the popup says unknown); token counts are never estimated from text or summed twice with reasoning tokens.
+const { fastFromTier } = require('./codex-rpc.cjs');
 const text = value => typeof value === 'string' && value ? value : null;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
 function statusPanel({ options, thread, cwd, usage, account, limits, errors }, t = value => value) {
-  const tier = typeof options.fast === 'boolean' ? options.fast : ['fast', 'priority'].includes(thread.serviceTier) ? true : thread.serviceTier === 'default' ? false : null;
+  const tier = options.fast ?? fastFromTier(thread.serviceTier);
   const total = count(usage?.input) !== null && count(usage?.output) !== null ? usage.input + usage.output : null;
   const buckets = limits?.limitsById || {};
   const windows = (buckets.codex ? [buckets.codex] : Object.values(buckets)).flatMap(bucket => [bucket?.primary, bucket?.secondary]).filter(Boolean);

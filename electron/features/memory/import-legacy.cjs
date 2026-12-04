@@ -21,7 +21,7 @@ const number = value => Number.isSafeInteger(value) && value >= 0 ? value : null
 const time = (...values) => values.find(value => number(value) != null && value !== 0) ?? null;
 const string = (...values) => values.find(value => typeof value === 'string' && value.trim()) ?? null;
 const object = row => row && typeof row === 'object' && !Array.isArray(row);
-const bit = value => typeof value === 'boolean' ? Number(value) : null;
+const fastBit = value => value === 'ultrafast' ? 1 : typeof value === 'boolean' ? Number(value) : null;
 const hash = value => createHash('sha1').update(JSON.stringify(value)).digest('hex');
 const json = value => JSON.stringify(value);
 const body = value => typeof value === 'string' ? value : json(value ?? '');
@@ -156,7 +156,7 @@ function makeLegacyRun(journal, receipt, now, agentHint) {
     run: {
       id, task_id: taskId, seat, role_type: role, task_kind: string(journal?.kind, flag('--task-kind')), agent,
       requested_model: string(flag('--model')), observed_model: model, effort: string(ended?.effort, started?.effort, routing?.effort),
-      fast: bit(ended?.fast ?? started?.fast ?? routing?.fast), routing_verdict: ['ok', 'mismatch', 'unverified'].includes(verdict) ? verdict : null,
+      fast: fastBit(ended?.fast ?? started?.fast ?? routing?.fast), routing_verdict: ['ok', 'mismatch', 'unverified'].includes(verdict) ? verdict : null,
       provider_session_id: string(started?.session, journal?.session), cwd: string(receipt?.cwd, flag('--cwd')),
       worktree_branch: string(flag('--branch')), base_commit: string(flag('--base-commit')), allow_globs_json: allow,
       read_only: flags.has('--read-only') ? 1 : 0, small: flags.has('--small') ? 1 : 0, answer_source: 'none',

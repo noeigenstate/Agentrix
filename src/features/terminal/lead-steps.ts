@@ -2,6 +2,7 @@ import type { AgentSettings, Seat, SeatModel } from '../../shared/types';
 import type { LeadRoutingPending } from '../../shared/lead-routing-notices.ts';
 import { sameModel } from '../../shared/lead-model.ts';
 import { modelLabel } from '../../shared/model-name.ts';
+import { isFast } from '../../shared/fast-mode.ts';
 import type { LeadStep } from '../cli-screens/index.ts';
 export { comparableModel } from '../../shared/lead-model.ts';
 export type { LeadStep } from '../cli-screens/index.ts';
@@ -18,8 +19,9 @@ export function leadSteps(seat: LeadSeat | null | undefined, actual: AgentSettin
   if (effort || changeUltra || changeModel && ultracode) {
     steps.push({ kind: 'effort', target: effort, ...((changeUltra || ultracode) ? { ultracode } : {}) });
   }
-  const fast = seat.fast === true;
-  if (!skipFast && typeof actual.fast === 'boolean' && actual.fast !== fast) steps.push({ kind: 'fast', target: fast, model: seat.model });
+  // A terminal switches fast only on or off, so an ultrafast seat asks for fast on.
+  const fast = isFast(seat.fast);
+  if (!skipFast && actual.fast != null && isFast(actual.fast) !== fast) steps.push({ kind: 'fast', target: fast, model: seat.model });
   return steps;
 }
 

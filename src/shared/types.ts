@@ -33,7 +33,8 @@ export type OwnerDecision = { id: string; at: number; excerpt: string;
 // A document, page or video an agent wrote, as its card in the reading view shows it.
 export type FileCard = { kind: 'markdown'; path: string; excerpt: string; outside?: boolean } | { kind: 'html'; path: string; picture: string | null } | { kind: 'video'; path: string; url: string } | { kind: 'image'; path: string; picture: string; remote?: boolean };
 // The model, effort, fast mode and Ultracode an agent's records show (electron/features/agents/agent-settings.cjs); null: not shown yet.
-export type AgentSettings = { model: string | null; effort: string | null; fast: boolean | null; ultracode: boolean | null };
+// fast is 'ultrafast' where the records show ultrafast.
+export type AgentSettings = { model: string | null; effort: string | null; fast: FastMode | null; ultracode: boolean | null };
 // What an agent spends, as its records show (electron/features/agents/agent-usage.cjs): the service its model is reached
 // through, the context it fills, the tokens of this round and of the conversation, and the plan's limits (Codex only).
 // input counts the cached part, output the reasoning; null: not known (yet).
@@ -47,13 +48,13 @@ export type TokenRate = { outputTokens: number; activeMs: number; samples: numbe
 // done: a dispatched worker that ended cleanly — shown as 已完成 and removed 3 s later; a failure stays until the lead's next round.
 // modelUnconfirmed: the worker has not reported its model yet; model is then the one the lead asked for, or null.
 export type AgentCall = {
-  agent: string; provider: string | null; model: string | null; modelUnconfirmed?: boolean; effort: string | null; fast: boolean | null;
+  agent: string; provider: string | null; model: string | null; modelUnconfirmed?: boolean; effort: string | null; fast: FastMode | null;
   preparing: number; starting?: number; running: number; reviewing: number; tasks: string[]; rate?: TokenRate | null;
   items: { id: string; state: 'starting' | 'preparing' | 'running' | 'reviewing' | 'done'; role: string; title: string;
     startedAt: number | null; endedAt: number | null; viewable: boolean; hidden: boolean;
   notice?: 'unconfirmed'; resumed?: boolean; controlFailure?: string;
   seat?: SeatId; specialty?: string; seatSource?: 'declared' | 'inferred'; seatName?: string; offTeam?: true; worktree?: string;
-  expected: { model: string; effort: string; fast: boolean } | null;
+  expected: { model: string; effort: string; fast: FastMode } | null;
   // Availability of the call's artifacts. Main owns their paths.
   brief?: boolean; log?: boolean;
   // A dispatched worker that ended badly or never confirmed (skills/agent-dispatch): shown in words instead of a plain state.
@@ -61,7 +62,7 @@ export type AgentCall = {
   failure?: { reason: 'no-result' | 'unconfirmed' | 'capacity' | 'killed' | 'error' | 'scope' | 'permission'; exitCode: number | null;
     // scope: files the worker changed outside the paths it was allowed (skills/agent-dispatch, --allow).
     files?: string[]; refusal?: string; detail?: string; stoppedBy?: 'lead' | 'owner' } | null;
-  declared?: { model: string; effort: string | null; fast: boolean | null }; }[] };
+  declared?: { model: string; effort: string | null; fast: FastMode | null }; }[] };
 export type CallFileResult =
   | { ok: true; text: string; truncated: boolean }
   | { ok: false; code: 'unavailable' | 'missing' | 'too-large' | 'refused' };
@@ -240,18 +241,20 @@ export type Distribution = 'development' | 'installed' | 'portable' | 'macos' | 
 export type AppUpdateState = { supported: boolean; currentVersion: string; distribution: Distribution; channel: 'stable' | 'beta'; agreementVersion: string; agreed: boolean; status: 'unavailable' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error'; version: string | null; percent: number; error: string | null };
 // Worker seats follow accepted routing. The lead uses its launch seat.
 export type SeatId = string;
+// A seat's fast setting: off, fast, or ultrafast (only on a model whose list row has ultrafast: true).
+export type FastMode = boolean | 'ultrafast';
 export type Seat = {
-  model: string; effort: string; fast?: boolean; ultracode?: boolean;
+  model: string; effort: string; fast?: FastMode; ultracode?: boolean;
 };
 export type SeatEntry = {
-  model: string; effort: string; fast?: boolean;
+  model: string; effort: string; fast?: FastMode;
 };
 export type SeatChainCandidate = {
-  agent: AgentProvider; model: string; effort: string; fast: boolean;
+  agent: AgentProvider; model: string; effort: string; fast: FastMode;
 };
 export type ServiceSeatId = 'memory';
 export type ServiceSeatConfig = {
-  enabled?: boolean; model?: string; effort?: string; fast?: boolean; fallbacks?: SeatEntry[];
+  enabled?: boolean; model?: string; effort?: string; fast?: FastMode; fallbacks?: SeatEntry[];
 };
 export type RoutingServices = Partial<Record<ServiceSeatId, ServiceSeatConfig>>;
 export type ResolvedServiceSeat = {
@@ -280,11 +283,12 @@ export type RoleConfig = Partial<Seat> & {
 };
 export type SeatModel = {
   model: string; label: string; family: AgentProvider; efforts: string[]; defaultEffort?: string;
-  fast: boolean; fastReason?: 'unsupported' | 'unknown' | 'agent-tool'; rank: 1 | 2 | 3; available: boolean; reason?: string;
+  fast: boolean; ultrafast?: boolean; fastReason?: 'unsupported' | 'unknown' | 'agent-tool'; rank: 1 | 2 | 3; available: boolean; reason?: string;
   source: 'alias' | 'live' | 'cached' | 'custom'; listed?: boolean; isDefault?: boolean;
 };
 // A saved seat main ran differently: the slot, why, and what it ran instead.
-export type SeatIssue = { slot: string; code: 'model-unlisted' | 'effort-unsupported' | 'fast-unsupported'; substitute: string };
+// A fast issue's substitute is the fast setting it runs (fast for ultrafast where only fast is offered, otherwise off); the others' is a model or effort.
+export type SeatIssue = { slot: string } & ({ code: 'model-unlisted' | 'effort-unsupported'; substitute: string } | { code: 'fast-unsupported'; substitute: FastMode });
 // order: the team cards after the lead as the owner arranged them; roles it does not list follow in shipped order.
 export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[]; services?: RoutingServices };
 export type RoutingAction = 'apply' | 'keep' | 'overwrite';
@@ -294,7 +298,7 @@ export type RoutingFlag = {
   role: SeatId; text?: string;
 };
 export type RoutingRoleState = {
-  enabled: boolean; fresh: boolean; model?: string; effort?: string; fast: boolean; ultracode?: boolean; from?: SeatId;
+  enabled: boolean; fresh: boolean; model?: string; effort?: string; fast: FastMode; ultracode?: boolean; from?: SeatId;
   custom?: Pick<SeatRole, 'name' | 'duty' | 'outputs'>;
 };
 export type RoutingRoleChange = {
@@ -429,7 +433,7 @@ export type ConnectionTest = {
 export type NativeRunOptionsPatch = {
   permissions?: Settings['codexPermissions'];
 };
-export type NativeRunOptions = { model: string | null; effort: string | null; fast: boolean; permissions?: Settings['codexPermissions'] };
+export type NativeRunOptions = { model: string | null; effort: string | null; fast: FastMode; permissions?: Settings['codexPermissions'] };
 export type NativeHistorySession = { id: string; title: string | null; at: number | null };
 export type BillingConnection = { kind: 'api' | 'subscription' | 'none' | 'unknown'; active?: boolean; source: string | null; observedAt: number | null };
 type ConnectedUsage = Omit<NativeUsage, 'agents'> & { apiRecords: boolean; agents: Record<AgentProvider, NativeUsage['agents'][AgentProvider] & {
@@ -443,7 +447,7 @@ type Bridge = {
     resume(terminalId: string, options: { agent: AgentProvider; sessionId?: string }): Promise<Result<{ runtimeSessionId: string }>>;
     openPrevious(terminalId: string, changeId: number): Promise<Result<string>>;
     history(terminalId: string, agent: AgentProvider): Promise<Result<NativeHistorySession[]>>;
-    remoteModels(terminalId: string, agent: AgentProvider): Promise<Result<Pick<SeatModel, 'model' | 'label' | 'efforts' | 'defaultEffort' | 'fast' | 'isDefault'>[]>>;
+    remoteModels(terminalId: string, agent: AgentProvider): Promise<Result<Pick<SeatModel, 'model' | 'label' | 'efforts' | 'defaultEffort' | 'fast' | 'ultrafast' | 'isDefault'>[]>>;
     send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[]): Promise<Result<unknown>>;
     interrupt(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;
     stop(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;

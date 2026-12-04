@@ -3,7 +3,7 @@ const { defaultsFor, resolveSeat } = require('./model-seats.cjs');
 const { retiredRole } = require('./role-defaults.cjs');
 const { permissionWords, REPORT_RULE } = require('../agents/role-definition.cjs');
 
-const modelWords = seat => [seat.model, seat.effort, seat.fast && 'fast', seat.ultracode && 'ultracode'].filter(Boolean).join(' · ');
+const modelWords = seat => [seat.model, seat.effort, seat.fast === true ? 'fast' : seat.fast, seat.ultracode && 'ultracode'].filter(Boolean).join(' · ');
 
 function launchWords(id, lead, enabledSpecialties) {
   if (id === lead) return 'this session';

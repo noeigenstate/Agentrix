@@ -435,7 +435,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const cleanBootstrap = transition.newConversation ? deps.prepareConversationBootstrap?.(spec, launch, lead || null) : null;
       if (transition.crossProvider) deps.prepareSwitchEnvironment(spec);
       Object.assign(spec, { skillSessionId, model: (transition.crossProvider ? spec.model : null) ?? lead?.model ?? null,
-        effort: lead?.effort ?? null, fast: lead ? lead.fast === true : null,
+        effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null,
         seatsMap: launch?.agentSeats,
         memorySeat: launch?.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id : null,
         env: { ...spec.env, AGENTRIX_SEATS: project.kind === 'ssh' ? JSON.stringify(launch?.agentSeats ?? null) : deps.writeSeatMap(launch?.agentSeats) } });

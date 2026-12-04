@@ -136,6 +136,7 @@ function compile(file, hooks, stubs = {}) {
       openSeats: detail => window.dispatchEvent(new CustomEvent('agentrix:open-seats', { detail })) };
     if (name === '../../shared/model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/lead-routing-notices.ts') return require('../src/shared/lead-routing-notices.ts');
+    if (name === '../../shared/fast-mode.ts') return require('../src/shared/fast-mode.ts');
     if (name === '../cli-screens/index.ts') return require('../src/features/cli-screens/index.ts');
     if (name.endsWith('.css')) return {};
     if (name in stubs) return stubs[name];
@@ -165,7 +166,7 @@ function mount(t, file, name, props, stubs) {
 const inlineComponents = new Set([
   'RoutingTabs', 'MenuHeader',
   'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'RetiredTag', 'ModelPalette', 'DialogMenu',
-  'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel',
+  'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel', 'RoleFast', 'FastTiers',
   'ProviderMark', 'PathText',
 ]);
 const childrenOf = node => inlineComponents.has(node.type?.name) ? node.type(node.props) : node.props.children;
@@ -605,6 +606,49 @@ test('the 更换 menu lists the row’s own efforts, switches fast only where th
   assert.match(textOf(byAttr(openMenu(unknown, 'designer'), 'data-fast-note')), /not known yet/);
 });
 
+// Ultrafast: a row with ultrafast: true offers 关 / 快速 / 极速; a model change keeps only what the new row has.
+const ultraRows = () => [...catalog({ 'gpt-6.2-sol': { ultrafast: true }, opus: { fast: true } }), row('gpt-6.1-sol', 'GPT-6.1-Sol', 'codex', 3)];
+
+test('ultrafast turns on only where the row offers it, never equals fast, and drops to fast or off on a model change', () => {
+  const map = clone(DEFAULTS), rows = ultraRows();
+  assert.equal(setFast(map, 'developer', 'ultrafast', rows).map.developer.fast, 'ultrafast');
+  assert.deepEqual(setFast(map, 'developer', 'ultrafast', catalog()), { ok: false, reason: 'ultrafast' }, 'a fast-only row refuses ultrafast');
+  assert.deepEqual(setFast(map, 'architect', 'ultrafast', rows), { ok: false, reason: 'ultrafast' }, 'Opus lists fast, not ultrafast');
+  const ultra = { ...map, developer: { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' } };
+  assert.equal(firstRefusal(ultra, rows), null);
+  assert.equal(firstRefusal(ultra, catalog()).code, 'fast-not-allowed', 'main’s refusal is shown before saving');
+  assert.equal(seatsLib.sameSeat(ultra.developer, map.developer), false, 'fast and ultrafast are different settings');
+  assert.deepEqual(assignModel(ultra, 'developer', 'gpt-6.1-sol', rows).map.developer, { model: 'gpt-6.1-sol', effort: 'high', fast: true }, 'ultrafast drops to fast');
+  assert.deepEqual(assignModel(ultra, 'developer', 'sonnet', rows).map.developer, { model: 'sonnet', effort: 'high' }, 'and to off where there is no fast');
+  assert.deepEqual(assignModel(ultra, 'developer', 'opus', rows).map.developer, { model: 'opus', effort: 'high', fast: false }, 'a Claude row never inherits it');
+  const swapped = swapSlots({ ...ultra, architect: { model: 'gpt-6.1-sol', effort: 'high', fast: true } }, 'developer', 'architect', rows).map;
+  assert.equal(swapped.architect.fast, 'ultrafast', 'a swap moves each model with its own setting');
+  assert.equal(swapped.developer.fast, true);
+  assert.equal(seatsLib.updateDraftSeats({ roles: {} }, map, ultra).roles.developer.fast, 'ultrafast', 'the draft keeps ultrafast');
+});
+
+test('the 更换 menu shows 关 / 快速 / 极速 for an ultrafast row, keeps the switch for a fast-only row, and saves 极速', async t => {
+  const h = dialogHarness(t, seatsInfo({ catalog: ultraRows() }));
+  let menu = openMenu(h, 'developer');
+  assert.equal(byAttr(menu, 'data-fast', 'developer'), undefined, 'no on/off switch beside the three choices');
+  const choices = () => findAll(byAttr(liveMenu(h), 'data-fast-tiers', 'developer'), node => node.props['data-pop-fast']);
+  assert.deepEqual(choices().map(node => [node.props['data-pop-fast'], textOf(node), node.props['aria-pressed']]),
+    [['false', 'Off', false], ['true', 'Fast', true], ['ultrafast', 'Ultrafast', false]]);
+  assert.equal(byAttr(menu, 'data-fast-tiers', 'developer').props['aria-label'], 'Developer fast mode');
+  choices()[2].props.onClick();
+  assert.deepEqual(choices().map(node => node.props['aria-pressed']), [false, false, true]);
+  assert.match(textOf(byAttr(h.render(), 'data-pick', 'developer')), /high · Ultrafast/);
+  menu = openMenu(h, 'architect');
+  assert.equal(byAttr(menu, 'data-fast-tiers', 'architect'), undefined, 'a fast-only row is unchanged');
+  assert.equal(byAttr(menu, 'data-fast', 'architect').props.role, 'switch');
+  menu = openMenu(h, 'designer');
+  assert.equal(byAttr(menu, 'data-fast', 'designer').props.disabled, true, 'a row without fast keeps its disabled switch');
+  assert.match(textOf(byAttr(menu, 'data-fast-note')), /does not support fast mode/);
+  byAttr(h.render(), 'data-save').props.onClick();
+  await settle();
+  assert.deepEqual(h.calls.at(-1)[2].roles.developer, { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' });
+});
+
 test('every effort shown for Claude, Codex and Antigravity saves through the dialog and reads back from the project file', async t => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-seat-effort-')));
   const project = { id: 'p1', path: path.join(root, 'project') };
@@ -761,20 +805,22 @@ test('the refresh button asks main for the seats, shows the new catalog and when
 
 test('issues show on their seat until it is edited, a moved default is said, and a row that left the list is marked', t => {
   const rows = catalog({ sonnet: { listed: false } });
-  const issues = [{ slot: 'designer', code: 'effort-unsupported', substitute: 'high' }, { slot: 'developer', code: 'fast-unsupported', substitute: false }, { slot: 'orchestrator', code: 'model-unlisted', substitute: 'opus' }];
+  const issues = [{ slot: 'designer', code: 'effort-unsupported', substitute: 'high' }, { slot: 'developer', code: 'fast-unsupported', substitute: false },
+    { slot: 'orchestrator', code: 'model-unlisted', substitute: 'opus' }, { slot: 'reviewer', code: 'fast-unsupported', substitute: true }];
   const h = dialogHarness(t, seatsInfo({ catalog: rows, issues, defaultsMoved: [{ seat: 'developer', from: 'gpt-6.2-sol', to: 'gpt-6.3-sol' }] }));
   let tree = h.render();
   const marks = findAll(tree, node => node.props.className?.startsWith('seats-state'));
   assert.deepEqual(marks.map(node => node.props.title), [
-    'Adjusted: this model is not in the current list; it runs as opus', 'Adjusted: this model does not support the saved effort; it runs high', 'Adjusted: this model does not support fast mode, so it was turned off']);
-  assert.deepEqual(marks.map(node => textOf(node)), ['Adjusted · opus', 'Adjusted · high', 'Adjusted · fast off']);
+    'Adjusted: this model is not in the current list; it runs as opus', 'Adjusted: this model does not support the saved effort; it runs high', 'Adjusted: this model does not support fast mode, so it was turned off',
+    'Adjusted: this model does not support ultrafast mode; it runs fast']);
+  assert.deepEqual(marks.map(node => textOf(node)), ['Adjusted · opus', 'Adjusted · high', 'Adjusted · fast off', 'Adjusted · fast instead'], 'ultrafast run as fast is said as such');
   assert.equal(issuesOf(seatsInfo({ issues }), 'developer').length, 1);
   assert.match(textOf(byAttr(tree, 'data-moved')), /Defaults moved to Developer: GPT-6\.2-Sol → gpt-6\.3-sol/);
   assert.ok(findAll(tree, node => node.props['data-unlisted'] !== undefined).length >= 1, 'Sonnet is marked as no longer listed');
   assert.match(textOf(byAttr(openMenu(h, 'designer'), 'data-assign', 'sonnet')), /Not in the latest list/);
   // Editing the seat makes its saved issue stale: the mark goes.
   byAttr(liveMenu(h), 'data-pop-effort', 'low').props.onClick();
-  assert.equal(findAll(h.render(), node => node.props.className?.startsWith('seats-state')).length, 2);
+  assert.equal(findAll(h.render(), node => node.props.className?.startsWith('seats-state')).length, 3);
   // A record without the new fields still renders (an older main).
   assert.match(byAttr(dialogHarness(t, seatsInfo()).render(), 'data-catalog-at').props.title, /Claude not refreshed · Codex not refreshed/);
 });
@@ -1288,6 +1334,20 @@ test('the activity key is a read-only summary with a row for each role, its mode
   assert.equal(findAll(tree, node => node.props.className === 'activity-routing-row is-unavailable').length, SEATS.length, 'native mode greys every role, the lead too');
   const developer = byAttr(tree, 'data-seat', 'developer');
   assert.deepEqual(developer.props.children.slice(0, 3).map(textOf), ['Developer', 'GPT-6.2-Sol', 'high · Fast']);
+});
+
+test('the activity key names ultrafast apart from fast', async t => {
+  const window = new EventTarget();
+  const info = seatsInfo({ catalog: ultraRows() });
+  info.effective.developer = { ...info.effective.developer, fast: 'ultrafast' };
+  window.agentrix = { routingSeats: async () => info };
+  globalThis.window = window;
+  const h = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1', sessionId: 's1' });
+  h.render();
+  await settle();
+  const tree = h.render();
+  assert.equal(textOf(byAttr(tree, 'data-seat', 'developer').props.children[2]), 'high · Ultrafast');
+  assert.equal(textOf(byAttr(tree, 'data-seat', 'architect').props.children[2]), 'high', 'a seat with fast off shows no mark');
 });
 
 test('routing rows reduce height before using two columns and expand as usage shrinks', async t => {

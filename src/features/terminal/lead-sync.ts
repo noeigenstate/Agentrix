@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { AgentSettings, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { leadRoutingScope, routedLead, routingNotice, setLeadRoutingFailure, setLeadRoutingPending, trackLeadRouting, type LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
 import { t } from '../../shared/i18n';
+import { fastValue } from '../../shared/fast-mode.ts';
 import { screenOf, unverifiedScreenStep } from '../cli-screens/index.ts';
 import { applyLeadStep } from './lead-picker.ts';
 import { comparableModel, leadSteps, pendingLeadChanges, type LeadSeat, type LeadStep } from './lead-steps.ts';
@@ -11,7 +12,7 @@ type Terminal = Parameters<typeof applyLeadStep>[1];
 type FastSettings = Window['agentrix']['leadFastSettings'];
 const fields = ['model', 'effort', 'fast', 'ultracode'] as const;
 
-const targetKey = (seat: LeadSeat | null | undefined) => seat && JSON.stringify([seat.model, seat.effort, seat.fast === true, seat.ultracode === true]);
+const targetKey = (seat: LeadSeat | null | undefined) => seat && JSON.stringify([seat.model, seat.effort, fastValue(seat.fast), seat.ultracode === true]);
 
 // A screen echo can reach the renderer before the same change arrives through the transcript poll.
 function reconcileSettings(before: AgentSettings, observed: Partial<AgentSettings>, latest: AgentSettings | null | undefined) {

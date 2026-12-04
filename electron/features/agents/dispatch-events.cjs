@@ -14,7 +14,8 @@ const stepText = (value, limit) => typeof value === 'string' && value.length <= 
 const nullableCount = value => value === null || Number.isSafeInteger(value) && value >= 0;
 const number = value => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 const validSeat = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,23})?$/.test(value);
-const routing = value => line(value?.model, 160) && (value.effort === null || line(value.effort, 32)) && (value.fast === null || typeof value.fast === 'boolean');
+const routing = value => line(value?.model, 160) && (value.effort === null || line(value.effort, 32))
+  && (value.fast === null || typeof value.fast === 'boolean' || value.fast === 'ultrafast');
 const totals = event => Number.isSafeInteger(event.outputTokens) && event.outputTokens >= 0 && number(event.activeMs);
 const optionalCount = value => value == null || Number.isSafeInteger(value) && value >= 0;
 const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -134,7 +135,7 @@ function validDispatch(event) {
   if (event.type === 'room-message') return event.id === event.runId && uuid(event.messageId) && !!roomMessageOf(event);
   if (event.type === 'dispatch-declared') return isDispatchAgent(event.agent) && ['执行', '调查', '审查', '圆桌'].includes(event.role)
     && line(event.title, 1024) && line(event.cwd, 4096) && line(event.worktree, 4096) && routing(event.requested)
-    && (event.expected == null || routing(event.expected) && event.expected.effort !== null && typeof event.expected.fast === 'boolean')
+    && (event.expected == null || routing(event.expected) && event.expected.effort !== null && event.expected.fast !== null)
     && Number.isSafeInteger(event.helperPid) && event.helperPid > 0 && ['dispatch', 'intercepted'].includes(event.source)
     && (event.parentId == null) && (event.leadMode == null || ['native', 'terminal', 'codex', 'native-independent'].includes(event.leadMode))
     && (event.resumed == null || typeof event.resumed === 'boolean') && number(event.at)

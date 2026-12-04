@@ -2,7 +2,7 @@
 const { modelRow } = require('./model-catalog.cjs');
 const { canLead } = require('../cli-adapters/capabilities.mjs');
 const { adapters, adapterOf, localModel, canonicalModelId } = require('../cli-adapters/registry.mjs');
-const { adapterOfModel, agentOfModel, EFFORT, allowsUltracode, validModel, rankByName: rankOf, unsupportedEffort } = require('./seat-rules.mjs');
+const { adapterOfModel, agentOfModel, EFFORT, allowsUltracode, validModel, rankByName: rankOf, unsupportedEffort, modelSeatFast } = require('./seat-rules.mjs');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const TEAM_ROLES = ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer', 'qa'];
 // The retired research seat keeps its old model for projects that still use it.
@@ -20,14 +20,16 @@ function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchest
   if (typeof raw.effort !== 'string' || !EFFORT.test(raw.effort) || !stored && !(row?.efforts || efforts).includes(raw.effort)) {
     fail('invalid-effort', seat, unsupportedEffort(agent));
   }
-  if (raw.fast !== undefined && (typeof raw.fast !== 'boolean' || !stored && raw.fast && !(row ? row.fast : false))) {
+  const { fast } = raw;
+  if (fast !== undefined && fast !== 'ultrafast' && (typeof fast !== 'boolean' || !stored && fast && !row?.fast)) {
     fail('fast-not-allowed', seat, 'Fast mode is unavailable for this model.');
   }
+  const speed = fast === 'ultrafast' && (!stored || agent !== 'codex') ? modelSeatFast(fast, agent, row) : fast;
   const ultracode = allowsUltracode(model, isLead);
   if (Object.hasOwn(raw, 'ultracode') && (typeof raw.ultracode !== 'boolean' || !stored && raw.ultracode && isLead && !ultracode)) {
     fail('ultracode-not-allowed', seat, 'Ultracode requires a Claude orchestrator and a boolean setting.');
   }
-  return { model, effort: raw.effort, ...(raw.fast !== undefined ? { fast: raw.fast } : {}), ...(ultracode && raw.ultracode && { ultracode: true }) };
+  return { model, effort: raw.effort, ...(speed !== undefined ? { fast: speed } : {}), ...(ultracode && raw.ultracode && { ultracode: true }) };
 }
 
 // A corrupt stored choice must not erase another seat.
@@ -160,7 +162,7 @@ function resolveSeat(choice, fallback, installed, models, isLead = false) {
   const seat = { ...selected, model: canonicalModelId(selected.model) };
   const row = models.find(row => row.model === seat.model);
   if (row && !row.efforts.includes(seat.effort)) seat.effort = row.defaultEffort || row.efforts[0];
-  if (row && seat.fast && !row.fast) seat.fast = false;
+  if (seat.fast !== undefined) seat.fast = modelSeatFast(seat.fast, agentOfModel(seat.model), row);
   if (seat.ultracode !== true || !allowsUltracode(seat.model, isLead)) delete seat.ultracode;
   return seat;
 }
@@ -186,7 +188,10 @@ function seatIssues(map, models) {
     const row = models.find(row => row.model === seat.model);
     if (!row || row.listed === false) issues.push({ slot, code: 'model-unlisted', substitute: seat.model });
     if (row && !row.efforts.includes(seat.effort)) issues.push({ slot, code: 'effort-unsupported', substitute: row.defaultEffort || row.efforts[0] });
-    if (row && seat.fast && !row.fast) issues.push({ slot, code: 'fast-unsupported', substitute: false });
+    if (seat.fast && (row || seat.fast === 'ultrafast')) {
+      const substitute = modelSeatFast(seat.fast, agentOfModel(seat.model), row);
+      if (seat.fast !== substitute) issues.push({ slot, code: 'fast-unsupported', substitute });
+    }
   }
   return issues;
 }

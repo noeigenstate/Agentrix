@@ -1,12 +1,13 @@
 import type { CallRow } from './subagent-splits.ts';
 import type { AgentProvider } from '../../shared/agent-events';
 import type {
-  RoleConfig, RoutingConfig, Seat, SeatId, SeatIssue, SeatMap, SeatModel,
+  FastMode, RoleConfig, RoutingConfig, Seat, SeatId, SeatIssue, SeatMap, SeatModel,
   SeatRole, SeatsInfo, SeatsSaveError, TeamRole,
 } from '../../shared/types';
 import { aliasTarget } from '../../shared/routing-command.ts';
+import { fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { adapterOf, adapterOfModel, adapters, agentOfModel, canonicalModelId, localModel } from '../../../electron/features/cli-adapters/registry.mjs';
-import { allowsUltracode, rankByName, unsupportedEffort, validModel } from '../../../electron/features/routing/seat-rules.mjs';
+import { allowsUltracode, rankByName, resolveSeatFast, unsupportedEffort, validModel } from '../../../electron/features/routing/seat-rules.mjs';
 
 import { compactOrder, orderRoles, roleLocks } from '../../../electron/features/routing/role-rules.mjs';
 
@@ -16,13 +17,13 @@ export function displayedSeat(info: SeatsInfo, id: SeatId) {
   return id === info.lead ? info.current?.[id] ?? info.effective[id] : info.effective[id];
 }
 
-export const seatSettingText = (seat: Seat, model: string, fast: string) =>
-  [model, seat.effort, seat.fast && fast, seat.ultracode && 'Ultracode'].filter(Boolean).join(' · ');
+export const seatSettingText = (seat: Seat, model: string, t: (text: string) => string) =>
+  [model, seat.effort, fastWord(seat.fast, t), seat.ultracode && 'Ultracode'].filter(Boolean).join(' · ');
 
 // The dialog checks seat edits before saving. Main still validates saves and the dialog shows its refusal.
 export type SlotId = SeatId;
 export type Scope = 'template' | 'project';
-type EditRefusal = 'unknown-model' | 'unavailable' | 'same' | 'effort' | 'fast' | 'invalid-id';
+type EditRefusal = 'unknown-model' | 'unavailable' | 'same' | 'effort' | 'fast' | 'ultrafast' | 'invalid-id';
 export type Edit = { ok: true; map: SeatMap } | { ok: false; reason: EditRefusal };
 
 
@@ -43,7 +44,7 @@ export function menuPlacement(anchor: { left: number; top: number; bottom: numbe
 export const getSlot = (map: SeatMap, slot: SlotId): Seat | undefined => map[slot];
 export const withSlot = (map: SeatMap, slot: SlotId, seat: Seat): SeatMap => ({ ...map, [slot]: seat });
 export const sameSeat = (a?: Seat, b?: Seat) => !!a && !!b && a.model === b.model && a.effort === b.effort
-  && !!a.fast === !!b.fast && !!a.ultracode === !!b.ultracode;
+  && fastValue(a.fast) === fastValue(b.fast) && !!a.ultracode === !!b.ultracode;
 export const modelRow = (catalog: SeatModel[], model: string) => {
   const id = canonicalModelId(model);
   return catalog.find(row => row.model === id);
@@ -144,7 +145,7 @@ export function moveRole(ids: readonly SeatId[], id: SeatId, step: -1 | 1): Seat
 
 function seatOf(value: RoleConfig | undefined, isLead: boolean): Seat | undefined {
   if (!value?.model || !value.effort) return;
-  return { model: value.model, effort: value.effort, ...(value.fast && { fast: true }),
+  return { model: value.model, effort: value.effort, ...(isFast(value.fast) && { fast: fastValue(value.fast) }),
     ...(value.ultracode === true && allowsUltracode(value.model, isLead) && { ultracode: true }) };
 }
 
@@ -173,7 +174,7 @@ export const baselineFor = (info: SeatsInfo, scope: Scope) => resolveDraftSeats(
 export function updateDraftSeats(config: RoutingConfig, previous: SeatMap, next: SeatMap): RoutingConfig {
   const roles = { ...config.roles };
   for (const [id, seat] of Object.entries(next)) {
-    if (!sameSeat(previous[id], seat)) roles[id] = { ...roles[id], ...seat, fast: !!seat.fast, ultracode: !!seat.ultracode };
+    if (!sameSeat(previous[id], seat)) roles[id] = { ...roles[id], ...seat, fast: fastValue(seat.fast), ultracode: !!seat.ultracode };
   }
   return { ...config, roles };
 }
@@ -198,8 +199,8 @@ export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfi
 function fitSeat(seat: Seat, row: SeatModel, ultracode = seat.ultracode): Seat {
   const effort = fitEffort(row, seat.effort);
   const fastDefault = adapterOf(row.family)?.manifest.models.fastDefault ?? false;
-  const fast = fastDefault ? seat.fast ?? fastDefault : agentOfModel(seat.model) === row.family && !!seat.fast;
-  return { model: row.model, effort, ...(row.fast && { fast }), ...(allowsUltracode(row.model, !!ultracode) && { ultracode: true }) };
+  const fast = fastDefault ? seat.fast ?? fastDefault : agentOfModel(seat.model) === row.family && fastValue(seat.fast);
+  return { model: row.model, effort, ...(row.fast && { fast: resolveSeatFast(fast, row) }), ...(allowsUltracode(row.model, !!ultracode) && { ultracode: true }) };
 }
 
 function fitEffort(row: SeatModel, effort?: string) {
@@ -234,11 +235,13 @@ export function setEffort(map: SeatMap, slot: SlotId, effort: string, catalog: S
   return efforts.includes(effort) ? { ok: true, map: withSlot(map, slot, { ...seat, effort }) } : { ok: false, reason: 'effort' };
 }
 
-// Fast turns on only where the model's row says so; turning it off is always allowed.
-export function setFast(map: SeatMap, slot: SlotId, fast: boolean, catalog: SeatModel[]): Edit {
+// Fast and ultrafast turn on only where the model's row offers them; turning them off is always allowed.
+export function setFast(map: SeatMap, slot: SlotId, fast: FastMode, catalog: SeatModel[]): Edit {
   const seat = getSlot(map, slot);
   if (!seat) return { ok: false, reason: 'unknown-model' };
-  return !fast || rowFor(catalog, seat.model)?.fast ? { ok: true, map: withSlot(map, slot, { ...seat, fast }) } : { ok: false, reason: 'fast' };
+  const row = rowFor(catalog, seat.model);
+  if (!fast || row && resolveSeatFast(fast, row) === fast) return { ok: true, map: withSlot(map, slot, { ...seat, fast }) };
+  return { ok: false, reason: fast === 'ultrafast' ? 'ultrafast' : 'fast' };
 }
 
 // The first refusal main would give for this map, or null: 保存 is disabled on it.
@@ -250,7 +253,9 @@ export function firstRefusal(map: SeatMap, catalog: SeatModel[]): SeatsSaveError
     const { id: family, models: { efforts } } = adapterOfModel(value.model).manifest;
     const row = rowFor(catalog, value.model);
     if (!(row?.efforts ?? efforts).includes(value.effort)) return refuse('invalid-effort', seat, unsupportedEffort(family));
-    if (value.fast && !row?.fast) return refuse('fast-not-allowed', seat, 'This model has no fast mode.');
+    if (isFast(value.fast) && !(row && resolveSeatFast(value.fast, row) === value.fast)) {
+      return refuse('fast-not-allowed', seat, value.fast === 'ultrafast' ? 'This model has no ultrafast mode.' : 'This model has no fast mode.');
+    }
   }
   return null;
 }

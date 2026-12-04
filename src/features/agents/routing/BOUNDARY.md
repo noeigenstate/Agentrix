@@ -33,6 +33,7 @@ The team chart marks a role Agentrix no longer ships as 已下线, with the role
 - `electron/features/routing/role-definition.mjs` (the description limit, the access tiers and main's definition check)
 - `src/features/agents/AgentBrandIcon.ts` (provider marks) and `src/features/agents/subagent-splits.ts` (the `CallRow` type)
 - `src/shared/*routing*.ts` (routing commands and automatic lead-switch notices)
+- `src/shared/fast-mode.ts` (a seat's off / fast / ultrafast setting, its words and how it fits another model)
 - `src/features/workspace/useProjectReorder.ts` (the shared drag-to-reorder hook)
 
 ## Invariants

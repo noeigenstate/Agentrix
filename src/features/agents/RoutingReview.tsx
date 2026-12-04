@@ -67,8 +67,9 @@ const groups = { added: '新增角色', removed: '移除或停用的角色', cha
 const roleFields = { model: '模型', effort: '强度', fast: '快速', ultracode: 'Ultracode', fresh: '新实例', enabled: '启用', from: '基于' } as const;
 
 function RoleSettingsDiff({ before, after }: Pick<RoutingRoleChange, 'before' | 'after'>) {
+  // Fast keeps its yes/no; ultrafast is named.
   const value = (state: RoutingRoleState | null, field: keyof typeof roleFields) =>
-    field === 'ultracode' && state ? state.ultracode === true : state?.[field];
+    field === 'ultracode' && state ? state.ultracode === true : field === 'fast' && state?.fast === 'ultrafast' ? t('极速') : state?.[field];
   return <div className="seats-review-settings">
     {(Object.keys(roleFields) as (keyof typeof roleFields)[]).filter(field => before?.[field] !== after?.[field]).map(field =>
       <span key={field}>{t(roleFields[field])} <span>{valueText(value(before, field))}</span> → <span>{valueText(value(after, field))}</span></span>)}

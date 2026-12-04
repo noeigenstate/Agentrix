@@ -3,6 +3,7 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "Codex 极速档", text: "模型路由里，支持极速的 GPT 型号现在有“关 / 快速 / 极速”三档可选，总指挥和派出去的角色都会按所选的档运行；被拒绝时会自动退到快速或普通并提示你。", highlight: true },
   { title: "断线自动接回", text: "Antigravity 原生对话断开后会回到原来那段对话继续，不再提示需要开新会话；如果接上后模型变了，会提醒你。", highlight: true },
   { title: "建角色更简单", text: "新建角色只要写一段话说明它做什么，再从“只看不改”“可改指定范围”“可改全部”三档权限里选一档。", highlight: true },
   { title: "结果马上送到", text: "角色做完或线上检查跑完，即使总指挥正忙也会马上告诉它；角色的结果随时都能重新打开，不会再显示成一直“正在启动”的旧任务。" },

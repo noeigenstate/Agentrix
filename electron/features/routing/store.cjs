@@ -6,7 +6,7 @@ const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
 const { adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
 const { support } = require('../cli-adapters/capabilities.mjs');
-const { adapterOfModel, agentOfModel, allowsUltracode } = require('./seat-rules.mjs');
+const { adapterOfModel, agentOfModel, allowsUltracode, resolveSeatFast } = require('./seat-rules.mjs');
 const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
 const { resolveMemorySeat } = require('./service-seats.cjs');
 const { roleIds } = require('./role-defaults.cjs');
@@ -34,6 +34,7 @@ function launchSeatMap(map, catalog, roles, localCard) {
   if (!map) return null;
   const byId = new Map(roles?.map(role => [role.id, role]));
   return Object.fromEntries(Object.entries(map).map(([id, choice]) => {
+    if (choice.fast === 'ultrafast') choice = { ...choice, fast: resolveSeatFast(choice.fast, catalog?.find(row => row.model === choice.model)) };
     const role = byId.get(id), agentModel = choice.model === 'fable' ? 'fable'
       : choice.model.includes('[') ? null : modelSeats.agentAlias(choice.model, catalog || []);
     if (!role?.definition || role.kind === 'lead') return [id, { ...choice, agentModel }];
@@ -662,8 +663,9 @@ class RoutingStore {
     const seats = map ?? info.effective;
     return info.roles.filter(role => role.enabled !== false && seats?.[role.id]).map(role => {
       const seat = seats[role.id];
+      const fast = seat.fast === 'ultrafast' ? resolveSeatFast(seat.fast, info.catalog.find(row => row.model === seat.model)) : seat.fast;
       const ultracode = allowsUltracode(seat.model, role.id === info.lead) && seat.ultracode;
-      return `${role.name} (${role.id}): ${modelWords({ ...seat, ultracode })}`;
+      return `${role.name} (${role.id}): ${modelWords({ ...seat, fast, ultracode })}`;
     }).join('; ') || null;
   }
 

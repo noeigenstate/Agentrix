@@ -44,6 +44,7 @@ function compile(file, hooks, stubs = {}) {
       routingRoleName: text => en['席位 · ' + text] ?? en[text] ?? text, openSeats: () => {} };
     if (name === '../../shared/model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/lead-routing-notices.ts') return require('../src/shared/lead-routing-notices.ts');
+    if (name === '../../shared/fast-mode.ts') return require('../src/shared/fast-mode.ts');
     if (name === '../cli-screens/index.ts') return require('../src/features/cli-screens/index.ts');
     if (name === '../terminal/terminal-screen.ts') return { useScreen: () => null };
     if (name.endsWith('.css')) return {};
@@ -79,7 +80,7 @@ function mount(t, file, name, props) {
   return { props, render() { cursor = 0; const tree = component(this.props); while (effects.length) effects.shift()(); return tree; } };
 }
 
-const inline = new Set(['Field', 'AccessChoice', 'SharedRules', 'RoleModel', 'RunSettings', 'Advanced',
+const inline = new Set(['Field', 'AccessChoice', 'SharedRules', 'RoleModel', 'RoleFast', 'RunSettings', 'Advanced',
   'EditorFooter', 'RoutingTabs', 'MenuHeader', 'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'PresetChoice', 'RetiredTag',
   'ModelPalette', 'DialogMenu', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'ProviderMark', 'PathText']);
 const childrenOf = node => inline.has(node.type?.name) ? node.type(node.props) : node.props.children;
@@ -243,6 +244,26 @@ test('copying from an existing role is optional, brings its description and acce
   const copied = editor(t, { id: 'x-reviewer-1', initial: { from: 'reviewer', name: 'Reviewer copy', definition: REVIEWER, enabled: true } }).render();
   assert.equal(find(copied, node => node.type?.name === 'Select' && node.props.className === 'seats-role-copy').props.value, 'reviewer',
     'a copy opened from 复制后自定义 names its source');
+});
+
+test('run settings offer 关 / 快速 / 极速 for an ultrafast model and keep the fast check box for any other', t => {
+  const codex = (model, extra) => ({ model, label: model, family: 'codex', efforts: ['high'], fast: true, rank: 3, available: true, ...extra });
+  const rows = [...catalog, codex('gpt-6.2-sol', { ultrafast: true }), codex('gpt-6.1-sol')];
+  const handle = editor(t, { catalog: rows, initial: { name: '', definition: { description: '', access: 'read' }, enabled: true, model: 'gpt-6.2-sol', effort: 'high', fast: true } });
+  fillValid(handle);
+  const fastSelect = () => find(handle.render(), node => node.type?.name === 'Select' && node.props.label === en['快速']);
+  assert.deepEqual(fastSelect().props.options.map(option => [option.value, option.label]), [['false', 'Off'], ['true', 'Fast'], ['ultrafast', 'Ultrafast']]);
+  assert.equal(fastSelect().props.value, 'true');
+  fastSelect().props.onChange('ultrafast');
+  assert.equal(fastSelect().props.value, 'ultrafast');
+  const modelSelect = () => find(handle.render(), node => node.type?.name === 'Select' && node.props.label === en['模型']);
+  modelSelect().props.onChange('gpt-6.1-sol');
+  assert.equal(fastSelect(), undefined, 'a fast-only model shows the check box');
+  assert.equal(view(handle).attr('type', 'checkbox').props.checked, true, 'ultrafast drops to fast on a model without it');
+  modelSelect().props.onChange('gpt-6.2-sol');
+  fastSelect().props.onChange('ultrafast');
+  save(handle).props.onClick();
+  assert.equal(handle.saves.at(-1)[1].fast, 'ultrafast');
 });
 
 test('a wrong or taken ID opens 高级 and is named there', t => {

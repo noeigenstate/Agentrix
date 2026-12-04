@@ -24,6 +24,7 @@ const readline = require('node:readline');
 const rl = readline.createInterface({ input: process.stdin });
 const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
 let threadParams = null;
+let turnTier = null;
 let approvalReply = null;
 rl.on('line', line => {
   if (!line.trim()) return;
@@ -36,6 +37,7 @@ rl.on('line', line => {
       approvalPolicy: threadParams.approvalPolicy,
       mcpServers: threadParams.config?.mcp_servers,
       dev: threadParams.config?.developer_instructions,
+      speed: [threadParams.serviceTier, turnTier],
       approvalReply,
     }) } } });
     send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { last: { inputTokens: 42, cachedInputTokens: 5, outputTokens: 11 } } } });
@@ -47,9 +49,14 @@ rl.on('line', line => {
   } else if (msg.method === 'thread/start') {
     threadParams = msg.params;
     const mode = process.env.FAKE_CODEX_MODE || 'ok';
+    if (mode === 'fast_only' && msg.params.serviceTier === 'ultrafast') {
+      send({ id: msg.id, error: { code: -32602, message: 'Unsupported service tier' } });
+      return;
+    }
     const returnedModel = mode === 'swap' ? 'gpt-5-mini' : msg.params.model;
     send({ id: msg.id, result: { thread: { id: 'th-1' }, model: returnedModel, sandbox: { type: 'readOnly' }, approvalPolicy: 'never' } });
   } else if (msg.method === 'turn/start') {
+    turnTier = msg.params.serviceTier;
     send({ id: msg.id, result: { turn: { id: 't1' } } });
     const mode = process.env.FAKE_CODEX_MODE || 'ok';
     if (mode === 'rate_limit') {
@@ -105,6 +112,7 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
   const fakeClaude = writeFakeScript(dataDir, 'fake-claude.cjs', FAKE_CLAUDE_SCRIPT);
 
   // 1. Primary Codex succeeds via real stdio app-server JSON-RPC, enforces read-only, denies approvals.
+  let codexMode = 'ok';
   const seat1 = createMemorySeat({
     dataDir,
     getRouting: () => ({
@@ -112,7 +120,7 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
         enabled: true,
         isDefault: true,
         chain: [
-          { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium', fast: false },
+          { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium', fast: 'ultrafast' },
           { agent: 'agy', model: 'gemini-4-neon', effort: 'medium', fast: false },
           { agent: 'claude', model: 'claude-opus-5-5', effort: 'medium', fast: false },
         ],
@@ -120,7 +128,7 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
     }),
     resolveCodexExecutable: async () => fakeCodex,
     spawnProcess: nodeLauncher(fakeCodex),
-    getEnv: () => ({ ...process.env, FAKE_CODEX_MODE: 'ok' }),
+    getEnv: () => ({ ...process.env, FAKE_CODEX_MODE: codexMode }),
   });
 
   const codexRes = await seat1.runMemoryCall({
@@ -138,12 +146,19 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
   assert.equal(codexRes.receipt.usage.cachedTokens, 5);
   assert.equal(codexRes.receipt.usage.outputTokens, 11);
   const codexEcho = JSON.parse(codexRes.text);
+  assert.deepEqual(codexEcho.speed, ['ultrafast', 'ultrafast']);
+  assert.equal(codexRes.receipt.configuredPrimary.fast, 'ultrafast');
   assert.equal(codexEcho.ephemeral, true);
   assert.equal(codexEcho.sandbox, 'read-only');
   assert.equal(codexEcho.approvalPolicy, 'never');
   assert.deepEqual(codexEcho.mcpServers, {});
   assert.equal(codexEcho.dev, 'Only JSON');
   assert.deepEqual(codexEcho.approvalReply, { decision: 'decline' });
+  codexMode = 'fast_only';
+  const downgraded = await seat1.runMemoryCall({ projectId: 'p1', cwd: workDir, prompt: 'Extract more facts' });
+  assert.equal(downgraded.ok, true);
+  assert.deepEqual(JSON.parse(downgraded.text).speed, ['fast', 'fast']);
+  assert.deepEqual([downgraded.receipt.configuredPrimary.fast, downgraded.receipt.actual.fast], ['ultrafast', true]);
 
   // 2. Codex silently swaps model -> rejected -> falls back to agy with isolated background dir and denied permissions.
   const agySeen = [];

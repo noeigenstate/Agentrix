@@ -11,7 +11,8 @@ import { useReorder, type ReorderTarget } from '../workspace/useProjectReorder';
 import { nativeBridge } from '../native-session/native-bridge.ts';
 import type { AgentProvider } from '../../shared/agent-events';
 import { agentShortLabel } from '../../shared/agent-label.ts';
-import type { RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
+import type { FastMode, RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
+import { fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
   paletteGroups, ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
@@ -44,7 +45,7 @@ const ROLE_NAMES: Record<string, string> = {
   'game-designer': 'Game Designer', gameplay: 'Gameplay', 'engine-tools': 'Engine & Tools', 'game-qa': 'Game QA', 'tech-art': 'Tech Art', 'level-content': 'Level & Content',
 };
 const REFUSALS = {
-  'unknown-model': '没有这个模型', unavailable: '不可用', same: '', effort: '这个模型不支持该强度', fast: '这个模型不能开快速',
+  'unknown-model': '没有这个模型', unavailable: '不可用', same: '', effort: '这个模型不支持该强度', fast: '这个模型不能开快速', ultrafast: '这个模型不能开极速',
   'invalid-id': '模型名只能含字母、数字和 . : @ + / [ ] - _，以字母或数字开头，最多 160 个字符',
 };
 // Why a model has no fast switch, and what a model that has one costs.
@@ -57,14 +58,15 @@ function catalogError(code: NonNullable<SeatsInfo['catalogErrors']>[AgentProvide
   return t('无法读取 {agent} 的模型。', { agent });
 }
 // What main did with a saved seat it could not run as saved.
-const ISSUES: Record<SeatIssue['code'], string> = {
+const ISSUES: Record<Exclude<SeatIssue['code'], 'fast-unsupported'>, string> = {
   'model-unlisted': '已调整：这个模型不在当前列表里，实际使用 {substitute}',
   'effort-unsupported': '已调整：这个模型不支持所存的强度，实际使用 {substitute}',
-  'fast-unsupported': '已调整：这个模型不支持快速，已自动关闭',
 };
-const issueText = (issue: SeatIssue) => t(ISSUES[issue.code] ?? issue.code, { substitute: issue.substitute });
-// The mark under the seat: a fast issue's substitute is only "off" (main sends false), so it is said in words, never shown as a value.
-const issueShort = (issue: SeatIssue) => issue.code === 'fast-unsupported' ? t('已调整 · 已关闭快速') : t('已调整 · {substitute}', { substitute: issue.substitute });
+// A fast issue's substitute is a fast setting, said in words, never shown as a value: ultrafast that runs fast, or a faster tier turned off.
+const issueText = (issue: SeatIssue) => issue.code !== 'fast-unsupported' ? t(ISSUES[issue.code] ?? issue.code, { substitute: issue.substitute })
+  : issue.substitute === true ? t('已调整：这个模型不支持极速，实际使用快速') : t('已调整：这个模型不支持快速，已自动关闭');
+const issueShort = (issue: SeatIssue) => issue.code !== 'fast-unsupported' ? t('已调整 · {substitute}', { substitute: issue.substitute })
+  : issue.substitute === true ? t('已调整 · 已降为快速') : t('已调整 · 已关闭快速');
 const ageText = (at: number | null) => {
   const { unit, count } = ageOf(at, Date.now());
   return unit === 'never' ? t('未刷新') : unit === 'now' ? t('刚刚') : t(unit === 'min' ? '{count} 分钟前' : unit === 'hour' ? '{count} 小时前' : '{count} 天前', { count });
@@ -664,7 +666,7 @@ function SeatPicker({ state, role }: DialogPart & { role: TeamRole }) {
   const { startDrag, dragged } = state.drag;
   const slot = role.id, seat = getSlot(working, slot), model = seat?.model;
   const name = model ? label(model) : t('未设置');
-  const summary = seat ? [seat.effort, seat.fast && t('快速'), seat.ultracode && 'Ultracode', role.fresh && t('新实例')].filter(Boolean).join(' · ') : '';
+  const summary = seat ? [seat.effort, fastWord(seat.fast, t), seat.ultracode && 'Ultracode', role.fresh && t('新实例')].filter(Boolean).join(' · ') : '';
   return <button type="button" className="seats-gem" data-pick={slot} data-ultracode-on={seat?.ultracode || undefined} aria-haspopup="menu"
     aria-expanded={menu?.slot === slot && menu.kind === 'model'} title={[name, summary].filter(Boolean).join(' · ')}
     aria-label={t('{seat}：选择模型（{model}）', { seat: seatName(slot), model: [name, summary].filter(Boolean).join(' · ') })}
@@ -991,7 +993,7 @@ function ConversationChoices({ state }: DialogPart) {
   const seatTags = info.current && info.roles.filter(role => role.enabled !== false).map(role => {
     const seat = displayedSeat(info, role.id);
     return <span key={role.id} className="seats-now" data-current-seat={role.id}>
-      <b>{roleName(role)}</b>{seat ? seatSettingText(seat, label(seat.model), t('快速')) : '—'}
+      <b>{roleName(role)}</b>{seat ? seatSettingText(seat, label(seat.model), t) : '—'}
     </span>;
   });
   return <div ref={nowBox} className="seats-nowbox" role="region" aria-label={t('本次对话（只读）')}>
@@ -1054,14 +1056,15 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
   const refusal = config.conductor && role.kind === 'lead' && notes?.retry ? info.claudeFastRefusal : undefined;
   const fastNote = showFast ? fastReason ?? (!model?.fast ? t(FAST_REASONS[model?.fastReason ?? 'unsupported'])
     : notes && t(refusal && notes.retry ? notes.retry : notes.billing)) : undefined;
-  const toggleFast = () => {
-    if (!seat.fast && refusal && !state.warnedFast.current) {
+  const chooseFast = (next: FastMode) => {
+    if (!isFast(seat.fast) && isFast(next) && refusal && !state.warnedFast.current) {
       state.warnedFast.current = true;
       state.props.onError(routingNotice({ fastError: { target: true, reason: refusal } }, t));
       return;
     }
-    edit(setFast(working, slot, !seat.fast, catalog));
+    edit(setFast(working, slot, next, catalog));
   };
+  const tiers = fastTiers(model), fastLabel = t('{seat}快速模式', { seat: seatName(slot) });
   return <div className="seats-menu-settings">
     <div className="seats-picker-efforts" data-effort={slot} data-tile-effort={slot} role="group" aria-label={t('{seat}的推理强度', { seat: seatName(slot) })}>
       <span>{t('强度')}</span>
@@ -1069,9 +1072,11 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
         data-pop-effort={effort} aria-pressed={effort === seat.effort} disabled={saving || !!effortReason} title={effortReason}
         onClick={() => edit(setEffort(working, slot, effort, catalog))}>{effort}</button>)}
     </div>
-    {showFast && <button type="button" className="seats-switch" role="switch" aria-checked={!!seat.fast} data-fast={slot} data-tile-fast={slot}
-      disabled={saving || !!fastReason || !model?.fast && !seat.fast} aria-label={t('{seat}快速模式', { seat: seatName(slot) })} title={fastNote}
-      onClick={toggleFast}>{t('快速')}<i /></button>}
+    {showFast && tiers.length > 2 && <FastTiers slot={slot} tiers={tiers} value={fastValue(seat.fast)} label={fastLabel} note={fastNote}
+      disabled={saving || !!fastReason} choose={chooseFast} />}
+    {showFast && tiers.length <= 2 && <button type="button" className="seats-switch" role="switch" aria-checked={isFast(seat.fast)} data-fast={slot} data-tile-fast={slot}
+      disabled={saving || !!fastReason || !model?.fast && !isFast(seat.fast)} aria-label={fastLabel} title={fastNote}
+      onClick={() => chooseFast(!isFast(seat.fast))}>{t('快速')}<i /></button>}
     {showUltracode && <button type="button" className="seats-switch" role="switch" aria-checked={!!seat.ultracode} data-ultracode={slot}
       disabled={saving || !!ultraReason} aria-describedby="seats-ultracode-note"
       onClick={() => edit({ ok: true, map: withSlot(working, slot, { ...seat, ultracode: !seat.ultracode }) })}>Ultracode<i /></button>}
@@ -1080,6 +1085,17 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
     {effortReason && effortReason !== fastNote && effortReason !== ultracodeNote && <small className="seats-menu-note">{effortReason}</small>}
     {fastNote && fastNote !== ultracodeNote && <small className="seats-menu-note" data-fast-note>{fastNote}</small>}
     {ultracodeNote && <small className="seats-menu-note" id="seats-ultracode-note">{ultracodeNote}</small>}
+  </div>;
+}
+
+// Off, fast and ultrafast for a model whose row offers ultrafast: one pressed choice, in the effort row's own buttons.
+function FastTiers({ slot, tiers, value, label, note, disabled, choose }: {
+  slot: SlotId; tiers: FastMode[]; value: FastMode; label: string; note?: string; disabled: boolean; choose: (fast: FastMode) => void;
+}) {
+  return <div className="seats-picker-efforts" data-fast-tiers={slot} data-tile-fast={slot} role="group" aria-label={label} title={note}>
+    <span>{t('速度')}</span>
+    {tiers.map(tier => <button key={String(tier)} type="button" className="seats-btn is-small" data-pop-fast={String(tier)}
+      aria-pressed={tier === value} disabled={disabled} onClick={() => choose(tier)}>{fastWord(tier, t, t('关'))}</button>)}
   </div>;
 }
 

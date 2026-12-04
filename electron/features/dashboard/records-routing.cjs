@@ -6,7 +6,8 @@ const TASK_KINDS = Object.freeze(Object.keys(KIND_NAMES));
 const DISPATCH_TASK_KINDS = Object.freeze(TASK_KINDS.filter(kind => kind !== 'roundtable'));
 const taskKind = options => options.kind || ({ 审查: 'review', 调查: 'investigate', 圆桌: 'roundtable' }[options.role] || null);
 
-const fastDowngraded = (actual, declared) => Boolean(declared?.fast === true && actual?.fast === false);
+const fastDowngraded = (actual, declared) => actual?.fast === false && (declared?.fast === true || declared?.fast === 'ultrafast')
+  || actual?.fast === true && declared?.fast === 'ultrafast';
 
 function routingVerdict(actual, declared, { allowFastDowngrade = false } = {}) {
   const known = key => actual[key] != null;

@@ -134,7 +134,7 @@ function createHostInputs(deps) {
     const modelOptions = nativePolicy.rememberModelOptions;
     const seats = routing?.seatsInfo?.(project.id);
     const lead = routing?.leadOptions?.(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
-    const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast === true : null,
+    const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null,
       ...nativePolicy.permissions?.(store.settings) };
     const launchModelOptions = modelOptions ? { model: runOptions.model, effort: runOptions.effort } : null;
     if (modelOptions && savedThread && providerSessionId === savedThread) Object.assign(runOptions, saved.nativeModelOptions);
@@ -180,7 +180,7 @@ function createHostInputs(deps) {
     const policy = adapterOf(agent)?.nativePolicy;
     if (!seats?.conductor || !policy || agent === spec.agent) return null;
     const seat = seats.leads?.[agent];
-    return { agent, path: select(agent).path ?? policy.path, model: seat?.model ?? null, effort: seat?.effort ?? null, fast: seat?.fast === true };
+    return { agent, path: select(agent).path ?? policy.path, model: seat?.model ?? null, effort: seat?.effort ?? null, fast: seat?.fast ?? false };
   }
 
   function checkLeadSwitch(_session, { agent, path: targetPath }) {

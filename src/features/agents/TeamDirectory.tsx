@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type 
 import { At, CaretRight, Eye, GearSix, Robot } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { fastWord } from '../../shared/fast-mode.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
@@ -86,8 +87,8 @@ function memberPreview(member: Member, info: SeatsInfo | null) {
 // Speed, effort, mode and service: off the card's face, in its tooltip.
 function memberTitle(member: Member, info: SeatsInfo | null, labels: boolean) {
   const row = leadingRow(member) ?? member.finished, seat = (info?.current ?? info?.effective)?.[member.seat];
-  const how = row ? [callModelName(row.call), row.call.effort, row.call.fast != null && t(row.call.fast ? '快速' : '普通'), row.call.provider]
-    : seat ? [modelLabel(info?.catalog ?? [], seat.model), seat.effort, seat.fast && t('快速'), seat.ultracode && 'Ultracode'] : [];
+  const how = row ? [callModelName(row.call), row.call.effort, row.call.fast != null && fastWord(row.call.fast, t, t('普通')), row.call.provider]
+    : seat ? [modelLabel(info?.catalog ?? [], seat.model), seat.effort, fastWord(seat.fast, t), seat.ultracode && 'Ultracode'] : [];
   const rate = rateValue(row?.call.rate);
   const terminals = labels ? [...new Set(member.active.map(entry => entry.title ?? t('终端 {number}', { number: entry.number })))].join('、') : '';
   return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t(STATUS_WORDS[member.status]), terminals].filter(Boolean).join('\n');
@@ -135,7 +136,7 @@ function LeadCard({ terminal, now, onOpen, seat, act }: {
   const indicator = status === 'awaiting' ? { kind: 'awaiting' as const } : status === 'working' && since ? { kind: 'elapsed' as const, at: now - since }
     : status === 'idle' && ended ? { kind: 'time' as const, at: ended } : { kind: 'none' as const };
   const rate = rateValue(usage?.rate);
-  const title = [t('总指挥'), [name, settings?.effort, settings?.fast != null && t(settings.fast ? '快速' : '普通'), settings?.ultracode && 'Ultracode', usage?.provider]
+  const title = [t('总指挥'), [name, settings?.effort, settings?.fast != null && fastWord(settings.fast, t, t('普通')), settings?.ultracode && 'Ultracode', usage?.provider]
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t('点击回到项目群聊')].filter(Boolean).join('\n');
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
   return <Card avatar={<Mark size={20} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}

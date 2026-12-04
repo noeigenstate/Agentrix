@@ -3226,6 +3226,9 @@
   "允许 Claude Code 后台任务": "Allow Claude Code background tasks",
   "关闭时，Claude Code 不能把命令或子代理放到后台；并行工作通过子代理进行。下一次启动的会话生效。": "When off, Claude Code cannot move commands or sub-agents to the background; parallel work goes through sub-agents. Takes effect for sessions started afterwards.",
   "这个模型不能开快速": "This model has no fast mode",
+  "这个模型不能开极速": "This model has no ultrafast mode",
+  "极速": "Ultrafast",
+  "速度": "Speed",
   "模型名只能含字母、数字和 . : @ + / [ ] - _，以字母或数字开头，最多 160 个字符": "A model name may hold letters, digits and . : @ + / [ ] - _, starts with a letter or digit, and has at most 160 characters",
   "这个模型不支持快速": "This model does not support fast mode",
   "还不确定这个模型是否支持快速": "It is not known yet whether this model supports fast mode",
@@ -4369,6 +4372,9 @@
   "已调整：这个模型不支持快速，已自动关闭": "Adjusted: this model does not support fast mode, so it was turned off",
   "已调整 · 已关闭快速": "Adjusted · fast off",
   "当前模型或账号不支持快速模式，已自动按普通模式运行": "This model or account does not support fast mode, so it runs in normal mode",
+  "当前模型或账号不支持极速模式，已自动按快速模式运行": "This model or account does not support ultrafast mode, so it runs in fast mode",
+  "已调整：这个模型不支持极速，实际使用快速": "Adjusted: this model does not support ultrafast mode; it runs fast",
+  "已调整 · 已降为快速": "Adjusted · fast instead",
   "点左侧的团队成员，或点对话里的角色名和正在运行的那一行，会弹出一个窗口，直接看到它在做的任务、进行到哪一步和实时步骤；成员列表的计时从派出那一刻连续走，不再显示离谱的数字。": "Click a team member on the left, or a role name or its running line in the conversation, and a window opens showing the task it is working on, how far it has got and its steps as they happen; the member list's timer now runs on from the moment a task is handed out and no longer shows absurd numbers.",
   "角色做完后以自己的名义在对话里发一条更精简的汇报并 @总指挥，它的汇报、提问和回答都能引用；运行中只留一行状态，翻看旧对话不再变慢。": "When a role finishes, it posts a shorter report in the conversation under its own name and @-mentions the Orchestrator; its reports, questions and answers can all be quoted, and while it runs only one status line is shown, so scrolling through older conversation no longer slows down.",
   "先说话再派活": "Reply first, then tasks",
@@ -4429,5 +4435,7 @@
   "角色没交回结果就停下时会标成“没交回结果”并附上它最后说的话，被停止或改派的任务会写明是谁停的、改成了什么，任务全部结束后总览卡片也不再停在“正在处理”。": "A role that stops without handing back its result is marked \"Did not hand back its result\" with its last words, a stopped or reassigned task says who stopped it and what replaced it, and once all tasks are done the overview card no longer stays on \"Working\".",
   "后台的记忆整理现在真的会运行，记忆模型每天最多整理一次，合并重复的内容、撤下过期的条目、改正过时的说法。": "Background memory tidying now really runs: at most once a day the memory model merges duplicates, retires outdated items and corrects stale ones.",
   "记忆模型会在空闲时从对话里记下你的决定、要求和纠正，附上原话和出处，换了总指挥也不丢，发给模型前会先抹掉密钥、账号等敏感内容；这一版还没有设置界面，默认依次用 GPT-6.2 Sol、Gemini 4 Neon、Opus 5.5。": "While idle, the memory model notes your decisions, requests and corrections from the conversation, with your exact words and where they came from, keeps them when the orchestrator changes, and removes keys, accounts and other sensitive details before sending anything to the model; there is no settings page yet, so it uses GPT-6.2 Sol, Gemini 4 Neon and Opus 5.5 in that order.",
-  "角色之间的内部问答改到成员窗口里查看；翻看历史消息时汇报按正常宽度显示、不再出现大片空白，表格也不再把短词拆成两行。": "Questions and answers between roles are now viewed in the member window; when scrolling back through history, reports show at normal width without large blank gaps, and tables no longer split short words across two lines."
+  "角色之间的内部问答改到成员窗口里查看；翻看历史消息时汇报按正常宽度显示、不再出现大片空白，表格也不再把短词拆成两行。": "Questions and answers between roles are now viewed in the member window; when scrolling back through history, reports show at normal width without large blank gaps, and tables no longer split short words across two lines.",
+  "Codex 极速档": "Codex Ultrafast",
+  "模型路由里，支持极速的 GPT 型号现在有“关 / 快速 / 极速”三档可选，总指挥和派出去的角色都会按所选的档运行；被拒绝时会自动退到快速或普通并提示你。": "In model routing, GPT models that support Ultrafast now offer three speeds: Off, Fast and Ultrafast. The conductor and the roles it starts run at the chosen speed; if it is refused, Agentrix falls back to Fast or normal and tells you."
 }

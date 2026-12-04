@@ -360,3 +360,17 @@ test('catalog fast capability merges serviceTiers and additionalSpeedTiers witho
   const unknown = modelRow({ model: 'gpt-6.2-sol' });
   assert.equal(unknown.fast, false); assert.equal(unknown.fastReason, 'unknown');
 });
+
+test('Codex ultrafast survives catalog caching and requires an advertised speed tier', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-speed-catalog-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const first = new ModelCatalog({ dataDir: dir });
+  first.accept('codex', [
+    { model: 'gpt-6.2-sol', service_tiers: [{ id: 'priority' }], additional_speed_tiers: ['ultrafast'] },
+    { model: 'gpt-fast', serviceTiers: [{ id: 'priority' }] },
+    { model: 'gpt-default', serviceTiers: [] },
+  ]);
+  assert.deepEqual(new ModelCatalog({ dataDir: dir }).rows().map(({ fast, ultrafast }) => [fast, ultrafast]),
+    [[true, true], [true, undefined], [false, undefined]]);
+  assert.equal(modelRow({ model: 'opus', additionalSpeedTiers: ['ultrafast'] }).ultrafast, undefined);
+});

@@ -22,4 +22,24 @@ function createRpc(child, options) {
   });
 }
 
-module.exports = { createRpc, MAX_FRAME, LOADING_DEADLINE, OPEN_DEADLINE };
+const tierOfFast = fast => fast === 'ultrafast' ? fast : fast === true ? 'fast' : fast === false ? 'default' : null;
+const fastFromTier = tier => {
+  if (tier === 'ultrafast') return tier;
+  if (tier === 'fast' || tier === 'priority') return true;
+  return ['standard', 'default', 'flex', 'auto'].includes(tier) ? false : null;
+};
+
+const lowerTier = { ultrafast: 'fast', fast: 'default' };
+async function requestWithServiceTier(request, params) {
+  for (;;) {
+    try { return { result: await request(params), serviceTier: params.serviceTier }; }
+    catch (error) {
+      const tier = Object.hasOwn(lowerTier, params.serviceTier) && lowerTier[params.serviceTier];
+      if (!tier || error.uncertain || ![-32600, -32602].includes(error.code)
+        || !/service[_ ]?tier|\b(?:ultrafast|fast|priority)\b/i.test(error.serverMessage || '')) throw error;
+      params = { ...params, serviceTier: tier };
+    }
+  }
+}
+
+module.exports = { createRpc, MAX_FRAME, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier };

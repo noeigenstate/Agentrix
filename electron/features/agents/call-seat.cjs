@@ -14,6 +14,7 @@ const MODEL = /^[A-Za-z0-9][\w.:@+/[\]-]{0,159}$/;
 const EFFORT = /^[a-z][a-z0-9-]{0,31}$/;
 const SEAT_FORMAT = 'agentrix.seat-map';
 const writeSeatMap = seats => JSON.stringify({ format: SEAT_FORMAT, version: 1, seats: seats ?? null });
+const validSeatFast = (fast, model) => typeof fast === 'boolean' || fast === 'ultrafast' && agentOfModel(model) === 'codex';
 
 function parseSeatMap(text) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > SEAT_BYTES) return null;
@@ -25,7 +26,7 @@ function parseSeatMap(text) {
   if (!seats || typeof seats !== 'object' || Array.isArray(seats)) return null;
   return Object.entries(seats).every(([id, choice]) => SEAT_ID.test(id) && choice && typeof choice === 'object'
     && typeof choice.model === 'string' && MODEL.test(choice.model) && typeof choice.effort === 'string' && EFFORT.test(choice.effort)
-    && (!Object.hasOwn(choice, 'fast') || typeof choice.fast === 'boolean')
+    && (!Object.hasOwn(choice, 'fast') || validSeatFast(choice.fast, choice.model))
     && (choice.agentModel == null || typeof choice.agentModel === 'string' && CLAUDE_ALIAS.test(choice.agentModel))) ? seats : null;
 }
 
@@ -56,8 +57,8 @@ const launchSeatMap = bootstrap => readSeatMap(bootstrap, '.launch-seats');
 function seatExpectation(choice) {
   const { model, effort, fast } = choice ?? {};
   if (typeof model !== 'string' || !MODEL.test(model) || typeof effort !== 'string' || !EFFORT.test(effort)) return null;
-  if (fast != null && typeof fast !== 'boolean') return null;
-  return { model, effort, fast: fast === true };
+  if (fast != null && !validSeatFast(fast, model)) return null;
+  return { model, effort, fast: fast ?? false };
 }
 
 function claudeLeadSeat(bootstrap) {

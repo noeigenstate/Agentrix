@@ -68,7 +68,7 @@ function useRoutingNote(sessionId: string, notice: RoutingNotice | null): { text
   // A note belongs to the session that told it: another session in this view shows none of it.
   if (shown?.sessionId !== sessionId) return null;
   const told = shown.notice;
-  return told.reason === 'model_fallback' ? { text: told.text, dismiss: () => setShown(null) } : { text: fastFallbackText() };
+  return told.reason === 'model_fallback' ? { text: told.text, dismiss: () => setShown(null) } : { text: fastFallbackText(told.fast) };
 }
 
 // A function of one identity for the view's life that runs the newest `run`: what it is handed to never sees a new function.

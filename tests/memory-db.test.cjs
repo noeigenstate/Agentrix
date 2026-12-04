@@ -49,6 +49,21 @@ function begin(write, title, input = {}) {
   return { task_id, run_id };
 }
 
+test('Codex ultrafast survives role confirmation and handback with the existing acceleration column', t => {
+  const { db, write } = memory(t);
+  const { task_id } = write.planTask({ title: 'Inspect', description: 'Inspect the code' });
+  const { run_id } = write.createRun({ task_id, agent: 'codex', fast: 'ultrafast' });
+  const run = () => db.prepare('SELECT fast, end_reason FROM runs WHERE id = ?').get(run_id);
+  assert.equal(run().fast, 1);
+  write.confirmRun(run_id, { observed_model: 'gpt-6.2-sol', fast: false });
+  assert.equal(run().fast, 0);
+  write.confirmRun(run_id, { observed_model: 'gpt-6.2-sol', fast: 'ultrafast' });
+  assert.equal(run().fast, 1);
+  write.finalizeRun({ run_id, reason: 'exit', fast: 'ultrafast', answer: 'Reviewed' });
+  assert.equal(run().fast, 1);
+  assert.equal(run().end_reason, 'exit');
+});
+
 test('four processes initialize and write the same WAL database without losing records', async t => {
   const filename = path.join(makeDir(t), 'memory.db');
   const program = [

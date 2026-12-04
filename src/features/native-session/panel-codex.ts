@@ -1,13 +1,14 @@
 // Codex's /status and /usage as result panels. The app-server's facts arrive in the send receipt's `local` field; a value main did not know is null and reads
 // 未知 here. Pure: facts in, panel out.
 import { t } from '../../shared/i18n';
+import type { FastMode } from '../../shared/types';
 import { array, compact, grouped, number, object, panelTitle, percentWords, readFailed, resetWords, share, unknown, word, type Panel, type PanelGroup, type Quota, type Row } from './native-panel.ts';
 import { isCodexPermissions, type CodexPermissions } from '../../shared/codex-permissions.ts';
 import { permissionName } from './native-composer.ts';
 
 export type CodexFacts = {
   command: 'status' | 'usage';
-  session: { model: string | null; effort: string | null; fast: boolean | null; cwd: string | null; sandbox: string | null; approval: string | null; permissions: CodexPermissions | null };
+  session: { model: string | null; effort: string | null; fast: FastMode | null; cwd: string | null; sandbox: string | null; approval: string | null; permissions: CodexPermissions | null };
   account: { provider: string | null; kind: 'api' | 'subscription' | 'none' | 'unknown' };
   tokens: { total: number | null; input: number | null; output: number | null; cachedInput: number | null; reasoning: number | null; context: number | null; window: number | null };
   limits: { id: '5h' | 'week'; usedPercent: number | null; resetsAtMs: number | null }[];
@@ -15,12 +16,15 @@ export type CodexFacts = {
 };
 
 // The facts out of a `local` field; anything that is not an answer to /status or /usage is null.
+const fastOf = (fast: unknown): FastMode | null => typeof fast === 'boolean' || fast === 'ultrafast' ? fast : null;
+// Codex's fast mode on /status: on, off, or ultrafast by its own word.
+const fastText = (fast: FastMode | null) => fast === null ? unknown() : fast === 'ultrafast' ? t('极速') : fast ? t('开') : t('关');
 export function readCodexFacts(local: Record<string, unknown> | null): CodexFacts | null {
   if (!local || local.command !== 'status' && local.command !== 'usage') return null;
   const session = object(local.session), account = object(local.account), tokens = object(local.tokens);
   return {
     command: local.command as CodexFacts['command'],
-    session: { model: word(session.model), effort: word(session.effort), fast: typeof session.fast === 'boolean' ? session.fast : null, cwd: word(session.cwd), sandbox: word(session.sandbox), approval: word(session.approval),
+    session: { model: word(session.model), effort: word(session.effort), fast: fastOf(session.fast), cwd: word(session.cwd), sandbox: word(session.sandbox), approval: word(session.approval),
       permissions: isCodexPermissions(session.permissions) ? session.permissions : null },
     account: { provider: word(account.provider), kind: ['api', 'subscription', 'none'].includes(account.kind as string) ? account.kind as CodexFacts['account']['kind'] : 'unknown' },
     tokens: { total: number(tokens.total), input: number(tokens.input), output: number(tokens.output), cachedInput: number(tokens.cachedInput), reasoning: number(tokens.reasoning), context: number(tokens.context), window: number(tokens.window) },
@@ -80,7 +84,7 @@ export function codexPanel(local: Record<string, unknown> | null, now = Date.now
       caption: context === null ? t('上下文') : t('上下文已用 {value}', { value: percentWords(Math.round(context)) }), percent: context } }),
     groups: [quota,
       { kind: 'rows', title: t('会话'), rows: [{ label: t('模型'), value: session.model ?? unknown() }, { label: t('思考强度'), value: session.effort ?? unknown() },
-        { label: t('快速模式'), value: session.fast === null ? unknown() : session.fast ? t('开') : t('关') }, { label: t('工作目录'), value: session.cwd ?? unknown() }] },
+        { label: t('快速模式'), value: fastText(session.fast) }, { label: t('工作目录'), value: session.cwd ?? unknown() }] },
       // The owner's choice for this session first (a worker's session has none), then what Codex applied.
       { kind: 'chips', title: t('权限'), chips: [...(session.permissions ? [{ text: t('方式：{value}', { value: permissionName(session.permissions) }) }] : []),
         { text: t('审批：{value}', { value: session.approval ? approvalWord(session.approval) : unknown() }) },

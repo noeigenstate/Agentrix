@@ -33,15 +33,17 @@ function modelRow(raw, source = 'live') {
   const efforts = Array.isArray(supplied) ? [...new Set(supplied.filter(value => typeof value === 'string' && EFFORT.test(value)))].slice(0, 32) : [];
   const levels = efforts.length ? efforts : [...baseEfforts];
   const advertised = raw.fast ?? raw.supportsFastMode;
-  const tierLists = [raw.serviceTiers, raw.additionalSpeedTiers].filter(Array.isArray);
-  const fast = advertised === true || tierLists.some(list => list.some(tier => ['fast', 'priority'].includes(typeof tier === 'string' ? tier : tier?.id)));
+  const tierLists = [raw.serviceTiers, raw.additionalSpeedTiers, raw.service_tiers, raw.additional_speed_tiers].filter(Array.isArray);
+  const tiers = tierLists.flat().map(tier => typeof tier === 'string' ? tier : tier?.id);
+  const fast = advertised === true || tiers.includes('fast') || tiers.includes('priority');
+  const ultrafast = family === 'codex' && (tiers.includes('ultrafast') || !tierLists.length && raw.family === family && raw.ultrafast === true);
   const fastReason = ['unsupported', 'unknown', 'agent-tool'].includes(raw.fastReason) ? raw.fastReason
     : advertised === false || tierLists.length ? 'unsupported' : 'unknown';
   const defaultEffort = raw.defaultEffort ?? raw.defaultReasoningEffort;
   const alias = raw.alias || raw.value;
   return { model, label: String(raw.label || raw.displayName || model).replace(/[\r\n\x00-\x1f]/g, ' ').slice(0, 80), family,
     efforts: levels, defaultEffort: levels.includes(defaultEffort) ? defaultEffort : levels.includes('high') ? 'high' : levels[0],
-    fast, ...(!fast ? { fastReason } : {}),
+    fast, ...(ultrafast && { ultrafast: true }), ...(!fast ? { fastReason } : {}),
     rank: [1, 2, 3].includes(raw.rank) ? raw.rank : rankOf(model), available: true, source,
     listed: raw.listed !== false, ...(typeof alias === 'string' && adapterOfModel(alias).manifest.models.aliases.includes(alias) && { alias }),
     ...(typeof raw.isDefault === 'boolean' ? { isDefault: raw.isDefault } : {}) };

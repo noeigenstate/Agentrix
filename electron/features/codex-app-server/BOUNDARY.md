@@ -30,6 +30,7 @@ Initialize and thread/resume wait for 120 s of silence (Codex is silent while it
 - `electron/features/codex-runtime/locator.cjs` (codexExecutable: the default executable resolver, this process's Codex locator)
 - `electron/features/agents/token-rate.cjs` (shared response samples from root-thread token usage, excluding tool waits and child threads)
 - `electron/features/agents/agent-command.cjs` (routing command names and their refusal)
+- `electron/features/dashboard/records-routing.cjs` (declared-versus-reported speed downgrade)
 - `electron/features/agents/start-failure.cjs` (startupDetail: a failed start's reason as one line, and stderrTail for the owner's last error line, redacted with skill-privacy's scrubText before the owner sees it; shared with the Claude billing check)
 
 ## Invariants

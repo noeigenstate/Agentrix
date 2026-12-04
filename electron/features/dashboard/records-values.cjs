@@ -7,7 +7,8 @@ const { adapterOf } = require('../cli-adapters/registry.cjs');
 const text = (value, limit = 160) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, limit) : null;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const number = value => Number.isFinite(value) && value >= 0 ? value : null;
-const route = value => ({ model: text(value?.model) || 'unreported', effort: text(value?.effort, 32), fast: typeof value?.fast === 'boolean' ? value.fast : null });
+const route = value => ({ model: text(value?.model) || 'unreported', effort: text(value?.effort, 32),
+  fast: typeof value?.fast === 'boolean' || value?.fast === 'ultrafast' ? value.fast : null });
 const projectName = project => (project.kind === 'ssh' ? path.posix : path).basename(project.path);
 // The checks a dispatched role reported at its end, by result. Absent on runs that reported none and on older records.
 const checksOf = value => ['passed', 'failed', 'skipped'].every(key => count(value?.[key]) !== null)

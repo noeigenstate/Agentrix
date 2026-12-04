@@ -2,10 +2,13 @@ import { Check, Info, X } from '@phosphor-icons/react';
 import { useEffect, useRef } from 'react';
 import { IconButton } from '../../shared/IconButton';
 import { t } from '../../shared/i18n';
+import type { FastMode } from '../../shared/types';
 import './native-panel.css';
 
-// The gentle note for a session that asked for fast and runs the normal tier (the model's routingNotice); it is information, not an error.
-export const fastFallbackText = () => t('当前模型或账号不支持快速模式，已自动按普通模式运行');
+// The gentle note for a session that runs a slower tier than it asked for (the model's routingNotice), by the tier it runs: ultrafast that runs
+// fast, or fast or ultrafast that runs normal. It is information, not an error.
+export const fastFallbackText = (running: FastMode) => running === true
+  ? t('当前模型或账号不支持极速模式，已自动按快速模式运行') : t('当前模型或账号不支持快速模式，已自动按普通模式运行');
 
 // A transient notice above the composer.
 export function NativeToast({ text, onDismiss, onShown }: { text: string; onDismiss?: () => void; onShown?: () => void }) {

@@ -74,7 +74,7 @@ function codexSettings(record) {
   if (record.type === 'event_msg' && payload.type === 'thread_settings_applied') {
     const settings = payload.thread_settings || {}, tier = settings.service_tier;
     return { model: word(settings.model), effort: word(settings.reasoning_effort),
-      fast: tier === undefined ? null : tier === 'priority' || tier === 'fast' };
+      fast: tier === 'ultrafast' ? tier : tier === undefined ? null : tier === 'priority' || tier === 'fast' };
   }
   return null;
 }

@@ -193,7 +193,7 @@ test('applyRouting syncs an idle Codex thread, refreshes /status, tolerates 0.16
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-apply-routing-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let serial = 0;
-  const makeSession = (onUpdate) => {
+  const makeSession = (onUpdate, { fast = true, reject = () => false } = {}) => {
     const wire = [], events = [], threadId = `live-thread-${++serial}`;
     const child = new EventEmitter();
     Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), remote: true, exitCode: null, signalCode: null });
@@ -207,6 +207,10 @@ test('applyRouting syncs an idle Codex thread, refreshes /status, tolerates 0.16
         if (message.id === undefined) continue;
         wire.push(message); const p = message.params || {}, method = message.method;
         if (['thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt'].includes(method) && !p.threadId) { write({ id: message.id, error: { code: -32602 } }); continue; }
+        if (reject(method, p.serviceTier)) {
+          write({ id: message.id, error: { code: -32602, message: 'Unsupported service tier' } });
+          continue;
+        }
         if (method === 'thread/settings/update') { onUpdate(message, write); continue; }
         let result = {};
         if (method === 'initialize') result = { userAgent: 'codex/0.173.0' };
@@ -227,7 +231,7 @@ test('applyRouting syncs an idle Codex thread, refreshes /status, tolerates 0.16
       }
     });
     const factory = createCodexRuntime({ resolveExecutable: async () => 'unused', spawnProcess: () => child });
-    const session = factory.create({ owner: 'gui', projectId: 'p', terminalId: 't', cwd: root, model: 'model-a', effort: 'high', fast: true, env: { CODEX_HOME: root } }, e => events.push(e));
+    const session = factory.create({ owner: 'gui', projectId: 'p', terminalId: 't', cwd: root, model: 'model-a', effort: 'high', fast, env: { CODEX_HOME: root } }, e => events.push(e));
     t.after(() => session.close());
     return { session, wire, events, threadId };
   };
@@ -247,6 +251,9 @@ test('applyRouting syncs an idle Codex thread, refreshes /status, tolerates 0.16
     { threadId: live.threadId, model: 'model-b', effort: 'medium', serviceTier: 'default' });
   const s1 = (await live.session.send({ clientMessageId: 's1', text: '/status' })).local.session;
   assert.deepEqual([s1.model, s1.effort, s1.fast], ['model-b', 'medium', false]);
+  await live.session.applyRouting({ model: 'model-b', effort: 'high', fast: 'ultrafast' });
+  assert.equal(live.wire.findLast(row => row.method === 'thread/settings/update').params.serviceTier, 'ultrafast');
+  assert.equal((await live.session.send({ clientMessageId: 's-ultra', text: '/status' })).local.session.fast, 'ultrafast');
 
   mode = 'downgrade';
   const downgraded = await live.session.applyRouting({ model: 'model-b', effort: 'medium', fast: true });
@@ -268,5 +275,19 @@ test('applyRouting syncs an idle Codex thread, refreshes /status, tolerates 0.16
     await legacy.session.send({ clientMessageId: 't-next', text: 'next' }); await tick();
     const turn = legacy.wire.findLast(row => row.method === 'turn/start').params;
     assert.deepEqual([turn.model, turn.effort, turn.serviceTier], ['model-b', 'low', 'default']);
+  }
+
+  for (const [method, acceptedTier, fast] of [['thread/start', 'fast', true], ['turn/start', 'default', false]]) {
+    const fallback = makeSession(() => assert.fail('settings update was unexpected'), {
+      fast: 'ultrafast', reject: (name, tier) => name === method && (tier === 'ultrafast' || acceptedTier === 'default' && tier === 'fast'),
+    });
+    await fallback.session.start();
+    const delivery = await fallback.session.send({ clientMessageId: 'fallback-turn', text: 'hello' });
+    assert.equal(delivery.status, 'delivered');
+    const tiers = fallback.wire.filter(row => row.method === method && row.params.serviceTier).map(row => row.params.serviceTier);
+    assert.deepEqual(tiers, acceptedTier === 'fast' ? ['ultrafast', 'fast'] : ['ultrafast', 'fast', 'default']);
+    assert.equal((await fallback.session.send({ clientMessageId: 'fallback-status', text: '/status' })).local.session.fast, fast);
+    const { declared, effective, reason } = fallback.events.findLast(row => row.type === 'routing.updated').payload;
+    assert.deepEqual([declared.fast, effective.fast, reason], ['ultrafast', fast, 'fast_unsupported']);
   }
 });

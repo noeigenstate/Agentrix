@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Hammer, Lightning } from '@phosphor-icons/react';
 import type { SeatId, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { fastWord } from '../../shared/fast-mode.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { displayedSeat } from './routing-seats';
 
@@ -58,7 +59,6 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   const titleOf = (role: typeof roles[number]) => role.source === 'custom' ? role.name : routingRoleName(role.name, t);
   const workingRoles = info.conductor ? roles.filter(role => workingSeats?.has(role.id) || leadWorking && role.id === info.lead) : [];
   const working = t('正在工作');
-  const fast = t('快速');
   const title = t('模型路由'), badge = pending ? t('路由文件待确认') : '';
   // Read-only summary: the team settings open from the Team and models entry at the bottom left.
   return <section className="activity-card activity-routing-key" aria-label={badge ? `${title} · ${badge}` : title}
@@ -68,7 +68,8 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
       const seat = displayedSeat(info, role.id);
       const name = titleOf(role), effort = seat?.effort ?? '—';
       const ultracode = role.id === info.lead && info.effective[role.id]?.ultracode === true;
-      const settingTitle = [seat?.effort, seat?.fast && fast, ultracode && 'Ultracode'].filter(Boolean).join(' · ');
+      const fast = fastWord(seat?.fast, t);
+      const settingTitle = [seat?.effort, fast, ultracode && 'Ultracode'].filter(Boolean).join(' · ');
       return <span key={role.id} className={`activity-routing-row${info.conductor ? '' : ' is-unavailable'}`} data-seat={role.id}>
         <span className="activity-routing-role" title={name}>{name}</span>
         <strong className="activity-routing-model" title={seat?.model}>
@@ -76,7 +77,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
           {workingRoles.includes(role) && <Hammer className="activity-routing-hammer" size={14} role="img" aria-label={working} focusable="false" />}
         </strong>
         <span className="activity-routing-setting" title={settingTitle || undefined}>
-          {effort}{seat?.fast && <><span className="activity-routing-fast"> · {fast}</span>
+          {effort}{fast && <><span className="activity-routing-fast"> · {fast}</span>
             <Lightning className="activity-routing-fast-icon" size={14} aria-hidden="true" /></>}
           {ultracode && ' · Ultracode'}
         </span>

@@ -167,7 +167,7 @@ function baseRows(entry, { roles }) {
 
 const seatFrom = override => override.model === undefined ? undefined : Object.fromEntries(seatKeys.filter(key => Object.hasOwn(override, key)).map(key => [key, override[key]]));
 const sameSeat = (left, right) => left?.model === right?.model && left?.effort === right?.effort
-  && !!left?.fast === !!right?.fast && !!left?.ultracode === !!right?.ultracode;
+  && (left?.fast ?? false) === (right?.fast ?? false) && !!left?.ultracode === !!right?.ultracode;
 
 function libraryDefault(defaults, lead) {
   const model = 'sonnet', provider = agentOfModel(model);
