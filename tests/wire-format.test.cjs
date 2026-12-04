@@ -175,6 +175,19 @@ test('the intercept launch formats and named shell events use the shared fields'
   assert.deepEqual(parseSeatMap(JSON.stringify(JSON.parse(seats).seats)), JSON.parse(seats).seats);
 });
 
+test('role seat maps accept ultrafast only for models whose CLI adapter declares it', () => {
+  const { parseSeatMap, seatExpectation, writeSeatMap } = require('../electron/features/agents/call-seat.cjs');
+  for (const model of ['gpt-6.2-sol', 'opus', 'gemini-3.8-flash']) {
+    for (const fast of [false, true, 'ultrafast']) {
+      const choice = { model, effort: 'high', fast };
+      const accepted = fast !== 'ultrafast' || model === 'gpt-6.2-sol';
+      const seats = { developer: choice };
+      assert.deepEqual(parseSeatMap(writeSeatMap(seats)), accepted ? seats : null);
+      assert.deepEqual(seatExpectation(choice), accepted ? choice : null);
+    }
+  }
+});
+
 test('the key=value writer bounds encoded bytes and rejects line separators and non-string fields', () => {
   const values = { format: 'agentrix.lead-seat', version: '1', model: '' };
   for (const model of ['line\rbreak', 'line\nbreak', 'nul\0byte', 1]) {

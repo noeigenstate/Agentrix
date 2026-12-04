@@ -27,7 +27,7 @@ function modelRow(raw, source = 'live') {
   const id = raw.resolvedModel || raw.model || raw.value;
   if (!validModel(id) || id === 'default' || raw.value === 'default') return null;
   const model = canonicalModelId(id);
-  const { manifest: { id: family, models: { efforts: baseEfforts } }, nativePolicy } = adapterOfModel(model);
+  const { manifest: { id: family, models: { efforts: baseEfforts, ultrafastTier } }, nativePolicy } = adapterOfModel(model);
   if (nativePolicy?.isCatalogModel?.(model) === false) return null;
   const supplied = raw.efforts ?? raw.supportedEffortLevels ?? raw.supportedReasoningEfforts?.map(item => item.reasoningEffort);
   const efforts = Array.isArray(supplied) ? [...new Set(supplied.filter(value => typeof value === 'string' && EFFORT.test(value)))].slice(0, 32) : [];
@@ -36,7 +36,7 @@ function modelRow(raw, source = 'live') {
   const tierLists = [raw.serviceTiers, raw.additionalSpeedTiers, raw.service_tiers, raw.additional_speed_tiers].filter(Array.isArray);
   const tiers = tierLists.flat().map(tier => typeof tier === 'string' ? tier : tier?.id);
   const fast = advertised === true || tiers.includes('fast') || tiers.includes('priority');
-  const ultrafast = family === 'codex' && (tiers.includes('ultrafast') || !tierLists.length && raw.family === family && raw.ultrafast === true);
+  const ultrafast = ultrafastTier && (tiers.includes(ultrafastTier) || !tierLists.length && raw.family === family && raw.ultrafast === true);
   const fastReason = ['unsupported', 'unknown', 'agent-tool'].includes(raw.fastReason) ? raw.fastReason
     : advertised === false || tierLists.length ? 'unsupported' : 'unknown';
   const defaultEffort = raw.defaultEffort ?? raw.defaultReasoningEffort;

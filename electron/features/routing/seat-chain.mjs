@@ -1,5 +1,5 @@
 import { canonicalModelId } from '../cli-adapters/registry.mjs';
-import { adapterOfModel, agentOfModel, EFFORT, validModel, unsupportedEffort, modelSeatFast } from './seat-rules.mjs';
+import { adapterOfModel, EFFORT, validModel, unsupportedEffort, modelSeatFast } from './seat-rules.mjs';
 
 export const MAX_SEAT_CHAIN = 5;
 export const SEAT_ENTRY_KEYS = Object.freeze(['model', 'effort', 'fast']);
@@ -43,7 +43,7 @@ export function cleanChainEntry(raw, seat, models, { stored = false, file = fals
   if (file && !fileEffortAllowed(model, raw.effort, models)) {
     fail('invalid-effort', seat, unsupportedEffort(agent), { unrecognizedEffort: true });
   }
-  const speed = fast === 'ultrafast' && (!stored || agent !== 'codex') ? modelSeatFast(fast, agent, row) : fast;
+  const speed = fast === 'ultrafast' ? modelSeatFast(fast, manifest, row, stored) : fast;
   return { model, effort: raw.effort, ...(speed !== undefined ? { fast: speed } : {}) };
 }
 
@@ -98,14 +98,13 @@ export function seatChainEntries(chain) {
 export function resolveSeatChain(chain, models) {
   return dedupeSeatChain(seatChainEntries(chain)).slice(0, MAX_SEAT_CHAIN).map(entry => {
     const model = entry.model;
-    const agent = agentOfModel(model);
+    const { manifest } = adapterOfModel(model);
     const row = models?.find(item => item.model === model);
     const effort = row && row.efforts?.length && !row.efforts.includes(entry.effort)
       ? (row.defaultEffort || row.efforts[0])
       : entry.effort;
-    const fast = models === undefined && agent === 'codex' && entry.fast === 'ultrafast'
-      ? entry.fast : modelSeatFast(entry.fast, agent, row);
-    return { agent, model, effort, fast };
+    const fast = modelSeatFast(entry.fast, manifest, row, models === undefined);
+    return { agent: manifest.id, model, effort, fast };
   });
 }
 

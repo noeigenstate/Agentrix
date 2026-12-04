@@ -14,7 +14,7 @@ const MODEL = /^[A-Za-z0-9][\w.:@+/[\]-]{0,159}$/;
 const EFFORT = /^[a-z][a-z0-9-]{0,31}$/;
 const SEAT_FORMAT = 'agentrix.seat-map';
 const writeSeatMap = seats => JSON.stringify({ format: SEAT_FORMAT, version: 1, seats: seats ?? null });
-const validSeatFast = (fast, model) => typeof fast === 'boolean' || fast === 'ultrafast' && agentOfModel(model) === 'codex';
+const validSeatFast = (fast, model) => typeof fast === 'boolean' || fast === 'ultrafast' && !!manifestOfModel(model).models.ultrafastTier;
 
 function parseSeatMap(text) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > SEAT_BYTES) return null;

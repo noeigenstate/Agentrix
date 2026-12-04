@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { cleanSeat, cleanStoredSeats, catalog, defaultsFor, effective, leadOptions } = require('../electron/features/routing/model-seats.cjs');
+const { cleanSeatChain, resolveSeatChain } = require('../electron/features/routing/seat-chain.mjs');
 const fixture = require('./fixtures/team-seats.json');
 const ids = fixture.seats;
 const both = { claude: true, codex: true };
@@ -24,6 +25,27 @@ test('effort and fast follow capabilities and orchestrator takes each native pro
   rejected(seat('gpt-next', 'xhigh', true), 'fast-not-allowed');
   assert.equal(cleanSeat(seat('gpt-next', 'xhigh', true), 'developer', [{ model: 'gpt-next', efforts: ['xhigh'], fast: true }]).fast, true);
   assert.equal(cleanSeat(seat('gpt-next', 'xhigh', true), 'developer', null, true).fast, true);
+});
+
+test('stored seats defer ultrafast validation only where the adapter supports that tier', () => {
+  const rows = [
+    { model: 'gpt-6.2-sol', fast: true, ultrafast: true },
+    { model: 'gpt-6.1-sol', fast: true },
+    { model: 'gpt-next', fast: false },
+    { model: 'opus', fast: true, ultrafast: true },
+    { model: 'gemini-3.8-flash', fast: false, ultrafast: true },
+  ].map(row => ({ ...row, efforts: ['high'] }));
+  const stored = ['ultrafast', 'ultrafast', 'ultrafast', false, false];
+  const resolved = ['ultrafast', true, false, true, false];
+  for (const [index, { model }] of rows.entries()) {
+    const choice = seat(model, 'high', 'ultrafast');
+    assert.equal(cleanSeat(choice, 'developer', undefined, true).fast, stored[index], model);
+    assert.equal(cleanSeatChain(choice, 'developer', undefined, { stored: true }).fast, stored[index], model);
+    assert.equal(resolveSeatChain(choice)[0].fast, stored[index], model);
+    assert.equal(cleanSeat(choice, 'developer', rows).fast, resolved[index], model);
+    assert.equal(cleanSeatChain(choice, 'developer', rows).fast, resolved[index], model);
+    assert.equal(resolveSeatChain(choice, rows)[0].fast, resolved[index], model);
+  }
 });
 
 test('normalization drops unknown seats and fields without mutating its input', () => {

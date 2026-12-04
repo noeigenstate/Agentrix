@@ -7,9 +7,11 @@ const shared = require('../electron/features/cli-adapters/registry.mjs');
 
 const projectionFile = path.join(__dirname, '../electron/features/cli-adapters/manifests/worker.cjs');
 if (process.argv.includes('--write-worker-manifests')) {
-  const rows = shared.adapters().map(({ manifest: { id, label, install, models } }) =>
-    `  { id: ${JSON.stringify(id)}, label: ${JSON.stringify(label)}, install: { minVersion: ${JSON.stringify(install.minVersion)} },`
-    + ` models: { match: ${models.match}, prefix: ${JSON.stringify(models.prefix)} } },`);
+  const rows = shared.adapters().map(({ manifest: { id, label, install, models: { match, prefix, ultrafastTier } } }) => {
+    const tier = ultrafastTier ? `, ultrafastTier: ${JSON.stringify(ultrafastTier)}` : '';
+    return `  { id: ${JSON.stringify(id)}, label: ${JSON.stringify(label)}, install: { minVersion: ${JSON.stringify(install.minVersion)} },`
+      + ` models: { match: ${match}, prefix: ${JSON.stringify(prefix)}${tier} } },`;
+  });
   fs.writeFileSync(projectionFile, '// Generated from registry.mjs by node tests/cli-adapters.test.cjs --write-worker-manifests.\n' +
     'module.exports = [\n' + rows.join('\n') + '\n];\n');
 }
@@ -24,8 +26,8 @@ const en = require('../electron/locales/en.json');
 test('carried workers use the shared manifest projection', () => {
   const carried = require(projectionFile);
   const { workerOf } = require('../electron/features/cli-adapters/workers.cjs');
-  assert.deepEqual(carried, shared.adapters().map(({ manifest: { id, label, install: { minVersion }, models: { match, prefix } } }) =>
-    ({ id, label, install: { minVersion }, models: { match, prefix } })));
+  assert.deepEqual(carried, shared.adapters().map(({ manifest: { id, label, install: { minVersion }, models: { match, prefix, ultrafastTier } } }) =>
+    ({ id, label, install: { minVersion }, models: { match, prefix, ...(ultrafastTier && { ultrafastTier }) } })));
   assert.equal(require('../electron/features/claude-runtime/locator.cjs').REQUIRED, shared.adapterOf('claude').manifest.install.minVersion);
   for (const { id } of carried) assert.equal(adapterOf(id).worker, workerOf(id));
   assert.equal(workerOf('codex').command({}), 'native');

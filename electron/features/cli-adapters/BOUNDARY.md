@@ -8,6 +8,7 @@ The first matching model rule wins and the final rule matches every model.
 `modelKey(model, manifest)` prefixes a CLI model ID if it needs the prefix to preserve its provider.
 `canonicalModelId(model)` reads an Agentrix model ID and returns its spelling for saved seats and catalog rows.
 Manifest `fileEfforts` extends `efforts` for role files.
+Manifest `models.ultrafastTier` names the catalog tier that enables the seat's ultrafast setting. Workers use the same declaration to validate the setting.
 Manifest `catalogAge` gives cache ages in milliseconds for `startup`, `dialog` and `manual`. A null age skips that refresh.
 Manifest `fallback` is null when the provider's model list comes entirely from its runtime.
 Manifest `install.commands` gives display-only official commands when installation is done outside Agentrix.

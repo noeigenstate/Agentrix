@@ -65,7 +65,9 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
 4. **Local checks: only what the change touched.** The owner's rule (restated 2026-11-17: "Reduce unnecessary
    testing and speed up the development process"): run the changed test files, the test files that import a changed
    module directly, the three packaging guards above, `tsc --noEmit`, `node scripts/module-boundaries.cjs` and
-   `tests/affected-tests.test.cjs` (dynamic-load digests). No broad sweeps (every test that reads `main.cjs`, every
+   `tests/affected-tests.test.cjs` (dynamic-load digests) and `tests/cli-branch-guard.test.cjs` (1.6.12-beta.3 failed
+   on all four platforms on it alone: a role had written per-CLI family checks into generic routing code instead of
+   declaring the capability in the CLI adapter manifest). No broad sweeps (every test that reads `main.cjs`, every
    guard, the whole suite) and no rerunning files that already passed. A beta dispatch is `build_only=true`; the full
    Windows tests and the full matrix run once, when preparing the stable release. Dispatching every beta with
    `build_only=false` cost 4–6 CI rounds of 25–40 minutes per beta in 1.6.0.

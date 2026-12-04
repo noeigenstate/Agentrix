@@ -24,7 +24,7 @@ function cleanSeat(raw, seat, models, stored = false, isLead = seat === 'orchest
   if (fast !== undefined && fast !== 'ultrafast' && (typeof fast !== 'boolean' || !stored && fast && !row?.fast)) {
     fail('fast-not-allowed', seat, 'Fast mode is unavailable for this model.');
   }
-  const speed = fast === 'ultrafast' && (!stored || agent !== 'codex') ? modelSeatFast(fast, agent, row) : fast;
+  const speed = fast === 'ultrafast' ? modelSeatFast(fast, manifest, row, stored) : fast;
   const ultracode = allowsUltracode(model, isLead);
   if (Object.hasOwn(raw, 'ultracode') && (typeof raw.ultracode !== 'boolean' || !stored && raw.ultracode && isLead && !ultracode)) {
     fail('ultracode-not-allowed', seat, 'Ultracode requires a Claude orchestrator and a boolean setting.');
@@ -162,7 +162,7 @@ function resolveSeat(choice, fallback, installed, models, isLead = false) {
   const seat = { ...selected, model: canonicalModelId(selected.model) };
   const row = models.find(row => row.model === seat.model);
   if (row && !row.efforts.includes(seat.effort)) seat.effort = row.defaultEffort || row.efforts[0];
-  if (seat.fast !== undefined) seat.fast = modelSeatFast(seat.fast, agentOfModel(seat.model), row);
+  if (seat.fast !== undefined) seat.fast = modelSeatFast(seat.fast, adapterOfModel(seat.model).manifest, row);
   if (seat.ultracode !== true || !allowsUltracode(seat.model, isLead)) delete seat.ultracode;
   return seat;
 }
@@ -189,7 +189,7 @@ function seatIssues(map, models) {
     if (!row || row.listed === false) issues.push({ slot, code: 'model-unlisted', substitute: seat.model });
     if (row && !row.efforts.includes(seat.effort)) issues.push({ slot, code: 'effort-unsupported', substitute: row.defaultEffort || row.efforts[0] });
     if (seat.fast && (row || seat.fast === 'ultrafast')) {
-      const substitute = modelSeatFast(seat.fast, agentOfModel(seat.model), row);
+      const substitute = modelSeatFast(seat.fast, adapterOfModel(seat.model).manifest, row);
       if (seat.fast !== substitute) issues.push({ slot, code: 'fast-unsupported', substitute });
     }
   }
