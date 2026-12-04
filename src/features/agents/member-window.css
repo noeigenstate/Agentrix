@@ -11,7 +11,12 @@
 .member-window-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 12px 0 16px; border-bottom: 1px solid var(--divider); }
 .member-window-avatar { position: relative; flex: none; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--divider);
   border-radius: 50%; background: var(--bg-input); color: var(--text-2); }
+/* The head's one status mark, as the member list draws it: a round dot (red when stuck), or a grey clock over a faded avatar while offline. */
 .member-window-avatar .member-window-dot { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border: 2px solid var(--bg-card); }
+.member-window-avatar .member-window-dot.is-stuck { border-radius: 50%; background: var(--danger); }
+.member-window-clock { position: absolute; right: -3px; bottom: -3px; padding: 1px; border-radius: 50%; background: var(--bg-card); color: var(--text-2); }
+.member-window-avatar.is-offline > svg:not(.member-window-clock) { opacity: .45; }
+.member-window-status.is-stuck { color: var(--danger); }
 .member-window-who { display: flex; flex-direction: column; min-width: 0; }
 .member-window-who b { font-size: 14px; font-weight: 600; }
 .member-window-who small, .member-window-status { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-3); font-size: 12px; }

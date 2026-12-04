@@ -4,6 +4,7 @@ const os = require('node:os');
 const { TranscriptTail } = require('./transcript-tail.cjs');
 const { messageText, ownMessage, promptText } = require('./prompt-queue.cjs');
 const { frontMatter } = require('./shared/front-matter.cjs');
+const { memoryCallOf, memoryNoteOf } = require('./features/run-steps/run-steps.mjs');
 
 // What an agent is doing, step by step: each tool it calls becomes one action the window can show
 // ("editing src/App.tsx", "running npm test", "skill code-review", "MCP github · create_issue").
@@ -102,7 +103,14 @@ function roleOutput(result, failed, call) {
   const line = failed && texts.join('\n').split(/\r?\n/).map(row => row.trim()).find(row => row && !SCRIPT_HEAD.test(row));
   return line ? clip(line, 160) : undefined;
 }
-const withRole = (action, name, input) => { const role = roleCall(name, input); return role ? Object.assign(action, { role }) : action; };
+function withMcpCall(action, input) {
+  const role = roleCall(action.tool, input);
+  if (role) action.role = role;
+  const memory = memoryNoteOf(action.tool, null, { key: input?.key, summary: input?.summary });
+  if (memory) action.memory = memory;
+  return action;
+}
+const memoryOutput = (action, result) => action.memory && memoryNoteOf(action.tool, null, action.memory, result);
 
 const CLAUDE_KINDS ={ Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Read: 'read', Bash: 'command', PowerShell: 'command', BashOutput: 'command', Grep: 'search', Glob: 'search', WebFetch: 'web', WebSearch: 'web', Skill: 'skill', Agent: 'agent', Task: 'agent' };
 // One tool_use block of a Claude Code transcript.
@@ -110,7 +118,7 @@ function claudeAction(block, at, cwd) {
   const name = String(block.name || ''), input = block.input && typeof block.input === 'object' ? block.input : {};
   const action = { id: String(block.id || ''), at, kind: CLAUDE_KINDS[name] || 'other', tool: name, target: '', detail: '', description: '', done: false, failed: false };
   const mcp = mcpTool(name);
-  if (mcp) { action.kind = 'mcp'; action.target = `${mcp.server} · ${mcp.tool}`; action.server = mcp.server; withRole(action, name, input); }
+  if (mcp) { action.kind = 'mcp'; action.target = `${mcp.server} · ${mcp.tool}`; action.server = mcp.server; withMcpCall(action, input); }
   else if (action.kind === 'edit' || action.kind === 'read') {
     const file = input.file_path || input.notebook_path;
     action.target = projectPath(file, cwd);
@@ -153,7 +161,10 @@ function scriptList(input, key) {
   return match ? [...match[1].matchAll(new RegExp(LITERAL, 'g'))].map(item => literalValue(item[1])) : null;
 }
 // The arguments a script gave a role or record tool, as far as they are written out literally.
-const scriptRoleInput = rest => ({ ...Object.fromEntries([...CALL_FIELDS, 'sha', 'commit_sha'].map(key => [key, scriptString(rest, key)])), ids: scriptList(rest, 'ids') });
+function scriptMcpInput(name, rest) {
+  if (memoryCallOf(name)) return { key: scriptString(rest, 'key'), summary: scriptString(rest, 'summary') };
+  return { ...Object.fromEntries([...CALL_FIELDS, 'sha', 'commit_sha'].map(key => [key, scriptString(rest, key)])), ids: scriptList(rest, 'ids') };
+}
 // A call's first argument when it is a string: tools.apply_patch("*** Begin Patch\n*** Add File: …").
 function scriptArgument(input) {
   const match = new RegExp(`^\\s*${LITERAL}`).exec(input);
@@ -197,7 +208,7 @@ function codexActions(payload, at, cwd) {
         const mcp = mcpTool(name) || (name.includes('.') ? { server: name.split('.')[0], tool: name.split('.').slice(1).join('.') } : null);
         const action = { id: `${id}:${actions.length}`, at, kind: mcp ? 'mcp' : 'other', tool: name, target: mcp ? `${mcp.server} · ${mcp.tool}` : name,
           detail: '', description: '', done: false, failed: false, ...(mcp ? { server: mcp.server } : {}) };
-        actions.push(mcp ? withRole(action, name, scriptRoleInput(rest)) : action);
+        actions.push(mcp ? withMcpCall(action, scriptMcpInput(name, rest)) : action);
       }
     }
     if (!actions.length && payload.name === 'apply_patch') actions.push(codexCommand(`${id}:0`, at, `apply_patch\n${input}`, cwd));
@@ -208,7 +219,7 @@ function codexActions(payload, at, cwd) {
     const name = String(payload.name || 'shell'), mcp = mcpTool(name);
     if (mcp) {
       const action = { id: `${id}:0`, at, kind: 'mcp', tool: name, target: `${mcp.server} · ${mcp.tool}`, detail: '', description: '', done: false, failed: false, server: mcp.server };
-      return [withRole(action, name, args)];
+      return [withMcpCall(action, args)];
     }
     const command = Array.isArray(args.command) ? args.command.join(' ') : args.command || args.cmd || args.input || '';
     if (['shell', 'exec_command', 'local_shell', 'apply_patch', 'container.exec'].includes(name)) return [codexCommand(`${id}:0`, at, name === 'apply_patch' ? `apply_patch\n${command}` : command, typeof args.workdir === 'string' ? resolvePath(cwd, args.workdir) : cwd)];
@@ -256,9 +267,11 @@ class ActionLog {
     this.changed({ action });
   }
   // prefix: a Codex call id covers every step its script made.
-  finish(id, failed = false, prefix = false) {
-    for (const action of this.list) {
-      if (action.done || !(prefix ? action.id.startsWith(`${id}:`) : action.id === id)) continue;
+  finish(id, failed = false, prefix = false, result) {
+    const actions = this.list.filter(action => !action.done && (prefix ? action.id.startsWith(`${id}:`) : action.id === id));
+    for (const action of actions) {
+      const memory = !failed && actions.length === 1 && memoryOutput(action, result);
+      if (memory) action.memory = memory;
       action.done = true; action.failed = failed; this.changed({ action, finished: true });
     }
   }
@@ -279,7 +292,9 @@ function claudeRecord(log, record, cwd) {
   const added = [];
   for (const block of content) {
     if (record.type === 'assistant' && block.type === 'tool_use') { const action = claudeAction(block, at, cwd || record.cwd); log.add(action); added.push(action); }
-    else if (record.type === 'user' && block.type === 'tool_result') log.finish(String(block.tool_use_id || ''), block.is_error === true && !claudeToolInterrupted(record, block));
+    else if (record.type === 'user' && block.type === 'tool_result') {
+      log.finish(String(block.tool_use_id || ''), block.is_error === true && !claudeToolInterrupted(record, block), false, block.content);
+    }
   }
   return added;
 }
@@ -292,7 +307,7 @@ function codexRecord(log, record, cwd) {
   if (record.type === 'event_msg' && ['task_complete', 'turn_completed', 'turn_aborted', 'turn_interrupted'].includes(record.payload.type)) { log.settle(); return; }
   if (record.type !== 'response_item') return;
   const finished = codexFinished(record.payload);
-  if (finished) { log.finish(finished, codexFailed(record.payload), true); return; }
+  if (finished) { log.finish(finished, codexFailed(record.payload), true, record.payload.output); return; }
   const added = codexActions(record.payload, at, cwd);
   for (const action of added) log.add(action);
   return added;
@@ -336,5 +351,5 @@ async function skillDescription(name, cwd, file) {
   return '';
 }
 
-module.exports = { ActionLog, TranscriptTail, claudeAction, claudeRecord, claudeOwnRecord, claudePrompt, claudeToolInterrupted, codexActions, codexRecord, codexFailed,
+module.exports = { ActionLog, TranscriptTail, claudeAction, claudeRecord, claudeOwnRecord, claudePrompt, claudeToolInterrupted, codexActions, codexRecord, codexFailed, memoryOutput,
   commandPhrase, PHRASES, roleOutput, skillDescription, projectPath, resolvePath };

@@ -12,11 +12,14 @@
 .team-member-main:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .team-member-avatar { position: relative; grid-row: 1 / span 2; display: flex; align-items: center; justify-content: center;
   width: 36px; height: 36px; border: 1px solid var(--divider); border-radius: 50%; background: var(--bg-card); color: var(--text-2); }
-/* State lights, like traffic lights: green while all is well (idle, handed back), amber while it works or waits for the owner, red only on a
-   failure. Red is kept for failures alone, so a normal handback or a start never reads as an error. */
+/* One status mark per card, the same as the member window and the @ list (src/shared/member-state.ts): green online, blue working, amber waiting
+   for the owner, red stuck or failed; offline fades the avatar and puts a grey clock where the dot was. */
 .team-member-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border: 2px solid var(--bg-sidebar); border-radius: 50%; background: var(--success); }
-.team-member.is-awaiting .team-member-dot, .team-member.is-working .team-member-dot { background: var(--warning); }
-.team-member.is-failed .team-member-dot { background: var(--danger); }
+.team-member.is-working .team-member-dot { background: var(--running); }
+.team-member.is-awaiting .team-member-dot { background: var(--warning); }
+.team-member:is(.is-failed, .is-stuck) .team-member-dot { background: var(--danger); }
+.team-member-clock { position: absolute; right: -3px; bottom: -3px; padding: 1px; border-radius: 50%; background: var(--bg-sidebar); color: var(--text-2); }
+.team-member.is-offline .team-member-avatar > svg:not(.team-member-clock) { opacity: .45; }
 .team-member-line { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 20px; }
 .team-member-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; }
 .team-member-count, .team-member-tag { flex: none; padding: 0 5px; border-radius: 8px; font-size: 11px; line-height: 16px; color: var(--text-2); }
@@ -24,11 +27,20 @@
 .team-member-tag { border: 1px solid var(--divider); }
 .team-member-indicator { flex: none; margin-left: auto; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .team-member-badge { padding: 0 6px; border: 1px solid var(--warning); border-radius: 8px; color: var(--warning); font-weight: 600; }
-/* A fresh reply the owner has not opened: green like a normal handback, red only when that reply is a failure. */
-.team-member-unread { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
-.team-member.is-failed .team-member-unread { background: var(--danger); }
 .team-member-preview { grid-column: 2; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font-size: 13px; line-height: 18px; }
-.team-member.is-failed .team-member-preview { color: var(--danger); }
+/* A fresh reply the owner has not opened: no second dot; its time and line read in the strong text colour (a failure's line stays red). */
+.team-member.is-unread :is(.team-member-indicator, .team-member-preview) { color: var(--text-1); font-weight: 600; }
+.team-member:is(.is-failed, .is-stuck) .team-member-preview { color: var(--danger); }
+
+/* The stuck dialog (StuckDialog.tsx), on the shared dialog card: what it is stuck on, then 再等等 left and the two ends right. */
+.settings-dialog.stuck-dialog { width: min(440px, calc(100vw - 32px)); }
+.stuck-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 16px 0 0; font-size: 13px; line-height: 20px; }
+.stuck-facts dt { color: var(--text-2); }
+.stuck-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
+.stuck-facts dd.is-bad { color: var(--danger); }
+.stuck-said { max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
+.stuck-dialog .dialog-footer { flex-wrap: wrap; gap: 8px; }
+.stuck-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 
 /* The @ button floats over the indicator while the card is hovered or focused, and stay in the tab order. */
 .team-member-actions { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; border-radius: 8px; background: var(--bg-hover); opacity: 0; }

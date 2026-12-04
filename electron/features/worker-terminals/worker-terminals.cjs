@@ -301,6 +301,7 @@ try {
     w.pty.on?.('error', () => {});
     w.epoch = randomUUID(); w.launchedAt = now(); w.tag = clientMessageId;
     w.listeners.push(w.pty.onData(data => receive(w, data)), w.pty.onExit(({ exitCode } = {}) => exited(w, exitCode)));
+    w.stream.publish('worker.activity', { workerPid: w.pty.pid });
     w.notice = later(w, () => { w.noticeDue = true; startNotice(w); }, START_NOTICE_MS);
   }
   // A start-up dialog fires no hook: drawn output with no prompt submitted after 15 s shows as waiting (display only).
@@ -345,6 +346,7 @@ try {
   }
   function exited(w, exitCode) {
     if (w.exited) return;
+    w.stream.publish('worker.activity', { processExitedAt: now() });
     w.exited = true; w.running = false; clearTimers(w); setAwaiting(w, null);
     screenPacket(w, '', true);
     if (w.attachments.size) send('worker-terminal:data', { terminalId: w.parent, callId: `dispatch:${w.runId}`, epoch: w.epoch, exited: true, exitCode: exitCode ?? null });
@@ -582,7 +584,27 @@ try {
     publish(w, 'turn.completed', { status: name === 'Stop' ? 'completed' : 'failed' });
     idle(w);
   }
-  const deliver = (w, name, facts) => {
+  function observeHook(w, name, { sessionId, sentAt, toolUseId, requestId, payload = {} }, at) {
+    if (w.closed || w.exited || w.failed || Number.isFinite(sentAt) && sentAt < w.hookTurnAt) return;
+    const evidence = { lastMessageAt: at };
+    if (name === 'UserPromptSubmit' && sessionId) {
+      w.hookTurnAt = sentAt ?? at;
+      evidence.confirmedAt = at;
+      evidence.turnStartedAt = at;
+      w.commands.clear();
+    } else if (STOPS.has(name) || name === 'SessionEnd') {
+      evidence.turnEndedAt = at;
+      evidence.turnOutcome = name === 'Stop' ? 'completed' : name === 'StopFailure' ? 'failed' : 'unknown';
+      w.commands.clear();
+    } else {
+      const id = toolUseId || payload.tool_use_id || requestId;
+      if (id && name === 'PreToolUse' && ['Bash', 'PowerShell'].includes(payload.tool_name)) w.commands.add(id);
+      if (id && ANSWERS.has(name)) w.commands.delete(id);
+    }
+    w.stream.publish('worker.activity', { ...evidence, commandRunning: w.commands.size > 0 });
+  }
+  const deliver = (w, name, facts, at = now()) => {
+    observeHook(w, name, facts, at);
     w.queue = w.queue.then(() => onHook(w, name, facts)).catch(() => failWorker(w, 'worker_hook_failed', 'The worker terminal could not process a Claude Code event.'));
   };
 
@@ -593,7 +615,7 @@ try {
       briefs: path.join(folder, 'brief'), cols: 120, rows: 30, chunks: [], bytes: 0, seq: 0, pending: [], messages: 0, last: null,
       awaiting: null, asks: new Set(), closedAsks: new Set(), attachments: new Map(), ownerDraft: false,
       timers: new Map(), cleanupTimers: new Map(), listeners: [], startOutput: stderrCollector(),
-      startAt: -Infinity, queue: Promise.resolve(), reading: Promise.resolve() };
+      startAt: -Infinity, hookTurnAt: -Infinity, commands: new Set(), queue: Promise.resolve(), reading: Promise.resolve() };
     w.normalize = workerNormalizer(w);
     w.menu = createWorkerMenu({
       waiting: menu => publish(w, 'worker.menu', { menu }),
@@ -616,7 +638,8 @@ try {
             try {
               if (!w.exited) await kill(w.pty, platform);
               else if (platform === 'win32') { try { w.pty.kill(); } catch {} }
-            } finally { if (platform === 'win32') await disposeWindowsPty(w.pty, deadline); }
+            } catch (error) { w.stopFailure = true; throw error; }
+            finally { if (platform === 'win32') await disposeWindowsPty(w.pty, deadline); }
             if (!w.exited) await Promise.race([exit, deadline]);
           } finally { clearTimer(w, timeout); w.onExited = null; }
         }
@@ -641,6 +664,7 @@ try {
     return {
       start: async () => {}, resume: async () => { w.resume = spec.providerSessionId; },
       get pid() { return w.pty?.pid ?? null; },
+      get executionExited() { return w.exited === true && !w.stopFailure; },
       answerRole: input => w.menu.answer(input, w.seq),
       async send({ clientMessageId, text, images }) {
         if (images?.length) return { status: 'rejected', reason: 'worker_attachments_unavailable' };
@@ -669,7 +693,7 @@ try {
       const w = byId(event?.terminalId);
       if (!w) return false;
       deliver(w, event.event, { sessionId: event.sessionId, toolUseId: event.toolUseId, agentId: event.agentId,
-        requestId: event.requestId, elicitationId: event.elicitationId, payload: event.payload });
+        requestId: event.requestId, elicitationId: event.elicitationId, payload: event.payload }, event.at);
       return true;
     },
     // An event-pipe event from a worker's command hooks, ordered by when the hook sent it; anything else naming a
@@ -680,6 +704,7 @@ try {
       if (event.sessionKey === w.key && event.type === 'agent-activity' && typeof event.hookEvent === 'string') {
         if (event.hookEvent === 'PermissionRequest' && typeof event.workerRefused === 'string' && event.workerRefused.length <= 160) {
           const id = event.requestId ?? null;
+          observeHook(w, 'PermissionDenied', event, now());
           if (!id || id !== w.deniedPermission?.id) publish(w, 'worker.refused', { reason: 'needs approval', action: event.workerRefused });
           w.deniedPermission = { id };
           observeMenu(w);

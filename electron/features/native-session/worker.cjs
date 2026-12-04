@@ -208,6 +208,12 @@ async function driveWorker({ spec, payload, stream, create, startupFallback, pat
       throw error;
     }
     return await completed;
-  } finally { unsubscribe?.(); await close(); }
+  } finally {
+    unsubscribe?.();
+    await close();
+    if (runtime?.executionExited === true) {
+      createEventStream(spec, event => stream.emit(event)).publish('worker.activity', { executionExited: true });
+    }
+  }
 }
 module.exports = { registerClaudeWorker, registerAgyWorker };

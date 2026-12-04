@@ -58,8 +58,8 @@ class DispatchOutbox {
 
 // Detached helpers retain their receipts independently of main's acknowledged event outbox.
 class DetachedRuns {
-  constructor(directory, { rename = fs.promises.rename, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
-    Object.assign(this, { directory, rename, delay });
+  constructor(directory, { board, rename = fs.promises.rename, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+    Object.assign(this, { directory, board, rename, delay });
     this.cache = new Map(); this.writes = new Map(); this.latest = new Map();
   }
   file(id) {

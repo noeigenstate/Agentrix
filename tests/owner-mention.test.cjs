@@ -621,6 +621,7 @@ test('registerApplicationIpc binds roomHost observer and decision:notify shares 
   const win = fakeWindow(false);
   const handlers = new Map();
   const roomObservers = [];
+  const stuckActions = [];
   let readingPageFn = null;
   const decisions = createOwnerDecisions();
   assert.equal(decisions.get('p1'), null);
@@ -645,11 +646,16 @@ test('registerApplicationIpc binds roomHost observer and decision:notify shares 
     saveTarget: x => x, launchPlans: new Map(), adapterOf: () => ({}), folderHistory: async () => ({}), launchCommand: () => '',
     registerTerminalIpc: () => ({ write() {} }), nativeSpecs: new Map(), claudeConfigDir: () => '/tmp', writeFileAtomic() {},
     handoffFile: () => '', disposeTerminal() {}, scheduleState() {}, applyActivity() {}, pollAfterSubmission() {},
-    roomHost: { members() {}, send() {}, entries() {}, setOwnerDecisionObserver(obs) { roomObservers.push(obs); } },
+    roomHost: { members() {}, send() {}, entries() {}, setOwnerDecisionObserver(obs) { roomObservers.push(obs); },
+      stopAndResume(...args) { stuckActions.push(args); } },
+    waitStuckRole(...args) { stuckActions.push(args); },
     window: win, attentionTimer: null,
   });
 
   assert.equal(roomObservers.length, 1);
+  handlers.get('agents:wait-stuck-role')('p1', 'run');
+  handlers.get('room:stop-and-resume')('p1', 'pane', 'run');
+  assert.deepEqual(stuckActions, [['p1', 'run'], ['p1', 'pane', 'run']]);
   // readingPage (terminal:conversationPage) marks mentionsOwner on history without triggering notifications.
   const page = await readingPageFn('p1', { key: 'k', cursor: null });
   assert.equal(page.entries[0].mentionsOwner, true);

@@ -14,6 +14,7 @@ The application shell supplies the signed worker events, project memory and send
 - `electron/features/memory/room-records.cjs` (room entries, delivery proofs and detached handback records)
 - `electron/features/agents/skill-privacy.cjs` (credential redaction for notes delivered to the lead)
 - `electron/features/agents/lead-runs.cjs` (signed role bindings)
+- `electron/features/team/team-locate.cjs` (asynchronous lookup of the local role board and receipts)
 - `electron/features/cli-adapters/registry.cjs` and `electron/features/cli-adapters/registry.mjs` (provider and billing selection)
 - `electron/features/routing/seat-rules.mjs` and `electron/features/cli-adapters/workers.cjs` (role launch and roster choices)
 - `electron/features/native-session/validate.cjs` (image input validation)
@@ -25,6 +26,7 @@ The application shell supplies the signed worker events, project memory and send
 - Replies only update the conversation. Notes for the lead redact credentials while preserving paths and hosts — test: `tests/room-entries.test.cjs` › "replies update the conversation without notifying, and lead notes hide credentials only"
 - An owner message with no successful target has an undelivered revision. A retry has its own identity — test: `tests/room-entries.test.cjs` › "the project record marks an undelivered owner message and a retry has only one delivered revision"
 - Owner-addressed role starts and resumes are read-only with no editable scope — test: `tests/room-send.test.cjs` › "room launches and resumes pass read-only arguments and an empty write scope to dispatch"
+- A stop-and-resume waits for settled process-exit evidence for the addressed run and uses a known prior conversation — test: `tests/room-send.test.cjs` › "stop and resume waits for exact exit proof and resumes the same conversation once"
 
 ## Not ours
 - Provider processes, project memory schema, sender validation and window rendering.

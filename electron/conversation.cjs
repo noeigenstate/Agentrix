@@ -1,4 +1,4 @@
-const { claudeAction, claudeOwnRecord, claudeToolInterrupted, codexActions, codexFailed, resolvePath, roleOutput } = require('./agent-actions.cjs');
+const { claudeAction, claudeOwnRecord, claudeToolInterrupted, codexActions, codexFailed, resolvePath, roleOutput, memoryOutput } = require('./agent-actions.cjs');
 const { IMAGE_LIMIT } = require('./oversized-record.cjs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -112,6 +112,7 @@ const bounded = text => text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT)}
 // videos among them can be previewed. Keep their cwd here; the project folder may be a parent of it. A role call keeps the arguments it named.
 const brief = (action, cwd = action.cwd) => ({ kind: action.kind, tool: action.tool, target: action.target, detail: action.detail, done: action.done, failed: action.failed, phrase: action.phrase, object: action.object,
   ...(action.role ? { role: action.role } : {}),
+  ...(action.memory ? { memory: action.memory } : {}),
   ...(action.kind === 'edit' && action.files?.length ? { written: action.files.filter(file => file.change !== 'delete').map(file => cwd ? resolvePath(cwd, file.path.replace(/\\/g, '/')) : file.path).slice(0, 8) } : {}) });
 
 // Entries keep their order; a later record about the same entry (a tool that finished) replaces it.
@@ -149,14 +150,15 @@ class ConversationLog {
     this.list.splice(index, 1); this.changed({ reset: true });
   }
   // A tool whose result arrived. prefix: a Codex call id covers every step its script made.
-  // result: what the tool returned; only a role call keeps part of it (roleOutput), and only when the call made no other step.
+  // Only an unambiguous role or memory call keeps part of the returned data.
   finish(id, failed = false, prefix = false, result = undefined) {
     const steps = this.list.filter(entry => entry.role === 'tool' && !entry.tool.done && (prefix ? entry.id.startsWith(`${id}:`) : entry.id === id));
     const output = steps.length === 1 && steps[0].tool.role ? roleOutput(result, failed, steps[0].tool.role.call) : undefined;
     for (let index = 0; index < this.list.length; index++) {
       const entry = this.list[index];
       if (!steps.includes(entry)) continue;
-      const next = { ...entry, tool: { ...entry.tool, done: true, failed, ...(output !== undefined ? { output } : {}) } };
+      const memory = !failed && steps.length === 1 && memoryOutput(entry.tool, result);
+      const next = { ...entry, tool: { ...entry.tool, done: true, failed, ...(output !== undefined ? { output } : {}), ...(memory && { memory }) } };
       this.list[index] = next; this.changed({ entry: next });
     }
   }

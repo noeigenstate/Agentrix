@@ -185,7 +185,8 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
     read('electron/features/agents/owner-mention.mjs').replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;'));
   assert.ok(count <= limit('DISPATCH_MODULE_COUNT') * 0.75, `${count} runtime modules leave under 25% of DISPATCH_MODULE_COUNT`);
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
-  assert.ok(count === 61, `SSH carries ${count} runtime modules; expected 61`);
+  assert.ok(count === 62, `SSH carries ${count} runtime modules; expected 62`);
+  assert.equal(carried['features/team/run-liveness.cjs'], read('electron/features/team/run-liveness.cjs'));
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);

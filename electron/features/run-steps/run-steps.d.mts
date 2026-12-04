@@ -1,4 +1,8 @@
 import type { AgentEvent, AgentItemKind, AgentItemStatus } from '../../../src/shared/agent-events';
+import type { MemoryNote } from '../../../src/shared/memory-steps';
+
+export function memoryCallOf(name: string, server?: string | null): MemoryNote['call'] | null;
+export function memoryNoteOf(name: string, server: string | null | undefined, input: Record<string, unknown>, output?: unknown): MemoryNote | null;
 
 export type Phase = 'learn' | 'research' | 'edit' | 'command' | 'check' | 'look' | 'ask' | 'report';
 /** The vocabulary and its stable tie order; a run shows only the phases it went through. */
@@ -18,6 +22,7 @@ export type RunStep = {
   items: string[];       // file names or sites, at most 20
   said: string | null;   // say and report: the role's words, redacted, one line, at most textLimit
   detail: string | null; // run and check: the command; web: the query or address; search: the pattern; redacted, at most textLimit
+  memory?: { call: 'remember'; key: string; summary: string; updated: boolean } | { call: 'recall'; key: string };
 };
 
 export type StepEvent =

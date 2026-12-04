@@ -57,8 +57,18 @@ function leadRunSession(bootstrap) {
     if (!relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return;
     const file = leadRunFile(path.join(directory, path.basename(bootstrap)), projectId);
     const sign = body => createHmac('sha256', sessionKey).update(JSON.stringify(body)).digest();
-    return { projectId, sessionKey, leadScope, file, sign };
+    return { projectId, projectDirectory: physicalDirectory(projectPath), sessionKey, leadScope, file, sign };
   } catch { /* A missing bootstrap leaves the in-memory tools usable. */ }
+}
+
+function leadMemorySession(bootstrap, cwd) {
+  const session = leadRunSession(bootstrap);
+  if (!session) return null;
+  try {
+    const fromProject = path.relative(session.projectDirectory, physicalDirectory(cwd));
+    if (fromProject === '..' || fromProject.startsWith('..' + path.sep) || path.isAbsolute(fromProject)) return null;
+    return session.leadScope ?? session.sign('memory-conversation').toString('hex');
+  } catch { return null; }
 }
 
 function readLeadRuns(file, projectId, sign) {
@@ -317,6 +327,6 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
   return head + (detail.length > room ? detail.slice(0, room - 1) + '…' : detail) + tail;
 }
 
-module.exports = { leadRunFile, leadRunRegistry, leadRunSnapshot, adoptLeadRuns, isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, roleEndText,
+module.exports = { leadMemorySession, leadRunFile, leadRunRegistry, leadRunSnapshot, adoptLeadRuns, isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, roleEndText,
   roleWaitText, ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead };
 

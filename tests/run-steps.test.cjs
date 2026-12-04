@@ -245,3 +245,20 @@ test('home folders, user names and keys never reach a step', () => {
   assert.deepEqual(steps.at(-1).items, ['docs.example.com']);
   assert.throws(() => foldSteps([say('s6', 'x')], {}), /redact/);
 });
+
+test('memory tool steps carry only bounded, redacted metadata from completed calls', () => {
+  const name = 'mcp__agentrix_role__memory_remember';
+  const input = { key: 'draft-key', summary: 'draft', text: 'whole note', quote: 'owner quote' };
+  const summary = `Working copy\n/home/someone/repo -----BEGIN PRIVATE KEY-----\n${'p'.repeat(300)}\n-----END PRIVATE KEY-----`;
+  const output = { content: [{ type: 'text', text: JSON.stringify({ key: 'release-notes', summary, updated: false }) }] };
+  const steps = stepsOf([
+    up('pending', 'tool', 'in-progress', { name, input }),
+    up('save', 'tool', 'completed', { name, input, output }),
+    up('failed', 'tool', 'failed', { name, input }),
+    up('other', 'tool', 'completed', { tool: 'memory_remember', server: 'other', input, output }),
+    up('recall', 'tool', 'completed', { tool: 'memory_recall', server: 'agentrix_role', input: { key: '回'.repeat(81) } }),
+  ]);
+  assert.deepEqual(steps.map(step => step.memory), [undefined,
+    { call: 'remember', key: 'release-notes', summary: 'Working copy <home>/repo <private-key>', updated: false },
+    undefined, undefined, { call: 'recall', key: '回'.repeat(80) }]);
+});

@@ -19,6 +19,7 @@ const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
 const { createProjectHandoff } = require('./app/project-handoff.cjs');
 const { createMemorySeat } = require('./app/memory-seat.cjs');
+const { withMemberPresence } = require('./features/native-session/service-runner.cjs');
 const { createMainMemory, registerMemoryIpc } = require('./features/memory/ipc.cjs');
 const { createCloseGuards, createTerminalLifecycle, restoreTerminals, isolateStagedRestore } = require('./app/terminal-lifecycle.cjs');
 const { registerClipboardIpc } = require('./shared/clipboard-ipc.cjs');
@@ -161,7 +162,7 @@ const memorySeat = createMemorySeat({
   getClaudeRuntime: () => claudeRuntime, getClaudeLocator: () => claudeLocator, getCodexExecutable: () => codexExecutable,
   getProjectAccounts: () => projectAccounts, getClaudeAccounts: () => claudeAccounts, getCodexAccounts: () => codexAccounts,
   readSubscriptionLimits: projectId => readNativeSubscriptionLimits(projectId),
-  getEnv: () => withoutAppImage(process.env), adapterOf,
+  getEnv: () => withoutAppImage(process.env), adapterOf, onAvailabilityChange: refreshMemberPresence,
 });
 const memory = createMainMemory({
   userData: app.getPath('userData'), report: message => report(t(message)),
@@ -261,6 +262,7 @@ const { confirmTerminalClose, requestQuit, liveTerminalCount } = createCloseGuar
 // it, which is how they reach each other.
 const host = {
   sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memorySeat, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
+  refreshMemberPresence,
   launchCommand, prepareReading, usageHistory, noteSettings, describeActions, notifyCompletion,
   noteClaudeFastMode: echo => {
     try { store.recordClaudeFastMode(echo); } catch (error) { report(error); }
@@ -354,7 +356,28 @@ const powershellPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'Syste
 const cmdPath = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
 function send(channel, ...args) {
   memorySeat.observeWindowMessage(channel, args[0]);
+  if (channel === 'agents:changed' || channel === 'agents:usage-changed') refreshMemberPresence();
   if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
+}
+let presenceTimer, presenceDeadlineTimer, presenceDeadline = Infinity, leadPresence = '';
+function refreshMemberPresence() {
+  if (!window || quitting || presenceTimer) return;
+  presenceTimer = setTimeout(() => {
+    presenceTimer = null;
+    if (!quitting) send('routing:changed');
+  }, 150);
+  presenceTimer.unref();
+}
+function refreshMemberPresenceAt(at) {
+  const remaining = at - Date.now();
+  if (at >= presenceDeadline || !Number.isFinite(remaining) || remaining <= 0 || remaining > 2 ** 31 - 1) return;
+  clearTimeout(presenceDeadlineTimer);
+  presenceDeadline = at;
+  presenceDeadlineTimer = setTimeout(() => {
+    presenceDeadline = Infinity;
+    refreshMemberPresence();
+  }, remaining);
+  presenceDeadlineTimer.unref();
 }
 // One Claude Code locator for the terminal and the native path (claude-runtime/BOUNDARY.md).
 const claudeLocator = createLocator({ storedPath });
@@ -380,6 +403,11 @@ const cliUpdates = createCliUpdates({ agents, translate: t, onChange: state => s
   busy: agent => [...sessions.values()].some(s => s.agent === agent && s.cliActive && s.status !== 'exited' && store.findTerminal(s.terminalId)?.project.kind !== 'ssh'),
   roles: agent => AgentCalls.runningRole(sessions, agent) });
 function broadcast() {
+  const leadStates = JSON.stringify([...sessions].map(([id, session]) => {
+    const current = session.switchPreviousHost || session, remote = current.remoteConnection || current.terminal;
+    return [id, current.agent, current.cliActive, current.status === 'exited', !!current.bootstrapFile, remote?.connected === true && !remote.closed];
+  }));
+  if (leadStates !== leadPresence) { leadPresence = leadStates; refreshMemberPresence(); }
   dashboardWindow?.sync();
   labWindow?.sync();
   routing?.syncWatchers();
@@ -408,8 +436,14 @@ const interventions = createInterventions({ resolve: resolveIntervention, facts:
   },
   pushControl: (runId, control) => dispatchControl?.pushControl(runId, control),
   sendDirect: async () => { throw new Error('该子代理没有直达控制通道。'); } });
-const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, send, report,
-  intervene: interventions.interveneRoom });
+host.memberPresence = (info, projectId, terminalId) => {
+  const project = store?.projects.find(project => project.id === (projectId ?? store.findTerminal(terminalId)?.project?.id));
+  const decorated = withMemberPresence(info, project, terminalId, sessions, memorySeat.presence);
+  for (const role of [...decorated?.roles ?? [], ...decorated?.currentRoles ?? []]) refreshMemberPresenceAt(role.presence?.resetsAt);
+  return decorated;
+};
+const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, memberPresence: host.memberPresence, send, report,
+  intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t });
 host.roomHost = roomHost;
 // The agent chosen on a new project's card, typed at its terminal's first prompt (see agent:launch).
 const launchPlans = new Map();
@@ -526,7 +560,8 @@ if (!app.requestSingleInstanceLock()) {
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, Notification, path, root, showWindow, saveDialogOptions,
       saveTarget, launchPlans, adapterOf, folderHistory, launchCommand, registerTerminalIpc, nativeSpecs, claudeConfigDir, writeFileAtomic,
       handoffFile, disposeTerminal, scheduleState, applyActivity, pollAfterSubmission, roleNoticeSender: host.roleNoticeSender,
-      rooms, roomHost, registerMemoryIpc, openProjectMemory: memory.openProjectMemory, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
+      rooms, roomHost, memberPresence: host.memberPresence, waitStuckRole: host.waitStuckRole,
+      registerMemoryIpc, openProjectMemory: memory.openProjectMemory, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },
       get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
       get quitting() { return quitting; }, set quitting(value) { quitting = value; },

@@ -142,13 +142,17 @@ test('configuration and a queued routing change keep the ACP runtime busy withou
 
 test('answers exact string IDs using structured tool intents', { timeout: 10000 }, async t => {
   const intents = [];
-  const { runtime, events, wire } = await fake(t, { ...flash, ...roleTools.config(roleServer), allow: ['result.txt'], decidePermission: intent => {
+  const { runtime, events, wire } = await fake(t, { ...flash, ...roleTools.config(roleServer), owner: 'dispatch', allow: ['result.txt'], decidePermission: intent => {
     intents.push(intent);
     return intent.operation === 'edit' ? 'role_denied_edit' : null;
   } });
   await runtime.start();
   const done = await sendTurn(runtime, events, 'ALLOW');
-  assert.equal(done.payload.status, 'completed');
+  assert.equal(done.payload.status, 'unknown');
+  assert.equal(done.payload.terminalReason, 'end_turn');
+  assert.equal(done.payload.error, null);
+  assert.ok(events.all.some(event => event.type === 'worker.activity' && event.payload.confirmedAt));
+  assert.ok(events.all.some(event => event.type === 'worker.activity' && event.payload.turnEndedAt));
   assert.deepEqual(done.payload.tokens, { input: 4274, cachedInput: 15976, cacheWrite: 0, output: 66, reasoning: 1 });
   const snapshot = runtime.snapshot().events;
   assert.ok(snapshot.some(event => event.type === 'item.upsert' && event.payload.kind === 'agent-message'
@@ -488,7 +492,7 @@ test('interrupts a waiting turn and sends the next prompt on the same session', 
   assert.equal((await cancelled).payload.status, 'interrupted');
   for (const { payload } of pending) assert.throws(() => runtime.cancel(payload.requestId), { code: 'request_expired' });
   assert.deepEqual(runtime.snapshot().requests, []);
-  assert.equal((await sendTurn(runtime, events, 'NEXT')).payload.status, 'completed');
+  assert.equal((await sendTurn(runtime, events, 'NEXT')).payload.status, 'unknown');
   assert.deepEqual(wire().filter(row => row.method === 'session/cancel'), [{ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SESSION } }]);
   assert.deepEqual(wire().filter(row => row.result), ['jetski-acp-front:1', 'jetski-acp-front:2']
     .map(id => ({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } })));
@@ -516,7 +520,7 @@ test('a process exit after the prompt response preserves the completed turn', { 
   const completed = events.wait(event => event.type === 'turn.completed');
   const disconnected = events.wait(event => event.type === 'session.state' && event.payload.state === 'disconnected');
   await runtime.send(input('EXIT_AFTER_REPLY'));
-  assert.equal((await completed).payload.status, 'completed');
+  assert.equal((await completed).payload.status, 'unknown');
   await disconnected;
   assert.equal((await runtime.send(input('EXIT_AFTER_REPLY'))).status, 'consumed');
 });
@@ -688,7 +692,7 @@ test('verifies actual agy model mid-turn on first update without duplicate repor
   const done1 = events.wait(event => event.type === 'turn.completed');
   const idle1 = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
   say({ id: req1.id, result: { stopReason: 'end_turn' } });
-  assert.equal((await done1).payload.status, 'completed');
+  assert.equal((await done1).payload.status, 'unknown');
   await idle1;
   const confirmed1 = events.all.filter(event => event.type === 'routing.updated' && event.payload.observed.model === flash.model);
   assert.equal(confirmed1.length, 1, 'same model reported once per turn');
@@ -709,7 +713,7 @@ test('verifies actual agy model mid-turn on first update without duplicate repor
   const done2 = events.wait(event => event.type === 'turn.completed');
   const idle2 = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
   say({ id: req2.id, result: { stopReason: 'end_turn' } });
-  assert.equal((await done2).payload.status, 'completed');
+  assert.equal((await done2).payload.status, 'unknown');
   await idle2;
   const confirmed2 = events.all.slice(beforeTurn2).filter(event => event.type === 'routing.updated' && event.payload.observed.model === flash.model);
   assert.equal(confirmed2.length, 1);
@@ -758,7 +762,7 @@ test('throttles unwritten mid-turn probes, keeps turn-end fallback, and survives
   const done1 = events.wait(event => event.type === 'turn.completed');
   const idle1 = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
   say({ id: req1.id, result: { stopReason: 'end_turn' } });
-  assert.equal((await done1).payload.status, 'completed');
+  assert.equal((await done1).payload.status, 'unknown');
   await idle1;
   assert.deepEqual(runtime.snapshot().events.find(event => event.type === 'routing.updated').payload.observed,
     { model: flash.model, effort: flash.effort, fast: null }, 'turn-end fallback still verifies model');
@@ -773,7 +777,7 @@ test('throttles unwritten mid-turn probes, keeps turn-end fallback, and survives
   const done2 = events.wait(event => event.type === 'turn.completed');
   const idle2 = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
   say({ id: req2.id, result: { stopReason: 'end_turn' } });
-  assert.equal((await done2).payload.status, 'completed');
+  assert.equal((await done2).payload.status, 'unknown');
   await idle2;
   assert.equal(events.all.some(event => event.type === 'error'), false);
   assert.equal(runtime.snapshot().events.find(event => event.type === 'routing.updated').payload.reason, 'model_unverified');

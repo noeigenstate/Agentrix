@@ -1,16 +1,17 @@
 // The Agent tab in conductor mode, laid out like a chat app's member list: every member of the team (the Orchestrator first, idle members
 // too), and the folded background tasks and 团队与模型 at the bottom. A card says four things:
-// who (avatar and state dot), its name (×N for parallel work), one indicator and one line of what it does; speed, effort and service are in its
-// tooltip and its window. A click opens the member's window (agentrix:member-window); the hover @ puts it in the room's composer
-// (agentrix:room-mention). Nothing here writes to a terminal, expands a project, raises a notice or changes project.unread.
+// who (avatar and its one status mark), its name (×N for parallel work), one indicator and one line of what it does; speed, effort and service are
+// in its tooltip and its window. A click opens the member's window (agentrix:member-window), or for a stuck member the stuck dialog; the hover @
+// puts it in the room's composer (agentrix:room-mention). Nothing here writes to a terminal, expands a project, raises a notice or changes project.unread.
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { At, CaretRight, Eye, GearSix, Robot } from '@phosphor-icons/react';
+import { At, CaretRight, Clock, Eye, GearSix, Robot } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { fastWord } from '../../shared/fast-mode.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
+import { offlineWords, stuckWords } from '../../shared/member-state.ts';
 import { modelName } from '../../shared/model-name';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
@@ -29,22 +30,27 @@ import {
   teamRoles, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
 import { openMemberWindow } from './member-window.ts';
+import { StuckDialog } from './StuckDialog';
 import './team-directory.css';
 
 type Status = Member['status'];
 type Menu = { seat: string; x: number; y: number; opener: HTMLElement | null };
-const STATUS_WORDS: Record<Status, string> = { awaiting: '等你确认', working: '干活中', failed: '出错需看', idle: '待命' };
+type Stuck = { seat: string; opener: HTMLElement | null };
+const STATUS_WORDS: Record<Status, string> = { awaiting: '等你确认', stuck: '卡住了', working: '干活中', failed: '出错需看', offline: '离线', idle: '待命' };
 
-// One card: avatar with its state dot, the name (×N, 临时), one indicator, one line; the hover buttons and anything under it follow.
-function Card({ avatar, status, name, count = 0, temporary, indicator, preview, title, label, popup, onOpen, onMenu, actions, children }: {
-  avatar: ReactNode; status: Status; name: string; count?: number; temporary?: boolean; indicator: ReactNode; preview: string; title: string;
-  label: string; popup?: boolean; onOpen: (opener: HTMLElement) => void; onMenu?: (event: MouseEvent | KeyboardEvent) => void; actions?: ReactNode; children?: ReactNode;
+// One card: avatar with its one status mark (a dot, or a clock while offline), the name (×N, 临时), one indicator, one line; the hover buttons and
+// anything under it follow. An unread reply draws its time and line stronger instead of a second dot.
+function Card({ avatar, status, unread, name, count = 0, temporary, indicator, preview, title, label, popup, onOpen, onMenu, actions, children }: {
+  avatar: ReactNode; status: Status; unread?: boolean; name: string; count?: number; temporary?: boolean; indicator: ReactNode; preview: string;
+  title: string; label: string; popup?: boolean; onOpen: (opener: HTMLElement) => void; onMenu?: (event: MouseEvent | KeyboardEvent) => void;
+  actions?: ReactNode; children?: ReactNode;
 }) {
   const menuKey = (event: KeyboardEvent) => { if (onMenu && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) onMenu(event); };
-  return <li className={`team-member is-${status}`} title={title} onContextMenu={onMenu}>
+  const mark = status === 'offline' ? <Clock className="team-member-clock" size={12} weight="bold" /> : <i className="team-member-dot" />;
+  return <li className={`team-member is-${status}${unread ? ' is-unread' : ''}`} title={title} onContextMenu={onMenu}>
     <button type="button" className="team-member-main" aria-label={label} aria-haspopup={popup ? 'dialog' : undefined}
       onClick={event => onOpen(event.currentTarget)} onKeyDown={menuKey}>
-      <span className="team-member-avatar" aria-hidden="true">{avatar}<i className="team-member-dot" /></span>
+      <span className="team-member-avatar" aria-hidden="true">{avatar}{mark}</span>
       <span className="team-member-line">
         <b className="team-member-name">{name}</b>
         {count > 1 && <span className="team-member-count">×{count}</span>}
@@ -60,7 +66,6 @@ function Card({ avatar, status, name, count = 0, temporary, indicator, preview, 
 
 function indicatorOf(kind: ReturnType<typeof memberIndicator>, now: number) {
   if (kind.kind === 'awaiting') return <span className="team-member-badge">{t('等你确认')}</span>;
-  if (kind.kind === 'unread') return <i className="team-member-unread" aria-hidden="true" />;
   if (kind.kind === 'elapsed') return <time>{elapsedClock(kind.at!)}</time>;
   return kind.kind === 'time' ? <time>{relativeTime(kind.at, now)}</time> : null;
 }
@@ -75,11 +80,13 @@ function memberAvatar(member: Member, info: SeatsInfo | null) {
   return <Mark size={20} />;
 }
 
-function memberPreview(member: Member, info: SeatsInfo | null) {
+function memberPreview(member: Member, info: SeatsInfo | null, now: number) {
   const row = leadingRow(member), finished = member.finished?.item, failure = row?.item.failure;
+  if (member.status === 'stuck' && member.stuck) return [stuckWords(member.stuck.stuck, now, t), member.stuck.row.item.title].join(' · ');
   if (row && failure) return [failureText(failure), row.item.title].join(' · ');
   if (row) return row.item.state === 'starting' ? `${t(startingWord(row.item))} · ${row.item.title}` : row.item.title;
   if (member.unread && finished) return t('已交回：{title}', { title: finished.title });
+  if (member.status === 'offline' && member.presence) return offlineWords(member.presence, t);
   const model = seatModel(info, member.seat) ?? (member.finished && callModelName(member.finished.call));
   return model ? t('待命 · {model}', { model }) : t('待命');
 }
@@ -94,7 +101,10 @@ function memberTitle(member: Member, info: SeatsInfo | null, labels: boolean) {
   return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t(STATUS_WORDS[member.status]), terminals].filter(Boolean).join('\n');
 }
 
-type Actions = { mention: (member: Member, action: 'add' | 'toggle') => void; menu: (member: Member, event: MouseEvent | KeyboardEvent) => void };
+type Actions = {
+  mention: (member: Member, action: 'add' | 'toggle') => void; menu: (member: Member, event: MouseEvent | KeyboardEvent) => void;
+  stuck: (member: Member, opener: HTMLElement) => void;
+};
 
 // The hover @: marks the member in the room's composer, or takes its mark away.
 function MentionButton({ member, act }: { member: Member; act: Actions }) {
@@ -102,14 +112,17 @@ function MentionButton({ member, act }: { member: Member; act: Actions }) {
   return <button type="button" className="icon-button" aria-label={label} title={label} onClick={() => act.mention(member, 'toggle')}><At size={14} /></button>;
 }
 
-// A team member's card: a click opens its window (what it is doing now, or that it has nothing to do and its model); the hover @ marks it in the
-// composer. Parallel work reads ×N on the card and is listed in the window.
+// A team member's card: a click opens its window (what it is doing now, or that it has nothing to do and its model), or the stuck dialog while a
+// run of it is stuck; the hover @ marks it in the composer. Parallel work reads ×N on the card and is listed in the window.
 function MemberCard({ member, info, now, labels, act, projectId }: {
   member: Member; info: SeatsInfo | null; now: number; labels: boolean; act: Actions; projectId: string;
 }) {
-  const onOpen = (trigger: HTMLElement) => { markSeen(projectId, member); openMemberWindow({ projectId, seat: member.seat, trigger }); };
-  const preview = memberPreview(member, info), word = t(STATUS_WORDS[member.status]);
-  return <Card avatar={memberAvatar(member, info)} status={member.status} name={member.name} count={member.active.length} temporary={member.temporary}
+  const onOpen = (trigger: HTMLElement) => {
+    markSeen(projectId, member);
+    if (member.status === 'stuck') act.stuck(member, trigger); else openMemberWindow({ projectId, seat: member.seat, trigger });
+  };
+  const preview = memberPreview(member, info, now), word = t(STATUS_WORDS[member.status]);
+  return <Card avatar={memberAvatar(member, info)} status={member.status} unread={member.unread} name={member.name} count={member.active.length} temporary={member.temporary}
     indicator={indicatorOf(memberIndicator(member, now), now)} preview={preview} title={memberTitle(member, info, labels)}
     label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), preview].filter(Boolean).join('，')}
     popup onOpen={onOpen} onMenu={event => act.menu(member, event)} actions={!member.temporary && <MentionButton member={member} act={act} />}>
@@ -187,7 +200,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
 }) {
   const open = useSplits(), info = useDirectorySeats(project.id, lead?.id), projectId = project.id;
   useUiVersion(); useSeenVersion(); watchedSince(projectId);
-  const [backgroundOpen, setBackgroundOpen] = useState(false), [menu, setMenu] = useState<Menu | null>(null);
+  const [backgroundOpen, setBackgroundOpen] = useState(false), [menu, setMenu] = useState<Menu | null>(null), [stuck, setStuck] = useState<Stuck | null>(null);
   const sources = callSources(project.terminals);
   const moving = !!lead?.prompts?.some(prompt => prompt.state === 'working')
     || sources.some(source => source.background.some(task => task.state === 'running') || source.calls.some(call => call.items.some(item => item.endedAt == null)));
@@ -214,11 +227,14 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
       const point = 'clientX' in event && event.clientX ? { x: event.clientX, y: event.clientY } : { x: box.left + 16, y: box.bottom };
       setMenu({ seat: member.seat, ...point, opener: target.querySelector('button') ?? target });
     },
+    stuck: (member, opener) => setStuck({ seat: member.seat, opener }),
   };
   // The Orchestrator as the @ and the menu know it: its seat and name, and no split of its own.
   const leadSeat: Member | null = info?.lead
     ? { seat: info.lead, name: t('总指挥'), temporary: false, status: 'idle', unread: false, active: [], finished: null, order: -1 } : null;
   const closeMenu = (refocus: boolean) => { if (refocus) menu?.opener?.focus(); setMenu(null); };
+  const closeStuck = () => { stuck?.opener?.focus(); setStuck(null); };
+  const stuckMember = stuck ? members.find(member => member.seat === stuck.seat) : undefined;
   return <div className="team-directory">
     <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
       <h3 id={`team-members-${projectId}`}>{t('团队成员 ({count})', { count: members.filter(member => !member.temporary).length + 1 })}</h3>
@@ -234,5 +250,6 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     </div>
     {menu && <MemberMenu menu={menu} member={menu.seat === leadSeat?.seat ? leadSeat : members.find(member => member.seat === menu.seat)}
       lead={menu.seat === leadSeat?.seat} onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
+    {stuckMember?.stuck && <StuckDialog projectId={projectId} member={stuckMember} stuck={stuckMember.stuck} now={now} onClose={closeStuck} />}
   </div>;
 }

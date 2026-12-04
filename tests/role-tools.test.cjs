@@ -7,7 +7,7 @@ const { execFileSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { createRoleTools, serve, TOOLS } = require('../integration/role-tools.cjs');
-const { argumentsOf, run, dispatchEvent } = require('../integration/dispatch.cjs');
+const { argumentsOf, run, dispatchEvent, detachedRuns } = require('../integration/dispatch.cjs');
 
 // A bootstrap with a mode file and live seats, as main writes them beside a session's bootstrap.
 function session(t, mode, seats = { developer: { model: 'gpt-6.2-sol', effort: 'high', fast: true }, reviewer: { model: 'opus', effort: 'high' } }) {
@@ -868,7 +868,7 @@ test('the MCP server lists the role tools and answers a call as an error result'
   assert.match(start.description, /never commit, push, or run git reset --hard.*Read-only roles must leave project files untouched/);
   assert.match(start.inputSchema.properties.readOnly.description, /Leave project files untouched.*Claude roles can run commands and tests/);
   assert.deepEqual(replies[1].result.tools.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name),
-    ['suggest_scope', 'roles_status', 'wait_roles', 'role_result', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result']);
+    ['suggest_scope', 'roles_status', 'wait_roles', 'role_result', 'memory_search', 'memory_get', 'memory_recall', 'task_board', 'file_history', 'check_result']);
   assert.equal(replies[2].result.isError, true);
   assert.match(replies[2].result.content[0].text, /Conductor mode is off/);
   assert.equal(replies[3].error.code, -32601);
@@ -1146,4 +1146,68 @@ test('stop_role passes reason lead into the stop command and queues a lead stop 
   assert.equal(controls.length, 1);
   assert.equal(controls[0].type, 'stop');
   assert.equal(controls[0].reason, 'lead');
+});
+
+test('stop_role records the end of a missing worker and returns the same result on later reads', async t => {
+  const { env, folder } = session(t, 'conductor');
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  gitFixture(repo);
+  const id = '11111111-1111-4111-8111-111111111111', store = detachedRuns(repo, true);
+  const engine = async (args, context) => {
+    if (!args.includes('--detach')) return run(args, { ...context, env: {}, stdout: null });
+    const out = args[args.indexOf('--out') + 1];
+    const started = startEvent(id, 'codex');
+    store.create({ id, cwd: repo, out, createdAt: Date.now(), admitted: true, started });
+    context.onEvent(started);
+  };
+  const { tools } = createRoleTools({ env, cwd: repo, engine, tempRoot: folder });
+  await tools.start_role({ seat: 'developer', title: 'Missing worker', brief: 'Work', readOnly: true });
+  const registration = path.join(store.board, `${id}.json`);
+  fs.writeFileSync(registration, '{');
+  assert.equal((await tools.stop_role({ id })).state, 'running');
+  assert.equal(fs.readFileSync(registration, 'utf8'), '{');
+  assert.equal(store.read(id, { fresh: true }).ended, undefined);
+  fs.unlinkSync(registration);
+  const stopped = await tools.stop_role({ id });
+  assert.equal(stopped.state, 'ended');
+  assert.equal(stopped.reason, 'lost');
+  assert.equal(stopped.stoppedBy, undefined);
+  assert.equal(store.read(id, { fresh: true }).ended.reason, 'lost');
+  assert.equal((await tools.role_result({ id })).end, stopped.end);
+  assert.equal((await tools.roles_status()).roles[0].state, 'ended');
+});
+
+test('stop_role reads the actual result when the worker is closing its inbox', async t => {
+  const { env, folder } = session(t, 'conductor');
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  gitFixture(repo);
+  const { projectTeam } = require('../electron/features/team/team.cjs');
+  const { RunInbox } = require('../electron/features/team/inbox.cjs');
+  const id = '11111111-1111-4111-8111-111111111111', team = projectTeam(repo, true), store = detachedRuns(repo, true);
+  team.register({ title: 'Finishing', role: 'exec', agent: 'codex', model: 'gpt-6.2-sol', cwd: repo, allow: [] }, id);
+  const inbox = new RunInbox(team, id);
+  await inbox.open();
+  await inbox.close();
+  const engine = async (args, context) => {
+    if (args.includes('--detach')) {
+      const started = startEvent(id, 'codex');
+      store.create({ id, cwd: repo, createdAt: Date.now(), started });
+      context.onEvent(started);
+      return;
+    }
+    const code = await run(args, { ...context, env: {}, stdout: null });
+    if (args[0] === 'stop') {
+      assert.equal(code, 0);
+      await store.update(id, { settled: true, endedAt: Date.now(), ended: endEvent(id, 'exit', { agent: 'codex' }) });
+    }
+  };
+  const { tools } = createRoleTools({ env, cwd: repo, engine, tempRoot: folder });
+  await tools.start_role({ seat: 'developer', title: 'Finishing', brief: 'Work', readOnly: true });
+  const stopped = await tools.stop_role({ id });
+  assert.equal(stopped.state, 'ended');
+  assert.equal(stopped.reason, 'exit');
+  assert.match(stopped.stop, /no stop was sent/);
+  assert.deepEqual(await inbox.take(false), []);
 });

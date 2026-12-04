@@ -66,7 +66,7 @@ test('memory MCP with same-signature stand-ins binds role writes and never opens
   });
   const worker = createRoleMemoryTools({ binding, openMemory, fingerprint: () => 'observed' });
   assert.deepEqual(worker.list().map(tool => tool.name).sort(),
-    ['check_result', 'file_history', 'memory_get', 'memory_search', 'my_task', 'task_board', 'update_my_task']);
+    ['check_result', 'file_history', 'memory_get', 'memory_recall', 'memory_remember', 'memory_search', 'my_task', 'task_board', 'update_my_task']);
   assert.equal((await worker.tools.my_task({})).task_id, binding.taskId);
   assert.equal((await worker.tools.check_result({ command: 'node --test a' })).check.code_fingerprint, 'observed');
   await assert.rejects(worker.tools.update_my_task({ task_id: randomUUID(), status: 'running', note: 'spoof' }), /Invalid/);

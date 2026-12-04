@@ -611,7 +611,7 @@ CREATE TRIGGER IF NOT EXISTS protect_run_facts_DELETE BEFORE DELETE ON run_facts
 const runStepsSql = at => `
 CREATE TABLE IF NOT EXISTS run_steps (
   run_id TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, ended_at INTEGER, act TEXT NOT NULL, phase TEXT, status TEXT NOT NULL,
-  count INTEGER NOT NULL, area TEXT, phrase TEXT, check_json TEXT, items_json TEXT NOT NULL DEFAULT '[]', said TEXT, detail TEXT,
+  count INTEGER NOT NULL, area TEXT, phrase TEXT, check_json TEXT, items_json TEXT NOT NULL DEFAULT '[]', said TEXT, detail TEXT, memory_json TEXT,
   PRIMARY KEY (run_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_run_steps_time ON run_steps(run_id, at);
@@ -1182,7 +1182,11 @@ function openMemoryDb(dbPath, {
     if (!sqlite) return unavailableAt(env.AGENTRIX_REMOTE_ROLE_TOOLS === '1' ? 'ssh_memory_on_desktop' : 'node_sqlite_unavailable');
     if (dbPath === ':memory:') {
       db = new sqlite.DatabaseSync(dbPath);
-      runInTx(db, () => { migrate(db, 0); db.exec(RUN_FACTS + runStepsSql(Date.now()) + CONSOLIDATION_SCHEMA + EXTRACTION_SCHEMA); });
+      runInTx(db, () => {
+        migrate(db, 0);
+        db.exec(RUN_FACTS + runStepsSql(Date.now()) + CONSOLIDATION_SCHEMA + EXTRACTION_SCHEMA);
+        require('./keyed-schema.cjs').installKeyedSchema(db);
+      });
       return Object.assign(db, { available: true, dbPath, dir: spoolDir, readOnly, spoolDir, backupDir, db });
     }
     if (!inspectRecovery && fs.existsSync(recoveryMarkerOf(dbPath))) return unavailableAt('memory_db_corrupt');
@@ -1205,9 +1209,10 @@ function openMemoryDb(dbPath, {
     else if (typeof verify === 'function') verify(db, fileIdentity);
     Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
     if (!readOnly && !hasRunFacts(db)) runInTx(db, () => db.exec(RUN_FACTS));
-    if (!readOnly && !hasRunSteps(db)) runInTx(db, () => db.exec(runStepsSql(Date.now())));
+    if (!readOnly) ensureRunStepSchema(db);
     if (!readOnly && !hasConsolidation(db)) runInTx(db, () => db.exec(CONSOLIDATION_SCHEMA));
-    if (!readOnly && !hasExtractions(db)) runInTx(db, () => db.exec(EXTRACTION_SCHEMA));
+    if (!readOnly) ensureExtractionSchema(db);
+    if (!readOnly && !hasKeyedMemories(db)) runInTx(db, () => require('./keyed-schema.cjs').installKeyedSchema(db));
     if (!readOnly && existing) {
       const writer = require('./write.cjs');
       db.repairedInputs = writer.repairClaudeBackfills(db);
@@ -1235,10 +1240,20 @@ const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema W
 const hasRunFacts = db => hasTable(db, 'run_facts');
 // The marker is created last in the same transaction as the step tables.
 const hasRunSteps = db => hasTable(db, 'run_steps_since');
+const hasRunStepMemory = db => Boolean(db.prepare("SELECT 1 FROM pragma_table_info('run_steps') WHERE name='memory_json'").get());
+function ensureRunStepSchema(db) {
+  if (hasRunSteps(db) && hasRunStepMemory(db)) return;
+  runInTx(db, () => {
+    if (!hasRunSteps(db)) db.exec(runStepsSql(Date.now()));
+    // The check under the write lock lets concurrent opens upgrade the same database once.
+    if (!hasRunStepMemory(db)) db.exec('ALTER TABLE run_steps ADD COLUMN memory_json TEXT');
+  });
+}
 // consolidation_state is created last in CONSOLIDATION_SCHEMA.
 const hasConsolidation = db => hasTable(db, 'consolidation_state');
 // extraction_search_index is created last in EXTRACTION_SCHEMA.
 const hasExtractions = db => hasTable(db, 'extraction_search_index');
+const hasKeyedMemories = db => hasTable(db, 'memory_key_edits');
 
 function ensureConsolidationSchema(db) {
   if (isUnavailable(db) || db.readOnly) return false;
@@ -1250,7 +1265,10 @@ function ensureConsolidationSchema(db) {
 function ensureExtractionSchema(db) {
   if (isUnavailable(db) || db.readOnly) return false;
   if (hasExtractions(db)) return true;
-  runInTx(db, () => db.exec(EXTRACTION_SCHEMA));
+  runInTx(db, () => {
+    db.exec(EXTRACTION_SCHEMA);
+    if (hasKeyedMemories(db)) require('./keyed-schema.cjs').installKeyedSchema(db);
+  });
   return true;
 }
 
@@ -1594,7 +1612,7 @@ module.exports = {
   runInTx, spoolWrite, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,
   bytes, checkpointMemoryWal, clipBugTitle, ensureConsolidationSchema, ensureExtractionSchema, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError,
   isUnavailable, legacyIncidentInfo, memoryError, checkSelfMemoryWrite, hasPending, hasQueuedWrites,
-  hasConsolidation, hasExtractions, hasRunFacts, hasRunSteps, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck,
+  hasConsolidation, hasExtractions, hasKeyedMemories, hasRunFacts, hasRunSteps, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck,
   recoveryMarkerOf, rememberWrite, quarantinedWrites, recoveryOrphans, repairStaleRecords, replayRecoveryWrites,
   rowStatement, setLockWait, syncDirectory, timelineId, updateRow, validBugTitle, waitForMemoryWrite,
 };

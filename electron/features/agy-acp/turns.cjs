@@ -2,6 +2,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { turnItems } = require('./events.cjs');
 const { readActualModel, transcriptOffset } = require('./models.cjs');
 const { errorWithCode } = require('./session.cjs');
+const { toolIntent } = require('./requests.cjs');
 
 const MAX_QUEUE = 32;
 const MAX_RECEIPTS = 256;
@@ -14,8 +15,13 @@ const MODEL_UPDATE_PHASE = new Map([
   ['tool_call_update', 'tool'],
   ['agent_message_chunk', 'message'],
 ]);
-const STOP_STATUS = new Map([['end_turn', 'completed'], ['cancelled', 'interrupted']]);
+const STOP_STATUS = new Map([['end_turn', 'unknown'], ['cancelled', 'interrupted']]);
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
+
+function turnOutcome(result) {
+  const terminalReason = result?.stopReason ?? 'missing_stop_reason', status = STOP_STATUS.get(terminalReason) || 'failed';
+  return { status, terminalReason, error: status === 'failed' ? terminalReason : null };
+}
 
 function promptContent(text, images) {
   const content = text ? [{ type: 'text', text }] : [];
@@ -34,8 +40,8 @@ class TurnQueue {
   active = null;
   stopped = false;
 
-  constructor({ events, now, owner, setState, onModel, onDisconnect, beforeTurn }) {
-    Object.assign(this, { events, now, owner, setState, onModel, onDisconnect, beforeTurn });
+  constructor({ events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn }) {
+    Object.assign(this, { events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn });
   }
 
   bind({ rpc, requests, profile, sessionId, turnTimeoutMs = TURN_TIMEOUT }) {
@@ -77,6 +83,15 @@ class TurnQueue {
   update(update) {
     const turn = this.active;
     if (!turn || turn.settling) return;
+    if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate) && typeof update.toolCallId === 'string') {
+      const id = update.toolCallId;
+      if (update.kind === 'execute' || toolIntent(update).operation === 'command') turn.commands.add(id);
+      if (turn.commands.has(id) && ['in_progress', 'completed', 'failed'].includes(update.status)) {
+        if (update.status === 'in_progress') turn.runningCommands.add(id);
+        else { turn.runningCommands.delete(id); turn.commands.delete(id); }
+        this.onActivity?.({ commandRunning: turn.runningCommands.size > 0 });
+      }
+    }
     turn.items.update(update);
     this.maybeProbeModel(turn, update);
   }
@@ -96,15 +111,14 @@ class TurnQueue {
     turn.settling = true;
     this.requests.clear();
     this.receipt(turn.entry, delivery);
-    turn.items.finish(outcome.status);
+    turn.items.finish(outcome.terminalReason === 'end_turn' ? 'completed' : outcome.status);
     const tokens = this.events.tokens(result?.usage);
     this.events.publish('turn.completed', { ...outcome, durationMs: Math.max(0, this.now() - turn.startedAt), tokens });
     this.active = null;
   }
 
   complete(turn, result) {
-    const terminalReason = result?.stopReason ?? 'missing_stop_reason', status = STOP_STATUS.get(terminalReason) || 'failed';
-    this.settle(turn, { status, terminalReason, error: status === 'failed' ? terminalReason : null }, 'consumed', result);
+    this.settle(turn, turnOutcome(result), 'consumed', result);
   }
 
   async run(turn) {
@@ -117,6 +131,7 @@ class TurnQueue {
       turn.result = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: entry.content }, this.turnTimeoutMs, {
         timeoutFromWrite: true, onWritten: () => {
           turn.written = true;
+          this.onActivity?.({ turnStartedAt: this.now(), commandRunning: false });
           this.receipt(entry, 'delivered');
         },
       });
@@ -140,7 +155,7 @@ class TurnQueue {
     if (!entry) { this.setState('idle'); return; }
     const turnId = randomUUID();
     const turn = {
-      entry, items: turnItems(this.events, turnId), startedAt: this.now(),
+      entry, items: turnItems(this.events, turnId), startedAt: this.now(), commands: new Set(), runningCommands: new Set(),
       reportedModel: null, modelProbes: 0, modelProbing: false, lastProbePhase: null, lastProbeAt: 0,
     };
     this.active = turn;
@@ -203,4 +218,4 @@ class TurnQueue {
   }
 }
 
-module.exports = { TurnQueue };
+module.exports = { TurnQueue, turnOutcome };

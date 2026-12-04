@@ -12,6 +12,46 @@ const image = data => ({ type: 'image', source: { type: 'base64', media_type: 'i
 const user = (content, extra = {}) => ({ type: 'user', uuid: 'prompt', timestamp: '2026-10-12T08:00:00.000Z', message: { content }, ...extra });
 const tool = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'a.txt' } }] } };
 
+test('Claude terminal memory steps keep their key and summary, with the tool result taking priority', () => {
+  const timestamp = '2026-12-03T01:00:00Z', actions = new ActionLog(), log = new ConversationLog();
+  const record = (type, block) => {
+    const event = { type, timestamp, message: { content: [block] } };
+    claudeRecord(actions, event);
+    claudeConversation(log, event);
+  };
+  record('assistant', { type: 'tool_use', id: 'save', name: 'mcp__agentrix__memory_remember', input: { key: 'Release Flow', summary: 'Draft', text: 'Full note' } });
+  assert.deepEqual(log.snapshot()[0].tool.memory, { call: 'remember', key: 'Release Flow', summary: 'Draft', updated: false });
+  record('user', { type: 'tool_result', tool_use_id: 'save', content: [{ type: 'text', text: '{"key":"release-flow","summary":"Owner approves release","updated":true}' }] });
+  const remembered = { call: 'remember', key: 'release-flow', summary: 'Owner approves release', updated: true };
+  assert.deepEqual(log.snapshot()[0].tool.memory, remembered);
+  assert.deepEqual(actions.current().memory, remembered);
+  assert.equal(log.snapshot()[0].tool.output, undefined);
+  record('assistant', { type: 'tool_use', id: 'recall', name: 'mcp__agentrix__memory_recall', input: { key: 'release-flow' } });
+  record('user', { type: 'tool_result', tool_use_id: 'recall', content: 'unavailable', is_error: true });
+  assert.deepEqual(log.snapshot()[1].tool.memory, { call: 'recall', key: 'release-flow' });
+  assert.equal(log.snapshot()[1].tool.failed, true);
+});
+
+test('Codex terminal memory steps read direct calls and script literals, and unwrap one matching result', () => {
+  const timestamp = '2026-12-03T01:00:00Z', actions = new ActionLog(), log = new ConversationLog();
+  const record = payload => {
+    const event = { type: 'response_item', timestamp, payload };
+    codexRecord(actions, event);
+    codexConversation(log, event);
+  };
+  record({ type: 'function_call', call_id: 'save', name: 'mcp__agentrix__memory_remember', arguments: '{"key":"draft"}' });
+  const output = JSON.stringify({ content: [{ text: '{"key":"saved","summary":"Save this","updated":true}' }] });
+  record({ type: 'function_call_output', call_id: 'save', output });
+  record({ type: 'custom_tool_call', call_id: 'recall', input: "text(await tools.mcp__agentrix_role__memory_recall({key: 'Saved'}))" });
+  record({ type: 'custom_tool_call_output', call_id: 'recall', output: 'Script completed\nWall time 0.1 seconds\nOutput:\n{"key":"saved"}' });
+  record({ type: 'custom_tool_call', call_id: 'batch', input: 'tools.agentrix.memory_remember({key:"first",summary:"First"});tools.agentrix.memory_recall({key:"second"})' });
+  record({ type: 'custom_tool_call_output', call_id: 'batch', output });
+  const expected = [{ call: 'remember', key: 'saved', summary: 'Save this', updated: true }, { call: 'recall', key: 'saved' },
+    { call: 'remember', key: 'first', summary: 'First', updated: false }, { call: 'recall', key: 'second' }];
+  assert.deepEqual(log.snapshot().map(entry => entry.tool.memory), expected);
+  assert.deepEqual(actions.list.map(action => action.memory), expected);
+});
+
 test('G4 legacy Codex messages with the same timestamp and length get separate reading entries', () => {
   const timestamp = '2026-10-12T08:00:00.000Z', log = new ConversationLog();
   for (const message of ['one', 'two']) codexConversation(log, { type: 'event_msg', timestamp, payload: { type: 'agent_message', message } });

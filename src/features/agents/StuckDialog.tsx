@@ -1,0 +1,69 @@
+// The dialog a stuck member's card (its red dot) opens: which task it is stuck on, for how long, why, and its last words when its record has
+// them; then 结束这次任务 (stops the run), 结束并让它接着做 (stops it, then asks it in the room to carry on, which resumes its last conversation)
+// and 再等等 (tells main to judge it again from now). Esc and the close button close it; focus returns to the card.
+import { useEffect, useRef, useState } from 'react';
+import { X } from '@phosphor-icons/react';
+import type { RunStep } from '../../shared/types';
+import { t } from '../../shared/i18n';
+import { stuckMinutes, stuckWords, type MemberStuck } from '../../shared/member-state.ts';
+import type { CallRow } from './subagent-splits.ts';
+import type { Member } from './team-directory.ts';
+import { useRunView } from './useRunView.ts';
+
+type Busy = 'stop' | 'restart' | 'wait' | null;
+const problem = (error: unknown) => String((error as Error)?.message || error);
+
+// The last thing it said in its run's record, if anything.
+const lastWords = (steps: readonly RunStep[] | undefined) => [...steps ?? []].reverse().find(step => step.act === 'say' && step.said?.trim())?.said?.trim() ?? null;
+
+// Stop the run; with `resume`, then ask the member in the room to carry on (main resumes its last conversation). Resolves to an error in words, or null.
+export async function settleStuck({ projectId, row, runId, resume }: { projectId: string; row: CallRow; runId: string; resume: boolean }) {
+  const api = window.agentrix;
+  if (resume) {
+    const result = await api.room.stopAndResume(projectId, row.terminalId, runId);
+    return result.ok ? null : result.error;
+  }
+  const result = await api.stopAgent(row.terminalId, row.item.id);
+  return result.ok ? result.value.status === 'rejected' ? result.value.reason ?? t('未能确认角色已经停止，请稍后重试。') : null : result.error;
+}
+
+export function StuckDialog({ projectId, member, stuck, now, onClose }: {
+  projectId: string; member: Member; stuck: { row: CallRow; stuck: MemberStuck }; now: number; onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null), [busy, setBusy] = useState<Busy>(null), [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (dialog.current?.open === false) dialog.current.showModal(); }, []);
+  const read = useRunView(projectId, stuck.stuck.runId), view = read.view && 'steps' in read.view ? read.view : null;
+  const said = lastWords(view?.steps), titleId = `stuck-${projectId}-${member.seat}`;
+  const act = (kind: Exclude<Busy, null>, run: () => Promise<string | null>) => async () => {
+    setBusy(kind); setError(null);
+    const failed = await run().catch(problem);
+    setBusy(null);
+    if (failed) setError(failed); else onClose();
+  };
+  const wait = act('wait', async () => {
+    const reply = await window.agentrix.waitStuckRole?.(projectId, stuck.stuck.runId);
+    return reply ? reply.ok ? null : reply.error : t('这次运行已变化，请重新打开。');
+  });
+  const settle = (resume: boolean) => act(resume ? 'restart' : 'stop', () => settleStuck({ projectId, row: stuck.row, runId: stuck.stuck.runId, resume }));
+  return <dialog ref={dialog} className="settings-dialog stuck-dialog" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose(); }}>
+    <div className="dialog-content">
+      <div className="dialog-heading"><h2 id={titleId}>{t('{name} 卡住了', { name: member.name })}</h2>
+        <button type="button" className="icon-button" aria-label={t('关闭')} onClick={onClose}><X size={18} /></button></div>
+      <dl className="stuck-facts">
+        <dt>{t('卡在')}</dt><dd>{stuck.row.item.title}</dd>
+        <dt>{t('情况')}</dt><dd className="is-bad">{stuckWords(stuck.stuck, now, t)}</dd>
+        <dt>{t('卡了多久')}</dt><dd>{t('{minutes} 分钟', { minutes: stuckMinutes(stuck.stuck, now) })}</dd>
+        {said && <><dt>{t('最后说的话')}</dt><dd className="stuck-said">{said}</dd></>}
+      </dl>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="dialog-footer">
+        <button type="button" className="text-button" disabled={!!busy} onClick={wait}>{t('再等等')}</button>
+        <span className="stuck-actions">
+          <button type="button" className="button" disabled={!!busy} onClick={settle(false)}>{busy === 'stop' ? t('处理中…') : t('结束这次任务')}</button>
+          {!member.temporary && <button type="button" className="button primary" disabled={!!busy} onClick={settle(true)}>
+            {busy === 'restart' ? t('处理中…') : t('结束并让它接着做')}</button>}
+        </span>
+      </div>
+    </div>
+  </dialog>;
+}

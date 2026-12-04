@@ -33,6 +33,62 @@ const rank = status => FINAL.has(status) ? 2 : RUNNING.has(status) ? 0 : 1;
 // at is when the item happened (a translator may repeat its first time on every update); received orders the updates.
 const versionOf = event => Number.isFinite(event.received) ? Math.max(event.received, event.at) : event.at;
 
+const MEMORY_TOOLS = new Map([['memory_remember', 'remember'], ['memory_recall', 'recall']]);
+const MEMORY_SERVERS = ['agentrix', 'agentrix_role'];
+const MEMORY_NAMES = new Map(MEMORY_SERVERS.flatMap(server => [...MEMORY_TOOLS].flatMap(([tool, call]) =>
+  [`mcp__${server}__${tool}`, `${server}.${tool}`, `mcp_${server}_${tool}`].map(name => [name, call]))));
+const memoryCallOf = (name, server) => (server ? MEMORY_SERVERS.includes(server) && MEMORY_TOOLS.get(name) : MEMORY_NAMES.get(name)) || null;
+function noteField(value, limit) {
+  const note = text(value).trim();
+  return note.length > limit ? Array.from(note).slice(0, limit).join('') : note || undefined;
+}
+
+// An MCP result can be plain JSON, text blocks, or a result envelope containing either.
+function memoryResultOf(value, depth = 0) {
+  if (depth >= 8 || !value) return null;
+  if (typeof value === 'string') {
+    const payload = value.replace(/^Script \w+\r?\nWall time [\d.]+ seconds\r?\nOutput:\r?\n/, '');
+    try { return memoryResultOf(JSON.parse(payload), depth + 1); } catch { return null; }
+  }
+  if (Array.isArray(value)) {
+    for (const part of value) {
+      const result = memoryResultOf(part, depth + 1);
+      if (result) return result;
+    }
+    return null;
+  }
+  if (typeof value !== 'object' || value.isError === true) return null;
+  if (Array.isArray(value.content)) return memoryResultOf(value.content, depth + 1);
+  if (typeof value.key === 'string' || typeof value.summary === 'string' || typeof value.updated === 'boolean') return value;
+  return typeof value.text === 'string' ? memoryResultOf(value.text, depth + 1) : null;
+}
+
+function memoryFieldsOf(call, input, output, field) {
+  if (!call) return null;
+  const result = memoryResultOf(output), key = field(result?.key, 80) ?? field(input?.key, 80);
+  if (call === 'recall') return { call, ...(key && { key }) };
+  const summary = field(result?.summary, 240) ?? field(input?.summary, 240);
+  return { call, ...(key && { key }), ...(summary && { summary }), updated: result?.updated === true };
+}
+
+function memoryNoteOf(name, server, input, output) {
+  const fields = memoryFieldsOf(memoryCallOf(name, server), input, output, noteField);
+  if (fields?.call !== 'remember') return fields;
+  const body = noteField(input?.text, 8000), quote = noteField(input?.quote, 3000);
+  return { ...fields, ...(body && { text: body }), ...(quote && { quote }) };
+}
+
+function stepMemoryOf(content, input, redact) {
+  const call = memoryCallOf(text(content.name) || text(content.tool), content.server);
+  // Scrub the whole field before cutting it, then scrub again if folding whitespace exposed a credential.
+  const field = (value, limit) => {
+    const cleaned = redact(text(value)), line = cleaned.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ');
+    return noteField(line === cleaned ? line : redact(line), limit);
+  };
+  const memory = memoryFieldsOf(call, input, content.output, field);
+  return memory?.key && (memory.call === 'recall' || memory.summary) ? memory : null;
+}
+
 function settingsOf(options = {}) {
   if (typeof options.redact !== 'function') throw new TypeError('run-steps needs options.redact, the text redactor (see redact.cjs)');
   const { redact, areaOf = parentName, limit = 300, textLimit = 240 } = options;
@@ -41,7 +97,7 @@ function settingsOf(options = {}) {
     const line = redact(text(value)).replace(/[\x00-\x1f\x7f\s]+/g, ' ').trim();
     return !line ? null : line.length <= textLimit ? line : `${line.slice(0, textLimit - 1)}…`;
   };
-  return { shown, area: path => path ? shown(areaOf(path)) : null, limit, itemLimit: limit * 4 };
+  return { redact, shown, area: path => path ? shown(areaOf(path)) : null, limit, itemLimit: limit * 4 };
 }
 
 function inputOf(content) {
@@ -118,11 +174,13 @@ function itemOf(id, event, settings, current) {
   const { act, phrase: rawPhrase } = found, phrase = settings.shown(rawPhrase), domain = act === 'web' ? domainOf(text(input.url)) : null;
   const check = act === 'check' ? checkOf(phrase, content.command, content.output, settings) : null;
   const status = statusOf(act, event.status, content.exitCode, check);
+  const memory = act === 'tool' && event.status === 'completed' ? stepMemoryOf(content, input, settings.redact) : null;
   const said = act === 'say' || act === 'report' ? text(content.text) || text(input.answer) || text(input.text) : '';
   const detail = act === 'run' || act === 'check' ? content.command : act === 'web' ? input.query || input.url : act === 'search' ? input.pattern : '';
   return { id, at: Math.min(event.at, current?.at ?? Infinity), v: [versionOf(event), rank(event.status)], act, phrase, check, status,
     endedAt: status === 'running' ? null : versionOf(event), area: act === 'web' ? settings.shown(domain) : settings.area(paths[0]),
-    files: (domain ? [domain] : paths.map(baseName)).map(settings.shown).filter(Boolean), said: settings.shown(said), detail: settings.shown(detail) };
+    files: (domain ? [domain] : paths.map(baseName)).map(settings.shown).filter(Boolean), said: settings.shown(said), detail: settings.shown(detail),
+    ...(memory && { memory }) };
 }
 
 // Items stay ordered by start time, equal times in arrival order.
@@ -179,7 +237,8 @@ function stepOf(parts) {
   const status = parts.length === 1 ? first.status : statuses.includes('running') ? 'running' : statuses.includes('failed') ? 'failed' : 'done';
   return { id: first.id, at: first.at, endedAt: status === 'running' ? null : Math.max(...parts.map(part => part.endedAt ?? part.at)),
     act: first.act, phase: PHASE_OF[first.act], status, count: parts.length, area: first.area, phrase: first.phrase, check: first.check,
-    items: unique(parts.flatMap(part => part.files), ITEMS), said: first.said, detail: parts.findLast(part => part.detail)?.detail ?? null };
+    items: unique(parts.flatMap(part => part.files), ITEMS), said: first.said, detail: parts.findLast(part => part.detail)?.detail ?? null,
+    ...(first.memory && { memory: first.memory }) };
 }
 
 // Steps from the item at `from` on; the steps before the one holding the item ahead of it are kept as they are.
@@ -285,4 +344,4 @@ function progressOf(steps, { live, failed, result = null }) {
   return { phases, current, stretches, counts: countsOf(steps, result), latest: steps.at(-1)?.id ?? null };
 }
 
-export { PHASES, emptyFold, foldEvent, foldSteps, stepEvent, stepsFromEntries, testCounts, progressOf };
+export { PHASES, emptyFold, foldEvent, foldSteps, stepEvent, stepsFromEntries, testCounts, progressOf, memoryCallOf, memoryNoteOf };

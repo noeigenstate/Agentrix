@@ -4,7 +4,8 @@
 // The item content fields read here: messages and plans `text` (a string, or blocks with `text`);
 // the owner's message `clientMessageId` and `images`; commands `command` (string or list), `phrase` (main's few words for it), `cwd`, `exitCode`, `durationMs`, `output`;
 // file changes `changes[{ path }]` or `path`; tools `name` or `tool`, `server`, `path`, `output` (or `result`), and `input` or `arguments`
-// only to name a step by (never shown); an assistant picture `generated { path, prompt, copied, copyNote, deferred }` and `images`. Quota windows are `{ usedPercent, windowDurationMins, resetsAtMs }` with `resetsAtMs` in milliseconds.
+// only to name a step by (never shown, but for the note a memory call keeps);
+// an assistant picture `generated { path, prompt, copied, copyNote, deferred }` and `images`. Quota windows are `{ usedPercent, windowDurationMins, resetsAtMs }` with `resetsAtMs` in milliseconds.
 import { t } from '../../shared/i18n';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import type { ClaudeFound } from '../../shared/types';

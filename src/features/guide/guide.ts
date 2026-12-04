@@ -3,7 +3,10 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "Codex 极速档", text: "模型路由里，支持极速的 GPT 型号现在有“关 / 快速 / 极速”三档可选，总指挥和派出去的角色都会按所选的档运行；被拒绝时会自动退到快速或普通并提示你。", highlight: true },
+  { title: "按键记忆", text: "总指挥和角色把要记住的事按一个读得懂的键存进项目记忆，每次新对话开头带一张“键加一句话”的目录，需要时按键取回全文和你的原话；群聊里只显示一行“已记住”，不再弹出文件卡片。", highlight: true },
+  { title: "卡死看得见", text: "成员头像右下角只留一个状态点：在线绿、干活蓝、等你确认黄、卡死或出错红，离线显示时钟；点红色的成员可以结束这次任务、结束后让它接着做，或再等等。", highlight: true },
+  { title: "直接叫角色", text: "在群聊里 @ 一个已经做完的角色，会接着它上次的对话把它叫起来，不再退回“未送达”；模型拒答或出错的任务也会正常结束，不再一直显示在干活。", highlight: true },
+  { title: "Codex 极速档", text: "模型路由里，支持极速的 GPT 型号现在有“关 / 快速 / 极速”三档可选，总指挥和派出去的角色都会按所选的档运行；被拒绝时会自动退到快速或普通并提示你。" },
   { title: "断线自动接回", text: "Antigravity 原生对话断开后会回到原来那段对话继续，不再提示需要开新会话；如果接上后模型变了，会提醒你。", highlight: true },
   { title: "建角色更简单", text: "新建角色只要写一段话说明它做什么，再从“只看不改”“可改指定范围”“可改全部”三档权限里选一档。", highlight: true },
   { title: "结果马上送到", text: "角色做完或线上检查跑完，即使总指挥正忙也会马上告诉它；角色的结果随时都能重新打开，不会再显示成一直“正在启动”的旧任务。" },

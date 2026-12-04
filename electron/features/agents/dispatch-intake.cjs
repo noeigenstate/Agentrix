@@ -1,6 +1,7 @@
 const { acceptDispatch, dispatchDirectory, roomMessageOf } = require('./dispatch-events.cjs');
 const { DispatchInbox } = require('./dispatch-inbox.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
+const { runLiveness } = require('../team/run-liveness.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -175,6 +176,10 @@ function createDispatchIntake(deps) {
     const accepted = acceptDispatch(s, { ...event, roomOwner: ownerRun === true }, calls, undefined, admissionKey);
     if (!accepted) release?.(false);
     if (accepted) {
+      if (event.type === 'dispatch-start' && project.kind !== 'ssh') {
+        deps.memorySeat?.observeRoleLaunch?.(event.agent, event.requestedModel ?? event.declared?.model ?? event.model, event.unconfirmed !== true);
+      }
+      if (event.type === 'dispatch-start' || ending) deps.refreshMemberPresence?.();
       if (event.type === 'dispatch-start' && event.unconfirmed !== true) {
         if (event.agent === 'claude') rememberClaudeSource(event.sessionId, 'dispatch');
         try { deps.store?.queueRolePermissionsNotice?.(s.terminalId); } catch (error) { deps.report(error); }
@@ -226,8 +231,9 @@ function createDispatchIntake(deps) {
     const { AgentCalls, sessions, scheduleState, send, os, claudeConfigDir, sameDirectory, fs: files = fs } = deps;
     const id = s.terminalId;
     const calls = s.calls || AgentCalls.forTerminal(sessions, id, () => {
-      const helperPids = new WeakMap(), current = () => sessions.get(id);
+      const current = () => sessions.get(id);
       return new AgentCalls({ terminalId: id, changed: () => scheduleState(), finished: s.recordRun, local: project.kind !== 'ssh', facts: deps.runFacts,
+        readDispatchReceipt: call => deps.readRoleReceipt?.(call.cwd, call.key),
         awaitingChanged: call => {
           const session = current(), active = session?.switchPreviousHost || session;
           if (!active) return;
@@ -238,22 +244,22 @@ function createDispatchIntake(deps) {
         roles: () => (current()?.remoteConnection || current()?.terminal)?.appliedRouting?.roles ?? deps.routing?.sessionRoles?.(project.id) ?? null,
         dispatchAlive: async call => {
           if (project.kind === 'ssh') return null;
-          let pid = call.helperPid || helperPids.get(call);
-          if (!pid || call.done) {
-            try {
-              const team = await deps.loadTeamLocator().locateTeam(project.path);
-              if (!team || !/^[a-f\d-]{36}$/i.test(call.key)) return null;
-              const file = path.join(team.board, call.key + '.json');
-              if (files.statSync(file).size > 65536) return null;
-              const { readBoard } = require('../team/inbox.cjs');
-              const entry = readBoard(files.readFileSync(file, 'utf8'));
-              if (entry?.id !== call.key || path.resolve(entry.cwd) !== path.resolve(call.cwd)) return null;
-              pid = entry.pid; helperPids.set(call, pid);
-            } catch (error) { return error.code === 'ENOENT' ? false : null; }
-          }
-          return AgentCalls.alive(pid);
+          const location = await deps.loadTeamLocator().locateTeam(project.path, { details: true });
+          if (location?.status === 'outside_git') return AgentCalls.alive(call.helperPid);
+          if (!/^[a-f\d-]{36}$/i.test(call.key)) return null;
+          return runLiveness(location?.team?.board, call.key, { files, isAlive: AgentCalls.alive,
+            validate: entry => typeof entry.cwd === 'string' && path.resolve(entry.cwd) === path.resolve(call.cwd) });
         },
-        dispatchLost: event => {
+        dispatchLost: async event => {
+          const call = calls.byId(`dispatch:${event.id}`);
+          let receipt;
+          try { receipt = await deps.readRoleReceipt?.(call.cwd, event.id); } catch { /* The signed outbox already had a chance to replay. */ }
+          if (calls.byId(`dispatch:${event.id}`) !== call || call?.done) return false;
+          const end = receipt?.ended;
+          if (end?.agent) {
+            const { reason, exitCode, stoppedBy, detail } = end;
+            event = { ...event, reason, exitCode, stoppedBy, detail, endedAt: receipt.endedAt ?? end.at };
+          }
           const session = current(), active = session?.switchPreviousHost || session;
           if (!active || active.calls !== calls) return calls.dispatch(event);
           return applyDispatchEvent(active, project, { ...event, projectId: active.terminalId, sessionKey: active.sessionKey }, active.sessionKey);
@@ -285,8 +291,20 @@ function createDispatchIntake(deps) {
     return calls.length ? { provider: null, context: null, round: null, total: null, limits: [], calls } : null;
   }
 
+  function waitStuckRole(projectId, id) {
+    if (typeof projectId !== 'string' || typeof id !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) {
+      throw new Error('无效的角色运行。');
+    }
+    for (const [terminalId, session] of deps.sessions) {
+      if (deps.store.findTerminal(terminalId)?.project.id !== projectId) continue;
+      const calls = (session.switchPreviousHost || session).calls;
+      if (calls?.waitStuckRole(id)) return;
+    }
+    throw new Error('这次运行已变化，请重新打开。');
+  }
+
   return { acceptDispatchEvent, dispatchReading, clearDispatchAccount, bindDispatchInbox, disposeDispatchInbox,
-    callsOf, dispatchedOnly, resolveIntervention };
+    callsOf, dispatchedOnly, resolveIntervention, waitStuckRole };
 
 }
 

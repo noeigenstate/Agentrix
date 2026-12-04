@@ -536,6 +536,23 @@ function keyOfWorker(f) {
   const settings = JSON.parse(fs.readFileSync(f.pty.args[f.pty.args.indexOf('--settings') + 1], 'utf8'));
   return /-SessionKey (\S+)/.exec(settings.hooks.SessionStart[0].hooks[0].command)[1];
 }
+
+test('worker hook evidence records arrival, command state and stop before reading the reply', async t => {
+  const f = await unit(t), at = Date.now();
+  const activity = () => f.of('worker.activity').at(-1).payload;
+  f.hook('UserPromptSubmit', {}, { at });
+  assert.deepEqual(activity(), { confirmedAt: at, turnStartedAt: at, lastMessageAt: at, commandRunning: false });
+  f.hook('PreToolUse', { tool_name: 'Bash' }, { at: at + 1 });
+  assert.deepEqual(activity(), { lastMessageAt: at + 1, commandRunning: true });
+  f.hook('PostToolUseFailure', { tool_name: 'Bash' }, { at: at + 2 });
+  assert.deepEqual(activity(), { lastMessageAt: at + 2, commandRunning: false });
+  f.hook('StopFailure', {}, { at: at + 3 });
+  assert.deepEqual(activity(), { turnEndedAt: at + 3, turnOutcome: 'failed', lastMessageAt: at + 3, commandRunning: false });
+  assert.equal(f.of('turn.completed').length, 0, 'the transcript reader has yet to settle the turn');
+  await f.control({ type: 'stop' }); await f.result;
+  assert.ok(f.of('worker.activity').some(event => event.payload.processExitedAt));
+  assert.ok(f.of('worker.activity').some(event => event.payload.executionExited === true));
+});
 const toolReply = (uuid, parentUuid, id, text, at) => ({ type: 'assistant', uuid, parentUuid, timestamp: iso(at),
   message: { id, role: 'assistant', model: 'synthetic-model', stop_reason: 'tool_use', content: [{ type: 'text', text }, { type: 'tool_use', id: `tool-${uuid}`, name: 'Bash', input: {} }], usage: { output_tokens: 10 } } });
 const finalReply = (log, uuid, parentUuid, id, text, at) => { const record = log.reply(uuid, parentUuid, id, text, at); record.message.stop_reason = 'end_turn'; return record; };

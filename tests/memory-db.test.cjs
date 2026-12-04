@@ -224,12 +224,26 @@ test('a future schema blocks reads and durably queues writes without touching th
   assert.deepEqual(fs.readFileSync(filename), before);
 });
 
+// The older schema fixtures start from a fresh current database. The v5 catalog's view refers to
+// timeline, which the v5 migration replaces, so remove the catalog before setting an older version.
+function setOldSchemaVersion(db, version) {
+  db.exec(`
+    DROP VIEW memory_key_current;
+    DROP TABLE memory_key_edits;
+    DROP TABLE memory_key_revisions;
+    DROP INDEX idx_memory_extraction_key;
+    ALTER TABLE memory_extractions DROP COLUMN memory_key;
+    PRAGMA user_version=${version};
+  `);
+}
+
 test('an existing v1 database keeps its checks when the fingerprint evidence field is added', t => {
   const dir = makeDir(t), filename = path.join(dir, 'memory.db');
   const original = openMemoryDb(filename);
   try {
     createMemoryWriter(original).recordChecks([{ id: 'old-check', command: 'test', status: 'pass', code_fingerprint: 'old-state' }]);
-    original.exec('DROP INDEX idx_checks_state_failed; ALTER TABLE checks DROP COLUMN code_fingerprint_inferred; PRAGMA user_version=1');
+    original.exec('DROP INDEX idx_checks_state_failed; ALTER TABLE checks DROP COLUMN code_fingerprint_inferred');
+    setOldSchemaVersion(original, 1);
   } finally { original.close(); }
   const started = performance.now(), modern = openMemoryDb(filename, { waitForLock: false });
   const migrationMs = performance.now() - started;
@@ -250,7 +264,8 @@ test('a v3 database backs up duplicate active runs before closing the older ones
   try {
     const write = createMemoryWriter(original);
     const { task_id } = begin(write, 'Duplicate admission');
-    original.exec('DROP INDEX IF EXISTS idx_runs_active_task; PRAGMA user_version=3');
+    original.exec('DROP INDEX IF EXISTS idx_runs_active_task');
+    setOldSchemaVersion(original, 3);
     const insert = original.prepare("INSERT INTO runs(id,task_id,role_type,agent,started_at,answer_text) VALUES(?,?,'role','codex',?,?)");
     const started = Date.now() + 1;
     insert.run('previous', task_id, started, 'Preserve this record');
@@ -290,7 +305,7 @@ test('opening a v2 database merges proven reply copies and repairs old terminal 
     insert.run(live, 'orchestrator_reply', 'orchestrator', null, 'session', 'known', reply, '["new.cjs"]', '{}', 'transcript_backfill', at + 10, at, null);
     insert.run(unknown, 'orchestrator_reply', 'orchestrator', null, 'session', 'unproven', 'Other reply', '[]', '{}', 'transcript_backfill', at + 20, at, null);
     insert.run('note', 'system_notice', 'system', null, null, null, 'Follow-up', '[]', '{}', 'system_recovery', at, at, legacy);
-    old.exec('PRAGMA user_version=2');
+    setOldSchemaVersion(old, 2);
   } finally { old.close(); }
   const db = openMemoryDb(filename);
   try {
@@ -328,8 +343,8 @@ test('v4 migration reclassifies captured inputs while preserving timeline links 
         (5,'owner','owner_ask','owner','Known owner prompt','ipc_send',NULL,5,5);
       INSERT INTO timeline_aliases VALUES('old-backfill','backfill');
       UPDATE sqlite_sequence SET seq=25 WHERE name='timeline';
-      PRAGMA user_version=4;
     `);
+    setOldSchemaVersion(original, 4);
   } finally { original.close(); }
 
   const db = openMemoryDb(filename, { waitForLock: false });
@@ -569,8 +584,8 @@ test('CLI migration and later writes keep archived placeholders out of search', 
       UPDATE search_keys SET title='unknown',body='unreported' WHERE entity_id='archived-task';
       UPDATE search_keys SET title='unknown',body='unknown'||char(10)||char(10)||'[]' WHERE entity_id='archived-run';
       UPDATE search_keys SET title='unknown',body=char(10)||char(10)||'[]' WHERE entity_id='empty-run';
-      PRAGMA user_version=4;
     `);
+    setOldSchemaVersion(original, 4);
   } finally { original.close(); }
 
   const db = openMemoryDb(filename, { waitForLock: false });

@@ -19,6 +19,8 @@ Use these four as acceptance checks for every change. A finding that breaks one 
 Agentrix has stopped writing `journal.jsonl`, `memory.jsonl` and their archives, `memory.md` and `memory.legacy.md`.
 The database stays at v5. Writable opens add the append-only `run_facts` table for input origins, control receipts, interventions, stops and withdrawals.
 Both text backup generations carry these facts in the checksummed `runFacts` header field. The 1.6.8 reader restores the ordinary v5 rows.
+Writable opens add the owner extraction key column in place and install the keyed catalog. Its manual revisions and replacement or summary edits
+are append-only and travel in the checksummed `memoryKeyRevisions` and `memoryKeyEdits` fields of both backups.
 Desktop controls wait for a durable queue file or a SQLite commit before delivery. A failure of both writes is reported and the control can proceed.
 Before deleting an old file, verify every record is stored or explicitly retired, confirm both text backups cover it,
 check for active roles and recheck the file's identity and timestamps. Keep the file when any check fails.

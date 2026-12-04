@@ -21,12 +21,14 @@ function registerApplicationIpc(host) {
   if (host.roomHost) {
     handle('room:members', host.roomHost.members);
     handle('room:send', host.roomHost.send);
+    handle('room:stop-and-resume', host.roomHost.stopAndResume);
     handle('room:entries', host.roomHost.entries);
   }
   if (nativeSessions) nativeSessions.register(handle);
   else registerUnavailableNative(handle);
+  if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);
   registerTitlebarState(host, listen);
-  registerRoutingIpc({ handle, routing, claudeFastRefusal: () => store.claudeFastMode?.reason });
+  registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence, claudeFastRefusal: () => store.claudeFastMode?.reason });
   workerTerminals.register({ handle, listen, getWebContents: () => host.window?.webContents, report });
   registerAgentsIpc({ handle, agents, openExternal: url => shell.openExternal(url), getSession: id => sessions.get(id), findProject,
     routingOwned: projectId => routing.routingOwned(projectId),

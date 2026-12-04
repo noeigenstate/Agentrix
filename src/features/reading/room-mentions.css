@@ -1,7 +1,14 @@
-/* The @ list: the team first, each member with the mark it speaks with in the conversation and a dot while it runs; a quiet rule before the files. */
-.reading-member > svg, .reading-mention-target > svg { flex: none; width: 16px; height: 16px; }
-.reading-member > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reading-member-running { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
+/* The @ list: the team first, each member with the mark it speaks with in the conversation and, at that mark's corner, the member list's one status
+   mark (green online, blue working, amber waiting for the owner, red stuck; a grey clock over a faded mark while offline); a quiet rule before the files. */
+.reading-member-mark > :first-child, .reading-mention-target > svg { flex: none; width: 16px; height: 16px; }
+.reading-member > span:not(.reading-member-mark) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reading-member-mark { position: relative; flex: none; display: inline-flex; }
+.reading-member-dot { position: absolute; right: -2px; bottom: -2px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg-menu); background: var(--success); }
+.reading-member.is-working .reading-member-dot { background: var(--running); }
+.reading-member.is-awaiting .reading-member-dot { background: var(--warning); }
+.reading-member.is-stuck .reading-member-dot { background: var(--danger); }
+.reading-member-mark > svg.reading-member-clock { position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px; border-radius: 50%; background: var(--bg-menu); color: var(--text-2); }
+.reading-member.is-offline .reading-member-mark > :first-child { opacity: .45; }
 .reading-member + .reading-file { position: relative; margin-top: 5px; }
 .reading-member + .reading-file::before { content: ""; position: absolute; top: -3px; left: 8px; right: 8px; border-top: 1px solid var(--divider); }
 

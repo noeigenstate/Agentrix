@@ -4,6 +4,7 @@
 import type { AgentActionBrief, ConversationEntry } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { roleCallOf } from '../../shared/role-steps.ts';
+import { memoryNoteOf } from '../../shared/memory-steps.ts';
 import { opensRound, splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
 import { isOver, type NativeItem, type NativeModel } from './native-model.ts';
 import { noticeText } from './native-notices.ts';
@@ -38,7 +39,9 @@ function toolStep(item: NativeItem, state: StepMark): Step {
   const target = server ? `${server} · ${name}` : (kind === 'read' && path) || fieldOf(fields, ...TARGET_FIELDS[kind] ?? []) || name;
   // A conductor role call keeps the seat, title and run ids it named, so the feed can say which role does what.
   const role = roleCallOf(name, server, fields);
-  return { kind, tool: name, target, detail: '', ...marks(state), output: result, ...(role && { role }) };
+  // A project memory call keeps the note it named, so the feed draws it as one line with the note under it.
+  const memory = memoryNoteOf(name, server, fields, result);
+  return { kind, tool: name, target, detail: '', ...marks(state), output: result, ...(role && { role }), ...(memory && { memory }) };
 }
 
 function commandStep(item: NativeItem, state: StepMark): Step {

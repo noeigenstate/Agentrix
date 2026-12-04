@@ -1315,7 +1315,7 @@ const STEP_TEXT = 1000;
 const STEP_ITEMS = 20;
 const STEP_ACTS = new Set(['read', 'search', 'list', 'web', 'edit', 'run', 'check', 'look', 'ask', 'say', 'report', 'tool']);
 const STEP_STATUSES = new Set(['running', 'ok', 'failed', 'done']);
-const STEP_COLUMNS = ['run_id', 'id', 'at', 'ended_at', 'act', 'phase', 'status', 'count', 'area', 'phrase', 'check_json', 'items_json', 'said', 'detail'];
+const STEP_COLUMNS = ['run_id', 'id', 'at', 'ended_at', 'act', 'phase', 'status', 'count', 'area', 'phrase', 'check_json', 'items_json', 'said', 'detail', 'memory_json'];
 const UPSERT_STEP = `INSERT INTO run_steps(${STEP_COLUMNS}) VALUES (${STEP_COLUMNS.map(() => '?')})
   ON CONFLICT(run_id,id) DO UPDATE SET ${STEP_COLUMNS.slice(2).map(name => `${name}=excluded.${name}`)}
   WHERE (${STEP_COLUMNS.slice(2).map(name => 'run_steps.' + name)}) IS NOT (${STEP_COLUMNS.slice(2).map(name => 'excluded.' + name)})`;
@@ -1347,12 +1347,12 @@ function stepRow(runId, step) {
     || !Array.isArray(items) || items.length > STEP_ITEMS) fail('invalid_input', 'Invalid step');
   return [runId, stepText(text(step.id, 'Step id'), 'Step id'), at, endedAt, act, phase, status, count, stepText(step.area, 'Step area'),
     stepText(step.phrase, 'Step phrase'), stepCheck(step.check), JSON.stringify(items.map(item => text(stepText(item, 'Step item'), 'Step item'))),
-    stepText(step.said, 'Step text'), stepText(step.detail, 'Step detail')];
+    stepText(step.said, 'Step text'), stepText(step.detail, 'Step detail'), act === 'tool' && step.memory ? JSON.stringify(step.memory) : null];
 }
 
 const stepOf = row => ({ id: row.id, at: row.at, endedAt: row.ended_at, act: row.act, phase: row.phase, status: row.status, count: row.count,
   area: row.area, phrase: row.phrase, check: row.check_json === null ? null : JSON.parse(row.check_json), items: JSON.parse(row.items_json),
-  said: row.said, detail: row.detail });
+  said: row.said, detail: row.detail, ...(row.memory_json && { memory: JSON.parse(row.memory_json) }) });
 
 // Steps in time order, equal times in the order they were first written.
 const readRunSteps = (db, runId) => rowStatement(db, 'SELECT * FROM run_steps WHERE run_id=? ORDER BY at,rowid').all(runId).map(stepOf);
@@ -1422,9 +1422,11 @@ function appendRunSteps(db, runId, steps, removed = []) {
   }
 }
 
+const { prepareRemember, remember } = require('./keyed.cjs');
 const operations = {
   planTask: plan, createRun, confirmRun, updateRunWait, updateMyTask, transitionTask, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
+  remember,
   run_fact: (db, _payload, fact) => {
     const result = recordRunFact(db, fact);
     if (result.dropped) fail('invalid_spool', 'Invalid run fact');
@@ -1458,6 +1460,7 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
     writer[op] = (...args) => {
       if (op === 'confirmRule' || op === 'revokeRule') ownerEvidence(args[0], op === 'revokeRule' ? 'revoked' : 'active');
       if (op === 'run_fact' && !runFactRow(args[0])) return { added: 0, dropped: 1 };
+      if (op === 'remember') args = [prepareRemember(...args)];
       const payload = { id: randomUUID(), at: Date.now(), args };
       let file, seq;
       if (isUnavailable(db)) return buffered(spoolDir, op, payload, db, file, null, onWarning);

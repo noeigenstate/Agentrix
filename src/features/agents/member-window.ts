@@ -2,6 +2,7 @@
 // 经过 line, the counts in words, the step sections and lines, why a run has no steps, and how the log follows new steps. The window is asked
 // for through one window event (agentrix:member-window) by the member directory and the conversation; AgentSidebar listens.
 import type { Count, Phase, RemoteRunView, RunProgress, RunStep, RunView } from '../../shared/types';
+import { memoryLine } from '../../shared/memory-steps.ts';
 import type { CallRow } from './subagent-splits.ts';
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
@@ -133,8 +134,9 @@ function commandText(step: RunStep, t: Translate) {
   if (isCheck(step)) return t(step.status === 'failed' ? '{phrase}，没过' : '{phrase}，通过', { phrase });
   return t(step.status === 'failed' ? '{phrase}，出错' : '{phrase}，完成', { phrase });
 }
-// One plain sentence per step: what it did, how many, where; a command or check says whether it passed.
+// One plain sentence per step: what it did, how many, where; a command or check says whether it passed. A memory call reads as the note it kept or took back.
 export function stepText(step: RunStep, t: Translate): string {
+  if (step.memory) return memoryLine(step.memory, t);
   const count = step.act === 'edit' || step.act === 'read' ? step.items.length || step.count : step.count, name = step.items[0], area = step.area;
   const running = step.status === 'running';
   switch (step.act) {

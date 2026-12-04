@@ -133,7 +133,7 @@ function renderHandoff(db, reader) {
 function renderDispatchBrief(db, reader, taskId, runId) {
   const memory = { db, reader };
   const brief = Buffer.from(`修复 ${TARGET_FILE} 中的账单幂等重试和失败通知逻辑`);
-  return dispatchMemoryContext(
+  return reader.catalog().markdown + '\n' + dispatchMemoryContext(
     memory, runId, taskId, { allow: [TARGET_FILE], seat: 'backend', small: false }, brief, () => {}, null,
   );
 }
@@ -141,7 +141,7 @@ function renderDispatchBrief(db, reader, taskId, runId) {
 async function assertRetractedAbsent(db, reader, roleTools, taskId, runId, retractedId) {
   const brief = renderDispatchBrief(db, reader, taskId, runId);
   assert.doesNotMatch(brief, /必须保持幂等/);
-  assert.match(brief, /选方案 A/);
+  assert.match(brief, /账单失败通知采用方案 A/);
 
   const handoff = renderHandoff(db, reader);
   assert.doesNotMatch(handoff.text, /必须保持幂等/);
@@ -191,16 +191,16 @@ test('memory extraction flows end-to-end across reader, dispatch brief, lead han
   assert.ok(decItem && decItem.authority === 'owner_said');
   assert.ok(commitItem && commitItem.category === 'open_commitment');
 
-  // 3. Dispatch brief includes "Relevant owner notes & project facts" with owner quotes.
+  // 3. The role catalog includes owner decisions and requirements by key.
   const briefBefore = renderDispatchBrief(db, reader, taskId, runId);
-  assert.match(briefBefore, /## Relevant owner notes & project facts/);
-  assert.match(briefBefore, /\[Owner\].*必须保持幂等/);
-  assert.match(briefBefore, /\[Owner\].*选方案 A/);
+  assert.match(briefBefore, /## Project memory catalog/);
+  assert.match(briefBefore, /owner-extracted-.+ — .*幂等/);
+  assert.match(briefBefore, /owner-extracted-.+ — .*方案 A/);
 
-  // 4. Lead switch handoff includes both new sections: extracted owner decisions/requirements & open commitments.
+  // 4. Lead switch uses the same catalog and keeps open commitments.
   const handoffBefore = renderHandoff(db, reader);
-  assert.match(handoffBefore.text, /## Owner decisions & requirements \(extracted\)/);
-  assert.match(handoffBefore.text, /必须保持幂等，不能因为重试产生重复扣款/);
+  assert.match(handoffBefore.text, /## Project memory catalog/);
+  assert.match(handoffBefore.text, /owner-extracted-.+ — .*幂等/);
   assert.match(handoffBefore.text, /账单失败通知采用方案 A 站内横幅/);
   assert.match(handoffBefore.text, /## Open commitments/);
   assert.match(handoffBefore.text, /清理旧账单导出接口的兼容开关/);

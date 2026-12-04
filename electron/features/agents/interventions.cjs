@@ -20,11 +20,12 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
     if (typeof terminalId !== 'string' || !terminalId || typeof callId !== 'string' || !/^(?:dispatch:|agent:)[\w-]{1,160}$/.test(callId)) return Promise.reject(new Error('无效的子代理。'));
     if (!stopping && !validText(text)) return Promise.reject(new Error('插话须为 1 至 4000 个字符。'));
     const previous = pending.get(terminalId) || Promise.resolve();
+    const ready = target => target?.confirmed || (stopping && target?.route === 'dispatch' && target.local === true);
     const task = previous.catch(() => {}).then(async () => {
       // The resolver owns provenance and the original planner binding; never accept routing or filesystem paths
       // from the renderer. Repeat that check while admitting the durable inbox record.
       const target = await resolve(terminalId, callId);
-      if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !target.confirmed || target.done) throw new Error('子代理已结束或尚未就绪。');
+      if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !ready(target) || target.done) throw new Error('子代理已结束或尚未就绪。');
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
       const room = runId(ownerMessageId) ? { ownerMessageId, ...(images?.length && { images }) } : null;
       const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop', reason: 'owner' } : { text, ...(room && { room }) }) };
@@ -32,7 +33,9 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
       const record = recorder(target, receipt);
       const notify = async () => {
         const current = await resolve(terminalId, callId);
-        if (!current || current.parentSessionId !== target.parentSessionId || current.terminalId !== terminalId || current.callId !== callId || current.done || !current.confirmed) throw new Error('工作者会话已变化，消息未发送。');
+        if (!current || current.parentSessionId !== target.parentSessionId || current.terminalId !== terminalId || current.callId !== callId || current.done || !ready(current)) {
+          throw new Error('工作者会话已变化，消息未发送。');
+        }
       };
       if (target.route === 'parent') {
         if (!sendDirect) throw new Error('此工作者的插话通道不可用。');

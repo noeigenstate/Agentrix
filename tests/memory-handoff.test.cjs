@@ -295,6 +295,7 @@ test('buildHandoffContext uses consolidation digests and annotations and matches
 });
 
 function addExtraction(db, overrides = {}) {
+  const { extractedKey } = require('../electron/features/memory/keyed-schema.cjs');
   const now = overrides.now ?? Date.now();
   const row = {
     id: overrides.id ?? 'ext:' + Math.random().toString(16).slice(2, 12),
@@ -319,16 +320,17 @@ function addExtraction(db, overrides = {}) {
   };
   db.prepare(`INSERT INTO memory_extractions(
       id,category,authority,status,scope_type,scope_seat,scope_paths_json,topic_key,title,summary,
-      verbatim_quote,source_type,source_id,source_at,meta_json,ttl_policy,expires_at,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      verbatim_quote,source_type,source_id,source_at,meta_json,ttl_policy,expires_at,created_at,updated_at,memory_key)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     row.id, row.category, row.authority, row.status, row.scope_type, row.scope_seat, row.scope_paths_json,
     row.topic_key, row.title, row.summary, row.verbatim_quote, row.source_type, row.source_id, row.source_at,
     row.meta_json, row.ttl_policy, row.expires_at, row.created_at, row.updated_at,
+    row.category.startsWith('owner_') ? extractedKey(row.topic_key, row.id) : null,
   );
   return row.id;
 }
 
-test('startup and lead handoff include extracted owner decisions and open commitments with strict caps and empty-table parity', t => {
+test('startup and lead handoff share a keyed owner catalog, keep open commitments and handle empty extraction tables', t => {
   const { retractExtraction, wipeExtractions } = require('../electron/features/memory/extract.cjs');
   const { readLeadProjectContext } = require('../electron/features/memory/owner-inputs.cjs');
   const { buildHandoffText } = require('../electron/features/agents/handoff.cjs');
@@ -350,7 +352,7 @@ test('startup and lead handoff include extracted owner decisions and open commit
   const beforeStartup = read.buildHandoffContext({ folderLabel: 'Repo' });
   const beforeLead = readLeadProjectContext(db, read, { folderLabel: 'Repo' });
 
-  // Priority ordering: project/workflow requirements first, then active-module decision, then unrelated module.
+  // Project/workflow requirements come first, followed by module decisions ordered by time.
   addExtraction(db, {
     id: 'ext:unrelated-mod', category: 'owner_decision', authority: 'owner_said', scope_type: 'module', paths: ['src/billing'],
     summary: 'Unrelated module choice', verbatim_quote: 'Keep billing async', source_id: 'tl-unrel', source_at: now, now,
@@ -419,18 +421,18 @@ test('startup and lead handoff include extracted owner decisions and open commit
   assert.match(rulesBody, /Formal rule only/);
   assert.doesNotMatch(rulesBody, /改完必须用数字对比前后|原话/);
 
-  const extMatch = startup.markdown.match(/(## Owner decisions & requirements \(extracted\)\n[\s\S]*?)(?=\n## |$)/);
-  assert.ok(extMatch, 'missing Owner decisions & requirements (extracted) section');
-  assert.ok(Buffer.byteLength(extMatch[1]) <= 2 * 1024, `startup section exceeded 2 KiB: ${Buffer.byteLength(extMatch[1])}`);
-  const extLines = extMatch[1].trim().split('\n').slice(1);
+  const extMatch = startup.markdown.match(/(## Project memory catalog\n[\s\S]*?)(?=\n## |$)/);
+  assert.ok(extMatch);
+  assert.ok([...extMatch[1].trim()].length <= 4000);
+  const extLines = extMatch[1].trim().split('\n').slice(1, -1);
   assert.ok(extLines.length >= 4);
   for (const line of extLines) {
-    assert.ok(Buffer.byteLength(line + '\n') <= 260, `line exceeded 260 bytes: ${Buffer.byteLength(line + '\n')}`);
-    assert.match(line, /^- \[(?:要求|决定|纠正)\] .+ — 原话：「.+」\(\d{4}-\d{2}-\d{2}, [^)]+\)$/);
+    assert.match(line, /^owner-extracted-[\w-]+ — .+$/u);
   }
   assert.ok(extLines[0].includes('不要在群聊刷屏内部对话'));
   assert.ok(extLines[1].includes('改完必须用数字对比前后'));
   assert.doesNotMatch(extMatch[1], /Inferred should stay out|Retracted owner item|Superseded owner item|Expired owner item/);
+  assert.equal(read.recall({ key: 'owner-extracted-general-wf-corr' }).quote, '角色之间的内部对话不要在群聊里刷屏');
 
   const commitMatch = startup.markdown.match(/(## Open commitments\n[\s\S]*?)(?=\n## |$)/);
   assert.ok(commitMatch, 'missing Open commitments section');
@@ -440,20 +442,17 @@ test('startup and lead handoff include extracted owner decisions and open commit
   assert.match(commitLines[0], /before v1\.7 release, run-c-1\)$/);
   assert.doesNotMatch(commitMatch[1], /Expired promise|Fulfilled promise/);
 
-  // Lead-switch context uses 2.5 KiB cap for owner decisions and 1 KiB (<= 5 items) for commitments.
   const lead = readLeadProjectContext(db, read, { folderLabel: 'Repo' });
-  const leadOwnerSection = lead.sections.find(sec => sec.title === 'Owner decisions & requirements (extracted)');
+  const leadOwnerSection = lead.sections.find(sec => sec.title === 'Project memory catalog');
   const leadCommitSection = lead.sections.find(sec => sec.title === 'Open commitments');
-  assert.equal(leadOwnerSection?.cap, 2560);
-  assert.equal(leadOwnerSection?.maxItemBytes, 260);
   assert.equal(leadCommitSection?.cap, 1024);
   assert.ok(leadCommitSection.items.length <= 5 && leadCommitSection.total === 7);
   const authIdx = leadOwnerSection.items.findIndex(line => line.includes('Auth token decision'));
   const unrelIdx = leadOwnerSection.items.findIndex(line => line.includes('Unrelated module choice'));
-  assert.ok(authIdx >= 0 && unrelIdx > authIdx, 'active-module decision must rank ahead of unrelated module');
+  assert.ok(unrelIdx >= 0 && authIdx > unrelIdx, 'the more recent decision ranks first within the same priority');
   const renderedLead = buildHandoffText(lead, { fromAgent: 'claude', toAgent: 'codex', activeRuns: [], repo: { branch: 'main', head: 'abc' } });
-  const leadExtRendered = renderedLead.match(/(## Owner decisions & requirements \(extracted\)\n[\s\S]*?)(?=\n## |$)/);
-  assert.ok(leadExtRendered && Buffer.byteLength(leadExtRendered[1]) <= 2560);
+  const leadExtRendered = renderedLead.match(/(## Project memory catalog\n[\s\S]*?)(?=\n## |$)/);
+  assert.equal(leadExtRendered?.[1].trim(), extMatch[1].trim());
   const leadCommitRendered = renderedLead.match(/(## Open commitments\n[\s\S]*?)(?=\n## |$)/);
   assert.ok(leadCommitRendered && Buffer.byteLength(leadCommitRendered[1]) <= 1024);
 

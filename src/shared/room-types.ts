@@ -1,5 +1,6 @@
 import type { AgentProvider } from './agent-events';
 import type { Result } from './types';
+import type { MemberPresence, MemberStuck } from './member-state.ts';
 
 export type RoomAgent = AgentProvider;
 
@@ -99,6 +100,8 @@ export type RoomMember = {
   running: Array<{ runId: string; title: string }>;
   lastRunId: string | null;
   billing: 'subscription' | 'api' | Exclude<AgentProvider, 'claude'>;
+  // Its one status mark's facts (src/shared/member-state.ts): a run waiting for the owner, a stuck run, its presence; absent is online.
+  awaiting?: boolean; stuck?: MemberStuck; presence?: MemberPresence;
 };
 // The roles marked; a message to nobody (or to the lead) goes the box's own way to the lead. withLead: the lead was marked too and got the
 // same message its own way; main records the send once as the lead's as well (RoomEntry.withLead).
@@ -122,6 +125,7 @@ export type RoomHistoryApi = {
   ): Promise<Result<RoomHistoryPage>>;
   members(projectId: string, terminalId: string): Promise<Result<RoomMember[]>>;
   send(projectId: string, terminalId: string, input: RoomSendInput): Promise<Result<RoomSendResult>>;
+  stopAndResume(projectId: string, terminalId: string, runId: string): Promise<Result<void>>;
   entries(projectId: string, terminalId: string): Promise<Result<RoomEntry[]>>;
   onEntries(callback: (event: RoomEntriesEvent) => void): () => void;
 };

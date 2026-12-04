@@ -1,11 +1,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRoomLaunch } = require('../electron/app/room-launch.cjs');
 const { createRoomSend } = require('../electron/app/room-send.cjs');
+const { confirmRoleStop } = require('../electron/app/room-host.cjs');
+const { rosterRuns, reconcileRoster } = require('../electron/app/room-runs.cjs');
 const dispatch = require('../integration/dispatch.cjs');
 
 const runId = '9eaf2aae-3cb6-4149-b9c8-a071df424bd7';
@@ -29,12 +32,45 @@ function setup(runs = [], overrides = {}) {
 }
 
 test('members put the lead first and derive active and last run from this pane', async () => {
-  const api = setup([{ id: runId, seat: 'review', title: '复查', state: 'running', startedAt: 30 }]);
+  const stuck = { runId, reason: 'silent', since: 25 };
+  const api = setup([{ id: runId, seat: 'review', title: '复查', state: 'waiting', startedAt: 30, stuck }]);
   const members = await api.members('project', 'pane');
   assert.deepEqual(members.map(member => member.seat), ['lead', 'review', 'docs']);
   assert.deepEqual(members[1].running, [{ runId, title: '复查' }]);
   assert.equal(members[1].lastRunId, runId);
   assert.equal(members[2].lastRunId, null);
+  assert.deepEqual({ awaiting: members[1].awaiting, stuck: members[1].stuck, presence: members[1].presence },
+    { awaiting: true, stuck, presence: { state: 'online' } });
+});
+
+test('stop and resume waits for exact exit proof and resumes the same conversation once', async () => {
+  const confirmation = Promise.withResolvers(), requested = Promise.withResolvers();
+  const runs = [{ id: runId, cwd: '/project', title: '复查', seat: 'review', agent: 'claude', state: 'running' }];
+  const api = setup(runs, {
+    async stop(terminalId, callId) { requested.resolve([terminalId, callId]); return { status: 'queued' }; },
+    async confirmStop(run) { assert.equal(run.id, runId); return confirmation.promise; },
+  });
+  const result = api.stopAndResume('project', 'pane', runId);
+  assert.deepEqual(await requested.promise, ['pane', `dispatch:${runId}`]);
+  assert.equal(api.launched.length, 0);
+  await assert.rejects(api.stopAndResume('project', 'pane', runId), /正在结束并继续/);
+  runs[0].state = 'stopped';
+  confirmation.resolve({ started: { session: 'old-conversation' } });
+  await result;
+  assert.deepEqual(api.launched.map(({ options }) => options.previous.session), ['old-conversation']);
+  await assert.rejects(api.stopAndResume('project', 'pane', runId), /运行已变化/);
+});
+
+test('a pending or unproved stop leaves the previous conversation alone', async () => {
+  const run = { id: runId, cwd: '/project', seat: 'review', agent: 'claude', state: 'running', session: 'old-conversation' };
+  const api = setup([run], { stop: async () => ({ status: 'delivered' }),
+    confirmStop: (run, current) => confirmRoleStop(run, current, async () => ({ settled: true, ended: { reason: 'killed' } })) });
+  await assert.rejects(api.stopAndResume('project', 'pane', runId), /未能确认/);
+  assert.equal(api.launched.length, 0);
+  let clock = 0, reads = 0;
+  const proved = { settled: true, ended: { reason: 'killed' }, executionExited: true };
+  assert.equal(await confirmRoleStop(run, () => true, async () => ++reads === 1 ? { ended: proved.ended } : proved,
+    { now: () => clock, pause: async elapsed => { clock += elapsed; } }), proved);
 });
 
 test('records the original owner text and targets before delivering a marked follow-up', async () => {
@@ -77,6 +113,51 @@ test('resumes a finished role and falls back to a new read-only run only on expl
   assert.equal(options[1].includeBackground, true);
   assert.ok(options.every(item => item.readOnly));
   assert.equal(result.deliveries[0].status, 'started');
+});
+
+test('an ended role with a stale active row wakes in its last session when addressed', async () => {
+  const prior = { id: runId, seat: 'review', agent: 'claude', session: 'previous-session', state: 'running', startedAt: 100 };
+  const runs = rosterRuns({ segmentId: 'segment' }, [prior], [prior], new Map(),
+    [{ ...prior, endedAt: 150, reason: 'exit', exitCode: 0 }]);
+  const api = setup(runs);
+  assert.deepEqual((await api.members('project', 'pane'))[1].running, []);
+  const { deliveries } = await api.send('project', 'pane', { text: '接着看', targets: [{ seat: 'review' }] });
+  assert.equal(deliveries[0].status, 'resumed');
+  assert.equal(api.launched[0].options.previous.session, 'previous-session');
+  assert.equal(api.sent.length, 0);
+});
+
+test('an unconfirmed run holds the owner input until startup is confirmed', async () => {
+  const confirmation = Promise.withResolvers(), waiting = Promise.withResolvers();
+  const api = setup([{ id: runId, seat: 'review', state: 'starting' }], {
+    awaitStart: (_room, id) => { waiting.resolve(id); return confirmation.promise; },
+  });
+  const sending = api.send('project', 'pane', { text: '启动后继续', targets: [{ seat: 'review' }] });
+  assert.equal(await waiting.promise, runId);
+  assert.equal(api.stored.length, 1);
+  assert.equal(api.sent.length, 0);
+  confirmation.resolve(true);
+  assert.equal((await sending).deliveries[0].status, 'delivered');
+  assert.equal(api.sent.length, 1);
+  assert.equal(api.launched.length, 0);
+});
+
+test('the room wakes a role when its board and receipt show the old worker has gone', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-room-gone-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  initMemoryTestGit(root);
+  const store = dispatch.detachedRuns(root, true);
+  const started = dispatch.dispatchEvent('started', runId, { agent: 'claude', model: 'claude-review', effort: 'high', fast: false,
+    routing: { verdict: 'unverified', unverified: [], fallback: false }, pid: 'broker', session: 'old-thread' });
+  store.create({ id: runId, cwd: root, createdAt: Date.now(), started });
+  const runs = await reconcileRoster([{ id: runId, seat: 'review', state: 'running', agent: 'claude', cwd: root }], {
+    readRun: run => dispatch.readDetachedRun(store, run.id, { env: {} }),
+  });
+  const api = setup(runs);
+  const { deliveries } = await api.send('project', 'pane', { text: '接着看', targets: [{ seat: 'review' }] });
+  assert.equal(deliveries[0].status, 'resumed');
+  assert.equal(api.launched[0].options.previous.session, 'old-thread');
+  assert.equal(store.read(runId, { fresh: true }).ended.reason, 'lost');
 });
 
 test('room launches and resumes pass read-only arguments and an empty write scope to dispatch', async t => {

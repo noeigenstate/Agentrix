@@ -28,13 +28,8 @@ function checkSend({ text, images = [], targets, withLead } = {}) {
   return { text, images, targets, withLead: withLead === true };
 }
 
-function createRoomSend({ scope, record, intervene, launch, authorize = () => true, completeTargets = () => {}, now = Date.now }) {
-  async function getScope(projectId, terminalId) {
-    if (!token(projectId) || !token(terminalId)) throw new Error('无效的房间请求。');
-    return scope(projectId, terminalId);
-  }
-
-  async function deliver(room, target, prior, text, messageId, images) {
+function createRoomDelivery({ intervene, launch, authorize, awaitStart }) {
+  return async function deliver(room, target, prior, text, messageId, images, strictResume = false) {
     const role = room.roles.find(role => role.id === (prior?.seat ?? target.seat));
     if (!role || role.id === room.leadSeat) return failed(target, '这个席位或运行在本窗格中不可用。');
     const marked = ownerText(messageId, text);
@@ -47,6 +42,7 @@ function createRoomSend({ scope, record, intervene, launch, authorize = () => tr
           return failed(target, '发给运行中角色的附件合计不得超过 2 MB。', prior.id);
         }
         if (!await authorize(room, messageId, prior.id)) return failed(target, '项目记录暂时无法保存投递凭据。', prior.id);
+        if (prior.state === 'starting' && !await awaitStart(room, prior.id)) return failed(target, '角色未能确认启动。', prior.id);
         const receipt = await intervene(room.terminalId, `dispatch:${prior.id}`, marked, messageId, images);
         if (receipt.status === 'rejected') return failed(target, receipt.reason || (images.length ? '角色未能接收这次附件投递。' : '角色结束前未收到消息。'), prior.id);
         return { target, runId: prior.id, status: ['delivered', 'consumed'].includes(receipt.status) ? 'delivered' : 'queued' };
@@ -54,41 +50,102 @@ function createRoomSend({ scope, record, intervene, launch, authorize = () => tr
       const previous = prior?.session ? prior : null;
       const request = { text: marked, messageId, images, readOnly: true, previous, includeBackground: !!prior && !previous };
       const first = await launch(room, role, request);
-      const result = first.resumeUnavailable && previous ? await launch(room, role, { ...request, previous: null, includeBackground: true }) : first;
+      const result = first.resumeUnavailable && previous && !strictResume ? await launch(room, role, { ...request, previous: null, includeBackground: true }) : first;
       if (!result.runId) return failed(target, result.reason || '角色启动失败。');
       return { target, runId: result.runId, status: previous && result === first ? 'resumed' : 'started' };
     } catch (error) {
       return failed(target, error.message || '角色未能收到消息。', prior?.id);
     }
+  };
+}
+
+function memberOf(room, role) {
+  const runs = roleRuns(room.runs, role.id);
+  const running = runs.filter(active), stuck = runs.find(run => run.stuck)?.stuck;
+  const presence = running.some(run => run.state !== 'starting') ? { state: 'online' } : role.presence;
+  return { seat: role.id, name: role.name, model: role.model, agent: role.agent, billing: role.billing ?? role.agent,
+    running: running.map(run => ({ runId: run.id, title: run.title })), lastRunId: runs[0]?.id ?? null,
+    ...(runs.some(run => run.awaiting || run.state === 'waiting') && { awaiting: true }),
+    ...(stuck && { stuck }), ...(presence && { presence }) };
+}
+
+function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true,
+  authorize = () => true, awaitStart = () => true, completeTargets = () => {}, now = Date.now,
+  translate = (text, { title }) => text.replace('{title}', title) }) {
+  const resuming = new Set(), sending = new Map();
+  const keyOf = (room, seat) => JSON.stringify([room.project.id, room.terminalId, seat]);
+  const deliver = createRoomDelivery({ intervene, launch, authorize, awaitStart });
+  async function getScope(projectId, terminalId) {
+    if (!token(projectId) || !token(terminalId)) throw new Error('无效的房间请求。');
+    return scope(projectId, terminalId);
+  }
+
+  async function deliverToRoom(room, target, prior, text, messageId, images) {
+    const key = keyOf(room, prior?.seat ?? target.seat);
+    if (resuming.has(key)) return failed(target, '角色正在结束并继续，请稍后重试。', prior?.id);
+    sending.set(key, (sending.get(key) || 0) + 1);
+    try { return await deliver(room, target, prior, text, messageId, images); }
+    finally {
+      const count = sending.get(key) - 1;
+      if (count) sending.set(key, count); else sending.delete(key);
+    }
+  }
+
+  async function send(room, { text, images, targets, withLead }, sendTo = deliverToRoom) {
+    const messageId = randomUUID();
+    const entry = { id: messageId, roomId: room.terminalId, segmentId: room.segmentId, turnId: null,
+      at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets, ...(withLead && { withLead: true }),
+      blocks: [{ kind: 'text', text }, ...(images.length ? [{ kind: 'images', items: [], omitted: true, count: images.length }] : [])] };
+    if (!await record(room, entry)) throw new Error('项目记录暂时无法保存消息，请重试。');
+    const seen = new Map();
+    const deliveries = await Promise.all(targets.map(async target => {
+      const prior = targetRun(room.runs, target), key = prior?.id ?? target.runId ?? `seat:${target.seat}`;
+      if (!seen.has(key)) seen.set(key, sendTo(room, target, prior, text, messageId, images));
+      return { ...await seen.get(key), target };
+    }));
+    await completeTargets(room, entry, deliveries);
+    return { messageId, deliveries };
+  }
+
+  async function stopAndResume(projectId, terminalId, runId) {
+    const changed = '这次运行已变化，请重新打开。', unconfirmed = '未能确认角色已经停止，请稍后重试。';
+    if (!token(runId)) throw new Error(changed);
+    const room = await getScope(projectId, terminalId), prior = room.runs.find(run => run.id === runId);
+    const role = room.roles.find(role => role.id === prior?.seat);
+    if (room.project.kind === 'ssh' || !prior?.cwd || !role?.agent || !active(prior) || role.id === room.leadSeat || !current(room)) throw new Error(changed);
+    const key = keyOf(room, role.id);
+    if (resuming.has(key) || sending.has(key)) throw new Error('角色正在结束并继续，请稍后重试。');
+    resuming.add(key);
+    try {
+      const receipt = await stop(terminalId, `dispatch:${runId}`).catch(() => null);
+      if (receipt?.status === 'rejected') throw new Error(unconfirmed);
+      const end = await confirmStop(prior, () => current(room));
+      if (!end) throw new Error(unconfirmed);
+      const latest = await getScope(projectId, terminalId);
+      if (!current(room) || latest.runs.some(run => run.id !== runId && run.seat === role.id && active(run))) throw new Error(changed);
+      const previous = [{ ...prior, session: end.started?.session ?? prior.session },
+        ...roleRuns(latest.runs, role.id).filter(run => run.id !== runId && !active(run) && run.startedAt <= prior.startedAt)]
+        .find(run => run.session && run.agent === role.agent);
+      if (!previous) throw new Error('找不到可以继续的上一段对话。');
+      const text = translate('你上次的任务「{title}」卡住了，已经结束。请接着上次的对话把它做完。', { title: prior.title });
+      const result = await send(latest, { text, images: [], targets: [{ seat: role.id }] }, (room, target, _prior, ...args) =>
+        deliver(room, target, { ...previous, state: 'stopped' }, ...args, true));
+      if (result.deliveries[0].status !== 'resumed') throw new Error(result.deliveries[0].reason || '没能让它接着做');
+    } finally { resuming.delete(key); }
   }
 
   return {
     async members(projectId, terminalId) {
       const room = await getScope(projectId, terminalId);
-      return room.roles.slice().sort((a, b) => Number(b.id === room.leadSeat) - Number(a.id === room.leadSeat)).map(role => {
-        const runs = roleRuns(room.runs, role.id);
-        return { seat: role.id, name: role.name, model: role.model, agent: role.agent, billing: role.billing ?? role.agent,
-          running: runs.filter(active).map(run => ({ runId: run.id, title: run.title })), lastRunId: runs[0]?.id ?? null };
-      });
+      return room.roles.slice().sort((a, b) => Number(b.id === room.leadSeat) - Number(a.id === room.leadSeat)).map(role => memberOf(room, role));
     },
     async send(projectId, terminalId, payload) {
       const { text, images, targets, withLead } = checkSend(payload);
       const room = await getScope(projectId, terminalId);
       if (room.project.kind === 'ssh') throw new Error('SSH 窗格暂不支持主人直接 @ 角色。');
-      const messageId = randomUUID();
-      const entry = { id: messageId, roomId: terminalId, segmentId: room.segmentId, turnId: null,
-        at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets, ...(withLead && { withLead: true }),
-        blocks: [{ kind: 'text', text }, ...(images.length ? [{ kind: 'images', items: [], omitted: true, count: images.length }] : [])] };
-      if (!await record(room, entry)) throw new Error('项目记录暂时无法保存消息，请重试。');
-      const seen = new Map();
-      const deliveries = await Promise.all(targets.map(async target => {
-        const prior = targetRun(room.runs, target), key = prior?.id ?? target.runId ?? `seat:${target.seat}`;
-        if (!seen.has(key)) seen.set(key, deliver(room, target, prior, text, messageId, images));
-        return { ...await seen.get(key), target };
-      }));
-      await completeTargets(room, entry, deliveries);
-      return { messageId, deliveries };
+      return send({ ...room, terminalId }, { text, images, targets, withLead });
     },
+    stopAndResume,
   };
 }
 

@@ -175,7 +175,7 @@ test('the role’s line, question and own message stay under its name; a run tha
   assert.deepEqual(steps(back), [['后端', 'GPT-6.2-Sol']], 'the role’s message keeps its name and model in its head');
   assert.match(back, new RegExp('<div class="reading-step-head"><button type="button" class="reading-step-label room-who" title="查看过程">后端</button>'
     + '<span class="reading-step-model"[^>]*>[^<]*</span><time [^>]*>22:04</time></div>'), 'its name is a button in the head, then its model and time');
-  assert.match(back.split('room-who')[1], /已完成按钮。.*改动 3 个文件.*检查通过 5 失败 1.*用时 3:00/s);
+  assert.match(back.split('room-who')[1], /已完成按钮。.*改动 3 个文件.*检查通过 5<\/span>、<span class="room-checks-failed">失败 1.*用时 3:00/s);
   assert.doesNotMatch(back, /room-run-line|room-dispatch|已交回|可写/, 'a run that ended is no line and no state button');
   for (const [state, said] of [['failed', '执行失败。'], ['done', '已完成。']]) {
     const ended = drawRun(live.liveItems([dispatch('run-b', 'backend', state, 1, { speaker: sent, endedAt: at(2) })])[0]);
@@ -200,8 +200,17 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   const long = Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 行结论`).join('\n');
   const back = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, long)]);
   const card = html(React.createElement(view.RoomLiveItem, { item: back[0], projectId: 'p', terminalId: 't', onError() {} }));
-  assert.match(card, /<p class="room-handback-facts"><span>改动 3 个文件<\/span><span><i[^>]*>·<\/i><span class="has-failed">检查通过 5 失败 1<\/span><\/span><\/p>/,
-    'one quiet line of facts under the summary; only the failed checks are red');
+  assert.match(card, new RegExp('<p class="room-handback-facts"><span>改动 3 个文件</span><span><i[^>]*>·</i><span class="room-checks">'
+    + '<span class="room-checks-passed">检查通过 5</span>、<span class="room-checks-failed">失败 1</span></span></span></p>'),
+  'one quiet line of facts under the summary; the passed checks green, the failed ones red');
+  const clean = handback('run-f', 'frontend', 6);
+  clean.blocks[0].checks = { passed: 5, failed: 0 };
+  const passed = drawRun(live.liveItems([dispatch('run-f', 'frontend', 'done'), clean])[0]);
+  assert.match(passed, /<span class="room-checks"><span class="room-checks-passed">检查通过 5<\/span><\/span>/, 'with no failed check only the green passed count');
+  assert.doesNotMatch(passed, /失败 0|room-checks-failed/, 'no "失败 0"');
+  const css = readCss('src/features/room/room-live.css');
+  assertRule(css, '.room-checks-passed', { color: 'var(--success-text)' });
+  assertRule(css, '.room-checks-failed', { color: 'var(--danger)' });
   assert.match(card, /<div data-reading-entry="run:run-f:handback" class="room-handback-summary">/, 'a long handback is not folded');
   assert.match(card, /第 8 行结论/, 'its last line is shown');
   assert.doesNotMatch(card, /is-folded|展开|收起|aria-expanded/, 'no fold and no button to open or close it');

@@ -151,6 +151,35 @@ test('a database from before steps were kept reads as not kept, then gains the t
   } finally { db.close(); }
 });
 
+test('existing steps stay readable and gain a nullable memory column on the next writable open', t => {
+  const { filename } = location(t);
+  const old = step('old', T, 'tool', 'command');
+  const next = step('next', T + 1, 'tool', 'command', { memory: { call: 'recall', key: 'release-notes' } });
+  let db = openMemoryDb(filename);
+  try {
+    startRun(db, 'run-upgrade');
+    appendRunSteps(db, 'run-upgrade', [old]);
+    db.exec('ALTER TABLE run_steps DROP COLUMN memory_json');
+  } finally { db.close(); }
+  const column = db => db.prepare("SELECT name, [notnull] FROM pragma_table_info('run_steps') WHERE name='memory_json'").get();
+  db = openMemoryDb(filename, { readOnly: true });
+  try {
+    assert.equal(column(db), undefined);
+    assert.deepEqual(createMemoryReader(db).runView('run-upgrade').steps, [old]);
+  } finally { db.close(); }
+  db = openMemoryDb(filename);
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5);
+    assert.equal(column(db)?.notnull, 0);
+    assert.deepEqual(appendRunSteps(db, 'run-upgrade', [next]), { revision: 2, current: 'command' });
+  } finally { db.close(); }
+  db = openMemoryDb(filename);
+  try {
+    assert.deepEqual(createMemoryReader(db).runView('run-upgrade').steps, [old, next]);
+    assert.equal(db.prepare("SELECT memory_json FROM run_steps WHERE id='old'").get().memory_json, null);
+  } finally { db.close(); }
+});
+
 test('step batches stay within the measured write budget', t => {
   const { filename } = location(t);
   const db = openMemoryDb(filename, { waitForLock: false });

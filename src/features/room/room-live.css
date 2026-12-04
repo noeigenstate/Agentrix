@@ -40,7 +40,9 @@
 .room-handback-words { flex: 1; min-width: 0; }
 .room-handback-words > .reading-plain { margin: 0; }
 .room-handback-facts { margin: 0; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.room-handback-facts .has-failed { color: var(--danger); }
+/* The checks: passed in the success text colour, failed (shown only when there are any) in the danger colour, both themes' own values. */
+.room-checks-passed { color: var(--success-text); }
+.room-checks-failed { color: var(--danger); }
 
 /* A role's words open the message menu (引用 / 复制) from the keyboard as a reply does, with the standard focus ring. */
 :is(.room-question-body, .room-handback-summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }

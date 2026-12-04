@@ -1,6 +1,7 @@
 const { getRow, insertRow, prefixBytes, updateRow } = require('./db.cjs');
 const { applyScrub, isPlaceholderOnly } = require('./extract.cjs');
 const { normalizeWhitespace } = require('./extract-filter.cjs');
+const { keyRow, SUMMARY_LIMIT } = require('./keyed.cjs');
 
 // Operations the memory model may propose. Each one is checked against the database before it is applied, and every
 // write stays in the rebuildable layer: extraction status, supersession and summaries, and digest status.
@@ -43,6 +44,10 @@ function loadTargets(db, ctx, target, ids) {
     if (!row) return { reject: 'unknown_id' };
     if (row.status !== 'active') return { reject: 'not_active' };
     if (ctx.touched.has(target + '\0' + id)) return { reject: 'conflict' };
+    if (target === 'extraction' && row.memory_key && ctx.shown?.memory.has(row.memory_key)) {
+      if (ctx.touched.has('memory\0' + row.memory_key)) return { reject: 'conflict' };
+      if (keyRow(db, row.memory_key)?.status === 'superseded') return { reject: 'not_active' };
+    }
     rows.push(row);
   }
   return { rows };
@@ -141,6 +146,7 @@ function validateSingle(db, ctx, kind, target, op) {
 function validateOperation(db, op, ctx) {
   if (!op || typeof op !== 'object' || Array.isArray(op)) return { reject: 'invalid_op' };
   const kind = str(op.op);
+  if (op.target === 'memory') return validateKeyOperation(db, op, kind, ctx);
   if (!OPS.has(kind)) return { reject: 'unknown_op' };
   const resolved = resolveTarget(op, kind);
   if (resolved.reject) return resolved;
@@ -150,6 +156,51 @@ function validateOperation(db, op, ctx) {
   }
   if (kind === 'supersede') return validateMerge(db, ctx, kind, resolved.target, str(op.by), [str(op.id)], null);
   return validateSingle(db, ctx, kind, resolved.target, op);
+}
+
+function validateKeyOperation(db, op, kind, ctx) {
+  if (!['merge', 'supersede', 'summarize'].includes(kind)) return { reject: 'unknown_op' };
+  if ('quote' in op || 'text' in op) return { reject: 'touches_evidence' };
+  const merged = kind === 'merge' && Array.isArray(op.merge) ? op.merge.map(str) : kind === 'supersede' ? [str(op.id)] : [];
+  const head = str(kind === 'merge' ? op.keep : kind === 'supersede' ? op.by : op.id);
+  const ids = [head, ...merged];
+  if ((kind === 'merge' && !merged.length) || ids.some(id => !id) || new Set(ids).size !== ids.length) return { reject: 'invalid_op' };
+  const rows = [];
+  for (const id of ids) {
+    const shown = ctx.shown?.memory.get(id);
+    if (!shown) return { reject: 'unknown_id' };
+    const row = keyRow(db, id);
+    if (ctx.touched.has('memory\0' + id)) return { reject: 'conflict' };
+    if (!row || row.status !== 'active' || row.revision !== shown.revision || row.updated_at !== shown.updated_at || row.summary !== shown.summary) {
+      return { reject: 'memory_changed' };
+    }
+    rows.push({ ...row, id });
+  }
+  const [keep, ...old] = rows;
+  if (old.some(row => row.authority === 'owner_said' && !(keep.authority === 'owner_said' && later(keep, row)))) {
+    return { reject: 'owner_said_protected' };
+  }
+  if (kind === 'supersede' && !later(keep, old[0])) return { reject: 'source_not_later' };
+  let text;
+  if (kind === 'summarize' || (kind === 'merge' && op.summary != null)) {
+    const cleaned = cleanText(op.summary, ctx);
+    if (cleaned.reject) return cleaned;
+    text = [...cleaned.text].slice(0, SUMMARY_LIMIT).join('');
+    if (kind === 'summarize' && text === keep.summary) return { reject: 'unchanged' };
+  }
+  return { plan: { kind, target: 'memory', keep, merged: old, text } };
+}
+
+function applyKeyPlan(db, { kind, keep, merged, text }, ctx) {
+  const base = { edited_at: ctx.now };
+  for (const row of merged) {
+    insertRow(db, 'memory_key_edits', { ...base, id: ctx.runId + ':link:' + row.key, key: row.key,
+      revision: null, summary: null, replacement: keep.key });
+  }
+  if (text) insertRow(db, 'memory_key_edits', { ...base, id: ctx.runId + ':summary:' + keep.key, key: keep.key,
+    revision: keep.revision, summary: text, replacement: null });
+  return { op: kind, target: 'memory', keep: keep.key, merged: merged.map(row => row.key),
+    ...(text && { summary: text, previous_summary: keep.summary }) };
 }
 
 function parseMeta(raw) {
@@ -189,6 +240,7 @@ function rewriteSummary(db, row, text, kind, ctx) {
 // operationFromLog, what a rebuild needs to make the same decision again.
 function applyPlan(db, plan, ctx) {
   const { kind, target } = plan;
+  if (target === 'memory') return applyKeyPlan(db, plan, ctx);
   if (kind === 'merge' || kind === 'supersede') {
     for (const old of plan.merged) supersede(db, target, old, plan.keep, ctx);
     if (plan.text) rewriteSummary(db, plan.keep, plan.text, kind, ctx);
@@ -228,7 +280,10 @@ function operationFromLog(entry) {
 
 function touch(ctx, plan) {
   const rows = plan.keep ? [plan.keep, ...plan.merged] : [plan.row];
-  for (const row of rows) ctx.touched.add(plan.target + '\0' + row.id);
+  for (const row of rows) {
+    ctx.touched.add(plan.target + '\0' + row.id);
+    if (plan.target === 'extraction' && row.memory_key) ctx.touched.add('memory\0' + row.memory_key);
+  }
 }
 
 module.exports = { OPS, applyPlan, operationFromLog, touch, validateOperation };

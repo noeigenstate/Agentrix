@@ -8,8 +8,13 @@ It keeps input origins, control receipts, interventions, stops and withdrawals o
 A provider-session query includes every dispatch using the same worker conversation, including later dispatches that resume it.
 A future schema is unavailable to readers. Writers can use the durable queue in that case.
 Both text backup generations store the extra table in the checksummed `runFacts` header field.
+The first writable open also adds the extracted-owner key column with ALTER and installs the project memory catalog.
+Manual memory revisions and their replacement and summary edits are append-only, with both backup generations covering them.
+The catalog combines active manual keys and proven owner decisions, requirements and corrections in at most 4,000 characters.
+Consolidation may shorten a catalog summary or replace a key. The stored note text and quote stay unchanged.
 A run's steps live in `run_steps`, `run_step_heads` and `run_steps_since`, added in place the same way. They are a rewritable view, not evidence:
 updated by step ID, merged past 300 steps, written without the durable queue and left out of the text backups.
+Their optional redacted memory metadata lives in a nullable column added on the first writable open. Older rows and read-only databases without that column remain readable.
 Derived consolidation outputs live in `memory_digests`, `memory_digest_sources`, `memory_annotations`, `digest_search_index` and `consolidation_state`,
 and derived extraction outputs live in `memory_extractions`, `memory_extraction_sources`, `extraction_search_index` and `consolidation_runs`,
 added in place on v5 the same way: rewritable, excluded from the durable queue and text backups, never mutating evidence tables or `rules`, and wipeable for full rebuild.
@@ -45,7 +50,7 @@ It joins admitted role results and matches snapshot entries to durable records o
 ## Interface
 - `openMemoryDb` (`electron/features/memory/db.cjs`) — synchronous handle exposing prepare, exec and close; `resolveDbPath` resolves local and desktop SSH paths, keeps pre-Git memory private until a Git database exists, and returns the Git team directory. Check available and reason before using SQL. Desktop and dispatch writers use waitForLock false. `runInTx` runs an immediate transaction. `spoolWrite` and `drainSpool` keep and replay durable queued writes idempotently.
 - `createMemoryWriter` (`electron/features/memory/write.cjs`) — accept trusted role, owner and CI evidence and keep recovery receipts. `run_fact` writes idempotent observations. `appendRunSteps(runId, steps, removed)` stores folded steps and returns `{ revision, current }`, or null when the database cannot take them. `provesOwnerTaskAction` checks the stored author, source, task and handback time.
-- `createMemoryReader` (`electron/features/memory/query.cjs`) — read project context, handoff (consuming active digests, annotations, `handoffOwnerExtractions` and `handoffCommitments` when present), `listRelevantExtractions`, `search` (with optional `digests`, `digest` and `extraction` kinds and read-only markers), `getEntry` (including `digest` and `extraction` with sources), `fileHistory` (attaching up to 3 relevant active extractions per path), `listActiveDigests`, `readAnnotations`, `countPendingRuleCandidates`, `listWorkerSessions`, `listRunFacts`, `runView`, `formatRecentRoleFindings` and `codeFingerprint`.
+- `createMemoryReader` (`electron/features/memory/query.cjs`) — read project context, handoff, `catalog`, exact-key `recall`, `listRelevantExtractions`, `search` (including keyed memories), `getEntry` (including digests and extractions with sources), `fileHistory` (attaching relevant extractions), `listActiveDigests`, `readAnnotations`, `countPendingRuleCandidates`, `listWorkerSessions`, `listRunFacts`, `runView`, `formatRecentRoleFindings` and `codeFingerprint`.
 - `readLeadHandoff` (`electron/features/memory/owner-inputs.cjs`) — read whole proven owner messages and confirm that the preceding reply reached storage. `readLeadProjectContext` builds lead-switch sections with extracted owner decisions and requirements, open commitments, consolidated clusters, key conclusions, candidate counts and period summaries.
 - `importLegacyProject` (`electron/features/memory/import-legacy.cjs`) — import old team, conversation and Git sources into deterministic rows. Check each team's legacy file against stored evidence for cleanup.
 - `listLegacyFiles` (`electron/features/memory/legacy-files.cjs`) — find historical team projections, check their file identities and read their formats for migration.
@@ -60,6 +65,7 @@ It joins admitted role results and matches snapshot entries to durable records o
 - `electron/boundaries.cjs` — repository file scope syntax.
 - `electron/file-retry.cjs` — bounded retry of a durable queued write when Windows briefly holds the spool file.
 - `electron/features/run-steps/run-steps.mjs` — step vocabulary and the progress of a run, loaded by one loader in the writer when steps are written or read; beside the dispatch helper it is the carried `.cjs` copy.
+- `electron/features/team/run-liveness.cjs` — the one read-only query of whether a registered role run still has a living process; background jobs wait on it and orphan rows are closed from it.
 - `electron/shared/privacy-scrub.cjs` — shared text redactor (`scrubText`) applied before model calls and storage in memory extraction.
 
 ## Invariants

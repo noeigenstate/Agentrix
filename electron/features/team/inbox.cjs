@@ -117,7 +117,9 @@ async function queueControl(team, id, input, notify, record) {
   const control = controlOf(input);
   return team.locked(async () => {
     const worker = team.live().find(entry => entry.id === id);
-    if (!worker?.controls || worker.closing) throw new Error('工作者已结束或收件箱不可用。');
+    if (!worker?.controls || worker.closing) {
+      throw Object.assign(new Error('工作者已结束或收件箱不可用。'), { code: 'worker_unavailable', closing: worker?.closing === true });
+    }
     const file = inboxFile(team, id), size = fs.statSync(file).size;
     const bytes = Buffer.byteLength(inboxLine(control)), rollbackBytes = Buffer.byteLength(inboxLine(withdrawalOf(control))) + 1;
     if (size + bytes + rollbackBytes > MAX_INBOX) throw new Error('工作者收件箱已满，请稍后再试。');

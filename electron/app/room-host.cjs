@@ -1,10 +1,13 @@
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries } = require('./room-entries.cjs');
 const { createRoomSend } = require('./room-send.cjs');
 const { createRoomLaunch } = require('./room-launch.cjs');
-const { teamFor, callRun, registeredRuns, rosterRuns, handback, ownerRunBinding } = require('./room-runs.cjs');
+const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, deferredRoomReply, roomRunRecord } = require('../features/memory/room-records.cjs');
 const { scrubText } = require('../features/agents/skill-privacy.cjs');
 const { annotateRoomEntry } = require('../features/agents/owner-mention.mjs');
+const { locateTeam } = require('../features/team/team-locate.cjs');
 
 const accepted = result => result?.available === true || result?.spooled === true;
 const label = speaker => speaker.kind === 'owner' ? '主人' : speaker.seatName ?? speaker.seatId ?? '未知角色';
@@ -116,13 +119,68 @@ function createRoomStorage(memory, send, { say }, getObserver) {
   return { feed, read, write, entries, forgetTerminal };
 }
 
-function createRoomHost({ history, memory, routing, integrationDir, send, intervene, report, ownerDecision = null }) {
+function createRoomStartWaits(current) {
+  const pending = new Map();
+  function resolve(item, ready) {
+    clearTimeout(item.timer);
+    pending.delete(item.id);
+    try { item.resolve(ready && current(item.room)); } catch { item.resolve(false); }
+  }
+  return {
+    wait(room, id) {
+      if (!current(room)) return false;
+      const call = room.session?.calls?.calls?.get(id);
+      if (call?.done || call && !call.unconfirmed) return !call.done;
+      if (pending.has(id)) return pending.get(id).promise;
+      const item = { ...Promise.withResolvers(), id, room };
+      item.timer = setTimeout(() => resolve(item, false), 60_000);
+      item.timer.unref?.();
+      pending.set(id, item);
+      return item.promise;
+    },
+    observe(session, call) {
+      const item = pending.get(call?.key);
+      if (item?.room.session === session && (call.done || !call.unconfirmed)) resolve(item, !call.done);
+    },
+    forget(terminalId) {
+      for (const item of pending.values()) if (item.room.terminalId === terminalId) resolve(item, false);
+    },
+  };
+}
+
+function inspectRoomRoster(integrationDir, runs) {
+  const { detachedRuns, readDetachedRun } = require(path.join(integrationDir, 'dispatch.cjs'));
+  const stores = new Map();
+  return reconcileRoster(runs, {
+    async readRun(run) {
+      try {
+        if (!stores.has(run.cwd)) stores.set(run.cwd, locateTeam(run.cwd, { details: true }).then(location =>
+          ['found', 'outside_git'].includes(location.status) ? detachedRuns(run.cwd, false, location.team) : null));
+        const store = await stores.get(run.cwd);
+        return store && await readDetachedRun(store, run.id);
+      } catch { return null; }
+    },
+  });
+}
+
+async function confirmRoleStop(run, stillCurrent, readReceipt, { now = Date.now, pause = delay } = {}) {
+  const deadline = now() + 10_000;
+  do {
+    if (!stillCurrent()) return null;
+    const receipt = await readReceipt(run.cwd, run.id).catch(() => null);
+    if (receipt?.settled === true) return receipt.ended && receipt.executionExited === true ? receipt : null;
+    if (now() >= deadline) return null;
+    await pause(100);
+  } while (true);
+}
+
+function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, ownerDecision = null }) {
   let decisionObserver = ownerDecision;
   const ownerRuns = new Map(), messages = new Map(), notes = createRoomNotes(history);
   const { feed, read, write, entries, forgetTerminal: forgetStorage } = createRoomStorage(memory, send, notes, () => decisionObserver);
   const context = (projectId, terminalId) => {
     const room = history.context(projectId, terminalId);
-    return { ...room, ...teamFor(room, routing()), provesTarget: async (messageId, runId, entry) => {
+    return { ...room, ...teamFor(room, routing(), memberPresence), provesTarget: async (messageId, runId, entry) => {
       if (!room.segmentIds.includes(entry.segmentId)) return false;
       const saved = messages.get(messageId);
       if (saved?.terminalId === terminalId && saved.targets.has(runId)) return true;
@@ -134,6 +192,7 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
     const latest = history.context(room.project.id, room.terminalId);
     return latest.session === room.session && latest.segmentId === room.segmentId;
   };
+  const starts = createRoomStartWaits(current);
 
   async function authorize(room, messageId, runId) {
     const message = messages.get(messageId);
@@ -154,7 +213,8 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
       const room = context(projectId, terminalId);
       const registered = await registeredRuns(room);
       const stored = await read(room, 'room-records', { runSegments: room.segmentIds, registeredIds: registered.map(run => run.id) });
-      return { ...room, runs: rosterRuns(room, stored?.runs ?? [], registered, ownerRuns, stored?.registered) };
+      const runs = rosterRuns(room, stored?.runs ?? [], registered, ownerRuns, stored?.registered);
+      return { ...room, runs: integrationDir && room.project.kind !== 'ssh' ? await inspectRoomRoster(integrationDir, runs) : runs };
     },
     async record(room, entry) {
       if (!room.segmentId) throw new Error('请先打开这个窗格的会话。');
@@ -164,7 +224,8 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
       decisionObserver?.clear?.(room.terminalId);
       return true;
     },
-    intervene, authorize, launch,
+    intervene, authorize, launch, awaitStart: starts.wait, stop, current, translate,
+    confirmStop: (run, stillCurrent) => confirmRoleStop(run, stillCurrent, readReceipt),
     async completeTargets(room, entry, deliveries) {
       const delivered = deliveries.filter(item => item.status !== 'failed');
       // A message the lead got as well needs no note of it for the lead's next input: the lead read it, with every mark, itself.
@@ -178,6 +239,7 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
   const ownerRun = (id, session) => ownerRuns.get(id) ?? ownerRunBinding(session, id);
   const observations = createRoomObservations({ context, read, write, feed, ownerRun, report });
   function forgetTerminal(terminalId) {
+    starts.forget(terminalId);
     notes.forgetTerminal(terminalId);
     forgetStorage(terminalId);
     for (const [id, run] of ownerRuns) if (run.terminalId === terminalId) ownerRuns.delete(id);
@@ -185,6 +247,10 @@ function createRoomHost({ history, memory, routing, integrationDir, send, interv
     observations.forgetTerminal(terminalId);
   }
   return { ...api, ...observations, forgetTerminal,
+    observe(project, session, call, event) {
+      starts.observe(session, call);
+      return observations.observe(project, session, call, event);
+    },
     entries: (projectId, terminalId) => entries(context(projectId, terminalId)), claimNote: notes.claimNote,
     isOwnerRun: (id, session) => !!ownerRun(id, session),
     setOwnerDecisionObserver(next) { decisionObserver = next; },
@@ -305,4 +371,4 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report }
   };
 }
 
-module.exports = { createRoomHost };
+module.exports = { createRoomHost, confirmRoleStop };

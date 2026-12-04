@@ -226,7 +226,7 @@ test('buildHandoffText renders Key conclusions and prefers period summaries whil
   assert.ok(!withDigests.includes('Old compressed owner B'), 'covered old round replaced by period summary');
 });
 
-test('buildHandoffText orders extracted owner decisions and open commitments after Owner rules, trims in rank order, and stays identical when empty', () => {
+test('buildHandoffText orders the memory catalog and open commitments after Owner rules, trims in rank order, and stays identical when empty', () => {
   const day = Date.UTC(2026, 10, 29, 8, 0);
   const base = {
     header: '# Project memory for <home>/app\n',
@@ -246,7 +246,7 @@ test('buildHandoffText orders extracted owner decisions and open commitments aft
     ...base,
     sections: [
       ...base.sections,
-      { title: 'Owner decisions & requirements (extracted)', items: [] },
+      { title: 'Project memory catalog', items: [] },
       { title: 'Open commitments', items: [] },
     ],
   }, details);
@@ -258,43 +258,45 @@ test('buildHandoffText orders extracted owner decisions and open commitments aft
       ...base.sections,
       { title: 'Open commitments', items: Array.from({ length: 5 }, (_, i) => `- Ship benchmark ${i} (before release, run:r-${i})\n`) },
       {
-        title: 'Owner decisions & requirements (extracted)',
-        items: Array.from({ length: 6 }, (_, i) => `- [要求] Keep metric ${i} — 原话：「必须对比数字 ${i}」 (2026-11-29, timeline:tl-${i})\n`),
+        title: 'Project memory catalog',
+        items: Array.from({ length: 6 }, (_, i) => `keep-metric-${i} — Compare the result with the original benchmark.\n`),
+        footer: 'Use memory_recall for details by key.\n',
       },
     ],
   };
   const rendered = buildHandoffText(extractedBase, details);
   assert.ok(Buffer.byteLength(rendered) <= SWITCH_LIMIT);
   const rulesIdx = rendered.indexOf('## Owner rules\n');
-  const decisionsIdx = rendered.indexOf('## Owner decisions & requirements (extracted)\n');
+  const decisionsIdx = rendered.indexOf('## Project memory catalog\n');
   const commitmentsIdx = rendered.indexOf('## Open commitments\n');
   const tasksIdx = rendered.indexOf('## Tasks\n');
   assert.ok(rulesIdx >= 0 && rulesIdx < decisionsIdx && decisionsIdx < commitmentsIdx && commitmentsIdx < tasksIdx);
 
-  // Under tighter limits, Tasks trims before Open commitments, which trims before Owner decisions & requirements, while Owner rules stays last.
-  const tight = buildHandoffText(extractedBase, details, { limit: 1850 });
-  assert.ok(Buffer.byteLength(tight) <= 1850);
+  // Lower-priority sections yield first. The catalog keeps its retrieval instructions when shortened.
+  const tight = buildHandoffText(extractedBase, details, { limit: 1800 });
+  assert.ok(Buffer.byteLength(tight) <= 1800);
   assert.match(tight, /## Owner rules\n- Rule 1: keep tests green/);
-  assert.match(tight, /## Owner decisions & requirements \(extracted\)\n/);
+  assert.match(tight, /## Project memory catalog\n/);
   assert.match(tight, /Omitted: all 12 tasks of Tasks; find them with task_board\./);
   assert.match(tight, /Omitted: .*commitments of Open commitments; find them with memory_search\./);
 
-  const tighter = buildHandoffText(extractedBase, details, { limit: 1400 });
-  assert.ok(Buffer.byteLength(tighter) <= 1400);
+  const tighter = buildHandoffText(extractedBase, details, { limit: 1500 });
+  assert.ok(Buffer.byteLength(tighter) <= 1500);
   assert.match(tighter, /## Owner rules\n- Rule 1: keep tests green/);
   assert.match(tighter, /Omitted: all 5 commitments of Open commitments; find them with memory_search\./);
-  assert.match(tighter, /Omitted: .*decisions of Owner decisions & requirements \(extracted\); find them with memory_search\./);
+  assert.match(tighter, /Omitted: .*keys of Project memory catalog; find them with memory_search\./);
+  assert.match(tighter, /Use memory_recall for details by key\./);
 });
 
 test('startupNote states memory priority whenever a handoff file or takeover is present and stays quote-free', () => {
   const plain = startupNote('Reading view note.', null);
-  assert.equal(plain.includes('Memory priority:'), false);
+  assert.doesNotMatch(plain, /project memory catalog/);
   for (const note of [
     startupNote('Reading view note.', 'C:\\h\\t1.md', 'D:\\w\\skills'),
     startupNote('Reading view note.', 'C:\\h\\t1.md', null, null, null, { fromAgent: 'claude', fromModel: 'claude-opus-5-5' }),
   ]) {
-    assert.match(note, /Memory priority: repository rules and Owner rules come first/);
-    assert.match(note, /then Owner decisions & requirements \(extracted\) with the owner's verbatim quotes from project memory, and each CLI's own memory last\./);
+    assert.match(note, /Follow repository rules and Owner rules first/);
+    assert.match(note, /project memory catalog.*memory_recall.*memory_search.*memory_remember/);
     assert.ok(!/["\\\n]/.test(note));
     assert.ok(note.length < 2000);
   }

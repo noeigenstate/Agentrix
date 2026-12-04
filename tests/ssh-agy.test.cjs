@@ -128,7 +128,7 @@ test('SSH agy uses remote ACP for owner turns, approval, interruption, history a
       const requestId = (await approval).payload.requestId;
       if (decision === 'interrupt') await runtime.interrupt();
       else await runtime.answer(requestId, { decision });
-      assert.equal((await finished).payload.status, decision === 'interrupt' ? 'interrupted' : 'completed');
+      assert.equal((await finished).payload.status, decision === 'interrupt' ? 'interrupted' : 'unknown');
     }
     assert.ok(peers[0].methods.some(row => row.id === 'remote/approval' && row.result?.outcome?.optionId === 'remote/allow'));
     assert.ok(peers[0].methods.some(row => row.id === 'remote/approval' && row.result?.outcome?.optionId === 'remote/deny'));

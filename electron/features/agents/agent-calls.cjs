@@ -12,6 +12,8 @@ const { SubagentFeeds, stateOf, shownModel, time, rootValue } = require('./subag
 const { BackgroundTasks, attach, taskNotificationRecord } = require('./background-tasks.cjs');
 const { agentDescription, callSeat, declaredSeat, seatExpectation, CLAUDE_ALIAS, CLAUDE_EFFORT } = require('./call-seat.cjs');
 const { LOST_WORK_TIMEOUT } = require('../../completion-work.cjs');
+const { processAlive } = require('../team/run-liveness.cjs');
+const { memberStuck } = require('./member-stuck.cjs');
 // Host processes can restart while their terminal's dispatched workers keep running.
 const terminalCalls = new WeakMap();
 
@@ -68,14 +70,9 @@ function resetChildSettings(call) {
 const agentRoles = new Map(Object.entries({ Explore: '搜索', Plan: '规划', 'general-purpose': '通用', claude: '通用', none: '通用', fork: '分身' }));
 const dispatchLabel = agent => adapterOf(agent)?.manifest.label ?? adapterOf('claude').manifest.label;
 const openRun = (call, now) => call.dispatch && !call.done && !call.reviewed && (call.startedAt ?? now) + LOST_WORK_TIMEOUT > now;
-function helperAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return error.code === 'ESRCH' ? false : error.code === 'EPERM' ? true : null; }
-}
 
 class AgentCalls {
-  static alive(pid) { return helperAlive(pid); }
+  static alive(pid) { return processAlive(pid); }
   // Whether a role this machine runs with `agent`'s CLI is still open under any terminal of `scope`: its program files are in use.
   static runningRole(scope, agent) {
     return [...(terminalCalls.get(scope)?.values() ?? [])].some(calls => calls.local
@@ -91,12 +88,13 @@ class AgentCalls {
     return calls?.get(id) || null;
   }
   constructor({ terminalId = null, changed = () => {}, finished = () => {}, feedChanged = () => {}, local = true,
-    codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => helperAlive(call.helperPid),
-    dispatchReplay = null, dispatchLost = null, roles = () => null, facts, awaitingChanged = () => {} } = {}) {
+    codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => processAlive(call.helperPid),
+    dispatchReplay = null, dispatchLost = null, readDispatchReceipt = null, workerAlive = processAlive, roles = () => null, facts, awaitingChanged = () => {} } = {}) {
     this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
     this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set(); this.awaitingEarly = new Map();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
     this.dispatchReplay = dispatchReplay; this.dispatchLost = dispatchLost; this.roles = roles; this.awaitingChanged = awaitingChanged;
+    this.readDispatchReceipt = readDispatchReceipt; this.workerAlive = workerAlive;
     this.background = new BackgroundTasks(terminalId, { now });
     this.feeds = new SubagentFeeds({ changed: feedChanged, retired: () => this.changed(), local, codexHome, claudeHome, now, facts, terminalId,
       plannerOf: id => this.calls?.get(id)?.planner || null,
@@ -410,6 +408,7 @@ class AgentCalls {
         ...(call.dispatch || call.failure ? { failure: call.failure || null } : {}),
         ...(call.dispatch && call.declared ? { declared: call.declared } : {}),
         ...(call.resumed ? { resumed: true } : {}), ...(call.notice ? { notice: call.notice } : {}), ...(call.awaiting && !retired ? { awaiting: call.awaiting } : {}),
+        ...(call.stuck && !retired ? { stuck: call.stuck } : {}),
         ...(call.source != null ? { source: call.source } : {}),
         ...(call.controlFailure ? { controlFailure: call.controlFailure } : {}) });
       if (!retired && call.task) { group.tasks = group.tasks.filter(task => task !== call.task); group.tasks.push(call.task); group.tasks = group.tasks.slice(-5); }
@@ -503,7 +502,7 @@ class AgentCalls {
       return true;
     }
     if (event.type !== 'dispatch-end') return false;
-    clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.awaiting;
+    clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.awaiting; delete call.stuck;
     rememberFinished(this.finishedIds, event.id);
     call.done = true; call.finishedAt = event.endedAt; call.completedAt = this.now();
     try { this.finished(call, event); } catch {}
@@ -795,7 +794,32 @@ class AgentCalls {
       }
     }).catch(() => {}).finally(() => { if (this.calls === calls) { this.work = null; this.schedule(); } });
   }
-  signature(call) { return JSON.stringify(call && [call.model, call.effort, call.fast, call.preparing, call.title, call.role, call.rate, call.viewable, call.done, call.failure, call.awaiting]); }
+  signature(call) {
+    return JSON.stringify(call && [call.model, call.effort, call.fast, call.preparing, call.title, call.role,
+      call.rate, call.viewable, call.done, call.failure, call.awaiting, call.stuck]);
+  }
+  waitStuckRole(id) {
+    const call = this.calls.get(id);
+    if (!call?.dispatch || !call.stuck || call.done) return false;
+    call.stuckRestartedAt = this.now();
+    delete call.stuck;
+    this.changed();
+    return true;
+  }
+  observeDispatchActivity(call, receipt, alive) {
+    if (call.done || call.reviewed || !receipt?.activity) return;
+    const { confirmedAt, turnEndedAt, processExitedAt, lastMessageAt, commandRunning, workerPid } = receipt.activity;
+    const at = this.now(), workerAlive = this.workerAlive(workerPid);
+    call.activityExitAt = workerAlive === false && call.activityPid === workerPid ? (call.activityExitAt ?? at) : null;
+    call.activityPid = workerPid;
+    call.stuck = memberStuck(call.key, {
+      confirmedAt: confirmedAt ?? receipt.confirmedAt,
+      startedAt: receipt.createdAt ?? call.startedAt, turnEndedAt,
+      processExitedAt: processExitedAt ?? call.activityExitAt,
+      lastMessageAt, commandRunning, workerAlive: alive === false ? false : workerAlive,
+      restartedAt: call.stuckRestartedAt, ended: !!receipt.ended || receipt.settled === true,
+    }, at);
+  }
   async readSubagent(call, filename, calls, meta) {
     filename = filename ? await containedFile(this.folder, filename, { exact: true }) : null;
     const home = rootValue(this.claudeHome);
@@ -829,14 +853,18 @@ class AgentCalls {
     for (const id of ids) {
       const call = calls.get(id);
       if (call?.dispatch) {
-        let alive;
+        let alive, receipt;
         if (!call.done) { try { alive = await this.dispatchAlive(call); } catch {} }
+        if (!call.done && this.readDispatchReceipt) {
+          try { receipt = await this.readDispatchReceipt(call); } catch { /* No fresh evidence. */ }
+        }
         // The final wake may have been lost after the helper flushed its end. Drain that proof before inferring death.
         if (alive === false && this.dispatchReplay) { try { await this.dispatchReplay(); } catch { alive = null; } }
         if (this.calls !== calls || calls.get(id) !== call) return;
         if (alive !== false) call.missingSince = null;
         else call.missingSince ??= this.now();
-        if (alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
+        if (receipt?.activity) this.observeDispatchActivity(call, receipt, alive);
+        if ((!receipt?.activity || receipt.ended) && alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
           const starting = call.starting === true;
           const event = {
             type: 'dispatch-end', id, reason: 'killed',
@@ -844,7 +872,7 @@ class AgentCalls {
             exitCode: null, model: call.model, effort: call.effort, fast: call.fast,
             endedAt: this.now(), outputTokens: null, activeMs: null,
           };
-          if (this.dispatchLost) this.dispatchLost(event);
+          if (this.dispatchLost) await this.dispatchLost(event);
           else this.dispatch(event);
         }
         await this.feeds.readDispatch(call);

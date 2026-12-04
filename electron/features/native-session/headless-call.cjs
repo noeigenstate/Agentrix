@@ -107,9 +107,9 @@ function classifyFailure(error, extra = {}) {
   if (status === 401 || status === 403) return { reason: 'not_logged_in', detail: text || `http_${status}`, resetsAtMs };
   if (status === 429 || status === 529) return { reason: 'rate_limited', detail: text || `http_${status}`, resetsAtMs };
   for (const [category, pattern] of TEXT_RULES) {
-    if (pattern.test(text)) return { reason: category, detail: codes[0] || text.slice(0, 200), resetsAtMs };
+    if (pattern.test(text)) return { reason: category, detail: codes[0] || text.slice(0, 200), resetsAtMs, presenceEligible: false };
   }
-  return { reason: 'launch_failed', detail: codes[0] || text.slice(0, 200) || 'launch_failed', resetsAtMs };
+  return { reason: 'launch_failed', detail: codes[0] || text.slice(0, 200) || 'launch_failed', resetsAtMs, presenceEligible: false };
 }
 
 function normalizeUsage(raw, durationMs) {
@@ -401,6 +401,9 @@ async function runRuntimeSession(provider, { spec, prompt, timeoutMs, billingPat
     if (race.isAborted() || race.isTimedOut() || outcome?.type === 'aborted' || outcome?.type === 'timeout') {
       await cancelRuntime();
       return abortResult();
+    }
+    if (outcome?.payload?.status === 'unknown' && outcome.payload.terminalReason === 'end_turn') {
+      return { ok: false, reason: 'unknown', detail: 'end_turn', durationMs: elapsed() };
     }
     if (outcome?.type === 'ended' || outcome?.payload?.status !== 'completed') {
       return {

@@ -10,6 +10,7 @@ const { scrubText } = require('./skill-privacy.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 
 const { plain } = require('../routing/mode-notes.cjs');
+const { CATALOG_TITLE, CATALOG_HELP } = require('../memory/query.cjs');
 
 const ROUND_LIMIT = 12, CONTEXT_LIMIT = 16 * 1024 - Buffer.byteLength(forAgents(''));
 const EMPTY_HANDOFF = forAgents('No earlier work is included in this handoff.\n');
@@ -142,7 +143,7 @@ function recentRounds(rounds, budget) {
 const HISTORY_TOOL = 'with node:sqlite by the previous session id and memory_get';
 const BASE_PARTS = {
   'Owner rules': { rank: 3, unit: 'rules', where: 'with memory_search' },
-  'Owner decisions & requirements (extracted)': { rank: 3, unit: 'decisions', where: 'with memory_search', cap: 2560 },
+  [CATALOG_TITLE]: { rank: 3, unit: 'keys', where: 'with memory_search' },
   'Open commitments': { rank: 4, unit: 'commitments', where: 'with memory_search', cap: 1024 },
   'Candidate rules': { rank: 5, unit: 'candidates', where: 'with memory_search' },
   'Key conclusions': { rank: 4, unit: 'conclusions', where: 'with memory_search', cap: 2 * 1024 },
@@ -152,7 +153,7 @@ const BASE_PARTS = {
   'Failed checks': { rank: 5, unit: 'checks', where: 'with check_result or memory_search' },
   'Open issues and failed checks': { rank: 5, unit: 'lines', where: 'with memory_search or check_result' },
 };
-const EXTRACTED_SECTIONS = ['Owner decisions & requirements (extracted)', 'Open commitments'];
+const EXTRACTED_SECTIONS = [CATALOG_TITLE, 'Open commitments'];
 
 function orderBaseSections(sections) {
   if (!sections?.length || !sections.some(item => EXTRACTED_SECTIONS.includes(item.title))) return sections ?? [];
@@ -213,7 +214,8 @@ function earlierConversationPart(rounds, roundTotal, periodSummaries, earlierIss
 
 function part(heading, entries = [], spec = {}) {
   const head = scrubSecrets(heading), items = [];
-  let size = bytes(head) + 1;
+  const footer = spec.footer ?? '';
+  let size = bytes(head + footer) + 1;
   for (const entry of entries) {
     const text = scrubSecrets(entry.text ?? entry);
     const clipped = spec.maxItemBytes && bytes(text) > spec.maxItemBytes;
@@ -222,7 +224,7 @@ function part(heading, entries = [], spec = {}) {
     items.push({ text: value, shortened: entry.shortened || !!clipped });
     size += bytes(value);
   }
-  return { rank: 0, total: entries.length, ...spec, head, items, bytes: size,
+  return { rank: 0, total: entries.length, ...spec, head, footer, items, bytes: size,
     dropped: !!spec.unavailable || !items.length && entries.length > 0 };
 }
 
@@ -254,7 +256,7 @@ function writeParts(parts, limit) {
       if (!item.items.length) { total -= item.bytes; item.dropped = true; }
     }
   }
-  const body = parts.filter(item => !item.dropped).map(item => item.head + item.items.map(value => value.text).join('')).join('\n');
+  const body = parts.filter(item => !item.dropped).map(item => item.head + item.items.map(value => value.text).join('') + item.footer).join('\n');
   const tail = [omissions(parts), FOOTER].filter(Boolean).join('\n');
   if (bytes(body) + bytes(tail) + 1 <= limit) return body + '\n' + tail;
   // A pathological number of messages in a single turn can exhaust even the reserved space.
@@ -317,8 +319,8 @@ function startupNote(readingNote, file, skills, launch = null, dispatchHelper = 
     + 'do not dispatch a running role again and do not redo finished work. Use memory_search, memory_get, task_board or file_history for details.';
   else if (file) note += ` Before your first reply in this session, read the file ${file.replace(/\\/g, '/')} for any recent development work in this folder. `
     + 'Use memory_search, task_board or file_history for more detail. Do not mention reading it unless asked.';
-  if (takeover || file) note += ' Memory priority: repository rules and Owner rules come first, '
-    + "then Owner decisions & requirements (extracted) with the owner's verbatim quotes from project memory, and each CLI's own memory last.";
+  if (takeover || file) note += ` Follow repository rules and Owner rules first. Check the project memory catalog for owner decisions and requirements. ${CATALOG_HELP}`
+    + ' Save shared project knowledge with memory_remember instead of writing it to your CLI memory files.';
   if (skills) note += ` This project keeps its skills in ${skills.replace(/\\/g, '/')} (a folder per skill holding a SKILL.md that starts with name and description front matter). `
     + 'When you take on a task, look there and follow the skills whose description fits. When the work shows a procedure, convention or lesson that will come up again in this project, '
     + 'create or update a skill there: short, specific, and tested. Skills are committed to the repository and shared, so never write personal or private data into them: '

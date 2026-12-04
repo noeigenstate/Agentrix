@@ -1423,8 +1423,8 @@ test('dispatch-start without helperPid retains declared helperPid and ENOENT boa
   const context = {
     AgentCalls: class extends AgentCalls { static alive(pid) { return pid === 54321; } },
     path, os: { homedir: () => '/synthetic' }, sessions: new Map([['t', s]]), scheduleState() {}, send() {},
-    loadTeamLocator: () => ({ locateTeam: async () => ({ board: '/synthetic/board' }) }),
-    fs: { statSync() { if (statThrows) throw Object.assign(new Error('missing'), { code: 'ENOENT' }); return { size: 100 }; },
+    loadTeamLocator: () => ({ locateTeam: async () => ({ status: 'found', team: { board: '/synthetic/board' } }) }),
+    fs: { lstatSync() { if (statThrows) throw Object.assign(new Error('missing'), { code: 'ENOENT' }); return { size: 100, isFile: () => true }; },
       readFileSync: () => JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', pid: 54321, allow: [], cwd: '/synthetic' }) },
   };
   Object.assign(context, createDispatchIntake(context));

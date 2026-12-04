@@ -6,8 +6,9 @@ const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { extractOwnerBatch, retractExtraction, getState, setState } = require('../electron/features/memory/extract.cjs');
 const { consolidateStep, rebuildConsolidation } = require('../electron/features/memory/consolidate.cjs');
 const {
-  createMemoryReader, handoffCommitments, handoffOwnerExtractions, listActiveDigests, listRelevantExtractions,
+  createMemoryReader, handoffCommitments, listActiveDigests, listRelevantExtractions,
 } = require('../electron/features/memory/query.cjs');
+const { extractedKey } = require('../electron/features/memory/keyed-schema.cjs');
 const { checkDreamDue, runDream, DREAM_JOB } = require('../electron/features/memory/dream.cjs');
 const { createConsolidationScheduler } = require('../electron/features/memory/ipc.cjs');
 const { queryModelConsolidationStats } = require('../scripts/collab-metrics.cjs');
@@ -45,6 +46,7 @@ function addSessions(write, count, at, prefix = 's') {
 function addExtraction(db, { id, category = 'owner_decision', authority = 'model_inferred', summary, quote, sourceAt, sourceId = 'src', sourceType = 'timeline' }) {
   insertRow(db, 'memory_extractions', {
     id, category, authority, status: 'active', scope_type: 'project', scope_paths_json: '[]', topic_key: id, title: id,
+    memory_key: authority === 'owner_said' && category.startsWith('owner_') ? extractedKey(id, id) : null,
     summary, verbatim_quote: quote ?? summary, source_type: sourceType, source_id: sourceId, source_at: sourceAt,
     meta_json: '{}', created_at: sourceAt, updated_at: sourceAt,
   });
@@ -214,8 +216,7 @@ test('each operation kind is applied to the layer only, recorded, and the item l
   const brief = listRelevantExtractions(db, { limit: 50, now }).map(row => row.id);
   assert.ok(gone.every(id => !brief.includes(id)) && brief.includes('dup-new'));
   assert.ok(!handoffCommitments(db, { now }).lines.join('\n').includes('release notes'));
-  assert.ok(!handoffOwnerExtractions(db, { now }).lines.join('\n').includes('用大白话 '));
-  assert.equal(handoffOwnerExtractions(db, { now }).total, 1);
+  assert.deepEqual(createMemoryReader(db).catalog({ now }).items.map(item => item.summary), ['Plain words only']);
   assert.deepEqual(listActiveDigests(db, { kinds: ['topic_summary'] }).map(row => row.id), ['dig-b']);
   const search = createMemoryReader(db).search({ query: 'Backup' });
   assert.deepEqual((search.digests ?? []).map(row => row.id), ['dig-b']);

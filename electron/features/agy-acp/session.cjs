@@ -66,11 +66,12 @@ function createConnection({ spawnProcess = spawn, resolveExecutable = supportedE
       cwd, env: cliEnvironment(env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
     }) };
   }
-  return async ({ spec, purpose, signal, rpcTimeoutMs, onRequest, onNotification, onDisconnect, onDropped, ...local }) => {
+  return async ({ spec, purpose, signal, rpcTimeoutMs, onMessage, onProcess, onRequest, onNotification, onDisconnect, onDropped, ...local }) => {
     const remote = spec?.kind === 'ssh';
     const launched = remote ? await launchRemote(spec, { signal, readOnly: purpose !== 'session', purpose }) : await launchLocal(local);
     const { child } = launched;
-    const rpc = createRpc(child, { jsonrpc: true, timeout: rpcTimeoutMs, onRequest, onNotification, onDisconnect, onDropped,
+    onProcess?.(child);
+    const rpc = createRpc(child, { jsonrpc: true, timeout: rpcTimeoutMs, onMessage, onRequest, onNotification, onDisconnect, onDropped,
       errorDetails: error => error.code === -32000 && /auth|log.?in|sign.?in/i.test(error.message || '') ? { code: 'agy_auth_required' } : {} });
     const stopProcess = async () => {
       rpc.close();

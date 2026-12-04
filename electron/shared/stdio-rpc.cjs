@@ -7,7 +7,7 @@ const PROCESS_ERROR_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EINVAL']);
 const SILENCE_DEADLINE = Object.freeze({ silenceMs: 30000, limitMs: 5 * 60000 });
 const noop = () => {};
 
-function readMessages({ pending, write, fail, isClosed }, { onNotification, onRequest, onDropped, oversizedResponseCode, errorDetails }) {
+function readMessages({ pending, write, fail, isClosed }, { onMessage, onNotification, onRequest, onDropped, oversizedResponseCode, errorDetails }) {
   return jsonFrames(message => {
     if (isClosed()) return;
     if (!message || typeof message !== 'object' || Array.isArray(message)) return fail('invalid_frame');
@@ -15,10 +15,12 @@ function readMessages({ pending, write, fail, isClosed }, { onNotification, onRe
     if (id !== undefined && typeof id !== 'string' && !Number.isSafeInteger(id)) return fail('invalid_id');
     try {
       if (typeof method === 'string') {
+        onMessage?.(message);
         if (id !== undefined) onRequest(message); else onNotification(method, message.params || {});
       } else if (id !== undefined) {
         const task = pending.get(id);
         if (!task) return;
+        if (error || 'result' in message) onMessage?.(message, task.method);
         const rejection = error && Object.assign(new Error('rpc_rejected'), { code: error.code, uncertain: false,
           serverMessage: typeof error.message === 'string' ? error.message.slice(0, 1000) : null }, errorDetails?.(error));
         pending.delete(id); task.clear();
@@ -86,7 +88,7 @@ function armDeadlines(task, deadline, { timers, now, listening, expire }) {
 }
 
 function createRpc(child, {
-  jsonrpc = false, timeout = 8000, onNotification = noop, onRequest = noop, onDisconnect = noop, onDropped = noop,
+  jsonrpc = false, timeout = 8000, onMessage, onNotification = noop, onRequest = noop, onDisconnect = noop, onDropped = noop,
   oversizedResponseCode, errorDetails, passthroughErrorCodes = [], timers = globalThis, now = Date.now,
 } = {}) {
   const pending = new Map(), listening = new Set();
@@ -117,7 +119,7 @@ function createRpc(child, {
     if (bytes > MAX_FRAME || queuedBytes + bytes > MAX_FRAME * 2) throw Object.assign(new Error('frame_limit'), { code: 'frame_limit' });
     queue.push({ line, task, id: message.id, bytes }); queuedBytes += bytes; flush();
   }
-  const read = readMessages({ pending, write, fail, isClosed: () => closed }, { onNotification, onRequest, onDropped, oversizedResponseCode, errorDetails });
+  const read = readMessages({ pending, write, fail, isClosed: () => closed }, { onMessage, onNotification, onRequest, onDropped, oversizedResponseCode, errorDetails });
   const diagnostics = observeProcess(child, read, fail, passthroughErrorCodes);
   // Every chunk counts as the peer still working: a notification, a request of its own or one part of a large reply.
   child.stdout.on('data', chunk => { for (const task of listening) task.heard(); read(chunk); });

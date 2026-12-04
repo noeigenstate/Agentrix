@@ -5,6 +5,8 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const path = require('node:path');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+const { runLiveness } = require('../electron/features/team/run-liveness.cjs');
+const { SILENCE_MS, START_MS, END_RECORD_MS } = require('../electron/features/agents/member-stuck.cjs');
 const activeCount = calls => calls.snapshot().reduce((count, group) => count + group.preparing + group.running + (group.starting || 0), 0);
 const start = helperPid => ({ type: 'dispatch-start', id: '11111111-1111-4111-8111-111111111111', helperPid, agent: 'codex', model: 'gpt-test', effort: 'high', fast: true,
   role: '执行', title: 'Synthetic worker', sessionId: 'synthetic-thread', cwd: '/synthetic', startedAt: 100 });
@@ -13,6 +15,69 @@ function tracker(t, options = {}) {
   calls.feeds.readDispatch = async () => {}; t.after(() => calls.dispose());
   return { calls, ended, async poll() { calls.refresh(start().id); await calls.work; } };
 }
+
+test('the call snapshot flags missing start and end records and silence, and clears on activity or end', async t => {
+  const id = start().id, createdAt = 100;
+  let now = createdAt, alive = true;
+  const receipt = { createdAt, activity: {} };
+  const f = tracker(t, { now: () => now, readDispatchReceipt: async () => receipt, dispatchAlive: () => alive, workerAlive: () => alive });
+  f.calls.dispatch({ ...start(), type: 'dispatch-declared', at: now, requested: { model: 'gpt-test' } });
+  const stuck = () => f.calls.snapshot()[0].items[0].stuck;
+  await f.poll(); assert.equal(stuck(), undefined);
+  now += START_MS;
+  await f.poll(); assert.deepEqual(stuck(), { runId: id, reason: 'start_failed', since: createdAt });
+  const intake = createDispatchIntake({ sessions: new Map([['pane', { calls: f.calls }]]),
+    store: { findTerminal: () => ({ project: { id: 'project' } }) } });
+  assert.throws(() => intake.waitStuckRole('another', id), /已变化/);
+  assert.equal(intake.waitStuckRole('project', id), undefined);
+  await f.poll(); assert.equal(stuck(), undefined);
+  now += START_MS;
+  await f.poll(); assert.equal(stuck().reason, 'start_failed');
+
+  f.calls.dispatch(start());
+  receipt.activity = { confirmedAt: now, lastMessageAt: now, workerPid: 71, commandRunning: true };
+  now += SILENCE_MS;
+  await f.poll(); assert.equal(stuck(), undefined);
+  receipt.activity.commandRunning = false;
+  await f.poll(); assert.equal(stuck().reason, 'silent');
+  Object.assign(receipt.activity, { lastMessageAt: now });
+  await f.poll(); assert.equal(stuck(), undefined);
+
+  receipt.activity.turnEndedAt = now;
+  now += END_RECORD_MS - 1;
+  await f.poll(); assert.equal(stuck(), undefined);
+  now++;
+  await f.poll(); assert.equal(stuck().reason, 'not_ending');
+  f.calls.dispatch({ ...start(), type: 'dispatch-end', endedAt: now, exitCode: 0, reason: 'exit', outputTokens: null, activeMs: null });
+  assert.equal(stuck(), undefined);
+});
+
+test('worker exit before start is evidence even while the helper remains alive', async t => {
+  const now = 200, receipt = { activity: { processExitedAt: now } };
+  const f = tracker(t, { now: () => now, readDispatchReceipt: () => receipt, dispatchAlive: () => true });
+  f.calls.dispatch({ ...start(), type: 'dispatch-declared', at: 100, requested: { model: 'gpt-test' } });
+  await f.poll();
+  assert.equal(f.calls.snapshot()[0].items[0].stuck.reason, 'start_failed');
+});
+
+test('board liveness distinguishes dead, missing and temporarily unverifiable registrations', () => {
+  const id = start().id;
+  let fault, value = JSON.stringify({ id, pid: 123 });
+  const files = { lstatSync() {
+    if (fault) throw Object.assign(new Error('fixture file unavailable'), { code: fault });
+    return { size: value.length, isFile: () => true };
+  }, readFileSync: () => value };
+  const live = isAlive => runLiveness('/synthetic/board', id, { files, isAlive });
+  assert.equal(live(pid => pid === 123), true);
+  assert.equal(live(() => false), false);
+  assert.equal(live(() => null), null);
+  value = '{';
+  assert.equal(live(assert.fail), null);
+  fault = 'EPERM';
+  assert.equal(live(assert.fail), null);
+  fault = 'ENOENT';
+  assert.equal(live(assert.fail), false);
+});
 test('N6: a forcibly terminated helper without dispatch-end becomes interrupted once, and late end packets cannot resurrect it', async t => {
   const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
   const closed = once(child, 'close'); t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await closed; });
@@ -29,20 +94,25 @@ test('N6: a silent or temporarily disconnected helper that is still alive remain
   assert.equal(activeCount(f.calls), 1); assert.equal(f.ended.length, 0);
   const unknown = tracker(t, { dispatchAlive: async () => null }); unknown.calls.dispatch(start()); await unknown.poll(); assert.equal(activeCount(unknown.calls), 1);
 });
-test('N6: main caches a verified team-board PID, so later board cleanup does not hide a dead helper', async t => {
-  let alive = true, reads = 0;
+test('N6: main reads the current team-board PID and a removed registration exposes a dead helper', async t => {
+  let registered = true, reads = 0, now = 100;
   const s = { terminalId: 't', recordRun() {} }, project = { kind: 'local', path: '/synthetic' };
-  const context = { AgentCalls: class extends AgentCalls { static alive() { return alive; } }, path, os: { homedir: () => '/synthetic' }, sessions: new Map([['t', s]]), scheduleState() {}, send() {},
-    loadTeamLocator: () => ({ locateTeam: async () => ({ board: '/synthetic/board' }) }),
-    fs: { statSync: () => ({ size: 100 }), readFileSync() { reads++; return JSON.stringify({ id: start().id, pid: 123, allow: [], cwd: '/synthetic' }); } },
-    process: { kill() { if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); } },
+  const context = { AgentCalls: class extends AgentCalls { static alive(pid) { assert.equal(pid, 123); return true; } },
+    path, os: { homedir: () => '/synthetic' }, sessions: new Map([['t', s]]), scheduleState() {}, send() {},
+    loadTeamLocator: () => ({ locateTeam: async () => ({ status: 'found', team: { board: '/synthetic/board' } }) }),
+    fs: { lstatSync() {
+      if (!registered) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      return { size: 100, isFile: () => true };
+    }, readFileSync() { reads++; return JSON.stringify({ id: start().id, pid: 123, allow: [], cwd: '/synthetic' }); } },
   };
   Object.assign(context, createDispatchIntake(context));
   const calls = context.callsOf(s, project); calls.feeds.readDispatch = async () => {}; t.after(() => calls.dispose());
-  calls.dispatch(start()); calls.refresh(start().id); await calls.work;
-  alive = false; calls.refresh(start().id); await calls.work;
-  await new Promise(resolve => setTimeout(resolve, 1050)); calls.refresh(start().id); await calls.work;
-  assert.equal(reads, 1); assert.equal(activeCount(calls), 0); assert.equal(calls.snapshot()[0].items[0].failure.reason, 'killed');
+  calls.now = () => now;
+  calls.dispatch(start(456)); calls.refresh(start().id); await calls.work;
+  assert.ok(reads > 0);
+  registered = false; calls.refresh(start().id); await calls.work;
+  now += 1000; calls.refresh(start().id); await calls.work;
+  assert.equal(activeCount(calls), 0); assert.equal(calls.snapshot()[0].items[0].failure.reason, 'killed');
 });
 
 test('F20 a normal end arriving after the first dead-PID observation wins over inferred interruption', async t => {
@@ -58,8 +128,8 @@ test('an ended helper with a reused live PID retires when its run board is gone'
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const s = { terminalId: 't', projectId: 'p' }, project = { id: 'p', path: '/synthetic' };
   const context = { AgentCalls: class extends AgentCalls { static alive() { return true; } }, path, os: { homedir: () => '/synthetic' },
-    sessions: new Map([['t', s]]), scheduleState() {}, send() {}, loadTeamLocator: () => ({ locateTeam: async () => ({ board: '/gone' }) }),
-    fs: { statSync() { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); } } };
+    sessions: new Map([['t', s]]), scheduleState() {}, send() {}, loadTeamLocator: () => ({ locateTeam: async () => ({ status: 'found', team: { board: '/gone' } }) }),
+    fs: { lstatSync() { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); } } };
   Object.assign(context, createDispatchIntake(context));
   const calls = context.callsOf(s, project); calls.feeds.readDispatch = async () => {}; t.after(() => calls.dispose());
   const launch = start(123); calls.dispatch(launch);

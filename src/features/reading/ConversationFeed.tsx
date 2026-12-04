@@ -8,6 +8,7 @@ import { UserAvatar } from '../../shared/UserAvatar';
 import { speakerOf } from '../../shared/speaker.ts';
 import { routingNotice, type LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
 import { recordedStep, roleLines, roleOf, roleRuns, type RoleRuns } from '../../shared/role-steps.ts';
+import { cliMemoryFile, memoryLine, memoryOf } from '../../shared/memory-steps.ts';
 import { useSeatNames, useTeam } from '../../shared/useSeatNames.ts';
 import { actionText, stepVerb } from '../agents/action-text';
 import { showPopup } from '../files/file-popup.ts';
@@ -25,6 +26,7 @@ import { groupSummary, ImageProgress, RunningStatus, StepState } from './ResultC
 import { failureReason, latestResult, roundStartAt, unconfirmed, writtenBy, type RoundAsk } from './result-round';
 import { quotedAsks, ReplyQuote } from './ReplyQuote';
 import { FileCards, previewable } from './FileCards';
+import { MemoryLines } from './MemoryLine';
 import { replyFiles } from './reply-files';
 import { blocks, conversationTurns } from './useVisibleTail';
 import './reading.css';
@@ -196,8 +198,8 @@ function ToolGroup({ entries, live, projectId, runs, onError }: {
   const shown = open || (live && running);
   // A picture being generated: Codex reports no progress, so the wait is shown as such, with the time it has taken.
   const drawing = entries.find(entry => !entry.tool?.done && /image_?gen/i.test(`${entry.tool?.tool} ${entry.tool?.target}`));
-  // The documents, pages and videos these steps finished writing, each once.
-  const files = useMemo(() => writtenBy(entries).filter(previewable), [entries]);
+  // The documents, pages and videos these steps finished writing, each once, and the memory they kept or took back as its lines.
+  const files = useMemo(() => writtenBy(entries).filter(previewable), [entries]), memory = useMemo(() => memoryParts(entries), [entries]);
   // The files its edits changed, by name, a few of them on the pill itself.
   const edited = useMemo(() => [...new Set(entries.flatMap(entry => entry.tool?.kind === 'edit' ? entry.tool.written?.length ? entry.tool.written : entry.tool.target.split('、') : []))]
     .map(file => file.split(/[\\/]/).pop() || file).filter(Boolean), [entries]);
@@ -220,11 +222,14 @@ function ToolGroup({ entries, live, projectId, runs, onError }: {
         {reason && <small className="reading-tool-reason" title={reason}>{reason}</small>}
         {output && <pre className="reading-tool-output">{output}</pre>}
       </li>;
+      const note = memoryOf(tool), said = note && memoryLine(note, t);
       return role ? <RoleLines key={entry.id} tool={tool} projectId={projectId} runs={runs}>{(line, index) => step(`${entry.id}:${index}`, <b title={line}>{line}</b>)}</RoleLines>
+        : said ? [step(entry.id, <b title={said}>{said}</b>)]
         : [step(entry.id, <><b>{stepVerb(tool)}</b><code title={tool.target}><PathText text={tool.target} literal={tool.kind === 'read' || tool.kind === 'edit'} /></code></>)];
     })}</ul>}
     {drawing && <ImageProgress step={drawing.id} />}
     {files.length > 0 && <FileCards projectId={projectId} files={files} renderMarkdown={text => <Markdown text={text} />} onError={onError} />}
+    {memory.notes.length + memory.files.length > 0 && <MemoryLines {...memory} projectId={projectId} onError={onError} />}
   </div>;
 }
 
@@ -233,10 +238,18 @@ const atOf = (block: Block) => block.kind === 'tools' ? block.entries[0]?.at : b
 const holds = (block: Block, id: string | undefined) => !!id && (block.kind === 'tools' ? block.entries.some(entry => entry.id === id) : block.entry.id === id);
 
 // The main conversation is the agents' words: their steps are their own work, told while they run by the working line and in full in a role's split. Of a
-// group of steps it keeps only what belongs to the answer: the card of a "!" line the owner ran and the documents, pages and videos the steps wrote.
+// group of steps it keeps only what belongs to the answer: the card of a "!" line the owner ran, the documents, pages and videos the steps wrote, and
+// the memory they kept or took back, one line each (a memory call, or a file written into a CLI's own memory folder, which gets no card).
 const ownerShell = (entry: ConversationEntry) => entry.id.startsWith('shell:');
-const answerParts = (entries: readonly ConversationEntry[]) => ({ shell: entries.filter(ownerShell), files: writtenBy(entries.filter(entry => !ownerShell(entry))).filter(previewable) });
-const keepsAnswer = (entries: readonly ConversationEntry[]) => { const { shell, files } = answerParts(entries); return shell.length + files.length > 0; };
+const memoryParts = (entries: readonly ConversationEntry[]) => ({ notes: entries.filter(entry => !!entry.tool && !!memoryOf(entry.tool)), files: writtenBy(entries).filter(cliMemoryFile) });
+const answerParts = (entries: readonly ConversationEntry[]) => {
+  const own = entries.filter(entry => !ownerShell(entry));
+  return { shell: entries.filter(ownerShell), files: writtenBy(own).filter(previewable), memory: memoryParts(own) };
+};
+const keepsAnswer = (entries: readonly ConversationEntry[]) => {
+  const { shell, files, memory } = answerParts(entries);
+  return shell.length + files.length + memory.notes.length + memory.files.length > 0;
+};
 
 // A group of steps in its turn: whole in a split, in the main conversation (main) only its answer parts, then the latest result when the round ended on it.
 function StepsBlock({ block, main, live, showTime, projectId, runs, result, onError }: {
@@ -247,11 +260,14 @@ function StepsBlock({ block, main, live, showTime, projectId, runs, result, onEr
     const state = block.entries.some(entry => !entry.tool?.done) ? 'running' : block.entries.some(entry => entry.tool?.failed) ? 'failed' : null;
     return <AgentTurnItem at={at} showTime={showTime} kind="tools" state={state}>{group(block.entries)}</AgentTurnItem>;
   }
-  const { shell, files } = answerParts(block.entries);
+  const { shell, files, memory } = answerParts(block.entries), remembered = memory.notes.length + memory.files.length > 0;
   return <>
     {shell.length > 0 && <AgentTurnItem at={at} showTime={showTime} kind="tools">{group(shell)}</AgentTurnItem>}
     {files.length > 0 && <AgentTurnItem at={at} showTime={showTime && !shell.length} kind="message">
       <div className="reading-produced"><FileCards projectId={projectId} files={files} renderMarkdown={text => <Markdown text={text} />} onError={onError} /></div>
+    </AgentTurnItem>}
+    {remembered && <AgentTurnItem at={at} showTime={showTime && !shell.length && !files.length} kind="tools">
+      <MemoryLines {...memory} projectId={projectId} onError={onError} />
     </AgentTurnItem>}
     {result}
   </>;

@@ -308,6 +308,21 @@ test('stages show now, stopped and the end point, a phase entered twice says 第
   assert.equal(fresh.ui.text(fresh.ui.byClass('member-window-counts')[0]), '刚开始');
 });
 
+test('a memory step reads as the note kept, updated or taken back; a step without one reads as before', async t => {
+  const steps = [
+    step('tool', 'learn', { phrase: 'memory_remember', memory: { call: 'remember', key: 'release-flow', summary: '只发 beta', updated: false } }),
+    step('tool', 'learn', { phrase: 'memory_remember', memory: { call: 'remember', key: 'release-flow', summary: '稳定版要主人同意', updated: true } }),
+    step('tool', 'learn', { phrase: 'memory_recall', memory: { call: 'recall', key: 'release-flow' } }),
+    step('tool', 'learn', { phrase: 'web_fetch' })];
+  const win = await open(t, { items: [task('m', 'frontend')], runs: { m: view('m', steps) } });
+  const log = win.ui.text(win.ui.byClass('member-window-log')[0]);
+  for (const line of ['已记住：release-flow — 只发 beta', '已更新记忆：release-flow — 稳定版要主人同意', '取回记忆：release-flow', '用了工具 web_fetch']) assert.ok(log.includes(line), `${line} in ${log}`);
+  assert.doesNotMatch(log, /memory_remember|memory_recall/, 'a memory call is never drawn as a plain tool');
+  const { stepText } = win.windowRules, tr = win.source('shared/i18n.ts').t;
+  assert.deepEqual(steps.map(item => stepText(item, tr)),
+    ['已记住：release-flow — 只发 beta', '已更新记忆：release-flow — 稳定版要主人同意', '取回记忆：release-flow', '用了工具 web_fetch']);
+});
+
 test('the log follows new steps at its end; scrolled up, it counts them on a button instead, and reads again only on a newer revision of its run', async t => {
   const steps = [step('read', 'learn'), step('edit', 'edit', { items: ['a.ts'] })], runs = { a: view('a', steps) };
   const win = await open(t, { items: [task('a', 'frontend')], runs });
@@ -427,7 +442,7 @@ test('the window draws only with theme colours, and the directory no longer uses
     assert.deepEqual(css.declarations.filter(({ value }) => /var\(--accent\)/.test(value)).map(({ property }) => property), [], file);
   }
   const directory = readCss('src/features/agents/team-directory.css');
-  assertRule(directory, '.team-member.is-working .team-member-dot', { background: 'var(--warning)' }, 'a working member’s dot is the warning (yellow) colour');
+  assertRule(directory, '.team-member.is-working .team-member-dot', { background: 'var(--running)' }, 'a working member’s dot is blue, as in the window and the @ list');
   assertRule(directory, '.team-member-main:focus-visible', { outline: '2px solid var(--focus-ring)' }, 'a focused card shows the focus ring');
 });
 
@@ -456,4 +471,52 @@ test('a run that ended without handing back reads 没交回结果 with its last 
   const kept = await open(t, { items: [], runs, runId: 'n' });
   const record = kept.ui.text(kept.ui.byClass('member-window-log')[0]);
   assert.ok(record.startsWith('最终汇报 · 没做完没交回结果') && !record.includes('no-result'), record);
+});
+
+// The owner: a role often hangs; its card should say so in red, and a click should offer to end it, end it and carry on, or wait.
+test('a stuck member has one red dot and its reason on the card and in the window head, and its card opens the stuck dialog with three actions', async t => {
+  const stuck = { since: NOW - 12 * 60_000 - 5_000, reason: 'silent', runId: 's' };
+  const runs = { s: view('s', [step('say', 'learn', { said: '我在等测试跑完' })]) };
+  const win = await open(t, { items: [task('s', 'frontend', { stuck })], runs, seat: null, panel: true });
+  const calls = [], api = globalThis.window.agentrix;
+  let stop = { ok: true, value: {} }, focused = 0;
+  api.stopAgent = (terminalId, callId) => { calls.push(['stop', terminalId, callId]); return Promise.resolve(stop); };
+  api.room.stopAndResume = (projectId, terminalId, runId) => {
+    calls.push(['resume', projectId, terminalId, runId]);
+    return Promise.resolve(stop);
+  };
+  api.waitStuckRole = (projectId, runId) => { calls.push(['wait', projectId, runId]); return Promise.resolve({ ok: true, value: undefined }); };
+  const item = () => win.ui.find(node => node.type === 'li' && String(node.props.title).startsWith('前端'));
+  assert.ok(classes(item()).includes('is-stuck'));
+  assert.equal(win.ui.all().filter(node => classes(node).includes('team-member-dot')).length, 4, 'one dot per card: the Orchestrator and three members');
+  assert.equal(win.ui.text(win.ui.byClass('team-member-preview').find(node => win.ui.text(node).endsWith('Task s'))), '已 12 分钟没有动静 · Task s');
+  const card = () => win.ui.find(node => String(node.props['aria-label'] ?? '').startsWith('前端，'));
+  assert.match(card().props['aria-label'], /卡住了/);
+  const press = async () => { card().props.onClick({ currentTarget: { focus: () => { focused++; } } }); await win.redraw(); };
+  const dialog = () => win.ui.find(node => node.type === 'dialog');
+  const button = word => win.ui.all().find(node => node.type === 'button' && win.ui.text(node) === word);
+  await press();
+  assert.equal(win.events.filter(event => event.type === 'agentrix:member-window').length, 0, 'a stuck card opens the dialog, not the window');
+  const text = win.ui.text(dialog());
+  for (const part of ['前端 卡住了', '卡在Task s', '已 12 分钟没有动静', '卡了多久12 分钟', '最后说的话我在等测试跑完']) assert.ok(text.includes(part), `${part} in ${text}`);
+  assert.deepEqual(['再等等', '结束这次任务', '结束并让它接着做'].map(word => !!button(word)), [true, true, true]);
+
+  button('结束并让它接着做').props.onClick(); await win.redraw();
+  assert.deepEqual(calls.splice(0), [['resume', 'p', 't1', 's']], 'main owns stopping and resuming the exact run');
+  assert.deepEqual([dialog(), focused], [undefined, 1], 'the dialog closes and focus goes back to the card');
+
+  await press(); button('结束这次任务').props.onClick(); await win.redraw();
+  assert.deepEqual(calls.splice(0), [['stop', 't1', 'dispatch:s']], 'ending the task only stops it');
+  await press(); button('再等等').props.onClick(); await win.redraw();
+  assert.deepEqual([calls.splice(0), dialog()], [[['wait', 'p', 's']], undefined], '再等等 asks main to judge it again from now');
+  stop = { ok: false, error: '停不下来' };
+  await press(); button('结束并让它接着做').props.onClick(); await win.redraw();
+  assert.deepEqual([calls.splice(0).map(entry => entry[0]), win.ui.text(win.ui.find(node => node.props.role === 'alert'))], [['resume'], '停不下来'],
+    'a refused stop sends nothing and says why; the dialog stays');
+
+  win.windowRules.openMemberWindow({ projectId: 'p', seat: 'frontend' }); await win.redraw();
+  const head = win.ui.byClass('member-window-head')[0];
+  const dots = win.ui.all(head).filter(node => classes(node).includes('member-window-dot'));
+  assert.deepEqual(dots.map(node => classes(node).includes('is-stuck')), [true], 'the window head has one dot, red');
+  assert.equal(win.ui.text(win.ui.byClass('member-window-status')[0]), '已 12 分钟没有动静');
 });

@@ -1,12 +1,14 @@
-import { File, Folder, X } from '@phosphor-icons/react';
+import { Clock, File, Folder, X } from '@phosphor-icons/react';
 import { mentionHighlights } from './mention-tokens';
 import type { MentionItem, useMentions } from './useMentions';
 import type { RoomMember } from '../../shared/room-types.ts';
+import { MARK_WORDS, memberMark, offlineWords } from '../../shared/member-state.ts';
 import { AgentMark } from './Timeline';
 import { t } from '../../shared/i18n';
 import './room-mentions.css';
 
-// The team (each member marked and named the way it speaks in the conversation, a dot while it runs); a project without a team lists its
+// The team (each member marked and named the way it speaks in the conversation, with the one status mark the member list shows at its mark's
+// corner: src/shared/member-state.ts); a project without a team lists its
 // files instead, with a line while they are searched or when none matches.
 export function MentionPalette({ mentions }: { mentions: ReturnType<typeof useMentions> }) {
   if (!mentions.open) return null;
@@ -21,10 +23,12 @@ function MentionOption({ item, index, mentions }: { item: MentionItem; index: nu
   const option = { id: mentions.optionId(index), role: 'option', 'aria-selected': mentions.selection === index,
     onMouseDown: (event: { preventDefault(): void }) => event.preventDefault(), onClick: () => mentions.complete(item) };
   if (item.kind === 'member') {
-    const { member } = item;
-    return <div {...option} className="reading-command reading-member">
-      <AgentMark agent={member.agent} model={member.model} /><span>{member.name}</span>
-      {member.running.length > 0 && <i className="reading-member-running" role="img" aria-label={t('正在运行')} title={t('正在运行')} />}
+    const { member } = item, mark = memberMark({ awaiting: member.awaiting, stuck: !!member.stuck, working: member.running.length > 0, presence: member.presence });
+    const word = mark === 'offline' && member.presence ? offlineWords(member.presence, t) : t(MARK_WORDS[mark]);
+    return <div {...option} className={`reading-command reading-member is-${mark}`}>
+      <span className="reading-member-mark" role="img" aria-label={word} title={word}><AgentMark agent={member.agent} model={member.model} />
+        {mark === 'offline' ? <Clock className="reading-member-clock" size={9} weight="bold" /> : <i className="reading-member-dot" />}</span>
+      <span>{member.name}</span>
     </div>;
   }
   const { file } = item, matched = new Set(mentionHighlights(file.path, mentions.query)), Icon = file.kind === 'dir' ? Folder : File;

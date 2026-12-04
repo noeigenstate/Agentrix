@@ -1,4 +1,5 @@
 const { canonicalModelId } = require('../cli-adapters/registry.mjs');
+const { createStateReaders, createCooldownObserver, withMemberPresence } = require('./service-availability.cjs');
 const {
   UNREPORTED_MODEL,
   DEFAULT_TIMEOUT_MS,
@@ -55,20 +56,20 @@ function candidateCooldownKeys(agent, model, billingPath) {
   ];
 }
 
-function createCooldownStore(now) {
+function createCooldownStore(now, changed) {
   const entries = new Map();
 
-  function activeFor(agent, model, billingPath) {
+  function activeFor(agent, model, billingPath, confirmedOnly = false) {
     const at = now();
     for (const key of candidateCooldownKeys(agent, model, billingPath)) {
       const entry = entries.get(key);
-      if (entry && entry.until > at) return entry;
+      if (entry && entry.until > at && (!confirmedOnly || entry.presenceEligible)) return entry;
     }
     return null;
   }
 
-  function record({ agent, model, billingPath, reason, resetsAtMs = null }) {
-    if (reason === 'aborted') return null;
+  function record({ agent, model, billingPath, reason, resetsAtMs = null, presenceEligible = true }) {
+    if (reason === 'aborted' || reason === 'unknown') return null;
     const at = now();
     const canonical = safeCanonical(model);
     const key = cooldownKeyFor(agent, canonical, billingPath, reason);
@@ -92,18 +93,22 @@ function createCooldownStore(now) {
       strikes,
       until,
       recordedAt: at,
+      presenceEligible,
     };
     entries.set(key, entry);
+    changed();
     return entry;
   }
 
   function clearSuccess(agent, model, billingPath) {
-    for (const key of candidateCooldownKeys(agent, model, billingPath)) entries.delete(key);
+    if (candidateCooldownKeys(agent, model, billingPath).map(key => entries.delete(key)).some(Boolean)) changed();
   }
 
   function clear(filter = null) {
+    const before = entries.size;
     if (!filter || typeof filter !== 'object' || !Object.keys(filter).length) {
       entries.clear();
+      if (before) changed();
       return;
     }
     const targetModel = filter.model ? safeCanonical(filter.model) : null;
@@ -115,6 +120,7 @@ function createCooldownStore(now) {
       if (reasonSet && !reasonSet.has(entry.reason)) continue;
       entries.delete(key);
     }
+    if (entries.size !== before) changed();
   }
 
   function snapshot() {
@@ -155,13 +161,13 @@ function isQuotaExhausted(quota, { agent, model, now }) {
   if (!quota || typeof quota !== 'object') return null;
   if (quota.exhausted === true) {
     const reset = normalizeTimestampMs(quota.resetsAtMs ?? quota.resetsAt);
-    if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: quota.reason || 'quota_exhausted' };
+    if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: quota.reason || 'quota_exhausted', resetsAt: reset };
     return null;
   }
   if (quota.exhausted === false) return null;
   if (quota.ordinaryUsageAllowed === false || LIMIT_NOTICE_CODES.has(quota.notice?.code)) {
     const reset = normalizeTimestampMs(quota.notice?.resetsAtMs ?? quota.notice?.resetsAt);
-    if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: quota.notice?.code || 'quota_exhausted' };
+    if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: quota.notice?.code || 'quota_exhausted', resetsAt: reset };
   }
   const byId = quota.limitsById;
   if (!byId || typeof byId !== 'object') return null;
@@ -171,7 +177,7 @@ function isQuotaExhausted(quota, { agent, model, now }) {
     for (const slot of [bucket?.primary, bucket?.secondary]) {
       if (!slot || !Number.isFinite(slot.usedPercent) || slot.usedPercent < 100) continue;
       const reset = normalizeTimestampMs(slot.resetsAtMs ?? slot.resetsAt);
-      if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: 'quota_window_exhausted' };
+      if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: 'quota_window_exhausted', resetsAt: reset };
     }
   }
   return null;
@@ -194,6 +200,32 @@ function checkAuthForPath(agent, account, billingPath) {
     return { reason: 'not_logged_in', detail: 'not_logged_in' };
   }
   return null;
+}
+
+const online = Object.freeze({ state: 'online' });
+
+function readPresence(ctx, { projectId, agent, model, billingPath = 'unknown', running, remote, ssh, noLead }) {
+  if (running) return online;
+  const offline = (reason, resetsAt) => ({ state: 'offline', reason, ...(resetsAt != null && { resetsAt }) });
+  if (ssh) return offline('ssh');
+  if (!agent || !model) return offline('no_model');
+  if (remote) return noLead ? offline('no_lead') : online;
+  const { deps, cooldowns, now } = ctx;
+  const spec = { projectId, model, billingPath };
+  const install = checkInstall(deps.getInstallState?.(agent, spec));
+  if (install) return offline(install.detail === 'cli_too_old' ? 'cli_too_old' : install.reason);
+  const catalog = checkCatalog(deps.getModelCatalog?.(agent, spec), model);
+  if (catalog) return offline(catalog.reason);
+  const auth = checkAuthForPath(agent, deps.getAccountState?.(agent, spec), billingPath);
+  if (auth) return offline(auth.reason);
+  const quota = isQuotaExhausted(deps.getQuotaState?.(agent, spec), { agent, model, now: now() });
+  if (quota) return offline(quota.reason, quota.resetsAt);
+  const cooled = cooldowns.activeFor(agent, model, billingPath, true);
+  if (cooled) {
+    const reason = ['not_installed', 'not_logged_in', 'model_unavailable', 'quota_exhausted'].includes(cooled.reason) ? cooled.reason : 'launch_cooldown';
+    return offline(reason, cooled.until);
+  }
+  return noLead ? offline('no_lead') : online;
 }
 
 function emptyUsage(durationMs) {
@@ -319,7 +351,8 @@ async function executeMemoryCall(ctx, { projectId = null, cwd = process.cwd(), p
       const failReason = result.reason || 'launch_failed';
       attempts.push({ index, agent: candidate.agent, model: candidate.model, outcome: 'failed', reason: failReason, detail: result.detail ?? null, durationMs: result.durationMs ?? 0 });
       if (failReason === 'aborted' || signal?.aborted) return skip('aborted', 'failed');
-      ctx.cooldowns.record({ agent: candidate.agent, model: candidate.model, billingPath: check.billingPath, reason: failReason, resetsAtMs: result.resetsAtMs ?? null });
+      ctx.cooldowns.record({ agent: candidate.agent, model: candidate.model, billingPath: check.billingPath,
+        reason: failReason, resetsAtMs: result.resetsAtMs ?? null, presenceEligible: result.presenceEligible });
     }
     return skip(launched ? 'all_failed' : 'all_unavailable', launched ? 'failed' : 'skipped');
   } catch {
@@ -330,7 +363,7 @@ async function executeMemoryCall(ctx, { projectId = null, cwd = process.cwd(), p
 function createServiceRunner(deps = {}) {
   const now = deps.now || Date.now;
   const timers = deps.timers || globalThis;
-  const cooldowns = createCooldownStore(now);
+  const cooldowns = createCooldownStore(now, deps.onAvailabilityChange ?? (() => {}));
   const caller = deps.caller || createHeadlessCaller({ ...deps, now, timers });
   const ctx = {
     deps,
@@ -344,6 +377,12 @@ function createServiceRunner(deps = {}) {
   };
   return {
     runMemoryCall: request => executeMemoryCall(ctx, request),
+    presence: spec => readPresence(ctx, spec),
+    observeRoleLaunch(agent, model, confirmed) {
+      if (!agent || !model) return;
+      if (confirmed) cooldowns.clear({ agent, reason: 'launch_failed' });
+      else cooldowns.record({ agent, model, reason: 'launch_failed' });
+    },
     clearCooldown: filter => cooldowns.clear(filter),
     cooldowns: () => cooldowns.snapshot(),
   };
@@ -357,4 +396,7 @@ module.exports = {
   ESCALATING_COOLDOWN_MS,
   MAX_QUOTA_COOLDOWN_MS,
   UNREPORTED_MODEL,
+  createStateReaders,
+  createCooldownObserver: options => createCooldownObserver({ ...options, isQuotaExhausted }),
+  withMemberPresence,
 };

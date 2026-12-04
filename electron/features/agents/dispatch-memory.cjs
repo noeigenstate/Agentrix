@@ -219,7 +219,7 @@ function briefOwnerRules(reader, files, limit) {
 }
 
 const STALE_PATH_HINT = ' (路径已失效)';
-const EXTRACTION_HEADING = 'Relevant owner notes & project facts';
+const EXTRACTION_HEADING = 'Relevant project facts';
 const DIGEST_KINDS = ['topic_summary', 'module_hotspot', 'issue_cluster'];
 const DIGEST_PRIORITY = { topic_summary: 3, module_hotspot: 2, issue_cluster: 1 };
 const FILTER_ANNOTATIONS = {
@@ -262,21 +262,6 @@ function clipText(text, max) {
   return prefix === text ? text : utf8Prefix(prefix, Math.max(0, max - 3)) + '…';
 }
 
-function selectBriefExtractions(rows, small) {
-  const owner = [], facts = [];
-  const ownerMax = small ? 2 : 3, factMax = small ? 0 : 2;
-  for (const row of rows) {
-    if (!row || typeof row !== 'object') continue;
-    if (row.authority === 'owner_said') {
-      if (owner.length < ownerMax) owner.push(row);
-    } else if (!small && row.category === 'project_fact') {
-      if (facts.length < factMax) facts.push(row);
-    }
-    if (owner.length >= ownerMax && facts.length >= factMax) break;
-  }
-  return [...owner, ...facts];
-}
-
 function formatBriefExtraction(item, maxBytes) {
   const flat = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   const summary = flat(item.summary), quote = flat(item.verbatim_quote);
@@ -302,18 +287,18 @@ function formatBriefExtraction(item, maxBytes) {
 }
 
 function briefExtractions(reader, { seat, files, brief, small }, limit) {
-  if (typeof reader?.listRelevantExtractions !== 'function') return '';
-  const sectionLimit = Math.min(small ? 320 : 700, limit);
+  if (small || typeof reader?.listRelevantExtractions !== 'function') return '';
+  const sectionLimit = Math.min(700, limit);
   const bodyLimit = sectionLimit - Buffer.byteLength('## ' + EXTRACTION_HEADING + '\n');
   if (bodyLimit < 24) return '';
   const rows = reader.listRelevantExtractions({
-    seat, files, brief, limit: small ? 2 : 12, ...(small ? { authority: 'owner_said' } : {}),
+    seat, files, brief, limit: 2, categories: ['project_fact'],
   });
   if (!Array.isArray(rows) || !rows.length) return '';
-  const picked = selectBriefExtractions(rows, small);
+  const picked = rows.filter(row => row?.category === 'project_fact').slice(0, 2);
   if (!picked.length) return '';
   const perLine = Math.min(
-    small ? 220 : 240,
+    240,
     Math.max(72, Math.floor((bodyLimit - (picked.length - 1)) / picked.length)),
     bodyLimit,
   );

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn, execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { run } = require('../integration/dispatch.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
@@ -32,12 +33,14 @@ test('an accepted unread Codex steer resumes the same thread once before helper 
   fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, controlCapability: 'offline-capability', sessionKey: 'offline-key', projectId: 'p', pipeName: 'offline-absent-events' }));
   const started = Promise.withResolvers(), peers = [];
   let stdout = '', finished = false;
+  const activity = [];
   const diagnostics = () => [stdout, ...memoryErrors, ...peers.map(({ child, stdout, stderr }) =>
     `Fake Codex pid=${child.pid} exit=${child.exitCode} signal=${child.signalCode}\nstdout:\n${stdout}\nstderr:\n${stderr}`)].join('\n');
   const result = run(['codex', '--role', 'review', '--title', 'Unread correction', '--model', 'synthetic-model', '--effort', 'high',
     '--cwd', root, '--brief', brief, '--out', out], { env: { PATH: '', HOME: work, USERPROFILE: work, CODEX_HOME: work,
     AGENTRIX_BOOTSTRAP: bootstrap, SYNTHETIC_CODEX_MODE: 'unread-worker', SYNTHETIC_CODEX_LOG: log },
     stdout: { write: value => { stdout += value; } },
+    detached: { id: randomUUID(), admitted() {}, activity: evidence => activity.push(evidence) },
     onEvent: event => { if (event.type === 'dispatch.started') started.resolve(event.id); },
     resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server.cjs'), ...args] }),
     launch(file, args, options) {
@@ -66,4 +69,7 @@ test('an accepted unread Codex steer resumes the same thread once before helper 
   const recorded = (await api.receipts('p', target.callId)).find(value => value.id === receipt.id);
   assert.ok(recorded, `Missing durable receipt ${receipt.id}\n${diagnostics()}`);
   assert.equal(recorded.status, 'consumed', diagnostics());
+  assert.ok(activity.some(event => event.confirmedAt && event.lastMessageAt && event.commandRunning === false), diagnostics());
+  assert.ok(activity.some(event => event.turnEndedAt), diagnostics());
+  assert.ok(activity.some(event => event.processExitedAt), diagnostics());
 });

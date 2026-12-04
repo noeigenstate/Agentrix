@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   createServiceRunner,
+  withMemberPresence,
   COOLDOWN_MS,
   ESCALATING_COOLDOWN_MS,
   MAX_QUOTA_COOLDOWN_MS,
@@ -563,4 +564,56 @@ test('headless helper derives dual billing, quota groups, aliases and transport 
   assert.equal(claudeSpec.billingPath, 'api');
   assert.ok(claudeSpec.cliArgs.includes('--bare'));
   assert.ok(claudeSpec.cliArgs.includes('--no-session-persistence'));
+});
+test('member presence uses local facts, shared cooldown recovery and an active run wins', async () => {
+  const agent = 'codex', model = 'gpt-5.6', now = 1_700_000_000_000;
+  let install, catalog, account, quota, calls = 0;
+  const runner = createServiceRunner({ now: () => now, getInstallState: () => install, getModelCatalog: () => catalog,
+    getAccountState: () => account, getQuotaState: () => quota, getMemorySeat: () => ({ chain: [{ agent, model }] }),
+    caller: { async call() { calls++; return { ok: false, reason: 'launch_failed' }; } } });
+  const check = options => runner.presence({ agent, model, ...options });
+  assert.deepEqual(check(), { state: 'online' });
+  assert.equal(check({ model: null }).reason, 'no_model');
+  assert.equal(check({ ssh: true }).reason, 'ssh');
+  assert.equal(check({ noLead: true }).reason, 'no_lead');
+  install = { installed: false }; assert.equal(check().reason, 'not_installed');
+  install = { installed: true, tooOld: true }; assert.equal(check().reason, 'cli_too_old');
+  install = null;
+  catalog = { models: [], refreshedAt: now }; assert.equal(check().reason, 'model_unavailable');
+  catalog = null; account = { loggedIn: false }; assert.equal(check().reason, 'not_logged_in');
+  account = null; quota = { exhausted: true, resetsAtMs: now + 5000 };
+  assert.deepEqual(check(), { state: 'offline', reason: 'quota_exhausted', resetsAt: now + 5000 });
+  assert.deepEqual(check({ running: true, ssh: true }), { state: 'online' });
+  quota = null;
+  assert.equal(calls, 0);
+  await runner.runMemoryCall({ projectId: 'p', prompt: 'fixture' });
+  assert.equal(check().reason, 'launch_cooldown');
+  runner.clearCooldown({ agent });
+  assert.deepEqual(check(), { state: 'online' });
+  assert.equal(calls, 1);
+  runner.observeRoleLaunch(agent, model, false);
+  assert.equal(check().reason, 'launch_cooldown');
+  runner.observeRoleLaunch(agent, model, true);
+  assert.deepEqual(check(), { state: 'online' });
+  const roles = [{ id: 'lead' }, { id: 'worker' }], seats = { lead: { model }, worker: { model } };
+  const info = { lead: 'lead', roles, currentRoles: roles, effective: seats, current: seats };
+  const sessions = new Map([['pane', { projectId: 'p', terminalId: 'pane', cliActive: true,
+    calls: { calls: new Map([['run', { dispatch: true, seat: 'worker' }]]) } }]]);
+  const decorated = withMemberPresence(info, { id: 'p', kind: 'ssh' }, 'pane', sessions, runner.presence);
+  for (const list of [decorated.roles, decorated.currentRoles]) assert.deepEqual(list.map(role => role.presence.state), ['online', 'online']);
+});
+
+test('unverified agy end and error words alone do not mark a role offline', async () => {
+  const [codex, agy, claude] = DEFAULT_CHAIN;
+  const { runner } = makeRunner({ chain: [agy, codex, claude], providers: {
+    agy: createFakeRuntimeProvider({ text: 'OK', turnCompleted: { status: 'unknown', terminalReason: 'end_turn' } }),
+    codex: createFakeRuntimeProvider({ onStart: () => { throw new Error('please sign in'); } }),
+    claude: createFakeRuntimeProvider({ text: 'confirmed', observedModel: claude.model }),
+  } });
+  const result = await runner.runMemoryCall({ projectId: 'p1', prompt: 'extract facts' });
+  assert.equal(result.text, 'confirmed');
+  assert.deepEqual(result.receipt.attempts.map(attempt => attempt.reason), ['unknown', 'not_logged_in', null]);
+  assert.deepEqual(runner.cooldowns().map(entry => entry.agent), ['codex']);
+  assert.equal(runner.presence(agy).state, 'online');
+  assert.equal(runner.presence(codex).state, 'online');
 });

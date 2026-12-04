@@ -1,6 +1,8 @@
 const { TASK_KINDS } = require('../dashboard/records-routing.cjs');
 const { workerOf } = require('../cli-adapters/workers.cjs');
+const { scrubText } = require('../../shared/privacy-scrub.cjs');
 const { createHash, createHmac, timingSafeEqual } = require('node:crypto');
+const { homedir, userInfo } = require('node:os');
 const path = require('node:path');
 const uuid = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
 const REFUSAL_LIMIT = 20, STEP_LIMIT = 50, STEP_ITEMS_LIMIT = 20, STEP_COUNT_LIMIT = 50;
@@ -196,8 +198,26 @@ const validChecks = value => object(value) && Object.keys(value).sort().join() =
   && Object.values(value).every(count => Number.isSafeInteger(count) && count >= 0);
 const validStepCheck = value => object(value) && Object.keys(value).length === 3 && stepText(value.key, 240)
   && nullableCount(value.passed) && nullableCount(value.failed);
+
+const stepPrivacy = (() => {
+  try { const user = userInfo(); return { homes: [user.homedir], users: [user.username] }; }
+  catch { return { homes: [homedir()] }; }
+})();
+const safeMemoryLine = (value, limit) => line(value, limit * 2) && [...value].length <= limit && value.trim() !== ''
+  && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value) && scrubText(value, stepPrivacy).text === value;
+function validStepMemory(step) {
+  const value = step.memory;
+  if (step.act !== 'tool' || !object(value)) return false;
+  const keys = Object.keys(value).length;
+  if (value.call === 'recall') return keys === 2 && safeMemoryLine(value.key, 80);
+  return value.call === 'remember' && keys === 4 && typeof value.updated === 'boolean'
+    && safeMemoryLine(value.key, 80) && safeMemoryLine(value.summary, 240);
+}
+
 function validStep(step) {
-  if (!object(step) || Object.keys(step).length !== 13 || !line(step.id, 200) || !number(step.at)) return false;
+  if (!object(step) || !line(step.id, 200) || !number(step.at)) return false;
+  const memory = Object.hasOwn(step, 'memory');
+  if (Object.keys(step).length !== (memory ? 14 : 13) || memory && !validStepMemory(step)) return false;
   if (!Object.hasOwn(STEP_PHASE, step.act) || step.phase !== STEP_PHASE[step.act]) return false;
   const statuses = step.act === 'run' || step.act === 'check' ? ['running', 'ok', 'failed', 'done'] : ['running', 'done', 'failed'];
   if (!statuses.includes(step.status)) return false;
@@ -224,6 +244,7 @@ const END_STAND_IN = Object.freeze({ reason: 'error', model: 'unreported', effor
 // cannot be admitted at all. The signature is checked before this and stays strict.
 function admitDispatch(event) {
   if (validDispatch(event)) return { event, dropped: [] };
+  if (event?.type === 'dispatch-steps') return admitStepBatch(event);
   const optional = OPTIONAL_FIELDS[event?.type];
   if (!optional) return null;
   const standIn = event.type === 'dispatch-end' ? { ...END_STAND_IN, endedAt: Date.now() } : {};
@@ -238,6 +259,19 @@ function admitDispatch(event) {
   return { event: admitted, dropped };
 }
 
+function admitStepBatch(event) {
+  if (!envelope(event) || !Array.isArray(event.steps) || event.steps.length > STEP_LIMIT) return null;
+  const dropped = [];
+  const steps = event.steps.map((step, index) => {
+    if (!object(step) || !Object.hasOwn(step, 'memory') || validStepMemory(step)) return step;
+    const { memory, ...bare } = step;
+    dropped.push(`steps.${index}.memory`);
+    return bare;
+  });
+  const admitted = { ...event, steps };
+  return dropped.length && validDispatch(admitted) ? { event: admitted, dropped } : null;
+}
+
 // calls: the session's called models (AgentCalls), present whether or not an agent runs in that terminal.
 // observe: handles a Codex call's account report (dispatch-account) or a running call's steps (dispatch-steps).
 function acceptDispatch(session, event, calls, observe, admissionKey = session?.sessionKey) {
@@ -247,9 +281,10 @@ function acceptDispatch(session, event, calls, observe, admissionKey = session?.
     return !!payload && (observe?.(payload) || false);
   }
   if (event.type === 'dispatch-steps') {
-    if (!validDispatch(event)) return false;
+    const admitted = admitDispatch(event);
+    if (!admitted) return false;
     const call = calls?.byId(`dispatch:${event.id}`);
-    return !!call?.dispatch && !call.done && (observe?.(event.steps, call, event) || false);
+    return !!call?.dispatch && !call.done && (observe?.(admitted.event.steps, call, admitted.event) || false);
   }
   if (!validDispatch(event)) return false;
   const agent = isDispatchAgent(session.agent) ? session.agent : null;

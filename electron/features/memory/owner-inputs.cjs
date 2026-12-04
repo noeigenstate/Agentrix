@@ -1,7 +1,8 @@
 const {
   countPendingRuleCandidates, formatTopicConclusion, handoffCommitments, handoffFailedChecks, handoffOpenBugs,
-  handoffOwnerExtractions, listActiveDigests,
+  listActiveDigests,
 } = require('./query.cjs');
+const { catalog, catalogSection } = require('./keyed.cjs');
 
 const ROUND_LIMIT = 12;
 const boardStatus = ['planned', 'queued', 'running', 'waiting', 'blocked', 'changes_requested', 'handed_back', 'verified', 'accepted'];
@@ -57,7 +58,7 @@ function readLeadProjectContext(db, reader, { folderLabel = '' } = {}) {
     .all(JSON.stringify(board.tasks.map(task => task.id))).map(row => [row.id, row.title]));
   const { bugs, total: bugTotal } = handoffOpenBugs(db);
   const { checks, total: checkTotal } = handoffFailedChecks(db);
-  const { lines: ownerDecisions, total: ownerDecisionTotal } = handoffOwnerExtractions(db);
+  const directory = catalogSection(catalog(db));
   const { lines: commitments, total: commitmentTotal } = handoffCommitments(db);
   const topics = listActiveDigests(db, { kinds: ['topic_summary'], limit: 12 });
   const pendingCandidates = countPendingRuleCandidates(db);
@@ -65,8 +66,7 @@ function readLeadProjectContext(db, reader, { folderLabel = '' } = {}) {
   const taskTotal = Object.values(board.counts).reduce((sum, count) => sum + count, 0) + (board.omitted_annotated ?? 0);
   const sections = [
     handoffSection('Owner rules', rules.slice(0, 50).map(rule => `- ${rule.title}: ${rule.body}\n`), rules.length, 3 * 1024, 1200),
-    ...(ownerDecisions.length
-      ? [handoffSection('Owner decisions & requirements (extracted)', ownerDecisions.map(line => line + '\n'), ownerDecisionTotal, 2560, 260)] : []),
+    ...(directory ? [directory] : []),
     ...(commitments.length
       ? [handoffSection('Open commitments', commitments.map(line => line + '\n'), commitmentTotal, 1024, 260)] : []),
     ...(pendingCandidates > 0

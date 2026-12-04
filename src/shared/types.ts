@@ -2,6 +2,8 @@ import type { ThemeId } from './themes';
 import type { CodexPermissions } from './codex-permissions.ts';
 import type { AgyPermissions } from './agy-permissions.ts';
 import type { RoleCall } from './role-steps';
+import type { MemoryNote } from './memory-steps';
+import type { MemberPresence, MemberStuck } from './member-state.ts';
 import type { RoomHistoryApi } from './room-types';
 import type { Phase, RunProgress, RunResult, RunStep } from '../../electron/features/run-steps/run-steps.mjs';
 import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
@@ -54,6 +56,8 @@ export type AgentCall = {
     startedAt: number | null; endedAt: number | null; viewable: boolean; hidden: boolean;
   notice?: 'unconfirmed'; resumed?: boolean; controlFailure?: string;
   seat?: SeatId; specialty?: string; seatSource?: 'declared' | 'inferred'; seatName?: string; offTeam?: true; worktree?: string;
+  // A run main judged stuck (src/shared/member-state.ts); absent while it runs normally.
+  stuck?: MemberStuck;
   expected: { model: string; effort: string; fast: FastMode } | null;
   // Availability of the call's artifacts. Main owns their paths.
   brief?: boolean; log?: boolean;
@@ -187,8 +191,9 @@ export type GitHistory = { commits: GitCommit[]; nextOffset: number | null };
 // One step an agent took (a tool call). The card shows the brief form; a review card reads the whole list for its checks.
 type AgentActionKind = 'edit' | 'command' | 'read' | 'search' | 'web' | 'skill' | 'mcp' | 'agent' | 'other';
 // role: a conductor role or project record call and the arguments it named, where its source gave them (src/shared/role-steps.ts).
+// memory: a project memory call and the note it named, where its source gave them (src/shared/memory-steps.ts).
 export type AgentActionBrief = { kind: AgentActionKind; tool: string; target: string; detail: string; done: boolean; failed?: boolean; output?: string;
-  phrase?: string; object?: string; written?: string[]; role?: RoleCall };
+  phrase?: string; object?: string; written?: string[]; role?: RoleCall; memory?: MemoryNote };
 export type MainAgentTurn = { state: Project['codexActivity']; updatedAt: number | null; background: { text: string; summary: string; count: number; at: number } | null };
 // state: delivered — the CLI has it and reads it at its next pause; queued — Agentrix still holds it, so it goes when the turn ends.
 export type PendingPrompt = { id: string; text: string; summary: string; state: 'queued' | 'delivered' | 'working'; at: number };
@@ -276,6 +281,8 @@ export type TeamRole = SeatRole & {
   defaultEnabled?: boolean; defaultFresh?: boolean; inherits?: SeatId; defaultSeat?: Seat; definition?: RoleDefinition;
   // A role Agentrix no longer ships, kept for a project that still uses it: the shipped role that took its work over.
   deprecated?: { replacement: SeatId };
+  // Whether the member can take work now (src/shared/member-state.ts); absent means online.
+  presence?: MemberPresence;
 };
 // duty and outputs are the pre-definition text, still read from older files.
 export type RoleConfig = Partial<Seat> & {
@@ -582,6 +589,8 @@ type Bridge = {
   callFile(terminalId: string, callId: string, kind: 'brief' | 'log'): Promise<CallFileResult>;
   interveneAgent(terminalId: string, callId: string, text: string): Promise<Result<AgentIntervention>>;
   stopAgent(terminalId: string, callId: string): Promise<Result<AgentIntervention>>;
+  // Reserved for main: the owner chose 再等等 on a stuck run, so main starts judging it again from now. Absent until main provides it.
+  waitStuckRole?(projectId: string, runId: string): Promise<Result<void>>;
   attachWorkerTerminal(terminalId: string, callId: string): Promise<Result<WorkerTerminalSnapshot | null>>;
   onWorkerTerminalData(callback: (packet: WorkerTerminalPacket) => void): () => void;
   onWorkerScreen(callback: (packet: WorkerScreenPacket) => void): () => void;

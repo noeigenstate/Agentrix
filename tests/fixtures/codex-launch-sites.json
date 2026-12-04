@@ -572,6 +572,10 @@
     "id": "electron/features/memory/ipc.cjs:a1a77fa0ec4cc6bb69f5242c"
   },
   {
+    "text": "update.run(extractedKey(row.title, row.id), row.id)",
+    "id": "electron/features/memory/keyed-schema.cjs:d73f90c0ea5d4537542b158f"
+  },
+  {
     "text": "db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')\n    .run(cleanupKey, value, Date.now())",
     "id": "electron/features/memory/legacy-cleanup.cjs:b9993c30df5be968c1e965a8"
   },

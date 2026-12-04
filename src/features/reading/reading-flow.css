@@ -132,6 +132,14 @@
 .reading-tools-tree li.reading-tool-agent > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-tools-tree li.is-failed { padding: 6px 10px; border-radius: 12px; background: var(--bg-app); }
 .reading-tools-tree li.is-failed > code { font-weight: 600; }
+/* The memory the steps kept or took back: one tool pill per note, its whole text and the owner's words under it once opened. */
+.reading-memory { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; }
+.reading-memory > .reading-tools.is-open { align-self: stretch; }
+.reading-tools-head.is-static { cursor: default; }
+.reading-tools-head.is-static:hover { background: var(--flow-card); }
+.reading-memory-note { padding: 2px 16px 12px 38px; font-size: calc(13px * var(--reading-text)); color: var(--flow-ink); overflow-wrap: anywhere; }
+.reading-memory-note blockquote { margin: 8px 0 0; padding: 6px 12px; border-left: 2px solid var(--flow-line); color: var(--flow-muted); white-space: pre-wrap; }
+.reading-memory-note blockquote small { display: block; margin-bottom: 2px; color: var(--flow-faint); }
 /* What the steps wrote (cards, a picture being drawn) sits under the pill or inside the opened card. */
 .reading-tools > :is(.file-cards, .reading-generating) { margin-left: 0; }
 .reading-tools.is-open > :is(.file-cards, .reading-generating) { margin: 0 12px 12px; }

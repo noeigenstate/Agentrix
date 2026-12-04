@@ -9,7 +9,7 @@ const { parseDelivery, withoutDelivery } = require('../src/features/home/deliver
 
 const stubs = {
   './Markdown': { Markdown: ({ text }) => React.createElement('p', { className: 'md' }, text) },
-  './FileCards': { FileCards: () => null, previewable: () => false },
+  './FileCards': { FileCards: () => null, previewable: () => false }, './MemoryLine': { MemoryLines: () => null },
   './action-text': { stepVerb: step => step.kind },
   './PathText': { PathText: ({ text }) => text }, './useReadingPaths': { useReadingPaths: () => ({ ref: { current: null } }) },
   './reading-paths': { pathTooltip: () => '', markReadingPaths() {} },

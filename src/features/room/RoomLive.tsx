@@ -88,12 +88,17 @@ function Question({ item, name, projectId, onError }: { item: RunItem; name: str
   </div>;
 }
 
+// The checks a role handed back: the passed ones green and, only when there are any, the failed ones red.
+function Checks({ passed, failed }: { passed: number; failed: number }) {
+  return <span className="room-checks"><span className="room-checks-passed">{t('检查通过 {passed}', { passed })}</span>
+    {failed > 0 && <>{t('、')}<span className="room-checks-failed">{t('失败 {failed}', { failed })}</span></>}</span>;
+}
+
 // The quiet line under a role's message: the counts it handed back and how long the run took.
 function Facts({ item }: { item: RunItem }) {
   const back = item.handback?.block, dispatch = item.dispatch, facts: ReactNode[] = [];
   if (back) {
-    facts.push(t('改动 {files} 个文件', { files: back.changedFiles }),
-      <span className={back.checks.failed ? 'has-failed' : undefined}>{t('检查通过 {passed} 失败 {failed}', back.checks)}</span>);
+    facts.push(t('改动 {files} 个文件', { files: back.changedFiles }), <Checks {...back.checks} />);
     if (back.needsDecision > 0) facts.push(t('{count} 件事待总指挥决定', { count: back.needsDecision }));
   }
   if (dispatch?.endedAt != null && Number.isFinite(dispatch.startedAt)) facts.push(t('用时 {span}', { span: elapsedClock(dispatch.endedAt - dispatch.startedAt) }));

@@ -6,9 +6,10 @@ const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
 const modelObserved = model => typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
 // A synthetic process-loss end (reason 'killed' with an unexpected-exit detail and no proved stop source) is a failure, not a stop.
 const isStoppedFailure = failure => failure?.reason === 'killed' && (!failure.detail || !!failure.stoppedBy);
+const settledState = end => isStoppedFailure(end) ? 'stopped' : end.exitCode || end.reason && end.reason !== 'exit' ? 'failed' : 'done';
 
-function teamFor(room, routing) {
-  const info = routing?.seatsInfo(room.project.id, room.terminalId), session = room.session;
+function teamFor(room, routing, memberPresence = info => info) {
+  const info = memberPresence(routing?.seatsInfo(room.project.id, room.terminalId), room.project.id, room.terminalId), session = room.session;
   const leadSeat = info?.lead ?? 'orchestrator';
   const configured = info?.roles?.filter(role => role.enabled) ?? [];
   const seats = info?.current ?? info?.effective;
@@ -16,7 +17,8 @@ function teamFor(room, routing) {
     const lead = role.id === leadSeat;
     const model = (lead && room.lead?.model) || seats?.[role.id]?.model || null;
     const agent = (lead && (session?.agent ?? room.lead?.agent)) || (model && agentOfModel(model));
-    return agent ? [{ id: role.id, name: role.name, model, agent }] : [];
+    const presence = info?.currentRoles?.find(row => row.id === role.id)?.presence ?? role.presence;
+    return agent ? [{ id: role.id, name: role.name, model, agent, presence }] : [];
   });
   if (!roles.some(role => role.id === leadSeat) && room.lead?.agent) {
     roles.unshift({ id: leadSeat, name: room.lead.seatName || '总指挥', model: room.lead.model, agent: room.lead.agent });
@@ -32,7 +34,8 @@ function callRun(room, call, binding = {}) {
   return { id: call.key, seat, title: call.title, startedAt: call.startedAt, endedAt: call.finishedAt ?? null,
     ...(taskId ? { taskId } : {}),
     state: call.done ? isStoppedFailure(call.failure) ? 'stopped' : call.failure ? 'failed' : 'done'
-      : call.awaiting ? 'waiting' : call.starting ? 'starting' : 'running',
+      : call.starting || call.unconfirmed ? 'starting' : call.awaiting ? 'waiting' : 'running',
+    ...(call.stuck && !call.done && { stuck: call.stuck }), ...(call.awaiting && !call.done && { awaiting: true }),
     readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
     agent: call.sourceAgent, cwd: call.cwd, session: call.sessionId ?? null, segmentId: binding.segmentId ?? room.segmentId,
     speaker: { kind: 'agent', role: 'role', seatId: seat, seatName: call.seatName ?? room.roles?.find(role => role.id === seat)?.name ?? null,
@@ -52,21 +55,43 @@ function ownerRunBinding(session, id) {
 
 function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
   const trusted = new Map(registered.map(run => [run.id, run]));
+  for (const run of ownerRuns.values()) {
+    if (run.terminalId === room.terminalId && run.segmentId === room.segmentId && !trusted.has(run.id)) trusted.set(run.id, run);
+  }
+  const savedById = new Map(savedRuns.map(run => [run.id, run]));
   const runs = new Map(records.map(run => [run.id, run]));
   const since = room.session?.roomStartedAt ?? room.session?.activitySince ?? 0;
   for (const call of room.session?.calls?.calls?.values() ?? []) {
     if (!call.dispatch || !trusted.has(call.key) && !runs.has(call.key) && !ownerRuns.has(call.key) && call.startedAt < since) continue;
     runs.set(call.key, callRun(room, call, trusted.get(call.key) ?? ownerRuns.get(call.key) ?? runs.get(call.key)));
   }
-  for (const run of registered) {
-    if (runs.has(run.id)) continue;
-    const saved = savedRuns.find(item => item.id === run.id);
-    const state = run.end || saved?.endedAt
-      ? saved?.reason === 'killed' ? 'stopped' : saved?.exitCode || saved?.reason && saved.reason !== 'exit' ? 'failed' : 'done'
-      : run.ownerWait ? 'waiting' : 'running';
-    runs.set(run.id, { ...run, ...saved, seat: run.seat, startedAt: saved?.startedAt ?? run.startedAt ?? run.calledAt, state, session: saved?.session ?? null });
+  for (const run of trusted.values()) {
+    const projection = runs.get(run.id), saved = savedById.get(run.id);
+    const end = saved?.endedAt ? saved : run.end ? run : null;
+    const state = end
+      ? settledState(end)
+      : projection?.state ?? (run.confirmedAt || run.startedAt ? run.ownerWait ? 'waiting' : 'running' : 'starting');
+    runs.set(run.id, { ...run, ...projection, ...saved, seat: run.seat, startedAt: saved?.startedAt ?? projection?.startedAt ?? run.startedAt ?? run.calledAt,
+      state, endedAt: end?.endedAt ?? end?.observedEndAt ?? projection?.endedAt ?? null, session: saved?.session ?? projection?.session ?? null });
   }
   return [...runs.values()];
+}
+
+async function reconcileRoster(runs, { readRun }) {
+  return Promise.all(runs.map(async run => {
+    const active = ['starting', 'running', 'waiting'].includes(run.state);
+    if (!run.cwd || !active && run.session) return run;
+    const receipt = await readRun(run);
+    if (!receipt) return run;
+    const session = receipt.started?.session ?? run.session;
+    if (!active) return { ...run, session };
+    if (receipt.ended || receipt.settled) {
+      return { ...run, session, stuck: undefined, awaiting: undefined, endedAt: receipt.endedAt ?? receipt.ended?.at ?? null,
+        state: settledState(receipt.ended ?? { exitCode: receipt.exitCode }) };
+    }
+    const state = run.state === 'starting' ? 'starting' : receipt.ownerWait ? 'waiting' : receipt.started ? 'running' : run.state;
+    return { ...run, state, session, ...(receipt.ownerWait && { awaiting: true }) };
+  }));
 }
 
 function handback(result, event) {
@@ -83,4 +108,4 @@ function handback(result, event) {
     needsDecision: decisions?.length ?? (event?.needsDecision || run?.answer_source === 'legacy-heading' ? 1 : 0) };
 }
 
-module.exports = { teamFor, callRun, registeredRuns, rosterRuns, handback, ownerRunBinding };
+module.exports = { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding };

@@ -991,7 +991,7 @@ test('dispatchMemoryContext produces byte-for-byte identical output when consoli
   assert.equal(emptySmall, absentSmall);
 });
 
-test('dispatchMemoryContext renders Relevant owner notes & project facts with item/byte caps, trims it first under tight budgets, and stays identical when absent or empty', t => {
+test('dispatchMemoryContext keeps relevant project facts within budget and leaves owner decisions to the keyed catalog', t => {
   const { dispatchMemoryContext } = require('../electron/features/agents/dispatch-memory.cjs');
   const f = fixture(t), memory = f.connect();
   memory.writer.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:ext' },
@@ -1033,42 +1033,33 @@ test('dispatchMemoryContext renders Relevant owner notes & project facts with it
       ...memory.reader,
       listRelevantExtractions(args) {
         calls.push(args);
-        return args.authority ? sample.filter(item => item.authority === args.authority) : sample;
+        return sample.filter(item => args.categories.includes(item.category));
       },
     },
   };
 
   const normalCard = dispatchMemoryContext(withExtractions, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend', small: false }, brief, () => {}, null);
   assert.ok(Buffer.byteLength(normalCard) <= 4096);
-  const normalSection = normalCard.split('\n\n').find(part => part.startsWith('## Relevant owner notes & project facts\n'));
+  const normalSection = normalCard.split('\n\n').find(part => part.startsWith('## Relevant project facts\n'));
   assert.ok(normalSection);
   assert.ok(Buffer.byteLength(normalSection) <= 700);
   const normalLines = normalSection.split('\n').slice(1);
-  assert.equal(normalLines.length, 5);
-  assert.equal(normalLines.filter(line => line.startsWith('- [Owner] ')).length, 3);
+  assert.equal(normalLines.length, 2);
   assert.equal(normalLines.filter(line => line.startsWith('- [Fact] ')).length, 2);
-  assert.match(normalSection, /Use numbers before\/after.*改完必须用数字对比前后/);
   assert.match(normalSection, /SQLite WAL lock retries.*SQLite busy switches to spool/);
-  assert.doesNotMatch(normalSection, /Fourth owner note|Third fact|Open commitment/);
-  assert.ok(normalCard.indexOf('## Owner rules\n') < normalCard.indexOf('## Relevant owner notes & project facts\n'));
+  assert.doesNotMatch(normalSection, /Use numbers before|Third fact|Open commitment/);
+  assert.ok(normalCard.indexOf('## Owner rules\n') < normalCard.indexOf('## Relevant project facts\n'));
 
   const smallCard = dispatchMemoryContext(withExtractions, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend', small: true }, brief, () => {}, null);
   assert.ok(Buffer.byteLength(smallCard) <= 1536);
-  assert.equal(calls.at(-1).authority, 'owner_said');
-  const smallSection = smallCard.split('\n\n').find(part => part.startsWith('## Relevant owner notes & project facts\n'));
-  assert.ok(smallSection);
-  assert.ok(Buffer.byteLength(smallSection) <= 320);
-  const smallLines = smallSection.split('\n').slice(1);
-  assert.equal(smallLines.length, 2);
-  assert.ok(smallLines.every(line => line.startsWith('- [Owner] ')));
-  assert.doesNotMatch(smallSection, /Keep JSONL|SQLite WAL/);
+  assert.deepEqual(calls.at(-1).categories, ['project_fact']);
+  assert.equal(smallCard, baseSmall);
 
-  // Tight budget: Relevant owner notes & project facts is trimmed first without crowding out Your task or Owner rules.
   const tightRoleCard = 'R'.repeat(1536 - Buffer.byteLength(baseSmall) - 10);
   const tightCard = dispatchMemoryContext(withExtractions, run.run_id, run.task_id,
     { allow: ['src/protected.js'], seat: 'backend', small: true, roleCard: tightRoleCard }, brief, () => {}, null);
   assert.ok(Buffer.byteLength(tightCard) + Buffer.byteLength(tightRoleCard) <= 1536);
   assert.match(tightCard, /## Your task\n/);
   assert.match(tightCard, /## Owner rules\n[\s\S]*Never drop formal owner rules/);
-  assert.equal(tightCard.includes('## Relevant owner notes & project facts'), false);
+  assert.equal(tightCard.includes('## Relevant project facts'), false);
 });

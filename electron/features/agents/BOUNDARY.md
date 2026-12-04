@@ -14,6 +14,7 @@ Reader and source-test counts are covered by `tests/self-format-guard.test.cjs`.
 - `src/features/agents/action-text.ts`
 - `src/features/agents/subagent-splits.ts`
 - `electron/features/agents/agent-calls.cjs`
+- `electron/features/agents/member-stuck.cjs` (timed run status from provider and receipt evidence)
 - `electron/features/agents/call-seat.cjs`
 - `electron/features/agents/background-tasks.cjs`
 - `electron/features/agents/agent-usage.cjs`

@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('agentrix', {
     history: (projectId, terminalId, cursor, limit) => ipcRenderer.invoke('room:history', projectId, terminalId, cursor, limit),
     members: (projectId, terminalId) => ipcRenderer.invoke('room:members', projectId, terminalId),
     send: (projectId, terminalId, input) => ipcRenderer.invoke('room:send', projectId, terminalId, input),
+    stopAndResume: (projectId, terminalId, runId) => ipcRenderer.invoke('room:stop-and-resume', projectId, terminalId, runId),
     entries: (projectId, terminalId) => ipcRenderer.invoke('room:entries', projectId, terminalId),
     onEntries: callback => listen('room:entries', callback),
   },
@@ -167,6 +168,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   onRunSteps: callback => listen('run-steps:changed', callback),
   interveneAgent: (terminalId, callId, text) => ipcRenderer.invoke('agents:intervene', terminalId, callId, text),
   stopAgent: (terminalId, callId) => ipcRenderer.invoke('agents:stop', terminalId, callId),
+  waitStuckRole: (projectId, runId) => ipcRenderer.invoke('agents:wait-stuck-role', projectId, runId),
   // A dispatched worker's hidden terminal (worker-terminals): its keys reach it only while it waits for the owner.
   attachWorkerTerminal: (terminalId, callId) => ipcRenderer.invoke('worker-terminal:attach', terminalId, callId),
   onWorkerTerminalData: callback => listen('worker-terminal:data', callback),

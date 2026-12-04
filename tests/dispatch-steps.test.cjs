@@ -8,7 +8,7 @@ const { randomUUID } = require('node:crypto');
 const { createEventServer } = require('../electron/events.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
-const { acceptDispatch, validDispatch } = require('../electron/features/agents/dispatch-events.cjs');
+const { acceptDispatch, admitDispatch, validDispatch } = require('../electron/features/agents/dispatch-events.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createNormalizer } = require('../electron/features/claude-sdk/normalize.cjs');
@@ -262,6 +262,26 @@ test('malformed, forged, oversized and late dispatch-steps frames are rejected',
   calls.dispatch({ type: 'dispatch-end', id, model: 'm', effort: 'high', fast: false, exitCode: 0, reason: 'exit', outputTokens: null, activeMs: null, endedAt: 3000 });
   assert.equal(acceptDispatch(s, wire, calls, () => { observed++; return true; }), false, 'late frame after end rejected');
   assert.equal(observed, 1);
+});
+
+test('dispatch step admission drops invalid memory alone and still rejects invalid required fields', () => {
+  const tool = step({ id: 'tool', act: 'tool', phase: 'command' });
+  const memory = { call: 'remember', key: 'release-notes', summary: '📝'.repeat(240), updated: false };
+  const valid = { ...tool, memory };
+  const frame = { type: 'dispatch-steps', id: randomUUID(), at: 2000, steps: [step(), valid] };
+  assert.equal(validDispatch(frame), true);
+
+  const invalid = [null, { ...memory, updated: 'true' }, { ...memory, text: 'full body' }, { call: 'remember', key: memory.key, updated: true },
+    { call: 'recall', key: 'a'.repeat(81) }, { ...memory, summary: '📝'.repeat(241) }, { ...memory, summary: 'a\nb' }, { ...memory, summary: ' ' }];
+  const bad = [...invalid.map(note => ({ ...tool, id: 'bad', memory: note })), step({ id: 'bad', memory })];
+  for (const candidate of bad) {
+    const { memory: dropped, ...bare } = candidate;
+    const event = { ...frame, steps: [...frame.steps, candidate] };
+    assert.equal(validDispatch(event), false);
+    assert.deepEqual(admitDispatch(event), { event: { ...event, steps: [...frame.steps, bare] }, dropped: ['steps.2.memory'] });
+  }
+  const requiredInvalid = { ...tool, at: -1, memory: null };
+  assert.equal(admitDispatch({ ...frame, steps: [requiredInvalid] }), null);
 });
 
 test('entering and leaving owner confirmation writes one ask step with settled endedAt', t => {

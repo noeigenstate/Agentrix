@@ -402,7 +402,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       async function connectThread(executable, env, onStage, isReconnecting) {
         child ||= spawnProcess(executable, appServerArgs, { cwd: wireCwd, env, windowsHide: true,
           detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
-        rpc = createRpc(child, { timeout: spec.rpcTimeoutMs || 8000, onNotification: notification,
+        rpc = createRpc(child, { timeout: spec.rpcTimeoutMs || 8000, onMessage: spec.observeProtocol, onNotification: notification,
           onDropped: bytes => events.publish('item.dropped', { reason: 'too_large', bytes }),
           onRequest: message => requests.open(message), onDisconnect: reason => {
             if (closed || isReconnecting()) return;

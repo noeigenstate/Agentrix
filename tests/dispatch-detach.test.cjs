@@ -281,6 +281,46 @@ test('receipt write failures cannot prevent the signed start and end events', as
   assert.ok(startedAt <= confirmedAt && confirmedAt <= endedAt && endedAt <= Date.now());
 });
 
+test('a failed Claude broker turn acknowledges finish and saves the failed receipt and last reply', async t => {
+  const store = receipts(t), id = randomUUID(), session = randomUUID();
+  const bootstrap = path.join(store.directory, 'bootstrap.json'), brief = path.join(store.directory, 'brief.md');
+  const out = path.join(store.directory, 'answer.md'), answer = 'I cannot complete that request.';
+  fs.writeFileSync(brief, 'Synthetic failed turn');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: 'synthetic', controlCapability: 'synthetic', projectId: 'fixture', sessionKey: 'fixture' }));
+  const remote = Promise.withResolvers(), finishes = [];
+  const dispatch = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => {
+    if (!name.endsWith('dispatch-control.cjs')) return load(name);
+    return { connectDispatchControl: async ({ onEvent }) => ({ close() {}, async request(method, payload) {
+      if (method === 'control.finish') {
+        finishes.push(payload);
+        setImmediate(() => remote.resolve({ status: 'failed' }));
+        return { status: 'queued' };
+      }
+      assert.equal(method, 'claude-sdk.run');
+      const push = (type, payload) => onEvent({ type, payload, providerSessionId: session, turnId: 'turn' });
+      push('path.changed', { selected: 'terminal-worker' });
+      push('turn.started', {});
+      push('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: answer, phase: 'commentary' } });
+      push('turn.completed', { status: 'failed' });
+      // Let the broken helper unwind even when it never acknowledges the fake worker.
+      const watchdog = setTimeout(() => remote.resolve({ status: 'failed' }), 1500);
+      return remote.promise.finally(() => clearTimeout(watchdog));
+    } }) };
+  });
+  store.create({ id, out, source: 'dispatch', createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Synthetic failed turn',
+    '--model', 'sonnet', '--effort', 'high', '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', out] });
+  const code = await dispatch.runDetached(store.file(id), {
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, stdout: null,
+    resolveExecutable: () => assert.fail('the fixture broker needs no CLI'),
+  });
+  assert.deepEqual(finishes, [{ allowContinuation: false }]);
+  assert.equal(code, 1);
+  const receipt = store.read(id);
+  assert.equal(receipt.settled, true);
+  assert.equal(receipt.ended.reason, 'error');
+  assert.equal(fs.readFileSync(out, 'utf8'), answer);
+});
+
 function receipts(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-detach-receipts-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

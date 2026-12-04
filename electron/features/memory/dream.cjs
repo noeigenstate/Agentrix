@@ -7,6 +7,7 @@ const {
 } = require('./extract.cjs');
 const { normalizeWhitespace } = require('./extract-filter.cjs');
 const { applyPlan, operationFromLog, touch, validateOperation } = require('./dream-ops.cjs');
+const { dreamKeyRows } = require('./keyed.cjs');
 
 // Model-driven consolidation ("dreaming"), paced like Claude Code's auto-dream: due after 24 hours and 5 lead sessions,
 // one holder per project, the session scan at most every 10 minutes, no per-day count.
@@ -172,8 +173,8 @@ function dreamPeriod(db, o) {
 function buildDreamInput(db, o) {
   const scrub = (value, max) => clip(applyScrub(value, o.scrubText, o.scrubContext), max);
   const period = dreamPeriod(db, o);
-  const layer = { extractions: [], digests: [] };
-  const shown = { extraction: new Set(), digest: new Set() };
+  const layer = { extractions: [], digests: [], memories: [] };
+  const shown = { extraction: new Set(), digest: new Set(), memory: new Map() };
   const records = [], sent = new Set();
   let left = o.budget;
   const fits = item => {
@@ -186,6 +187,12 @@ function buildDreamInput(db, o) {
   for (const item of rows.extractions.map(row => extractionItem(row, scrub))) {
     if (fits(item)) { layer.extractions.push(item); shown.extraction.add(item.id); }
   }
+  for (const row of dreamKeyRows(db, o.now, LAYER_LIMITS.extractions)) {
+    const item = { id: row.key, summary: scrub(row.summary, TEXT_MAX.summary), text: scrub(row.body, TEXT_MAX.body),
+      quote: scrub(row.quote, TEXT_MAX.quote), aliases: JSON.parse(row.aliases_json).map(alias => scrub(alias, 80)),
+      authority: row.authority, source_at: isoDate(row.source_at), ...(row.expires_at != null && { expires_at: isoDate(row.expires_at) }) };
+    if (fits(item)) { layer.memories.push(item); shown.memory.set(item.id, row); }
+  }
   for (const row of rows.digests) {
     const item = { id: row.id, kind: row.kind, title: scrub(row.title, TEXT_MAX.title), body: scrub(row.body, TEXT_MAX.body) };
     if (fits(item)) { layer.digests.push(item); shown.digest.add(item.id); }
@@ -193,7 +200,7 @@ function buildDreamInput(db, o) {
   const kept = [];
   for (const entry of spreadByDay(periodRecords(db, period, scrub), period.until)) if (fits(entry.item)) kept.push(entry);
   for (const { item } of kept.sort((a, b) => b.at - a.at)) { records.push(item); sent.add(item.type + '\0' + item.id); }
-  return { layer, shown, sent, records, period, inputItems: shown.extraction.size + shown.digest.size + records.length };
+  return { layer, shown, sent, records, period, inputItems: shown.extraction.size + shown.digest.size + shown.memory.size + records.length };
 }
 
 // The order records claim the budget in: each day of the period in turn, newest day first, gives its newest record
@@ -251,9 +258,13 @@ const SYSTEM_PROMPT = [
   '{"op":"absolute_date","id":"extraction id","summary":"same statement with the absolute date","source":{"type":"timeline|run","id":"record id"}}',
   '{"op":"close_commitment","id":"open_commitment extraction id","source":{"type":"timeline|run","id":"later record showing it done"},"reason":"..."}',
   '{"op":"drop","target":"extraction|digest","id":"id","reason":"..."}',
+  'For layer.memories use merge or supersede with target "memory" and the shown keys, or:',
+  '{"op":"summarize","target":"memory","id":"key","summary":"one short sentence"}',
+  'A memory summary is a catalog label. Preserve the statement and any owner quote exactly. Only merge entries that say the same thing.',
+  'Supersede an outdated memory with a newer key that replaces it.',
   'Rules: reference only ids present in the input; cite a record from records for every correction and closed commitment;',
   'a commitment is closed only by a record later than the one it came from, never by its own source;',
-  'never change the wording of an owner_said item; an owner_said item may only be merged into or superseded by a later owner_said item;',
+  'never change the wording of an owner_said statement or quote. Only a later owner_said item may replace it;',
   'never touch records, tasks, runs, checks, bugs, changes or rules; never invent facts; never output secrets or personal data.',
 ].join('\n');
 
@@ -325,7 +336,7 @@ function applyDream(db, o, run, operations) {
 async function dreamWithLock(db, o, lock) {
   const input = buildDreamInput(db, o);
   const run = { id: 'dream-run:' + randomUUID(), lock, startedAt: o.now, inputItems: input.inputItems, before: layerCounts(db), input };
-  if (!input.records.length && !input.layer.extractions.length && !input.layer.digests.length) {
+  if (!input.inputItems) {
     finishRun(db, o, { ...run, status: 'skipped', skipReason: 'no_candidates', complete: true });
     return { ok: true, skipped: true, runId: run.id, reason: 'no_candidates', applied: 0 };
   }
@@ -389,7 +400,7 @@ function reapplyDreamDecisions(db, { now = Date.now() } = {}) {
       try { detail = JSON.parse(run.detail_json); } catch { continue; }
       const ctx = { shown: null, sent: null, touched: new Set(), now: Math.trunc(now), runId: run.id, modelId: run.observed_model };
       for (const entry of Array.isArray(detail?.operations) ? detail.operations : []) {
-        if (entry?.status !== 'applied') continue;
+        if (entry?.status !== 'applied' || entry.target === 'memory') continue;
         const checked = validateOperation(db, operationFromLog(entry), ctx);
         if (checked.reject) { skipped++; continue; }
         touch(ctx, checked.plan);

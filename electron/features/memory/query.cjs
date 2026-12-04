@@ -8,6 +8,7 @@ const {
   isStorageError, isUnavailable, posixPath, prefixBytes, projectPath, timelineId,
 } = require('./db.cjs');
 const { readRunSteps, runFactTypes, runSteps } = require('./write.cjs');
+const { CATALOG_TITLE, CATALOG_HELP, catalog, catalogSection, recall, searchKeys } = require('./keyed.cjs');
 const {
   createCheckEvaluationContext, isPlaceholderBug, isStaleWaitingTask, normalizeCommandKey, supersededCheckVerdict,
 } = require('./consolidate.cjs');
@@ -162,7 +163,6 @@ function countPendingRuleCandidates(db) {
 const EXTRACTION_CATEGORY_SCORE = {
   owner_correction: 3, owner_requirement: 2, owner_decision: 2, project_fact: 1.5, open_commitment: 1,
 };
-const EXTRACTION_CATEGORY_LABEL = { owner_requirement: '要求', owner_decision: '决定', owner_correction: '纠正' };
 const EXTRACTION_LINE_MAX = 259; // <= 260 bytes with trailing newline
 const formatDate = ts => Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString().slice(0, 10) : 'unknown';
 const flatText = value => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -413,15 +413,16 @@ function searchDigests(db, args, terms, fts, max) {
   }));
 }
 
-function search(db, args = {}) {
-  const started = performance.now(), max = limitOf(args.limit, 10, 30), offset = limitOf(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
+function searchRecords(db, args = {}, { limit, offset, onlyDerived = false, includeDerived = true } = {}) {
+  const started = performance.now(), max = limit ?? limitOf(args.limit, 10, 30);
+  offset ??= limitOf(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
   const terms = String(args.query ?? '').trim().split(/\s+/).filter(Boolean);
   const fts = terms.length > 0 && terms.every(term => [...term].length >= 3);
   const mode = fts ? 'fts5' : 'like_fallback';
   const explicitDigest = Boolean(args.kinds?.includes('digest'));
   const explicitExtraction = Boolean(args.kinds?.includes('extraction'));
-  const rawKinds = args.kinds?.length ? args.kinds.filter(kind => kind !== 'digest' && kind !== 'extraction') : null;
-  const onlyDerived = Boolean(args.kinds?.length && rawKinds.length === 0);
+  const rawKinds = args.kinds?.length ? args.kinds.filter(kind => kind !== 'digest' && kind !== 'extraction' && kind !== 'memory') : null;
+  onlyDerived ||= Boolean(args.kinds?.length && rawKinds.length === 0);
   const wantDigests = !args.kinds?.length || explicitDigest;
   const wantExtractions = !args.kinds?.length || explicitExtraction;
   let items = [], hasMore = false;
@@ -465,9 +466,9 @@ function search(db, args = {}) {
       return result;
     }));
   }
-  const canQueryDigests = wantDigests && offset === 0 && (explicitDigest || (args.seat == null && (args.status == null || args.status === 'active')));
+  const canQueryDigests = includeDerived && wantDigests && (explicitDigest || (args.seat == null && (args.status == null || args.status === 'active')));
   const digests = canQueryDigests ? searchDigests(db, args, terms, fts, max) : [];
-  const canQueryExtractions = wantExtractions && offset === 0 && (explicitExtraction || args.status == null || args.status === 'active');
+  const canQueryExtractions = includeDerived && wantExtractions && (explicitExtraction || args.status == null || args.status === 'active');
   const extractions = canQueryExtractions ? searchExtractions(db, args, terms, fts, max) : [];
   const payload = { mode, took_ms: performance.now() - started, items, has_more: hasMore,
     ...(digests.length || explicitDigest ? { digests } : {}),
@@ -480,6 +481,20 @@ function search(db, args = {}) {
     while (payload.extractions.length && sizeOf(payload) > RESPONSE_BYTES) payload.extractions.pop();
   }
   return payload;
+}
+
+function search(db, args = {}) {
+  const max = limitOf(args.limit, 10, 30), offset = limitOf(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
+  const includeDerived = offset === 0;
+  if (args.kinds?.length && !args.kinds.includes('memory')) return searchRecords(db, args, { includeDerived });
+  const terms = String(args.query ?? '').trim().split(/\s+/).filter(Boolean);
+  const keys = searchKeys(db, args, terms, max + 1, offset);
+  const rawOffset = offset && !keys.length ? offset - searchKeys(db, args, terms, offset, 0, true) : 0;
+  const onlyDerived = keys.length > max;
+  const result = searchRecords(db, args, { limit: Math.max(0, max - keys.length), offset: rawOffset, onlyDerived, includeDerived });
+  result.items.unshift(...keys.slice(0, max));
+  result.has_more ||= onlyDerived;
+  return resultList(result, 'items');
 }
 
 function entryData(db, type, id) {
@@ -642,7 +657,8 @@ function getMyTask(db, binding) {
     ...card, title: clip(card.title), task_id: task.id, description: clip(description, 5 * 1024), allow: json(run.allow_globs_json ?? allow_globs_json),
     depends_on: dependencies(db, task.id).map(dep => ({ ...dep, title: clip(dep.title, 160), latest_commit: latestCommit(db, dep.id) })),
     latest_commit: latestCommit(db, task.id),
-    run: { id: run.id, seat: run.seat, agent: run.agent, model: run.observed_model, started_at: run.started_at, ended_at: run.ended_at },
+    run: { id: run.id, seat: run.seat, agent: run.agent, model: run.observed_model, started_at: run.started_at, ended_at: run.ended_at,
+      ...(run.provider_session_id != null && { provider_session_id: run.provider_session_id }) },
   };
   return resultList(resultList(result, 'depends_on'), 'allow');
 }
@@ -1159,24 +1175,6 @@ function buildConversationMessages(db, dialogue, budget) {
   return [summaryBlock, ...verbatim];
 }
 
-function formatOwnerExtraction(row) {
-  const label = EXTRACTION_CATEGORY_LABEL[row.category] ?? '决定';
-  const prefix = `- [${label}] `;
-  const mid = ' — 原话：「';
-  const suffix = `」(${formatDate(row.source_at ?? row.created_at ?? row.updated_at)}, ${clip(flatText(row.source_id), 48)})`;
-  const summary = flatText(row.summary), quote = flatText(row.verbatim_quote);
-  const avail = Math.max(8, EXTRACTION_LINE_MAX - bytes(prefix) - bytes(mid) - bytes(suffix));
-  const sumBytes = bytes(summary), quoteBytes = bytes(quote);
-  let sumCap = sumBytes, quoteCap = quoteBytes;
-  if (sumBytes + quoteBytes > avail) {
-    const half = Math.floor(avail / 2);
-    if (sumBytes <= half) quoteCap = avail - sumBytes;
-    else if (quoteBytes <= half) sumCap = avail - quoteBytes;
-    else { sumCap = Math.max(4, Math.floor(avail * 0.48)); quoteCap = Math.max(4, avail - sumCap); }
-  }
-  return `${prefix}${clip(summary, sumCap)}${mid}${clip(quote, quoteCap)}${suffix}`;
-}
-
 function formatCommitment(row) {
   const meta = json(row.meta_json, {});
   const explicit = [meta?.when, meta?.due, meta?.due_when, meta?.deadline, meta?.fulfill_when, meta?.trigger]
@@ -1187,49 +1185,6 @@ function formatCommitment(row) {
     : formatDate(row.source_at ?? row.created_at ?? row.updated_at);
   const suffix = ` (${clip(when, 48)}, ${clip(flatText(row.source_id), 48)})`;
   return '- ' + clip(flatText(row.summary), Math.max(8, EXTRACTION_LINE_MAX - 2 - bytes(suffix))) + suffix;
-}
-
-function handoffActiveScope(db) {
-  const tasks = db.prepare(
-    `SELECT id,seat,allow_globs_json,description FROM tasks WHERE archived=0 AND status IN (${placeholders(ACTIVE)})`,
-  ).all(...ACTIVE);
-  const seats = new Set(tasks.map(task => task.seat).filter(Boolean));
-  const paths = new Set();
-  const addPaths = list => { for (const item of list) { const p = pathOf(item); if (p) paths.add(p); } };
-  for (const task of tasks) {
-    addPaths(json(task.allow_globs_json, []));
-    addPaths((task.description || '').match(/[\p{L}\d_.-]+(?:[/\\][\p{L}\d_.-]+)+/gu) ?? []);
-  }
-  for (const row of db.prepare('SELECT allow_globs_json,seat FROM runs WHERE ended_at IS NULL').all()) {
-    if (row.seat) seats.add(row.seat);
-    addPaths(json(row.allow_globs_json, []));
-  }
-  for (const row of db.prepare(
-    'SELECT f.file_path FROM change_files f JOIN changes c ON c.id=f.change_id ORDER BY c.recorded_at DESC,c.rowid DESC LIMIT 40',
-  ).all()) addPaths([row.file_path]);
-  return { seats, paths: [...paths] };
-}
-
-function handoffOwnerExtractions(db, { limit = 50, now = Date.now() } = {}) {
-  if (!hasExtractions(db)) return { lines: [], total: 0 };
-  const rows = db.prepare(`SELECT id,category,scope_type,scope_seat,scope_paths_json,summary,verbatim_quote,
-      source_id,source_at,updated_at,created_at
-    FROM memory_extractions
-    WHERE status='active' AND authority='owner_said'
-      AND category IN ('owner_requirement','owner_decision','owner_correction')
-      AND (expires_at IS NULL OR expires_at>?)`).all(now);
-  if (!rows.length) return { lines: [], total: 0 };
-  const { seats, paths: activePaths } = handoffActiveScope(db);
-  const rank = row => {
-    if (row.scope_type === 'project' || row.scope_type === 'workflow') return row.category === 'owner_decision' ? 3 : 4;
-    if (row.scope_type === 'module') return pathMatchKind(json(row.scope_paths_json, []).map(pathOf).filter(Boolean), activePaths) ? 2 : 1;
-    return row.scope_seat && seats.has(row.scope_seat) ? 2 : 1;
-  };
-  const catRank = { owner_correction: 3, owner_requirement: 2, owner_decision: 1 };
-  rows.sort((a, b) => rank(b) - rank(a) || (catRank[b.category] ?? 0) - (catRank[a.category] ?? 0)
-    || (b.source_at ?? b.updated_at ?? 0) - (a.source_at ?? a.updated_at ?? 0)
-    || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-  return { lines: rows.slice(0, limit).map(formatOwnerExtraction), total: rows.length };
 }
 
 function handoffCommitments(db, { limit = 5, now = Date.now() } = {}) {
@@ -1262,7 +1217,7 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, struc
   });
   const { bugs } = handoffOpenBugs(db);
   const { checks } = handoffFailedChecks(db);
-  const { lines: ownerExtractions } = handoffOwnerExtractions(db);
+  const directory = catalog(db, { maxBytes: budget - 400 });
   const { lines: commitments } = handoffCommitments(db);
   const topics = listActiveDigests(db, { kinds: ['topic_summary'], limit: 12 });
   const pendingCandidates = countPendingRuleCandidates(db);
@@ -1270,7 +1225,7 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, struc
   const dialogue = db.prepare(`SELECT id,kind,body,occurred_at FROM timeline WHERE kind IN (${placeholders(kinds)}) ORDER BY occurred_at DESC,seq DESC LIMIT 12`)
     .all(...kinds);
   const hasPeriods = hasConsolidation(db) && listActiveDigests(db, { kinds: ['period_summary'], limit: 1 }).length > 0;
-  if (!(rules.length || ownerExtractions.length || commitments.length || board.tasks.length || bugs.length
+  if (!(rules.length || directory.items.length || commitments.length || board.tasks.length || bugs.length
     || checks.length || dialogue.length || topics.length || pendingCandidates || hasPeriods || board.omitted_annotated)) {
     return { markdown: '', bytes: 0, empty: true };
   }
@@ -1278,6 +1233,8 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, struc
   const header = '# Project memory for ' + clip(folderLabel, 240) + '\n';
   const footer = 'Use memory_search, task_board or file_history for details.';
   let remaining = budget - bytes(header) - bytes(footer) - 1;
+  const catalogText = directory.markdown;
+  if (catalogText) remaining -= bytes(catalogText) + 1;
   const messages = buildConversationMessages(db, dialogue, Math.min(6 * 1024 - 380, remaining - 1));
   const recentHead = '## Recent conversation\n';
   const recent = messages.length ? recentHead + messages.join('') : '';
@@ -1290,14 +1247,13 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, struc
   }
   const summaries = [
     ['Owner rules', rules.map(rule => '- ' + clip(rule.title, 160) + ': ' + clip(rule.body, 1000)), 3 * 1024 - 32, false],
-    ...(ownerExtractions.length ? [['Owner decisions & requirements (extracted)', ownerExtractions, 2 * 1024, true]] : []),
     ...(commitments.length ? [['Open commitments', commitments, 1024, true]] : []),
     ...(pendingCandidates > 0 ? [['Candidate rules', [`- ${pendingCandidates} 条候选规则待主人确认`], 256, false]] : []),
     ...(topics.length ? [['Key conclusions', topics.map(formatTopicConclusion), 2 * 1024 - 32, false]] : []),
     ['Tasks', taskLines, 4 * 1024 - 32, false],
     ['Open issues and failed checks', [...bugs.map(formatHandoffBug), ...checks.map(formatHandoffCheck)], 3 * 1024 - 32, false],
   ];
-  const sections = [];
+  const sections = catalogText && structured ? [catalogSection(directory)] : [];
   for (const [title, lines, cap, wholeLines] of summaries) {
     const sectionBudget = Math.min(cap, remaining - 2);
     const chosen = wholeLines ? fitSectionLines(title, lines, sectionBudget) : lines;
@@ -1310,7 +1266,7 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, struc
     if (recent) sections.push({ title: 'Recent conversation', head: recentHead, items: messages });
     return { header, sections, empty: false };
   }
-  return { ...contextResult(header, [...sections, recent], footer, budget), empty: false };
+  return { ...contextResult(header, [catalogText, ...sections, recent], footer, budget), empty: false };
 }
 
 function listRunFacts(db, { runId, sessionId, messageIds, types, limit } = {}) {
@@ -1386,6 +1342,7 @@ function runView(db, runId) {
 }
 
 const reads = {
+  catalog, recall,
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
   findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runView,
   listActiveDigests, listRelevantExtractions, readAnnotations, countPendingRuleCandidates,
@@ -1405,6 +1362,6 @@ function createMemoryReader(db) {
 
 module.exports = {
   createMemoryReader, codeFingerprint, formatBriefFailure, formatTopicConclusion, handoffCommitments, handoffFailedChecks,
-  handoffOpenBugs, handoffOwnerExtractions, listActiveDigests, listRelevantExtractions, readAnnotations,
+  handoffOpenBugs, listActiveDigests, listRelevantExtractions, readAnnotations, CATALOG_TITLE, CATALOG_HELP,
   countPendingRuleCandidates, listRunFacts, listWorkerSessions, runView,
 };

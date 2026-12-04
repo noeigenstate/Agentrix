@@ -68,6 +68,7 @@ function loadUI(name, overrides = {}) {
     if (key === './Markdown') return loadUI('features/reading/Markdown.tsx', overrides);
     if (key === './composer-hints') return loadUI('features/reading/composer-hints.ts', overrides);
     if (key === './ConversationFeed') return loadUI('features/reading/ConversationFeed.tsx', overrides);
+    if (key === './MemoryLine') return loadUI('features/reading/MemoryLine.tsx', overrides);
     if (key === './useLongMarkdown') return loadUI('features/reading/useLongMarkdown.ts', overrides);
     if (key === './useVisibleTail') return loadUI('features/reading/useVisibleTail.ts', overrides);
     if (key === './PendingPromptEntries') return loadUI('features/reading/PendingPromptEntries.tsx', overrides);

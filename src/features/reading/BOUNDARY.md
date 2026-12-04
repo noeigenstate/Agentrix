@@ -20,6 +20,7 @@ There is no manual switch: a development conversation always reads, and the owne
 - `QuoteChip` (`src/features/reading/ReadingQuote.tsx`) — the one quote chip above the composer; a message's right-click menu 引用 / 复制 is `MessageCard` (`MessageMenu.tsx`, rules in `message-menu.ts`); `message-quote.ts` exports quoteExcerpt, withQuote and splitQuote (a quote's first line names whose words it carries, "**前端**："); ConversationFeed offers the menu only when its parent supplies quote decorations (the sub-agent split supplies none), and exports `Message`, the card that gives any speaker's words in the feed (the room's roles included) that one 引用 action
 - `FileCards` (`src/features/reading/FileCards.tsx`) — the preview cards of the files a reply names; image cards deduplicate the main-resolved path within this group only, including an optional already-shown generated image; the file also exports previewable
 - `replyFiles` (`src/features/reading/reply-files.ts`) — the local pictures, pages and videos a reply names
+- `MemoryLines` (`src/features/reading/MemoryLine.tsx`) — the memory a group of steps kept or took back, one tool pill each (已记住 / 已更新记忆 / 取回记忆, rules in `src/shared/memory-steps.ts`); a file in a CLI's own memory folder is told by its folder, gets this line and never a card (`previewable`); the file also exports `useMemoryFile`
 
 ## May import
 - `src/shared/**`

@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileHtml, FileText, FilmStrip, Image as ImageIcon } from '@phosphor-icons/react';
 import type { FileCard as Card } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { cliMemoryFile } from '../../shared/memory-steps.ts';
 import { showPopup } from '../files/file-popup';
 import './file-cards.css';
 import { pathTooltip } from './reading-paths';
 
 const PREVIEWED = /\.(?:md|markdown|mdx|html?|mp4|m4v|webm|ogv|ogg|mov|mkv|avi|png|jpe?g|gif|webp|bmp)$/i;
-export const previewable = (file: string) => PREVIEWED.test(file);
+// A note in a CLI's own memory folder is no deliverable: the feed says it in one line (MemoryLine.tsx), never as a card.
+export const previewable = (file: string) => PREVIEWED.test(file) && !cliMemoryFile(file);
 const SHOWN = 4;
 // Main has resolved the file against its local/remote cwd. Windows paths are
 // case insensitive; POSIX paths (including SSH) retain their case.

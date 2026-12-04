@@ -38,12 +38,13 @@ const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
 const { diagnosticLine, deniedAction, startupDetail, stderrCollector, stderrTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const outboxFile = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
 const { DispatchOutbox, DetachedRuns } = require(outboxFile);
+const { processAlive, runLiveness } = require(path.join(runtime, 'features/team/run-liveness.cjs'));
 const shimDirectory = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'shims/intercept.cjs')) ? 'shims' : 'electron/shims');
 const { withShims, terminalFacets, runtimeFiles: shimRuntimeFiles } = require(path.join(shimDirectory, 'intercept.cjs'));
 const dispatchCompanions = Object.freeze(['role-tools.cjs', 'role-artifacts.cjs']);
 const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-path.cjs', 'session-files.cjs', 'transcript-tail.cjs', 'transcript-window.cjs', 'completion-history.cjs',
   'oversized-record.cjs', 'prompt-queue.cjs', 'features/agents/token-rate.cjs', 'features/agents/agent-settings.cjs', 'features/agents/agent-command.cjs',
-  'features/team/team.cjs', 'features/team/inbox.cjs', 'features/dashboard/records-routing.cjs',
+  'features/team/team.cjs', 'features/team/inbox.cjs', 'features/team/run-liveness.cjs', 'features/dashboard/records-routing.cjs',
   'features/agents/dispatch-control.cjs', 'features/agents/dispatch-events.cjs', 'features/agents/dispatch-scope.cjs',
   'features/routing/agent-seat.cjs', 'features/agents/call-seat.cjs', 'features/agents/role-definition.cjs',
   'features/agents/codex-account-usage.cjs', 'features/agents/usage-observation.cjs', 'features/codex-app-server/index.cjs', 'features/codex-app-server/codex-rpc.cjs',
@@ -58,6 +59,7 @@ const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
 const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs',
+  'features/memory/keyed.cjs', 'features/memory/keyed-schema.cjs',
   'features/memory/consolidate.cjs', 'features/memory/dream.cjs', 'features/memory/dream-ops.cjs', 'features/memory/extract.cjs',
   'features/memory/extract-filter.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
 
@@ -466,8 +468,12 @@ const HANDING_BACK_SECTION = '# Handing back\n\n'
 
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
-function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env } = {}) {
+function briefOf(options, brief, team, { id, repo, before, memoryContext, memoryCatalog, env = process.env } = {}) {
   const parts = options.roleCard ? [options.roleCard] : [];
+  if (memoryCatalog != null) {
+    const help = 'Save shared project knowledge with memory_remember instead of writing it to your CLI memory files.';
+    parts.push(memoryCatalog ? memoryCatalog.trimEnd() + '\n' + help : help);
+  }
   const contextBudget = Math.max(0, (options.small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || ''));
   const smallReadOnly = options.small && isReadOnly(options);
   if (options.ledger) {
@@ -640,6 +646,7 @@ function renderNotice({ id, code, detail }) {
     case 'memory_write_spooled': return `memory_write_spooled ${id} (${detail})`;
     case 'memory_write_unavailable': return `memory_write_unavailable ${id} (${detail})`;
     case 'stop_queued': return `stop queued ${id}`;
+    case 'stop_closed': return `stop not sent ${id}: ${detail}`;
     case 'stop_requested': return `stop requested ${id}${detail.reason ? ': ' + quoted(detail.reason) : ''}${detail.noResume ? ' · no resume' : ''}`;
     case 'intervened': return `intervened ${id}: ${quoted(detail)}`;
     case 'scope_restore_unavailable': return `scope restore unavailable for pre-existing file: ${detail}`;
@@ -715,10 +722,27 @@ async function stopWorker(argv, emit, { env, labMeter }) {
   try {
     const options = argumentsOf(argv), team = projectTeam(options.cwd);
     if (!team) throw new Error('Team commands require a git repository');
+    const store = detachedRuns(options.cwd, false, team);
+    const read = receiptReader(store, emit);
+    const ended = async () => {
+      const entry = await reconcileDetachedRun(store, read(options.id), { read, env, emit });
+      if (!entry || !store.isEnded(entry)) return false;
+      reportReceiptEnd(entry, emit);
+      return true;
+    };
+    if (await ended()) return 0;
     const notice = (code, detail) => emit(dispatchEvent('notice', options.id, { code, detail }));
     const record = labMeter || isSshDispatch(env) ? undefined : fact => loadDispatchMemory().recordDetachedControl(options.cwd, env, notice, fact);
-    await team.queueControl(options.id, { id: randomUUID(), type: 'stop', at: Date.now(),
-      ...(options.reason ? { reason: options.reason } : {}), ...(options.noResume ? { noResume: true } : {}) }, undefined, record);
+    try {
+      await team.queueControl(options.id, { id: randomUUID(), type: 'stop', at: Date.now(),
+        ...(options.reason ? { reason: options.reason } : {}), ...(options.noResume ? { noResume: true } : {}) }, undefined, record);
+    } catch (error) {
+      if (error.code !== 'worker_unavailable') throw error;
+      if (await ended()) return 0;
+      if (!error.closing) throw error;
+      notice('stop_closed', 'The worker inbox is closed and no stop was sent.');
+      return 0;
+    }
     emit(dispatchEvent('notice', options.id, { code: 'stop_queued' }));
     return 0;
   } catch (error) {
@@ -1036,7 +1060,7 @@ function workerInput(event, controls, resumeIds, resumeInputId, roomControls) {
 }
 
 function detachedRuns(cwd, create = false, team = projectTeam(cwd, create)) {
-  if (team) return new DetachedRuns(path.join(team.directory, 'detached'));
+  if (team) return new DetachedRuns(path.join(team.directory, 'detached'), { board: team.board });
   // Standalone, non-Git helpers still need receipts that a later invocation can locate.
   const key = createHmac('sha256', 'agentrix-detached-directory').update(fs.realpathSync(cwd)).digest('hex');
   const temporary = fs.realpathSync(tmpdir()), owner = typeof process.getuid === 'function' ? process.getuid() : fs.statSync(temporary).uid;
@@ -1066,10 +1090,10 @@ const waitingEvent = ({ id, ownerWait, menu, waiting }) => waiting ?? (ownerWait
   kind: menu ? 'menu' : 'owner', message: ownerWait, ...(menu && { menu }),
 }) : null);
 
-function detachedEnd(id, { exitCode = 1, reason = 'error', out = null, source = 'detached', warnings } = {}) {
+function detachedEnd(id, { exitCode = 1, reason = 'error', out = null, source = 'detached', warnings, detail } = {}) {
   return dispatchEvent('ended', id, { agent: null, model: null, effort: null, fast: null, exitCode, reason, rate: null,
     scope: { state: 'off', count: 0, files: [] }, refused: { count: 0 }, needsDecision: null, routing: null,
-    result: { source, out }, ...(warnings?.length && { warnings }) });
+    result: { source, out }, ...(warnings?.length && { warnings }), ...(detail && { detail }) });
 }
 
 function reportReceiptStart(entry, emit) {
@@ -1080,11 +1104,10 @@ function reportReceiptStart(entry, emit) {
     routing: { verdict: 'unverified', unverified: ['model', 'effort', 'fast'], fallback: false }, pid: entry.helperPid ?? 'broker', session: null }), line);
 }
 
-function reportReceiptEnd(entry, emit, lost = false) {
-  const reason = entry.legacy ? 'unknown' : lost ? 'lost' : entry.startFailed?.code === 'timeout' ? 'unconfirmed' : 'error';
+function reportReceiptEnd(entry, emit) {
+  const reason = entry.legacy ? 'unknown' : entry.startFailed?.code === 'timeout' ? 'unconfirmed' : 'error';
   emit(entry.ended ?? detachedEnd(entry.id, { exitCode: entry.exitCode, out: entry.out,
-    source: entry.legacy ? 'legacy' : 'detached', reason,
-    warnings: lost ? [{ code: 'helper_lost' }] : [] }), !entry.ended ? legacyLine(entry, 'ended') : null);
+    source: entry.legacy ? 'legacy' : 'detached', reason }), !entry.ended ? legacyLine(entry, 'ended') : null);
 }
 
 function settleDetachedMemory(entry, reason, env, emit) {
@@ -1114,6 +1137,29 @@ function receiptReader(store, emit) {
       return undefined;
     }
   };
+}
+
+async function reconcileDetachedRun(store, entry, { read, env, emit, alive = helperAlive, observing = () => true, requireSettlement = false }) {
+  if (!entry || entry.settled || !requireSettlement && store.isEnded(entry)) return entry;
+  const { id, helperPid } = entry;
+  const registered = entry.admitted || entry.started || legacyLine(entry, 'started');
+  const live = store.board ? runLiveness(store.board, id, { missing: registered ? false : null })
+    : Number.isSafeInteger(helperPid) && helperPid > 0 ? await alive(helperPid, entry) : null;
+  if (live !== false || !observing()) return entry;
+  const latest = read(id, { fresh: true });
+  if (!latest) return entry;
+  if (store.isEnded(latest)) return { ...latest, legacy: latest.legacy, settled: true };
+  const endedAt = Date.now();
+  const ended = detachedEnd(id, { reason: 'lost', out: latest.out, detail: 'The registered worker is gone.', warnings: [{ code: 'helper_lost' }] });
+  const recovered = await store.update(id, { ...receiptEvent('ended', ended), endedAt, activityAt: endedAt, exitCode: 1, settled: true,
+    ...receiptEvent('waiting', null), ownerWait: null, menu: null }, { unlessEnded: true });
+  if (recovered?.ended === ended) settleDetachedMemory(latest, 'lost', env, emit);
+  return recovered ?? latest;
+}
+
+function readDetachedRun(store, id, { env = process.env, emit = () => {} } = {}) {
+  const read = receiptReader(store, emit);
+  return reconcileDetachedRun(store, read(id), { read, env, emit });
 }
 
 function hasHeading(answer, title) {
@@ -1160,7 +1206,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     file = store.file(id);
     const saved = argv.filter(arg => arg !== '--detach');
     saved[saved.indexOf('--cwd') + 1] = options.cwd;
-    store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), roleArtifacts });
+    store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), activity: {}, roleArtifacts });
     await beforeLaunch?.(id);
     try { store.prune(); } catch { /* Old receipt cleanup never prevents a new launch. */ }
     descriptor = fs.openSync(file + '.log', 'ax', 0o600);
@@ -1264,7 +1310,8 @@ async function runDetached(file, deps = {}) {
     });
     return pending;
   };
-  await receipt({ helperPid: process.pid, helperStartedAt: Date.now() - Math.floor(process.uptime() * 1000), lease: { port: server.address().port, token } });
+  await receipt({ activity: {}, helperPid: process.pid, helperStartedAt: Date.now() - Math.floor(process.uptime() * 1000),
+    lease: { port: server.address().port, token } });
   let startTiming;
   const output = dispatchOutput(deps);
   const onEvent = event => {
@@ -1272,12 +1319,25 @@ async function runDetached(file, deps = {}) {
     if (event.type === 'dispatch.waiting') Object.assign(changes, receiptEvent('waiting', event));
     if (event.type === 'dispatch.started') Object.assign(changes, startTiming, receiptEvent('started', event), receiptEvent('waiting', null));
     if (event.type === 'dispatch.start-failed') Object.assign(changes, receiptEvent('startFailed', event), receiptEvent('waiting', null));
-    if (event.type === 'dispatch.ended') Object.assign(changes, receiptEvent('ended', event));
+    if (event.type === 'dispatch.ended') Object.assign(changes, receiptEvent('ended', event), { endedAt: event.at });
     void receipt(changes);
     try { output(event); } catch { /* Planner output cannot interrupt signed events or worker cleanup. */ }
   };
-  let ownerWaitSequence = 0, needsDecision = false;
+  let ownerWaitSequence = 0, needsDecision = false, activityTimer, executionExited = false;
+  let activity = {};
+  const flushActivity = () => {
+    clearTimeout(activityTimer); activityTimer = null;
+    return receipt({ activity });
+  };
   const detached = { id, admitted: memoryAdmitted => receipt({ admitted: true, ...(memoryAdmitted && { memoryAdmitted }) }),
+    activity: (evidence, reset = false) => {
+      const changed = Object.entries(evidence).some(([key, value]) => key !== 'lastMessageAt' && activity[key] !== value);
+      activity = { ...(reset ? {} : activity), ...evidence };
+      if (evidence.turnStartedAt != null) { delete activity.turnEndedAt; delete activity.turnOutcome; }
+      if (changed || reset) void flushActivity();
+      else activityTimer ??= setTimeout(flushActivity, 250);
+    },
+    executionExited: () => { executionExited = true; },
     ownerWaiting: (detail, menu = null) => {
       const ownerWait = menu ? `waiting on ${menu.kind} [${menu.id}]: ${menu.title}`
         + menu.options.map(({ number, label }) => ` · ${number}. ${label}`).join('')
@@ -1301,15 +1361,20 @@ async function runDetached(file, deps = {}) {
     return code;
   } finally {
     const endedAt = Date.now();
-    if (artifacts && !processExitUnconfirmed) await artifacts.stampRoleArtifacts(roleArtifacts, 'ended', endedAt);
-    await receipt({ settled: true, exitCode: code, endedAt, activityAt: endedAt, ...receiptEvent('waiting', null), ownerWait: null, menu: null,
-      ...(needsDecision && { needsDecision }) }); await pending;
-    await new Promise(resolve => server.close(resolve));
+    try {
+      if (activityTimer) await flushActivity();
+      if (artifacts && !processExitUnconfirmed) await artifacts.stampRoleArtifacts(roleArtifacts, 'ended', endedAt);
+      await receipt({ settled: true, exitCode: code, endedAt, activityAt: endedAt, ...receiptEvent('waiting', null), ownerWait: null, menu: null,
+        executionExited: executionExited && !processExitUnconfirmed,
+        ...(needsDecision && { needsDecision }) });
+    } finally {
+      try { detached.releaseTeam?.(); } finally { await new Promise(resolve => server.close(resolve)); }
+    }
   }
 }
 
 function helperAlive(pid, entry) {
-  if (!entry.lease) { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; } }
+  if (!entry.lease) return processAlive(pid);
   if (!Number.isInteger(entry.lease.port) || entry.lease.port < 1 || entry.lease.port > 65535 || !runId(entry.lease.token)) return false;
   return new Promise(resolve => {
     const socket = net.createConnection({ host: '127.0.0.1', port: entry.lease.port }); let text = '';
@@ -1327,14 +1392,14 @@ async function waitDetached(options, { env = process.env, store = detachedRuns(o
   let completed = false, observing = true;
   const done = () => !pending.size || (untilAny && (completed || unknown));
   const read = receiptReader(store, emit);
-  const finish = (id, entry, lost = false) => {
-    if (lost || entry.startFailed?.code === 'timeout') settleDetachedMemory(entry, lost ? 'lost' : 'unconfirmed', env, emit);
+  const finish = (id, entry) => {
+    if (entry.startFailed?.code === 'timeout') settleDetachedMemory(entry, 'unconfirmed', env, emit);
     reportDetachedTiming(onTiming, entry);
     const line = legacyLine(entry, 'startFailed');
     if (!(entry.started || legacyLine(entry, 'started')) && (entry.startFailed || line)) {
       emit(entry.startFailed ?? startFailed(id, 'unconfirmed', 'helper ended before confirmation'), !entry.startFailed ? line : null);
     }
-    reportReceiptEnd(entry, emit, lost);
+    reportReceiptEnd(entry, emit);
     pending.delete(id);
     completed = true;
   };
@@ -1346,11 +1411,10 @@ async function waitDetached(options, { env = process.env, store = detachedRuns(o
       if (!entry) return;
       if ((entry.started || legacyLine(entry, 'started')) && store.claimStart(id)) reportReceiptStart(entry, emit);
       if (entry.settled) { finish(id, entry); return; }
-      if ((hasResult && !entry.ownerWait) || signal?.aborted || !Number.isSafeInteger(entry.helperPid) || entry.helperPid < 1) return;
-      if (await alive(entry.helperPid, entry) !== false || !observing) return;
-      // The helper publishes settlement before closing its socket. The earlier read may have missed that write.
-      const latest = read(id, { fresh: true });
-      if (latest !== undefined) finish(id, latest ?? entry, !latest?.settled && !latest?.ended && !legacyLine(latest, 'ended'));
+      if ((hasResult && !entry.ownerWait) || signal?.aborted) return;
+      const latest = await reconcileDetachedRun(store, entry,
+        { read, env, emit, alive, observing: () => observing && !signal?.aborted, requireSettlement: true });
+      if (latest.settled) finish(id, latest);
     }));
     return done() || hasResult ? true : undefined;
   };
@@ -1513,6 +1577,30 @@ function isCarriedSshHelper() {
   catch { return false; }
 }
 
+function codexActivity(report, currentTurn) {
+  const commands = new Set();
+  let turnId;
+  return ({ method, params, result }, requestMethod) => {
+    const at = Date.now(), evidence = { lastMessageAt: at };
+    const item = params?.item;
+    const started = method === 'turn/started' ? params?.turn?.id : requestMethod === 'turn/start' ? result?.turn?.id : null;
+    if (typeof started === 'string' && started !== turnId) {
+      turnId = started;
+      commands.clear();
+      Object.assign(evidence, { confirmedAt: at, turnStartedAt: at, commandRunning: false });
+    } else if (method === 'turn/completed' && params?.turn?.id && params.turn.id === currentTurn()) {
+      commands.clear();
+      const status = params.turn.status;
+      Object.assign(evidence, { turnEndedAt: at, turnOutcome: ['completed', 'failed', 'interrupted'].includes(status) ? status : 'unknown', commandRunning: false });
+    } else if (params?.turnId && params.turnId === currentTurn() && item?.type === 'commandExecution' && typeof item.id === 'string') {
+      if (method === 'item/started' && item.status === 'inProgress') commands.add(item.id);
+      else if (method === 'item/completed') commands.delete(item.id);
+      evidence.commandRunning = commands.size > 0;
+    }
+    report(evidence);
+  };
+}
+
 function expandAutoTests(options, team, id, repo, readOnly) {
   const declaredAllow = [...options.allow];
   options.declaredAllow = declaredAllow;
@@ -1545,7 +1633,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let team = null, registered = false, teamFinished = false, autoAllowedTests = [], autoTestsSkipped = null;
   let inbox = null, inboxTimer, inboxRead = Promise.resolve(), messages = [], noResume = false, segmentStopped = false, stoppedBy = null;
   let interventions = 0, stops = 0, completedUsage = null, resumeSession = null, segmentConfirmed = false;
-  let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed;
+  let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed, brokerExited;
   let artifacts, localArtifacts, roleFolder, roleServer, roleConfig, roomRole;
   let memory, taskId, memoryRun, memorySeat, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
   let recordRunFact = () => {}, stepTracker = null;
@@ -1554,6 +1642,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const stopFailureFor = reason => reason === 'killed' && treeStopError ? diagnosticLine(treeStopError.message) || 'Unknown error' : null;
   function trackWorker(process) {
     workerProcess = process;
+    detached?.activity?.({ workerPid: process.pid });
+    process.once('exit', () => {
+      if (workerProcess === process) detached?.activity?.({ processExitedAt: Date.now() });
+    });
     try {
       detached?.trackProcess?.(process.pid);
       if (localArtifacts) artifacts.trackRoleProcess(localArtifacts, process.pid);
@@ -1561,7 +1653,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     catch (error) { spawnError ||= error; }
     return process;
   }
-  let controlClient = null, activeRuntime = null, nativeTurn = null, settleNative, nativeFallback = null, nativeRunning = false, nativeStartupFailure;
+  let controlClient = null, activeRuntime = null, nativeTurn = null, settleNative, nativeFallback = null, nativeRunning = false, nativeStartupFailure, lastNativeText;
   let continuedDeniedTurn = false;
   let bootstrap, controlOpening = false, controlAttemptAt = 0, ending = false;
   let controlFailure = 'bootstrap/missing_environment', controlLeadMode = null, transportFallback = false, lastControlFailure, lastControlNotice;
@@ -2092,7 +2184,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !matches(options.allow, file)) };
     };
     if (labMeter) options.lab = true;
-    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env });
+    const memoryCatalog = () => memory?.reader?.catalog?.()?.markdown;
+    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, memoryCatalog: memoryCatalog(), env });
     log = fs.createWriteStream(options.out + '.log');
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
     detached?.admitted(Boolean(taskId));
@@ -2228,6 +2321,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     function acceptNative(event) {
       if (endSent || memorySettled) return;
+      if (event.type === 'worker.activity') {
+        if (event.payload.executionExited === true) brokerExited = true;
+        else detached?.activity?.(event.payload);
+        return;
+      }
       stepTracker?.accept(event);
       observePermission(event);
       if (event.providerSessionId) output.sessionId = event.providerSessionId;
@@ -2235,7 +2333,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const warning = diagnosticLine(event.payload.text);
         if (warning && roleWarnings.size < 4) roleWarnings.add(warning.slice(0, 240));
       } else if (event.type === 'turn.started') {
-        roleDenial = null;
+        roleDenial = null; lastNativeText = undefined;
         nativeTurn = event.turnId; nativeRunning = true; output.confirmed = true;
         if (usesAppServer) void rollout.read().then(() => confirm()); else confirm();
         if (resumeControlIds.length && !resumeInputId) resumeInputId = event.payload.clientMessageId;
@@ -2262,12 +2360,17 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       else if (event.type === 'item.upsert' && event.payload.kind === 'agent-message' && event.payload.status === 'completed') {
         const content = event.payload.content;
-        if (typeof content?.text === 'string' && (!content.phase || content.phase === 'final_answer')) output.result = content.text;
+        if (typeof content?.text === 'string') {
+          if (!event.replay && event.turnId === nativeTurn && nativeBilling === 'subscription' && worker.terminalAnswers) lastNativeText = content.text;
+          if (!content.phase || content.phase === 'final_answer') output.result = content.text;
+        }
       } else if (event.type === 'turn.completed' && event.turnId === nativeTurn) {
+        if (event.payload.status === 'failed' && lastNativeText) output.result = lastNativeText;
         output.failed ||= event.payload.status === 'failed' && !worker.recoversDeniedTurn;
         output.capacity ||= ['serverOverloaded', 'policyCapacityUnavailable', 'flexUnavailable'].includes(event.payload.terminalReason);
         nativeRunning = false;
-        settleNative?.({ code: event.payload.status === 'completed' ? 0 : 1, killedBy: event.payload.status === 'interrupted' ? 'SIGTERM' : null });
+        const { status } = event.payload;
+        settleNative?.({ code: status === 'completed' ? 0 : 1, outcome: status, killedBy: status === 'interrupted' ? 'SIGTERM' : null });
       } else if (event.type === 'session.state' && ['disconnected', 'failed'].includes(event.payload.state)) {
         nativeRunning = false;
         settleNative?.({ code: 1, killedBy: null });
@@ -2321,7 +2424,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
         hasResult, approvalBlocked, handedBack: artifacts ? roleResult?.source === 'finish-role' : undefined,
       });
-      const detail = reason === 'no-result' ? lastWords(finalAnswer) : undefined;
+      const detail = reason === 'no-result' ? lastWords(finalAnswer) : reason === 'error' && result.outcome === 'unknown'
+        ? 'The provider ended the turn without confirming its outcome.' : undefined;
       const legacyDecision = !roleResult && hasDecisionHeading(finalAnswer);
       const needsDecision = roleResult ? artifacts.roleNeedsDecision(roleResult) : legacyDecision || null;
       let codeState = null;
@@ -2369,6 +2473,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       ? await loadDispatchMemory().roomImages(roleFolder) : undefined;
     let result;
     for (;;) {
+      detached?.activity?.({}, true);
+      workerProcess = null; brokerExited = false; nativeTurn = null;
       const effective = { ...options, ...(resumeSession && { resume: resumeSession }) };
       if (resumeSession) {
         const nextOutput = workerOutput();
@@ -2389,7 +2495,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const additions = messages.splice(0).map((text, index) => roomControls.has(resumeControlIds[index])
           ? text : `业主插话：${text}`).join('\n\n');
         brief = briefOf(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,
-          { id, repo, before: checking ? before : undefined, memoryContext, env });
+          { id, repo, before: checking ? before : undefined, memoryContext, memoryCatalog: memoryCatalog(), env });
       }
       if (controlClient || usesAppServer || sshRuntime) {
         if (killed) throw new Error('Dispatch interrupted before launch');
@@ -2399,7 +2505,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           readOnly, allow: options.allow, env: workerEnv, roleServer,
           providerSessionId: effective.resume || null };
         const completion = new Promise(resolve => { settleNative = resolve; });
+        let brokerDone = false;
         if (usesAppServer) {
+          spec.observeProtocol = codexActivity(evidence => detached?.activity?.(evidence), () => nativeTurn);
           codexAccountKey = controlClient?.accountKey || null;
           // The runtime launches synchronously, so the file is found before it is built; an injected resolver needs none (a test injecting only `launch` names its `locate`).
           const codex = resolveExecutable === executable ? await locate(env) : null;
@@ -2477,11 +2585,14 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             fast: options.fast, resume: effective.resume || null, out: options.out, permission: options.permission,
             ...(segmentImages?.length && { images: segmentImages }),
             ...(roleFolder && { roleResultFolder: roleFolder }) }).then(value => {
+            brokerDone = true;
             nativeRunning = false;
-            const result = value?.status ? { code: value.status === 'completed' ? 0 : 1, killedBy: value.status === 'interrupted' ? 'SIGTERM' : null } : undefined;
+            const result = value?.status ? { code: value.status === 'completed' ? 0 : 1, outcome: value.status,
+              killedBy: value.status === 'interrupted' ? 'SIGTERM' : null } : undefined;
             if (result) settleNative?.(result);
             return result;
           }).catch(error => {
+            brokerDone = true;
             nativeRunning = false;
             if (!started && !nativeStartupFailure && error?.message) nativeStartupFailure = diagnosticLine(error.message);
             const failed = { code: 1, killedBy: segmentStopped || killed ? 'SIGTERM' : null };
@@ -2499,8 +2610,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         for (;;) {
           await readInbox(true); await inboxRead;
           if (!nativeRunning) {
-            const canFinish = result.code === 0 || worker.recoversDeniedTurn && nativeTurn && !result.killedBy;
-            if (sshRuntime && roleDenial && roleFolder && !continuedDeniedTurn && !segmentStopped && !killed && canFinish) {
+            const allowContinuation = !continuedDeniedTurn && (result.code === 0 || worker.recoversDeniedTurn && nativeTurn && !result.killedBy);
+            if (sshRuntime && roleDenial && roleFolder && !segmentStopped && !killed && allowContinuation) {
               const saved = await artifacts.readRoleResultFile(roleFolder, id).catch(() => true);
               if (saved?.source !== 'finish-role' && saved !== true && !nativeRunning && !segmentStopped && !killed) {
                 continuedDeniedTurn = true;
@@ -2509,12 +2620,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
                 const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text });
                 if (receipt.status !== 'rejected') { result = await next; continue; }
               }
-            } else if (controlClient && worker.brokerMethod && !segmentStopped && !killed && canFinish) {
+            } else if (controlClient && worker.brokerMethod && !segmentStopped && !killed) {
               const next = new Promise(resolve => { settleNative = resolve; });
-              const receipt = await controlClient.request('control.finish', continuedDeniedTurn ? { allowContinuation: false } : {})
+              const receipt = await controlClient.request('control.finish', allowContinuation ? {} : { allowContinuation: false })
                 .catch(() => ({ status: 'unknown' }));
               continuedDeniedTurn ||= receipt?.continued === true;
-              if (receipt?.status === 'queued') { result = await next; continue; }
+              // A queued finish may settle at idle or leave another turn to acknowledge.
+              if (receipt?.status === 'queued' || nativeRunning) {
+                const following = await Promise.race([next, activeRuntime.finished]);
+                if (!brokerDone) { result = following; continue; }
+              }
             }
             break;
           }
@@ -2671,9 +2786,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (exitUnconfirmed) detached?.deferArtifactSettlement?.();
       else if (localArtifacts) await fs.promises.rm(localArtifacts.folder, { recursive: true, force: true }).catch(() => {});
       controlClient?.close();
+      if (!treeStopError && !nativeStopUnconfirmed && !exitUnconfirmed && (workerProcess?.pid || brokerExited || !child)) detached?.executionExited?.();
       try { memory?.close?.(); } catch { notice('memory_write_unavailable', 'close'); }
     }
-    team?.release(id);
+    if (detached && team) detached.releaseTeam = () => team.release(id);
+    else team?.release(id);
     process.removeListener('SIGINT', onInterrupt); process.removeListener('SIGTERM', onTerminate); process.removeListener('SIGHUP', onHangup);
   }
 }
@@ -2681,7 +2798,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
 module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput,
   runtimeFiles, dispatchCompanions,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
-  run, startDetached, runDetached, waitDetached, detachedRuns, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
+  run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
   openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker };
 if (require.main === module) {
   run(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => {

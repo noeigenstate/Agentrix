@@ -6,20 +6,24 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { SeatsInfo, TeamRole } from '../../shared/types';
 import { callModelName } from '../../shared/call-model-name';
 import { knownTime } from '../../shared/time.ts';
+import { memberMark, type MemberPresence, type MemberStuck } from '../../shared/member-state.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { callSeatRole } from './routing-seats.ts';
 import type { CallRow } from './subagent-splits.ts';
 
-export type MemberStatus = 'awaiting' | 'working' | 'failed' | 'idle';
+// The card's one mark (src/shared/member-state.ts): stuck and failed are both red; idle is online.
+export type MemberStatus = 'awaiting' | 'stuck' | 'failed' | 'working' | 'offline' | 'idle';
 export type Member = {
   seat: string; name: string; temporary: boolean; status: MemberStatus; unread: boolean;
   // active: calls in progress (the ×N count); finished: the newest finished call within 最近完成's window.
   active: CallRow[]; finished: CallRow | null; order: number;
+  // stuck: the run main judged stuck, with its call; presence: main's word on whether the member can take work (none: online).
+  stuck?: { row: CallRow; stuck: MemberStuck } | null; presence?: MemberPresence | null;
 };
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
-// Sort tiers: waiting for the owner, then working, starting or failed, then an unread reply, then idle.
-const tierOf = (member: Member) => member.status === 'awaiting' ? 0 : member.status !== 'idle' ? 1 : member.unread ? 2 : 3;
+// Sort tiers: waiting for the owner, then stuck, failed, working or starting, then an unread reply, then idle or offline.
+const tierOf = (member: Member) => member.status === 'awaiting' ? 0 : member.status !== 'idle' && member.status !== 'offline' ? 1 : member.unread ? 2 : 3;
 const isAwaiting = (row: CallRow) => row.item.awaiting === 'owner' && row.item.state !== 'done';
 
 // The enabled roles after the lead, in the team's order (the selected terminal's frozen roles when it has them).
@@ -53,7 +57,8 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
   roles: readonly TeamRole[]; active: readonly CallRow[]; finished: readonly CallRow[]; unread: Unread; t: Translate;
 }): Member[] {
   const members = new Map<string, Member>();
-  roles.forEach((role, order) => members.set(role.id, { seat: role.id, name: roleTitle(role, t), temporary: false, status: 'idle', unread: false, active: [], finished: null, order }));
+  roles.forEach((role, order) => members.set(role.id, { seat: role.id, name: roleTitle(role, t), temporary: false, status: 'idle', unread: false, active: [], finished: null,
+    order, presence: role.presence ?? null }));
   const memberOf = (row: CallRow) => {
     const { seat, name, temporary } = seatOf(row, roles, t);
     let member = members.get(seat);
@@ -64,25 +69,28 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
   for (const row of finished) { const member = memberOf(row); member.finished ??= row; }
   for (const member of members.values()) {
     member.unread = !!member.finished && unread(member.seat, member.finished);
+    const stuckRow = [...member.active, ...member.finished ? [member.finished] : []].find(row => row.item.stuck);
+    member.stuck = stuckRow?.item.stuck ? { row: stuckRow, stuck: stuckRow.item.stuck } : null;
     // A failure shows even beside parallel work: a live call that failed, or a finished one the owner has not looked at yet.
     const failed = member.active.some(row => !!row.item.failure) || !!member.finished?.item.failure && member.unread;
-    member.status = member.active.some(isAwaiting) ? 'awaiting' : failed ? 'failed' : member.active.length ? 'working' : 'idle';
+    const mark = memberMark({ awaiting: member.active.some(isAwaiting), stuck: !!member.stuck || failed, working: member.active.length > 0, presence: member.presence });
+    member.status = mark === 'stuck' ? member.stuck ? 'stuck' : 'failed' : mark === 'online' ? 'idle' : mark;
   }
   return [...members.values()].sort((a, b) => Number(a.temporary) - Number(b.temporary) || tierOf(a) - tierOf(b) || a.order - b.order);
 }
 
-// The one indicator at the right of a card's first line: 等你确认, else an unread dot, else how long it has run or when it last finished.
-export function memberIndicator(member: Member, now: number): { kind: 'awaiting' | 'unread' | 'elapsed' | 'time' | 'none'; at?: number } {
+// The one indicator at the right of a card's first line: 等你确认, else how long it has run or when it last finished. An unread reply has no
+// mark of its own here: its time and line are drawn stronger (TeamDirectory.tsx), so the avatar keeps the card's only dot.
+export function memberIndicator(member: Member, now: number): { kind: 'awaiting' | 'elapsed' | 'time' | 'none'; at?: number } {
   if (member.status === 'awaiting') return { kind: 'awaiting' };
-  if (member.unread) return { kind: 'unread' };
   // The time belongs to the call the card's line names: how long it has run, or when it ended.
   const row = leadingRow(member), started = knownTime(row?.item.startedAt), ended = knownTime(row?.item.endedAt) ?? knownTime(member.finished?.item.endedAt);
   if (row && row.item.endedAt == null && started !== null) return { kind: 'elapsed', at: now - started };
   return ended !== null ? { kind: 'time', at: ended } : { kind: 'none' };
 }
 
-// What the owner most needs to know about a call: waiting for them, then failed, then running, then still starting.
-const urgency = (row: CallRow) => isAwaiting(row) ? 4 : row.item.failure ? 3 : row.item.state === 'starting' ? 1 : row.item.endedAt == null ? 2 : 0;
+// What the owner most needs to know about a call: waiting for them, then stuck or failed, then running, then still starting.
+const urgency = (row: CallRow) => isAwaiting(row) ? 4 : row.item.stuck || row.item.failure ? 3 : row.item.state === 'starting' ? 1 : row.item.endedAt == null ? 2 : 0;
 const before = (a: CallRow, b: CallRow) => urgency(a) - urgency(b) || (a.item.startedAt ?? -Infinity) - (b.item.startedAt ?? -Infinity);
 // The call a card speaks for: the most pressing one in progress (the newest of its kind), and a failure the owner has not seen ahead of
 // calls that are only running or starting. The order main lists calls in says nothing about which one matters.

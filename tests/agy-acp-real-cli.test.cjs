@@ -24,7 +24,7 @@ async function run(dataDir, install, spec, text, verify) {
     const { providerSessionId } = await runtime.start();
     const reply = await turn(runtime, events, text);
     if (reply.error === AUTH) return false;
-    assert.equal(reply.status, 'completed', JSON.stringify(reply));
+    assert.equal(reply.status, 'unknown', JSON.stringify(reply));
     assert.equal(reply.terminalReason, 'end_turn');
     await verify(events.all);
     assert.equal(await runtime.readActualModel(), 'gemini-3.8-flash-low');

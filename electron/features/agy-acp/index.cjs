@@ -9,7 +9,7 @@ const { createRequests } = require('./requests.cjs');
 const { readActualModel, isCatalogModel, observedModel, probeModels } = require('./models.cjs');
 const { profileOf, createConnection, projectExtensions, initialize, openSession, configure, effectiveOptions, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
 const { listHistory } = require('./history.cjs');
-const { TurnQueue } = require('./turns.cjs');
+const { TurnQueue, turnOutcome } = require('./turns.cjs');
 
 const occupied = new Set();
 const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
@@ -93,6 +93,7 @@ class AgySession {
     Object.assign(this, { connect, dataDir, clientVersion, now, remoteContext });
     this.events = createEvents(this.spec, emit, now);
     this.turns = new TurnQueue({ events: this.events, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
+      onActivity: this.reportActivity,
       beforeTurn: () => this.applyPendingRouting(),
       onDisconnect: code => { this.disconnect(code); void this.connection.close().catch(() => {}); } });
   }
@@ -100,6 +101,18 @@ class AgySession {
   setState = (state, reason = null) => {
     this.state = state;
     this.events.publish('session.state', { state, reason });
+  };
+
+  reportActivity = evidence => {
+    if (this.spec.owner === 'dispatch') this.events.publish('worker.activity', evidence);
+  };
+
+  observeProcess = child => {
+    this.reportActivity({ workerPid: child.pid });
+    child.once('exit', () => {
+      this.processExited = true;
+      this.reportActivity({ processExitedAt: this.now() });
+    });
   };
 
   checkOpen = () => { if (this.closing || this.disconnected) throw errorWithCode(this.closing ? 'session_closed' : this.disconnectReason || 'disconnected'); };
@@ -155,6 +168,11 @@ class AgySession {
       const remote = spec.kind === 'ssh';
       const local = remote ? {} : await this.prepareLocal(spec, owner);
       this.connection = await this.connect({ spec, ...local, purpose: 'session', signal: this.startup.signal, rpcTimeoutMs: spec.rpcTimeoutMs, checkOpen: this.checkOpen,
+        onMessage: (message, method) => {
+          const at = this.now();
+          const outcome = method === 'session/prompt' ? message.error ? 'failed' : turnOutcome(message.result).status : null;
+          this.reportActivity({ lastMessageAt: at, ...(outcome && { turnEndedAt: at, turnOutcome: outcome, commandRunning: false }) });
+        }, onProcess: this.observeProcess,
         onNotification: this.notification, onDisconnect: this.disconnect, onRequest: message => this.requests?.open(message),
         onDropped: bytes => this.historyItems
           ? this.historyItems.drop(bytes)
@@ -191,6 +209,7 @@ class AgySession {
         this.events.publish('worker.notice', { text });
       }
       this.setState('idle');
+      this.reportActivity({ confirmedAt: this.now() });
       return { providerSessionId: this.sessionId };
     } catch (error) {
       try { await this.closeConnection(); } catch {}
@@ -325,6 +344,7 @@ class AgySession {
   readActualModel() { return this.profile ? readActualModel(this.profile, this.sessionId) : Promise.resolve(null); }
   bindHost() { this.connection?.bindHost?.(); }
   get pid() { return this.connection?.pid; }
+  get executionExited() { return this.processExited === true; }
 
   close() {
     return this.closing ??= Promise.resolve().then(async () => {

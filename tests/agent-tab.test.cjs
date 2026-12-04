@@ -240,13 +240,14 @@ test('parallel work counts on its card, and unread marks stay in the window', as
   assert.deepEqual(windows(), [{ projectId: 'unread', seat: 'designer', trigger: 'card' }], 'the window lists the two; the card unfolds nothing');
   assert.equal(view.nodes().some(node => node.props?.className === 'team-member-tasks'), false);
 
-  // A reply finished after the directory first saw the project: an unread dot, sorted above idle members, gone once looked at.
+  // A reply finished after the directory first saw the project: no second dot, its card drawn stronger and sorted above idle members, plain once looked at.
   calls[2].items.push(task('dispatch:b2', 'backend', { state: 'done', endedAt: Date.now() + 1000, title: '已修复记录保存' }));
-  assert.match(view.html(), /后端<\/b><span class="team-member-indicator"><i class="team-member-unread"/);
+  assert.match(view.html(), /<li class="team-member is-idle is-unread"[^>]*>(?:(?!<\/li>).)*?后端<\/b><span class="team-member-indicator"><time>/);
+  assert.doesNotMatch(view.html(), /team-member-unread/, 'no unread dot beside the avatar’s');
   assert.ok(names(view.html()).indexOf('后端') < names(view.html()).indexOf('产品'));
   view.button('后端').props.onClick({ currentTarget: 'card' });
   assert.deepEqual([windows().at(-1).seat, splits.getSplits()], ['backend', []], 'the reply’s member opens its window, no split');
-  assert.doesNotMatch(view.html(), /team-member-unread/, 'opening the window counts as looking');
+  assert.doesNotMatch(view.html(), /is-unread/, 'opening the window counts as looking');
   assert.deepEqual([...touched].filter(name => !['routingSeats', 'onRouting'].includes(name)), [], 'no unread count or notice reaches the main process');
   for (const file of ['src/features/agents/TeamDirectory.tsx', 'src/features/agents/team-directory.ts']) {
     assert.deepEqual(identifiers(file, ['acknowledge', 'notifyDecision', 'markComplete', 'writeTerminal', 'sendToAgent']), [], file);
@@ -262,7 +263,7 @@ test('the roles’ private talk lights no unread mark: the directory never reads
   globalThis.window.agentrix.room = { onEntries: listener => { listener({ projectId: 'talk', terminalId: 't1', entries: [talk] }); return () => {}; },
     entries: () => Promise.resolve({ ok: true, value: [talk] }) };
   const html = view.html(); await settled();
-  assert.doesNotMatch(view.html() + html, /team-member-unread/, 'a question and its answer between two roles light no dot on either card');
+  assert.doesNotMatch(view.html() + html, /is-unread/, 'a question and its answer between two roles mark neither card unread');
   assert.ok(!touched.has('room'), 'the directory never reads the room’s entries');
 });
 
@@ -416,14 +417,35 @@ test('without a team the Agent tab keeps 团队与模型 at its foot, and an unc
   assertRule(css, '.agent-team-foot', { position: 'sticky', bottom: '0', flex: 'none' });
 });
 
-test('a card’s lights read like traffic lights: green when all is well, amber while it works, red only on a failure', () => {
+test('a card’s one mark: green online, blue working, amber waiting for the owner, red stuck or failed, and no unread dot', () => {
   const css = readCss('src/features/agents/team-directory.css');
-  const dot = state => css.rule(`.team-member.is-${state} .team-member-dot`)?.background;
+  const dot = state => css.rule(`.team-member.is-${state} .team-member-dot`)?.background ?? css.rule(`.team-member:is(.is-failed, .is-stuck) .team-member-dot`)?.background;
   assertRule(css, '.team-member-dot', { background: 'var(--success)' }, 'idle and handed-back members show green');
-  assert.deepEqual(['working', 'awaiting', 'failed'].map(dot), ['var(--warning)', 'var(--warning)', 'var(--danger)'], 'starting, running and waiting are amber; a failure is red');
-  assertRule(css, '.team-member-unread', { background: 'var(--success)' }, 'an unread normal reply is a green dot, never red');
-  assertRule(css, '.team-member.is-failed .team-member-unread', { background: 'var(--danger)' }, 'an unread failure stays red');
-  const red = css.declarations.filter(({ value }) => /var\(--danger\)/.test(value)).filter(({ selectors }) => selectors.some(selector => !selector.includes('.is-failed')));
-  assert.deepEqual(red.map(({ selector }) => selector), [], 'red appears only on a failed member');
-  assert.equal(css.declarations.some(({ selector, value }) => selector.includes('team-member') && /var\(--running\)/.test(value)), false, 'no blue dot beside the lights');
+  assert.deepEqual(['working', 'awaiting', 'failed', 'stuck'].map(dot), ['var(--running)', 'var(--warning)', 'var(--danger)', 'var(--danger)']);
+  assert.equal(css.rule('.team-member-unread'), undefined, 'the second (unread) dot is gone');
+  const red = css.declarations.filter(({ value }) => /var\(--danger\)/.test(value)).filter(({ selectors }) => selectors.some(selector => !/\.is-(failed|stuck|bad)/.test(selector)));
+  assert.deepEqual(red.map(({ selector }) => selector), [], 'red appears only on a stuck or failed member');
+});
+
+test('an offline member fades and wears a clock where its dot was, says why on its line, and a stuck one reads red above it', async t => {
+  seats = team({ roles: [...roster.map(entry => entry.id === 'qa' ? { ...entry, presence: { state: 'offline', reason: 'not_logged_in' } }
+    : entry.id === 'product' ? { ...entry, presence: { state: 'online' } } : entry), role('off', '停用', false)] });
+  const stuck = { since: Date.now() - 3 * 60_000, reason: 'not_ending', runId: 'b9' };
+  const view = await directory(t, 'offline', [modelCall('claude-sonnet-5-5', [task('dispatch:b9', 'backend', { stuck, title: '修复记录保存' })])]);
+  seats = team();
+  const item = name => view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith(name));
+  const marks = node => deep(node).filter(child => /team-member-(dot|clock)/.test(child.props?.className ?? '')).map(child => child.props.className);
+  assert.equal(item('测试').props.className, 'team-member is-offline');
+  assert.deepEqual(marks(item('测试')), ['team-member-clock'], 'offline: the clock alone, no dot');
+  const avatar = '<span class="team-member-avatar" aria-hidden="true"><svg data-icon="[^"]+"></svg><svg data-icon="Clock"></svg></span>';
+  assert.match(view.html(), new RegExp(`${avatar}<span class="team-member-line"><b class="team-member-name">测试`), 'the clock sits where the dot was');
+  assert.match(view.html(), /测试<\/b><span class="team-member-indicator"><\/span><\/span><span class="team-member-preview">离线 · 它用的命令行工具没登录</);
+  assert.deepEqual(marks(item('产品')), ['team-member-dot'], 'an online member keeps its green dot');
+  assert.equal(item('后端').props.className, 'team-member is-stuck');
+  assert.deepEqual(marks(item('后端')), ['team-member-dot']);
+  assert.match(view.html(), /后端<\/b>[^]*?<span class="team-member-preview">任务已经停下，但没能正常结束 · 修复记录保存</);
+  assert.ok(names(view.html()).indexOf('后端') < names(view.html()).indexOf('产品'), 'a stuck member sorts with the working ones');
+  const css = readCss('src/features/agents/team-directory.css');
+  assertRule(css, '.team-member.is-offline .team-member-avatar > svg:not(.team-member-clock)', { opacity: '.45' }, 'the avatar fades');
+  assertRule(css, '.team-member-clock', { color: 'var(--text-2)', background: 'var(--bg-sidebar)' }, 'a grey clock on the bar’s colour');
 });

@@ -13,7 +13,7 @@ Folds a role's provider-neutral item.upsert events into ordered steps and works 
 
 ## May import
 - `electron/features/agents/skill-privacy.cjs` (scrubText for homes, user names and keys)
-- `src/shared/agent-events.ts` (event types in the type declarations)
+- `src/shared/agent-events.ts` and `src/shared/memory-steps.ts` (event and lead memory types in the type declarations)
 
 ## Invariants
 - Consecutive small acts of one kind and area join one counted step; every command is its own step with its status — the window must show each check passing or failing — test: `tests/run-steps.test.cjs` › "consecutive reads in one module join one step with their count, and commands stand alone with their status"
@@ -22,6 +22,7 @@ Folds a role's provider-neutral item.upsert events into ordered steps and works 
 - Folding one event at a time equals folding all at once, through a JSON round trip — main and the helper fold incrementally — test: `tests/run-steps.test.cjs` › "folding one event at a time equals folding all at once, through a JSON round trip"
 - Steps depend on the event kind and content alone; the three CLIs' own translators fold to the same steps — no per-CLI branches — test: `tests/run-steps.test.cjs` › "Claude, Codex and Antigravity samples from their own translators fold to the same steps"
 - Home folders, user names and keys never reach a step — steps are stored and shown — test: `tests/run-steps.test.cjs` › "home folders, user names and keys never reach a step"
+- Completed project memory calls keep only the redacted key, one-line summary and update flag (only the key for recall) — test: `tests/run-steps.test.cjs` › "memory tool steps carry only bounded, redacted metadata from completed calls"
 
 ## Not ours
 - Sending steps from the helper and writing the ask steps — Dispatch (`integration/dispatch.cjs`, `electron/features/agents/dispatch-intake.cjs`)

@@ -5,11 +5,12 @@
 // open keeps its steps, its report or reason now on top, until the window closes. There is no message box: @ puts the member in the room's
 // composer. Esc, the close button or a click outside closes it, and focus returns to what opened it.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
-import { ArrowDown, At, CaretRight, Check, HourglassMedium, X } from '@phosphor-icons/react';
+import { ArrowDown, At, CaretRight, Check, Clock, HourglassMedium, X } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, RunStep, RunView, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { knownTime } from '../../shared/time.ts';
+import { memberMark, offlineWords, stuckWords, type MemberMark } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
@@ -28,6 +29,8 @@ import { RoomTalkMessage, useRunTalk, type TalkMessage } from '../room/RoomTalk'
 import './member-window.css';
 
 const DOT: Record<TaskState, string> = { starting: 'is-starting', running: 'is-running', waiting: 'is-waiting', done: 'is-done', failed: 'is-failed', stopped: 'is-failed' };
+// The head's one mark on the avatar, the member list's colours (src/shared/member-state.ts); offline draws a clock instead.
+const HEAD_DOT: Record<Exclude<MemberMark, 'offline'>, string> = { awaiting: 'is-waiting', stuck: 'is-stuck', working: 'is-running', online: 'is-done' };
 const FOCUSABLE = 'button:not(:disabled), [tabindex="0"]';
 
 // The member's live calls and those that ended while the window was open (each with the moment it was last seen live).
@@ -93,14 +96,17 @@ function WindowHead({ id, name, seat, member, row, info, live, onMention, onClos
   onMention?: () => void; onClose: () => void;
 }) {
   const waiting = live.filter(isAwaitingRow).length, model = row ? [row.call.agent, callModelName(row.call), row.call.effort].filter(Boolean).join(' · ') : seatModel(info, seat);
-  const status = waiting ? 'is-waiting' : live.length ? 'is-running' : '';
+  const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
+  const mark = memberMark({ awaiting: waiting > 0, stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
   const words = waiting ? waiting === live.length ? t('{count} 个等你确认', { count: waiting }) : t('{count} 个等你确认 · 共 {total} 个进行中', { count: waiting, total: live.length })
+    : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
     : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : live.length ? t(live[0].item.state === 'starting' ? '启动中' : '处理中') : t('待命');
   const atLabel = t('在群聊里 @ {name}', { name });
   return <header className="member-window-head">
-    <span className="member-window-avatar" aria-hidden="true">{avatarOf(seat, row, info)}<i className={`member-window-dot ${status}`} /></span>
+    <span className={`member-window-avatar is-${mark}`} aria-hidden="true">{avatarOf(seat, row, info)}
+      {mark === 'offline' ? <Clock className="member-window-clock" size={12} weight="bold" /> : <i className={`member-window-dot ${HEAD_DOT[mark]}`} />}</span>
     <span className="member-window-who"><b id={id}>{name}</b>{model && <small>{model}</small>}</span>
-    <span className="member-window-status" title={member?.temporary ? t('临时') : undefined}><i className={`member-window-dot ${status}`} aria-hidden="true" />{words}</span>
+    <span className={`member-window-status is-${mark}`} title={member?.temporary ? t('临时') : undefined}>{words}</span>
     <span className="member-window-actions">
       {onMention && <button type="button" className="icon-button" aria-label={atLabel} title={t('在群聊里 @ 它')} onClick={onMention}><At size={16} /></button>}
       <button type="button" className="icon-button" data-close aria-label={t('关闭 {name} 的窗口', { name })} title={t('关闭（Esc）')} onClick={onClose}><X size={16} /></button>

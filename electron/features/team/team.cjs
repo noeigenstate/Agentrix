@@ -8,6 +8,7 @@ const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { queueControl, recordControl, controlOf, readBoard, writeBoard, readRows, runId } = require('./inbox.cjs');
+const { processAlive } = require('./run-liveness.cjs');
 const { roomMessageOf } = require('../agents/dispatch-events.cjs');
 
 const FINDINGS = '## Findings for the ledger';
@@ -148,18 +149,16 @@ class Team {
     for (const name of fs.readdirSync(this.board)) {
       if (!name.endsWith('.json')) continue;
       const file = path.join(this.board, name);
-      let entry, alive = false;
+      let entry;
       try {
         entry = readBoard(read(file));
-        if (entry) {
-          try { process.kill(entry.pid, 0); alive = true; } catch (error) { alive = error.code === 'EPERM'; }
-        }
       } catch (error) {
         if (error.code?.startsWith('wire.')) throw error;
-        if (error.code) continue;
+        continue;
       }
-      if (alive) entries.push(entry);
-      else fs.rmSync(file, { force: true });
+      if (!entry) continue;
+      if (processAlive(entry.pid) === false) fs.rmSync(file, { force: true });
+      else entries.push(entry);
     }
     return entries;
   }

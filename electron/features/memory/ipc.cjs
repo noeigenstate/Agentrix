@@ -6,6 +6,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { stat } = require('node:fs/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
 const { retryFileOperation } = require('../../file-retry.cjs');
+const { runLiveness } = require('../team/run-liveness.cjs');
 const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
 const { extractOwnerBatch, extractRoleBatch, pendingExtractionStats } = require('./extract.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
@@ -799,15 +800,10 @@ function pickIdleExtractionJob(db, now, { minOwnerTurns, minRoleRuns, maxOwnerAg
   return { jobKind: null, waitUntil };
 }
 
-function processAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
-}
-
 // A role's helper puts its run on the team board (`board/<run id>.json` with its process ID) before the run row is
 // written and takes it off after the run's end is written, so the board, not a row nobody closed, says which runs live.
 // An entry whose process cannot be checked counts as alive. Null when there is no board to ask.
-function liveBoardRuns(teamDir, isAlive = processAlive) {
+function liveBoardRuns(teamDir, isAlive) {
   if (!teamDir) return null;
   const board = path.join(teamDir, 'board');
   let names;
@@ -815,9 +811,8 @@ function liveBoardRuns(teamDir, isAlive = processAlive) {
   const live = new Set();
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
-    let pid = null;
-    try { pid = JSON.parse(fs.readFileSync(path.join(board, name), 'utf8'))?.pid; } catch {}
-    if (isAlive(pid) !== false) live.add(name.slice(0, -'.json'.length));
+    const id = name.slice(0, -'.json'.length);
+    if (runLiveness(board, id, { isAlive }) !== false) live.add(id);
   }
   return live;
 }

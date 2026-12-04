@@ -8,6 +8,7 @@ const {
   normalizeWhitespace, parseJsonArray, quoteHash, selectOwnerCandidates, selectRoleCandidates,
 } = require('./extract-filter.cjs');
 const { createMemoryWriter } = require('./write.cjs');
+const { extractedKey } = require('./keyed-schema.cjs');
 const { scrubText: defaultScrubText } = require('../../shared/privacy-scrub.cjs');
 
 const OWNER_BATCH_LIMIT = 18;
@@ -350,11 +351,13 @@ function validateExtraction(db, item, ctx) {
   const supersedes = Array.isArray(item.supersedes)
     ? item.supersedes.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()) : [];
 
+  const id = extractionId(sourceType, sourceId, category, verbatimQuote);
+  const topicKey = makeTopicKey(item.topic_key, title);
   return {
     record: {
-      id: extractionId(sourceType, sourceId, category, verbatimQuote),
+      id, memory_key: OWNER_CATEGORIES.has(category) ? extractedKey(title, id) : null,
       category, authority: auth.authority, status: 'active', scope_type: scopeType, scope_seat: scopeSeat,
-      scope_paths_json: JSON.stringify(scopePaths), topic_key: makeTopicKey(item.topic_key, title),
+      scope_paths_json: JSON.stringify(scopePaths), topic_key: topicKey,
       title: prefixBytes(title, 200), summary: prefixBytes(summary, 1000),
       verbatim_quote: prefixBytes(verbatimQuote, 1000), source_type: sourceType, source_id: sourceId,
       source_turn_id: srcMeta.turnId, source_at: srcMeta.sourceAt, source_seat: srcMeta.seat,
