@@ -5,7 +5,7 @@ const bundled = module.agentrixRuntimeLayout === 'bundled';
 const ownerMentionCjs = path.join(__dirname, 'owner-mention.cjs');
 const { OWNER_MENTIONS } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(__dirname, 'owner-mention.mjs'));
 
-// Single source of truth for owner-facing reporting rules shared by every worker brief, the routing guide, and the orchestrator definition.
+// The orchestrator speaks directly to the owner and can ask for a decision in its reply.
 const REPORT_RULE = Object.freeze({
   zh: [
     '这份汇报写给主人看，用大白话言简意赅先说结论；本规则优先于角色定义里自带的任何输出格式：',
@@ -24,7 +24,23 @@ const REPORT_RULE = Object.freeze({
   ].join('\n'),
 });
 
-const REPORT_RULES_SECTION = '# Reporting rules\n\n' + REPORT_RULE.en + '\n\n' + REPORT_RULE.zh;
+// Workers hand back a structured result. The brief and finish_role use the same answer instructions.
+const ROLE_ANSWER_RULE = Object.freeze({
+  zh: [
+    'answer 只写给人看的结果，本规则优先于角色自带的汇报格式。首句说做成了没有或通过没有，之后最多 4 条要点，每条一句，全文不超过约 300 个汉字。',
+    '要点单独成行，不用圆点、嵌套列表、缩进或标题。强调用粗体，只有比较多行数据时才用表格，最多一张。',
+    '省略过程和尝试。文件路径、命令、代码名放进 findings 或 verification，逐项检查和通过、失败数量只放进 verification。待决定的事和选项只放进 needsDecision。',
+    '如需给人看截图或页面，最多附 2 个完整路径，放在末尾，各占一行。',
+  ].join('\n'),
+  en: [
+    'Override role templates. Give only results in answer. Start with success or failure, then at most 4 one-sentence points. Limit to about 300 Chinese characters or equivalent.',
+    'Plain lines, no bullets, nested lists, indents or headings. Use bold for emphasis. At most one table, only for multi-row comparisons.',
+    'Omit process and attempts. Paths, commands and code names go in findings or verification.',
+    'Check details and pass/fail counts go only in verification. Decisions and options go only in needsDecision.',
+    'If needed, end with up to 2 full screenshot or page paths, one per line.',
+  ].join('\n'),
+});
+const REPORT_RULES_SECTION = '# Reporting rules\n\n' + ROLE_ANSWER_RULE.en + '\n\n' + ROLE_ANSWER_RULE.zh;
 
 const permissionWords = access => access === 'all' ? 'full project writes' : access === 'scoped' ? 'scoped writes' : 'read-only';
 
@@ -38,4 +54,4 @@ function roleDefinitionText({ name, definition }) {
 const roleCardKey = text => createHash('sha256').update(text).digest('hex').slice(0, 32);
 const roleCardMarker = (key, text) => '<!-- agentrix:role:' + key + ' ' + Buffer.from(text).toString('base64') + ' -->';
 
-module.exports = { REPORT_RULE, REPORT_RULES_SECTION, roleDefinitionText, permissionWords, roleCardKey, roleCardMarker };
+module.exports = { REPORT_RULE, ROLE_ANSWER_RULE, REPORT_RULES_SECTION, roleDefinitionText, permissionWords, roleCardKey, roleCardMarker };

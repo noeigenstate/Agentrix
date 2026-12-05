@@ -1,9 +1,9 @@
 // The room's live voices in the current conversation, from main's `room:entries` packets (electron/app/room-entries.cjs): the lead's dispatch of a run,
 // the run's question and handback, a role's answer to the owner and the owner's words to a role. A repeated id is an update. One run is one item that
 // changes in place (never a second bubble), each role holds at most one item in progress, and tool steps never enter. The roles' talk among themselves is
-// private: it goes to the member windows of its two runs (runTalk), and only its words that call the owner (@主人) are said in the room. Pure, so the
-// views and their tests share it.
-import type { RoomAgentSpeaker, RoomBlock, RoomDeliveryStatus, RoomEntry, RoomSpeaker, RoomTarget } from '../../shared/room-types';
+// private: it goes to the member windows of its two runs (runTalk), and only its words that call the owner (@主人) are said in the room, with one quiet
+// line when a role woke an idle colleague to ask it (WakeItem). Pure, so the views and their tests share it.
+import type { RoomAgentSpeaker, RoomBlock, RoomDelivery, RoomDeliveryStatus, RoomEntry, RoomSpeaker, RoomTarget } from '../../shared/room-types';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
@@ -15,8 +15,9 @@ export type LiveBlock =
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number }
   | Extract<RoomBlock, { kind: 'run-stop' }>
+  // woke: the asked role was idle, and main started it to answer.
   | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null;
-      answeredAt?: number | null };
+      answeredAt?: number | null; woke?: boolean };
 export type LiveEntry = Omit<RoomEntry, 'blocks'> & { blocks: ReadonlyArray<RoomBlock | LiveBlock>; replyTo?: { entryId: string; excerpt: string } | null };
 export type RoomEntriesPacket = { projectId: string; terminalId: string; entries: LiveEntry[] };
 
@@ -24,16 +25,21 @@ type Of<K extends LiveBlock['kind']> = Extract<LiveBlock, { kind: K }>;
 // mentionsOwner: main marked the entry as calling the owner (@主人); the view marks that paragraph.
 type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeaker | null; at: number | null; mentionsOwner: boolean };
 // others: the role's other runs in progress, drawn on this one item; current: the newest item in progress, the one a small card shows; stop: the run was
-// stopped midway, a change of task with nothing handed back.
+// stopped midway, a change of task with nothing handed back; decision: the question main recorded for the lead with a handback that leaves decisions
+// (its first decision's words), said in the report rather than as a question.
 export type RunItem = { kind: 'run'; key: string; at: number | null; runId: string; seat: string | null; dispatch: Of<'dispatch'> | null; lead: RoomAgentSpeaker | null;
-  question: Said<'role-question'> | null; handback: Said<'handback'> | null; stop: Of<'run-stop'> | null; speaker: RoomAgentSpeaker | null; others: number;
-  current: boolean };
+  question: Said<'role-question'> | null; handback: Said<'handback'> | null; decision: Said<'role-question'> | null; stop: Of<'run-stop'> | null;
+  speaker: RoomAgentSpeaker | null; others: number; current: boolean };
 // to: the seats the owner's message went to (null for a run main named whose seat is not in the room's entries); deliveries: main's receipt for each,
 // by the same seat; images and imagesOmitted as the record keeps them.
 export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null;
   to: Array<string | null>; deliveries: SeatDelivery[]; images: string[]; imagesOmitted: boolean; mentionsOwner: boolean };
-export type SeatDelivery = { seat: string | null; status: RoomDeliveryStatus; reason?: string };
-export type LiveItem = RunItem | SayItem;
+// Main's receipt for one member, by its seat: its status and reason, when its wait for an offline member ends, the role whose file changes it queues
+// behind, and why the run is read-only.
+export type SeatDelivery = { seat: string | null; status: RoomDeliveryStatus } & Pick<RoomDelivery, 'reason' | 'expiresAt' | 'blockedBy' | 'accessNote'>;
+// A role woke an idle colleague to ask it something: one quiet line of who asked whom; the talk itself is in the member windows.
+export type WakeItem = { kind: 'wake'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker };
+export type LiveItem = RunItem | SayItem | WakeItem;
 // One message of the roles' talk as a member window draws it: who said it to whom, its words, and each side's task title, given only while that side's
 // seat had more than one role at work when the talk began (and its dispatch is in the room); null when one role of the seat worked, or the room holds no
 // dispatch for that run, so the view names the seat alone and never guesses.
@@ -67,12 +73,17 @@ const byTime = (a: { at: number | null }, b: { at: number | null }) => (a.at ?? 
 const stopOf = ({ runId, seat, title, startedAt, endedAt }: Of<'dispatch'>, changedFiles: number): Of<'run-stop'> =>
   ({ kind: 'run-stop', runId, seat, title, startedAt, endedAt, changedFiles });
 
+// A handback that leaves decisions comes with main's question to the lead, recorded at the run's end: its words are the first decision. An earlier
+// question of the run (asked while it worked) is never taken for it.
+const decisionOf = ({ handback, question }: RunItem) => handback && handback.block.needsDecision > 0 && question?.block.awaiting === 'lead'
+  && question.at != null && handback.at != null && question.at >= handback.at ? question : null;
+
 // A run's parts as one item. Its question shows while the run waits (or, for a run with no dispatch line, until it hands back); a handback or a stop
 // ends it. A stopped run is a change of task even in a record from before main told the two apart: the empty report kept for it gives only its files.
 function runItems(entries: readonly LiveEntry[]): RunItem[] {
   const runs = new Map<string, RunItem>();
   const runOf = (runId: string) => runs.get(runId) ?? runs.set(runId, { kind: 'run', key: `run:${runId}`, at: null, runId, seat: null, dispatch: null, lead: null,
-    question: null, handback: null, stop: null, speaker: null, others: 0, current: false }).get(runId)!;
+    question: null, handback: null, decision: null, stop: null, speaker: null, others: 0, current: false }).get(runId)!;
   for (const entry of entries) {
     const block = liveBlock(entry), speaker = agentOf(entry.speaker);
     if (!block || block.kind === 'role-talk') continue;
@@ -89,6 +100,7 @@ function runItems(entries: readonly LiveEntry[]): RunItem[] {
   for (const run of runs.values()) {
     if (run.dispatch?.state === 'stopped') run.stop ??= stopOf(run.dispatch, run.handback?.block.changedFiles ?? 0);
     if (run.stop) run.handback = null;
+    run.decision = decisionOf(run);
     if (run.handback || run.stop || run.dispatch && run.dispatch.state !== 'waiting') run.question = null;
   }
   return [...runs.values()];
@@ -169,8 +181,9 @@ function sayItems(entries: readonly LiveEntry[]): SayItem[] {
     if (!text && !pictures.length && !imagesOmitted || liveBlock(entry) || entry.withLead || speaker.kind === 'system' || speaker.kind === 'agent' && speaker.role === 'lead') return [];
     const replyTo = entry.replyTo ? { ...entry.replyTo, at: at.get(entry.replyTo.entryId) ?? entry.at } : null;
     const seatOf = (target: RoomTarget) => 'seat' in target ? target.seat : seats.get(target.runId) ?? null;
-    const to = (entry.targets ?? []).map(seatOf), deliveries = speaker.kind === 'owner' ? (entry.deliveries ?? []).map(({ target, status, reason }) =>
-      ({ seat: seatOf(target), status, ...(reason ? { reason } : {}) })) : [];
+    const to = (entry.targets ?? []).map(seatOf), deliveries = speaker.kind === 'owner' ? (entry.deliveries ?? []).map(({ target, status, reason, expiresAt, blockedBy, accessNote }) =>
+      ({ seat: seatOf(target), status, ...(reason ? { reason } : {}), ...(expiresAt ? { expiresAt } : {}), ...(blockedBy ? { blockedBy } : {}),
+        ...(accessNote ? { accessNote } : {}) })) : [];
     return [{ kind: 'say', key: entry.id, at: entry.at, speaker, text, replyTo, to, deliveries, images: pictures, imagesOmitted,
       mentionsOwner: speaker.kind === 'agent' && entry.mentionsOwner === true }];
   });
@@ -184,8 +197,20 @@ export function withoutSent(items: readonly LiveItem[], sent: ReadonlyArray<{ me
   return items.filter(item => item.kind !== 'say' || item.speaker.kind !== 'owner' || !ids.has(roomKey(item.key)) && !sending.has(item.text));
 }
 
+// The receipts main pushed for the owner's messages, by main's message id: a bubble this window still draws takes them (an offline member came online,
+// a queued role started, a message was withdrawn), since the room leaves its own copy out.
+export function sentReceipts(items: readonly LiveItem[]): ReadonlyMap<string, readonly SeatDelivery[]> {
+  return new Map(items.flatMap(item => item.kind === 'say' && item.speaker.kind === 'owner' && item.deliveries.length ? [[roomKey(item.key), item.deliveries] as const] : []));
+}
+
+// A role that woke an idle colleague to ask it something, by main's own mark on the talk (woke), never by its words.
+function wakeItems(entries: readonly LiveEntry[]): WakeItem[] {
+  return entries.flatMap(entry => { const talk = talkOf(entry);
+    return talk?.woke === true ? [{ kind: 'wake' as const, key: `wake:${talk.askId}`, at: entry.at, from: talk.from, to: talk.to }] : []; });
+}
+
 // Every item of a pane, in time order (one with no time last).
 export function liveItems(entries: Iterable<LiveEntry>): LiveItem[] {
   const sorted = [...entries].sort(byTime);
-  return [...onePerRole(runItems(sorted)), ...sayItems(sorted)].sort(byTime);
+  return [...onePerRole(runItems(sorted)), ...sayItems(sorted), ...wakeItems(sorted)].sort(byTime);
 }

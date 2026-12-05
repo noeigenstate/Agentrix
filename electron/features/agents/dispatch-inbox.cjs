@@ -21,8 +21,8 @@ async function readFrame(file) {
 }
 
 class DispatchInbox {
-  constructor({ directory = null, projectId, sessionKey, apply, refused = () => {}, interval = 60000 }) {
-    Object.assign(this, { directory, projectId, sessionKey, apply, refused });
+  constructor({ directory = null, projectId, sessionKey, apply, refused = () => {}, interval = 60000, recover = false, received }) {
+    Object.assign(this, { directory, projectId, sessionKey, apply, refused, recover, received });
     this.runs = new Map(); this.work = Promise.resolve(); this.disposed = false;
     this.refusals = new Set(); this.refusalCounts = new Map();
     if (directory) { this.timer = setInterval(() => { void this.sweep(); }, interval); this.timer.unref?.(); }
@@ -55,6 +55,7 @@ class DispatchInbox {
     if (!uuid(frame?.id) || !Number.isSafeInteger(frame.seq) || frame.seq < 1 || frame.version !== 1) return this.refuse(frame, 'dispatch.invalid_event');
     if (frame.projectId !== this.projectId) return this.refuse(frame, 'dispatch.project_mismatch');
     if (Buffer.byteLength(JSON.stringify(frame)) > 16384) return this.refuse(frame, 'dispatch.oversize_event');
+    if (this.recover && !this.runs.has(frame.id)) await this.restore(frame.id);
     let run = this.runs.get(frame.id);
     const key = run?.admitted ? run.key : this.sessionKey;
     if (!key || frame.keyId !== dispatchKeyId(key)) return this.refuse(frame, 'dispatch.session_mismatch');
@@ -117,6 +118,34 @@ class DispatchInbox {
     run.reclaimed = ack.seq;
   }
   sweep(runId) { return this.enqueue(() => this.scan(runId)); }
+  async restore(id) {
+    const folder = path.join(this.directory, id), key = this.sessionKey;
+    const read = async name => {
+      try {
+        const frame = await readFrame(path.join(folder, name + '.json'));
+        return frame.id === id && frame.projectId === this.projectId && verifyDispatchFrame(frame, key) ? frame : null;
+      } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+    };
+    const ack = await read('ack');
+    if (ack?.type !== 'dispatch-ack') return;
+    const delivered = await read('delivered');
+    if (delivered?.type === 'dispatch-end' && delivered.seq <= ack.seq) {
+      this.runs.set(id, { key, seq: ack.seq, reclaimed: ack.seq, pending: new Map(), admitted: true, ended: true, delivered: true });
+      return;
+    }
+    let admitted = false, ended = false;
+    for (const type of ['dispatch-declared', 'dispatch-start', 'dispatch-end']) {
+      const frame = await read(type);
+      if (frame?.type !== type || frame.seq > ack.seq) continue;
+      const event = admitDispatch(frame)?.event;
+      if (!event || !admitted && type !== 'dispatch-declared') continue;
+      if (this.disposed) return;
+      await this.apply(event, key);
+      admitted = true;
+      ended = type === 'dispatch-end';
+    }
+    if (admitted) this.runs.set(id, { key, seq: ack.seq, reclaimed: ack.seq, pending: new Map(), admitted, ended });
+  }
   async scan(runId) {
     if (!this.directory) return;
     try {
@@ -138,6 +167,7 @@ class DispatchInbox {
     try {
       const stat = await fs.lstat(directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+      if (this.recover && !this.runs.has(id)) await this.restore(id);
       const sequences = (await fs.readdir(directory)).filter(file => /^[1-9]\d*\.json$/.test(file))
         .map(file => Number(file.slice(0, -5))).filter(Number.isSafeInteger).sort((a, b) => a - b);
       for (const seq of sequences) {
@@ -146,6 +176,11 @@ class DispatchInbox {
           if (frame.id !== id || frame.seq !== seq) this.refuse(frame, 'dispatch.invalid_event');
           else await this.receive(frame);
         } catch (error) { if (error.code !== 'ENOENT') this.refuse({ id, seq }, 'dispatch.outbox_unreadable'); }
+      }
+      const run = this.runs.get(id);
+      if (run?.ended && !run.delivered && this.received?.(id)) {
+        await fs.rename(path.join(directory, 'dispatch-end.json'), path.join(directory, 'delivered.json'));
+        run.delivered = true;
       }
     } catch (error) { if (error.code !== 'ENOENT') this.refuse({ id }, 'dispatch.outbox_unreadable'); }
   }

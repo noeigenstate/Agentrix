@@ -20,8 +20,8 @@ const { launchSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals, roleOutcome } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
-const { runId, validText } = require(path.join(runtime, 'features/team/inbox.cjs'));
-const { projectTeam, createRoomRoleHandler: roomHandler, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
+const { runId } = require(path.join(runtime, 'features/team/inbox.cjs'));
+const { projectTeam, roomToolCatalog, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
 const REVIEWING = /^(reviewer|qa|security|a11y)(\/|$)/;
 const PROTOCOL = '2025-06-18';
 const RECENT_END_MS = 10 * 60 * 1000;
@@ -44,32 +44,7 @@ const memoryKey = { ...str, maxLength: 80 };
 const definition = (name, description, properties, required = [], readOnly = false) => ({ name, description,
   ...(readOnly && { annotations: { readOnlyHint: true } }),
   inputSchema: { type: 'object', properties, required, additionalProperties: false } });
-const ROOM_TEXT = { ...str, maxLength: 3800 };
-const ROOM_REPLY = { message_id: str, text: ROOM_TEXT };
-const ROOM_TOOLS = [
-  definition('reply_owner', 'Reply using the message_id in the owner @ marker, then continue your current work.',
-    ROOM_REPLY, ['message_id', 'text']),
-  definition('ask_role', 'Ask a running colleague in this pane by seat or run ID. Continue without waiting. For not_running, take the question to the lead.',
-    { to: { ...str, maxLength: 64 }, question: ROOM_TEXT }, ['to', 'question']),
-  definition('reply_role', 'Reply using the message_id in the colleague question marker, then continue your current work.',
-    ROOM_REPLY, ['message_id', 'text']),
-];
-
-function roomArguments(name, args) {
-  const schema = ROOM_TOOLS.find(tool => tool.name === name)?.inputSchema;
-  if (!schema || !validInput(args, schema) || !validText(args.question ?? args.text) || (args.message_id !== undefined && !runId(args.message_id))) {
-    throw new Error('Invalid room tool arguments');
-  }
-}
-
-const createRoomRoleHandler = options => roomHandler(options, roomArguments);
-
-function createRoomRoleTools(invoke) {
-  return { list: () => ROOM_TOOLS, tools: Object.fromEntries(ROOM_TOOLS.map(({ name }) => [name, args => {
-    roomArguments(name, args);
-    return invoke(name, args);
-  }])) };
-}
+const { createRoomRoleHandler, createRoomRoleTools } = roomToolCatalog(definition, validInput);
 
 const MEMORY_READS = [
   definition('memory_search', 'Search project memory, including keys, summaries and aliases, as well as tasks, decisions, changes and checks. Use offset to continue.',
@@ -642,10 +617,31 @@ function summarize(run) {
 function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   now = Date.now, tempRoot = os.tmpdir(), cleanup = false, openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, gitExec = exec,
   ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1', control = requestControl }) {
-  const runs = new Map();
-  const registry = !ssh && env.AGENTRIX_BOOTSTRAP && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
-    ? require(path.join(runtime, 'features/agents/lead-runs.cjs')).leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now)
-    : null;
+  let runs = new Map();
+  const localLead = !ssh && env.AGENTRIX_BOOTSTRAP && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
+    ? require(path.join(runtime, 'features/agents/lead-runs.cjs')) : null;
+  let registry = localLead?.leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now);
+  let channel = localLead?.roleConversation(env.AGENTRIX_BOOTSTRAP, cwd);
+  function bindConversation() {
+    const next = localLead?.roleConversation(env.AGENTRIX_BOOTSTRAP, cwd);
+    if (channel && channel.sessionKey !== next?.sessionKey) throw new Error('This lead conversation has changed.');
+    if (!next || next.id === channel?.id) return;
+    if (channel) runs = new Map();
+    channel = next;
+    registry = localLead.leadRunRegistry(env.AGENTRIX_BOOTSTRAP, tempRoot, runs, now);
+  }
+  async function loadRuns() {
+    bindConversation();
+    await registry?.load();
+  }
+  function storedResult(id) {
+    if (!channel) return null;
+    const memory = openMemory(cwd, { env, readOnly: true, waitForLock: false });
+    try {
+      const result = memory.reader?.leadRoleResult({ id, leadId: channel.id });
+      return result?.state === 'ended' ? { ...result, outcome: roleOutcome(result) } : result?.state === 'running' ? result : null;
+    } finally { memory.close?.(); }
+  }
   let lastRoleCwd;
   let lastRoleStatus;
   let nextSweep = 0, sweeping = false;
@@ -703,6 +699,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   };
 
   async function refreshGroup(folder, open, seconds, untilAny, signal) {
+    const observedRegistry = registry;
     const args = ['wait', ...open.map(run => run.id), '--cwd', folder, '--timeout', String(seconds)];
     const { events, timing } = await call(args, { untilAny, signal });
     const changed = [];
@@ -738,7 +735,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       }
       if (registry && previous !== JSON.stringify(run)) changed.push(run);
     }
-    if (changed.length) await registry.save(changed);
+    if (changed.length) await observedRegistry?.save(changed);
     return open.some(run => run.end || run.ownerWait);
   }
 
@@ -764,6 +761,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     },
     async start_role({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false,
       task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }) {
+      bindConversation();
+      const launchRuns = runs, launchRegistry = registry;
       const calledAt = Date.now();
       if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
       const seats = liveSeatMap(env.AGENTRIX_BOOTSTRAP) ?? {}, id = launchSeat(seat, Object.keys(seats));
@@ -780,15 +779,15 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       let trackedId;
       try {
         const work = checkout?.cwd ?? (folder || cwd);
-        const binding = { agent, allow, readOnly, cwd: work };
+        const binding = { agent, allow, readOnly, cwd: work, origin: 'lead' };
         const artifacts = await createRoleArtifacts(tempRoot);
         const briefFile = path.join(artifacts.folder, 'brief.md'), out = path.join(artifacts.folder, 'answer.md');
         fs.writeFileSync(briefFile, brief, { mode: 0o600 });
         const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
         const register = (runId, extra) => {
           trackedId = runId;
-          const run = Object.assign(runs.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, calledAt, observedStartAt: Date.now() }, extra);
-          runs.set(runId, run);
+          const run = Object.assign(launchRuns.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, calledAt, observedStartAt: Date.now() }, extra);
+          launchRuns.set(runId, run);
           return run;
         };
         const { events, timing } = await call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
@@ -796,11 +795,11 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           ...worker.roleArgs(readOnly),
           '--cwd', work, '--brief', briefFile, '--out', out, ...allow.flatMap(glob => ['--allow', glob])], {
           roleArtifacts: artifacts,
-          beforeLaunch: async runId => { await registry?.save([register(runId)]); },
+          beforeLaunch: async runId => { await launchRegistry?.save([register(runId)]); },
           onTiming: status => {
-            if (!(status.waiting || status.ownerWait) || runs.get(status.id)?.ownerWait) return;
+            if (!(status.waiting || status.ownerWait) || launchRuns.get(status.id)?.ownerWait) return;
             const run = register(status.id, { activity: status.waiting ? renderDispatchLine(status.waiting) : status.ownerWait, ownerWait: status.ownerWait });
-            void registry?.save([run]);
+            void launchRegistry?.save([run]);
           },
         });
         const started = events.find(event => event.type === 'dispatch.started');
@@ -815,7 +814,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const runRouting = routing.source === 'configured' ? mergeRouting(routing, status?.routing) : status?.routing;
         const run = register(runId, { ...(runRouting && { routing: runRouting }),
           startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: status?.ownerWait ?? null, ownerWait: status?.ownerWait });
-        await registry?.save([run]);
+        await launchRegistry?.save([run]);
         lastRoleCwd = work;
         return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
           ...(started?.taskId && { task_id: started.taskId }),
@@ -825,15 +824,15 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
       } catch (error) {
         if (trackedId) {
-          runs.delete(trackedId);
-          await registry?.save([], trackedId);
+          launchRuns.delete(trackedId);
+          await launchRegistry?.save([], trackedId);
         }
         await checkout?.rollback().catch(() => {});
         throw error;
       }
     },
     async roles_status() {
-      if (registry) await registry.load();
+      if (localLead) await loadRuns();
       await refresh([...runs.values()]);
       const cutoff = Date.now() - RECENT_END_MS;
       const running = [...runs.values()].filter(run => !run.end);
@@ -852,7 +851,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     async wait_roles({ ids, seconds = ssh ? 240 : 0 } = {}, signal) {
       if (!Number.isInteger(seconds) || seconds < 0 || seconds > 540) throw new Error('seconds must be an integer between 0 and 540.');
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) throw new Error('ids must be an array of run ids.');
-      if (registry) await registry.load();
+      if (localLead) await loadRuns();
       const selected = ids === undefined ? [...runs.values()].filter(run => !run.end) : [...new Set(ids)].map(own);
       const waitState = run => [run.end, run.ownerWait, run.ownerWaitSequence, seenOwnerWaits.get(run.id)];
       const before = selected.map(waitState);
@@ -865,7 +864,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     },
     async answer_role({ id, wait, choice }) {
       if (ssh) throw new Error('SSH roles have no interactive menu to answer.');
-      if (registry) await registry.load();
+      if (localLead) await loadRuns();
       const run = controlled(id);
       if (typeof wait !== 'string' || !/^[a-f\d-]{36}$/.test(wait)) throw new Error('A current menu wait id is required.');
       if (!(Number.isInteger(choice) && choice > 0) && !(typeof choice === 'string' && choice.length > 0 && choice.length <= 512)) {
@@ -881,21 +880,29 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return { id, wait, status: result.status };
     },
     async role_result({ id }) {
-      if (registry) await registry.load();
+      if (localLead) await loadRuns();
+      const resultRegistry = registry;
+      if (!runs.has(id)) {
+        if (ssh) throw new Error('Restart recovery for role results is only available for local projects.');
+        const result = storedResult(id);
+        if (result) return result;
+      }
       const run = own(id);
       await refresh([run], 1);
       const status = describe(run);
-      const settled = run.end && !run.lost && (!registry || await registry.validate(run));
+      const settled = run.end && !run.lost && (!resultRegistry || await resultRegistry.validate(run));
       const result = settled ? await readRoleResultFile(run.artifacts.folder, id) : null;
       const answer = settled && !result?.answer?.trim() ? await readRoleAnswer(run.out) : null;
       if (result || answer !== null) {
         run.answerRead = true;
         await stampRoleArtifacts(run.artifacts, 'read');
-        await registry?.save([run]);
+        await resultRegistry?.save([run]);
         const answerFile = answer?.trim() ? { answer, answerSource: 'answer-file' } : null;
         return { ...status, ...(result ? { ...roleResultFields(result), ...answerFile } : { answer }) };
       }
       if (run.end) {
+        const stored = storedResult(id);
+        if (stored?.state === 'ended') return stored;
         const elapsed = now() - (run.endedAt ?? run.observedEndAt);
         const missing = !fs.existsSync(run.artifacts.folder);
         const days = run.cleanupDays !== undefined ? run.cleanupDays : elapsed >= ORPHAN_RETENTION ? 30 : elapsed >= RETENTION ? 7 : null;
@@ -907,7 +914,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return { ...status, answer };
     },
     async stop_role({ id }) {
-      if (registry) await registry.load();
+      if (localLead) await loadRuns();
       const run = controlled(id);
       if (run.end) return describe(run);
       const { events } = await call(['stop', id, '--reason', 'lead', '--cwd', run.cwd]);

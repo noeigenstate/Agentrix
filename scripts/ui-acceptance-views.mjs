@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { codexPanelEvents, openCodexPanel } from './native-session-smoke.mjs';
-import { members, nativeNotice, note, pictureFile, receipts, refusals } from '../tests/fixtures/ui-acceptance.mjs';
+import { members, narrow, nativeNotice, note, pictureFile, receipts, refusals, report, wake } from '../tests/fixtures/ui-acceptance.mjs';
 
 const field = (name, selector, extra) => ({ name, selector, ...extra });
 const label = (name, selector) => field(name, selector, { text: true });
@@ -113,13 +113,59 @@ async function memory({ page, shot }) {
   await head.click();
 }
 
+// A role's report as plain type (layout B): its counts, its long words folded and opened, the decision it leaves, and its picture as a thumbnail.
 async function results({ page, shot }) {
   const group = page.locator('.room-checks'), passed = '.room-checks-passed', failed = '.room-checks-failed';
   await group.scrollIntoViewIfNeeded();
   await shot('counts', group, [label('通过数', passed), label('失败数', failed)], [
-    check('通过和失败次数', (await group.innerText()).trim() === '检查通过 3、失败 1'),
+    check('通过和失败次数', (await group.innerText()).trim() === '3 通过、1 失败'),
     await colorCheck(group.locator(passed), '通过为绿色', '--success-text', 'color'), await colorCheck(group.locator(failed), '失败为红色', '--danger', 'color'),
   ]);
+  const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report'), more = body.locator('.room-report-more');
+  const points = body.locator('.room-report-points > .room-report-unit'), visible = () => points.evaluateAll(all => all.filter(el => !el.hidden).length);
+  await body.scrollIntoViewIfNeeded();
+  const lead = body.locator('.room-report-lead');
+  await shot('long-folded', body, [label('结论', '.room-report-lead'), label('第一条', '.room-report-points > .room-report-unit:first-child'), button('展开全文', '.room-report-more')], [
+    check('结论加大加粗', await lead.evaluate(el => +getComputedStyle(el).fontWeight >= 700 && parseFloat(getComputedStyle(el).fontSize) >= 16)),
+    check('只显示结论和前三条', await visible() === 3, String(await visible())),
+    check('展开按钮写明还有几条', (await more.innerText()).trim() === `展开全文 · 还有 ${report.folded} 条` && await more.getAttribute('aria-expanded') === 'false'),
+    check('列表没有圆点和缩进', await points.first().evaluate(el => { const list = el.querySelector('ul'), li = el.querySelector('li');
+      return !!list && getComputedStyle(li).listStyleType === 'none' && parseFloat(getComputedStyle(list).paddingLeft) === 0; })),
+    check('名字旁的灰字', /^· 用时 \S+ · 2 个文件改动$/.test((await item.locator('.room-report-meta').innerText()).trim()), await item.locator('.room-report-meta').innerText()),
+  ]);
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .room-report-more')?.getAttribute('aria-expanded') === 'true');
+  await more.scrollIntoViewIfNeeded();
+  await shot('long-open', body, [label('最后一条', '.room-report-points > .room-report-unit:last-child'), button('收起', '.room-report-more')], [
+    check('展开后全部显示', await visible() === report.points + 1, String(await visible())),
+    check('文件路径显示短名字', (await body.locator('.reading-path-short').allInnerTexts()).join(' ') === `${report.shot} ${report.page}`),
+    check('按钮变为收起且焦点留在按钮上', (await more.innerText()).trim() === '收起' && await more.evaluate(el => el === document.activeElement)),
+  ]);
+  await more.click();
+  const decide = body.locator('.room-report-decide'), labelBox = decide.locator('.room-report-decide-label'), words = decide.locator('.room-report-decide-text');
+  await decide.scrollIntoViewIfNeeded();
+  await shot('decision', decide, [label('待决定标签', '.room-report-decide-label'), label('待决定的事', '.room-report-decide-text')], [
+    check('待决定的事和其余件数', (await decide.innerText()).replace(/\s+/g, '') === `待总指挥决定另有${report.decisions - 1}件${report.decision}`, await decide.innerText()),
+    await colorCheck(labelBox, '标签为警示色', '--warning', 'color'),
+    check('标签和内容在同一行开始', await labelBox.evaluate(el => el.getBoundingClientRect().bottom) > await words.evaluate(el => el.getBoundingClientRect().top)),
+    check('收起后又只显示前三条', await visible() === 3, String(await visible())),
+  ]);
+  const thumb = body.locator('.file-card.is-thumb'), picture = thumb.locator('img');
+  await thumb.scrollIntoViewIfNeeded();
+  await picture.waitFor({ timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .file-card.is-thumb img')?.complete);
+  await shot('thumbnail', body.locator('.file-cards'), [field('截图缩略图', '.file-card.is-thumb'), button('报告页短名字', '.file-card.is-link .file-card-name')], [
+    check('截图显示成小缩略图', await thumb.evaluate(el => el.getBoundingClientRect().width <= 100) && await picture.evaluate(el => el.naturalWidth > 0)),
+    check('报告页是一行短名字', (await body.locator('.file-card.is-link').innerText()).trim() === report.page),
+  ]);
+  await thumb.locator('button').click();
+  const popup = page.locator('.file-popup.is-picture');
+  const opened = await popup.locator('img').waitFor({ timeout: 8000 }).then(() => true, () => false);
+  await shot('thumbnail-open', popup, [label('图片名', '.file-popup-head strong')], [
+    check('点开缩略图放大显示', opened && await popup.locator('img').evaluate(el => el.getBoundingClientRect().width > 200)),
+    check('弹窗标题是截图名', (await popup.locator('.file-popup-head strong').innerText()).trim() === report.shot)]);
+  await page.keyboard.press('Escape');
 }
 
 async function routing({ page, shot }) {
@@ -233,8 +279,9 @@ async function wheelIntoView(page, locator) {
   throw new Error('滚轮没能把消息滚进视野');
 }
 
-// The owner's recorded messages, each with main's receipt for every role it went to; the words stay as written.
-async function receiptsView({ page, shot }) {
+// The owner's recorded messages, each with main's receipt for every role it went to; the words stay as written. Waiting for an offline role and queued
+// behind another role read in the neutral status colour; 撤回 on the waiting one asks main to take it back for that role.
+async function receiptsView({ app, page, shot }) {
   for (const sent of receipts) {
     const item = page.locator('[data-room-entry="fixture:room:owner:' + sent.id + '"] .room-said'), text = item.locator('p');
     await wheelIntoView(page, item);
@@ -243,14 +290,69 @@ async function receiptsView({ page, shot }) {
     const extra = [check('原文不带未送达', words.trim().endsWith(sent.text) && !words.includes('未送达'), words)];
     if (sent.status) {
       fields.push(label('送达状态', ':scope > small[role=status]'));
-      extra.push(check('送达状态', (await status.innerText()).trim() === sent.status, await status.innerText()));
+      extra.push(check('送达状态', (await status.innerText()).trim() === sent.status, await status.innerText()), await colorCheck(status, '送达状态为中性色', '--text-3', 'color'));
     } else extra.push(check('没有送达的角色时不写送达', await status.count() === 0));
+    if (sent.withdraw) {
+      const withdraw = item.locator('.reading-receipt-actions button');
+      fields.push(button('撤回', '.reading-receipt-actions button'));
+      extra.push(check('等上线的留言旁有撤回', (await withdraw.innerText()).trim() === '撤回'));
+      await withdraw.click();
+      const asked = await app.evaluate(() => globalThis.uiAcceptanceActions.filter(([channel]) => channel === 'room:withdraw'));
+      extra.push(check('撤回请求发给主进程', asked.some(([, , , messageId, target]) => messageId === 'owner:' + sent.id && target?.seat === sent.withdraw), JSON.stringify(asked)));
+    } else extra.push(check('没有等上线的角色时没有撤回', await item.locator('.reading-receipt-actions').count() === 0));
     if (sent.failed) {
       fields.push(label('未送达原因', '.reading-undelivered small'));
       extra.push(check('未送达及原因', (await failed.innerText()).trim() === sent.failed, await failed.innerText()), await colorCheck(failed, '未送达为警示色', '--warning', 'color'));
     } else extra.push(check('全部送达时没有警示', await failed.count() === 0));
     await shot(sent.id, item, fields, extra);
   }
+}
+
+// A role woke an idle colleague to ask it something: one quiet line of who asked whom, its 查看 opening the asked role's window, Esc giving focus back.
+async function wakeView({ page, shot }) {
+  // The member list loads with the room: wait for it so the picture shows the whole window.
+  await page.locator('.team-directory-list').waitFor();
+  const line = page.locator('[data-room-entry="wake:' + wake.askId + '"] .room-wake'), view = line.getByRole('button', { name: '查看', exact: true });
+  await wheelIntoView(page, line);
+  const said = (await line.innerText()).replace(/\s+/g, ' ').trim(), expected = `${wake.from[1]}叫醒了${wake.to[1]}来回答问题 查看`;
+  const row = await shot('line', line, [label('叫醒说明', ''), button('查看', 'button')], [check('写明谁叫醒了谁', said === expected, said),
+    await colorCheck(line, '说明为灰色的安静一行', '--text-2', 'color'), check('不写问题原文', !said.includes(wake.question))]);
+  await view.click();
+  const head = page.locator('.member-window-head');
+  const opened = await head.getByText(wake.to[1], { exact: true }).waitFor().then(() => true, () => false);
+  row.checks.push(check('查看打开被叫醒角色的窗口', opened));
+  await page.keyboard.press('Escape');
+  await head.waitFor({ state: 'detached' });
+  row.checks.push(check('关闭窗口后焦点回到查看', await view.evaluate(el => el === document.activeElement)));
+}
+
+// What overflows a box sideways: each visible element whose right edge passes the box's, by its class.
+const sideways = locator => locator.evaluate(el => {
+  const right = el.getBoundingClientRect().right + 1;
+  return [...el.querySelectorAll('*')].filter(node => node.checkVisibility() && node.getBoundingClientRect().right > right).map(node => node.className || node.tagName);
+});
+
+// The role's report (layout B) in a column about 420 wide: nothing runs out of it sideways, folded or opened, and the picture stays a small thumbnail.
+async function narrowReport({ page, shot }) {
+  const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report'), more = body.locator('.room-report-more');
+  await page.locator('.team-directory-list').waitFor();
+  await item.evaluate((el, width) => { el.style.width = width + 'px'; }, narrow.width);
+  await body.locator('.file-card.is-thumb img').waitFor({ timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .file-card.is-thumb img')?.complete);
+  await wheelIntoView(page, body.locator('.room-report-lead'));
+  const fields = [label('通过和失败', '.room-report-score'), label('结论', '.room-report-lead'), label('待决定', '.room-report-decide'), button('展开全文', '.room-report-more')];
+  const fitted = async () => { const out = await sideways(item); return check('没有内容横向超出 ' + narrow.width + ' 宽', !out.length, out.join('、')); };
+  const head = await item.evaluate(el => { const name = el.querySelector('.room-who').getBoundingClientRect(), meta = el.querySelector('.room-report-meta');
+    return { line: !meta || Math.abs(meta.getBoundingClientRect().top - name.top) < name.height, width: el.getBoundingClientRect().width }; });
+  await shot('narrow-folded', item, fields, [await fitted(), check('列宽', Math.abs(head.width - narrow.width) <= 1, head.width.toFixed(1)),
+    check('名字旁的灰字不换到下一行', head.line)]);
+  await more.click();
+  await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .room-report-more')?.getAttribute('aria-expanded') === 'true');
+  const thumb = body.locator('.file-card.is-thumb'), size = await thumb.evaluate(el => { const b = el.getBoundingClientRect(); return [b.width, b.height]; });
+  await wheelIntoView(page, thumb);
+  await shot('narrow-open', body.locator('.file-cards'), [field('截图缩略图', '.file-card.is-thumb'), button('报告页短名字', '.file-card.is-link .file-card-name')],
+    [await fitted(), check('缩略图不撑高', size[0] <= 100 && size[1] <= narrow.thumbHeight, size.map(n => n.toFixed(0)).join(' × '))]);
+  await more.click();
 }
 
 // Where the app's message stands against a chat input: above it with a gap, inside the window.
@@ -289,4 +391,4 @@ async function nativeNoticeShots(page, app, shot, emit, projectId, terminalId) {
 }
 
 export const views = { mentions, directory, 'member-window': memberWindow, stuck, memory, results, routing, 'picture-mention': pictureMention, receipts: receiptsView,
-  'native-notice': nativeNoticeView };
+  'native-notice': nativeNoticeView, wake: wakeView, 'narrow-report': narrowReport };

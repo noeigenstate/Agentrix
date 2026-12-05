@@ -53,6 +53,7 @@ function createSwitchHost(deps) {
     target.plannerSessionId = source.plannerSessionId || source.sessionId;
     target.switchBootstrapFiles = [...new Set([...(source.switchBootstrapFiles || []), source.bootstrapFile].filter(file => file && file !== target.bootstrapFile))];
     target.leadScope ??= target.nativeSpec?.leadScope ?? source.leadScope;
+    if (target.leadScope === (source.leadScope ?? source.nativeSpec?.leadScope)) target.inheritedRoleDelivery = source.roleDeliveryId;
     for (const key of ['sessionKey', 'controlCapability', 'calls', 'completionWork', 'promptQueue', 'lastCompletedAt', 'lastTask', 'lastTaskSummary', 'lastTaskTitle',
       'activityInputAt', 'activityConfirmedInputAt', 'activityPromptAt', 'claudePromptEventId', 'nativeMessages', 'switchState']) {
       if (source[key] !== undefined) target[key] = source[key];

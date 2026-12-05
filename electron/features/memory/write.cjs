@@ -6,8 +6,8 @@ const {
   runInTx, spoolWrite, timelineId, updateRow, validBugTitle,
 } = require('./db.cjs');
 
-const RUN_COLUMNS = 'seat role_type task_kind agent requested_model observed_model effort routing_verdict provider_session_id cwd worktree_branch base_commit brief_text';
-const END_COLUMNS = 'answer_source exit_code end_reason active_ms input_tokens cached_tokens output_tokens total_output_tokens reported_cost_usd';
+const RUN_COLUMNS = 'seat role_type task_kind agent requested_model observed_model effort routing_verdict provider_session_id cwd worktree_branch base_commit brief_text lead_id helper_pid';
+const END_COLUMNS = 'answer_source exit_code end_reason end_detail stopped_by active_ms input_tokens cached_tokens output_tokens total_output_tokens reported_cost_usd';
 const CHECK_COLUMNS = 'task_id run_id change_id commit_sha exit_code ci_run_id ci_job_name ci_url actor_seat actor_model started_at finished_at';
 const CHANGE_COLUMNS = 'task_id run_id commit_sha parent_sha branch commit_subject out_of_scope_count supersedes_id committed_at';
 const BUG_COLUMNS = 'found_by_seat found_by_model found_in_run_id found_in_check_id fixed_by_task_id fixed_by_change_id fixed_by_commit verified_by_check_id';
@@ -587,8 +587,23 @@ function replayHandback(db, context, row, run, task, changeId) {
   return { change_id: changeId ?? null, checks_written };
 }
 
+function saveRunHandback(db, context, input) {
+  const row = shape(input), run = hadRecord(db, 'runs', row.run_id);
+  if (run.task_id !== row.task_id) fail('conflicting_record', 'Run and task do not match');
+  if (typeof row.answer !== 'string' || bytes(row.answer) > 200 * 1024 || !Number.isSafeInteger(row.calls) || row.calls < 1) {
+    fail('invalid_input', 'Invalid role handback');
+  }
+  if (run.ended_at == null && (JSON.parse(run.pending_handback_json ?? 'null')?.calls ?? 0) < row.calls) {
+    updateRow(db, 'runs', run.id, { pending_handback_json: JSON.stringify(row) });
+  }
+  return { run_id: run.id };
+}
+
 function finalizeRun(db, context, input) {
-  const row = shape(input), recorded = hadRecord(db, 'runs', row.run_id ?? row.id), task = hadRecord(db, 'tasks', recorded.task_id);
+  const received = shape(input), recorded = hadRecord(db, 'runs', received.run_id ?? received.id), task = hadRecord(db, 'tasks', recorded.task_id);
+  const handback = JSON.parse(recorded.pending_handback_json ?? 'null');
+  const row = handback && received.answer_source !== 'finish-role' ? { ...received, answer_text: handback.answer, answer_source: 'finish-role',
+    needs_decision: handback.needs_decision, needs_approval: handback.needs_approval, findings: handback.findings, verification: handback.verification } : received;
   const replay = context[replayingHandback];
   const placeholder = Boolean(replay && matchesDetachedHandback(db, row, recorded, task));
   const importedFinish = detachedFinishWithoutHandback(db, recorded, placeholder);
@@ -619,7 +634,7 @@ function finalizeRun(db, context, input) {
   const result = handbackChange(db, at, row, run);
   const checksWritten = handbackChecks(db, at, row, run, result?.change_id);
   updateRow(db, 'runs', run.id, {
-    ...pick(row, END_COLUMNS), ended_at: ended, end_reason: reason, answer_text: answer, answer_source: answerSource,
+    ...pick(row, END_COLUMNS), pending_handback_json: null, ended_at: ended, end_reason: reason, answer_text: answer, answer_source: answerSource,
     findings_json: JSON.stringify(findings), needs_decision_json: decision == null ? null : JSON.stringify(decision),
     needs_approval_json: listJson(row.needs_approval_json ?? row.needs_approval), refused_json: listJson(row.refused_json ?? row.refused),
     unverified_json: listJson(row.unverified_json ?? row.unverified ?? row.verification?.unverified),
@@ -1424,7 +1439,7 @@ function appendRunSteps(db, runId, steps, removed = []) {
 
 const { prepareRemember, remember } = require('./keyed.cjs');
 const operations = {
-  planTask: plan, createRun, confirmRun, updateRunWait, updateMyTask, transitionTask, finalizeRun, recordChange, linkCommit, recordChecks,
+  planTask: plan, createRun, confirmRun, updateRunWait, updateMyTask, transitionTask, saveRunHandback, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
   remember,
   run_fact: (db, _payload, fact) => {

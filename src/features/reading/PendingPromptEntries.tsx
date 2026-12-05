@@ -11,7 +11,8 @@ import { t } from '../../shared/i18n';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { Image as ImageIcon, X } from '@phosphor-icons/react';
 import type { ConversationEntry } from '../../shared/types';
-import { leadingMark, type RoomSent } from './room-mentions.ts';
+import { leadingMark, type DeliveryNote, type RoomSent } from './room-mentions.ts';
+import type { RoomDeliveryStatus } from '../../shared/room-types.ts';
 import type { FeedInsert } from './ConversationFeed';
 import './pending-prompts.css';
 import './room-mentions.css';
@@ -109,37 +110,61 @@ export function PendingPromptEntries({ prompts, queued = () => false, queuedNote
   });
 }
 
-// One member's receipt: whom (by name) and what main said of it, with main's reason when it never arrived.
-export type DeliveryNote = RoomSent['deliveries'][number];
-const DELIVERY_WORDS = { delivered: '已送达', queued: '已排队', started: '已启动', resumed: '已接着上次的会话', failed: '未送达' } as const;
-const deliveryWords = ({ name, status, reason }: DeliveryNote, named: boolean) => {
-  const words = status === 'failed' && reason ? t('未送达：{reason}', { reason }) : t(DELIVERY_WORDS[status]);
-  return named ? `${name} ${words}` : words;
+// One member's receipt: whom (by name) and what main said of it, with main's reason when it never arrived or waits for the member to come online.
+export type { DeliveryNote };
+// Every status main gives has its words; a new one fails the type check until it is said here.
+const DELIVERY_WORDS: Record<RoomDeliveryStatus, string> = { delivered: '已送达', queued: '已排队', started: '已启动', resumed: '已接着上次的会话',
+  waiting: '等{name}上线', withdrawn: '已撤回', failed: '未送达' };
+// Why main lets a role called directly only read this time, by main's code.
+const ACCESS_WORDS: Record<NonNullable<DeliveryNote['accessNote']>, string> = { scope_required: '这次只读：没有给它指定可改的文件范围' };
+const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+// The words of one receipt. Waiting names the member in its own words, so it never takes the name before them, and says until when main waits; a queued
+// role behind another role's file changes names that role; why the run is read-only follows.
+const deliveryWords = ({ name, status, reason, expiresAt, blockedBy, accessNote }: DeliveryNote, named: boolean) => {
+  const words = status === 'waiting' ? t(reason ? '等{name}上线：{reason}' : DELIVERY_WORDS.waiting, { name, reason: reason ?? '' })
+    : status === 'failed' && reason ? t('未送达：{reason}', { reason })
+      : status === 'queued' && blockedBy ? t('排队中：{who}正在改文件', { who: blockedBy }) : t(DELIVERY_WORDS[status]);
+  const facts = [words, status === 'waiting' && expiresAt ? t('最晚等到 {time}', { time: clock(expiresAt) }) : '', accessNote ? t(ACCESS_WORDS[accessNote]) : ''];
+  const said = facts.filter(Boolean).join(' · ');
+  return named && status !== 'waiting' ? `${name} ${said}` : said;
 };
 // The members a message the lead got as well never reached, by name ("测试 未送达：会话无法恢复"): that message has no bubble of its own to say it.
 export const missedWords = (missed: readonly DeliveryNote[]) => missed.map(delivery => deliveryWords(delivery, true)).join('；');
 
-// Main's receipt for each member a message went to, in the pending bubbles' own words and colours: delivered, queued, started or resumed, and in the
-// warning colour with main's reason when one never arrived; each named when it went to more than one. A sent bubble and a recorded message share it.
-export function DeliveryNotes({ deliveries }: { deliveries: readonly DeliveryNote[] }) {
+// What the owner can do about a receipt where the message is still in hand: take back a message waiting for an offline member, or send again to the
+// members it never reached. Only a view that can do it passes it.
+export type ReceiptActions = { onWithdraw?: (delivery: DeliveryNote) => void; onResend?: (failed: readonly DeliveryNote[]) => void };
+
+// Main's receipt for each member a message went to, in the pending bubbles' own words and colours: delivered, queued (and behind whom), started,
+// resumed, waiting for an offline member to come online and withdrawn in the quiet status line, and in the warning colour with main's reason when one
+// never arrived; each named when it went to more than one. A waiting message has 撤回 beside it, one that never arrived 重新发送, when the view passes
+// them. A sent bubble and a recorded message share it.
+export function DeliveryNotes({ deliveries, onWithdraw, onResend }: { deliveries: readonly DeliveryNote[] } & ReceiptActions) {
   const named = deliveries.length > 1, failed = deliveries.filter(delivery => delivery.status === 'failed');
-  const reached = deliveries.filter(delivery => delivery.status !== 'failed');
+  const quiet = deliveries.filter(delivery => delivery.status !== 'failed'), waiting = onWithdraw ? deliveries.filter(delivery => delivery.status === 'waiting') : [];
   return <>
-    {reached.length > 0 && <small role="status">{reached.map(delivery => deliveryWords(delivery, named)).join('；')}</small>}
-    {failed.length > 0 && <div className="reading-undelivered" role="alert"><small>{failed.map(delivery => deliveryWords(delivery, named)).join('；')}</small></div>}
+    {quiet.length > 0 && <small role="status">{quiet.map(delivery => deliveryWords(delivery, named)).join('；')}</small>}
+    {waiting.length > 0 && <div className="reading-receipt-actions">{waiting.map((delivery, index) => <button key={index} type="button" className="text-button"
+      onClick={() => onWithdraw!(delivery)}>
+      {named ? t('撤回给{name}的留言', { name: delivery.name }) : t('撤回')}</button>)}</div>}
+    {failed.length > 0 && <div className="reading-undelivered" role="alert"><small>{failed.map(delivery => deliveryWords(delivery, named)).join('；')}</small>
+      {onResend && <button type="button" className="text-button" onClick={() => onResend(failed)}>{t('重新发送')}</button>}</div>}
   </>;
 }
 
 // Your messages to team members, as your bubbles with whom they went to (@后端 before the words) and main's receipt for each (DeliveryNotes), after
-// "sending" while main has not answered.
-export function RoomSentEntries({ messages }: { messages: readonly RoomSent[] }) {
+// "sending" while main has not answered. actions: what the owner can do about each receipt, given the message.
+export type SentActions = { withdraw: (message: RoomSent, delivery: DeliveryNote) => void; resend: (message: RoomSent, failed: readonly DeliveryNote[]) => void };
+export function RoomSentEntries({ messages, actions }: { messages: readonly RoomSent[]; actions?: SentActions }) {
   return messages.map(message => {
     const lost = message.state === 'answered' && message.deliveries.every(delivery => delivery.status === 'failed');
+    const can = actions && message.messageId ? { onWithdraw: (delivery: DeliveryNote) => actions.withdraw(message, delivery),
+      onResend: (failed: readonly DeliveryNote[]) => actions.resend(message, failed) } : {};
     return <TimelineStep key={message.id} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
       <div className={`reading-user reading-pending reading-room-sent${message.state === 'sending' ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
         <UserMessage text={message.text} images={message.images} to={message.to} />
         {message.state === 'sending' && <small role="status">{t('发送中')}</small>}
-        <DeliveryNotes deliveries={message.deliveries} />
+        <DeliveryNotes deliveries={message.deliveries} {...can} />
       </div>
     </TimelineStep>;
   });
@@ -148,7 +173,8 @@ export function RoomSentEntries({ messages }: { messages: readonly RoomSent[] })
 // Your messages to members go into the conversation by time, among the room's own items. The bubble sent from here is drawn while this window holds it:
 // it has the receipts and the pictures, so the room leaves its own copy of the message out (room-live's withoutSent). One the history above the
 // switch line draws (`above`, main's message ids) is the history's to draw.
-export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[], above: ReadonlySet<string> = new Set()): readonly FeedInsert[] {
+export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[], above: ReadonlySet<string> = new Set(),
+  actions?: SentActions): readonly FeedInsert[] {
   return [...inserts, ...messages.filter(message => !message.messageId || !above.has(message.messageId))
-    .map(message => ({ key: message.id, at: message.at, node: <RoomSentEntries messages={[message]} /> }))];
+    .map(message => ({ key: message.id, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} /> }))];
 }

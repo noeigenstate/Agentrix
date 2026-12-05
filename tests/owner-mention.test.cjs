@@ -148,7 +148,7 @@ test('owner-mention parser recognizes @主人 and @Owner at paragraph/line start
   }
 });
 
-test('1.6.10 orchestrator definitions upgrade silently and every CLI brief carries the @主人 / @Owner rule', t => {
+test('1.6.10 orchestrator definitions upgrade silently and every CLI brief directs worker decisions to needsDecision', t => {
   const baseZh = {
     objective: '规划并调度团队角色完成主人目标，汇总验证结果并向主人交付清晰结论。',
     upstream: ['owner', 'reviewer', 'qa', 'game-qa', 'security'],
@@ -258,8 +258,9 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief carri
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   for (const agent of ['claude', 'codex', 'agy']) {
     const rendered = briefOf({ cwd, agent, readOnly: true, allow: [] }, Buffer.from('检查方案。')).toString('utf8');
-    assert.ok(rendered.includes('@主人'), `${agent} brief must carry @主人 rule`);
-    assert.ok(rendered.includes('@Owner'), `${agent} brief must carry @Owner rule`);
+    assert.ok(rendered.includes(REPORT_RULES_SECTION), `${agent} brief must carry the worker answer rule`);
+    assert.match(rendered, /待决定的事和选项只放进 needsDecision/);
+    assert.doesNotMatch(rendered, /@主人|@Owner/);
   }
 });
 

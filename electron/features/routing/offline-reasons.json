@@ -1,0 +1,11 @@
+{
+  "no_model": "还没给它配模型",
+  "not_installed": "它用的命令行工具没装",
+  "cli_too_old": "它用的命令行工具版本太旧",
+  "not_logged_in": "它用的命令行工具没登录",
+  "model_unavailable": "配的模型现在用不了",
+  "quota_exhausted": "额度用完了",
+  "launch_cooldown": "刚才没启动成功，稍后自动再试",
+  "no_lead": "总指挥没在运行",
+  "ssh": "远程电脑连不上"
+}

@@ -224,3 +224,57 @@ test('a running role answers the owner through the inbox and signed outbox, with
   note.restore();
   assert.equal(host.claimNote(project.id, terminalId).text, note.text);
 });
+const { createRoomPeers } = require('../electron/app/room-peers.cjs');
+test('a local question can wait for cold startup after authentication while ordinary replies keep their deadlines', async t => {
+  const timeouts = t.mock.method(require('node:net').Socket.prototype, 'setTimeout');
+  const server = await openRoomRoleServer(() => {
+    const sockets = timeouts.mock.calls.map(call => call.this);
+    return { client: sockets.find(s => s.remotePort === server.binding.port).timeout,
+      server: sockets.find(s => s.localPort === server.binding.port).timeout };
+  });
+  t.after(() => server.close());
+  const reply = await callRoomRole(server.binding, 'reply_role', {});
+  timeouts.mock.resetCalls();
+  const ask = await callRoomRole(server.binding, 'ask_role', {});
+  assert.ok(reply.client > 0 && reply.server > 0);
+  assert.equal(ask.server, 0);
+  assert.ok(ask.client > 30000, 'the client can wait through the dispatch startup deadline');
+});
+
+test('local peer questions enforce origin, read-only, one level, three exchanges per task and five wakes per turn', async () => {
+  const caller = randomUUID(), taskId = randomUUID(), calls = [], records = [], charges = [];
+  const roles = ['dev', 'review', 'docs', 'qa', 'design', 'backend', 'security'].map(id => ({ id, name: id, access: 'all' }));
+  const room = { project: { kind: 'local' }, session: { activitySnapshot: { turnId: 'first' } }, roles, runs: [{ id: caller, seat: 'dev', taskId, state: 'running' }] };
+  let origin = 'peer';
+  const options = { scope: () => room, bindings: () => [{ id: caller, origin }], current: () => true,
+    async readBudget(_room, keys) {
+      const matching = name => charges.filter(row => row.keys[name] === keys[name]).map(row => row.id);
+      return { pair: matching('pair'), round: matching('round') };
+    },
+    charge: (_room, id, keys) => charges.push({ id, keys }), recordAsk: (_room, event) => records.push(event),
+    launch(_room, _role, request) {
+      assert.ok(charges.some(row => row.id === request.peerAsk.id), 'the ask is charged before the worker starts');
+      calls.push(request);
+      return { runId: randomUUID() };
+    } };
+  let peers = createRoomPeers(options);
+  const ask = to => peers('p', 't', caller, { to, question: '需要哪项检查？' });
+  assert.equal((await ask('review')).reason, 'wake_origin_contact_lead');
+  origin = 'owner';
+  roles[1].presence = { state: 'offline', reason: 'no_model' };
+  assert.equal((await ask('review')).offlineReason, 'no_model');
+  delete roles[1].presence;
+  for (let i = 0; i < 3; i++) assert.equal((await ask('review')).woke, true);
+  assert.equal((await ask('review')).reason, 'pair_limit_contact_lead');
+  origin = 'lead';
+  for (const seat of ['docs', 'qa']) assert.equal((await ask(seat)).woke, true);
+  peers = createRoomPeers(options);
+  assert.equal((await ask('design')).reason, 'round_limit_contact_lead');
+  room.session.activitySnapshot.turnId = 'second';
+  assert.equal((await ask('design')).woke, true);
+  assert.equal((await ask('review')).reason, 'pair_limit_contact_lead');
+  assert.equal(records.length, 6);
+  assert.ok(records.every((event, i) => event.woke === true && event.from.runId === caller && event.id === calls[i].peerAsk.id && calls[i].readOnly));
+  room.project.kind = 'ssh';
+  assert.equal((await ask('security')).reason, 'remote_wake_unsupported');
+});

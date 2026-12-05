@@ -50,7 +50,7 @@ export type RoomBlock =
   | { kind: 'run-stop'; runId: string; seat: string | null; title: string; startedAt: number; endedAt: number | null; changedFiles: number;
       by?: 'lead' | 'owner' | null; next?: { runId: string; title: string } | null }
   // answeredAt: when the answer came (the record keeps the question's time); older records have none.
-  | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null; answeredAt?: number | null }
+  | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null; answeredAt?: number | null; woke?: true }
   | { kind: 'seam'; reason: 'lead-switch' | 'new-conversation'; from: RoomAgentSpeaker; to: RoomAgentSpeaker };
 
 export type RoomEntry = {
@@ -108,12 +108,15 @@ export type RoomMember = {
 // The roles marked; a message to nobody (or to the lead) goes the box's own way to the lead. withLead: the lead was marked too and got the
 // same message its own way; main records the send once as the lead's as well (RoomEntry.withLead).
 export type RoomSendInput = { text: string; images?: string[]; targets: RoomTarget[]; withLead?: true };
-export type RoomDeliveryStatus = 'delivered' | 'queued' | 'started' | 'resumed' | 'failed';
+export type RoomDeliveryStatus = 'delivered' | 'queued' | 'started' | 'resumed' | 'failed' | 'waiting' | 'withdrawn';
 export type RoomDelivery = {
   target: RoomTarget;
   runId: string | null;
   status: RoomDeliveryStatus;
   reason?: string;
+  expiresAt?: number;
+  blockedBy?: { seat: string; name: string };
+  accessNote?: 'scope_required';
 };
 export type RoomSendResult = { messageId: string; deliveries: RoomDelivery[] };
 export type RoomEntriesEvent = { projectId: string; terminalId: string; entries: RoomEntry[] };
@@ -127,6 +130,7 @@ export type RoomHistoryApi = {
   ): Promise<Result<RoomHistoryPage>>;
   members(projectId: string, terminalId: string): Promise<Result<RoomMember[]>>;
   send(projectId: string, terminalId: string, input: RoomSendInput): Promise<Result<RoomSendResult>>;
+  withdraw(projectId: string, terminalId: string, messageId: string, target: RoomTarget): Promise<Result<void>>;
   stopAndResume(projectId: string, terminalId: string, runId: string): Promise<Result<void>>;
   entries(projectId: string, terminalId: string): Promise<Result<RoomEntry[]>>;
   onEntries(callback: (event: RoomEntriesEvent) => void): () => void;

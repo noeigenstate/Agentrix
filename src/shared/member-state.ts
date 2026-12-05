@@ -2,6 +2,8 @@
 // stuck or failed (red), working (blue), offline (a clock, the avatar faded), online (green). Main reports a stuck run and a member's
 // presence; a member without them is online and not stuck. Pure: the words take the caller's translate function.
 
+import OFFLINE_WORDS from '../../electron/features/routing/offline-reasons.json' with { type: 'json' };
+
 export type StuckReason = 'silent' | 'not_ending' | 'start_failed';
 // A run main judged stuck: since when, why, and which run (the stop and the resume act on it).
 export type MemberStuck = { since: number; reason: StuckReason; runId: string };
@@ -32,11 +34,6 @@ export function stuckWords(stuck: MemberStuck, now: number, t: Translate) {
   return t(stuck.reason === 'not_ending' ? '任务已经停下，但没能正常结束' : '没能启动');
 }
 
-const OFFLINE_WORDS: Record<OfflineReason, string> = {
-  no_model: '还没给它配模型', not_installed: '它用的命令行工具没装', cli_too_old: '它用的命令行工具版本太旧', not_logged_in: '它用的命令行工具没登录',
-  model_unavailable: '配的模型现在用不了', quota_exhausted: '额度用完了', launch_cooldown: '刚才没启动成功，稍后自动再试', no_lead: '总指挥没在运行',
-  ssh: '远程电脑连不上',
-};
 const clock = (at: number) => { const date = new Date(at); return `${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`; };
 
 // "离线 · why", the allowance's return time when main gives one; an unknown reason is plain 离线.

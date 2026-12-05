@@ -7,7 +7,7 @@ const {
   FINAL_STATES, batchChangedPaths, checkpointMemoryWal, getRow, insertRow, isUnavailable,
   legacyIncidentInfo, projectPath, runInTx, timelineId, updateRow,
 } = require('./db.cjs');
-const { registerLegacyReply, repairTimelineRounds, recordRunFact, runFactRow, runFactTypes } = require('./write.cjs');
+const { applySpoolOperation, registerLegacyReply, repairTimelineRounds, recordRunFact, runFactRow, runFactTypes } = require('./write.cjs');
 const { MARKDOWN_VIEW, listLegacyFiles, readLegacyFile, readMarkdownEntries, generatedMemoryView, regularStamp } = require('./legacy-files.cjs');
 
 const exec = promisify(execute);
@@ -162,6 +162,7 @@ function makeLegacyRun(journal, receipt, now, agentHint) {
       read_only: flags.has('--read-only') ? 1 : 0, small: flags.has('--small') ? 1 : 0, answer_source: 'none',
       started_at: began, confirmed_at: time(receipt?.confirmedAt, started?.at), ended_at: finished,
       end_reason: finished != null || journal ? reason ?? 'unknown' : null,
+      end_detail: string(ended?.detail), stopped_by: ['owner', 'lead'].includes(ended?.stoppedBy) ? ended.stoppedBy : null,
       exit_code: Number.isSafeInteger(ended?.exitCode ?? receipt?.exitCode) ? (ended?.exitCode ?? receipt.exitCode) : null,
       refused_json: json(ended?.refused ?? receipt?.refused ?? []),
       needs_decision_json: receipt?.needsDecision == null ? null : json(receipt.needsDecision),
@@ -187,10 +188,14 @@ function completeImportedRun(db, existing, task, run, receipt) {
     existing = { ...existing, agent: run.agent };
   }
   if (existing.ended_at != null || run.ended_at == null) return existing;
-  const finishFields = ['ended_at', 'end_reason', 'exit_code', 'active_ms', 'input_tokens', 'cached_tokens', 'output_tokens', 'total_output_tokens'];
+  const finishFields = ['ended_at', 'end_reason', 'end_detail', 'stopped_by', 'exit_code', 'active_ms', 'input_tokens', 'cached_tokens', 'output_tokens', 'total_output_tokens'];
   const values = Object.fromEntries(finishFields.filter(field => run[field] != null).map(field => [field, run[field]]));
   if (existing.provider_session_id == null && run.provider_session_id != null) values.provider_session_id = run.provider_session_id;
   if (run.observed_model !== 'unreported') values.observed_model = run.observed_model;
+  if (live && existing.pending_handback_json && endedEvent(receipt)) {
+    applySpoolOperation(db, 'finalizeRun', { id: 'receipt:' + run.id, at: run.ended_at, args: [{ run_id: run.id, ...values }] });
+    return getRow(db, 'runs', run.id);
+  }
   updateRow(db, 'runs', existing.id, values);
   const previous = getRow(db, 'tasks', existing.task_id);
   const active = previous && ['planned', 'queued', 'running', 'waiting', 'blocked'].includes(previous.status);

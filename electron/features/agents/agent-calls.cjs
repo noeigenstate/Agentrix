@@ -856,7 +856,7 @@ class AgentCalls {
         let alive, receipt;
         if (!call.done) { try { alive = await this.dispatchAlive(call); } catch {} }
         if (!call.done && this.readDispatchReceipt) {
-          try { receipt = await this.readDispatchReceipt(call); } catch { /* No fresh evidence. */ }
+          try { receipt = await this.readDispatchReceipt(call, alive); } catch { /* No fresh evidence. */ }
         }
         // The final wake may have been lost after the helper flushed its end. Drain that proof before inferring death.
         if (alive === false && this.dispatchReplay) { try { await this.dispatchReplay(); } catch { alive = null; } }

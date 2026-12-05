@@ -121,6 +121,8 @@ export function failureWord(failure: FailureFacts) {
   // A clean exit without the role's handback (finish_role) is a failure, not an error exit with code 0.
   if (failure.reason === 'no-result') return t('没交回结果');
   if (failure.reason === 'lost') return t('已失去联系');
+  // Main closed a run that was still going when Agentrix quit and came back.
+  if (failure.reason === 'restart-interrupted') return t('应用重启时中断');
   if (failure.reason === 'unconfirmed') return t('未能启动');
   if (failure.reason === 'capacity') return t('模型满载');
   if (failure.reason === 'killed') return t('已停止');

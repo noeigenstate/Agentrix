@@ -605,7 +605,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "ff31d94edd543208d2d8850124280e445e7b7e0fdb51b9f21f5031747f725082",
+      "digest": "c750fff10c42f33f436be8769fb951a35ef7bd301d194bfb62fd062de3f2517f",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -619,7 +619,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "74d0414c4e4a05c0793b6348c9c0f31eb6acbc297a495a4b211cec4c58952363",
+      "digest": "3ee0effe05a2272c9ac007efe26d13cbd1001d4a2c4edc919a01c02f2b253fae",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -633,14 +633,14 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "2b73523932beb0b624d36e547a82b51e1ef427fc1a8172fffb5ddb6299d407ba"
+      "digest": "e8796f5e84c9b4e8ecd8c1028e4ef3db1378198ef9ba4532003d78d2691c2571"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "e479486ab637beac4f717bbe15bcc7762465b7a6721e14e8acb2664db788221c"
+      "digest": "9ac873488cf720e82522eeca90c81b482ad4c9f8b940e08c6568cf7599877b12"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
@@ -648,7 +648,7 @@
         "electron/features/memory/keyed-schema.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "5420f5323827580c96f290328994476f00f5f41f5ff678597016a7c61d320c81"
+      "digest": "0b02266750e16068e2c0893f7053184f2de04dd21b011d0743e2875959843217"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -725,7 +725,7 @@
       "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
     },
     "integration/dispatch.cjs": {
-      "digest": "94a6bc252a8c9590e41467d072e0f5b2d5c3fd38a815a002bfc3d963ce607f39",
+      "digest": "a2c5ea3b89fff01f9cff2e5181af2087f7db35bb53a2606eee73e30aa5ec1db4",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -769,7 +769,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "4eee3650c37d3f07f833aa1a11a3f0eab49609973234384135e765d21ee32c75",
+      "digest": "f15dff1f24185f1979a60532abf55f2d371d8beb7326d0dad7bfe7c6767cddb5",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -788,11 +788,12 @@
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "53077ed26ab1868646ec3988530c998b0c98863340eb7a5e8d791f6eca323189",
+      "digest": "3efa792c4b3ff6fba52d720359a3d403dc76159714d015cb5ccb820a7d184a44",
       "targets": [
-        "electron/features/agents/dispatch-events.cjs"
+        "electron/features/agents/dispatch-events.cjs",
+        "electron/features/agents/lead-runs.cjs"
       ],
-      "reason": "The source, packaged and SSH outbox share the carried dispatch frame authentication implementation."
+      "reason": "Loads the dispatch wire from the installed helper runtime and the private conversation endpoint only on the desktop."
     },
     "electron/features/lab/session.cjs": {
       "digest": "9d6fa183b0146472c0e389fad54944febdd4f0e638559275bd814fee318b48d3",
@@ -821,7 +822,7 @@
       "reason": "A worker terminal applies the installed intercept module the parent terminal's bootstrap names (withShims at depth 1)."
     },
     "integration/role-tools.cjs": {
-      "digest": "fbafde115889e13791876768d9afab8afe156e1b0d7511edf4a66b4c54a3fe29",
+      "digest": "170c9799c00c475d34cdb7080b331e6c7823204f3320f0132ecebb7815fe9bed",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",

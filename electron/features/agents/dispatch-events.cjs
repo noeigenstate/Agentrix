@@ -26,7 +26,7 @@ const percent = value => value === null || Number.isFinite(value) && value >= 0 
 const observed = value => number(value) && value <= Date.now() + 60000;
 const NOTICES = ['credits_required', 'spend_limit', 'rate_limited'];
 // How a run can end. 'no-result' is a clean exit without the role's handback (finish_role), a failure.
-const END_REASONS = Object.freeze(['exit', 'no-result', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission']);
+const END_REASONS = Object.freeze(['exit', 'no-result', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission', 'restart-interrupted']);
 // What became of a role's work, from how its run ended, so the lead can tell without a second call. Only a clean exit
 // means the role handed back.
 const ROLE_OUTCOMES = Object.freeze(['handed back', 'not handed back (failure)', 'stopped by the lead', 'stopped by the owner', 'stopped', 'failed']);
@@ -359,12 +359,12 @@ const WIRE_FIELDS = Object.freeze({
   files: Object.freeze({
     'agentrix.detached-run': fileFields('id argv source cwd out createdAt',
       'roleFallback roleArtifacts helperPid helperStartedAt lease admitted activityAt startedAt confirmedAt endedAt settled exitCode ownerWait ownerWaitSequence menu refused routing needsDecision'
-      + ' started waiting startFailed ended startedLine waitingLine failedLine endedLine', 2),
-    'agentrix.bootstrap': fileFields('projectId projectPath sessionKey pipeName', 'controlAddress controlCapability shims nodePath claudeEnvFile'),
+      + ' launchRuntime started waiting startFailed ended startedLine waitingLine failedLine endedLine', 2),
+    'agentrix.bootstrap': fileFields('projectId projectPath sessionKey pipeName', 'roleProjectPath controlAddress controlCapability shims nodePath claudeEnvFile'),
     'agentrix.background-policy': fileFields('claudeBackgroundTasks'),
     'agentrix.seat-map': fileFields('seats'),
     'agentrix.terminal-wire': fileFields('words claude'),
-    'agentrix.board': fileFields('id pid title role agent model cwd allow startedAt', 'session controls closing room seat'),
+    'agentrix.board': fileFields('id pid title role agent model cwd allow startedAt', 'session controls closing room seat readOnly'),
     'agentrix.role-result': fileFields('runId source answer needsDecision needsApproval findings calls at', 'verification warnings'),
     'agentrix.lead-seat': fileFields('model effort fast ultracode seats'),
     'agentrix.session-mode': fileFields('mode'),

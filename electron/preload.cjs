@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('agentrix', {
     history: (projectId, terminalId, cursor, limit) => ipcRenderer.invoke('room:history', projectId, terminalId, cursor, limit),
     members: (projectId, terminalId) => ipcRenderer.invoke('room:members', projectId, terminalId),
     send: (projectId, terminalId, input) => ipcRenderer.invoke('room:send', projectId, terminalId, input),
+    withdraw: (projectId, terminalId, messageId, target) => ipcRenderer.invoke('room:withdraw', projectId, terminalId, messageId, target),
     stopAndResume: (projectId, terminalId, runId) => ipcRenderer.invoke('room:stop-and-resume', projectId, terminalId, runId),
     entries: (projectId, terminalId) => ipcRenderer.invoke('room:entries', projectId, terminalId),
     onEntries: callback => listen('room:entries', callback),

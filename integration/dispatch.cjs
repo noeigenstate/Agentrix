@@ -13,11 +13,11 @@ const bundled = module.agentrixRuntimeLayout === 'bundled';
 const runtime = path.join(__dirname, bundled || fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { TokenRates } = require(path.join(runtime, 'features/agents/token-rate.cjs'));
 const { agentSettings } = require(path.join(runtime, 'features/agents/agent-settings.cjs'));
-const { rolloutFiles, sessionMeta, isOwnedDirectory } = require(path.join(runtime, 'session-files.cjs'));
+const { rolloutFiles, sessionMeta, standaloneReceiptDirectory } = require(path.join(runtime, 'session-files.cjs'));
 const { TranscriptTail } = require(path.join(runtime, 'transcript-tail.cjs'));
 const { imageMetadata } = require(path.join(runtime, 'oversized-record.cjs'));
 const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
-const { projectTeam, recordFindings, roleChanges } = require(path.join(runtime, 'features/team/team.cjs'));
+const { projectTeam, recordFindings, roleChanges, openDispatchRoom } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { DISPATCH_TASK_KINDS, taskKind, fastDowngraded } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
 const { createCodexRuntime, workerEnvironment } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
@@ -28,16 +28,16 @@ const { createCodexLocator } = require(path.join(runtime, 'features/codex-runtim
 const { createLocator } = require(path.join(runtime, 'features/claude-runtime/locator.cjs'));
 const { workerOf, workerIds, agentOfModel, defaultWorkerRules, isReadOnly, word, count, workerRefusal } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { isolatedRoot } = require(path.join(runtime, 'features/cli-adapters/worker-git.cjs'));
-const { dispatchDirectory, dispatchKeyId, validSeat, REFUSAL_LIMIT, validRefusal } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { validSeat, REFUSAL_LIMIT, validRefusal } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { launchSeat, liveSeatMap, launchSeatMap, parseSeatMap } =
   require(path.join(runtime, 'features/agents/call-seat.cjs'));
-const { REPORT_RULES_SECTION } = require(path.join(runtime, 'features/agents/role-definition.cjs'));
+const { ROLE_ANSWER_RULE, REPORT_RULES_SECTION } = require(path.join(runtime, 'features/agents/role-definition.cjs'));
 const ownerMentionCjs = path.join(runtime, 'features/agents/owner-mention.cjs');
 const { detectOwnerMention } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
 const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
 const { diagnosticLine, deniedAction, startupDetail, stderrCollector, stderrTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const outboxFile = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
-const { DispatchOutbox, DetachedRuns } = require(outboxFile);
+const { BOOTSTRAP_LIMIT, PIPE_WAKE_TIMEOUT_MS, eventSink, DetachedRuns } = require(outboxFile);
 const { processAlive, runLiveness } = require(path.join(runtime, 'features/team/run-liveness.cjs'));
 const shimDirectory = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'shims/intercept.cjs')) ? 'shims' : 'electron/shims');
 const { withShims, terminalFacets, runtimeFiles: shimRuntimeFiles } = require(path.join(shimDirectory, 'intercept.cjs'));
@@ -463,7 +463,7 @@ function readSshHandoff(filename) {
 const HANDING_BACK_SECTION = '# Handing back\n\n'
   + 'Report to the lead only what affects project progress, follow-up delegation, interface/data changes, or decisions. '
   + 'Skip background recaps, step-by-step logs, unchanged-item notes, and anything irrelevant to progress. '
-  + 'Put only essential handoff facts, decisions, and pitfalls (file:line where needed) in finish_role.findings; '
+  + 'Put only essential handoff facts and pitfalls (file:line where needed) in finish_role.findings; '
   + 'they join the shared context.';
 
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
@@ -750,68 +750,6 @@ async function stopWorker(argv, emit, { env, labMeter }) {
   }
 }
 
-// Local terminal bootstraps include HTTP and command hook settings, plus their fast-mode copies.
-const BOOTSTRAP_LIMIT = 256 * 1024;
-
-// The planner is told once per helper process, on run()'s output, that Agentrix did not receive its events: the worker
-// runs on regardless.
-let undeliveredNoted = false;
-const PIPE_WAKE_TIMEOUT_MS = 2000;
-// Serialize sends to preserve start/rate/end order. No pipe callback delays the worker or its output.
-function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS) {
-  let bootstrap, outbox, sending = false;
-  const queue = [];
-  function undelivered(code) {
-    if (undeliveredNoted) return;
-    undeliveredNoted = true;
-    notice('events_undelivered', code);
-  }
-  function drain() {
-    if (sending || !queue.length) return;
-    sending = true;
-    const address = process.platform === 'win32' && !bootstrap.pipeName.startsWith('\\\\') ? `\\\\.\\pipe\\${bootstrap.pipeName}` : bootstrap.pipeName;
-    const event = queue.shift(), socket = net.connect(address);
-    let failure = null, written = false;
-    // A busy Windows pipe can deliver a late wake. The signed outbox holds the actual event.
-    socket.setTimeout(wakeTimeout, () => { failure ??= 'timeout'; socket.destroy(); });
-    socket.on('error', error => { failure ??= error.code || 'socket_error'; socket.destroy(); });
-    socket.once('close', () => {
-      if (!written) undelivered(failure || 'closed');
-      sending = false; drain();
-    });
-    socket.once('connect', () => socket.end(JSON.stringify({ ...event, projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey }) + '\n',
-      error => { if (!error) written = true; }));
-  }
-  const send = event => {
-    try {
-      if (!outbox) {
-        if (!filename) return;
-        if (fs.statSync(filename).size > BOOTSTRAP_LIMIT) return undelivered('bootstrap_invalid');
-        let value;
-        try { value = JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, '')); }
-        catch (error) { if (error instanceof SyntaxError) return undelivered('bootstrap_invalid'); throw error; }
-        if (![value?.pipeName, value?.projectId, value?.sessionKey].every(word)) return undelivered('bootstrap_invalid');
-        bootstrap = value; send.bootstrap = value;
-        const pane = value.paneOutbox === true && /^[a-z\d_-]{1,100}$/i.test(value.projectId);
-        const outboxBootstrap = pane ? path.join(path.dirname(filename), value.projectId + '.json') : filename;
-        outbox = new DispatchOutbox({ directory: dispatchDirectory(outboxBootstrap), id: event.id, projectId: value.projectId, sessionKey: value.sessionKey,
-          wake: frame => {
-            if (['dispatch-rate', 'dispatch-routing', 'dispatch-account'].includes(frame.type)) {
-              const index = queue.findIndex(value => value.type === frame.type);
-              if (index >= 0) queue.splice(index, 1);
-            }
-            queue.push(frame); drain();
-          } });
-        send.directory = outbox.directory;
-      }
-      return outbox.append(event);
-    } catch (error) {
-      undelivered(error.message === 'dispatch.oversize_event' ? 'dispatch.oversize_event' : 'dispatch.outbox_unreadable');
-    }
-  };
-  return send;
-}
-
 // Claude's effort comes from launch. Other settings come from worker records; missing values stay unreported.
 class WorkerOutput {
   constructor(agent, changed = () => {}, launchEffort = null) {
@@ -1062,18 +1000,7 @@ function workerInput(event, controls, resumeIds, resumeInputId, roomControls) {
 function detachedRuns(cwd, create = false, team = projectTeam(cwd, create)) {
   if (team) return new DetachedRuns(path.join(team.directory, 'detached'), { board: team.board });
   // Standalone, non-Git helpers still need receipts that a later invocation can locate.
-  const key = createHmac('sha256', 'agentrix-detached-directory').update(fs.realpathSync(cwd)).digest('hex');
-  const temporary = fs.realpathSync(tmpdir()), owner = typeof process.getuid === 'function' ? process.getuid() : fs.statSync(temporary).uid;
-  const parents = [process.platform === 'win32' ? 'agentrix-dispatch' : `agentrix-dispatch-${owner}`, key, 'detached'];
-  let folder = temporary;
-  for (const name of parents) {
-    folder = path.join(folder, name);
-    if (create) { try { fs.mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; } }
-    const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
-    if (!stat) break;
-    if (!isOwnedDirectory(stat, owner, process.platform === 'win32' ? 0 : 0o077)) throw new Error('Unsafe standalone receipt directory');
-  }
-  return new DetachedRuns(path.join(temporary, ...parents));
+  return new DetachedRuns(standaloneReceiptDirectory(cwd, { create, temporary: tmpdir(), files: fs, platform: process.platform, uid: process.getuid?.() }));
 }
 
 function reportDetachedTiming(onTiming, { id, startedAt, confirmedAt, settled, endedAt, waiting, ownerWait, ownerWaitSequence, menu, refused, needsDecision, routing }) {
@@ -1150,10 +1077,14 @@ async function reconcileDetachedRun(store, entry, { read, env, emit, alive = hel
   if (!latest) return entry;
   if (store.isEnded(latest)) return { ...latest, legacy: latest.legacy, settled: true };
   const endedAt = Date.now();
-  const ended = detachedEnd(id, { reason: 'lost', out: latest.out, detail: 'The registered worker is gone.', warnings: [{ code: 'helper_lost' }] });
+  const currentRuntime = env?.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
+  const restarted = latest.launchRuntime && currentRuntime && currentRuntime !== latest.launchRuntime;
+  const reason = restarted ? 'restart-interrupted' : 'lost';
+  const ended = detachedEnd(id, { reason, out: latest.out, detail: restarted ? '应用重启时中断' : 'The registered worker is gone.',
+    warnings: [{ code: 'helper_lost' }] });
   const recovered = await store.update(id, { ...receiptEvent('ended', ended), endedAt, activityAt: endedAt, exitCode: 1, settled: true,
     ...receiptEvent('waiting', null), ownerWait: null, menu: null }, { unlessEnded: true });
-  if (recovered?.ended === ended) settleDetachedMemory(latest, 'lost', env, emit);
+  if (recovered?.ended === ended) settleDetachedMemory(latest, reason, env, emit);
   return recovered ?? latest;
 }
 
@@ -1206,8 +1137,10 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     file = store.file(id);
     const saved = argv.filter(arg => arg !== '--detach');
     saved[saved.indexOf('--cwd') + 1] = options.cwd;
-    store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), activity: {}, roleArtifacts });
-    await beforeLaunch?.(id);
+    const launchRuntime = !isSshDispatch(env) && env.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
+    store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), activity: {}, roleArtifacts,
+      ...(/^runtime-[a-z\d]+$/i.test(launchRuntime) && { launchRuntime }) });
+    await beforeLaunch?.(id, options);
     try { store.prune(); } catch { /* Old receipt cleanup never prevents a new launch. */ }
     descriptor = fs.openSync(file + '.log', 'ax', 0o600);
   } catch (error) {
@@ -1453,6 +1386,7 @@ async function run(argv, deps = {}) {
     const roomBinding = await readRoleRoomBinding(folder, runId).catch(() => null);
     const roomTools = createRoomRoleTools((name, input) => callRoomRole(roomBinding, name, input));
     const roles = createRoleResultTools({ runId, folder, memoryTools, roomTools,
+      saveHandback: binding && (result => loadDispatchMemory().saveRoleHandback(binding, env, result)),
       checkEvidence: binding && (checks => checkEvidenceAtHandback(binding, env, checks)) });
     return serve({ name: ROLE_RESULT_SERVER, roles }).then(() => 0);
   }
@@ -1623,7 +1557,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const id = detached?.id || randomUUID();
   const signal = (type, fields) => emit(dispatchEvent(type, id, fields));
   const notice = (code, detail) => signal('notice', { code, ...(detail !== undefined && { detail }) });
-  const send = labMeter ?? eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout);
+  const send = labMeter ?? eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !isSshDispatch(env));
   // Keep reporting authority in the helper; preserve the owner's environment outside marked SDK parents.
   let workerEnv = workerEnvironment(env);
   for (const name of Object.keys(workerEnv)) if (/^AGENTRIX_(SEATS|SSH_HANDOFF_FILE|ROOM_OWNER_MESSAGE_ID)$/i.test(name)) delete workerEnv[name];
@@ -2085,7 +2019,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     const repo = options.allow.length > 0 || options.readOnly ? repoFiles(options.cwd) : undefined;
     ({ autoAllowedTests, autoTestsSkipped } = expandAutoTests(options, team, id, repo, roleReadOnly()));
     if (team) {
-      team.register(options, id);
+      await team.locked(() => team.register(options, id));
       registered = true;
     }
     send({ type: 'dispatch-declared', id, helperPid: process.pid, agent: options.agent, role: options.role, title: options.title,
@@ -2108,7 +2042,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     let memoryContext;
     if (!labMeter && !isSshDispatch(env)) {
       const at = performance.now();
-      const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit.head, env, id, openMemory, notice });
+      const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit.head, env, id, openMemory, notice, leadId: send.conversation });
       ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
     }
@@ -2194,7 +2128,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       controlOpening = true; controlAttemptAt = Date.now();
       try {
         if (!env.AGENTRIX_BOOTSTRAP) { controlFailure = 'bootstrap/missing_environment'; return; }
-        if (fs.statSync(env.AGENTRIX_BOOTSTRAP).size > BOOTSTRAP_LIMIT) { controlFailure = 'bootstrap/size_limit'; return; }
+        send.refreshEndpoint?.();
+        if (!send.conversation && fs.statSync(env.AGENTRIX_BOOTSTRAP).size > BOOTSTRAP_LIMIT) { controlFailure = 'bootstrap/size_limit'; return; }
         bootstrap = send.bootstrap || JSON.parse(fs.readFileSync(env.AGENTRIX_BOOTSTRAP, 'utf8').replace(/^\uFEFF/, ''));
         if (!bootstrap?.controlAddress) { controlFailure = 'bootstrap/missing_address'; return; }
         if (!bootstrap.controlCapability) { controlFailure = 'bootstrap/missing_capability'; return; }
@@ -2242,25 +2177,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const seat = options.seat ?? memorySeat;
       const ownerMessageId = env.AGENTRIX_ROOM_OWNER_MESSAGE_ID;
       if ((inbox || runId(ownerMessageId)) && send.directory && validSeat(seat)) {
-        const { createRoomRoleHandler, openRoomRoleServer } = require('./role-tools.cjs');
-        const profile = path.dirname(path.dirname(env.AGENTRIX_BOOTSTRAP));
-        const group = dispatchKeyId([profile, bootstrap.projectId, bootstrap.leadScope].join('\0'));
+        const { createRoomRoleHandler } = require('./role-tools.cjs');
         const seats = Object.keys(liveSeatMap(env.AGENTRIX_BOOTSTRAP) ?? {});
-        const record = isSshDispatch(env) ? null : event => loadDispatchMemory().recordRoomMessage(memory, event,
+        const remote = isSshDispatch(env);
+        const record = remote ? null : event => loadDispatchMemory().recordRoomMessage(memory, event,
           { agent: options.agent, model: output.model }, notice);
-        const room = createRoomRoleHandler({ team, runId: id, group, seat, seats, emit: send, record, ownerMessageId });
         try {
-          roomRole = { ...room, ...await openRoomRoleServer(async (name, input) => {
-            await roomRole?.ready;
-            return room.invoke(name, input);
-          }), group, seat };
-          for (const control of earlyRoomInputs.splice(0)) room.observe(control);
-          await artifacts.writeRoleRoomBinding(roleFolder, roomRole.binding);
-        } catch {
-          roomRole?.close();
-          roomRole = null;
-          notice('room_unavailable');
-        }
+          roomRole = await openDispatchRoom({ env, bootstrap, team, runId: id, seat, seats, emit: send, record, ownerMessageId, remote,
+            createHandler: createRoomRoleHandler, client: () => controlClient, earlyInputs: earlyRoomInputs,
+            saveBinding: binding => artifacts.writeRoleRoomBinding(roleFolder, binding) });
+        } catch { notice('room_unavailable'); }
       }
     }
     function answerWorkerApproval(requestId, kind, itemId) {
@@ -2411,7 +2337,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       try { answer = fs.readFileSync(options.out, 'utf8'); } catch {}
       let roleResult;
       try {
-        roleResult = await artifacts?.settleRoleResult({ folder: roleFolder, runId: id, answer, legacyDecision: hasDecisionHeading, warnings: [...roleWarnings] });
+        roleResult = await artifacts?.settleRoleResult({ folder: roleFolder, runId: id, answer,
+          legacyDecision: send.conversation ? undefined : hasDecisionHeading, warnings: [...roleWarnings] });
         if (roleResult?.source === 'finish-role') fs.writeFileSync(options.out, roleResult.answer);
       } catch (error) {
         notice('role_result_unavailable', oneLine(error.code || 'write_error'));
@@ -2422,7 +2349,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (result.outcome === 'unknown' && nativeTerminalReason === 'end_turn' && roleResult?.source === 'finish-role'
           && !unconfirmed && !stoppedOnRequest() && !spawnError && !output.failed && !output.capacity && !result.killedBy) result.code = 0;
       const approvalBlocked = roleResult?.source === 'finish-role'
-        ? roleResult.needsApproval.length > 0 : hasApprovalHeading(finalAnswer);
+        ? roleResult.needsApproval.length > 0 : !send.conversation && hasApprovalHeading(finalAnswer);
       const reason = endReason({
         unconfirmed, stopped: stoppedOnRequest(), spawnError, capacity: output.capacity, killedBy: result.killedBy,
         failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
@@ -2430,7 +2357,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       });
       const detail = reason === 'no-result' ? lastWords(finalAnswer) : reason === 'error' && result.outcome === 'unknown'
         ? 'The provider ended the turn without confirming its outcome.' : undefined;
-      const legacyDecision = !roleResult && hasDecisionHeading(finalAnswer);
+      const legacyDecision = !send.conversation && !roleResult && hasDecisionHeading(finalAnswer);
       const needsDecision = roleResult ? artifacts.roleNeedsDecision(roleResult) : legacyDecision || null;
       let codeState = null;
       if (memoryRun && roleResult?.verification?.ran.length) {
@@ -2445,7 +2372,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (!team) { try { recordFindings(options, findings ?? finalAnswer, header); } catch {} }
       const scope = scopeReport(checking, changed, outOfScope, attributable, team);
       const exitCode = Number.isInteger(result.code) ? (result.code === 0 && unconfirmed ? 1 : result.code) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
-      finishMemory({ result: roleResult, answer: finalAnswer, reason, needsDecision }, codeState, attributable ? change : null, exitCode);
+      finishMemory({ result: roleResult, answer: finalAnswer, reason, needsDecision, detail, stoppedBy }, codeState, attributable ? change : null, exitCode);
       const measured = usage(), { outputTokens, activeMs } = measured;
       const rate = outputTokens !== null && activeMs > 0 ? { outputTokens, activeMs } : null;
       const stopFailure = stopFailureFor(reason);
@@ -2759,8 +2686,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const stopFailure = stopFailureFor(reason);
       const endStoppedBy = reason === 'killed' && stoppedBy ? stoppedBy : undefined;
       const bookkeeping = await recordTeam({ answer: '', header: '' });
-      finishMemory({ answer: '', reason }, null, null, 1);
       const detail = oneLine(error?.message).slice(0, 300);
+      finishMemory({ answer: '', reason, detail, stoppedBy: endStoppedBy }, null, null, 1);
       const endedAt = Date.now();
       stepTracker?.flush(endedAt);
       if (!endSent) send({ type: 'dispatch-end', id, ...output.routing(), exitCode: 1, reason, ...(detail && { detail }), ...usage(),
@@ -2800,7 +2727,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
 }
 
 module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput,
-  runtimeFiles, dispatchCompanions,
+  ROLE_ANSWER_RULE, runtimeFiles, dispatchCompanions,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
   openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker };

@@ -1,7 +1,8 @@
 // A role's report and the lead's tables, laid out by Chromium from the room's own components and the app's own styles at the workbench's widths.
-// The report's words keep the width beside the lead's mark at any list depth (in 1.6.11 an @主人 paragraph split them into columns and the rest was
-// laid out one character a line), a short status word in a table is never broken ("Runnin / g"), long cells still wrap, and a table wider than the
-// reply scrolls sideways instead of stretching the page.
+// The report (layout B, no box) stacks its pieces at the full width of its words at any list depth, with no bullets and no indent (in 1.6.11 an @主人
+// paragraph split them into columns and the rest was laid out one character a line); the decision it leaves keeps its label and words on one line on
+// the narrowest window; a short status word in a table is never broken ("Runnin / g"), long cells still wrap, and a table wider than the reply
+// scrolls sideways instead of stretching the page.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -84,28 +85,32 @@ const role = { ...lead, role: 'frontend', seatId: 'frontend', seatName: '前端'
 const at = Date.UTC(2026, 11, 3, 15, 2);
 const items = [
   { kind: 'run', key: 'run:r1', at, runId: 'r1', seat: 'frontend', lead, question: null, stop: null, speaker: role, others: 0, current: false,
+    decision: { block: { kind: 'role-question', runId: 'r1', text: '要不要允许改那个假程序文件？', awaiting: 'lead' }, speaker: role, at, mentionsOwner: false },
     dispatch: { kind: 'dispatch', runId: 'r1', seat: 'frontend', title: '查清并修复', state: 'done', readOnly: false, startedAt: at - 518000, endedAt: at, speaker: role },
     handback: { block: { kind: 'handback', runId: 'r1', summary: report, changedFiles: 3, checks: { passed: 4, failed: 3 }, needsDecision: 1 }, speaker: role, at, mentionsOwner: true } },
   { kind: 'say', key: 'say:1', at: at + 60000, speaker: lead, text: tables, replyTo: null, to: [], images: [], imagesOmitted: false, mentionsOwner: false },
 ];
 
-// What the page measures: the report's row and its words box, each list item against the indent its depth gives it, the lines each cell's words take,
-// and how wide each table and the conversation are against what they show.
+// What the page measures: the report's words and each piece shown in them, each list item shown against the room its depth leaves and its marker,
+// the decision's label against its words, the lines each cell's words take, and how wide each table and the conversation are against what they show.
 function measure() {
-  const width = element => element.getBoundingClientRect().width;
+  const width = element => element.getBoundingClientRect().width, shown = element => element.getClientRects().length > 0;
   const lines = element => { const range = document.createRange(); range.selectNodeContents(element); return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size; };
-  const row = document.querySelector('.room-handback-to'), mark = row.querySelector('.reading-room-to');
+  const body = document.querySelector('.room-report-body');
   // Each list level indents by the list's padding from the Markdown block that holds it; nothing else may take an item's width.
   const room = item => {
     const block = item.closest('.reading-markdown');
     let indent = 0;
     for (let node = item.parentElement; node && node !== block; node = node.parentElement) if (/^(UL|OL)$/.test(node.tagName)) indent += parseFloat(getComputedStyle(node).paddingLeft);
-    return width(block) - indent;
+    return { room: width(block) - indent, indent };
   };
-  const items = [...row.querySelectorAll('li')].map(item => ({ text: item.textContent.slice(0, 8), width: width(item), room: room(item) }));
+  const items = [...body.querySelectorAll('li')].filter(shown).map(item => ({ text: item.textContent.slice(0, 8), width: width(item), ...room(item),
+    marker: item.parentElement.tagName === 'UL' ? getComputedStyle(item).listStyleType : 'none' }));
+  const label = document.querySelector('.room-report-decide-label').getBoundingClientRect(), words = document.querySelector('.room-report-decide-text').getBoundingClientRect();
   const cells = [...document.querySelectorAll('.reading-markdown td')].map(cell => ({ text: cell.textContent.trim(), lines: lines(cell) }));
   const scroller = document.querySelector('.reading-scroll');
-  return { row: width(row), mark: width(mark), blocks: [...row.children].filter(child => child !== mark).map(width), items, cells,
+  return { body: width(body), pieces: [...body.querySelectorAll('.room-report-unit')].filter(shown).map(width), items, cells,
+    decide: { labelBottom: label.bottom, wordsTop: words.top },
     tables: [...document.querySelectorAll('.reading-markdown table')].map(table => ({ scroll: table.scrollWidth, shown: table.clientWidth })),
     page: { scroll: scroller.scrollWidth, shown: scroller.clientWidth } };
 }
@@ -135,9 +140,13 @@ test('a role report keeps its width at every list depth and a table breaks no st
     await page.evaluate(args => window.renderFixture(args), { items, width });
     await page.waitForFunction(() => document.querySelectorAll('.reading-markdown table').length === 2);
     const laid = await page.evaluate(measure);
-    // Beside the lead's mark the words are one box with the rest of the row, never columns side by side.
-    for (const block of laid.blocks) assert.ok(block >= laid.row - laid.mark - 12, `${width}px: the words take the rest of the row (${block} of ${laid.row})`);
-    for (const item of laid.items) assert.ok(item.width >= item.room - 2, `${width}px: "${item.text}" keeps the width its depth leaves (${item.width} < ${item.room})`);
+    // The pieces stack one under another, each the full width of the words, never columns side by side.
+    for (const piece of laid.pieces) assert.ok(piece >= laid.body - 2, `${width}px: a piece takes the words' width (${piece} of ${laid.body})`);
+    for (const item of laid.items) {
+      assert.ok(item.width >= item.room - 2, `${width}px: "${item.text}" keeps the width its depth leaves (${item.width} < ${item.room})`);
+      assert.deepEqual([item.indent, item.marker], [0, 'none'], `${width}px: "${item.text}" has no bullet and no indent`);
+    }
+    assert.ok(laid.decide.wordsTop < laid.decide.labelBottom, `${width}px: the decision's words start on its label's line`);
     for (const cell of laid.cells.filter(cell => /^[A-Za-z]+$/.test(cell.text))) assert.equal(cell.lines, 1, `${width}px: "${cell.text}" is not broken`);
     if (width === 430) assert.ok(laid.cells.find(cell => cell.text.startsWith('这一版里')).lines > 1, 'a long cell still wraps');
     assert.ok(laid.page.scroll <= laid.page.shown, `${width}px: no table stretches the conversation (${laid.page.scroll} > ${laid.page.shown})`);

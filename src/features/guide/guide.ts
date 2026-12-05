@@ -3,6 +3,9 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "角色随叫随到", text: "离线的角色被 @ 时会留言等它上线并可撤回；直接叫起来的角色按自己的权限干活，别人正在改文件时自动排队；角色可以叫醒空闲的同事问问题；不开指挥模式也能 @ 角色。", highlight: true },
+  { title: "结果不丢", text: "应用重启后仍能读到角色的结果，还在干活的角色会继续交回，被打断的会写明“应用重启时中断”；角色交回的原文直接送到总指挥的对话里。", highlight: true },
+  { title: "汇报更干脆", text: "角色的汇报改成一句结论加几条要点，群聊里不再有层层缩进的圆点；通过和失败的数量数字在前，长汇报默认收起，截图显示成缩略图。", highlight: true },
   { title: "给角色发图", text: "在群聊里附上图片并 @ 任意角色，图片会随消息送到它那里，不再只能发给总指挥；发不出去时文字、图片和收件人都留在输入框里，历史消息也会写明每个角色收没收到。", highlight: true },
   { title: "界面修正", text: "@ 成员名单恢复成图标在左、名字紧跟其后；卡死的成员会把原因完整写出来；报错提示挪到输入框上方，不再挡住输入框和发送按钮。", highlight: true },
   { title: "按键记忆", text: "总指挥和角色把要记住的事按一个读得懂的键存进项目记忆，每次新对话开头带一张“键加一句话”的目录，需要时按键取回全文和你的原话；群聊里只显示一行“已记住”，不再弹出文件卡片。", highlight: true },

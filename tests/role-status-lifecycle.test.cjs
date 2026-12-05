@@ -71,6 +71,20 @@ function leadFixture(t, agent, { completionArmed = false } = {}) {
   };
 }
 
+test('each native lead receives one full role handback with decisions and approvals without arming completion', async t => {
+  const answer = '原文🙂'.repeat(2400), needsDecision = [{ question: '哪一项？', options: [{ label: '一', effect: '继续' }], recommendation: '一' }];
+  const result = { seat: 'backend', answer, needsDecision, needsApproval: [{ action: '签字', reason: '发版' }] };
+  for (const agent of ['claude', 'codex', 'agy']) {
+    const h = leadFixture(t, agent), event = { id: randomUUID(), reason: 'exit', exitCode: 0 };
+    h.deps.readLeadHandback = async () => result;
+    await Promise.all([h.deps.roleEnded(h.s, h.project, event), h.deps.roleEnded(h.s, h.project, event)]);
+    assert.equal(h.sent.length, 1);
+    for (const text of [answer, '哪一项？', '一: 继续', '签字', '发版']) assert.ok(h.sent[0].text.includes(text));
+    assert.equal(h.sent[0].source, 'system');
+    assert.equal(h.project.completionArmed, false);
+  }
+});
+
 test('abnormal worker exit ends the record with a reason, stops the room running tag, and notifies Claude, Codex and Antigravity leads once without rearming completion', async t => {
   for (const agent of ['claude', 'codex', 'agy']) {
     const h = leadFixture(t, agent, { completionArmed: false });

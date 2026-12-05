@@ -152,7 +152,7 @@ test('the seat catalog reuses models already read by the Codex model menu withou
   let codex;
   const deps = { routing, path, app: { getPath: () => '/fixture' }, seatModelRuntimes: { codex: new Set() }, generatedImages: {},
     adapterOf: family => ({ native: { load: () => family === 'codex' ? () => ({ create: () => runtime }) : () => ({ create() {} }) } }),
-    loadDispatchControl: () => ({ createDispatchControl: () => ({ listen: async () => ({ address: 'fixture' }) }) }),
+    loadDispatchControl: () => ({ createDispatchControl: () => ({ listen: async () => ({ address: 'fixture' }), onRequest() {} }) }),
     loadTeamLocator: () => ({}), loadDispatchRegistration: () => ({}), createSdkLoader() {}, netRequest() {},
     checkClaude: async () => {}, createNativeSessions: options => { codex = options.codex; return { getSettings() {} }; }, registerClaudeWorker() {} };
   await createNativeHost(deps).initializeNativeSessions();

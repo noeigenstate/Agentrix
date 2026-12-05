@@ -35,10 +35,11 @@ async function sourcePreview(output) {
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 export const outcome = row => row.error || !row.screenshot || !row.checks.length ? '未验' : row.checks.every(c => c.pass) ? '通过' : '失败';
 const viewNames = { mentions: '@ 成员名单', directory: '左侧成员列表', 'member-window': '成员窗口标题栏', stuck: '卡住弹窗',
-  memory: '群聊记忆', results: '角色结果摘要', routing: '模型速度', 'picture-mention': '带图 @角色', receipts: '逐角色送达状态', 'native-notice': '原生会话里的报错提示' };
+  memory: '群聊记忆', results: '角色结果摘要', routing: '模型速度', 'picture-mention': '带图 @角色', receipts: '逐角色送达状态', 'native-notice': '原生会话里的报错提示',
+  wake: '同事叫醒记录', 'narrow-report': '窄栏里的角色汇报' };
 const states = { online: '在线', working: '干活中', awaiting: '等你确认', stuck: '卡住', offline: '离线', collapsed: '收起', expanded: '展开', counts: '通过和失败',
   refused: '主进程拒收', undelivered: '回执未送达', sent: '已送达', all: '全部送达', some: '部分送达', none: '全部未送达',
-  native: '输入框一行', 'native-tall': '输入框四行',
+  native: '输入框一行', 'native-tall': '输入框四行', line: '叫醒一行', 'narrow-folded': '约 420 宽 · 收起', 'narrow-open': '约 420 宽 · 展开后的缩略图',
   'speed-false': '关','speed-true': '快速', 'speed-ultrafast': '极速', 'switch-false': '普通型号 · 关', 'switch-true': '普通型号 · 开',
   ...Object.fromEntries(members.filter(([, , state]) => state === 'stuck').map(([id, name]) => [id + '-esc', name + ' · Esc 关闭后'])),
   ...Object.fromEntries(members.map(([id, name, status, why]) => [id, name + ' · ' + (status === 'unread' ? '未读回复' : why)])) };
@@ -109,7 +110,12 @@ async function themeRun(output, report, opts, theme, previewUrl) {
     await page.locator('.project-panel').waitFor({ timeout: 20000 });
     await installFixture(app, page, id);
     for (const size of ['default', '1024x768']) {
-      if (size !== 'default') await window.evaluate(win => { win.unmaximize(); win.setContentSize(1024, 768); });
+      // A frameless window at a high display scale can get one point less content than asked (1023 for 1024): the shortfall is measured and added once.
+      if (size !== 'default') await window.evaluate(win => {
+        win.unmaximize(); win.setContentSize(1024, 768);
+        const [width, height] = win.getContentSize();
+        if (width !== 1024 || height !== 768) win.setContentSize(2048 - width, 1536 - height);
+      });
       for (const view of opts.names) {
         // Start each view from the same saved room, including after a failed interaction or an unsaved routing draft.
         await page.reload();

@@ -7,9 +7,9 @@ const { once } = require('node:events');
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
-const { queueControl, recordControl, controlOf, readBoard, writeBoard, readRows, runId } = require('./inbox.cjs');
+const { queueControl, recordControl, controlOf, readBoard, writeBoard, readRows, runId, validText } = require('./inbox.cjs');
 const { processAlive } = require('./run-liveness.cjs');
-const { roomMessageOf } = require('../agents/dispatch-events.cjs');
+const { roomMessageOf, dispatchKeyId } = require('../agents/dispatch-events.cjs');
 
 const FINDINGS = '## Findings for the ledger';
 const git = (cwd, args, options) => execFileSync('git', args, {
@@ -164,7 +164,8 @@ class Team {
   }
   register(options, id) {
     const entry = { id, pid: process.pid, title: options.title, role: options.role, agent: options.agent, model: options.model,
-      cwd: options.cwd, allow: options.allow, startedAt: Date.now() };
+      cwd: options.cwd, allow: options.allow, readOnly: !!options.readOnly || ['调查', '审查'].includes(options.role),
+      startedAt: Date.now(), ...(options.seat && { seat: options.seat }) };
     writeBoard(this.board, id, entry);
   }
   release(id) {
@@ -193,10 +194,34 @@ class Team {
   }
 }
 
-function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit, record, ownerMessageId }, validate) {
+function roomToolCatalog(definition, validInput) {
+  const string = { type: 'string' }, text = { ...string, maxLength: 3800 }, reply = { message_id: string, text };
+  const list = [
+    definition('reply_owner', 'Reply using the message_id in the owner @ marker, then continue your current work.', reply, ['message_id', 'text']),
+    definition('ask_role', 'Ask a colleague a question in this pane. An online idle seat can wake once, read-only. For a limit or refusal, ask the lead.',
+      { to: { ...string, maxLength: 64 }, question: text }, ['to', 'question']),
+    definition('reply_role', 'Reply using the message_id in the colleague question marker, then continue your current work.', reply, ['message_id', 'text']),
+  ];
+  const validate = (name, args) => {
+    const schema = list.find(tool => tool.name === name)?.inputSchema;
+    if (!schema || !validInput(args, schema) || !validText(args.question ?? args.text) || args.message_id !== undefined && !runId(args.message_id)) {
+      throw new Error('Invalid room tool arguments');
+    }
+  };
+  return {
+    createRoomRoleHandler: options => createRoomRoleHandler(options, validate),
+    createRoomRoleTools: invoke => ({ list: () => list, tools: Object.fromEntries(list.map(({ name }) => [name, args => {
+      validate(name, args);
+      return invoke(name, args);
+    }])) }),
+  };
+}
+
+function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit, record, ownerMessageId, peerAsk, admitAsk, remote }, validate) {
   const from = { runId: id, seat }, owner = { kind: 'owner' };
   const questions = new Map();
   if (runId(ownerMessageId)) questions.set(ownerMessageId, owner);
+  if (runId(peerAsk?.id) && runId(peerAsk.runId)) questions.set(peerAsk.id, { runId: peerAsk.runId, seat: peerAsk.seat });
   const liveInRoom = worker => worker?.room === group && worker.controls && !worker.closing;
   function observe(control) {
     const room = control.room;
@@ -234,22 +259,28 @@ function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit,
     if (team ? !live.some(worker => worker.id === id && worker.seat === seat && liveInRoom(worker))
       : name !== 'reply_owner' || !ownerMessageId) throw new Error('room_unavailable');
     const replyTo = args.message_id ?? null;
-    let to, kind;
+    let to, kind, askId;
     if (name === 'ask_role') {
       if (args.to === id || args.to === seat) return { ok: false, reason: 'self' };
       const target = live.filter(worker => liveInRoom(worker) && (worker.id === args.to || worker.seat === args.to))
         .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id))[0];
-      if (!target) {
+      if (admitAsk) {
+        const receipt = await admitAsk(args);
+        if (!receipt?.ok || receipt.woke) return receipt;
+        askId = receipt.message_id;
+        to = { runId: receipt.runId, seat: receipt.seat };
+      } else if (!target) {
         const known = runId(args.to) || seats.includes(args.to) || live.some(worker => worker.seat === args.to);
+        if (known && remote) return { ok: false, reason: 'remote_wake_unsupported' };
         return { ok: false, reason: known ? 'not_running' : 'unknown_role' };
       }
-      to = { runId: target.id, seat: target.seat }; kind = 'role-ask';
+      to ??= { runId: target.id, seat: target.seat }; kind = 'role-ask';
     } else {
       to = questions.get(replyTo);
       kind = name === 'reply_owner' ? 'owner-reply' : 'role-reply';
       if (!to || (to === owner) !== (kind === 'owner-reply')) throw new Error('room_message_not_received');
     }
-    const event = roomMessageOf({ type: 'room-message', id: randomUUID(), runId: id, at: Date.now(), kind, from, to, replyTo,
+    const event = roomMessageOf({ type: 'room-message', id: askId ?? randomUUID(), runId: id, at: Date.now(), kind, from, to, replyTo,
       text: args.question ?? args.text });
     if (!event) throw new Error('Invalid room message');
     if (kind === 'owner-reply') await publish(event);
@@ -273,6 +304,26 @@ async function readRoomFrame(socket) {
   return JSON.parse(data);
 }
 
+async function openDispatchRoom({ env, bootstrap, createHandler, client, earlyInputs, saveBinding, ...options }) {
+  const profile = path.dirname(path.dirname(env.AGENTRIX_BOOTSTRAP));
+  const group = dispatchKeyId([profile, bootstrap.projectId, bootstrap.leadScope].join('\0'));
+  const peerAsk = !options.remote && env.AGENTRIX_ROOM_PEER_ASK ? JSON.parse(env.AGENTRIX_ROOM_PEER_ASK) : null;
+  const admitAsk = options.remote ? null : args => {
+    const connection = client();
+    return connection?.connected ? connection.request('room.ask', args) : { ok: false, reason: 'room_unavailable' };
+  };
+  const room = createHandler({ ...options, group, peerAsk, admitAsk });
+  const server = await openRoomRoleServer(async (name, input) => {
+    await room.ready;
+    return room.invoke(name, input);
+  });
+  try {
+    for (const control of earlyInputs.splice(0)) room.observe(control);
+    await saveBinding(server.binding);
+    return Object.assign(room, server, { group, seat: options.seat });
+  } catch (error) { server.close(); throw error; }
+}
+
 async function openRoomRoleServer(invoke) {
   const host = '127.0.0.1', token = randomUUID();
   const server = net.createServer({ allowHalfOpen: true }, async socket => {
@@ -282,6 +333,7 @@ async function openRoomRoleServer(invoke) {
     try {
       const request = await readRoomFrame(socket);
       if (request.token !== token) throw new Error('room_unavailable');
+      if (request.name === 'ask_role') socket.setTimeout(0); // Dispatch bounds startup; the authenticated ask can include a cold start.
       reply = { result: await invoke(request.name, request.args) };
     } catch (error) { reply = { error: /^room_\w+$/.test(error.message) ? error.message : 'room_delivery_unavailable' }; }
     socket.end(JSON.stringify(reply));
@@ -295,11 +347,11 @@ async function openRoomRoleServer(invoke) {
 async function callRoomRole(binding, name, args) {
   if (!Number.isInteger(binding?.port) || binding.port < 1 || binding.port > 65535 || !runId(binding.token)) throw new Error('room_unavailable');
   const socket = net.connect(binding.port, '127.0.0.1');
-  socket.setTimeout(17000, () => socket.destroy(new Error('room_unavailable')));
+  socket.setTimeout(name === 'ask_role' ? 120000 : 17000, () => socket.destroy(new Error('room_unavailable')));
   socket.end(JSON.stringify({ token: binding.token, name, args }));
   const reply = await readRoomFrame(socket).catch(() => { throw new Error('room_unavailable'); });
   if (reply.error) throw new Error(reply.error);
   return reply.result;
 }
 
-module.exports = { projectTeam, teamAt, recordFindings, FINDINGS, roleChanges, createRoomRoleHandler, openRoomRoleServer, callRoomRole };
+module.exports = { projectTeam, teamAt, recordFindings, FINDINGS, roleChanges, createRoomRoleHandler, roomToolCatalog, openRoomRoleServer, openDispatchRoom, callRoomRole };

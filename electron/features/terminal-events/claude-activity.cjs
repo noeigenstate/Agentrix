@@ -664,6 +664,7 @@ function createClaudeActivity(deps) {
       if (publishCliState(s, after.phase === 'working' ? 'working' : 'idle', { ...evidence, bind: true })) {
         if (bound !== event.sessionId || s.roleNoticeThreadSince == null) s.roleNoticeThreadSince = s.leadScope || event.sessionSource === 'resume' ? 0 : at;
         s.claudeSessionSource = event.sessionSource; followClaude(project, s, event);
+        deps.bindRoleDelivery?.(s, project, event.sessionId);
         deps.watchTerminalRoles?.(s, project);
       }
       return;

@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { writeFileAtomic } = require('../../atomic-write.cjs');
-const { adoptLeadRuns, isNoticeText, leadRunFile, noticeBody, noticeTag, readLeadRoles, readLeadRolesSync, roleAnswerRead, roleEndText,
+const { adoptLeadRuns, isNoticeText, watchedLeadRunFile, noticeBody, noticeTag, readLeadRoles, readLeadRolesSync, roleAnswerRead, roleEndText,
   roleWaitText } = require('../agents/lead-runs.cjs');
 const { runId } = require('../team/inbox.cjs');
 
@@ -61,15 +61,15 @@ function boardEnd(s, id, receipt) {
   return { ...receipt, id, ended };
 }
 
-function noticeFor(run, receipt) {
+function noticeFor(run, receipt, result) {
   const { id } = run;
   if (run.finished) return null;
-  if (receipt?.settled || receipt?.ended || run.end && !run.lost) {
+  if (result?.state === 'ended' || receipt?.settled || receipt?.ended || run.end && !run.lost) {
     if (roleAnswerRead(run)) return { id, kind: 'finished', read: true };
-    const reason = receipt?.ended?.reason ?? run.reason;
+    const reason = result?.reason ?? receipt?.ended?.reason ?? run.reason;
     const exitCode = receipt?.ended?.exitCode ?? receipt?.exitCode;
     return { id, kind: 'finished', text: roleEndText({ id, reason: typeof reason === 'string' && /^[a-z][a-z-]{0,30}$/.test(reason) ? reason : 'unknown',
-      exitCode: Number.isInteger(exitCode) ? exitCode : null }) };
+      stoppedBy: result?.stoppedBy ?? receipt?.ended?.stoppedBy, exitCode: Number.isInteger(exitCode) ? exitCode : null }, result, TYPED_LIMIT - 1) };
   }
   if (receipt === null || run.lost) return { id, kind: 'finished', text: roleEndText({ id, reason: 'lost' }) };
   const sequence = receipt?.ownerWaitSequence;
@@ -126,6 +126,7 @@ function createTerminalRoleNotices(deps) {
   function markRoleNotice(id, key) {
     const data = journal(id);
     if (data && !hasRoleNotice(id, key, data)) save(id, { ...data, nativeNotices: [...(data.nativeNotices ?? []), noticeKey(key)].slice(-512) });
+    if (data && key.kind === 'finished') void deps.settleRoleDelivery?.(id, key.id);
   }
   // A terminal the owner opened is never typed into, even with Claude Code running in it.
   const eligible = (s, project) => !!threadOf(s) && project.kind !== 'ssh' && !deps.quitting
@@ -164,7 +165,7 @@ function createTerminalRoleNotices(deps) {
     if (held && !held.size) syncWatch(s);
   }
 
-  async function observeRoles(s, thread, data) {
+  async function observeRoles(s, thread, data, project) {
     const read = deps.readLeadRoles ?? readLeadRoles;
     const trusted = await read(s.bootstrapFile, { terminalId: s.terminalId, sessionKey: s.sessionKey });
     const observed = new Map(trusted.map(run => [run.id, run]));
@@ -177,7 +178,10 @@ function createTerminalRoleNotices(deps) {
     const candidates = await Promise.all(open.map(async run => {
       let receipt;
       try { receipt = await deps.readRoleReceipt(run.cwd, run.id); } catch { /* An unreadable receipt can become readable again. */ }
-      return noticeFor({ ...run.lead, ...observed.get(run.id), ...run }, boardEnd(s, run.id, receipt));
+      const role = { ...run.lead, ...observed.get(run.id), ...run }, end = boardEnd(s, run.id, receipt);
+      const result = (end?.settled || end?.ended || role.end || end === null) && !roleAnswerRead(role)
+        ? await deps.readLeadHandback?.(s, project, run.id, role) : null;
+      return noticeFor(role, end, result);
     }));
     return { runs, candidates: candidates.filter(Boolean) };
   }
@@ -191,7 +195,7 @@ function createTerminalRoleNotices(deps) {
     if (!data) return;
     const checking = new Set(completionHolds.get(s)?.keys());
     const current = () => eligible(s, project) && threadOf(s) === thread;
-    const { runs, candidates } = await observeRoles(s, thread, data);
+    const { runs, candidates } = await observeRoles(s, thread, data, project);
     if (!current()) return;
     // A hook may have confirmed a prior input while the receipt reads were running.
     let latest = journal(id);
@@ -374,7 +378,7 @@ function createTerminalRoleNotices(deps) {
     entry.timer = null;
   }
   function attachLeadRunWatch(s, entry) {
-    const file = s.bootstrapFile && leadRunFile(s.bootstrapFile, s.terminalId);
+    const file = s.bootstrapFile && watchedLeadRunFile(s.bootstrapFile, s.terminalId);
     if (entry.watchedFile === file && entry.fsWatcher) return;
     entry.fsWatcher?.close();
     entry.fsWatcher = null;

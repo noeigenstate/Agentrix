@@ -66,6 +66,7 @@ It joins admitted role results and matches snapshot entries to durable records o
 - `electron/file-retry.cjs` — bounded retry of a durable queued write when Windows briefly holds the spool file.
 - `electron/features/run-steps/run-steps.mjs` — step vocabulary and the progress of a run, loaded by one loader in the writer when steps are written or read; beside the dispatch helper it is the carried `.cjs` copy.
 - `electron/features/team/run-liveness.cjs` — the one read-only query of whether a registered role run still has a living process; background jobs wait on it and orphan rows are closed from it.
+- `electron/session-files.cjs` — locate an authenticated user's standalone dispatch receipt directory when there is no Git team folder.
 - `electron/shared/privacy-scrub.cjs` — shared text redactor (`scrubText`) applied before model calls and storage in memory extraction.
 
 ## Invariants

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
+const { createHash, createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { isOwnedDirectory, physicalDirectory } = require('../../session-files.cjs');
 const { readEnvelope, validSeat, roleOutcome, ROLE_OUTCOMES } = require('./dispatch-events.cjs');
@@ -50,14 +50,15 @@ function leadRunSession(bootstrap) {
     const directory = fs.realpathSync(path.dirname(bootstrap));
     if (!isOwnedDirectory(fs.lstatSync(directory), process.getuid?.(), process.getuid ? 0o077 : 0)) return;
     const text = readPrivateText(bootstrap, 256 * 1024);
-    const { projectId, projectPath, sessionKey, leadScope = null } = readEnvelope(text?.replace(/^\uFEFF/, ''), { format: 'agentrix.bootstrap' }).value;
+    const { projectId, projectPath, sessionKey, leadScope = null, roleProjectPath = projectPath } =
+      readEnvelope(text?.replace(/^\uFEFF/, ''), { format: 'agentrix.bootstrap' }).value;
     if (!paneId(projectId) || typeof sessionKey !== 'string' || !sessionKey || leadScope !== null && !runId(leadScope)
       || !path.isAbsolute(projectPath ?? '')) return;
     const relative = path.relative(physicalDirectory(projectPath), directory);
     if (!relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return;
     const file = leadRunFile(path.join(directory, path.basename(bootstrap)), projectId);
     const sign = body => createHmac('sha256', sessionKey).update(JSON.stringify(body)).digest();
-    return { projectId, projectDirectory: physicalDirectory(projectPath), sessionKey, leadScope, file, sign };
+    return { projectId, projectDirectory: physicalDirectory(projectPath), roleProjectDirectory: physicalDirectory(roleProjectPath), sessionKey, leadScope, file, sign };
   } catch { /* A missing bootstrap leaves the in-memory tools usable. */ }
 }
 
@@ -68,6 +69,65 @@ function leadMemorySession(bootstrap, cwd) {
     const fromProject = path.relative(session.projectDirectory, physicalDirectory(cwd));
     if (fromProject === '..' || fromProject.startsWith('..' + path.sep) || path.isAbsolute(fromProject)) return null;
     return session.leadScope ?? session.sign('memory-conversation').toString('hex');
+  } catch { return null; }
+}
+
+// Only the desktop binds a provider's observed conversation to its private delivery directory.
+// The pipe credential rotates on restart. The outbox and its signing key belong to the conversation.
+function bindRoleConversation(file, agent, thread, inheritedId) {
+  if (!file || !wordId(thread) || !workerOf(agent)) return;
+  const session = leadRunSession(file);
+  if (!session || !/^runtime-[a-z\d]+$/i.test(path.basename(path.dirname(file)))) return;
+  const directory = path.join(path.dirname(path.dirname(file)), 'role-delivery');
+  const identity = createHash('sha256').update(JSON.stringify([session.projectId, session.roleProjectDirectory, agent, thread])).digest('hex');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (!isOwnedDirectory(fs.lstatSync(directory), process.getuid?.(), process.getuid ? 0o077 : 0)) throw new Error('Unsafe role delivery directory');
+  const alias = path.join(directory, identity + '.json');
+  let id = identity;
+  if (/^[a-f\d]{64}$/.test(inheritedId) && inheritedId !== identity) {
+    const prior = JSON.parse(readPrivateText(path.join(directory, inheritedId, 'endpoint.json'), 8192));
+    if (prior.projectId === session.projectId && prior.projectPath === session.roleProjectDirectory) writePrivateJson(alias, inheritedId);
+  }
+  if (fs.existsSync(alias)) id = JSON.parse(readPrivateText(alias, 128));
+  if (!/^[a-f\d]{64}$/.test(id)) throw new Error('Invalid role conversation binding');
+  const root = path.join(directory, id);
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (!isOwnedDirectory(fs.lstatSync(root), process.getuid?.(), process.getuid ? 0o077 : 0)) throw new Error('Unsafe role conversation directory');
+  const keyFile = path.join(root, 'key');
+  try { fs.writeFileSync(keyFile, randomUUID(), { mode: 0o600, flag: 'wx' }); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const key = readPrivateText(keyFile, 36);
+  if (!runId(key)) throw new Error('Unreadable role delivery key');
+  const endpoint = JSON.parse(readPrivateText(file, 256 * 1024));
+  const info = { id, projectId: session.projectId, projectPath: session.roleProjectDirectory, key, file,
+    pipeName: endpoint.pipeName, sessionKey: endpoint.sessionKey, controlAddress: endpoint.controlAddress, controlCapability: endpoint.controlCapability };
+  writePrivateJson(path.join(root, 'endpoint.json'), info);
+  writePrivateJson(file + '.role-delivery', { id, sessionKey: session.sessionKey });
+  return { ...info, root };
+}
+
+const wordId = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
+function writePrivateJson(file, value) {
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600, flush: true });
+    fs.renameSync(temporary, file);
+  } finally { fs.rmSync(temporary, { force: true }); }
+}
+
+function roleConversation(file, cwd) {
+  const session = leadRunSession(file);
+  if (!session) return null;
+  try {
+    const relative = path.relative(session.roleProjectDirectory, physicalDirectory(cwd));
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
+    const { id, sessionKey } = JSON.parse(readPrivateText(file + '.role-delivery', 512));
+    if (!/^[a-f\d]{64}$/.test(id) || session.sessionKey !== sessionKey) return null;
+    const root = path.join(path.dirname(path.dirname(file)), 'role-delivery', id);
+    const info = JSON.parse(readPrivateText(path.join(root, 'endpoint.json'), 8192));
+    if (info.id !== id || info.projectId !== session.projectId || info.projectPath !== session.roleProjectDirectory
+      || info.sessionKey !== sessionKey || !runId(info.key)) return null;
+    return { ...info, root };
   } catch { return null; }
 }
 
@@ -170,11 +230,11 @@ function latestLeadRun(old, next) {
 function leadRunRegistry(bootstrap, tempRoot, runs, now) {
   const session = leadRunSession(bootstrap);
   if (!session) return;
-  const { projectId, file, sessionKey, leadScope, sign } = session, root = physicalDirectory(tempRoot);
+  const { projectId, file, sessionKey, leadScope, sign } = manifestSession(bootstrap, session), root = physicalDirectory(tempRoot);
   const belongs = run => (run.leadScope ?? null) === leadScope;
   const validate = run => validLeadRun(run, root);
   const stillCurrent = () => {
-    const current = leadRunSession(bootstrap);
+    const current = manifestSession(bootstrap);
     return current?.file === file && current.sessionKey === sessionKey && current.leadScope === leadScope;
   };
   const read = () => readLeadRuns(file, projectId, sign);
@@ -217,16 +277,25 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
   return { save, load: () => ready.then(load), validate };
 }
 
+function manifestSession(bootstrap, session = leadRunSession(bootstrap)) {
+  if (!session) return;
+  const channel = roleConversation(bootstrap, session.projectDirectory);
+  return channel ? { ...session, leadScope: null, file: path.join(channel.root, 'runs.json'),
+    sign: body => createHmac('sha256', channel.key).update(JSON.stringify(body)).digest() } : session;
+}
+
+const watchedLeadRunFile = (bootstrap, id) => manifestSession(bootstrap)?.file ?? leadRunFile(bootstrap, id);
+
 // A restart of the pane's conversation signs a new manifest, while the conversation it resumes still has roles it was
 // told about under the old one. Main signs those entries (as the old manifest held them) into the current manifest before
 // the lead is told, so its role_result reads every run it was told about. An entry already there is left as it is.
 async function adoptLeadRuns(bootstrap, entries, now = Date.now) {
-  const session = leadRunSession(bootstrap);
+  const session = manifestSession(bootstrap);
   const adopted = entries.filter(run => runId(run?.id));
   if (!session || !adopted.length) return;
   const { projectId, file, sessionKey, leadScope, sign } = session;
   const stillCurrent = () => {
-    const current = leadRunSession(bootstrap);
+    const current = manifestSession(bootstrap);
     return current?.file === file && current.sessionKey === sessionKey && current.leadScope === leadScope;
   };
   await withLeadLock(file, async () => {
@@ -244,7 +313,7 @@ async function adoptLeadRuns(bootstrap, entries, now = Date.now) {
 }
 
 function readLeadRolesSync(bootstrap, { terminalId, sessionKey, recovery = false } = {}) {
-  const session = leadRunSession(bootstrap);
+  const session = manifestSession(bootstrap);
   if (!session || session.projectId !== terminalId || !recovery && session.sessionKey !== sessionKey) return [];
   const { file, projectId, sign, leadScope } = session;
   return readLeadRuns(file, projectId, sign).filter(run => (run.leadScope ?? null) === leadScope);
@@ -274,21 +343,64 @@ async function leadRunSnapshot(bootstrap, { calls, readReceipt, ...binding } = {
 }
 
 async function findLeadRun(bootstrap, id) {
-  const session = leadRunSession(bootstrap);
+  const session = manifestSession(bootstrap);
   if (!session) return;
   const { file, projectId, sign, leadScope } = session;
   const runs = await retryLeadFile(() => readLeadRuns(file, projectId, sign)).catch(() => []);
   return runs.find(run => run.id === id && (run.leadScope ?? null) === leadScope);
 }
 const isLeadRun = async (bootstrap, id) => !!await findLeadRun(bootstrap, id);
+async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
+  if (!s?.bootstrapFile || !project || project.kind === 'ssh' || !runId(id)) return null;
+  const channel = roleConversation(s.bootstrapFile, project.path);
+  const entry = await findLeadRun(s.bootstrapFile, id);
+  const stored = channel && await readStored(project, { id, leadId: channel.id }, entry?.cwd ?? project.path);
+  const saved = stored?.state === 'ended' || stored?.source === 'finish-role' ? stored : null;
+  if (saved?.answer != null) return saved;
+  if (entry && hasArtifactStamp(entry)) {
+    const result = await readArtifact(entry.artifacts.folder, id);
+    if (result) return { ...saved, ...result, seat: entry.seat };
+  }
+  return saved;
+}
 // The lead already took this role's result with role_result: its end notice has nothing left to tell.
 const isLeadRunRead = async (bootstrap, id) => { const run = await findLeadRun(bootstrap, id); return !!run && answerRead(run); };
 
 // The outcome follows the instruction, so the notice still starts as terminal leads already match it.
-const roleEndText = ({ id, reason, exitCode, stoppedBy }) => reason === 'lost'
+const roleEndNotice = ({ id, reason, exitCode, stoppedBy }) => reason === 'lost'
   ? `[Agentrix] Role run ${id} has lost its receipt. Check it with role_result and report to the owner.`
   : `[Agentrix] Role run ${id} has ended (${reason}${exitCode == null ? '' : `, exit ${exitCode}`}). Read it with role_result and report to the owner.`
     + ` Outcome: ${roleOutcome({ reason, stoppedBy })}.`;
+
+function roleEndText(event, result, limit = Infinity) {
+  if (typeof result?.answer !== 'string' || !result.answer.trim()) return roleEndNotice(event);
+  const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${roleOutcome(event)}`, result.answer];
+  for (const item of Array.isArray(result.needsDecision) ? result.needsDecision : []) {
+    parts.push([`Decision: ${item.question}`, ...(item.options ?? []).map(option => `- ${option.label}: ${option.effect}`),
+      `Recommendation: ${item.recommendation}`].join('\n'));
+  }
+  for (const item of result.needsApproval ?? []) parts.push(`Approval: ${item.action}\n${item.reason}`);
+  // Control sequences in pasted worker text must never become terminal keystrokes.
+  const full = parts.join('\n\n');
+  if (!Number.isFinite(limit)) return full;
+  const text = full.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+  if (text.length <= limit) return text;
+  const tail = `\n… 其余用 role_result 读取（${event.id}）。`, room = limit - tail.length;
+  let prefix = '';
+  for (const line of text.split('\n')) {
+    const separator = prefix ? '\n' : '';
+    if (prefix.length + separator.length + line.length <= room) { prefix += separator + line; continue; }
+    if (!line.includes('|')) {
+      prefix += separator;
+      for (const { segment } of new Intl.Segmenter().segment(line)) {
+        if (prefix.length + segment.length > room) break;
+        prefix += segment;
+      }
+    }
+    break;
+  }
+  return prefix.trimEnd() + tail;
+}
 
 const roleWaitText = ({ id }) =>
   `[Agentrix] Role run ${id} is waiting for an answer. Check roles_status and answer its menu with answer_role if available.`;
@@ -327,6 +439,7 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
   return head + (detail.length > room ? detail.slice(0, room - 1) + '…' : detail) + tail;
 }
 
-module.exports = { leadMemorySession, leadRunFile, leadRunRegistry, leadRunSnapshot, adoptLeadRuns, isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, roleEndText,
+module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadMemorySession, leadRunFile, leadRunRegistry, leadRunSnapshot,
+  adoptLeadRuns, isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   roleWaitText, ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead };
 

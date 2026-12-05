@@ -34,7 +34,7 @@ function settleRoleInput(pending, { type, payload }) {
 // is sent on the owner's next turn or once the switch settles, or typed into a Claude Code terminal lead.
 const noticeKeyOf = ({ event, waiting, system }) => system ? { id: system.key, kind: 'system' }
   : waiting ? { id: event.id, kind: 'waiting', sequence: event.ownerWaitSequence } : { id: event.id, kind: 'finished' };
-const noticeText = ({ event, waiting, system }) => system ? system.text : waiting ? roleWaitText(event) : roleEndText(event);
+const noticeText = ({ event, waiting, system }, result) => system ? system.text : waiting ? roleWaitText(event) : roleEndText(event, result);
 const noticeName = ({ id, kind, sequence }) => `${kind}:${id}:${sequence ?? ''}`;
 
 function createRoleDelivery(deps) {
@@ -78,14 +78,16 @@ function createRoleDelivery(deps) {
       if (s.bootstrapFile) hold(true);
       return;
     }
-    if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(waiting);
-    if (!system && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return release?.();
+    if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(true);
+    const conversation = s.roleDeliveryId;
+    const result = !system && !waiting && project.kind !== 'ssh' && deps.readLeadHandback ? await deps.readLeadHandback(s, project, event.id) : null;
+    if (!system && !result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return release?.();
     // A result the lead already read is told; the notice is recorded as delivered so no other lead gets it either.
     if (!system && !waiting && s.bootstrapFile && await isLeadRunRead(s.bootstrapFile, event.id)) {
       try { deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
       return release?.(true);
     }
-    if (!currentWait()) return;
+    if (!currentWait() || conversation !== s.roleDeliveryId) return release?.();
     const next = switching(id);
     if (deps.sessions.get(id) !== s || next) return hold(next?.fromAgent);
     // A notice the lead still holds queued is not sent again: it is recorded once the lead takes it.
@@ -93,7 +95,7 @@ function createRoleDelivery(deps) {
     const inFlight = sending.get(s), name = noticeName(key);
     if (inFlight.has(name) || deps.hasRoleNotice?.(id, key)) return release?.(true);
     inFlight.add(name);
-    const text = noticeText(notice), clientMessageId = deps.randomUUID();
+    const text = noticeText(notice, result), clientMessageId = system || waiting ? deps.randomUUID() : event.id;
     const settle = rememberRoleInput(inputs, s, clientMessageId, replay => {
       inFlight.delete(name);
       try { if (!replay) deps.markRoleNotice?.(id, key); else if (system) holdSystem(id, notice); }
@@ -102,7 +104,8 @@ function createRoleDelivery(deps) {
     });
     try {
       const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text }, 'system');
-      if (!['queued', 'delivered', 'consumed'].includes(receipt?.status)) settle(true);
+      if (receipt?.status === 'consumed') settle(false);
+      else if (!['queued', 'delivered'].includes(receipt?.status)) settle(true);
     } catch (error) { settle(true); throw error; }
   }
   function send(s, notice, inherited) {
@@ -133,6 +136,12 @@ function createRoleDelivery(deps) {
     systems.delete(id);
     for (const notice of held?.values() ?? []) await send(deps.sessions.get(id), notice, true);
   }
+  async function flushRoleEnds(id) {
+    const events = ends.get(id);
+    ends.delete(id);
+    for (const notice of events?.values() ?? []) await send(deps.sessions.get(id), notice, true);
+    await flushWaiting(id);
+  }
   return {
     roleWaiting,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
@@ -147,15 +156,10 @@ function createRoleDelivery(deps) {
     isRoleInput: (s, clientMessageId) => inputs.get(s)?.has(clientMessageId) ?? false,
     roleInputEvent(s, event) {
       settleRoleInput(inputs.get(s), event);
-      if (event.type === 'turn.started' && event.payload.origin === 'user') void flushWaiting(s.terminalId);
+      if (event.type === 'turn.started' && event.payload.origin === 'user') void flushRoleEnds(s.terminalId);
     },
     pendingRoleEnds: id => ends.get(id),
-    async flushRoleEnds(id) {
-      const events = ends.get(id);
-      ends.delete(id);
-      for (const notice of events?.values() ?? []) await send(deps.sessions.get(id), notice, true);
-      await flushWaiting(id);
-    },
+    flushRoleEnds,
     discardRoleEnds(id) {
       for (const notice of ends.get(id)?.values() ?? []) notice.release?.(false);
       ends.delete(id); waits.delete(id); systems.delete(id);
@@ -220,6 +224,11 @@ async function initializeNativeSessions(deps) {
   // A lead's CI watch request is admitted only for a conductor pane, so the resolver reads the current routing.
   deps.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch,
     resolveRun: registration => resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing }, registration) });
+  deps.dispatchControl.onRequest('room.ask', (run, input) => {
+    if (!run.local) return { ok: false, reason: 'remote_wake_unsupported' };
+    const project = deps.store.findTerminal(run.projectId)?.project;
+    return project && deps.roomHost ? deps.roomHost.askPeer(project.id, run.projectId, run.runId, input) : { ok: false, reason: 'room_unavailable' };
+  });
   ({ address: deps.controlAddress } = await deps.dispatchControl.listen());
   const directory = deps.path.join(deps.app.getPath('userData'), 'native-session');
   deps.claudeRuntime = createClaudeProvider(deps, directory, createClaudeRuntime);
@@ -553,6 +562,10 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       };
       if (!source || source.nativeRuntimeSessionId !== event.runtimeSessionId) {
         deps.structuredEvent(id, event);
+        const current = deps.sessions.get(id);
+        if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId && event.providerSessionId) {
+          deps.bindRoleDelivery?.(current, deps.store.findTerminal(id)?.project, event.providerSessionId);
+        }
         observeDecision();
         // The renderer needs the replacement binding now. Ordinary workspace updates are batched.
         if (event.type === 'switch.updated' && event.payload.fromAgent && ['switched', 'restored'].includes(event.payload.outcome)) deps.broadcast();
@@ -563,9 +576,13 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       try { deps.structuredEvent(id, event); observeDecision(); }
       finally { if (deps.sessions.get(id) === source) deps.sessions.set(id, staged); }
     },
-    saveSession: (id, saved) => deps.store.setRestore(id, { terminal: true, codex: true, agent: saved.agent, threadId: saved.providerSessionId,
-      nativeTransport: deps.adapterOf(saved.agent).nativePolicy.transport, ...(saved.cwd && { cwd: saved.cwd }),
-      ...(saved.interrupted !== undefined && { interrupted: saved.interrupted }) }),
+    saveSession(id, saved) {
+      deps.store.setRestore(id, { terminal: true, codex: true, agent: saved.agent, threadId: saved.providerSessionId,
+        nativeTransport: deps.adapterOf(saved.agent).nativePolicy.transport, ...(saved.cwd && { cwd: saved.cwd }),
+        ...(saved.interrupted !== undefined && { interrupted: saved.interrupted }) });
+      const s = deps.sessions.get(id);
+      if (s?.nativeStructured && s.agent === saved.agent) deps.bindRoleDelivery?.(s, deps.findProject(id), saved.providerSessionId);
+    },
     saveModelOptions: (id, modelOptions) => deps.store.setRestore(id, { nativeModelOptions: modelOptions }),
     invalidateSession: (id, threadId, agent) => {
       const saved = deps.store.findTerminal(id)?.record.restore;

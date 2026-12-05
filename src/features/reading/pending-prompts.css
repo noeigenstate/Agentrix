@@ -17,6 +17,9 @@
 .reading-user-images .reading-user-image-remove { position: absolute; top: -4px; right: -4px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; color: var(--text-1); background: var(--bg-selected); cursor: pointer; }
 .reading-user-images .reading-user-image-remove:hover { background: var(--bg-hover); }
 
+/* A message main keeps for an offline member: its 撤回 under the quiet receipt, in the receipt's own neutral colours. */
+.reading-receipt-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
+
 /* A message the agent never took: marked in the warning colour, with what can be done about it. */
 .reading-pending.is-undelivered { box-shadow: inset 0 0 0 1px var(--warning); }
 .reading-undelivered { display: flex; align-items: center; gap: 12px; margin-top: 6px; }

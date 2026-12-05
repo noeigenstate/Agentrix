@@ -1348,7 +1348,30 @@ function runView(db, runId) {
   };
 }
 
+function leadRoleResult(db, { id, leadId }) {
+  if (typeof leadId !== 'string' || !/^[a-f\d]{64}$/.test(leadId) || typeof id !== 'string') return null;
+  const run = db.prepare('SELECT r.*,t.title FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?').get(id);
+  if (!run || run.lead_id !== leadId) return null;
+  if (run.ended_at == null) {
+    const pending = JSON.parse(run.pending_handback_json ?? 'null');
+    return { id, state: 'running', seat: run.seat, title: run.title, endedAt: null, answer: pending?.answer ?? null,
+      source: pending ? 'finish-role' : 'none', needsDecision: pending?.needs_decision ?? [], needsApproval: pending?.needs_approval ?? [],
+      findings: pending?.findings ?? [], verification: pending?.verification };
+  }
+  const list = json => { const parsed = JSON.parse(json ?? 'null'); return Array.isArray(parsed) ? parsed : []; };
+  return { id, state: 'ended', seat: run.seat, title: run.title, reason: run.end_reason, exitCode: run.exit_code,
+    endedAt: new Date(run.ended_at).toISOString(), answer: run.answer_text, source: run.answer_source,
+    ...(run.stopped_by && { stoppedBy: run.stopped_by }), ...(run.end_detail && { detail: run.end_detail }),
+    ...(run.end_reason === 'no-result' && { failed: true, lastWords: run.end_detail }),
+    needsDecision: run.answer_source === 'finish-role' ? list(run.needs_decision_json) : JSON.parse(run.needs_decision_json ?? 'null'),
+    needsApproval: list(run.needs_approval_json),
+    findings: list(run.findings_json), refused: list(run.refused_json),
+    verification: { ran: db.prepare("SELECT command,status AS result,summary AS note FROM checks WHERE run_id=? AND source='finish_role' ORDER BY rowid").all(id),
+      unverified: list(run.unverified_json) } };
+}
+
 const reads = {
+  leadRoleResult,
   catalog, recall,
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
   findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runView,

@@ -21,6 +21,7 @@ function registerApplicationIpc(host) {
   if (host.roomHost) {
     handle('room:members', host.roomHost.members);
     handle('room:send', host.roomHost.send);
+    handle('room:withdraw', host.roomHost.withdraw);
     handle('room:stop-and-resume', host.roomHost.stopAndResume);
     handle('room:entries', host.roomHost.entries);
   }

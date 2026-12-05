@@ -1597,7 +1597,7 @@ test('@ a member in the native box: the mark goes with the words to main’s roo
     assert.deepEqual(sends, [], 'nothing goes to the lead');
     assert.deepEqual([view.box().props.value, marks()], ['', undefined]);
     const bubble = view.parts.roomSent('t1').at(-1);
-    assert.deepEqual([bubble.to, bubble.text, bubble.deliveries], [['后端'], 'check the API', [{ name: '后端', status: 'delivered' }]]);
+    assert.deepEqual([bubble.to, bubble.text, bubble.deliveries], [['后端'], 'check the API', [{ name: '后端', seat: 'backend', status: 'delivered' }]]);
 
     answer = { ok: false, error: '房间暂时不可用' };
     await pick('后'); view.type('again'); view.press(); await settle(); view.tree();

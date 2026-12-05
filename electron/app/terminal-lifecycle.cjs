@@ -257,7 +257,7 @@ function writeTerminalStartupFiles(deps, options) {
   const { project, id, sessionId, sessionKey, controlCapability, startPath, hooks, env, process, bootstrapFile,
     skillNoteFile, claudeHookPath, transfer, switchSpec, leadScope } = options;
   applyFastHookSettings(hooks, env);
-  if (bootstrapFile) deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: startPath,
+  if (bootstrapFile) deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: startPath, roleProjectPath: project.path,
     sessionKey, controlAddress: deps.controlAddress, controlCapability, ...(transfer && { paneOutbox: true, leadScope }),
     claudeBackgroundTasks: deps.store.settings?.claudeBackgroundTasks, powershellPath: deps.powershellPath, notifyPath: deps.path.join(deps.integrationDir, 'notify.ps1'), claudeHookPath,
     nodePath: process.execPath, accountScopeHelper: deps.path.join(deps.integrationDir, 'codex-account-scope.cjs'), hooks,

@@ -12,7 +12,11 @@ const previews = (path: string) => isPicture(path) || isGeneratedPicture(path);
 export const pathTooltip = (path = '') => previews(path) ? t(isMac ? '⌘+点击 预览图片' : 'Ctrl+点击 预览图片')
   : t(isMac ? '⌘+点击 在访达中显示' : isWindows ? 'Ctrl+点击 在文件资源管理器中显示' : 'Ctrl+点击 在文件管理器中显示');
 
-export function markReadingPaths(root: HTMLElement) {
+// The file's name a path ends with, for a path shown short; a bare name stays as it is.
+const shortName = (shown: string) => /[\\/]/.test(shown.replace(/[\\/]+$/, '')) ? shown.replace(/[\\/]+$/, '').split(/[\\/]/).pop()! : null;
+
+// short: a path in the words shows its file's name (reading-path-short), the path as written on hover; the modifier click still takes the full path.
+export function markReadingPaths(root: HTMLElement, short = false) {
   for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
     let href = link.getAttribute('href')!;
     // marked URL-encodes link destinations. Keep the original href for plain click; only reveal uses its path text.
@@ -34,7 +38,10 @@ export function markReadingPaths(root: HTMLElement) {
     for (const link of links) {
       fragment.append(text.slice(offset, link.start));
       const span = document.createElement('span');
-      span.dataset.readingPath = link.target; span.title = pathTooltip(link.target); span.textContent = text.slice(link.start, link.end);
+      const shown = text.slice(link.start, link.end), name = short ? shortName(shown) : null;
+      span.dataset.readingPath = link.target; span.textContent = name ?? shown;
+      span.title = name ? `${shown}\n${pathTooltip(link.target)}` : pathTooltip(link.target);
+      if (name) span.className = 'reading-path-short';
       fragment.append(span); offset = link.end;
     }
     fragment.append(text.slice(offset)); node.replaceWith(fragment);

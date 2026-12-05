@@ -130,6 +130,32 @@ test('Markdown link reveal preserves Windows punctuation separators through pars
   }
 });
 
+// A role's report in the room shows a path by its file's short name; the words keep the path, and the hover and the modifier click take it whole.
+test('a path shown short reads as its file name, the full path kept on hover and for reveal; the default keeps the path as written', t => {
+  const previousDocument = globalThis.document, previousFilter = globalThis.NodeFilter;
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
+    if (previousFilter === undefined) delete globalThis.NodeFilter; else globalThis.NodeFilter = previousFilter;
+  });
+  const mark = (data, short) => {
+    let replaced = null;
+    const node = { data, parentElement: { tagName: 'P', closest: () => null }, replaceWith: fragment => { replaced = fragment.parts; } };
+    let walked = false;
+    globalThis.NodeFilter = { SHOW_TEXT: 4 };
+    globalThis.document = { createTreeWalker: () => ({ get currentNode() { return node; }, nextNode: () => !walked && (walked = true) }),
+      createDocumentFragment: () => ({ parts: [], append(part) { this.parts.push(part); } }), createElement: () => ({ dataset: {} }) };
+    load('reading-paths.ts').markReadingPaths({ querySelectorAll: () => [] }, short);
+    return replaced.filter(part => typeof part !== 'string' || part).map(part => typeof part === 'string' ? part
+      : { text: part.textContent, path: part.dataset.readingPath, title: part.title, className: part.className });
+  };
+  const full = 'C:\\work\\.agentrix\\acceptance\\report.html';
+  assert.deepEqual(mark(`报告 ${full} 已生成`, true), ['报告 ', { text: 'report.html', path: full, title: `${full}\nCtrl+click to show in File Explorer`,
+    className: 'reading-path-short' }, ' 已生成']);
+  assert.deepEqual(mark(`报告 ${full} 已生成`, false)[1], { text: full, path: full, title: 'Ctrl+click to show in File Explorer', className: undefined });
+  assert.deepEqual(mark('见 a.md', true)[1], { text: 'a.md', path: 'a.md', title: 'Ctrl+click to show in File Explorer', className: undefined },
+    'a bare name stays as it is');
+});
+
 test('modifier capture reveals paths, preserves plain click and selection, and reports IPC errors through the usual callback', async t => {
   const previous = globalThis.window, calls = [], errors = [];
   let result = { ok: true };

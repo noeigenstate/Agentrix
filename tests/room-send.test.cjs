@@ -173,7 +173,7 @@ test('the room wakes a role when its board and receipt show the old worker has g
   assert.equal(store.read(runId, { fresh: true }).ended.reason, 'lost');
 });
 
-test('room launches and resumes pass read-only arguments and an empty write scope to dispatch', async t => {
+test('direct roles follow their access tier and reserve the writer even with conductor off', async t => {
   const base = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(base, { recursive: true });
   const root = fs.mkdtempSync(path.join(base, 'room-launch-')), cwd = path.join(root, 'repo');
@@ -188,11 +188,11 @@ test('room launches and resumes pass read-only arguments and an empty write scop
   }));
   const launch = createRoomLaunch({ integrationDir: path.resolve(__dirname, '../integration'), tempRoot: root,
     current: () => true, report: assert.fail, admit(_room, run) {
-      assert.equal(run.readOnly, true);
-      assert.deepEqual(run.allow, []);
+      assert.equal(run.origin, 'owner');
+      assert.deepEqual(run.allow, run.readOnly ? [] : ['**']);
       return true;
     } });
-  const room = { cwd, project: { kind: 'local' }, conductor: true, session: { agent: 'codex', bootstrapFile } };
+  const room = { cwd, roles, runs: [], project: { kind: 'local' }, conductor: false, session: { agent: 'codex', bootstrapFile } };
   const parsed = [];
   t.mock.method(dispatch, 'startDetached', async (argv, { env, store, roleArtifacts, beforeLaunch, onEvent }) => {
     const options = dispatch.argumentsOf(argv, env), id = randomUUID();
@@ -211,6 +211,91 @@ test('room launches and resumes pass read-only arguments and an empty write scop
       assert.deepEqual(parsed.at(-1), { agent: role.agent, readOnly: true, allow: [], resume: session, images });
     }
   }
+  const writer = { ...roles[2], access: 'all' }, request = { messageId: randomUUID(), text: '修改说明' };
+  const answer = await launch(room, writer, request);
+  assert.ok(answer.runId);
+  assert.deepEqual(parsed.at(-1).allow, ['**']);
+  assert.equal(parsed.at(-1).readOnly, false);
+  const blocked = await launch(room, { ...roles[1], access: 'all' }, request);
+  assert.deepEqual(blocked.blockedBy, { seat: 'docs', name: '文档' });
+});
+
+test('offline mail keeps its reason and original image through recovery; expiry and withdrawal affect only their target', async t => {
+  const base = path.resolve(__dirname, '../.test-output');
+  fs.mkdirSync(base, { recursive: true });
+  const directory = fs.mkdtempSync(path.join(base, 'room-pending-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let now = 100;
+  const team = roles.map(role => ({ ...role, access: 'scoped', presence: { state: 'offline', reason: 'not_logged_in' } }));
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', runs: [], roles: team, leadSeat: 'lead' };
+  const changes = [], images = ['data:image/png;base64,AQID'];
+  const options = { scope: () => room, now: () => now, pendingDirectory: directory, scheduleTimer: () => ({}), previewImage: () => 'thumbnail',
+    completeTargets: (_room, entry, deliveries) => changes.push({ id: entry.id, deliveries }) };
+  const sender = setup([], options), targets = [{ seat: 'docs' }, { seat: 'review' }];
+  const result = await sender.send('p', 't', { targets, text: '看原图', images });
+  assert.deepEqual(result.deliveries.map(item => [item.status, item.reason, item.expiresAt]), Array(2).fill(['waiting', '它用的命令行工具没登录', 86400100]));
+  const recovered = setup([], options);
+  await assert.rejects(recovered.withdraw('wrong', 't', result.messageId, targets[0]));
+  await recovered.withdraw('p', 't', result.messageId, targets[1]);
+  team[2].presence = { state: 'online' };
+  await Promise.all([recovered.refreshRoom('p', 't'), recovered.refreshRoom('p', 't')]);
+  assert.deepEqual(recovered.launched.map(item => [item.options.images, item.options.readOnly]), [[images, true]]);
+  assert.equal(changes.at(-1).id, result.messageId);
+  assert.deepEqual(changes.at(-1).deliveries.map(item => [item.status, item.accessNote]), [['started', 'scope_required'], ['withdrawn', undefined]]);
+  const expiring = await recovered.send('p', 't', { targets: [targets[1]], text: '是否上线' });
+  now += 86400000;
+  await recovered.refreshRoom('p', 't');
+  assert.deepEqual(changes.at(-1), { id: expiring.messageId, deliveries: [{ target: targets[1], runId: null, status: 'failed', reason: '等了 24 小时仍未上线' }] });
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+
+test('reopened offline mail resolves seat and run aliases once, including an interrupted delivery', async t => {
+  const base = path.resolve(__dirname, '../.test-output');
+  fs.mkdirSync(base, { recursive: true });
+  const directory = fs.mkdtempSync(path.join(base, 'room-alias-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const role = { ...roles[2], presence: { state: 'offline' } };
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [role], runs: [{ id: runId, seat: role.id, state: 'ended' }] };
+  let latest;
+  const options = { scope: () => room, pendingDirectory: directory, scheduleTimer: () => ({}), completeTargets: (_room, _entry, items) => { latest = items; } };
+  const targets = [{ seat: role.id }, { runId }];
+  for (const interrupted of [false, true]) {
+    role.presence = { state: 'offline' };
+    const sender = setup([], options);
+    const { messageId, deliveries } = await sender.send('p', 't', { targets, text: '请回复' });
+    assert.deepEqual(deliveries.map(item => item.status), ['waiting', 'waiting']);
+    if (interrupted) {
+      const file = path.join(directory, messageId + '.json');
+      const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({ ...record, inFlight: 0 }));
+    }
+    role.presence = { state: 'online' };
+    const recovered = setup([], options);
+    await recovered.refreshRoom('p', 't');
+    assert.equal(recovered.launched.length, interrupted ? 0 : 1);
+    assert.deepEqual(latest.map(item => item.target), targets);
+    assert.deepEqual(latest.map(item => item.status), Array(2).fill(interrupted ? 'failed' : 'started'));
+    assert.deepEqual(fs.readdirSync(directory), []);
+  }
+});
+
+test('a queued owner writer starts automatically after the registered writer ends', async () => {
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [{ ...roles[2], access: 'all' }], runs: [] };
+  let blocker = { seat: 'review', name: '审查' }, starts = 0, latest;
+  const api = setup([], { scope: () => room, blockedWriter: () => blocker, completeTargets: (_room, _entry, items) => { latest = items[0]; },
+    launch(_room, _role, request) {
+      if (blocker) return { blockedBy: blocker };
+      assert.equal(request.readOnly, false); starts++; return { runId };
+    } });
+  await api.send('p', 't', { targets: [{ seat: 'docs' }], text: '更新' });
+  assert.deepEqual(latest.blockedBy, blocker);
+  assert.equal(latest.reason, '审查正在改文件');
+  await api.refreshRoom('p', 't');
+  assert.equal(starts, 0);
+  blocker = null;
+  await api.refreshRoom('p', 't');
+  assert.equal(starts, 1);
+  assert.deepEqual(latest, { target: { seat: 'docs' }, runId, status: 'started' });
 });
 
 // The owner marked the lead and two roles at once: the lead got the words its own way, so the room records one owner message, as the lead's too,

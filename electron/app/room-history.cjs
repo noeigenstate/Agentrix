@@ -209,7 +209,7 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     return { activeSegment: active ? publicSegment(active) : null, activeEntries, segments: groups, nextCursor, timelineAvailable };
   }
   return {
-    history, flush: journal.flush, ...createReadingPageCache(liveSession),
+    history, pendingDirectory: require('node:path').join(userData, 'room-pending'), flush: journal.flush, ...createReadingPageCache(liveSession),
     forgetTerminal(terminalId) {
       for (const [id, entry] of cursors) if (entry.room?.terminalId === terminalId) cursors.delete(id);
       journal.forgetTerminal(terminalId);

@@ -41,6 +41,26 @@ function seed(dbPath, now) {
 
 const nudge = id => ({ entries: [{ id, kind: 'orchestrator_reply', speaker_kind: 'orchestrator', body: id, provenance: 'native_event' }] });
 
+test('startup uses the registered process of a standalone local role when its receipt directory is gone', async t => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix-standalone-role-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const location = resolveDbPath(dir);
+  assert.equal(location.isGit, false);
+  assert.equal(location.dir, path.join(dir, '.agentrix'));
+  const db = openMemoryDb(resolveDbPath(dir, { create: true }).dbPath), writer = createMemoryWriter(db, { spoolDir: null });
+  const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  const memory = createMainMemory({ userData: path.join(dir, 'app'), report: assert.ifError });
+  try {
+    for (const [id, pid] of [['standalone-dead', dead], ['standalone-live', process.pid]]) {
+      writer.createRun({ run_id: id, title: id, seat: 'backend', agent: 'codex', cwd: dir, helper_pid: pid, started_at: 1 });
+    }
+    await memory.openProjectMemory({ kind: 'local', path: dir }, 'handoff', {});
+    const status = db.prepare('SELECT end_reason FROM runs WHERE id=?');
+    assert.equal(status.get('standalone-dead').end_reason, 'restart-interrupted');
+    assert.equal(status.get('standalone-live').end_reason, null);
+  } finally { await memory.flush(2000); db.close(); }
+});
+
 test('an open run row whose helper is gone blocks no memory job and is closed; a living helper still blocks all of them', async t => {
   const base = fs.realpathSync.native(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-live-runs-'));
   const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
@@ -49,6 +69,8 @@ test('an open run row whose helper is gone blocks no memory job and is closed; a
   const { dbPath, teamDir } = resolveDbPath(dir, { create: true });
   const seededAt = Date.now();
   const db = seed(dbPath, seededAt);
+  const dead = db.prepare('SELECT task_id FROM runs WHERE id=?').get('dead-helper');
+  createMemoryWriter(db, { spoolDir: null }).saveRunHandback({ run_id: 'dead-helper', task_id: dead.task_id, calls: 1, answer: 'Saved before exit' });
   board(teamDir, 'live-run', helper.pid);
   board(teamDir, 'dead-helper', gone);
   const ticks = [], calls = [], userData = path.join(dir, 'app');
@@ -80,10 +102,11 @@ test('an open run row whose helper is gone blocks no memory job and is closed; a
   const opened = Date.now();
   for (const id of ['dead-helper', 'never-listed']) {
     const row = run(id);
-    assert.equal(row.end_reason, ORPHAN_END_REASON);
+    assert.equal(row.end_reason, 'restart-interrupted');
     assert.ok(row.ended_at >= seededAt && row.ended_at <= opened, 'ended at the time it was found');
   }
   assert.equal(run('live-run').ended_at, null);
+  assert.equal(db.prepare('SELECT answer_text FROM runs WHERE id=?').get('dead-helper').answer_text, 'Saved before exit');
 
   await memory.openProjectMemory(project, 'write', nudge('nudge-1'));
   // Idle checks repeat every 30 ms while held back, so three of them span the 40 ms wait of extraction and the dream.
@@ -94,8 +117,8 @@ test('an open run row whose helper is gone blocks no memory job and is closed; a
   helper.kill();
   await new Promise(resolve => helper.once('exit', resolve));
   await memory.openProjectMemory(project, 'write', nudge('nudge-2'));
-  await waitFor(() => calls.includes('consolidate_tier2'), 'extraction and the dream run once the helper is gone', 8000);
+  const ruleCount = db.prepare("SELECT count(*) AS n FROM consolidation_state WHERE key LIKE 'tier1.%'");
+  await waitFor(() => calls.includes('extract_owner') && calls.includes('consolidate_tier2') && ruleCount.get().n > 0,
+    'extraction, rule consolidation and the dream run once the helper is gone', 8000);
   assert.equal(run('live-run').end_reason, ORPHAN_END_REASON);
-  assert.ok(db.prepare("SELECT count(*) AS n FROM consolidation_state WHERE key LIKE 'tier1.%'").get().n > 0, 'rule consolidation ran');
-  assert.ok(calls.includes('extract_owner'));
 });

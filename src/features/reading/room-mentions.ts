@@ -3,7 +3,7 @@
 // lead is doing, and it shows as the owner's bubble with whom it went to and main's receipt. A message without marks, or with the lead's,
 // goes the box's own way to the lead as well; with the lead's mark the lead's message is the one bubble, its marks naming everyone it went to.
 // Pure, without React, so both message boxes and their tests share it.
-import type { RoomDeliveryStatus, RoomMember, RoomTalkApi, RoomTarget } from '../../shared/room-types.ts';
+import type { RoomDelivery, RoomDeliveryStatus, RoomHistoryApi, RoomMember, RoomTalkApi, RoomTarget } from '../../shared/room-types.ts';
 
 // The lead is the first member main lists. Its mark carries lead, because main's room refuses the lead's seat: it goes the box's own way.
 export type MemberMatch = { member: RoomMember; lead: boolean };
@@ -65,11 +65,27 @@ export function withoutMention(draft: string, token: { start: number; end: numbe
 
 export const roomTalk = () => globalThis.window?.agentrix?.room as Partial<RoomTalkApi> | undefined;
 
+// One member's receipt as a bubble shows it, by name. seat: the member's, for withdrawing and resending; expiresAt: when main stops waiting for an
+// offline member; blockedBy: the name of the role whose file changes it queues behind; accessNote: why the role works read-only this time. Only main's
+// fields decide it, never its words.
+export type DeliveryNote = { name: string; seat?: string | null; status: RoomDeliveryStatus; reason?: string; expiresAt?: number; blockedBy?: string;
+  accessNote?: RoomDelivery['accessNote'] };
 // The owner's message to members, as its bubble shows it: the names it went to, then each one's receipt. messageId: main's, once it answered.
 export type RoomSent = {
   id: string; messageId: string | null; at: number; text: string; images?: string[]; to: string[];
   state: 'sending' | 'answered';
-  deliveries: { name: string; status: RoomDeliveryStatus; reason?: string }[];
+  deliveries: DeliveryNote[];
+};
+
+// Main took the message for the member now: it is with the role, queued for it, or it started or resumed the role for it.
+const REACHED: ReadonlySet<RoomDeliveryStatus> = new Set(['delivered', 'queued', 'started', 'resumed']);
+export const reached = (status: RoomDeliveryStatus) => REACHED.has(status);
+
+// Main's receipt as a note, the member named by the caller's team (the seat itself when it knows none) and the role it queues behind by main's name.
+export const deliveryNote = (delivery: Omit<RoomDelivery, 'target' | 'runId'>, seat: string | null, nameOf: (seat: string | null) => string): DeliveryNote => {
+  const { status, reason, expiresAt, blockedBy, accessNote } = delivery;
+  return { name: nameOf(seat), seat, status, ...(reason ? { reason } : {}), ...(expiresAt ? { expiresAt } : {}),
+    ...(blockedBy ? { blockedBy: blockedBy.name || nameOf(blockedBy.seat) } : {}), ...(accessNote ? { accessNote } : {}) };
 };
 
 // The bubbles outlive the view that sent them (a split that remounts keeps them), per terminal, the latest fifty.
@@ -82,17 +98,19 @@ const change = (terminalId: string, update: (list: readonly RoomSent[]) => reado
   for (const listener of listeners) listener();
 };
 
-// delivered: main took it for at least one member. A refusal or an error takes the bubble away (the caller gives the words back with the reason);
+// delivered: main took it for at least one member now; waiting: main keeps it for at least one offline member until it comes online (or the wait
+// runs out). Either way the words stay out of the box. A refusal or an error takes the bubble away (the caller gives the words back with the reason);
 // a receipt where every member failed keeps the bubble with each reason, and the words go back as well.
 // withLead: the lead got the same message its own way and its conversation draws it with every mark, so main records the send once, as the lead's
 // too, and no bubble is added here; missed: the members it never reached, for the caller to name (missedWords), since no bubble shows them.
 type Missed = RoomSent['deliveries'];
+type Sent = { delivered: boolean; waiting: boolean; error: string | null; missed: Missed };
 export async function sendToRoom({ projectId, terminalId, text, images, targets, withLead = false }: {
-  projectId: string; terminalId: string; text: string; images?: string[]; targets: readonly RoomMember[]; withLead?: boolean;
-}): Promise<{ delivered: boolean; error: string | null; missed: Missed }> {
+  projectId: string; terminalId: string; text: string; images?: string[]; targets: ReadonlyArray<Pick<RoomMember, 'seat' | 'name' | 'running'>>; withLead?: boolean;
+}): Promise<Sent> {
   // Members are listed only where main can take the message, so a mark always has a way to go.
   const send = roomTalk()?.send;
-  if (!send) return { delivered: false, error: null, missed: [] };
+  if (!send) return { delivered: false, waiting: false, error: null, missed: [] };
   const id = `room-${crypto.randomUUID()}`, pictures = images?.length ? images : undefined;
   if (!withLead) change(terminalId, list => [...list, { id, messageId: null, at: Date.now(), text, images: pictures, to: targets.map(member => member.name), state: 'sending', deliveries: [] }]);
   const input = { text, images: pictures, targets: targets.map(member => ({ seat: member.seat })), ...(withLead && { withLead: true as const }) };
@@ -100,13 +118,40 @@ export async function sendToRoom({ projectId, terminalId, text, images, targets,
     .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
   if (!result.ok) {
     change(terminalId, list => list.filter(message => message.id !== id));
-    return { delivered: false, error: result.error, missed: [] };
+    return { delivered: false, waiting: false, error: result.error, missed: [] };
   }
-  const nameOf = (target: RoomTarget) => 'seat' in target ? targets.find(member => member.seat === target.seat)?.name ?? target.seat
-    : targets.find(member => member.running.some(run => run.runId === target.runId))?.name ?? target.runId;
-  const deliveries = result.value.deliveries.map(delivery => ({ name: nameOf(delivery.target), status: delivery.status, ...(delivery.reason ? { reason: delivery.reason } : {}) }));
-  const delivered = deliveries.some(delivery => delivery.status !== 'failed');
-  if (withLead) return { delivered, error: null, missed: deliveries.filter(delivery => delivery.status === 'failed') };
+  const seatOf = (target: RoomTarget) => 'seat' in target ? target.seat
+    : targets.find(member => member.running.some(run => run.runId === target.runId))?.seat ?? null;
+  const nameOf = (seat: string | null) => targets.find(member => member.seat === seat)?.name ?? seat ?? '';
+  const deliveries = result.value.deliveries.map(delivery => deliveryNote(delivery, seatOf(delivery.target), nameOf));
+  const delivered = deliveries.some(delivery => reached(delivery.status)), waiting = deliveries.some(delivery => delivery.status === 'waiting');
+  if (withLead) return { delivered, waiting, error: null, missed: deliveries.filter(delivery => delivery.status === 'failed') };
   change(terminalId, list => list.map(message => message.id === id ? { ...message, messageId: result.value.messageId, state: 'answered', deliveries } : message));
-  return { delivered, error: null, missed: [] };
+  return { delivered, waiting, error: null, missed: [] };
+}
+
+// The receipts main pushed later for a bubble's message (the room's own copy of it, by main's message id): an offline member that came online or whose
+// wait ran out, a queued role that started once the files were free, a withdrawn message. A bubble main pushed nothing for keeps its own.
+export function withReceipts(messages: readonly RoomSent[], receipts: ReadonlyMap<string, readonly DeliveryNote[]>): readonly RoomSent[] {
+  const fresh = messages.map(message => { const pushed = message.messageId ? receipts.get(message.messageId) : undefined;
+    return pushed?.length ? { ...message, deliveries: [...pushed] } : message; });
+  return fresh.some((message, index) => message !== messages[index]) ? fresh : messages;
+}
+
+// Takes back a message main keeps for an offline member (messageId: main's; seat: the member's). Main's room then pushes the message with that member
+// withdrawn; the bubble says so at once. The error is main's sentence, null when it took it back.
+const withdrawCall = () => (globalThis.window?.agentrix?.room as Partial<RoomHistoryApi> | undefined)?.withdraw;
+// Whether main can take a message back; the 撤回 button shows only then.
+export const canWithdraw = () => typeof withdrawCall() === 'function';
+export async function withdrawFromRoom({ projectId, terminalId, messageId, seat }: {
+  projectId: string; terminalId: string; messageId: string; seat: string;
+}): Promise<string | null> {
+  const withdraw = withdrawCall();
+  if (!withdraw) return null;
+  const result = await withdraw(projectId, terminalId, messageId, { seat })
+    .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
+  if (!result.ok) return result.error;
+  for (const [terminal, list] of sentByTerminal) if (list.some(message => message.messageId === messageId)) change(terminal, messages => messages.map(message =>
+    message.messageId !== messageId ? message : { ...message, deliveries: message.deliveries.map(note => note.seat === seat ? { name: note.name, seat, status: 'withdrawn' } : note) }));
+  return null;
 }

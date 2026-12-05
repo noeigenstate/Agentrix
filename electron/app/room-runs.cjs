@@ -17,8 +17,10 @@ function teamFor(room, routing, memberPresence = info => info) {
     const lead = role.id === leadSeat;
     const model = (lead && room.lead?.model) || seats?.[role.id]?.model || null;
     const agent = (lead && (session?.agent ?? room.lead?.agent)) || (model && agentOfModel(model));
-    const presence = info?.currentRoles?.find(row => row.id === role.id)?.presence ?? role.presence;
-    return agent ? [{ id: role.id, name: role.name, model, agent, presence }] : [];
+    const currentRole = info?.currentRoles?.find(row => row.id === role.id) ?? role;
+    const presence = currentRole.presence;
+    const displayAgent = agent ?? (presence?.reason === 'no_model' ? session?.agent ?? room.lead?.agent : null);
+    return displayAgent ? [{ id: role.id, name: role.name, model, agent: displayAgent, presence, access: role.definition?.access ?? 'read' }] : [];
   });
   if (!roles.some(role => role.id === leadSeat) && room.lead?.agent) {
     roles.unshift({ id: leadSeat, name: room.lead.seatName || '总指挥', model: room.lead.model, agent: room.lead.agent });
@@ -49,7 +51,7 @@ async function registeredRuns(room) {
 
 function ownerRunBinding(session, id) {
   if (!session?.bootstrapFile) return null;
-  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && run.ownerMessageId) ?? null; }
+  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && (run.ownerMessageId || run.origin === 'peer')) ?? null; }
   catch { return null; }
 }
 

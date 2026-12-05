@@ -537,7 +537,7 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
       const sent = await sendToRoom({ projectId, terminalId: terminal.id, text: withQuote(quoted?.excerpt, text, quoted?.who), images, targets: roles, withLead: lead });
       const said = sent.error ?? (sent.missed.length ? missedWords(sent.missed) : null);
       if (said) onError(said);
-      return sent.delivered;
+      return sent.delivered || sent.waiting;
     };
     const [led, talked] = await Promise.all([lead && toLead(text, true, false, undefined, undefined, mark, batch), roles.length > 0 && talk()]);
     if (!mounted.current) return led === true || talked;

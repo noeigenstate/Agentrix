@@ -175,10 +175,15 @@ const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, leg
 // Dispatched runs' facts and role sessions come from the project record (journal.jsonl is no longer read).
 const runFacts = createRunFacts({ memory, userData: app.getPath('userData'), projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
 useWorkerSessions(runFacts.workerSessions);
-async function readRoleReceipt(cwd, id) {
+async function readRoleReceipt(cwd, id, bootstrap) {
   const location = await host.loadTeamLocator().locateTeam(cwd, { details: true });
   if (location.status !== 'found' && location.status !== 'outside_git') return;
-  return require(path.join(integrationDir, 'dispatch.cjs')).detachedRuns(cwd, false, location.team).read(id);
+  const dispatch = require(path.join(integrationDir, 'dispatch.cjs')), runs = dispatch.detachedRuns(cwd, false, location.team);
+  const receipt = runs.read(id);
+  if (bootstrap && receipt?.launchRuntime && receipt.launchRuntime !== path.basename(path.dirname(bootstrap)) && !runs.isEnded(receipt)) {
+    return dispatch.readDetachedRun(runs, id, { env: { ...process.env, AGENTRIX_BOOTSTRAP: bootstrap } });
+  }
+  return receipt;
 }
 const { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, writeHandoff, refreshHandoff, recordMemoryRound,
   prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, sweepLeadHandoffs } =
@@ -271,6 +276,11 @@ const host = {
   refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
   appendRunSteps: memory.appendRunSteps,
   prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts, readRoleReceipt,
+  bindRoleConversation: require('./features/agents/lead-runs.cjs').bindRoleConversation,
+  readLeadHandback: (s, project, id) => require('./features/agents/lead-runs.cjs').readLeadHandback(s, project, id, {
+    readStored: (project, filter, cwd) => memory.openProjectMemory(project, 'lead-role-result', filter, cwd),
+    readArtifact: (folder, runId) => require(path.join(integrationDir, 'role-artifacts.cjs')).readRoleResultFile(folder, runId),
+  }),
   summarizeTask, promptText,
   isLocalAgentCommand, rememberClaudeSource, claudeConfigDir, findClaudeSession, TranscriptTail, claudeRecord,
   claudeConversation, monitorActivity, createTerminalEnvironment, withoutAppImage, writeBootstrap, startupNote, READING_NOTE,

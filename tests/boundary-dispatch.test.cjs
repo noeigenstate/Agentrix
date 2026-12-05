@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { builtinModules } = require('node:module');
 const { briefOf, runtimeFiles, dispatchCompanions, REPORT_RULES_SECTION } = require('../integration/dispatch.cjs');
-const { REPORT_RULE } = require('../electron/features/agents/role-definition.cjs');
+const { ROLE_ANSWER_RULE } = require('../electron/features/agents/role-definition.cjs');
 const { frontMatter } = require('../electron/shared/front-matter.cjs');
 const { readKeyValue } = require('../electron/features/agents/dispatch-events.cjs');
 const { copyHelper } = require('../electron/features/lab/session.cjs');
@@ -39,7 +39,7 @@ test('local and SSH layouts give both providers the shipped plain replies body i
     assert.equal(prompt, task.toString('utf8'));
     assert.ok(rules.includes(`\n\n${REPORT_RULES_SECTION}\n\n${body}`));
     assert.equal(rules.split(REPORT_RULES_SECTION).length, 2);
-    assert.ok(rules.includes(REPORT_RULE.en) && rules.includes(REPORT_RULE.zh));
+    assert.ok(rules.includes(ROLE_ANSWER_RULE.en) && rules.includes(ROLE_ANSWER_RULE.zh));
     assert.ok(rules.endsWith(`\n\n${body}`));
     assert.equal(rules.split(body).length, 2);
     assert.match(rules, /# Standing rules/);

@@ -10,7 +10,8 @@ const { EventEmitter, once } = require('node:events');
 const { spawn, execFileSync } = require('node:child_process');
 const { argumentsOf, startDetached, waitDetached, run, renderDispatchLine } = require('../integration/dispatch.cjs');
 const { started: startEvent, ended: endEvent, waiting: waitingEvent } = require('./helpers/dispatch-events.cjs');
-const { DetachedRuns } = require('../integration/dispatch-outbox.cjs');
+const { DetachedRuns, DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+const { dispatchDirectory } = require('../electron/features/agents/dispatch-events.cjs');
 const { updateDispatchSeats, updateDispatchLaunchSeats } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 
 test('receipt rename retries sharing errors with bounded backoff while a reader holds the file', async t => {
@@ -194,6 +195,15 @@ test('an uncertain identity probe cannot declare a live helper dead', async t =>
   assert.match(text, /still running/); assert.doesNotMatch(text, /helper exited/);
 });
 
+test('a dead detached helper from a previous app runtime receives a durable interruption receipt', async t => {
+  const store = receipts(t), id = randomUUID(), events = [];
+  store.create({ id, cwd: store.directory, helperPid: 123, createdAt: Date.now(), launchRuntime: 'runtime-old' });
+  const env = { AGENTRIX_BOOTSTRAP: path.join(store.directory, 'runtime-new', 'pane.json') };
+  await waitDetached({ ids: [id], timeout: 0 }, { store, env, alive: () => false, onEvent: event => events.push(event) });
+  assert.deepEqual(events.map(event => event.reason), ['restart-interrupted']);
+  assert.equal(store.read(id).ended.detail, '应用重启时中断');
+});
+
 test('wait reads the receipt written while checking whether the helper exited', async t => {
   const store = receipts(t), id = randomUUID(), at = Date.now(), events = [];
   store.create({ id, helperPid: 123, createdAt: at });
@@ -246,7 +256,7 @@ test('concurrent reader process cannot break four hundred receipt replacements',
 test('receipt write failures cannot prevent the signed start and end events', async t => {
   const store = receipts(t), id = randomUUID(), filename = path.resolve(__dirname, '../integration/dispatch.cjs');
   const { Module, createRequire } = require('node:module'), { PassThrough } = require('node:stream');
-  const realRequire = createRequire(filename), loaded = new Module(filename, module), events = [], attempts = [];
+  const realRequire = createRequire(filename), loaded = new Module(filename, module), attempts = [];
   loaded.filename = filename; loaded.paths = module.paths;
   const bootstrap = path.join(store.directory, 'bootstrap.json'), brief = path.join(store.directory, 'brief.md');
   fs.writeFileSync(brief, 'Synthetic receipt failure'); fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'synthetic-pipe', projectId: 'synthetic', sessionKey: 'synthetic-key' }));
@@ -260,8 +270,6 @@ test('receipt write failures cannot prevent the signed start and end events', as
     } };
     if (name === 'node:net') return {
       createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, callback) => queueMicrotask(callback); server.address = () => ({ port: 123 }); server.close = callback => callback(); return server; },
-      connect: () => { const socket = new EventEmitter(); socket.setTimeout = () => {}; socket.destroy = () => socket.emit('close');
-        socket.end = (bytes, callback) => { events.push(JSON.parse(bytes)); callback(); socket.emit('close'); }; queueMicrotask(() => socket.emit('connect')); return socket; },
     };
     return realRequire(name);
   };
@@ -278,6 +286,7 @@ test('receipt write failures cannot prevent the signed start and end events', as
       })); return child;
     },
   });
+  const events = new DispatchOutbox({ directory: dispatchDirectory(bootstrap), id, projectId: 'synthetic', sessionKey: 'synthetic-key' }).pending();
   assert.equal(code, 0); assert.equal(events.filter(event => event.type === 'dispatch-start').length, 1);
   assert.equal(events.filter(event => event.type === 'dispatch-end').length, 1); assert.equal(attempts.length, 2);
   const { settled, endedAt } = store.read(id);

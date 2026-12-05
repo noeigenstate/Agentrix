@@ -31,27 +31,21 @@
 .room-question-body { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .room-question-wait { font-size: 12px; color: var(--text-3); }
 
-.room-handback { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.room-handback-summary { min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
-/* A handback goes to the lead: "@总指挥" hangs before its words, marked as the members' @ is in a message (.reading-room-mark). */
-.room-handback-to { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.room-handback-to > .reading-room-to { flex: none; }
-/* The words are one box that takes the rest of the row: a summary that calls the owner is several blocks (its @主人 paragraph set apart), stacked in it. */
-.room-handback-words { flex: 1; min-width: 0; }
-.room-handback-words > .reading-plain { margin: 0; }
+/* A role's report is laid out in room-report.css; a run that ended with nothing handed back says how long it took in one quiet line. */
 .room-handback-facts { margin: 0; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 /* The checks: passed in the success text colour, failed (shown only when there are any) in the danger colour, both themes' own values. */
 .room-checks-passed { color: var(--success-text); }
 .room-checks-failed { color: var(--danger); }
 
 /* A role's words open the message menu (引用 / 复制) from the keyboard as a reply does, with the standard focus ring. */
-:is(.room-question-body, .room-handback-summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.room-question-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .room-said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-/* Markdown in a room item stays as compact as a short reply: small headings, tight paragraphs and lists, nothing wider than the card. */
-:is(.room-question-body, .room-handback-summary) .reading-markdown :is(p, ul, ol, pre, blockquote, table) { margin: 4px 0; }
-:is(.room-question-body, .room-handback-summary) .reading-markdown :is(h1, h2, h3, h4, h5, h6) {
-  margin: 6px 0 2px; font-size: calc(13.5px * var(--reading-text, 1)); }
-:is(.room-question-body, .room-handback-summary) .reading-markdown li { margin: 1px 0; }
-:is(.room-question-body, .room-handback-summary) .reading-markdown pre { max-width: 100%; overflow-x: auto; }
-:is(.room-question-body, .room-handback-summary) .reading-markdown > :first-child { margin-top: 0; }
-:is(.room-question-body, .room-handback-summary) .reading-markdown > :last-child { margin-bottom: 0; }
+/* Main's receipt on the room's copy of the owner's message reads as the sent bubble's: small and neutral, whatever it says (waiting, queued, withdrawn). */
+.room-said > small[role=status] { font-size: calc(11px * var(--reading-text)); color: var(--text-3); }
+/* Markdown in a question stays as compact as a short reply: small headings, tight paragraphs and lists, nothing wider than the card. */
+.room-question-body .reading-markdown :is(p, ul, ol, pre, blockquote, table) { margin: 4px 0; }
+.room-question-body .reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 6px 0 2px; font-size: calc(13.5px * var(--reading-text, 1)); }
+.room-question-body .reading-markdown li { margin: 1px 0; }
+.room-question-body .reading-markdown pre { max-width: 100%; overflow-x: auto; }
+.room-question-body .reading-markdown > :first-child { margin-top: 0; }
+.room-question-body .reading-markdown > :last-child { margin-bottom: 0; }

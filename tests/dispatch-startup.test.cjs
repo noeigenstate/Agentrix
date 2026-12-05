@@ -6,6 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const { createEventServer } = require('../electron/events.cjs');
 const { run, commandOf, claudeStreamInput } = require('../integration/dispatch.cjs');
 const { createRoleArtifacts } = require('../integration/role-artifacts.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
@@ -23,15 +24,14 @@ async function visibilityFixture(t, refused, agent = 'claude') {
   const parent = { terminalId: 'terminal', sessionKey: 'synthetic-admission-key' };
   // Every row change arrives as a dispatch event, so each accepted event wakes the waiters.
   const events = [], waiters = new Set(), helper = path.join(__dirname, '../integration/dispatch.cjs'), realRequire = createRequire(helper);
+  const server = await createEventServer(event => {
+    events.push(event);
+    acceptDispatch(parent, event, calls);
+    for (const wake of waiters) wake();
+  });
+  t.after(() => server.close());
   const loaded = new Module(helper, module); loaded.filename = helper; loaded.paths = module.paths;
   loaded.require = name => {
-    if (name === 'node:net') return { connect() {
-      const socket = new EventEmitter(); socket.setTimeout = () => socket;
-      socket.end = (bytes, callback) => queueMicrotask(() => {
-        const event = JSON.parse(bytes); events.push(event); acceptDispatch(parent, event, calls); for (const wake of waiters) wake(); callback?.(); socket.emit('close');
-      });
-      socket.destroy = () => socket.emit('close'); queueMicrotask(() => socket.emit('connect')); return socket;
-    } };
     if (name.replaceAll('\\', '/').endsWith('/features/agents/dispatch-control.cjs')) return { async connectDispatchControl(auth) {
       assert.equal(auth.cwd, root); assert.equal(auth.agent, agent); assert.deepEqual(auth.allow, []);
       if (refused) throw Object.assign(new Error('control_unavailable'), { stage: 'control_register',
@@ -45,7 +45,7 @@ async function visibilityFixture(t, refused, agent = 'claude') {
   };
   loaded._compile(fs.readFileSync(helper, 'utf8'), helper);
   const bootstrap = path.join(root, 'bootstrap.json'), brief = path.join(root, 'brief.md'), out = path.join(root, 'out.md');
-  fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'synthetic-events', controlAddress: 'synthetic-control', projectId: parent.terminalId,
+  fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: server.address, controlAddress: 'synthetic-control', projectId: parent.terminalId,
     sessionKey: parent.sessionKey, controlCapability: 'synthetic-capability' }));
   fs.writeFileSync(brief, 'Synthetic task');
   let launched, output = '', child;
@@ -121,7 +121,7 @@ test('a Codex worker under a native lead still starts after a project-mismatch c
   const f = await visibilityFixture(t, 'native', 'codex');
   assert.ok(f.child, f.output());
   assert.equal(await f.finished, 0, f.output());
-  assert.ok(f.events.some(event => event.type === 'dispatch-start' && !event.unconfirmed));
+  await f.until(() => f.events.some(event => event.type === 'dispatch-start' && !event.unconfirmed));
   assert.match(f.output(), /control_register\/dispatch\.project_mismatch/);
   assert.doesNotMatch(f.output(), /failed to start|claude-cli:/);
 });

@@ -38,7 +38,13 @@ function roomRecord(terminalId, entry, source = {}) {
       terminalId, imageCount: entry.blocks.find(item => item.kind === 'images')?.count ?? 0 } };
 }
 
-function readRoomRecords(db, { terminalId, segmentId, key, before, limit = 100, runSegments, registeredIds = [], target, deferredAsk, sourceId }) {
+function readRoomRecords(db, { terminalId, segmentId, key, before, limit = 100, runSegments, registeredIds = [], target, deferredAsk, sourceId, askBudget }) {
+  if (askBudget) {
+    const ids = field => db.prepare(`SELECT ${value('askId')} AS id FROM timeline WHERE ${roomScope} AND ${value('askBudget.' + field)}=?
+      AND ('room:ask-cancel:' || ${value('askId')}) NOT IN (SELECT id FROM timeline WHERE id LIKE 'room:ask-cancel:%')`)
+      .all(terminalId, askBudget[field]).map(row => row.id);
+    return { available: true, pair: ids('pair'), round: ids('round') };
+  }
   if (sourceId) {
     const row = db.prepare(`SELECT 1 AS found FROM timeline WHERE id=? AND ${value('room.id')}=?`).get(`room:${sourceId}`, sourceId);
     return { available: true, exists: !!row };
@@ -65,9 +71,9 @@ function readRoomRecords(db, { terminalId, segmentId, key, before, limit = 100, 
   }
   if (key) {
     const suffix = `:room:${key}`;
-    const row = db.prepare(`SELECT ${value('roomEntry')} AS entry FROM timeline WHERE ${entryScope}
+    const row = db.prepare(`SELECT id, ${value('roomEntry')} AS entry FROM timeline WHERE ${entryScope}
       AND (${value('roomEntry.id')}=? OR substr(${value('roomEntry.id')}, -length(?))=?) ORDER BY seq DESC LIMIT 1`).get(terminalId, key, suffix, suffix);
-    return { available: true, entries: row ? [withStopNext(db, JSON.parse(row.entry))] : [] };
+    return { available: true, entries: row ? [withStopNext(db, JSON.parse(row.entry))] : [], ...(row && { recordId: row.id }) };
   }
   const cutoff = before ? 'WHERE (at, first_seq) < (?, ?)' : '';
   const rows = db.prepare(`WITH revisions AS (

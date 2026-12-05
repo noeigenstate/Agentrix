@@ -20,3 +20,14 @@
 .file-card-name:hover { background: var(--bg-hover); }
 .file-card-name svg { flex: none; color: var(--text-2); }
 .file-cards-more { align-self: center; font-size: calc(12px * var(--reading-text)); }
+/* Compact (a role's report): a picture is a small thumbnail that opens larger, any other file one line of its short name; they wrap as a row. */
+.file-cards.is-compact { align-items: center; gap: 8px 12px; margin: 4px 0 0; }
+.file-cards.is-compact .file-card.is-thumb { width: 96px; min-width: 0; max-width: 96px; border-color: var(--border); border-radius: 8px; }
+.file-cards.is-compact .file-card.is-thumb:hover { border-color: var(--border-hover); }
+.file-cards.is-compact .file-card.is-thumb .file-card-view { width: 100%; height: 60px; min-height: 0; max-height: none; }
+.file-cards.is-compact .file-card.is-thumb .file-card-view img { width: 100%; height: 100%; max-height: none; object-fit: cover; object-position: top; margin: 0; }
+.file-cards.is-compact .file-card.is-thumb .file-card-empty { width: auto; min-height: 0; }
+.file-cards.is-compact .file-card.is-link { width: auto; max-width: 100%; border: 0; border-radius: 0; background: none; }
+.file-cards.is-compact .file-card.is-link .file-card-name { padding: 2px 0; background: none; font-size: calc(13px * var(--reading-text)); }
+.file-cards.is-compact .file-card.is-link .file-card-name:hover { background: none; text-decoration: underline; text-underline-offset: 3px; }
+.file-cards.is-compact .file-card.is-link .file-card-name:focus-visible { border-radius: 4px; outline-offset: 2px; }

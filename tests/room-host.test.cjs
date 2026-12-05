@@ -39,7 +39,7 @@ test('a run with no known role keeps the dispatch as before, and a run the owner
   assert.equal(dispatches().length, 1);
 });
 
-function hostFixture(t, intervene) {
+function hostFixture(t, intervene, presence) {
   const base = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(base, { recursive: true });
   const root = fs.mkdtempSync(path.join(base, 'room-stop-'));
@@ -54,7 +54,7 @@ function hostFixture(t, intervene) {
     for (const instance of memories) await instance.flush();
     fs.rmSync(root, { recursive: true, force: true });
   });
-  const roles = [{ id: 'lead', name: '总指挥', enabled: true }, { id: 'backend', name: '后端', enabled: true }];
+  const roles = [{ id: 'lead', name: '总指挥', enabled: true }, { id: 'backend', name: '后端', enabled: true, presence }];
   const session = { terminalId, agent: 'claude', nativeRuntimeSessionId: 'segment', cliProviderId: 'thread', calls: { calls: new Map() } };
   const context = () => ({ project, cwd, terminalId, segmentId: 'segment', segmentIds: ['segment'], session, lead });
   const makeHost = (mem = memory) => {
@@ -92,6 +92,20 @@ test('plain-text room messages reopen with the original text and each target’s
     assert.deepEqual(entry.deliveries, result.deliveries);
     assert.equal(entry.delivery, result === failed ? 'failed' : undefined);
   }
+});
+
+test('withdrawing offline mail pushes the new receipt for the same message before returning and preserves it on reopen', async t => {
+  const f = hostFixture(t, assert.fail, { state: 'offline', reason: 'not_logged_in' });
+  const { host, pushed } = f.makeHost(), target = { seat: 'backend' };
+  const { messageId } = await host.send(f.project.id, f.terminalId, { text: '请复查', targets: [target] });
+  const latest = () => pushed.findLast(entry => entry.id === messageId);
+  assert.equal(latest().deliveries[0].status, 'waiting');
+
+  await host.withdraw(f.project.id, f.terminalId, messageId, target);
+  const withdrawn = [{ target, runId: null, status: 'withdrawn' }];
+  assert.deepEqual(latest().deliveries, withdrawn);
+  const entries = await f.makeHost(f.openMemory()).host.entries(f.project.id, f.terminalId);
+  assert.deepEqual(entries.find(entry => entry.id === messageId).deliveries, withdrawn);
 });
 
 test('room host records owner/lead/unattributed stops, marks process loss as failed, and backfills next across live and reopened history', async t => {

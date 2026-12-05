@@ -2,7 +2,6 @@ require('./fixtures/team-isolation.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
@@ -188,7 +187,9 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64'], ['linux',
 }
 
 for (const arch of ['x64', 'arm64']) test(`packaged Linux ${arch} retains every main-process startup dependency and the standalone dispatch runtime`, { timeout: 45000 }, async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-package-'));
+  const base = path.join(root, '.test-output');
+  fs.mkdirSync(base, { recursive: true });
+  const directory = fs.mkdtempSync(path.join(base, 'agentrix-package-'));
   t.after(async () => { await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const { FileMatcher, getFileMatchers } = posixBuilderModule('fileMatcher.js');
   const expand = value => value.replaceAll('${platform}', 'linux').replaceAll('${arch}', arch);
@@ -208,7 +209,10 @@ for (const arch of ['x64', 'arm64']) test(`packaged Linux ${arch} retains every 
       if (!stat.isFile() || !accepts(path.posix.join(matcher.from, name.replaceAll('\\', '/')), stat)) continue;
       const destination = path.join(target, name);
       fs.mkdirSync(path.dirname(destination), { recursive: true });
-      fs.copyFileSync(file, destination);
+      // The main graph is read-only. Link its files on the checkout volume to avoid cold reads of hundreds of fresh copies on Windows.
+      // Extra resources are writable because afterPack installs helpers into that tree.
+      if (matcher === main) fs.linkSync(file, destination);
+      else fs.copyFileSync(file, destination);
     }
   }
   copy(main, ['package.json', ...fs.readdirSync(path.join(root, 'electron'), { recursive: true }).map(name => path.join('electron', name))]);
@@ -219,6 +223,7 @@ for (const arch of ['x64', 'arm64']) test(`packaged Linux ${arch} retains every 
   const script = String.raw`
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
+    const path = require('node:path');
     const { createRequire, Module } = require('node:module');
     const load = Module._load;
     // Load the actual JS dependency graph without starting Electron or loading its native PTY ABI.
@@ -228,12 +233,21 @@ for (const arch of ['x64', 'arm64']) test(`packaged Linux ${arch} retains every 
     };
     const main = createRequire(process.argv[1]);
     const source = fs.readFileSync(process.argv[1], 'utf8');
-    for (const match of source.matchAll(/require\(['"]([^'"]+)['"]\)/g)) main(match[1]);
+    // Keep the last import visible to the parent even if the watchdog kills this process.
+    function check(name, run) {
+      fs.writeSync(2, 'Checking ' + name + '\n');
+      return run();
+    }
+    for (const match of source.matchAll(/require\(['"]([^'"]+)['"]\)/g)) check(match[1], () => main(match[1]));
     assert.equal(main('./agent-actions.cjs').TranscriptTail, main('./transcript-tail.cjs').TranscriptTail);
-    main(process.argv[2]);
-    const dispatch = main(process.argv[3]);
+    check('account scope', () => main(process.argv[2]));
+    const dispatch = check('dispatch helper', () => main(process.argv[3]));
     assert.equal(typeof dispatch.run, 'function');
-    assert.ok(Object.keys(dispatch.runtimeFiles()).length > 0);
+    assert.ok(Object.keys(check('dispatch runtime files', () => dispatch.runtimeFiles())).length > 0);
+    const roots = [process.cwd(), fs.realpathSync(process.env.NODE_PATH)].map(dir => dir + path.sep);
+    for (const file of Object.keys(require.cache)) {
+      assert.ok(roots.some(dir => file.startsWith(dir)), 'Loaded outside the staged package and its dependencies: ' + file);
+    }
     console.log('PASS: packaged startup imports and standalone dispatch runtime');
   `;
   const home = path.join(directory, 'home');
@@ -242,7 +256,7 @@ for (const arch of ['x64', 'arm64']) test(`packaged Linux ${arch} retains every 
     env: { ...process.env, NODE_PATH: path.join(root, 'node_modules'), NODE_OPTIONS: '', HOME: home, USERPROFILE: home,
       CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AGENTRIX_DATA_DIR: path.join(directory, 'profile') },
   });
-  assert.ifError(result.error);
+  if (result.error) assert.fail(`${result.error.message}\n${result.stderr?.trimEnd().split('\n').at(-1) ?? ''}`);
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /PASS: packaged startup imports and standalone dispatch runtime/);
 });

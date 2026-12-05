@@ -61,7 +61,7 @@ function readBoard(input) {
   if (legacy) return validProcess ? value : null;
   if (!validProcess || !timestamp(value.startedAt) || !boardFields.required.every(key => Object.hasOwn(value, key))
       || !['id', 'title', 'role', 'agent', 'model', 'cwd'].every(key => typeof value[key] === 'string')
-      || !['controls', 'closing'].every(key => value[key] === undefined || typeof value[key] === 'boolean')) {
+      || !['controls', 'closing', 'readOnly'].every(key => value[key] === undefined || typeof value[key] === 'boolean')) {
     throw Object.assign(new Error(`${BOARD_FORMAT}: invalid board entry`), { code: 'wire.invalid' });
   }
   return value;

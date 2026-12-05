@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { fork } = require('node:child_process');
 const { createHmac, randomUUID } = require('node:crypto');
@@ -92,9 +93,7 @@ function startPeer(bootstrap, root, clock, ssh) {
 }
 
 function setup(t) {
-  const parent = path.resolve(__dirname, '../.test-output');
-  fs.mkdirSync(parent, { recursive: true });
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'role-tools-handoff-')));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'role-tools-handoff-')));
   const runtime = fs.mkdtempSync(path.join(root, 'runtime-'));
   for (const name of ['project', 'workers', 'artifacts']) fs.mkdirSync(path.join(root, name));
   const peers = [], projectPath = path.join(root, 'project');
@@ -167,6 +166,65 @@ async function hiddenMenu(t, fx) {
 
 if (process.argv[2] === 'peer') makePeer(...process.argv.slice(3));
 else {
+  test('a live helper reloads the restored conversation endpoint and its end reaches the replacement inbox', async t => {
+    const fx = setup(t), first = fx.pane(), thread = randomUUID(), id = randomUUID();
+    const { bindRoleConversation } = require('../electron/features/agents/lead-runs.cjs');
+    const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
+    const { eventSink } = require('../integration/dispatch-outbox.cjs');
+    const open = (channel, apply) => new DispatchInbox({ directory: path.join(channel.root, 'events'), projectId: channel.projectId,
+      sessionKey: channel.key, recover: true, apply });
+    const old = bindRoleConversation(first.bootstrap, 'claude', thread), inbox = open(old, () => {});
+    const send = eventSink(first.bootstrap, () => {}, 100, true);
+    send({ type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', role: '执行', title: 'Live',
+      cwd: fx.projectPath, worktree: fx.projectPath, requested: { model: 'opus', effort: null, fast: false }, source: 'dispatch', at: Date.now() });
+    await inbox.sweep();
+    inbox.dispose();
+    const replacement = path.join(fs.mkdtempSync(path.join(fx.root, 'runtime-')), path.basename(first.bootstrap));
+    write(replacement, { ...read(first.bootstrap), sessionKey: randomUUID() });
+    fs.rmSync(path.dirname(first.bootstrap), { recursive: true });
+    const restored = bindRoleConversation(replacement, 'claude', thread), received = [], next = open(restored, event => received.push(event.type));
+    t.after(() => next.dispose());
+    await next.sweep();
+    fs.rmSync(path.join(old.root, 'events', id), { recursive: true });
+    send({ type: 'dispatch-end', id, model: 'opus', effort: null, fast: false, reason: 'exit', exitCode: 0,
+      endedAt: Date.now(), outputTokens: null, activeMs: null });
+    assert.equal(send.bootstrap.sessionKey, restored.sessionKey);
+    await next.sweep();
+    await next.sweep();
+    assert.deepEqual(received, ['dispatch-declared', 'dispatch-end']);
+  });
+
+  test('a restarted lead reads its own durable handback without a manifest or artifacts', async t => {
+    const fx = setup(t), first = fx.pane(), thread = randomUUID(), id = randomUUID();
+    const { bindRoleConversation } = require('../electron/features/agents/lead-runs.cjs');
+    const { openDispatchMemory } = require('../integration/dispatch.cjs');
+    const channel = bindRoleConversation(first.bootstrap, 'codex', thread);
+    const memory = openDispatchMemory(fx.projectPath);
+    const runningId = randomUUID();
+    try {
+      memory.writer.createRun({ run_id: id, lead_id: channel.id, title: 'Long report', seat: 'developer', agent: 'codex' });
+      memory.writer.finalizeRun({ run_id: id, end_reason: 'killed', stopped_by: 'owner', end_detail: 'Last message',
+        answer_text: '全文\n' + 'x'.repeat(70000), answer_source: 'finish-role', needs_approval: [{ action: 'Publish', reason: 'Signed' }] });
+      const run = memory.writer.createRun({ run_id: runningId, lead_id: channel.id, title: 'Finishing', seat: 'developer', agent: 'codex' });
+      memory.writer.saveRunHandback({ run_id: runningId, task_id: run.task_id, calls: 1, answer: 'Saved while the helper is alive' });
+    } finally { memory.close(); }
+    const directory = fs.mkdtempSync(path.join(fx.root, 'runtime-')), file = path.join(directory, path.basename(first.bootstrap));
+    write(file, { ...read(first.bootstrap), sessionKey: randomUUID() });
+    const resumed = bindRoleConversation(file, 'codex', thread);
+    assert.equal(resumed.id, channel.id);
+    const tools = () => createRoleTools({ env: { AGENTRIX_BOOTSTRAP: file }, cwd: fx.projectPath, engine: assert.fail }).tools;
+    const result = await tools().role_result({ id });
+    const active = await tools().role_result({ id: runningId });
+    assert.deepEqual([active.state, active.answer], ['running', 'Saved while the helper is alive']);
+    assert.equal(result.answer, '全文\n' + 'x'.repeat(70000));
+    assert.equal(result.stoppedBy, 'owner');
+    assert.deepEqual(result.needsApproval, [{ action: 'Publish', reason: 'Signed' }]);
+    bindRoleConversation(file, 'codex', randomUUID());
+    await assert.rejects(tools().role_result({ id }), /No role run/);
+    const other = fx.pane();
+    bindRoleConversation(other.bootstrap, 'codex', thread);
+    await assert.rejects(createRoleTools({ env: { AGENTRIX_BOOTSTRAP: other.bootstrap }, cwd: fx.projectPath, engine: assert.fail }).tools.role_result({ id }), /No role run/);
+  });
   test('a replacement process can status, wait, read, answer and stop the old lead’s independent roles', { timeout }, async t => {
     const fx = setup(t), hidden = await hiddenMenu(t, fx), first = await fx.peer(hidden.pane);
     const { id } = await first.call('start_role', assignment('Build'));

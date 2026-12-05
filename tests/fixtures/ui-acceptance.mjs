@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { roleKind, roleLocks } from '../../electron/features/routing/role-rules.mjs';
 import { progressOf, stepsFromEntries } from '../../electron/features/run-steps/run-steps.mjs';
 import redaction from '../../electron/features/run-steps/redact.cjs';
@@ -12,15 +13,31 @@ export const members = [
   ['frontend', '前端', 'unread', '已交回'],
 ];
 export const note = { call: 'remember', key: '发布前检查', summary: '检查两种窗口宽度', text: '逐项查看窗口里的文字和按钮。', quote: '小窗口也要看。', updated: false };
-// The owner's earlier messages to roles, as the room recorded them with main's receipt for each: all reached, some reached, none reached.
-// status: the words each receipt shows; failed: the warning words, with main's reason.
+// The owner's earlier messages to roles, as the room recorded them with main's receipt for each: all reached, some reached, none reached, kept for an
+// offline role (with 撤回), and queued behind another role's file changes. A delivery is [seat, status, reason, blockedBy].
+// status: the words each receipt shows; failed: the warning words, with main's reason; withdraw: the role whose message 撤回 takes back.
 export const receipts = [
   { id: 'all', text: '请一起看登录页。', deliveries: [['product', 'delivered'], ['developer', 'started']],
     status: '产品 已送达；开发 已启动', failed: '' },
   { id: 'some', text: '请核对接口说明。', deliveries: [['qa', 'delivered'], ['backend', 'failed', '还没给它配模型。']],
     status: '测试 已送达', failed: '后端 未送达：还没给它配模型。' },
   { id: 'none', text: '请检查安全设置。', deliveries: [['security', 'failed', '命令行工具没装。']], status: '', failed: '未送达：命令行工具没装。' },
+  { id: 'waiting', text: '上线后请看接口说明。', deliveries: [['backend', 'waiting', '还没给它配模型。']], status: '等后端上线：还没给它配模型。', failed: '',
+    withdraw: 'backend' },
+  { id: 'queued', text: '请改登录页的按钮。', deliveries: [['developer', 'queued', null, { seat: 'qa', name: '测试' }]], status: '排队中：测试正在改文件', failed: '' },
 ];
+// A role's long report (layout B): its opening, eight points (the last five folded), a picture it took and its report page, both in the test project,
+// and a decision for the lead with main's question words. shot: the picture copied into the project; folded: the pieces behind 展开全文 (the last five
+// points and the closing line that names the files).
+export const report = { lead: '窗口检查：3 项通过，1 项没过。', points: 8, folded: 6, shot: 'window-dark.png', page: 'report.html', decisions: 2,
+  decision: '报错提示挪到输入框上方还是窗口顶部？', source: new URL('../../docs/images/appearance-dark-reading.png', import.meta.url) };
+const reportSummary = folder => [report.lead, '', ...Array.from({ length: report.points }, (_, index) => `- **第 ${index + 1} 项**：两种窗口宽度都看过。`), '',
+  `截图 ${path.join(folder, report.shot)}，报告页 ${path.join(folder, report.page)}`].join('\n');
+// A role that woke an idle colleague to ask it something: main marks the talk woke, and the room says one quiet line of who asked whom; 查看 opens the
+// asked role's run. from/to: [seat, name, runId].
+export const wake = { askId: 'wake', from: ['developer', '开发', 'developer'], to: ['product', '产品', 'product-answer'], question: '登录页的按钮用哪种颜色？' };
+// The width of a narrow column the role's report must still fit: no line runs out of it and the picture stays a small thumbnail.
+export const narrow = { width: 420, thumbHeight: 100 };
 // The picture the owner attaches: the fixture's project image, drawn as a PNG by the page itself.
 export const pictureFile = new URL('./project-images/rayrea-app.svg', import.meta.url);
 // Main's refusals of a message to roles: thrown, as a send main cannot take; failed, as a receipt where no role got it.
@@ -84,14 +101,21 @@ export async function installFixture(app, page, projectId) {
     { id: 'reply', role: 'assistant', at: now - 2000, text: '已保存检查说明。' }];
   const speaker = { kind: 'agent', role: 'role', seatId: 'qa', seatName: '测试', runId: 'report', model: 'gpt-6.2-sol', modelVerified: true, agent: 'codex' };
   const entry = { roomId: projectId, segmentId: 'fixture', turnId: null, speaker, provenance: 'memory' };
+  const side = ([seatId, seatName, runId]) => ({ ...speaker, seatId, seatName, runId });
+  await fs.copyFile(report.source, path.join(project.path, report.shot));
+  await fs.writeFile(path.join(project.path, report.page), '<!doctype html><meta charset="utf-8"><title>验收报告</title><h1>验收报告</h1>');
   const entries = [
     { ...entry, id: 'fixture:room:dispatch:report', at: now - 1000, blocks: [{ kind: 'dispatch', runId: 'report', seat: 'qa', title: '窗口检查', state: 'done',
       startedAt: now - 1000, endedAt: now, readOnly: true, speaker }] },
-    { ...entry, id: 'fixture:room:handback:report', at: now, blocks: [{ kind: 'handback', runId: 'report', summary: '已核对两种窗口宽度。',
-      changedFiles: 0, checks: { passed: 3, failed: 1 }, needsDecision: 0 }] },
+    { ...entry, id: 'fixture:room:handback:report', at: now, blocks: [{ kind: 'handback', runId: 'report', summary: reportSummary(project.path),
+      changedFiles: 2, checks: { passed: 3, failed: 1 }, needsDecision: report.decisions }] },
+    // Main's question to the lead, recorded with the handback that leaves decisions: the report says its words.
+    { ...entry, id: 'fixture:room:question:report', at: now, blocks: [{ kind: 'role-question', runId: 'report', text: report.decision, awaiting: 'lead' }] },
+    { ...entry, id: 'fixture:room:talk:' + wake.askId, at: now - 1500, speaker: side(wake.from), blocks: [{ kind: 'role-talk', askId: wake.askId,
+      from: side(wake.from), to: side(wake.to), question: wake.question, answer: null, woke: true }] },
     ...receipts.map((sent, i) => ({ ...entry, id: 'fixture:room:owner:' + sent.id, at: now - 9000 + i * 1000, speaker: { kind: 'owner' }, provenance: 'owner_ipc',
       blocks: [{ kind: 'text', text: sent.text }], targets: sent.deliveries.map(([seat]) => ({ seat })),
-      deliveries: sent.deliveries.map(([seat, status, reason]) => ({ target: { seat }, status, ...(reason ? { reason } : {}) })),
+      deliveries: sent.deliveries.map(([seat, status, reason, blockedBy]) => ({ target: { seat }, status, ...(reason ? { reason } : {}), ...(blockedBy ? { blockedBy } : {}) })),
       ...(sent.deliveries.every(([, status]) => status === 'failed') ? { delivery: 'failed' } : {}) })),
   ];
   await app.evaluate(({ ipcMain, BrowserWindow }, data) => {
@@ -107,7 +131,7 @@ export async function installFixture(app, page, projectId) {
     ipcMain.removeHandler('memory:run-view');
     ipcMain.handle('memory:run-view', (_event, _project, id) => ({ ok: true, value: data.runs.find(run => run.runId === id) ?? null }));
     globalThis.uiAcceptanceActions = [];
-    for (const channel of ['agents:stop', 'agents:wait-stuck-role', 'room:stop-and-resume']) {
+    for (const channel of ['agents:stop', 'agents:wait-stuck-role', 'room:stop-and-resume', 'room:withdraw']) {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, (_event, ...args) => { globalThis.uiAcceptanceActions.push([channel, ...args]); return { ok: true, value: { status: 'accepted' } }; });
     }

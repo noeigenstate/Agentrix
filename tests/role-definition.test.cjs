@@ -9,7 +9,7 @@ const path = require('node:path');
 const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
 const { briefOf, argumentsOf, commandOf } = require('../integration/dispatch.cjs');
 const { queryOptions } = require('../electron/features/claude-sdk/query.cjs');
-const { roleDefinitionText, roleCardKey, permissionWords, REPORT_RULE, REPORT_RULES_SECTION } = require('../electron/features/agents/role-definition.cjs');
+const { roleDefinitionText, roleCardKey, permissionWords, REPORT_RULE, ROLE_ANSWER_RULE, REPORT_RULES_SECTION } = require('../electron/features/agents/role-definition.cjs');
 const { readRouting, writeRouting } = require('../electron/features/routing/project-routing.cjs');
 const { workerRefusal, workerToolArgs, readOnlyNotice } = require('../electron/features/cli-adapters/workers.cjs');
 const {
@@ -197,6 +197,15 @@ test('orchestrator uses the single report rule and default roles omit file lists
 });
 
 test('every role kind, CLI, and brief size carries the single unified reporting rule and shared rules', t => {
+  assert.match(ROLE_ANSWER_RULE.zh, /首句.*做成了没有或通过没有.*最多 4 条.*每条一句.*300 个汉字/);
+  assert.match(ROLE_ANSWER_RULE.en, /Start with success or failure.*at most 4 one-sentence points.*300 Chinese characters/);
+  assert.match(ROLE_ANSWER_RULE.zh, /不用圆点、嵌套列表、缩进或标题.*粗体.*多行数据.*最多一张/);
+  assert.match(ROLE_ANSWER_RULE.en, /no bullets, nested lists, indents or headings.*bold.*at most one table.*multi-row comparisons/i);
+  assert.match(ROLE_ANSWER_RULE.zh, /省略过程和尝试.*文件路径、命令、代码名.*findings 或 verification.*通过、失败数量只放进 verification.*选项只放进 needsDecision/);
+  assert.match(ROLE_ANSWER_RULE.en, /Omit process and attempts.*paths, commands and code names.*findings or verification/i);
+  assert.match(ROLE_ANSWER_RULE.en, /Check details and pass\/fail counts go only in verification.*options go only in needsDecision/);
+  assert.match(ROLE_ANSWER_RULE.zh, /截图或页面.*最多附 2 个完整路径.*末尾.*各占一行/);
+  assert.match(ROLE_ANSWER_RULE.en, /end with up to 2 full screenshot or page paths, one per line/);
   const cwd = temporary(t);
   const factory = require('../electron/features/routing/role-defaults.json');
   const cards = [

@@ -265,7 +265,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const sent = await sendToRoom({ projectId, terminalId, text: words, images: pictures, targets: roles, withLead });
     const said = sent.error ?? (sent.missed.length ? missedWords(sent.missed) : null);
     if (said) setError(said);
-    return sent.delivered;
+    return sent.delivered || sent.waiting;
   };
   const voiceInput = useRef({ open, edit });
   voiceInput.current = { open, edit };

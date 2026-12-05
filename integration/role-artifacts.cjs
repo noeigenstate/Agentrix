@@ -61,8 +61,7 @@ const finishRole = {
     + 'Report only key info affecting progress, delegation, interface/data changes, or decisions; omit filler, process logs, and irrelevant details.',
   inputSchema: object({
     answer: { ...string, minLength: 1, maxLength: ANSWER_BYTES,
-      description: 'Concise final Markdown answer for the lead (<=200 KiB UTF-8): key outcome and progress-relevant facts only; '
-        + 'skip background recaps, process logs, and unchanged-item filler.' },
+      get description() { return require('./dispatch.cjs').ROLE_ANSWER_RULE.en; } },
     needsDecision: list(object({ question: string, options: list(object({ label: string, effect: string })), recommendation: string })),
     needsApproval: list(object({ action: string, reason: string })),
     findings: { ...list({ ...string, maxLength: 1000 }, 20),
@@ -156,7 +155,7 @@ function writeRoleResult(folder, result) {
   return writeRoleJson(folder, RESULT_FILE, result);
 }
 
-function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roomTools, checkEvidence }) {
+function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roomTools, checkEvidence, saveHandback }) {
   let tail = Promise.resolve();
   function finish_role(input) {
     const request = tail.then(async () => {
@@ -173,8 +172,10 @@ function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roo
           if (state) await writeRoleJson(folder, CHECK_STATE_FILE, { runId, at, calls, ...state, verificationHash: verificationHash(reported) });
         } catch { /* The existing finish receipt remains usable when the code state cannot be captured. */ }
       }
-      await writeRoleResult(folder, { format: FORMAT, version: 1, runId, source: 'finish-role',
-        needsDecision: [], needsApproval: [], findings: [], ...input, calls, at });
+      const result = { format: FORMAT, version: 1, runId, source: 'finish-role',
+        needsDecision: [], needsApproval: [], findings: [], ...input, calls, at };
+      await writeRoleResult(folder, result);
+      await saveHandback?.(result);
       return { saved: true, calls };
     });
     tail = request.catch(() => {});

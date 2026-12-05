@@ -80,9 +80,10 @@ The numbered steps below apply to both; where a step differs for a beta or outsi
    infrastructure file changed, such as a split of `electron/main.cjs` or a change to the shell wrappers), the beta
    also goes through a tested run before it is tagged: `build_only=false`, `full_matrix=false`, which is Windows only
    (unit tests and the three desktop shards). The owner's rule since 1.6.12-beta.4: a beta is published for Windows
-   only, so it is checked on Windows only; macOS, Linux and SSH run once, in the full matrix before the stable
-   approval request. A change to `integration/*.bash`, `integration/*.zsh` or `remote-worker.py` (item 30) still
-   needs the full matrix, since Windows cannot run those tests. In 1.6.4-beta.1 roles ran only their
+   only, so it is checked on Windows only. Since 2026-12-04 the owner has also set remote (SSH) projects aside and
+   limited all testing to Windows: do not dispatch `full_matrix=true` for a beta, not even for a change to
+   `integration/*.bash`, `integration/*.zsh` or `remote-worker.py` (item 30); list such a change as not verified
+   on Linux/macOS instead. Ask the owner about the other platforms when a stable release is next requested. In 1.6.4-beta.1 roles ran only their
    targeted tests, the selector said FULL, and the first full run found about 20 failing tests on every platform.
    To see what a change selects, preview `node scripts/affected-tests.mjs --base <last-tested-ref>` (or
    `npm run test:affected -- --base <last-tested-ref>`). It prints the unit, offline real-CLI and GUI selections with

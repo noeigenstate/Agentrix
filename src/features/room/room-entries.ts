@@ -11,12 +11,14 @@ export type RoomGroup = RoomHistoryPage['segments'][number];
 type Seam = Extract<RoomBlock, { kind: 'seam' }>;
 // to: the members an owner's message to the room went to, by name; deliveries: main's receipt for each, by name (the reading view's MessageEntry).
 export type HistoryEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[];
-  deliveries?: ReadonlyArray<{ name: string; status: RoomDeliveryStatus; reason?: string }> };
+  deliveries?: ReadonlyArray<{ name: string; status: RoomDeliveryStatus; reason?: string; blockedBy?: string; accessNote?: RoomDelivery['accessNote'] }> };
 // The names of the members a message went to, as the view knows the team.
 export type TargetNames = (targets: readonly RoomTarget[]) => string[];
-// Main's receipt for each member, by name, with main's reason when it never arrived.
-const deliveryNotes = (deliveries: readonly RoomDelivery[], names: TargetNames) => deliveries.map(({ target, status, reason }) =>
-  ({ name: names([target])[0], status, ...(reason ? { reason } : {}) }));
+// Main's receipt for each member, by name, with main's reason when it never arrived or waits for the member, the role it queued behind (by main's
+// name) and why the run was read-only. A recorded message keeps no 撤回, so when the wait ends is left out.
+const deliveryNotes = (deliveries: readonly RoomDelivery[], names: TargetNames) => deliveries.map(({ target, status, reason, blockedBy, accessNote }) =>
+  ({ name: names([target])[0], status, ...(reason ? { reason } : {}), ...(blockedBy ? { blockedBy: blockedBy.name || names([{ seat: blockedBy.seat }])[0] } : {}),
+    ...(accessNote ? { accessNote } : {}) }));
 // role: the team role a feed speaks as (null for the lead, named by the live conversation's rule); model: only a model main verified.
 export type RoomPart =
   | { kind: 'feed'; key: string; agent: AgentProvider; role: 'lead' | 'role' | 'subagent'; seatId: string | null; seatName: string | null; model: string | null; entries: HistoryEntry[] }

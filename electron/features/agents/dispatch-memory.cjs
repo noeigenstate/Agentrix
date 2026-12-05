@@ -432,13 +432,14 @@ function memoryRunInput(id, options, brief, head, startedAt) {
     base_commit: head?.commit ?? null, allow: options.allow, read_only: isReadOnly(options), small: !!options.small, started_at: startedAt };
 }
 
-function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint, notice = () => {} }) {
+function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint, leadId, notice = () => {} }) {
   let memory;
   try { memory = openMemory(options.cwd, { env, dispatch: true }); }
   catch { notice('memory_write_unavailable', 'open'); }
   const writeMemory = dispatchMemoryWriter(memory, notice);
   try {
-    const run = writeMemory('createRun', memoryRunInput(id, options, brief.toString('utf8'), head, Date.now()));
+    const row = memoryRunInput(id, options, brief.toString('utf8'), head, Date.now());
+    const run = writeMemory('createRun', { ...row, ...(leadId && { lead_id: leadId, helper_pid: process.pid }) });
     const taskId = run?.task_id;
     const memoryRun = taskId || run?.spooled || run?.pending;
     const codeState = memoryRun ? fingerprint(options.cwd, env, memory?.gitRoot) : null;
@@ -476,6 +477,7 @@ function memoryFinalInput(runId, taskId, report) {
     ...(checks.length < reports.length ? ['A reported check had no command. The original report is in the role artifact.'] : [])];
   return { run_id: runId, task_id: taskId, exit_code: exitCode, reason, ended_at: Date.now(), needs_decision: needsDecision,
     answer_text: bounded, answer_source: result?.source ?? (answer ? 'final-text' : 'none'), findings: result?.findings,
+    ...(report.detail && { end_detail: report.detail }), ...(reason === 'killed' && report.stoppedBy && { stopped_by: report.stoppedBy }),
     needs_decision_json: needsDecision ? result?.needsDecision : null,
     needs_approval: result?.needsApproval, refused, unverified, change,
     checks,
@@ -508,5 +510,16 @@ function settleDetachedMemory(entry, reason, env, notice) {
   } finally { memory?.close?.(); }
 }
 
+function saveRoleHandback(binding, env, result) {
+  const memory = openDispatchMemory(binding.cwd, { env, dispatch: true, existing: true });
+  try {
+    if (memory.dbPath !== binding.dbPath || !memory.writer) throw new Error('The role project record is unavailable.');
+    const writer = memory.pendingRunWrites(binding.runId).size ? memory.deferWrites() : memory.writer;
+    const saved = writer.saveRunHandback({ run_id: binding.runId, task_id: binding.taskId, answer: result.answer, calls: result.calls,
+      needsDecision: result.needsDecision, needsApproval: result.needsApproval, findings: result.findings, verification: result.verification });
+    if (saved?.available === false && !saved.spooled) throw new Error('The project could not retain the role handback.');
+  } finally { memory.close(); }
+}
+
 module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, dispatchMemoryContext, recordDetachedControl,
-  memoryChange, memoryFinalInput, settleDetachedMemory, roleMemoryUnavailable, recordRoomMessage, roomTimelineInput, roomImages };
+  memoryChange, memoryFinalInput, saveRoleHandback, settleDetachedMemory, roleMemoryUnavailable, recordRoomMessage, roomTimelineInput, roomImages };

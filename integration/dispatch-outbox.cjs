@@ -1,19 +1,21 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const net = require('node:net');
 // The same module runs beside the source helper, beside the packaged helper, and inside its carried electron runtime.
 // The lab's private bundle runs from memory with nothing on disk to find: it carries the runtime beside this module.
 const runtime = [__dirname, path.join(__dirname, 'electron'), path.join(__dirname, '../electron')]
   .find(folder => fs.existsSync(path.join(folder, 'features/agents/dispatch-events.cjs'))) ?? __dirname;
-const { dispatchFrame, verifyDispatchFrame, readEnvelope, WIRE_FIELDS } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { dispatchDirectory, dispatchFrame, verifyDispatchFrame, readEnvelope, WIRE_FIELDS } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const receiptFormat = 'agentrix.detached-run';
 const receiptVersion = WIRE_FIELDS.files[receiptFormat].version;
 const receiptTypes = { started: 'dispatch.started', waiting: 'dispatch.waiting', startFailed: 'dispatch.start-failed', ended: 'dispatch.ended' };
 
 class DispatchOutbox {
-  constructor({ directory, id, projectId, sessionKey, wake = () => {} }) {
+  constructor({ directory, id, projectId, sessionKey, wake = () => {}, recover = false }) {
     if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) throw new Error('dispatch.invalid_event');
-    Object.assign(this, { id, projectId, sessionKey, wake });
+    Object.assign(this, { id, projectId, sessionKey, wake, recover });
     this.directory = path.join(directory, id); this.seq = 0; this.ack = 0;
+    if (recover) this.replay = new Map();
     for (const folder of [directory, this.directory]) {
       fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
       const stat = fs.lstatSync(folder);
@@ -31,7 +33,15 @@ class DispatchOutbox {
     const file = fs.openSync(temporary, 'wx', 0o600);
     try {
       try { fs.writeFileSync(file, bytes); fs.fsyncSync(file); } finally { fs.closeSync(file); }
+      if (this.recover && ['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(frame.type)) {
+        const checkpoint = path.join(this.directory, frame.type + '.json');
+        const copy = checkpoint + '.tmp';
+        try { fs.copyFileSync(temporary, copy); fs.renameSync(copy, checkpoint); }
+        finally { fs.rmSync(copy, { force: true }); }
+        this.replay.set(frame.type + '.json', bytes);
+      }
       fs.renameSync(temporary, destination); this.seq = frame.seq;
+      this.replay?.set(frame.seq + '.json', bytes);
     } finally { fs.rmSync(temporary, { force: true }); }
     try { this.wake(frame); } catch { /* Main's sweep reads the durable copy. */ }
     return frame;
@@ -41,12 +51,24 @@ class DispatchOutbox {
       const file = path.join(this.directory, 'ack.json'), stat = fs.lstatSync(file);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384) return this.ack;
       const ack = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (ack.type !== 'dispatch-ack' || ack.id !== this.id || ack.projectId !== this.projectId || ack.seq > this.seq
+      if (ack.type !== 'dispatch-ack' || ack.id !== this.id || ack.projectId !== this.projectId || ack.seq > this.seq || ack.seq < this.ack
         || !verifyDispatchFrame(ack, this.sessionKey)) return this.ack;
       for (let seq = this.ack + 1; seq <= ack.seq; seq++) fs.rmSync(path.join(this.directory, `${seq}.json`), { force: true });
       this.ack = Math.max(this.ack, ack.seq);
+      if (this.replay) {
+        this.replay.set('ack.json', JSON.stringify(ack));
+        for (const name of this.replay.keys()) if (parseInt(name) <= this.ack) this.replay.delete(name);
+      }
     } catch { /* An unreadable or invalid acknowledgment never discards a pending event or blocks a new one. */ }
     return this.ack;
+  }
+  restoreDirectory() {
+    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    for (const [name, bytes] of this.replay) {
+      const file = path.join(this.directory, name), temporary = file + '.tmp';
+      fs.writeFileSync(temporary, bytes, { mode: 0o600, flush: true });
+      fs.renameSync(temporary, file);
+    }
   }
   pending() {
     this.acknowledged();
@@ -54,6 +76,87 @@ class DispatchOutbox {
       .sort((a, b) => Number(a.slice(0, -5)) - Number(b.slice(0, -5)))
       .map(file => JSON.parse(fs.readFileSync(path.join(this.directory, file), 'utf8')));
   }
+}
+
+// Local terminal bootstraps include HTTP and command hook settings, plus their fast-mode copies.
+const BOOTSTRAP_LIMIT = 256 * 1024;
+
+// The planner is told once per helper process, on run()'s output, that Agentrix did not receive its events: the worker
+// runs on regardless.
+let undeliveredNoted = false;
+const PIPE_WAKE_TIMEOUT_MS = 2000;
+// Serialize sends to preserve start/rate/end order. No pipe callback delays the worker or its output.
+function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS, local = false) {
+  let bootstrap, outbox, channel, sending = false;
+  const queue = [];
+  function refreshEndpoint() {
+    if (!channel) return;
+    const endpoint = JSON.parse(fs.readFileSync(path.join(channel.root, 'endpoint.json'), 'utf8'));
+    if (endpoint.id !== channel.id || endpoint.key !== channel.key || endpoint.projectId !== bootstrap.projectId) throw new Error('Invalid role endpoint');
+    bootstrap = send.bootstrap = { ...bootstrap, ...endpoint };
+  }
+  function undelivered(code) {
+    if (undeliveredNoted) return;
+    undeliveredNoted = true;
+    notice('events_undelivered', code);
+  }
+  function drain() {
+    if (sending || !queue.length) return;
+    sending = true;
+    const address = process.platform === 'win32' && !bootstrap.pipeName.startsWith('\\\\') ? `\\\\.\\pipe\\${bootstrap.pipeName}` : bootstrap.pipeName;
+    const event = queue.shift(), socket = net.connect(address);
+    let failure = null, written = false;
+    // A busy Windows pipe can deliver a late wake. The signed outbox holds the actual event.
+    socket.setTimeout(wakeTimeout, () => { failure ??= 'timeout'; socket.destroy(); });
+    socket.on('error', error => { failure ??= error.code || 'socket_error'; socket.destroy(); });
+    socket.once('close', () => {
+      if (!written) undelivered(failure || 'closed');
+      sending = false; drain();
+    });
+    socket.once('connect', () => socket.end(JSON.stringify({ ...event, projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey }) + '\n',
+      error => { if (!error) written = true; }));
+  }
+  const send = (event, retried = false) => {
+    try {
+      if (!outbox) {
+        if (!filename) return;
+        if (fs.statSync(filename).size > BOOTSTRAP_LIMIT) return undelivered('bootstrap_invalid');
+        let value;
+        try { value = JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, '')); }
+        catch (error) { if (error instanceof SyntaxError) return undelivered('bootstrap_invalid'); throw error; }
+        if (![value?.pipeName, value?.projectId, value?.sessionKey].every(value => typeof value === 'string' && value.length > 0)) return undelivered('bootstrap_invalid');
+        bootstrap = value; send.bootstrap = value;
+        if (local) channel = require(path.join(runtime, 'features/agents/lead-runs.cjs')).roleConversation(filename, event.cwd ?? value.projectPath);
+        send.conversation = channel?.id;
+        const pane = value.paneOutbox === true && /^[a-z\d_-]{1,100}$/i.test(value.projectId);
+        const outboxBootstrap = pane ? path.join(path.dirname(filename), value.projectId + '.json') : filename;
+        const directory = channel ? path.join(channel.root, 'events') : dispatchDirectory(outboxBootstrap);
+        outbox = new DispatchOutbox({ directory, id: event.id, projectId: value.projectId, sessionKey: channel?.key ?? value.sessionKey, recover: !!channel,
+          wake: frame => {
+            if (['dispatch-rate', 'dispatch-routing', 'dispatch-account'].includes(frame.type)) {
+              const index = queue.findIndex(value => value.type === frame.type);
+              if (index >= 0) queue.splice(index, 1);
+            }
+            queue.push(frame); drain();
+          } });
+        send.directory = outbox.directory;
+      }
+      if (channel && !fs.existsSync(bootstrap.file ?? filename)) refreshEndpoint();
+      try { return outbox.append(event); }
+      catch (error) {
+        if (error.code !== 'ENOENT' || retried || fs.existsSync(outbox.directory)) throw error;
+        // The directory can disappear between two writes. Re-open the endpoint and retry this same event.
+        if (!channel) { outbox = null; return send(event, true); }
+        refreshEndpoint();
+        outbox.restoreDirectory();
+        return outbox.append(event);
+      }
+    } catch (error) {
+      undelivered(error.message === 'dispatch.oversize_event' ? 'dispatch.oversize_event' : 'dispatch.outbox_unreadable');
+    }
+  };
+  send.refreshEndpoint = refreshEndpoint;
+  return send;
 }
 
 // Detached helpers retain their receipts independently of main's acknowledged event outbox.
@@ -189,4 +292,4 @@ class DetachedRuns {
   }
 }
 
-module.exports = { DispatchOutbox, DetachedRuns };
+module.exports = { BOOTSTRAP_LIMIT, PIPE_WAKE_TIMEOUT_MS, eventSink, DispatchOutbox, DetachedRuns };

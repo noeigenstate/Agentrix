@@ -49,6 +49,24 @@ const prompt = data => data.slice('\x1b[200~'.length, -'\x1b[201~\r'.length);
 const pasted = text => `\n\n<pasted_content id="9f5e">\n${text}\n</pasted_content id="9f5e">\n`;
 const TAG = /^\[Agentrix notice [\da-f-]{36}\] /;
 
+test('the terminal delivers a short handback intact and truncates a long handback before a table row', async t => {
+  for (const answer of ['结论\n\n保留换行。', '已完成🙂\n\n| 检查 | 结果 |\n| --- | --- |\n| ' + '🙂'.repeat(1500) + ' |']) {
+    const f = fixture(t), id = f.add(finished);
+    const delivery = f.create({ readLeadHandback: async () => ({ answer, seat: 'backend', needsApproval: [], needsDecision: [] }) });
+    await delivery.pollTerminalRoles(f.s, f.project);
+    const text = prompt(f.inputs[0]);
+    assert.ok(text.length <= 1800);
+    if (answer.length < 1800) assert.ok(text.endsWith(answer));
+    else {
+      assert.ok(text.includes('已完成🙂\n\n| 检查 | 结果 |\n| --- | --- |\n…'));
+      assert.ok(text.endsWith(`其余用 role_result 读取（${id}）。`));
+    }
+    delivery.terminalRolePrompt(f.s, 'thread', text, f.now(), 'hook', 'received');
+    await delivery.pollTerminalRoles(f.s, f.project);
+    assert.equal(f.inputs.length, 1);
+  }
+});
+
 test('reading old owner messages in a fresh profile needs no terminal role notice directory', t => {
   const f = fixture(t), delivery = f.create();
   const entry = { role: 'user', id: 'u:owner', text: 'A resumed message' };

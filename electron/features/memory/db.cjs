@@ -9,11 +9,11 @@ const SELF_MEMORY_GUARD = 'memory_db_self_guard';
 const FULL_COMMIT_ID = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
 const FINAL_STATES = {
   exit: 'handed_back', scope: 'changes_requested', permission: 'blocked', killed: 'cancelled',
-  error: 'failed', capacity: 'failed', unconfirmed: 'failed', lost: 'failed',
+  error: 'failed', capacity: 'failed', unconfirmed: 'failed', lost: 'failed', 'restart-interrupted': 'failed',
 };
 const END_EVIDENCE = {
   scope: 'scope_violation', permission: 'permission_refusal', killed: 'stop_signal',
-  error: 'worker_error', capacity: 'worker_error', unconfirmed: 'worker_error', lost: 'worker_error',
+  error: 'worker_error', capacity: 'worker_error', unconfirmed: 'worker_error', lost: 'worker_error', 'restart-interrupted': 'worker_error',
 };
 const PLACEHOLDER_BUG_TITLES = new Set(['unknown', 'incident', 'finding']);
 const STALE_REPAIR_KEY = 'memory.stale_records_repaired_v1';
@@ -1184,6 +1184,7 @@ function openMemoryDb(dbPath, {
       db = new sqlite.DatabaseSync(dbPath);
       runInTx(db, () => {
         migrate(db, 0);
+        installRunDelivery(db);
         db.exec(RUN_FACTS + runStepsSql(Date.now()) + CONSOLIDATION_SCHEMA + EXTRACTION_SCHEMA);
         require('./keyed-schema.cjs').installKeyedSchema(db);
       });
@@ -1209,6 +1210,7 @@ function openMemoryDb(dbPath, {
     else if (typeof verify === 'function') verify(db, fileIdentity);
     Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
     if (!readOnly && !hasRunFacts(db)) runInTx(db, () => db.exec(RUN_FACTS));
+    if (!readOnly && !hasRunDelivery(db)) runInTx(db, () => { if (!hasRunDelivery(db)) installRunDelivery(db); });
     if (!readOnly) ensureRunStepSchema(db);
     if (!readOnly && !hasConsolidation(db)) runInTx(db, () => db.exec(CONSOLIDATION_SCHEMA));
     if (!readOnly) ensureExtractionSchema(db);
@@ -1238,6 +1240,14 @@ function isUnavailable(db) {
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 const hasRunFacts = db => hasTable(db, 'run_facts');
+const hasRunDelivery = db => !!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='helper_pid'").get();
+function installRunDelivery(db) {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='lead_id'").get()) db.exec(`ALTER TABLE runs ADD COLUMN lead_id TEXT CHECK (lead_id IS NULL OR length(lead_id)=64);
+    ALTER TABLE runs ADD COLUMN end_detail TEXT;
+    ALTER TABLE runs ADD COLUMN pending_handback_json TEXT;
+    ALTER TABLE runs ADD COLUMN stopped_by TEXT CHECK (stopped_by IN ('lead','owner'));`);
+  db.exec('ALTER TABLE runs ADD COLUMN helper_pid INTEGER CHECK (helper_pid > 0)');
+}
 // The marker is created last in the same transaction as the step tables.
 const hasRunSteps = db => hasTable(db, 'run_steps_since');
 const hasRunStepMemory = db => Boolean(db.prepare("SELECT 1 FROM pragma_table_info('run_steps') WHERE name='memory_json'").get());

@@ -3,7 +3,7 @@ const { rowStatement } = require('./db.cjs');
 
 const OWNER_PROVEN_KINDS = new Set(['owner_ask', 'owner_intervention', 'owner_stop', 'owner_acceptance']);
 const OWNER_CANDIDATE_KINDS = new Set([...OWNER_PROVEN_KINDS, 'session_input']);
-const ABORTED_END_REASONS = new Set(['killed', 'error', 'capacity', 'unconfirmed', 'lost']);
+const ABORTED_END_REASONS = new Set(['killed', 'error', 'capacity', 'unconfirmed', 'lost', 'restart-interrupted']);
 const TRIVIAL_FINDING_RE = /^(?:none|n\/a|ok|无|暂无|没有|无发现)$/i;
 
 const INTERNAL_LEGACY_PREFIXES = [

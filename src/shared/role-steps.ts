@@ -121,6 +121,7 @@ function rowLine(row: Row, role: string, title: string | undefined, t: Translate
     case undefined: return title ? t('{role} 已结束：{title}', said) : t('{role} 已结束', said);
     case 'exit': return title ? t('{role} 已完成：{title}', said) : t('{role} 已完成', said);
     case 'killed': return title ? t('{role} 已停止：{title}', said) : t('{role} 已停止', said);
+    case 'restart-interrupted': return title ? t('{role} 应用重启时中断：{title}', said) : t('{role} 应用重启时中断', said);
     // Agentrix lost the run (role-tools.cjs: an unknown run), and a run whose start was never confirmed never began.
     case 'lost': return title ? t('{role} 已失去联系：{title}', said) : t('{role} 已失去联系', said);
     case 'unconfirmed': return title ? t('{role} 没能开始：{title}', said) : t('{role} 没能开始', said);

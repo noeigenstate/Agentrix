@@ -259,12 +259,15 @@ test('a current receipt whose run has not ended is left to its helper, which reg
     await importLegacyProject(db, { teamDir });
     assert.equal(db.prepare('SELECT count(*) AS n FROM runs').get().n, 0);
     const { task_id: taskId } = writer.createRun({ run_id: id, title: 'Starting role', seat: 'reviewer', agent: 'codex', started_at: started });
+    writer.saveRunHandback({ run_id: id, task_id: taskId, calls: 1, answer: 'Handback before receipt', needsApproval: [{ action: 'Ship', reason: 'Ready' }] });
     assert.match(taskId, /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i);
     fs.writeFileSync(file, JSON.stringify({ ...receipt, settled: true, endedAt: started + 5,
-      ended: { type: 'dispatch.ended', id, at: started + 5, reason: 'exit', exitCode: 0 } }));
+      ended: { type: 'dispatch.ended', id, at: started + 5, reason: 'killed', stoppedBy: 'owner', detail: 'Last words', exitCode: 1 } }));
     await importLegacyProject(db, { teamDir });
-    const run = db.prepare('SELECT task_id, ended_at FROM runs WHERE id=?').get(id);
+    const run = db.prepare('SELECT * FROM runs WHERE id=?').get(id);
     assert.deepEqual([run.task_id, run.ended_at], [taskId, started + 5]);
+    assert.deepEqual([run.answer_text, run.stopped_by, run.end_detail, JSON.parse(run.needs_approval_json)],
+      ['Handback before receipt', 'owner', 'Last words', [{ action: 'Ship', reason: 'Ready' }]]);
     assert.equal(db.prepare("SELECT count(*) AS n FROM tasks WHERE id LIKE 'legacy:%'").get().n, 0);
   } finally { db.close(); }
 });

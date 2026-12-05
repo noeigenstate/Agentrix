@@ -95,7 +95,8 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
     if (kind === 'role-ask' && to?.runId && to.runId !== from.runId) {
       if ((await load(room, { key: `talk:${id}` })).length) return false;
       const mention = detectOwnerMention(text);
-      const entry = { ...entryFor(room, `talk:${id}`, at, from, { kind: 'role-talk', askId: id, from, to, question: text, answer: null }),
+      const entry = { ...entryFor(room, `talk:${id}`, at, from, { kind: 'role-talk', askId: id, from, to, question: text, answer: null,
+        ...(event.woke === true && { woke: true }) }),
         ...(mention && { mentionsOwner: true }) };
       if (!await put(room, entry, event)) throw new Error('角色发言暂时无法保存。');
       said(room, { id, at, from, to, text });

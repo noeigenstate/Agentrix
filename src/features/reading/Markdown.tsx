@@ -9,6 +9,8 @@ import { PathText } from './PathText';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 import './owner-ask.css';
 
+// How a path in the words is shown: as written, or by its file's short name.
+type PathNames = 'full' | 'short';
 const purifier = createDOMPurify(window);
 let mathPurifier: typeof purifier | undefined;
 // A Markdown block the agent shows (a file's content, a draft) is laid out like the answer around it, its source a
@@ -34,7 +36,7 @@ export function sanitizeReadingHtml(parsed: string) {
   return mathPurifier.sanitize(parsed, options);
 }
 
-function finish(parsed: string, nested = false): string {
+function finish(parsed: string, nested = false, paths: PathNames = 'full'): string {
   const html = sanitizeReadingHtml(parsed);
   const root = document.createElement('div'); root.innerHTML = html;
   for (const box of root.querySelectorAll('input')) { box.type = 'checkbox'; box.disabled = true; }
@@ -55,7 +57,7 @@ function finish(parsed: string, nested = false): string {
     bar.insertBefore(toggle, bar.querySelector('[data-copy-code]'));
     frame.classList.add('is-document'); frame.insertBefore(doc, pre);
   }
-  markReadingPaths(root);
+  markReadingPaths(root, paths === 'short');
   return root.innerHTML;
 }
 
@@ -78,21 +80,25 @@ export function usePaced(text: string, growing: boolean) {
 // ownerAsk: main marked the message as calling the owner (mentionsOwner); its paragraph that opens with the owner's @ is set apart, the @ drawn as
 // the members' @ is in a message, and the rest of the message reads as before. growing: an answer still being written, laid out at usePaced's pace.
 // The parts stay in one box: handed to a row as siblings, they became its columns, the owner's paragraph took the width and the others were
-// laid out zero wide, a tall blank their paint containment clipped to nothing.
-export function Markdown({ text: whole, softBreaks = false, ownerAsk = false, growing = false }: { text: string; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean }) {
+// laid out zero wide, a tall blank their paint containment clipped to nothing. paths: 'short' shows each path in the words by its file's name, the
+// full path on hover and kept for the modifier click (a role's report in the room); the words themselves are unchanged.
+export function Markdown({ text: whole, softBreaks = false, ownerAsk = false, growing = false, paths = 'full' }: {
+  text: string; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean; paths?: PathNames;
+}) {
   const text = usePaced(whole, growing);
   const parts = useMemo(() => ownerAsk ? ownerAskParts(text) : null, [text, ownerAsk]);
-  if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} />;
+  if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} paths={paths} />;
   return <div className="reading-owner-parts">{parts.filter(part => part.token || part.text.trim()).map((part, index) => part.token
-    ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span><MarkdownText text={part.text} softBreaks={softBreaks} /></div>
-    : <MarkdownText key={index} text={part.text} softBreaks={softBreaks} />)}</div>;
+    ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span><MarkdownText text={part.text} softBreaks={softBreaks} paths={paths} /></div>
+    : <MarkdownText key={index} text={part.text} softBreaks={softBreaks} paths={paths} />)}</div>;
 }
 
-function MarkdownText({ text, softBreaks }: { text: string; softBreaks: boolean }) {
+function MarkdownText({ text, softBreaks, paths }: { text: string; softBreaks: boolean; paths: PathNames }) {
   const language = currentLanguage(), short = text.length <= QUICK;
-  const quick = useMemo(() => short ? safely(() => finish(readingMarked.parse(text, { breaks: !softBreaks }) as string)) : undefined, [text, language, short, softBreaks]);
+  const quick = useMemo(() => short ? safely(() => finish(readingMarked.parse(text, { breaks: !softBreaks }) as string, false, paths)) : undefined,
+    [text, language, short, softBreaks, paths]);
   const long = useLongMarkdown(text, short, softBreaks);
-  const html = useMemo(() => short ? quick : long == null ? null : safely(() => finish(long)), [short, quick, long, language]);
+  const html = useMemo(() => short ? quick : long == null ? null : safely(() => finish(long, false, paths)), [short, quick, long, language, paths]);
   if (html == null) return <p className="reading-plain"><PathText text={text} /></p>;
   return <div className="reading-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
 }

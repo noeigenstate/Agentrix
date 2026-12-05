@@ -1,4 +1,6 @@
 const fs = require('node:fs');
+const { createHmac } = require('node:crypto');
+const { tmpdir } = require('node:os');
 const { OversizedLine } = require('./oversized-record.cjs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -227,5 +229,20 @@ function isOwnedDirectory(stat, uid, forbiddenMode) {
   return stat.isDirectory() && (uid === undefined || stat.uid === uid) && !(stat.mode & forbiddenMode);
 }
 
-module.exports = { SessionFiles, records, rolloutFiles, sessionMeta, nativeWatchPath, containedFile, sessionHeader, findRolloutSession,
+function standaloneReceiptDirectory(cwd, { create = false, files = fs, temporary = tmpdir(), platform = process.platform, uid = process.getuid?.() } = {}) {
+  const key = createHmac('sha256', 'agentrix-detached-directory').update(files.realpathSync(cwd)).digest('hex');
+  const root = files.realpathSync(temporary), owner = uid ?? files.statSync(root).uid;
+  const names = [platform === 'win32' ? 'agentrix-dispatch' : `agentrix-dispatch-${owner}`, key, 'detached'];
+  let folder = root;
+  for (const name of names) {
+    folder = path.join(folder, name);
+    if (create) { try { files.mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; } }
+    const stat = files.lstatSync(folder, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (!isOwnedDirectory(stat, owner, platform === 'win32' ? 0 : 0o077)) throw new Error('Unsafe standalone receipt directory');
+  }
+  return path.join(root, ...names);
+}
+
+module.exports = { standaloneReceiptDirectory, SessionFiles, records, rolloutFiles, sessionMeta, nativeWatchPath, containedFile, sessionHeader, findRolloutSession,
   physicalDirectory, sameDirectory, expandShortPath, isOwnedDirectory };

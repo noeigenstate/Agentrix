@@ -164,6 +164,10 @@
     "id": "electron/app/room-host.cjs:6377cba675defdb3d6484b02"
   },
   {
+    "text": "launch(room, role, { peerAsk, text, readOnly: true, previous: null })",
+    "id": "electron/app/room-peers.cjs:fff5e22e46ff34dfe6a8c3af"
+  },
+  {
     "text": "launch(room, role, request)",
     "id": "electron/app/room-send.cjs:daeda9534ce82231f08a478c"
   },

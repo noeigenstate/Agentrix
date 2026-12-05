@@ -338,6 +338,9 @@ test('a role’s state reads as it is: still starting, unconfirmed, already fini
   assert.deepEqual(lines({ ...step('stop_role', { id: 'r1' }), unconfirmed: true }, runs), ['让 产品 停止：整理需求'], 'an unconfirmed stop is only asked for');
   const ended = reason => lines(step('wait_roles', {}, [{ id: 'r1', seat: 'product', title: '整理需求', state: 'ended', reason, startSeconds: 1 }]), runs);
   assert.deepEqual([ended('lost'), ended('unconfirmed')], [['产品 已失去联系：整理需求'], ['产品 没能开始：整理需求']]);
+  assert.deepEqual(ended('restart-interrupted'), ['产品 应用重启时中断：整理需求']);
+  const interrupted = { id: 'r2', seat: 'qa', state: 'ended', reason: 'restart-interrupted' };
+  assert.deepEqual(lines(step('stop_role', { id: 'r2' }, interrupted)), ['测试 应用重启时中断']);
 });
 
 test('two runs of one seat keep their own tasks, waiting or answered', () => {

@@ -18,7 +18,7 @@ const { createRoleArtifacts, createRoleResultTools, sweepRoleArtifacts, RETENTIO
 const { TokenRates } = require('../electron/features/agents/token-rate.cjs');
 const { dispatchDirectory, validDispatch, readEnvelope, WIRE_FIELDS } = require('../electron/features/agents/dispatch-events.cjs');
 const { createEventServer } = require('../electron/events.cjs');
-const { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION } = require('../integration/dispatch.cjs');
+const { PLAIN_REPLIES, ROLE_ANSWER_RULE, REPORT_RULES_SECTION, HANDING_BACK_SECTION } = require('../integration/dispatch.cjs');
 
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
@@ -125,6 +125,13 @@ test('an unavailable structured role result renders its final-text fallback', ()
   assert.equal(renderDispatchLine(event), '[dispatch] role result unavailable fixture (EACCES); using final-text');
 });
 
+async function savedFrames(bootstrap, runId) {
+  const root = dispatchDirectory(bootstrap), id = runId ?? (await fs.readdir(root))[0];
+  const folder = path.join(root, id);
+  const names = (await fs.readdir(folder)).filter(name => /^\d+\.json$/.test(name)).sort((a, b) => parseInt(a) - parseInt(b));
+  return Promise.all(names.map(async name => JSON.parse(await fs.readFile(path.join(folder, name), 'utf8'))));
+}
+
 test('a dispatched CLI inherits shim depth and signed identity while its declaration keeps intercepted', async t => {
   const syncFs = require('node:fs');
   const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
@@ -133,12 +140,11 @@ test('a dispatched CLI inherits shim depth and signed identity while its declara
   const brief = path.join(folder, 'brief.md'), out = path.join(folder, 'answer.md'), bootstrap = path.join(folder, 'bootstrap.json');
   syncFs.writeFileSync(brief, 'A synthetic worker brief');
   syncFs.writeFileSync(bootstrap, JSON.stringify({ pipeName: 'not-connected', projectId: 'synthetic-terminal', sessionKey: 'synthetic-admission-key' }));
-  const events = []; let launchedEnv;
+  let launchedEnv;
   const loaded = loadWithStubs(helper, (name, local) => {
     name = name.replaceAll('\\', '/');
     if (name.endsWith('features/claude-runtime/locator.cjs')) return { createLocator: () => ({ locate: async () => ({ terminal: { file: 'synthetic-resolved-claude' } }) }) };
     if (name.endsWith('features/team/team.cjs')) return { ...local(name), projectTeam: () => null };
-    if (name.endsWith('dispatch-outbox.cjs')) return { DispatchOutbox: class { append(event) { events.push(event); } } };
     return local(name);
   });
   let reports = '';
@@ -157,6 +163,7 @@ test('a dispatched CLI inherits shim depth and signed identity while its declara
     },
   });
   assert.equal(code, 0, reports);
+  const events = await savedFrames(bootstrap);
   const declaration = events.find(event => event.type === 'dispatch-declared');
   assert.equal(declaration.source, 'intercepted');
   const start = events.find(event => event.type === 'dispatch-start');
@@ -206,8 +213,9 @@ async function fixture(t, lines = codex, { agent = 'codex', role = '执行', dec
     execFileSync('git', ['worktree', 'add', '-qb', 'worker', directory], { cwd: main, stdio: 'ignore', windowsHide: true });
   } else if (setup) await setup(directory);
   // A Codex worker's account reports have their own tests (dispatch-codex-usage); these follow a call's start, routing and end.
-  const events = [], visibility = [];
+  const events = [], visibility = [], started = Promise.withResolvers();
   const receive = (event, receivedAt = Date.now()) => {
+    if (event.type === 'dispatch-start') started.resolve(event);
     if (['dispatch-declared', 'dispatch-notice'].includes(event.type)) visibility.push({ ...event, receivedAt });
     else if (event.type !== 'dispatch-account') events.push({ ...event, receivedAt });
   };
@@ -265,7 +273,8 @@ run(process.argv.slice(2), {startTimeout:${timeout},
     server.close(); await fs.rm(root, { recursive: true, force: true }); if (release) await fs.rm(release, { force: true });
     await fs.rm(profile, { recursive: true, force: true });
   });
-  return { child, finished, events, visibility, directory, out, capture, args, stdout: () => stdout, releaseOn };
+  const waitForStart = () => Promise.race([started.promise, finished.then(result => { throw new Error('Worker exited before start: ' + result.stdout); })]);
+  return { child, finished, events, visibility, directory, out, capture, args, stdout: () => stdout, releaseOn, waitForStart };
 }
 
 async function until(predicate, timeout = 5000) {
@@ -1107,7 +1116,7 @@ test('exit or timeout emits the unconfirmed pair before still-open stdout closes
 
 for (const signal of ['SIGINT', 'SIGTERM']) test(`${signal} forwards to the worker and dispatch-end reports killed`, async t => {
   const f = await fixture(t, codex.slice(0, 5), { hold: 20000 });
-  await until(() => f.events.some(event => event.type === 'dispatch-start'));
+  await f.waitForStart();
   const { pid } = JSON.parse(await fs.readFile(f.capture, 'utf8'));
   f.child.send(signal);
   const result = await f.finished;
@@ -1368,7 +1377,7 @@ test('the worker reads the ledger, the boundaries of the modules it may change, 
   const finishRoleTool = createRoleResultTools({ folder: directory, runId: randomUUID() }).list()[0];
   assert.equal(finishRoleTool.name, 'finish_role');
   assert.match(finishRoleTool.description, /progress, delegation, interface\/data changes, or decisions; omit filler, process logs, and irrelevant details/);
-  assert.match(finishRoleTool.inputSchema.properties.answer.description, /progress-relevant facts only; skip background recaps, process logs, and unchanged-item filler/);
+  assert.equal(finishRoleTool.inputSchema.properties.answer.description, ROLE_ANSWER_RULE.en);
   assert.match(finishRoleTool.inputSchema.properties.findings.description, /Essential handoff details only.*omit trivial or unchanged notes/);
   assert.match(text, /# Task\n\nDo the task\.$/);
   assert.match(briefOf({ cwd: directory, allow: [] }, Buffer.from('plain')).toString(), /# Plain replies[\s\S]*# Task\n\nplain$/);
@@ -1602,12 +1611,11 @@ test('observed-routing broker worker reports configured model without verifying 
     controlCapability: 'synthetic-cap', projectId: 'synthetic-project', sessionKey: 'synthetic-key' }));
 
   const runCase = async effective => {
-    const signed = [], stream = [];
+    const stream = [];
     let stdout = '';
     const loaded = loadWithStubs(helper, (name, local) => {
       name = name.replaceAll('\\', '/');
       if (name.endsWith('features/team/team.cjs')) return { ...local(name), projectTeam: () => null };
-      if (name.endsWith('dispatch-outbox.cjs')) return { DispatchOutbox: class { append(event) { signed.push(event); } } };
       if (name.endsWith('features/agents/dispatch-control.cjs')) {
         return { connectDispatchControl: async ({ onEvent }) => ({
           close() {},
@@ -1633,6 +1641,7 @@ test('observed-routing broker worker reports configured model without verifying 
       onEvent: event => stream.push(event),
       stdout: { write: chunk => { stdout += chunk; } },
     });
+    const signed = await savedFrames(bootstrap, stream.find(event => event.type === 'dispatch.started')?.id);
     return { code, signed, stream, stdout };
   };
 
@@ -1667,8 +1676,7 @@ test('stop control reason records stoppedBy on dispatch-end and dispatch.ended w
       hold: 20000, extra: ['--events', 'jsonl'],
       setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES }),
     });
-    await until(() => f.events.some(event => event.type === 'dispatch-start'));
-    const runId = f.events.find(event => event.type === 'dispatch-start').id;
+    const { id: runId } = await f.waitForStart();
     const team = projectTeam(f.directory);
     await team.queueControl(runId, { id: randomUUID(), type: 'stop', at: Date.now(), reason, noResume: true });
     const result = await f.finished;

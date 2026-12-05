@@ -7,7 +7,8 @@ export { AgentMark, TimelineStep } from './Timeline';
 export { FileCards } from './FileCards';
 export { replyFiles } from './reply-files';
 export { Markdown } from './Markdown';
-export { DeliveryNotes, missedWords, PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type DeliveryNote, type MessageEntry } from './PendingPromptEntries';
+export { DeliveryNotes, missedWords, PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type DeliveryNote, type MessageEntry,
+  type SentActions } from './PendingPromptEntries';
 export { pastedPicture } from './image-input';
 export { OwnerDecisionLine, ResultActions, ResultChecks, ResultStatus, WorkingLine } from './ResultCard';
 export { ReplyQuote, ResultLead } from './ReplyQuote';
@@ -22,4 +23,5 @@ export { isCommandDraft, useCommandPalette } from './useCommandPalette';
 export { commandList, composerAria } from './CommandList';
 export { useMentions } from './useMentions';
 export { MentionPalette, MentionTargets } from './MentionPalette';
-export { leadMarked, roomSent, sendToRoom, watchRoomSent, type MentionTarget, type RoomSent } from './room-mentions.ts';
+export { canWithdraw, deliveryNote, leadMarked, roomSent, sendToRoom, watchRoomSent, withdrawFromRoom, withReceipts, type MentionTarget,
+  type RoomSent } from './room-mentions.ts';

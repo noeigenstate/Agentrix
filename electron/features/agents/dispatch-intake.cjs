@@ -1,4 +1,4 @@
-const { acceptDispatch, dispatchDirectory, roomMessageOf } = require('./dispatch-events.cjs');
+const { acceptDispatch, dispatchDirectory, dispatchKeyId, roomMessageOf } = require('./dispatch-events.cjs');
 const { DispatchInbox } = require('./dispatch-inbox.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { runLiveness } = require('../team/run-liveness.cjs');
@@ -108,19 +108,23 @@ function createDispatchIntake(deps) {
         refused: value => deps.dispatchRefused?.(value) });
       inboxes.set(s.terminalId, entry);
     } else if (entry.key !== s.sessionKey) {
+      entry.delivery?.dispose();
+      delete entry.delivery;
+      delete entry.deliveryKey;
       entry.key = s.sessionKey; void entry.inbox.rotate(s.sessionKey);
     }
     entry.session = s; entry.project = project;
     const calls = deps.callsOf?.(s, project);
     if (calls) {
-      calls.dispatchReplay = () => entry.inbox.sweep();
+      calls.dispatchReplay = () => Promise.all([entry.inbox.sweep(), entry.delivery?.sweep()]);
       calls.dispatchEnded = () => deps.replayCompletion?.(entry.project, deps.sessions.get(s.terminalId));
     }
     return entry.inbox;
   }
   function disposeDispatchInbox(terminalId) {
     const entries = terminalId === undefined ? [...inboxes.values()] : [inboxes.get(terminalId)].filter(Boolean);
-    for (const { inbox } of entries) {
+    for (const { inbox, delivery } of entries) {
+      delivery?.dispose();
       inbox.dispose();
       if (!inbox.directory) continue;
       try {
@@ -133,11 +137,34 @@ function createDispatchIntake(deps) {
     if (terminalId === undefined) inboxes.clear(); else inboxes.delete(terminalId);
   }
 
+  function bindRoleDelivery(s, project, thread) {
+    if (!project || project.kind === 'ssh' || !s.bootstrapFile || !thread) return;
+    let entry = inboxes.get(s.terminalId);
+    if (entry?.delivery && entry.thread === thread && entry.deliverySession === s.sessionKey) return;
+    bindDispatchInbox(s, project);
+    entry = inboxes.get(s.terminalId);
+    const channel = deps.bindRoleConversation?.(s.bootstrapFile, s.agent, thread, s.inheritedRoleDelivery);
+    if (!channel) return;
+    delete s.inheritedRoleDelivery;
+    s.roleDeliveryId = channel.id;
+    entry.delivery?.dispose();
+    entry.thread = thread;
+    entry.deliverySession = s.sessionKey;
+    entry.deliveryKey = dispatchKeyId(channel.key);
+    entry.delivery = new DispatchInbox({ directory: path.join(channel.root, 'events'), projectId: s.terminalId,
+      sessionKey: channel.key, recover: true,
+      received: id => deps.hasRoleNotice?.(s.terminalId, { id, kind: 'finished' }),
+      apply: (event, key) => applyDispatchEvent(entry.session, entry.project, { ...event, sessionKey: key }, key),
+      refused: value => deps.dispatchRefused?.(value) });
+    void entry.delivery.sweep();
+  }
+
   // True when the event is a dispatch event, which ends its handling, whether or not the gate accepted it.
   function acceptDispatchEvent(s, project, event, acknowledge) {
     if (event.type !== 'dispatch-account' && !DISPATCH_EVENTS.includes(event.type)) return false;
     if (event.version === 1) {
-      const inbox = bindDispatchInbox(s, project);
+      const standard = bindDispatchInbox(s, project), entry = inboxes.get(s.terminalId);
+      const inbox = entry.deliveryKey === event.keyId ? entry.delivery : standard;
       void inbox.accept(event, acknowledge).then(result => {
         if (result.accepted) return inbox.sweep(event.id);
       }).catch(() => inbox.refuse(event, 'dispatch.outbox_unreadable'));
@@ -233,7 +260,7 @@ function createDispatchIntake(deps) {
     const calls = s.calls || AgentCalls.forTerminal(sessions, id, () => {
       const current = () => sessions.get(id);
       return new AgentCalls({ terminalId: id, changed: () => scheduleState(), finished: s.recordRun, local: project.kind !== 'ssh', facts: deps.runFacts,
-        readDispatchReceipt: call => deps.readRoleReceipt?.(call.cwd, call.key),
+        readDispatchReceipt: (call, alive) => deps.readRoleReceipt?.(call.cwd, call.key, alive === false ? current()?.bootstrapFile : undefined),
         awaitingChanged: call => {
           const session = current(), active = session?.switchPreviousHost || session;
           if (!active) return;
@@ -259,6 +286,11 @@ function createDispatchIntake(deps) {
           if (end?.agent) {
             const { reason, exitCode, stoppedBy, detail } = end;
             event = { ...event, reason, exitCode, stoppedBy, detail, endedAt: receipt.endedAt ?? end.at };
+          }
+          else {
+            const stored = await deps.readLeadHandback?.(current(), project, event.id);
+            if (stored?.state === 'ended') event = { ...event, reason: stored.reason, exitCode: stored.exitCode,
+              detail: stored.detail, stoppedBy: stored.stoppedBy, endedAt: Date.parse(stored.endedAt) };
           }
           const session = current(), active = session?.switchPreviousHost || session;
           if (!active || active.calls !== calls) return calls.dispatch(event);
@@ -303,7 +335,8 @@ function createDispatchIntake(deps) {
     throw new Error('这次运行已变化，请重新打开。');
   }
 
-  return { acceptDispatchEvent, dispatchReading, clearDispatchAccount, bindDispatchInbox, disposeDispatchInbox,
+  function settleRoleDelivery(terminalId, id) { return inboxes.get(terminalId)?.delivery?.sweep(id); }
+  return { acceptDispatchEvent, dispatchReading, clearDispatchAccount, bindDispatchInbox, bindRoleDelivery, disposeDispatchInbox, settleRoleDelivery,
     callsOf, dispatchedOnly, resolveIntervention, waitStuckRole };
 
 }

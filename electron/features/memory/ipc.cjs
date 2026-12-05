@@ -6,12 +6,13 @@ const { createHash, randomUUID } = require('node:crypto');
 const { stat } = require('node:fs/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
 const { retryFileOperation } = require('../../file-retry.cjs');
-const { runLiveness } = require('../team/run-liveness.cjs');
+const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
+const { standaloneReceiptDirectory } = require('../../session-files.cjs');
 const { syncNewCommits, syncGitHubCi } = require('./git-ci-sync.cjs');
 const { extractOwnerBatch, extractRoleBatch, pendingExtractionStats } = require('./extract.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
 // Reads that open the database read-only for one request, beside the writer's connection.
-const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view']);
+const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view', 'lead-role-result']);
 
 const QUIT_LIMIT = 1500;
 const CONTROL_WRITE_LIMIT = 1500;
@@ -27,6 +28,7 @@ const EXTRACT_LLM_TIMEOUT_MS = 120_000;
 const CATCHUP_TIMEOUT_MS = 8_000;
 // The end reason of a run whose helper was found gone while its row was still open.
 const ORPHAN_END_REASON = 'no_living_worker';
+const RESTART_END_REASON = 'restart-interrupted';
 const REBUILD_DELAYS = [60_000, 300_000, 1_800_000];
 const waitingWrites = new Set(['accept', 'git', 'ci']);
 const corruptWarning = '项目记录库已损坏。Agentrix 会尝试从备份恢复，请保留现有的记录和备份文件。';
@@ -533,7 +535,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
   function placeOf(dbPath) {
     const entry = active.get(dbPath);
     if (!entry) return null;
-    return { remote: Boolean(entry.scope.remote), teamDir: entry.scope.remote ? null : entry.location.teamDir ?? null, spoolDir: entry.spoolDir };
+    return { remote: Boolean(entry.scope.remote), cwd: entry.scope.cwd, teamDir: entry.scope.remote ? null : entry.location.teamDir ?? null, spoolDir: entry.spoolDir };
   }
   return { open, replay, recoverHandbacks, sweep, needsRetry, placeOf };
 }
@@ -818,12 +820,31 @@ function liveBoardRuns(teamDir, isAlive) {
 }
 
 // Ends each run at the time it was found, through the writer like any other end, so every reader sees it closed.
-function closeOrphanRuns(db, spoolDir, rows, now, createMemoryWriter) {
+function closeOrphanRuns(db, place, rows, now, createMemoryWriter, restartBefore) {
+  const { spoolDir, teamDir } = place;
   const writer = createMemoryWriter(db, { spoolDir });
   let closed = 0;
-  for (const { id } of rows) {
+  for (const { id, started_at, cwd } of rows) {
     try {
-      writer.finalizeRun({ run_id: id, end_reason: ORPHAN_END_REASON, ended_at: now, note: 'The run was found without a living worker.' });
+      if (!/^[\w.-]{1,160}$/.test(id)) continue;
+      const directory = teamDir ? path.join(teamDir, 'detached') : standaloneReceiptDirectory(place.cwd);
+      if (!teamDir && cwd && path.relative(place.cwd, cwd)) continue;
+      const receiptFile = path.join(directory, id + '.json');
+      const stat = fs.lstatSync(receiptFile, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.size > 1024 * 1024)) continue;
+      const receipt = stat && JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
+      if (receipt && receipt.id !== id) continue;
+      if (receipt?.ended || receipt?.settled) {
+        if (!teamDir && receipt.ended?.id === id && receipt.ended.type === 'dispatch.ended' && Number.isSafeInteger(receipt.ended.at)) {
+          const end = receipt.ended;
+          writer.finalizeRun({ run_id: id, ended_at: end.at, end_reason: end.reason, exit_code: end.exitCode,
+            end_detail: typeof end.detail === 'string' ? end.detail : null, stopped_by: ['lead', 'owner'].includes(end.stoppedBy) ? end.stoppedBy : null });
+          closed++;
+        }
+        continue;
+      }
+      const reason = started_at != null && started_at <= restartBefore ? RESTART_END_REASON : ORPHAN_END_REASON;
+      writer.finalizeRun({ run_id: id, end_reason: reason, ended_at: now, note: 'The run was found without a living worker.' });
       closed++;
     } catch (error) { console.warn(`Memory left a run without a living worker open (${id}): ${error?.code ?? error?.message ?? error}`); }
   }
@@ -832,14 +853,14 @@ function closeOrphanRuns(db, spoolDir, rows, now, createMemoryWriter) {
 
 // Whether a role really runs in this project. An open run row counts only while its helper is alive. Rows whose helper
 // is gone are closed when found, unless the durable queue still holds writes that may carry their real end.
-// Without a board to ask (SSH, no Git team folder) every open row still counts.
-function roleRunLive(db, place, now, { storage, createMemoryWriter, isAlive }) {
-  const open = db.prepare('SELECT id FROM runs WHERE ended_at IS NULL').all();
+// Standalone projects use the helper PID recorded on launch. An unknown probe leaves the run open.
+function roleRunLive(db, place, now, { storage, createMemoryWriter, isAlive = processAlive }, restartBefore = -1) {
+  const open = db.prepare('SELECT id,started_at,cwd,helper_pid FROM runs WHERE ended_at IS NULL').all();
   if (!open.length) return false;
-  const live = place && !place.remote ? liveBoardRuns(place.teamDir, isAlive) : null;
-  if (!live) return true;
-  const orphans = open.filter(row => !live.has(row.id));
-  if (orphans.length && !storage.hasQueuedWrites(place.spoolDir)) closeOrphanRuns(db, place.spoolDir, orphans, now, createMemoryWriter);
+  if (!place || place.remote) return true;
+  const live = liveBoardRuns(place.teamDir, isAlive);
+  const orphans = open.filter(row => !live?.has(row.id) && (row.helper_pid ? isAlive(row.helper_pid) === false : live != null));
+  if (orphans.length && !storage.hasQueuedWrites(place.spoolDir)) closeOrphanRuns(db, place, orphans, now, createMemoryWriter, restartBefore);
   return orphans.length < open.length;
 }
 
@@ -1200,7 +1221,10 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     }
     if (op !== 'control-fact') recoverHandbacks(opened);
     // Opening a project closes the runs whose helper is gone, so start-up and every reader see them ended.
-    if (fresh && db.available && !db.readOnly) { try { roleRunning(db.dbPath, db); } catch {} }
+    if (fresh && db.available && !db.readOnly) {
+      const now = Date.now();
+      try { roleRunLive(db, placeOf(db.dbPath), now, liveDeps, now - process.uptime() * 1000); } catch {}
+    }
     const legacy = db.available && (opening || readRun) ? imports.refresh(db, scope, location, opening) : null;
     if (op === 'write') {
       const result = writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data);
@@ -1280,6 +1304,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
         if (!location) return unavailable(op);
         const db = storage.openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
         try {
+          if (op === 'lead-role-result') return db.available && !scope.remote ? createMemoryReader(db).leadRoleResult(data) : null;
           if (op === 'run-view') return { available: db.available, view: db.available ? require('./query.cjs').runView(db, data?.runId) : null };
           if (db.reason === 'memory_db_missing') return { available: true, rows: [], matches: [] };
           if (!db.available) return unavailable(op);

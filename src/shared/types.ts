@@ -63,7 +63,7 @@ export type AgentCall = {
   brief?: boolean; log?: boolean;
   // A dispatched worker that ended badly or never confirmed (skills/agent-dispatch): shown in words instead of a plain state.
   // no-result: a clean exit without the role's handback; detail is then its last words. stoppedBy: who stopped a killed run.
-  failure?: { reason: 'no-result' | 'unconfirmed' | 'capacity' | 'killed' | 'error' | 'scope' | 'permission'; exitCode: number | null;
+  failure?: { reason: 'no-result' | 'unconfirmed' | 'capacity' | 'killed' | 'error' | 'scope' | 'permission' | 'restart-interrupted'; exitCode: number | null;
     // scope: files the worker changed outside the paths it was allowed (skills/agent-dispatch, --allow).
     files?: string[]; refusal?: string; detail?: string; stoppedBy?: 'lead' | 'owner' } | null;
   declared?: { model: string; effort: string | null; fast: FastMode | null }; }[] };

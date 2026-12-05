@@ -6,6 +6,35 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 
+test('a restarted local inbox reclaims the registered helper and delivers its following end exactly once', async t => {
+  const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
+  const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-reclaim-')), id = randomUUID(), delivered = [];
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const channel = { directory, projectId: 'pane', sessionKey: randomUUID(), recover: true };
+  const helper = new DispatchOutbox({ ...channel, id }), first = new DispatchInbox({ ...channel, apply() {} });
+  helper.append({ type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', role: '执行', title: 'Task',
+    cwd: directory, worktree: directory, requested: { model: 'opus', effort: 'high', fast: false }, source: 'dispatch', at: Date.now() });
+  await first.sweep();
+  first.dispose();
+  let received = false;
+  const second = new DispatchInbox({ ...channel, received: () => received, apply: frame => delivered.push(frame.type) });
+  t.after(() => second.dispose());
+  await second.sweep();
+  assert.deepEqual(delivered, ['dispatch-declared']);
+  const end = helper.append({ type: 'dispatch-end', id, model: 'opus', effort: 'high', fast: false, reason: 'exit', exitCode: 0,
+    endedAt: Date.now(), outputTokens: null, activeMs: null });
+  await second.accept(end);
+  received = true;
+  await second.sweep();
+  assert.deepEqual(delivered, ['dispatch-declared', 'dispatch-end']);
+  second.dispose();
+  const third = new DispatchInbox({ ...channel, apply: assert.fail });
+  t.after(() => third.dispose());
+  await third.sweep();
+  assert.equal((await third.accept(end)).seq, end.seq);
+});
+
 test('a targeted sweep replays only its run and leaves other runs for the periodic sweep', async t => {
   const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
   const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');

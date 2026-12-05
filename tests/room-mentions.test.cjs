@@ -5,8 +5,8 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const tokens = require('../src/features/reading/mention-tokens.ts');
-const { leadingMark, leadMarked, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, splitTargets,
-  withoutMention } = require('../src/features/reading/room-mentions.ts');
+const { canWithdraw, leadingMark, leadMarked, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, splitTargets,
+  withdrawFromRoom, withoutMention, withReceipts } = require('../src/features/reading/room-mentions.ts');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
 const { findFiles } = require('../electron/project-files.cjs');
 
@@ -280,16 +280,16 @@ test('a message to members is a bubble at once, takes main’s receipt per membe
   assert.deepEqual(roomSent('room-t').map(message => [message.state, message.to, message.text]), [['sending', ['后端', '前端'], 'check this']]);
   answer({ ok: true, value: { messageId: 'm1', deliveries: [{ target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' },
     { target: { seat: 'frontend' }, runId: null, status: 'failed', reason: '会话无法恢复' }] } });
-  assert.deepEqual(await going, { delivered: true, error: null, missed: [] });
+  assert.deepEqual(await going, { delivered: true, waiting: false, error: null, missed: [] });
   assert.equal(roomSent('room-t')[0].messageId, 'm1', 'main’s id, so its own record of the message can take the bubble’s place');
-  assert.deepEqual(roomSent('room-t')[0].deliveries, [{ name: '后端', status: 'delivered' }, { name: '前端', status: 'failed', reason: '会话无法恢复' }]);
+  assert.deepEqual(roomSent('room-t')[0].deliveries, [{ name: '后端', seat: 'backend', status: 'delivered' }, { name: '前端', seat: 'frontend', status: 'failed', reason: '会话无法恢复' }]);
 
   withMain({ send: async () => ({ ok: true, value: { messageId: 'm2', deliveries: [{ target: { seat: 'review' }, runId: null, status: 'failed', reason: 'not_running' }] } }) });
-  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'again', targets: [TEAM[3]] }), { delivered: false, error: null, missed: [] },
+  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'again', targets: [TEAM[3]] }), { delivered: false, waiting: false, error: null, missed: [] },
     'every member failed: the bubble stays with its reason and the words go back');
   assert.equal(roomSent('room-t').length, 2);
   withMain({ send: async () => { throw new Error('ipc closed'); } });
-  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'lost', targets: [TEAM[3]] }), { delivered: false, error: 'ipc closed', missed: [] });
+  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'lost', targets: [TEAM[3]] }), { delivered: false, waiting: false, error: 'ipc closed', missed: [] });
   assert.deepEqual(roomSent('room-t').map(message => message.text), ['check this', 'again'], 'a refused message leaves no bubble');
 });
 
@@ -301,7 +301,7 @@ test('a message the lead got as well adds no bubble of its own: main records it 
   const result = await sendToRoom({ projectId: 'p1', terminalId: 'room-lead', text: '目前还有遗留问题吗', targets: [TEAM[1], TEAM[4]], withLead: true });
   assert.deepEqual(sent, [['p1', 'room-lead', { text: '目前还有遗留问题吗', images: undefined, targets: [{ seat: 'backend' }, { seat: 'test' }], withLead: true }]]);
   assert.equal(roomSent('room-lead').length, before, 'the lead’s conversation holds the one message');
-  assert.deepEqual(result, { delivered: true, error: null, missed: [{ name: '测试', status: 'failed', reason: '会话无法恢复' }] }, 'the member it never reached, to be named');
+  assert.deepEqual(result, { delivered: true, waiting: false, error: null, missed: [{ name: '测试', seat: 'test', status: 'failed', reason: '会话无法恢复' }] }, 'the member it never reached, to be named');
 });
 
 test('the bubble says whom it went to and each receipt in the pending bubbles’ words, a member that never got it in the warning line', () => {
@@ -341,6 +341,82 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
   assert.deepEqual(inserts.map(insert => [insert.key, insert.at]), [['run-1', 2], ['b', 6], ['c', 7]]);
   assert.match(renderToStaticMarkup(inserts[1].node), /<span class="reading-room-mark">@后端<\/span>/);
   assert.deepEqual(withRoomSent(room, sent).map(insert => insert.key), ['run-1', 'a', 'b', 'c'], 'with no history above, every bubble stays');
+});
+
+test('a message kept for an offline member is waiting, not delivered: the words stay out of the box and the bubble keeps main’s reason and deadline', async () => {
+  withMain({ send: async () => ({ ok: true, value: { messageId: 'm-wait', deliveries: [
+    { target: { seat: 'review' }, runId: null, status: 'waiting', reason: '它的命令行没装', expiresAt: 1000 }] } }) });
+  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-wait', text: '上线后看下', targets: [TEAM[3]] }),
+    { delivered: false, waiting: true, error: null, missed: [] }, 'main keeps it: nothing goes back to the box and nothing is named as missed');
+  assert.deepEqual(roomSent('room-wait')[0].deliveries, [{ name: '审查', seat: 'review', status: 'waiting', reason: '它的命令行没装', expiresAt: 1000 }]);
+  withMain({ send: async () => ({ ok: true, value: { messageId: 'm-q', deliveries: [
+    { target: { seat: 'backend' }, runId: null, status: 'queued', blockedBy: { seat: 'frontend', name: '前端' }, accessNote: 'scope_required' }] } }) });
+  const queued = await sendToRoom({ projectId: 'p1', terminalId: 'room-wait', text: '改下接口', targets: [TEAM[1]] });
+  assert.deepEqual([queued.delivered, queued.waiting], [true, false], 'queued behind another role is taken');
+  assert.deepEqual(roomSent('room-wait')[1].deliveries, [{ name: '后端', seat: 'backend', status: 'queued', blockedBy: '前端', accessNote: 'scope_required' }]);
+});
+
+test('撤回 asks main to take back the message for that member and marks it withdrawn; main’s refusal comes back as its sentence', async () => {
+  const calls = [];
+  withMain({ send: async () => ({ ok: true, value: { messageId: 'm-back', deliveries: [
+    { target: { seat: 'review' }, runId: null, status: 'waiting', reason: '离线' }, { target: { seat: 'test' }, runId: null, status: 'waiting', reason: '离线' }] } }),
+    withdraw: async (...args) => { calls.push(args); return calls.length === 1 ? { ok: true, value: undefined } : { ok: false, error: '它已经上线并读到了' }; } });
+  assert.equal(canWithdraw(), true);
+  await sendToRoom({ projectId: 'p1', terminalId: 'room-back', text: '等你', targets: [TEAM[3], TEAM[4]] });
+  assert.equal(await withdrawFromRoom({ projectId: 'p1', terminalId: 'room-back', messageId: 'm-back', seat: 'review' }), null);
+  assert.deepEqual(calls, [['p1', 'room-back', 'm-back', { seat: 'review' }]]);
+  assert.deepEqual(roomSent('room-back')[0].deliveries.map(note => note.status), ['withdrawn', 'waiting'], 'only that member is taken back');
+  assert.equal(await withdrawFromRoom({ projectId: 'p1', terminalId: 'room-back', messageId: 'm-back', seat: 'test' }), '它已经上线并读到了');
+  assert.deepEqual(roomSent('room-back')[0].deliveries.map(note => note.status), ['withdrawn', 'waiting'], 'a refusal changes nothing');
+  withMain({ send: async () => ({ ok: false, error: 'x' }) });
+  assert.equal(canWithdraw(), false, 'a main without the call shows no 撤回');
+});
+
+test('a bubble takes the receipts main pushed later by its message id: waiting becomes started, queued starts; one main pushed nothing for keeps its own', () => {
+  const base = { at: 1, text: 'x', to: ['后端'], state: 'answered' };
+  const messages = [{ ...base, id: 'a', messageId: 'm1', deliveries: [{ name: '后端', seat: 'backend', status: 'waiting', reason: '离线' }] },
+    { ...base, id: 'b', messageId: 'm2', deliveries: [{ name: '后端', seat: 'backend', status: 'queued', blockedBy: '前端' }] }, { ...base, id: 'c', messageId: null, deliveries: [] }];
+  const fresh = withReceipts(messages, new Map([['m1', [{ name: '后端', seat: 'backend', status: 'started' }]]]));
+  assert.deepEqual(fresh.map(message => message.deliveries.map(note => note.status)), [['started'], ['queued'], []]);
+  assert.equal(fresh[1], messages[1], 'an untouched bubble is the same object, so it draws nothing again');
+  assert.equal(withReceipts(messages, new Map()), messages, 'with nothing pushed the list is the same');
+});
+
+test('the receipts say waiting for an offline member and queued behind a role in the quiet line, with 撤回 and 重新发送 only where the view gives them', () => {
+  const harness = hookHarness('src/features/reading/PendingPromptEntries.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
+    './Timeline': { TimelineStep: ({ children, who }) => React.createElement('section', { 'data-who': who }, children) },
+    './Markdown': { Markdown: ({ text }) => React.createElement('div', null, text) }, './UserAvatar': { UserAvatar: () => null },
+    './file-popup': { showPopup() {} }, './pasted-pictures': { withPictures: (text, images) => ({ text, images: images ?? [] }) },
+    './message-quote': require('../src/features/reading/message-quote.ts'),
+  });
+  const { DeliveryNotes } = harness.load('src/features/reading/PendingPromptEntries.tsx');
+  const html = props => renderToStaticMarkup(React.createElement(DeliveryNotes, props));
+  const waiting = { name: '后端', seat: 'backend', status: 'waiting', reason: '还没给它配模型' };
+  const alone = html({ deliveries: [waiting] });
+  assert.equal(alone, '<small role="status">等后端上线：还没给它配模型</small>', 'neutral, never the warning line, and no 撤回 without the view’s action');
+  assert.match(html({ deliveries: [{ ...waiting, reason: undefined }] }), /<small role="status">等后端上线<\/small>/);
+  const withdrawn = [];
+  const both = DeliveryNotes({ deliveries: [waiting, { name: '测试', seat: 'test', status: 'delivered' }], onWithdraw: delivery => withdrawn.push(delivery.seat) });
+  const bothHtml = renderToStaticMarkup(React.createElement(React.Fragment, null, both));
+  assert.match(bothHtml, /<small role="status">等后端上线：还没给它配模型；测试 已送达<\/small><div class="reading-receipt-actions"><button type="button" class="text-button">撤回给后端的留言<\/button><\/div>/,
+    'waiting names the member once, and with several the button says whose message it takes back');
+  assert.doesNotMatch(bothHtml, /reading-undelivered/);
+  both.props.children[1].props.children[0].props.onClick();
+  assert.deepEqual(withdrawn, ['backend']);
+  assert.match(html({ deliveries: [waiting], onWithdraw() {} }), /<button type="button" class="text-button">撤回<\/button>/);
+  assert.equal(html({ deliveries: [{ name: '后端', status: 'queued', blockedBy: '前端' }] }), '<small role="status">排队中：前端正在改文件</small>');
+  assert.equal(html({ deliveries: [{ name: '后端', status: 'queued' }] }), '<small role="status">已排队</small>', 'queued with nobody named is plain queued');
+  assert.equal(html({ deliveries: [{ name: '后端', status: 'started', accessNote: 'scope_required' }] }), '<small role="status">已启动 · 这次只读：没有给它指定可改的文件范围</small>');
+  assert.equal(html({ deliveries: [{ name: '后端', status: 'withdrawn' }] }), '<small role="status">已撤回</small>');
+  assert.match(html({ deliveries: [{ ...waiting, expiresAt: Date.UTC(2026, 0, 1, 10, 30) }] }), /^<small role="status">等后端上线：还没给它配模型 · 最晚等到 \d\d:\d\d<\/small>$/);
+  const resent = [], expired = { name: '后端', seat: 'backend', status: 'failed', reason: '等了一小时还没上线' };
+  const lost = DeliveryNotes({ deliveries: [expired], onResend: failed => resent.push(failed) });
+  assert.equal(renderToStaticMarkup(React.createElement(React.Fragment, null, lost)),
+    '<div class="reading-undelivered" role="alert"><small>未送达：等了一小时还没上线</small><button type="button" class="text-button">重新发送</button></div>');
+  lost.props.children[2].props.children[1].props.onClick();
+  assert.deepEqual(resent, [[expired]]);
+  assert.doesNotMatch(html({ deliveries: [expired] }), /重新发送/, 'a recorded message without the view’s action has no button');
 });
 
 test('the @ list shows the member list’s one mark at each member’s logo: waiting, stuck, working, offline with a clock and its reason, online', () => {

@@ -18,9 +18,11 @@ const imagePathKey = (file: string, remote = false) => remote || /^\/(?!\/)/.tes
 // The documents, pages, videos and images a group of steps wrote (or a reply named), as small cards under it: a
 // Markdown file laid out, a picture of an HTML page, a video that plays where it is, the image itself. Nothing is read
 // until a card scrolls into view; a click shows the file in a popup over the conversation, never on the project's page.
-// quiet: a file that cannot be shown leaves no card (a reply may name a picture that is not there).
-export function FileCards({ projectId, files, renderMarkdown, onError, quiet = false, excludeImages = [] }: {
+// quiet: a file that cannot be shown leaves no card (a reply may name a picture that is not there). compact: a picture as a small thumbnail and any
+// other file as one line of its short name, each opening the same popup (a role's report in the room).
+export function FileCards({ projectId, files, renderMarkdown, onError, quiet = false, excludeImages = [], compact = false }: {
   projectId: string; files: string[]; renderMarkdown: (text: string) => ReactNode; onError: (message: string) => void; quiet?: boolean; excludeImages?: string[];
+  compact?: boolean;
 }) {
   const [all, setAll] = useState(false);
   const scope = JSON.stringify([projectId, files, excludeImages]), current = useRef(scope); current.current = scope;
@@ -41,13 +43,15 @@ export function FileCards({ projectId, files, renderMarkdown, onError, quiet = f
     used.add(key); return true;
   });
   const shown = all ? unique : unique.slice(0, SHOWN);
-  return <div className="file-cards">
-    {shown.map(file => <FileCard key={file} projectId={projectId} file={file} renderMarkdown={renderMarkdown} onError={onError} quiet={quiet} onResolved={onResolved} />)}
+  return <div className={compact ? 'file-cards is-compact' : 'file-cards'}>
+    {shown.map(file => <FileCard key={file} projectId={projectId} file={file} renderMarkdown={renderMarkdown} onError={onError} quiet={quiet} onResolved={onResolved}
+      compact={compact} />)}
     {unique.length > SHOWN && !all && <button type="button" className="text-button file-cards-more" onClick={() => setAll(true)}>{t('还有 {count} 个文件', { count: unique.length - SHOWN })}</button>}
   </div>;
 }
 
-function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved }: { projectId: string; file: string; renderMarkdown: (text: string) => ReactNode; onError: (message: string) => void; quiet: boolean; onResolved: (file: string, card: Card) => void }) {
+function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved, compact }: { projectId: string; file: string; renderMarkdown: (text: string) => ReactNode;
+  onError: (message: string) => void; quiet: boolean; onResolved: (file: string, card: Card) => void; compact: boolean }) {
   const root = useRef<HTMLDivElement>(null), video = useRef<HTMLVideoElement>(null);
   // failed: why the card could not be made, shown again when it is clicked.
   const [card, setCard] = useState<Card | null>(null), [failed, setFailed] = useState<string | null>(null), [seen, setSeen] = useState(false);
@@ -89,14 +93,21 @@ function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved 
     } catch { onError(t('无法预览此文件。')); }
   };
   if (quiet && failed) return null;
+  const label = t('打开 {name}', { name }), nameButton = <button type="button" className="file-card-name" data-reading-path={file} title={`${file}\n${pathTooltip(file)}`}
+    onClick={open}><Icon size={13} />{name}</button>;
+  if (compact) return <div ref={root} className={`file-card is-${kind} ${kind === 'image' ? 'is-thumb' : 'is-link'}`}>
+    {kind === 'image' ? <button type="button" className="file-card-view" data-reading-path={file} title={`${label}\n${file}`} aria-label={label} onClick={open}>
+      {card?.kind === 'image' && card.picture ? <img src={card.picture} alt={name} /> : <span className="file-card-empty"><Icon size={20} weight="light" /></span>}
+    </button> : nameButton}
+  </div>;
   return <div ref={root} className={`file-card is-${kind}`}>
     {card?.kind === 'video'
       ? <video ref={video} src={card.url} preload="metadata" controls playsInline />
-      : <button type="button" className="file-card-view" data-reading-path={file} title={`${t('打开 {name}', { name })}\n${pathTooltip(file)}`} aria-label={t('打开 {name}', { name })} onClick={open}>
+      : <button type="button" className="file-card-view" data-reading-path={file} title={`${label}\n${pathTooltip(file)}`} aria-label={label} onClick={open}>
         {card?.kind === 'markdown' ? <div className="file-card-doc" aria-hidden="true">{renderMarkdown(card.excerpt)}</div>
           : (card?.kind === 'html' || card?.kind === 'image') && card.picture ? <img src={card.picture} alt={card.kind === 'image' ? name : ''} />
           : <span className="file-card-empty"><Icon size={26} weight="light" />{failed ? t('无法预览') : card ? t('没有可显示的画面') : null}</span>}
       </button>}
-    <button type="button" className="file-card-name" data-reading-path={file} title={`${file}\n${pathTooltip(file)}`} onClick={open}><Icon size={13} />{name}</button>
+    {nameButton}
   </div>;
 }
