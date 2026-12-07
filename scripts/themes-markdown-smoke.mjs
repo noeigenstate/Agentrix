@@ -99,11 +99,14 @@ try {
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '文件编辑器', exact: true });
   await editor.waitFor(); assert.equal(await editor.inputValue(), content);
+  // The workbench panel floats one layout gap above the window bottom; the preview fills the panel to its border.
   const previewGeometry = await page.locator('.file-preview').evaluate(node => {
-    const box = node.getBoundingClientRect();
-    return { gap: innerHeight - box.bottom, margin: parseFloat(getComputedStyle(node).marginBottom), width: innerWidth };
+    const box = node.getBoundingClientRect(), layout = getComputedStyle(document.querySelector('.focus-mode .workspace-layout'));
+    const panel = getComputedStyle(node.closest('.main-workspace'));
+    return { gap: innerHeight - box.bottom, expected: parseFloat(layout.paddingBottom) + parseFloat(panel.borderBottomWidth) + parseFloat(getComputedStyle(node).marginBottom), width: innerWidth };
   });
-  assert.ok(Math.abs(previewGeometry.gap - previewGeometry.margin) <= 1, 'preview keeps one layout gap above the window bottom');
+  assert.ok(Math.abs(previewGeometry.gap - previewGeometry.expected) <= 1,
+    `preview keeps one layout gap above the window bottom: ${previewGeometry.gap} vs ${previewGeometry.expected}`);
   assert.equal(await editor.evaluate(node => getComputedStyle(node).fontWeight), '400');
   await page.getByRole('button', { name: '预览', exact: true }).click();
   const markdown = page.getByRole('article', { name: 'Markdown 预览', exact: true });

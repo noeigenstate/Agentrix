@@ -23,10 +23,12 @@ const state = async () => (await page.evaluate(() => window.agentrix.getState())
 const theme = 'grey';
 const errors = [], performanceSamples = [], materials = [], typography = [], edges = [];
 const layoutGap = 12;
-// Every card keeps the same gap to its neighbours, the title bar and the bottom of the window. In an expanded project the explorer and the project are bands flush with the window's edges
-// (the activity pane docks to the right one); the project's own content keeps the gap inside it.
+// Every card keeps the same gap to its neighbours, the title bar and the bottom of the window. In an expanded project the explorer and the project are
+// panels that float one workbench gap (--space-2) from the window's sides and bottom and from each other, flush under the title bar (the activity
+// pane docks to the right one); the project's own content keeps the layout gap inside it. A panel's 1px edge stays within the tolerance.
+const focusedGap = (name, bench) => ({ top: 0, sideTop: 0, headerToContent: 0, headerTop: layoutGap, contentLeft: layoutGap + bench })[name] ?? bench;
 async function checkGaps(mode) {
-  const { gaps, ...layout } = await page.evaluate(() => {
+  const { gaps, bench, ...layout } = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
     const slots = [...document.querySelectorAll('.project-slot')].filter(node => node.offsetParent).map(node => node.getBoundingClientRect());
     const bar = rect('.titlebar'), foot = { top: innerHeight }, side = rect('.focus-sidebar'), header = rect('.project-panel.is-focused .panel-header'), area = [...document.querySelectorAll('.panel-terminal-area')].find(node => node.offsetParent)?.getBoundingClientRect();
@@ -34,11 +36,13 @@ async function checkGaps(mode) {
     const measured = { top: Math.min(...slots.map(box => box.top)) - bar.bottom, bottom: foot.top - Math.max(...slots.map(box => box.bottom)), right: innerWidth - Math.max(...slots.map(box => box.right)) };
     if (side) Object.assign(measured, { sideLeft: side.left, sideTop: side.top - bar.bottom, sideBottom: foot.top - side.bottom, sideToPanel: left - side.right, headerTop: header.top - bar.bottom, headerToContent: area.top - header.bottom, contentLeft: area.left - side.right });
     else measured.left = left;
-    return { gaps: measured, headerTop: header?.top, headerBottom: header?.bottom, contentTop: area?.top };
+    const bench = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--space-2'));
+    return { gaps: measured, bench, headerTop: header?.top, headerBottom: header?.bottom, contentTop: area?.top };
   });
   const focused = 'sideLeft' in gaps;
+  assert.ok(bench > 0, `${mode}: the workbench gap token is set (${bench})`);
   for (const [name, value] of Object.entries(gaps)) {
-    const expected = !focused || name === 'headerTop' || name === 'contentLeft' ? layoutGap : 0;
+    const expected = focused ? focusedGap(name, bench) : layoutGap;
     assert.ok(Math.abs(value - expected) <= 1, `${mode}: ${name} gap is ${value}px, expected ${expected}px`);
   }
   edges.push({ mode, gaps, ...layout });
