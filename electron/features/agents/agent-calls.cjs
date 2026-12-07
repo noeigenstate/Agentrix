@@ -9,7 +9,6 @@ const { agentSettings } = require('./agent-settings.cjs');
 const { taskKind } = require('../dashboard/records-routing.cjs');
 const { containedFile } = require('../../session-files.cjs');
 const { SubagentFeeds, stateOf, shownModel, time, rootValue } = require('./subagent-feed.cjs');
-const { BackgroundTasks, attach, taskNotificationRecord } = require('./background-tasks.cjs');
 const { agentDescription, callSeat, declaredSeat, seatExpectation, CLAUDE_ALIAS, CLAUDE_EFFORT } = require('./call-seat.cjs');
 const { LOST_WORK_TIMEOUT } = require('../../completion-work.cjs');
 const { processAlive } = require('../team/run-liveness.cjs');
@@ -20,6 +19,13 @@ const terminalCalls = new WeakMap();
 const text = value => typeof value === 'string' ? value : '';
 const short = value => text(value).replace(/\s+/g, ' ').trim().slice(0, 240);
 const enabled = value => value === true || value === 'true';
+// A record that delivers or queues Claude Code's <task-notification> for a finished background task or sub-agent.
+function taskNotificationRecord(record) {
+  if (record.type === 'queue-operation') return ['enqueue', 'remove'].includes(record.operation);
+  if (record.attachment?.type === 'queued_command') return true;
+  return record.type === 'user' && (record.isMeta === true || record.origin?.kind === 'task-notification'
+    || record.promptSource === 'system' && record.turnOrigin === 'task_notification');
+}
 const REMOTE_ID = /^[A-Za-z0-9_-]{1,100}$/, REMOTE_FOLLOWS = 16;
 const RECENT_KEEP = 10, RECENT_AGE_MS = 30 * 60 * 1000;
 const FINISHED_ID_LIMIT = 4096, META_CACHE_LIMIT = 1024, POLL_CACHE_LIMIT = 1024;
@@ -89,13 +95,12 @@ class AgentCalls {
   }
   constructor({ terminalId = null, changed = () => {}, finished = () => {}, feedChanged = () => {}, local = true,
     codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => processAlive(call.helperPid),
-    dispatchReplay = null, dispatchLost = null, readDispatchReceipt = null, workerAlive = processAlive, roles = () => null, facts, awaitingChanged = () => {} } = {}) {
+    dispatchReplay = null, dispatchLost = null, readDispatchReceipt = null, workerAlive = processAlive, roles = () => null, conductor = () => true, facts } = {}) {
     this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
-    this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set(); this.awaitingEarly = new Map();
+    this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
-    this.dispatchReplay = dispatchReplay; this.dispatchLost = dispatchLost; this.roles = roles; this.awaitingChanged = awaitingChanged;
+    this.dispatchReplay = dispatchReplay; this.dispatchLost = dispatchLost; this.roles = roles; this.conductor = conductor;
     this.readDispatchReceipt = readDispatchReceipt; this.workerAlive = workerAlive;
-    this.background = new BackgroundTasks(terminalId, { now });
     this.feeds = new SubagentFeeds({ changed: feedChanged, retired: () => this.changed(), local, codexHome, claudeHome, now, facts, terminalId,
       plannerOf: id => this.calls?.get(id)?.planner || null,
       read: async call => { this.refresh(call.key); await this.work; } });
@@ -103,7 +108,6 @@ class AgentCalls {
   }
   reset(preserveDispatch = false, preserveSignals = preserveDispatch) {
     this.stopSubagents();
-    if (!preserveDispatch) this.background.reset();
     clearTimeout(this.timer);
     clearTimeout(this.dispatchTimer); this.dispatchTimer = null;
     const retained = [...(this.calls || [])].filter(([, call]) => preserveDispatch && call.dispatch || preserveSignals && call.signalRunning);
@@ -360,22 +364,18 @@ class AgentCalls {
   }
   dispose() { this.release?.(); this.reset(); this.finishedIds.clear(); }
   endSession() {
-    this.reset(true, false); this.setFolder(null); this.bindBackground(null, true);
+    this.reset(true, false); this.setFolder(null);
     this.schedule();
   }
-  bindBackground(binding, reset = false) {
-    if (reset || this.backgroundBinding !== binding) { this.backgroundBinding = binding; this.background.reset(); }
-  }
-  backgroundRecord(record) { if (this.background.apply(record)) this.changed(); }
-  usage(value) {
-    const entries = this.background.snapshot();
-    return value || entries.length ? attach(value || { provider: null, context: null, round: null, total: null, limits: [], calls: [] }, entries) : null;
-  }
+  // Nothing is added to a terminal's usage any more; public-state still passes it through here.
   // The owner's 「最近完成」 bounds: this terminal's last ten finished calls, none older than thirty minutes, read at
   // each snapshot (nothing is polled; an older call drops out at the next publish, as the renderer also filters by age).
+  // Outside conductor mode the lead's own sub-agents (its CLI's Agent tool, on its own model) are steps of its conversation,
+  // not team members: only dispatched roles are listed. They are still tracked, so a switch to conductor mode lists them.
+  listed(call) { return call.dispatch || this.conductor(); }
   recent() {
     const end = call => call.finishedAt ?? call.completedAt ?? -Infinity, now = this.now();
-    return new Set([...this.calls.values()].filter(call => call.done && !call.held && now - end(call) <= RECENT_AGE_MS)
+    return new Set([...this.calls.values()].filter(call => call.done && !call.held && this.listed(call) && now - end(call) <= RECENT_AGE_MS)
       .sort((a, b) => end(b) - end(a)).slice(0, RECENT_KEEP));
   }
   snapshot(provider) {
@@ -383,7 +383,7 @@ class AgentCalls {
     // the group has no rate.
     const groups = new Map(), rated = new Set(), unrated = new Set(), recent = this.recent();
     for (const call of this.calls.values()) {
-      if (call.held) continue;
+      if (call.held || !this.listed(call)) continue;
       // A call retired from the live list (hidden after its end, or reviewed by the lead) is still sent as a hidden
       // `done` row while it is one of the last finished, for 「最近完成」; it adds nothing to the counts or the rate.
       const retired = !!(call.reviewed || call.hidden);
@@ -407,7 +407,7 @@ class AgentCalls {
         ...(call.dispatch ? { brief: !!call.artifacts?.brief, log: !!call.artifacts?.log } : {}),
         ...(call.dispatch || call.failure ? { failure: call.failure || null } : {}),
         ...(call.dispatch && call.declared ? { declared: call.declared } : {}),
-        ...(call.resumed ? { resumed: true } : {}), ...(call.notice ? { notice: call.notice } : {}), ...(call.awaiting && !retired ? { awaiting: call.awaiting } : {}),
+        ...(call.resumed ? { resumed: true } : {}), ...(call.notice ? { notice: call.notice } : {}),
         ...(call.stuck && !retired ? { stuck: call.stuck } : {}),
         ...(call.source != null ? { source: call.source } : {}),
         ...(call.controlFailure ? { controlFailure: call.controlFailure } : {}) });
@@ -443,7 +443,7 @@ class AgentCalls {
       clearTimeout(call.startNotice);
       Object.assign(call, next, { starting: false }); delete call.notice;
       this.feeds.update(call);
-    } else { this.takeAwaiting(next, event.id); this.calls.set(event.id, next); this.feeds.track(next); }
+    } else { this.calls.set(event.id, next); this.feeds.track(next); }
     this.schedule(); this.watchDispatch();
     return true;
   }
@@ -462,7 +462,7 @@ class AgentCalls {
         expected: event.seat ? seatExpectation(event.expected) : null,
         helperPid: event.helperPid, starting: true, unconfirmed: true, resumed: event.resumed === true, source: event.source, roomOwner: event.roomOwner === true,
         startedAt: time(event.at), done: false, rate: null, meter: new TokenRates(event.agent) };
-      this.takeAwaiting(next, event.id); this.calls.set(event.id, next); this.feeds.track(next);
+      this.calls.set(event.id, next); this.feeds.track(next);
       next.startNotice = setTimeout(() => {
         if (this.calls.get(event.id) !== next || !next.starting || next.done) return;
         next.notice = 'unconfirmed'; this.changed();
@@ -502,7 +502,7 @@ class AgentCalls {
       return true;
     }
     if (event.type !== 'dispatch-end') return false;
-    clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.awaiting; delete call.stuck;
+    clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.stuck;
     rememberFinished(this.finishedIds, event.id);
     call.done = true; call.finishedAt = event.endedAt; call.completedAt = this.now();
     try { this.finished(call, event); } catch {}
@@ -523,25 +523,6 @@ class AgentCalls {
     this.watchDispatch();
     this.dispatchEnded?.();
     return true;
-  }
-  // A worker terminal's dispatched worker waits for the owner's answer ('owner') or went on (null): presentation only,
-  // never completion or a notification (worker-terminals).
-  // A wait reported before the row exists is kept for it (at most 64, the newest).
-  setAwaiting(id, value) {
-    const call = this.calls.get(id);
-    if (!call && !this.finishedIds.has(id)) {
-      this.awaitingEarly.delete(id);
-      if (value === 'owner') this.awaitingEarly.set(id, value);
-      if (this.awaitingEarly.size > 64) this.awaitingEarly.delete(this.awaitingEarly.keys().next().value);
-      return false;
-    }
-    if (!call?.dispatch || call.done || (call.awaiting ?? null) === value) return false;
-    if (value === 'owner') call.awaiting = value; else delete call.awaiting;
-    this.feeds.update(call); this.changed(); this.awaitingChanged(call); return true;
-  }
-  takeAwaiting(call, id) {
-    if (this.awaitingEarly.get(id)) call.awaiting = this.awaitingEarly.get(id);
-    this.awaitingEarly.delete(id);
   }
   hideAfterEnd(call) {
     const hide = alive => {
@@ -796,7 +777,7 @@ class AgentCalls {
   }
   signature(call) {
     return JSON.stringify(call && [call.model, call.effort, call.fast, call.preparing, call.title, call.role,
-      call.rate, call.viewable, call.done, call.failure, call.awaiting, call.stuck]);
+      call.rate, call.viewable, call.done, call.failure, call.stuck]);
   }
   waitStuckRole(id) {
     const call = this.calls.get(id);

@@ -79,13 +79,12 @@ async function window2(t, count = 2) {
   const handoff = rendererLoader({ react: run.hooks, './native-store.ts': store }, /native-bridge\.ts$/)('src/features/native-session/draft-handoff.ts');
   const shared = { react: run.hooks, './native-store.ts': store, './i18n': words, '@phosphor-icons/react': new Proxy({}, { get: () => none }) };
   const { ProjectPanel } = rendererLoader({ ...shared, './ProjectTerminals': { ProjectTerminals: none }, './active-terminal': { useActiveTerminal: () => null, setActiveTerminal() {} },
-    './ActivityPane': { ActivityPane: none }, './SubagentChip': { SubagentChip: none }, './BackgroundBadge': { BackgroundBadge: none }, './AgentBrandIcon.ts': { brandIconOf: () => null },
+    './ActivityPane': { ActivityPane: none }, './SubagentChip': { SubagentChip: none }, './AgentBrandIcon.ts': { brandIconOf: () => null },
     './voice-input': { useVoice: () => ({}), toggleDictation() {} }, './shortcuts': { shortcut: none }, './ProjectImageDialog': { ProjectImageDialog: none },
     './IconButton': { IconButton: none }, './time': { relativeTime: () => '', relativeTimeChange: () => null } }, /terminal-visibility|agent-label|owner-mention/)('src/features/workspace/ProjectPanel.tsx');
   // The note over each card is the real one: it reads its own session from the store.
   const { NativePathNote } = rendererLoader(shared, REAL)('src/features/native-session/NativePathNote.tsx');
-  const { ProjectTerminals } = rendererLoader({ ...shared, './draft-handoff.ts': handoff, './BackgroundPane': { BackgroundPane: none },
-    './subagent-splits.ts': { closeSplit() {}, splitsOf: () => [], useSplits: () => [] }, './LeadStart': { LeadStart: none },
+  const { ProjectTerminals } = rendererLoader({ ...shared, './draft-handoff.ts': handoff, './LeadStart': { LeadStart: none },
     './TerminalPane': { TerminalPane: none },
     './NativePathNote': { NativePathNote }, './NativeToast': { NativeToast: none },
     './NativeSessionView': { NativeSessionView: none }, './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) } }, /terminal-visibility/)('src/features/terminal/ProjectTerminals.tsx');

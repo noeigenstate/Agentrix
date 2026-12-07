@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowsInLineVertical, ArrowClockwise,
-  CaretDown, CaretRight, CircleNotch, FolderOpen,
+  CaretDown, CaretRight, FolderOpen,
   DotsThree, Eye, EyeSlash, LinkSimple, SpinnerGap, FilePlus, FolderPlus, Clipboard,
 } from '@phosphor-icons/react';
 import type { DirectoryListing, FileEntry, Project } from '../../shared/types';
@@ -155,10 +155,10 @@ function TreeNode(props: NodeProps) {
 // The three contents of the bar; a project opens on Agent and keeps the last one chosen while it stays open.
 type Tab = 'agent' | 'files' | 'git';
 
-export function ProjectExplorer({ project, agentPanel, agentRunning, agentBackground, hideNoise, expandedPaths, selectedFile, changeRevision, onHideNoiseChange, onExpandedChange, onSelectFile, onOpenChange, onFilesRemoved, onPathRenamed }: {
+export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, expandedPaths, selectedFile, changeRevision, onHideNoiseChange, onExpandedChange, onSelectFile, onOpenChange, onFilesRemoved, onPathRenamed }: {
   project: Project;
-  // The Agent tab's content (the models every terminal of the project called) arrives as a ready node, with how many of those calls are running and how many background commands run; this module knows nothing of the agents behind it.
-  agentPanel: ReactNode; agentRunning: number; agentBackground: number;
+  // The Agent tab's content (the models every terminal of the project called) arrives as a ready node, with how many of those calls are running; this module knows nothing of the agents behind it.
+  agentPanel: ReactNode; agentRunning: number;
   hideNoise: boolean; expandedPaths: string[]; selectedFile: string | null;
   // Counts up when the changes view kept or reverted a hunk, so the status and tree are read again at once.
   changeRevision: number;
@@ -226,7 +226,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, agentBackgr
       {folderError && <div className="tree-error" role="alert">{folderError}</div>}
       <div className="explorer-bar">
         <div className="explorer-tabs" role="group" aria-label={t('侧边栏内容')}>
-          <button aria-label="Agent" title={t('调用的模型')} aria-pressed={tab === 'agent'} onClick={() => openTab('agent')}>Agent{agentRunning > 0 && <span className="explorer-tab-count" title={t('{count} 个运行中', { count: agentRunning })}>{agentRunning > 999 ? '999+' : agentRunning}</span>}{agentBackground > 0 && <span className="explorer-tab-count explorer-tab-background" title={t('{count} 个后台任务在运行', { count: agentBackground })}><CircleNotch size={12} weight="bold" className="loading-spinner" aria-hidden="true" />{t('后台 {count}', { count: agentBackground })}</span>}</button>
+          <button aria-label="Agent" title={t('调用的模型')} aria-pressed={tab === 'agent'} onClick={() => openTab('agent')}>Agent{agentRunning > 0 && <span className="explorer-tab-count" title={t('{count} 个运行中', { count: agentRunning })}>{agentRunning > 999 ? '999+' : agentRunning}</span>}</button>
           <button aria-label={t('资源管理器')} aria-pressed={filesOpen} onClick={() => openTab('files')}>{t('文件')}</button>
           <button aria-label={t('Git 历史')} title={t('Git 历史与未提交更改')} aria-pressed={gitOpen} onClick={() => openTab('git')}>Git{!!changes && <span className="explorer-tab-count">{changes > 999 ? '999+' : changes}</span>}</button>
         </div>

@@ -15,7 +15,6 @@ const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.
 const { removeProject } = require('../electron/app/application-ipc.cjs');
 const { createUsageHost } = require('../electron/features/agents/usage-host.cjs');
 const { CodexAccountUsage } = require('../electron/features/agents/codex-account-usage.cjs');
-const { BackgroundTasks } = require('../electron/features/agents/background-tasks.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
@@ -210,30 +209,7 @@ test('native router bounds record.inputs while preserving queued status and hasH
   await router.close();
 });
 
-test('BackgroundTasks, AgentCalls and DispatchInbox bound internal maps and clean up on prune or dispose', () => {
-  const bg = new BackgroundTasks('t1', { now: () => 10_000 });
-  for (let i = 0; i < 4500; i++) {
-    const id = `tool-${i}`;
-    bg.apply({ type: 'assistant', timestamp: new Date(1000 + i).toISOString(), message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'echo ok' } }] } });
-    bg.apply({ type: 'user', timestamp: new Date(1001 + i).toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }, toolUseResult: { stdout: 'ok' } });
-  }
-  assert.ok(bg.received.size <= 4096);
-  assert.equal(bg.tools.size, 0);
-
-  for (let i = 0; i < 20; i++) {
-    const id = `bg-${i}`, taskId = `task-${i}`;
-    bg.end(id, taskId, 2000 + i);
-    bg.apply({
-      type: 'assistant', timestamp: new Date(1000 + i).toISOString(),
-      message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'sleep 1', run_in_background: true } }] },
-    });
-    bg.apply({ type: 'user', timestamp: new Date(1500 + i).toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: id, content: '' }] }, toolUseResult: { backgroundTaskId: taskId } });
-  }
-  bg.prune();
-  assert.equal(bg.entries.size, 10);
-  assert.equal(bg.aliases.size, 10, 'pruned done entries remove their aliases');
-  assert.equal(bg.ends.size, 0, 'consumed end notices are cleared');
-
+test('AgentCalls and DispatchInbox bound internal maps and clean up on prune or dispose', () => {
   const calls = new AgentCalls({ local: false });
   for (let i = 0; i < 1200; i++) {
     calls.apply({ type: 'assistant', timestamp: new Date(1000 + i).toISOString(), message: { content: [{ type: 'tool_use', id: `p-${i}`, name: 'TaskOutput', input: { task_id: `t-${i}` } }] } });

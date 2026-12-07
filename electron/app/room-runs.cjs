@@ -36,8 +36,8 @@ function callRun(room, call, binding = {}) {
   return { id: call.key, seat, title: call.title, startedAt: call.startedAt, endedAt: call.finishedAt ?? null,
     ...(taskId ? { taskId } : {}),
     state: call.done ? isStoppedFailure(call.failure) ? 'stopped' : call.failure ? 'failed' : 'done'
-      : call.starting || call.unconfirmed ? 'starting' : call.awaiting ? 'waiting' : 'running',
-    ...(call.stuck && !call.done && { stuck: call.stuck }), ...(call.awaiting && !call.done && { awaiting: true }),
+      : call.starting || call.unconfirmed ? 'starting' : 'running',
+    ...(call.stuck && !call.done && { stuck: call.stuck }),
     readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
     agent: call.sourceAgent, cwd: call.cwd, session: call.sessionId ?? null, segmentId: binding.segmentId ?? room.segmentId,
     speaker: { kind: 'agent', role: 'role', seatId: seat, seatName: call.seatName ?? room.roles?.find(role => role.id === seat)?.name ?? null,
@@ -72,7 +72,7 @@ function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
     const end = saved?.endedAt ? saved : run.end ? run : null;
     const state = end
       ? settledState(end)
-      : projection?.state ?? (run.confirmedAt || run.startedAt ? run.ownerWait ? 'waiting' : 'running' : 'starting');
+      : projection?.state ?? (run.confirmedAt || run.startedAt ? 'running' : 'starting');
     runs.set(run.id, { ...run, ...projection, ...saved, seat: run.seat, startedAt: saved?.startedAt ?? projection?.startedAt ?? run.startedAt ?? run.calledAt,
       state, endedAt: end?.endedAt ?? end?.observedEndAt ?? projection?.endedAt ?? null, session: saved?.session ?? projection?.session ?? null });
   }
@@ -88,11 +88,11 @@ async function reconcileRoster(runs, { readRun }) {
     const session = receipt.started?.session ?? run.session;
     if (!active) return { ...run, session };
     if (receipt.ended || receipt.settled) {
-      return { ...run, session, stuck: undefined, awaiting: undefined, endedAt: receipt.endedAt ?? receipt.ended?.at ?? null,
+      return { ...run, session, stuck: undefined, endedAt: receipt.endedAt ?? receipt.ended?.at ?? null,
         state: settledState(receipt.ended ?? { exitCode: receipt.exitCode }) };
     }
-    const state = run.state === 'starting' ? 'starting' : receipt.ownerWait ? 'waiting' : receipt.started ? 'running' : run.state;
-    return { ...run, state, session, ...(receipt.ownerWait && { awaiting: true }) };
+    const state = run.state === 'starting' ? 'starting' : receipt.started ? 'running' : run.state;
+    return { ...run, state, session };
   }));
 }
 

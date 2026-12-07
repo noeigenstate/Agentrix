@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowCounterClockwise, DotsSixVertical, Terminal as TerminalIcon, X } from '@phosphor-icons/react';
-import { BackgroundPane } from '../agents/BackgroundPane';
-import { closeSplit, splitsOf, useSplits } from '../agents/subagent-splits.ts';
 import { LeadStart } from './LeadStart';
 import { TerminalPane } from './TerminalPane';
 import { terminalInUse, visibleTerminals } from './terminal-visibility.ts';
@@ -55,14 +53,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
   const visible = terminals.filter(terminal => base.has(terminal.id) || !focused && isNative(terminal));
   const visibleIds = new Set(visible.map(terminal => terminal.id));
   const multiple = visible.length > 1;
-  // The background task view the owner opened beside a conversation (one per terminal) takes a cell of the same grid, only while the project is expanded;
-  // a window too narrow for two columns puts it below the conversation. Called models open their member's window instead (the Agent sidebar).
-  const openViews = useSplits(), views = focused ? terminals.flatMap(terminal => splitsOf(openViews, terminal.id)) : [];
-  const cells = visible.length + views.length;
-  const columns = Math.min(Math.max(1, Math.ceil(Math.sqrt(cells))), width < 600 ? 1 : width < 1150 ? 2 : 3);
-  const rows = Math.max(1, Math.ceil(cells / columns));
-  // A last row that is not full gives its unused cells to the last split, so the grid never shows an unfilled area (the grid colour) beside it.
-  const spare = cells % columns ? columns - (cells % columns) : 0;
+  const columns = Math.min(Math.max(1, Math.ceil(Math.sqrt(visible.length))), width < 600 ? 1 : width < 1150 ? 2 : 3);
+  const rows = Math.max(1, Math.ceil(visible.length / columns));
   const selected = terminalInUse(visible, activeId)?.id ?? null;
   // A small card's start takes a free pane that is not the owner's own terminal, else opens a split of its own (`split`).
   const launcherTerminal = terminals.find(terminal => !terminal.ownerShell && (!terminal.sessionId || terminal.status === 'exited')) ?? terminals[0];
@@ -83,7 +75,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
   const reorder = useReorder(multiple, project.id, terminals.map(terminal => terminal.id), ids => onAction(window.agentrix.reorderTerminals(project.id, ids)), TERMINAL_SPLITS);
   const records = new Map(terminals.map(terminal => [terminal.id, terminal]));
   const shown = reorder.order ? reorder.order.flatMap(id => records.get(id) ?? []) : terminals;
-  return <div ref={area} className={`panel-terminal-area terminal-grid ${cells > 1 ? 'has-splits' : ''} ${multiple ? 'has-terminals' : ''} ${reorder.drag ? 'is-reordering' : ''}`} style={{ '--terminal-columns': columns, '--terminal-rows': rows } as CSSProperties}
+  return <div ref={area} className={`panel-terminal-area terminal-grid ${multiple ? 'has-splits has-terminals' : ''} ${reorder.drag ? 'is-reordering' : ''}`} style={{ '--terminal-columns': columns, '--terminal-rows': rows } as CSSProperties}
     onPointerDown={reorder.onPointerDown} onClickCapture={reorder.onClickCapture}>
     {shown.map(terminal => {
       const native = isNative(terminal);
@@ -120,9 +112,6 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
         {multiple && stopped && terminal.sessionId && <button className="button secondary small terminal-split-restart" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}>{t('重新启动')}</button>}
       </section></div>;
     })}
-    {views.map((view, index) => <div key={`${view.terminalId}/${view.callId}`} className="subagent-slot" style={index === views.length - 1 && spare ? { gridColumn: `span ${spare + 1}` } : undefined}>
-      <BackgroundPane terminal={records.get(view.terminalId)} callId={view.callId} onClose={() => closeSplit(view.terminalId, view.callId)} />
-    </div>)}
     {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner sends one a message. */}
     {!focused && !visible.length && <LeadStart key={launcherTerminal.id} terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split
       error={launcherTerminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError}

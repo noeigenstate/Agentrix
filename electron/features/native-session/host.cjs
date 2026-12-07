@@ -3,7 +3,7 @@ const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
-const { isLeadRun, isLeadRunRead, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
+const { isLeadRun, isLeadRunRead, roleEndText } = require('../agents/lead-runs.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 
 function rememberRoleInput(inputs, s, clientMessageId, release) {
@@ -31,13 +31,12 @@ function settleRoleInput(pending, { type, payload }) {
 
 // A system notice (a CI watch result) has no role run behind it: it waits out a switch or an unanswered handoff and
 // is sent on the owner's next turn or once the switch settles.
-const noticeKeyOf = ({ event, waiting, system }) => system ? { id: system.key, kind: 'system' }
-  : waiting ? { id: event.id, kind: 'waiting', sequence: event.ownerWaitSequence } : { id: event.id, kind: 'finished' };
-const noticeText = ({ event, waiting, system }, result) => system ? system.text : waiting ? roleWaitText(event) : roleEndText(event, result);
-const noticeName = ({ id, kind, sequence }) => `${kind}:${id}:${sequence ?? ''}`;
+const noticeKeyOf = ({ event, system }) => system ? { id: system.key, kind: 'system' } : { id: event.id, kind: 'finished' };
+const noticeText = ({ event, system }, result) => system ? system.text : roleEndText(event, result);
+const noticeName = ({ id, kind }) => `${kind}:${id}`;
 
 function createRoleDelivery(deps) {
-  const ends = new Map(), waits = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap();
+  const ends = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap();
   const switching = id => {
     const change = deps.nativeSessions?.switchState?.(id);
     return change?.phase !== 'stable' ? change : null;
@@ -49,14 +48,12 @@ function createRoleDelivery(deps) {
     if (held.size > 32) held.delete(held.keys().next().value);
   }
   async function deliver(s, notice, inherited = false) {
-    const { project, event, waiting, release, system } = notice;
+    const { project, event, release, system } = notice;
     if (!s || !deps.routing?.seatsInfo(project.id)?.conductor) return release?.();
     const id = s.terminalId;
-    const currentWait = () => !waiting || waits.get(id)?.get(event.id) === notice;
     const hold = shouldWait => {
       if (system) return holdSystem(id, notice);
       if (!shouldWait) return release?.();
-      if (waiting) { notice.pending = true; return; }
       if (!ends.has(id)) ends.set(id, new Map());
       const pending = ends.get(id);
       pending.set(event.id, notice);
@@ -66,7 +63,6 @@ function createRoleDelivery(deps) {
         pending.delete(oldest);
       }
     };
-    if (!currentWait()) return;
     const key = noticeKeyOf(notice);
     if (deps.hasRoleNotice?.(id, key)) return release?.(true);
     const change = switching(id);
@@ -78,14 +74,14 @@ function createRoleDelivery(deps) {
     }
     if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(true);
     const conversation = s.roleDeliveryId;
-    const result = !system && !waiting && project.kind !== 'ssh' && deps.readLeadHandback ? await deps.readLeadHandback(s, project, event.id) : null;
+    const result = !system && project.kind !== 'ssh' && deps.readLeadHandback ? await deps.readLeadHandback(s, project, event.id) : null;
     if (!system && !result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return release?.();
     // A result the lead already read is told; the notice is recorded as delivered so no other lead gets it either.
-    if (!system && !waiting && s.bootstrapFile && await isLeadRunRead(s.bootstrapFile, event.id)) {
+    if (!system && s.bootstrapFile && await isLeadRunRead(s.bootstrapFile, event.id)) {
       try { deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
       return release?.(true);
     }
-    if (!currentWait() || conversation !== s.roleDeliveryId) return release?.();
+    if (conversation !== s.roleDeliveryId) return release?.();
     const next = switching(id);
     if (deps.sessions.get(id) !== s || next) return hold(next?.fromAgent);
     // A notice the lead still holds queued is not sent again: it is recorded once the lead takes it.
@@ -93,7 +89,7 @@ function createRoleDelivery(deps) {
     const inFlight = sending.get(s), name = noticeName(key);
     if (inFlight.has(name) || deps.hasRoleNotice?.(id, key)) return release?.(true);
     inFlight.add(name);
-    const text = noticeText(notice, result), clientMessageId = system || waiting ? deps.randomUUID() : event.id;
+    const text = noticeText(notice, result), clientMessageId = system ? deps.randomUUID() : event.id;
     const settle = rememberRoleInput(inputs, s, clientMessageId, replay => {
       inFlight.delete(name);
       try { if (!replay) deps.markRoleNotice?.(id, key); else if (system) holdSystem(id, notice); }
@@ -109,46 +105,21 @@ function createRoleDelivery(deps) {
   function send(s, notice, inherited) {
     return deliver(s, notice, inherited).catch(error => { notice.release?.(); deps.report(error); });
   }
-  function roleWaiting(s, project, event) {
-    if (!s || !Number.isSafeInteger(event.ownerWaitSequence) || event.ownerWaitSequence <= 0) return;
-    const id = s.terminalId;
-    if (!deps.routing?.seatsInfo(project.id)?.conductor) return;
-    if (!waits.has(id)) waits.set(id, new Map());
-    const runs = waits.get(id), previous = runs.get(event.id);
-    if (!event.ownerWait) {
-      if (previous && previous.event.ownerWaitSequence <= event.ownerWaitSequence) runs.set(event.id, { event });
-      return;
-    }
-    if (previous?.event.ownerWaitSequence >= event.ownerWaitSequence) return;
-    const notice = { project, event, waiting: true };
-    runs.set(event.id, notice);
-    return send(s, notice);
-  }
-  async function flushWaiting(id) {
-    for (const notice of waits.get(id)?.values() ?? []) {
-      if (!notice.pending) continue;
-      notice.pending = false;
-      await send(deps.sessions.get(id), notice, true);
-    }
-    const held = systems.get(id);
-    systems.delete(id);
-    for (const notice of held?.values() ?? []) await send(deps.sessions.get(id), notice, true);
-  }
   async function flushRoleEnds(id) {
     const events = ends.get(id);
     ends.delete(id);
     for (const notice of events?.values() ?? []) await send(deps.sessions.get(id), notice, true);
-    await flushWaiting(id);
+    const held = systems.get(id);
+    systems.delete(id);
+    for (const notice of held?.values() ?? []) await send(deps.sessions.get(id), notice, true);
   }
   return {
-    roleWaiting,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
     deliverSystemNotice(s, project, { key, text } = {}) {
       if (typeof key !== 'string' || !key || typeof text !== 'string' || !text) return;
       return send(s, { project, system: { key, text } });
     },
     roleEnded(s, project, event, release) {
-      waits.get(s?.terminalId)?.delete(event.id);
       return send(s, { project, event, release });
     },
     isRoleInput: (s, clientMessageId) => inputs.get(s)?.has(clientMessageId) ?? false,
@@ -160,7 +131,7 @@ function createRoleDelivery(deps) {
     flushRoleEnds,
     discardRoleEnds(id) {
       for (const notice of ends.get(id)?.values() ?? []) notice.release?.(false);
-      ends.delete(id); waits.delete(id); systems.delete(id);
+      ends.delete(id); systems.delete(id);
     },
     trackSystemInput: (s, clientMessageId) => rememberRoleInput(inputs, s, clientMessageId),
   };

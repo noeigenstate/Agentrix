@@ -62,7 +62,7 @@ function runtime(overrides = {}) {
     let history;
     if (agent === 'claude') {
       createClaudeActivity({ ...context, claudeConfigDir: () => os.tmpdir(), prepareReading: async () => {},
-        callsOf: () => ({ setFolder() {}, bindBackground() {} }),
+        callsOf: () => ({ setFolder() {} }),
         TranscriptTail: class { constructor(_file, options) { history = options.onHistory; } }, monitorActivity: () => ({ stop() {} }),
       }).followClaude(project, s, { sessionId: 'transcript', transcriptPath: path.join(os.tmpdir(), 'transcript.jsonl') });
       return history;

@@ -265,3 +265,16 @@ test('a matching transcript error rolls back continuation when no failure hook a
   assert.equal(finished.length, 1, 'a denied revival creates no additional completed run');
 });
 
+
+test("outside conductor mode the lead's own sub-agents stay tracked but are not listed as members", t => {
+  let conductor = false;
+  const calls = tracker(t, { conductor: () => conductor });
+  calls.subagent(signal('start', 'child', 1, { toolUseId: 'toolu_child' }));
+  assert.deepEqual(items(calls), []);
+  conductor = true;
+  assert.equal(active(calls).length, 1);
+  calls.subagent(signal('stop', 'child', 5));
+  assert.equal(items(calls).length, 1);
+  conductor = false;
+  assert.deepEqual(items(calls), [], 'a finished sub-agent leaves 「最近完成」 too');
+});

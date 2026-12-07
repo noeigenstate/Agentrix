@@ -118,10 +118,6 @@ test('the step list keeps its limit and counts what it dropped; replays and late
   assert.deepEqual(stepsOf([start, done, start]), inOrder, 'a late running update does not reopen a finished command');
   fold = foldSteps([say('w1', 'x'.repeat(500))], options);
   assert.deepEqual([fold.steps[0].said.length, fold.steps[0].said.at(-1)], [240, '…']);
-  const asked = foldSteps([read('q1', 'a/b.ts'), { type: 'run.awaiting', at: 7000, on: true }, { type: 'run.awaiting', at: 7000, on: true }], options);
-  assert.deepEqual(asked.steps.map(step => [step.id, step.act, step.phase, step.status]), [['q1', 'read', 'learn', 'done'], ['ask:7000', 'ask', 'ask', 'running']]);
-  const answered = foldSteps([{ type: 'run.awaiting', at: 7400, on: false }, { type: 'run.awaiting', at: 7500, on: false }], options, asked);
-  assert.deepEqual([answered.steps[1].status, answered.steps[1].endedAt], ['done', 7400]);
   const ended = foldSteps([say('z1', 'Working.'), up('z2', 'command', 'running', { command: 'npm run dev', phrase: '启动项目' }), say('z3', 'Here is what I found.'),
     { type: 'run.end', at: 9999 }], options);
   assert.deepEqual(ended.steps.map(step => [step.act, step.status]), [['say', 'done'], ['run', 'done'], ['report', 'done']], 'the last message is the report');
@@ -131,7 +127,7 @@ test('the step list keeps its limit and counts what it dropped; replays and late
 test('folding one event at a time equals folding all at once, through a JSON round trip', () => {
   const late = read('i1', 'src/other/a.ts');
   const events = [read('i1', 'src/x/a.ts'), read('i2', 'src/x/b.ts'), testRun('i3', 1), edit('i4', 'src/x/a.ts'), say('i5', 'Fixing.'),
-    { type: 'run.awaiting', at: clock += 10, on: true }, { type: 'run.awaiting', at: clock += 10, on: false }, testRun('i6', 0), testRun('i6', 0),
+    say('i8', 'Checking.'), say('i9', 'Checked.'), testRun('i6', 0), testRun('i6', 0),
     { ...late, at: late.at + 1000, received: late.at + 1000 }, ...Array.from({ length: 12 }, (_, index) => read(`j${index}`, `lib/m${index % 3}/f.ts`)),
     finish('i7'), { type: 'run.end', at: clock += 10 }];
   const small = { ...options, limit: 6 };

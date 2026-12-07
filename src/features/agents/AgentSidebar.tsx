@@ -4,7 +4,7 @@ import { useActiveTerminal } from '../terminal/active-terminal';
 import { terminalInUse } from '../terminal/terminal-visibility.ts';
 import { CallsCard } from './AgentCalls';
 import { MainModelGroup } from './MainModel';
-import { callSources, countBackground, countRunning, onOpenCall } from './subagent-splits.ts';
+import { callSources, countRunning, onOpenCall } from './subagent-splits.ts';
 import { followTeamMode, subscribeTeamMode, teamMode } from './team-mode.ts';
 import { memberSeat, roomMention } from './team-directory.ts';
 import { MEMBER_WINDOW, runIdOf, type MemberWindowRequest } from './member-window.ts';
@@ -46,11 +46,11 @@ function useMemberWindow(projectId: string, terminalIds: string) {
 }
 
 // Conductor mode: the team's member directory (every member, the folded lists and 团队与模型). A single model keeps the detailed
-// Orchestrator block and its sub-agents by model. The lead follows the selected terminal; worker and background rows span the whole project.
+// Orchestrator block and its sub-agents by model. The lead follows the selected terminal; worker rows span the whole project.
 // previewOpen and onShowRoom come from the app: whether a file preview covers the room, and closing it (with the unsaved-edits question).
 export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRoomAlways, children }: {
   project: Project; previewOpen?: boolean; onShowRoom?: () => Promise<boolean>;
-  children: (agent: { panel: ReactNode; running: number; background: number }) => ReactNode;
+  children: (agent: { panel: ReactNode; running: number }) => ReactNode;
 }) {
   const terminals = project.terminals;
   const selected = terminalInUse(terminals, useActiveTerminal(project.id));
@@ -66,7 +66,7 @@ export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRo
       <CallsCard calls={[]} terminalId={selected?.id ?? ''} terminals={terminals} />
     </>;
   return <>
-    {children({ panel, running: countRunning(callSources(terminals)), background: countBackground(terminals) })}
+    {children({ panel, running: countRunning(callSources(terminals)) })}
     {request && <Suspense fallback={null}>
       <MemberWindow key={request.serial} project={project} lead={selected} request={request} onClose={close} onMention={mention} />
     </Suspense>}

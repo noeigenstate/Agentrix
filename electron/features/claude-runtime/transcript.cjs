@@ -2,7 +2,7 @@ const path = require('node:path');
 const { claudeConversation } = require('../../conversation.cjs');
 const { ClaudeImageLine } = require('../../oversized-record.cjs');
 const { promptText } = require('../../prompt-queue.cjs');
-const { claudeSettings, claudeFastModeEcho } = require('../agents/agent-settings.cjs');
+const { claudeSettings } = require('../agents/agent-settings.cjs');
 const { root, sessions } = require('./transcript-files.cjs');
 const { completion, nativeCompletion, done, isServiceCommand } = require('./transcript-completion.cjs');
 
@@ -30,4 +30,4 @@ function record(value) {
 }
 
 module.exports = { home, root, find, list, validate, record, conversation: claudeConversation, oversizedLine: ClaudeImageLine,
-  sessions, fastModeEcho: claudeFastModeEcho, completion, nativeCompletion, isServiceCommand };
+  sessions, completion, nativeCompletion, isServiceCommand };

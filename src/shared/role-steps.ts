@@ -5,6 +5,7 @@
 import type { AgentActionBrief, SeatsInfo } from './types';
 import { routingRoleName } from './routing-command.ts';
 
+// answer_role is retired; it stays so older conversations still read its calls as role steps.
 const ROLE_TOOLS = ['start_role', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'] as const;
 // The project record tools served beside them: the lead's (LEAD_MEMORY, with watch_ci and cancel_ci_watch: a CI run watched in the background until it
 // ends) and a role's own (ROLE_MEMORY and finish_role). A step says what it looks up or records; it tells no role run.
@@ -70,6 +71,7 @@ export function rolePart(tool: AgentActionBrief): 'role' | 'record' | null {
 function rowOf(value: unknown): Row | null {
   const row = record(value), id = word(row?.id);
   if (!row || !id) return null;
+  // Only results kept by older versions say a run waits on an answer (waiting or menu).
   return { id, seat: word(row.seat), title: word(row.title), state: word(row.state), reason: word(row.reason),
     waiting: row.waiting != null || row.menu != null, changed: 'startSeconds' in row };
 }

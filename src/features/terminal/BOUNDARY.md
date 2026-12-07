@@ -21,8 +21,6 @@ seat's CLI natively), and which split is in use.
 - `src/shared/**`
 - `electron/features/cli-adapters/*.mjs` (CLI labels and supported launch channels)
 - `src/features/agents/AgentBrandIcon.ts`
-- `src/features/agents/BackgroundPane.tsx` (a background task's read-only view, in a cell of the grid)
-- `src/features/agents/subagent-splits.ts`
 - `src/features/reading/feed-parts.ts` (the parts the lead start draws the owner's words with)
 - `src/features/room/RoomHistory.tsx` (the room's earlier conversations above the lead start)
 - `src/features/native-session/*` (a terminal slot shows a native session)

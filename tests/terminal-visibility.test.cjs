@@ -34,8 +34,6 @@ function loadUI(name, overrides = {}) {
     if (key === 'native-store.ts') return { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} };
     if (key === 'VoiceButton') return { VoiceButton: () => null };
     if (key === 'useProjectReorder') return { useReorder: () => ({}) };
-    if (key === 'BackgroundPane') return { BackgroundPane: () => null };
-    if (key === 'subagent-splits.ts') return { closeSplit() {}, splitsOf: () => [], useSplits: () => [] };
     if (key === 'TerminalPane') return { TerminalPane: ({ id }) => React.createElement('div', { 'data-pane': id }) };
     return original(name);
   };
@@ -46,7 +44,7 @@ function loadUI(name, overrides = {}) {
 }
 
 test('cards use live agent detection, including typed commands and startup, rather than shell or saved agent metadata', () => {
-  const shells = ['powershell', 'bash', 'zsh', 'cmd'].map(shell => terminal(shell, { shell, agent: 'codex', task: 'codex', agentCommand: 'codex', nativeMode: 'codex-native' }));
+  const shells = ['powershell', 'bash', 'zsh', 'cmd'].map(shell => terminal(shell, { shell, agent: 'codex', task: 'codex', nativeMode: 'codex-native' }));
   assert.deepEqual(visibleTerminals(shells, false), []);
   const typed = terminal('typed', { shell: 'powershell' });
   assert.deepEqual(visibleTerminals([typed], false), [], 'typing a command alone has no effect');
@@ -372,7 +370,7 @@ test('the card’s error bar leaves out the reason a session-less pane’s conve
   const { ProjectPanel } = loadUI('workspace/ProjectPanel.tsx', {
     react: { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, memo: card => card },
     ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeTells: () => false }, ActivityPane: { ActivityPane: () => null },
-    SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
+    SubagentChip: { SubagentChip: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' }, 'voice-input': { useVoice: () => ({ recording: null }), toggleDictation() {} },
   });
   const bar = (error, pane) => renderToStaticMarkup(ProjectPanel({ focused: true, onAction: async () => {}, project: { id: 'p', name: 'Project', kind: 'local', status: 'stopped',

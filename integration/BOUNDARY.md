@@ -33,10 +33,7 @@ Unsupported Agent and Task seat choices produce a notice and leave the input unt
 SSH applies seat sidecar updates in channel order. A failed update leaves the previous sidecar available.
 
 `wait_roles` returns when any selected role ends, its receipt is lost, or the timeout elapses.
-A wait returns immediately while a selected role has an active owner wait. Summary rows retain the wait and current menu id and kind.
 Wait returns full details for roles whose lifecycle changed during the call, including the reason when they end. Other selected roles get one-line summaries.
-For a recognised hidden Claude menu, the wait line also reports the menu id, kind, title and offered options. The conversation's
-`answer_role` uses that id through the authenticated control channel. The worker checks the current PTY sequence and choice.
 The helper retains up to 20 worker refusals in receipts and the authenticated end event. A run that exits cleanly with a result and without self-reported approval blocks ends with reason `exit` while retaining its refusals; a run blocked from finishing (failed without a result, exit 0 without a result, or self-reported approval block) ends with reason `permission` and its refusal category.
 The owner's shells report only their prompt (shell-ready, shell-prompt); no wrapper, hook or redirect stands in front of claude, codex or agy there.
 SDK bookkeeping denials stay in the policy audit. Only denied work is included in the run’s refusal list.

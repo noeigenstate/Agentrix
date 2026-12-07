@@ -164,7 +164,7 @@ function claudeMemoryFixture(project, s, extra = {}) {
     recordMemoryRound: (_project, cwd, data) => entries.push(...data.entries.map(entry => ({ ...entry, cwd }))),
     promptText, isLocalAgentCommand, summarizeTask: () => '', broadcast() {}, scheduleState() {}, refreshClaudeAccounts() {},
     memoryFolder: () => project.path, memoryDir: () => 'ignored',
-    callsOf: () => ({ setFolder() {}, bindBackground() {}, backgroundRecord() {}, remoteRecords() {}, remoteSubagents: () => [], stopSubagents() {} }),
+    callsOf: () => ({ setFolder() {}, remoteRecords() {}, remoteSubagents: () => [], stopSubagents() {} }),
     usageHistory() {}, claudeConversation() {}, describeActions() {}, claudeRecord() {}, noteSettings() {},
     monitorActivity: read => ({ poll: read, stop() {} }), setTimeout: () => ({ unref() {} }), ...extra,
   };

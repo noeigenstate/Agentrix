@@ -365,7 +365,7 @@ test('remote SSH runs neither send steps nor fail without local run-steps module
   assert.equal(code, 0);
   assert.equal(sent.some(event => event.type === 'dispatch-steps'), false, 'SSH helper sends no dispatch-steps');
 
-  // SSH project in dispatch-intake ignores both dispatch-steps and ask steps.
+  // SSH project in dispatch-intake ignores dispatch-steps.
   const store = stepStore(), pushes = [];
   const sshProject = { id: 'p-ssh', kind: 'ssh', path: '/remote/proj' };
   const s = { terminalId: 'term-ssh', sessionKey: 'k' };
@@ -384,7 +384,6 @@ test('remote SSH runs neither send steps nor fail without local run-steps module
     requested: { model: 'claude-sonnet-5-5', effort: 'high', fast: false }, source: 'dispatch', at: 100,
   });
   context.acceptDispatchEvent(s, sshProject, { type: 'dispatch-steps', id, projectId: 'term-ssh', sessionKey: 'k', at: 200, steps: [step()] });
-  calls.setAwaiting(id, 'owner');
   assert.equal(store.calls.length, 0);
   assert.equal(pushes.filter(item => item.channel === 'run-steps:changed').length, 0);
 });

@@ -15,7 +15,7 @@ function createSessionPresentation(host) {
       // otherwise the seat lookup falls back to the CLI's own default.
       const owns = agent => info?.conductor === true && info.leadAgent === agent;
       const launched = routing.sessionSnapshot?.(project.id, s.skillSessionId || s.nativeSpec?.sessionId || s.sessionId);
-      const moving = !!nativeSessions?.reconcileLead && project.kind !== 'ssh' && leadMoves.has(project.id) && s.cliActive && !s.agentCommand
+      const moving = !!nativeSessions?.reconcileLead && project.kind !== 'ssh' && leadMoves.has(project.id) && s.cliActive
         && info?.conductor === true && s.agent && info.leadAgent !== s.agent && launched?.configuredLead === s.agent;
       const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
       const changing = state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;

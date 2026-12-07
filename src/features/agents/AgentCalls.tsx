@@ -1,7 +1,7 @@
 import { modelLabel, openSeats, routingModelName, routingRoleName } from '../../shared/routing-command.ts';
 import { createContext, Fragment, useEffect, useState, type ReactNode, type RefObject } from 'react';
 import {
-  CaretDown, CaretRight, CheckCircle, Circle, CircleNotch, DotsThreeCircle, GearSix, Record as RecordDot, Stop, Terminal, WarningCircle,
+  CaretDown, CaretRight, CheckCircle, Circle, CircleNotch, GearSix, Record as RecordDot, Stop, WarningCircle,
 } from '@phosphor-icons/react';
 import type { AgentCall, FastMode, ProjectTerminal, SeatsInfo, SeatRole, TokenRate } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -16,8 +16,8 @@ import { exactCount } from './Metric';
 import { wakeAt } from '../../shared/useNow.ts';
 import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
 import {
-  type BackgroundRow, type CallRow, type CallSource, type RowState, backgroundCallId, backgroundEnd, callSources, isSplitOpen, noticeShown,
-  openCall, projectCalls, hasWaitTimer, isFinishedOpen, recentChange, setStopState, startingWord, stopState, toggleFinished, toggleSplit, useClock, useSplits,
+  type CallRow, type CallSource, type RowState, callSources, noticeShown,
+  openCall, projectCalls, hasWaitTimer, isFinishedOpen, recentChange, setStopState, startingWord, stopState, toggleFinished, useClock, useSplits,
   useUiVersion, waitMore
 } from './subagent-splits.ts';
 import './activity-pane.css';
@@ -69,8 +69,6 @@ export const CALL_STATES = {
 } as const;
 // A row's state word: a starting call by the member list's rule (未确认 only once main marked it), every other state by its table entry.
 const stateWord = (item: CallRow['item']) => item.state === 'starting' ? startingWord(item) : CALL_STATES[item.state as RowState].word;
-const AWAITING_WORD = '等待你确认';
-const awaitingIcon = <DotsThreeCircle size={14} aria-hidden="true" />;
 const MAX_CALL_ITEMS = 4;
 
 // One task line, the same in the Orchestrator's block and in a role group (a plain function, so the element tree stays one level): the state icon in the 16px column,
@@ -163,52 +161,34 @@ export function lateNotice(terminalId: string, callId: string, now: number, titl
 // Opening a called model's row: its member's window on that run, with what takes focus back when it closes (null: what has focus then).
 type OpenRow = (row: CallRow, trigger: HTMLElement | null) => void;
 
-// A model's row for one call (a plain function, so the card's element tree stays one level): its state in words (a starting or waiting one says so), the tags 继续 and 自启动, and, in the project's list, the terminal it belongs to.
+// A model's row for one call (a plain function, so the card's element tree stays one level): its state in words (a starting one says so), the tags 继续 and 自启动, and, in the project's list, the terminal it belongs to.
 // The row is one button: it opens its member's window, which says what it is doing step by step (or why it has no steps).
 export function callItem({ row, now, label, onOpen }: { row: CallRow; now: number; label: boolean; onOpen: OpenRow }) {
   const { item, terminalId, number } = row;
-  const state = item.state as RowState, awaiting = item.awaiting === 'owner' && state !== 'done';
-  const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? t(awaiting ? AWAITING_WORD : stateWord(item));
+  const state = item.state as RowState;
+  const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? t(stateWord(item));
   // A dispatched worker that runs other settings than the lead declared says so in its tooltip.
   const declared = item.declared && t('分派时声明 {model} · {effort} · {mode}', { model: modelName(item.declared.model), effort: item.declared.effort ?? t('未报告'),
     mode: item.declared.fast == null ? t('未报告') : fastWord(item.declared.fast, t, t('普通')) });
   const outside = item.failure?.files?.length ? t('改了允许范围之外的文件：{files}', { files: item.failure.files.join('、') }) : null;
   const cells = <>
-    <span className="activity-row-icon">{failure ? <WarningCircle size={14} weight="fill" aria-hidden="true" /> : awaiting ? awaitingIcon : CALL_STATES[state].icon}</span>
+    <span className="activity-row-icon">{failure ? <WarningCircle size={14} weight="fill" aria-hidden="true" /> : CALL_STATES[state].icon}</span>
     <span className="activity-call-text"><p>{item.title}</p><small className="activity-call-sub">{t(item.role)} · {word}
       {item.resumed && <span className="activity-call-pill" title={t('这一行由规划员续派唤醒。')}>{t('继续')}</span>}
       {item.source === 'intercepted' && <span className="activity-call-pill" title={t('由脚本自行启动，不是分派器启动。')}>{t('自启动')}</span>}</small></span>
     {label && <span className="activity-call-terminal">{row.title ?? t('终端 {number}', { number })}</span>}
   </>;
   const title = [item.title, failure, outside, declared, t('看它在做什么')].filter(Boolean).join('\n');
-  return <li key={label ? `${terminalId}/${item.id}` : item.id} className={`activity-call-item is-${state}${failure ? ' is-failed' : ''}${awaiting ? ' is-awaiting' : ''}`} title={title}>
+  return <li key={label ? `${terminalId}/${item.id}` : item.id} className={`activity-call-item is-${state}${failure ? ' is-failed' : ''}`} title={title}>
     <button type="button" className={`activity-call-open activity-call-body${label ? ' has-terminal' : ''}`} aria-haspopup="dialog"
       aria-label={t('{role} {title}，{state}', { role: t(item.role), title: item.title, state: word })} onClick={event => onOpen(row, event.currentTarget)}>{cells}</button>
     {noticeShown(terminalId, item, now) && lateNotice(terminalId, item.id, now)}
   </li>;
 }
 
-// How long ago a background task last wrote: seconds, then minutes.
-const outputAge = (ms: number) => ms < 120000 ? t('最后输出 {count} 秒前', { count: Math.max(0, Math.floor(ms / 1000)) }) : t('最后输出 {count} 分钟前', { count: Math.floor(ms / 60000) });
-
-// A background task of a terminal (a command the agent left running): one row like a worker's, read-only in its split.
-export function backgroundItem({ row, open, now, label }: { row: BackgroundRow; open: ReturnType<typeof useSplits>; now: number; label: boolean }) {
-  const { task, terminalId, number } = row, running = task.state === 'running', callId = backgroundCallId(task.id), opened = isSplitOpen(open, terminalId, callId);
-  const took = elapsedClock((running ? now : backgroundEnd(task)) - task.startedAt);
-  const word = running ? [t('运行中'), took, task.lastOutputAt == null ? t('还没有输出') : outputAge(now - task.lastOutputAt)].join(' · ')
-    : task.exitCode ? t('已结束，退出码 {code} · 用时 {time}', { code: task.exitCode, time: took }) : t('已完成 · 用时 {time}', { time: took });
-  return <li key={`${terminalId}/${task.id}`} className={`activity-call-item is-${running ? 'running' : 'done'}${task.exitCode ? ' is-failed' : ''}`} title={[task.command, t(opened ? '点击关闭旁边的分屏' : '点击在旁边查看它的输出')].join('\n')}>
-    <button type="button" className={`activity-call-open activity-call-body${label ? ' has-terminal' : ''}`} aria-pressed={opened} aria-label={t('后台任务 {command}，{state}', { command: task.command, state: word })} onClick={() => toggleSplit(terminalId, callId)}>
-      <span className="activity-row-icon">{task.exitCode ? <WarningCircle size={14} weight="fill" aria-hidden="true" /> : CALL_STATES[running ? 'running' : 'done'].icon}</span>
-      <span className="activity-call-text"><p>{task.command}</p><small className="activity-call-sub">{word}</small></span>
-      {label && <span className="activity-call-terminal">{row.title ?? t('终端 {number}', { number })}</span>}
-    </button>
-  </li>;
-}
-
 // The sub-agents the agent called, listed in the left bar's Agent tab and in the narrow window's header popover. With `terminals` the list is the whole project's: every terminal's
 // calls, per model one head (its mark, name, settings, service and rate) and two lines for each call (what it does; its role and state in words, the terminal at the right when the project
-// has several), then a 「后台任务」 group of commands left running, and a collapsed 「最近完成 N 个」 (the last 10, none older than 30 minutes). Without `terminals` it is the one terminal's calls.
+// has several), then a collapsed 「最近完成 N 个」 (the last 10, none older than 30 minutes). Without `terminals` it is the one terminal's calls.
 // A model's calls past the fourth fold into "+N". With nothing to list there is one quiet line saying what will appear. Hidden calls are left out and not counted in "+N".
 export const AgentTabScope = createContext<string | null>(null);
 
@@ -236,7 +216,6 @@ function TeamSeats({ projectId, terminals, children }: {
 
 const VERDICTS = { mismatch: '核对不符', unknown: '核对未确认' } as const;
 const TEAM_STATUS_ICONS = {
-  awaiting: awaitingIcon,
   failed: <Circle size={8} weight="fill" aria-hidden="true" />,
   stopped: <Stop size={14} weight="fill" aria-hidden="true" />,
 };
@@ -244,10 +223,9 @@ const TEAM_STATUS_ICONS = {
 // A role call's state: its class (the icon's colour), icon and word, the words the rest of the Agent tab uses.
 function teamCallState(item: CallRow['item']) {
   const { failure } = item;
-  const state = failure ? (failure.reason === 'killed' ? 'stopped' : 'failed')
-    : item.awaiting === 'owner' && item.state !== 'done' ? 'awaiting' : item.state;
-  const word = failure ? failureWord(failure) : t(state === 'awaiting' ? AWAITING_WORD : stateWord(item));
-  const icon = state === 'awaiting' || state === 'failed' || state === 'stopped' ? TEAM_STATUS_ICONS[state] : CALL_STATES[state].icon;
+  const state = failure ? (failure.reason === 'killed' ? 'stopped' : 'failed') : item.state;
+  const word = failure ? failureWord(failure) : t(stateWord(item));
+  const icon = state === 'failed' || state === 'stopped' ? TEAM_STATUS_ICONS[state] : CALL_STATES[state].icon;
   return { state, word, icon };
 }
 
@@ -343,24 +321,23 @@ function TeamFoot({ projectId, terminalId }: { projectId: string; terminalId: st
 export function CallsCard({ calls, terminalId, terminals, opener }: {
   calls: AgentCall[]; terminalId: string; terminals?: readonly ProjectTerminal[]; opener?: RefObject<HTMLElement | null>;
 }) {
-  const open = useSplits(), project = !!terminals, sources: CallSource[] = terminals ? callSources(terminals) : [{ id: terminalId, number: 1, calls, background: [] }];
+  const open = useSplits(), project = !!terminals, sources: CallSource[] = terminals ? callSources(terminals) : [{ id: terminalId, number: 1, calls }];
   useUiVersion();
   const projectKey = sources[0]?.id ?? terminalId, finishedOpen = isFinishedOpen(projectKey);
-  // Tick for elapsed worker times, running background tasks and wait timers.
-  const moving = sources.some(source => source.background.some(task => task.state === 'running')
-    || source.calls.some(call => call.items.some(item => !!item.seat && item.startedAt != null && item.endedAt == null)));
+  // Tick for elapsed worker times and wait timers.
+  const moving = sources.some(source => source.calls.some(call => call.items.some(item => !!item.seat && item.startedAt != null && item.endedAt == null)));
   const live = moving || hasWaitTimer(Date.now()), clock = useClock(live), now = live ? clock : Date.now();
-  const { groups, background, recent } = projectCalls(sources, open, now, project), label = sources.length > 1;
+  const { groups, recent } = projectCalls(sources, open, now, project), label = sources.length > 1;
   // At rest nothing ticks: the card draws itself again when a finished call ages out of 最近完成.
   const aging = live ? null : recentChange(recent), [woken, wake] = useState(0);
   useEffect(() => wakeAt(aging, () => wake(count => count + 1)), [aging, woken]);
-  const empty = !groups.length && !background.length, nothing = empty && !recent.length;
+  const empty = !groups.length, nothing = empty && !recent.length;
   const render = (info?: TeamInfo) => {
     const selectedSeats = info?.[terminalId];
     const roles = selectedSeats?.currentRoles ?? selectedSeats?.roles ?? [];
     const selectedRoles = selectedSeats?.currentRoles === null ? [] : roles;
     const named = (row: CallRow) => row.item.seatName || row.item.offTeam;
-    const team = !!info && (roles.length > 0 || groups.some(group => group.rows.some(named)) || recent.some(entry => entry.call && named(entry.call)));
+    const team = !!info && (roles.length > 0 || groups.some(group => group.rows.some(named)) || recent.some(entry => named(entry.call)));
     const modelOf = (row: CallRow) => teamCallModel(row, info?.[row.terminalId]);
     // A row names its member by the team it was drawn with (the selected terminal's), as the member window does.
     const onOpen: OpenRow = (row, trigger) => openCall({ row, info: selectedSeats ?? null, trigger: opener?.current ?? trigger });
@@ -390,15 +367,11 @@ export function CallsCard({ calls, terminalId, terminals, opener }: {
           </ul>
         </li>;
       })}
-      {background.length > 0 && <li key="background"><ul className="activity-call-rows">
-        <li className="activity-call-head"><span className="activity-row-icon"><Terminal size={16} aria-hidden="true" /></span><p><b>{t('后台任务')}</b><span className="activity-call-settings">{t('{count} 个运行中', { count: background.length })}</span></p><span /></li>
-        {background.map(row => backgroundItem({ row, open, now, label }))}
-      </ul></li>}
     </ul>}
     {recent.length > 0 && <div className="activity-finished">
       <button type="button" className="activity-finished-head" aria-expanded={finishedOpen} onClick={() => toggleFinished(projectKey)}><CaretRight size={14} aria-hidden="true" />{t('最近完成 {count} 个', { count: recent.length })}</button>
       {finishedOpen && <ul className="activity-call-rows">
-        {recent.map(entry => entry.call ? (team ? renderRow(entry.call) : callItem({ row: entry.call, now, label, onOpen })) : backgroundItem({ row: entry.background!, open, now, label }))}
+        {recent.map(entry => team ? renderRow(entry.call) : callItem({ row: entry.call, now, label, onOpen }))}
       </ul>}
     </div>}
     </section>;

@@ -12,8 +12,7 @@ function briefAction(action) {
 }
 
 function terminalUsage(s, dispatchedOnly) {
-  const usage = s?.nativeStructured && s.nativeUsage?.snapshot(s.calls?.snapshot()) || dispatchedOnly(s);
-  return s?.calls?.usage(usage) || usage;
+  return s?.nativeStructured && s.nativeUsage?.snapshot(s.calls?.snapshot()) || dispatchedOnly(s);
 }
 
 function createPublicState(host) {
@@ -44,8 +43,6 @@ function createPublicState(host) {
             agentSettings: s?.cliActive ? s.agentSettings || null : null,
             // The service its model is reached through, the context it fills and the tokens it took, for the activity pane.
             agentUsage: terminalUsage(s, dispatchedOnly),
-            // A run of the CLI that is no conversation (update, --version, login), for the reading view to say so.
-            agentCommand: s?.cliActive ? s.agentCommand || null : null,
             codexActivity: s?.completionWork?.reading ? 'working' : s?.codexActivity || 'unknown',
             needsInput: s?.needsInput?.message || null, awaitingDecision: decisions?.get(id) ?? null, shellReady: !!s?.ready && !s?.inputDirty, codexAvailable: s?.codexAvailable ?? null,
             mainTurn: s?.cliActive ? s.completionWork?.mainTurn(s.activitySnapshot) || null : null,

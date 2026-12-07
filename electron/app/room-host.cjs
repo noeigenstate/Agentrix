@@ -344,17 +344,12 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report, 
     const direct = ownerRun(call.key, session);
     const row = callRun(room, call, { ...direct, segmentId: known?.segmentId ?? direct?.segmentId, taskId: known?.taskId });
     const previous = known?.rows ?? Promise.resolve();
-    if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null) && !event?.menu) return;
+    if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null)) return;
     known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq };
     const original = { ...room, segmentId: row.segmentId, lead: observations.get(call.key)?.lead ?? room.lead };
     known.lead = original.lead;
     known.original = original;
     known.rows = previous.catch(report).then(async () => {
-      if (row.state === 'waiting') {
-        let receipt;
-        try { receipt = await event?.readReceipt?.(); } catch { /* The wait itself is already authenticated. */ }
-        known.question = { id: receipt?.menu?.id ?? known.revision, at: Date.now(), text: receipt?.menu?.title ?? receipt?.ownerWait ?? '角色正在等主人确认。', awaiting: 'owner' };
-      }
       if (row.endedAt) {
         const saved = await read(room, 'room-handback', { runId: row.id }), facts = handback(saved, event);
         known.taskId ??= saved?.taskId ?? saved?.run?.task_id ?? null;

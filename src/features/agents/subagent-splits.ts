@@ -1,5 +1,5 @@
-// The project's called models and background tasks as the Agent tab, the member directory and the narrow window's chip list them, the
-// background task views the owner opened beside a terminal's conversation, and the way a called model's row asks for its member's window.
+// The project's called models as the Agent tab, the member directory and the narrow window's chip list them, the views open beside a
+// terminal's conversation, and the way a called model's row asks for its member's window.
 // Transient (nothing is saved) and read-only.
 import { useSyncExternalStore } from 'react';
 import type { AgentCall, ProjectTerminal, SeatsInfo } from '../../shared/types';
@@ -17,38 +17,21 @@ export const splitsOf = (open: readonly SubagentSplit[], terminalId: string) => 
 
 // ---- the project's Agent tab ------------------------------------------------------------------------------------------------
 // What the other lanes add to the records, read here as optional fields so this compiles before their types merge (D1: state 'starting' and notice;
-// the dispatcher: source 'intercepted' for a worker a script started by itself, and resumed / awaiting for a continued worker and one waiting for the owner;
-// the background lane: agentUsage.background). A record without them reads as before.
+// the dispatcher: source 'intercepted' for a worker a script started by itself, and resumed for a continued worker). A record without them reads as before.
 export type RowState = AgentCall['items'][number]['state'] | 'starting';
-export type RowItem = Omit<AgentCall['items'][number], 'state'> & { state: RowState; notice?: 'unconfirmed'; source?: string; resumed?: boolean; awaiting?: 'owner' };
-export type BackgroundTask = { id: string; command: string; terminalId: string; startedAt: number; lastOutputAt?: number; endedAt?: number; state: 'running' | 'done'; exitCode?: number | null; tail?: string[] | string };
-// The last lines of a task's output. The contract is string[]; one string (what 1.5.1's main sent) is split, and anything else reads as no output, so a bad payload never throws in a render.
-export function backgroundTail(task: BackgroundTask | undefined): string[] {
-  const tail: unknown = task?.tail;
-  if (typeof tail === 'string') return tail ? tail.split('\n') : [];
-  return Array.isArray(tail) ? tail.filter((line): line is string => typeof line === 'string') : [];
-}
-export const backgroundOf = (terminal: ProjectTerminal): readonly BackgroundTask[] => (terminal.agentUsage as { background?: BackgroundTask[] } | null | undefined)?.background ?? [];
-
-// A background task opens in the same split slot as a call, under a call id of its own.
-const BACKGROUND_PREFIX = 'background:';
-export const backgroundCallId = (id: string) => BACKGROUND_PREFIX + id;
-export const isBackgroundCall = (callId: string) => callId.startsWith(BACKGROUND_PREFIX);
-export const backgroundTaskOf = (terminal: ProjectTerminal | undefined, callId: string) => terminal ? backgroundOf(terminal).find(task => backgroundCallId(task.id) === callId) : undefined;
+export type RowItem = Omit<AgentCall['items'][number], 'state'> & { state: RowState; notice?: 'unconfirmed'; source?: string; resumed?: boolean };
 
 // A terminal of the project, named by its own title (终端 1, 终端 2…, as the decision inbox and the split labels say), else by its place there.
-export type CallSource = { id: string; number: number; title?: string; calls: readonly AgentCall[]; background: readonly BackgroundTask[] };
-export const callSources = (terminals: readonly ProjectTerminal[]): CallSource[] => terminals.map((terminal, index) => ({ id: terminal.id, number: index + 1, title: terminal.title, calls: terminal.agentUsage?.calls ?? [], background: backgroundOf(terminal) }));
+export type CallSource = { id: string; number: number; title?: string; calls: readonly AgentCall[] };
+export const callSources = (terminals: readonly ProjectTerminal[]): CallSource[] => terminals.map((terminal, index) => ({ id: terminal.id, number: index + 1, title: terminal.title, calls: terminal.agentUsage?.calls ?? [] }));
 
 export type CallRow = { item: RowItem; terminalId: string; number: number; title?: string; call: AgentCall };
-export type BackgroundRow = { task: BackgroundTask; terminalId: string; number: number; title?: string };
-export type RecentEntry = { at: number; call?: CallRow; background?: BackgroundRow };
+export type RecentEntry = { at: number; call: CallRow };
 export type ProjectGroup = { call: AgentCall; rate: AgentCall['rate']; rows: CallRow[] };
 export const RECENT_KEEP = 10, RECENT_MAX_AGE_MS = 30 * 60 * 1000;
 export const modelKey = (call: AgentCall) => JSON.stringify([call.agent, call.provider, call.model, call.modelUnconfirmed, call.effort, call.fast]);
-export const backgroundEnd = (task: BackgroundTask) => task.endedAt ?? task.lastOutputAt ?? task.startedAt;
 
-// Every terminal's calls of the project, grouped by model (the first record's head, the first known rate), the running background tasks, and the last finished ones.
+// Every terminal's calls of the project, grouped by model (the first record's head, the first known rate), and the last finished ones.
 // A hidden live call is left out unless its view is open; a finished call is listed under 最近完成 hidden or not (main hides a call as soon as it ends).
 // With separateDone off (a single terminal's card) a finished call stays in its group.
 export function projectCalls(sources: readonly CallSource[], open: readonly SubagentSplit[], now: number, separateDone = true) {
@@ -65,22 +48,16 @@ export function projectCalls(sources: readonly CallSource[], open: readonly Suba
       group.rows.push(row);
     }
   }
-  const background: BackgroundRow[] = [];
-  for (const source of sources) for (const task of source.background) {
-    if (task.state === 'running') background.push({ task, terminalId: source.id, number: source.number, title: source.title });
-    else recent.push({ at: backgroundEnd(task), background: { task, terminalId: source.id, number: source.number, title: source.title } });
-  }
   // A model whose calls are all listed under 最近完成 (or hidden) has no head here; one that never had a call keeps its head.
   const listed = [...groups.values()].filter(group => group.rows.length || !group.call.items.length);
   const kept = recent.filter(entry => now - entry.at <= RECENT_MAX_AGE_MS).sort((a, b) => b.at - a.at).slice(0, RECENT_KEEP);
-  return { groups: listed, background, recent: kept };
+  return { groups: listed, recent: kept };
 }
 // When the oldest entry of 最近完成 ages out of it (30 minutes after it finished); null when the list is empty. Nothing else redraws the list then.
 export const recentChange = (recent: readonly RecentEntry[]) => recent.length ? Math.min(...recent.map(entry => entry.at)) + RECENT_MAX_AGE_MS + 1 : null;
 export const countRunning = (sources: readonly CallSource[]) => sources.reduce((sum, source) => sum + source.calls.reduce((inner, call) => inner + call.items.filter(item => item.state === 'running' || (item.state as RowState) === 'starting').length, 0), 0);
-export const countBackground = (terminals: readonly ProjectTerminal[]) => terminals.reduce((sum, terminal) => sum + backgroundOf(terminal).filter(task => task.state === 'running').length, 0);
 
-// One clock for every card, read by the second and ticking while a card is on screen (the elapsed times and "last output N s ago" move with it).
+// One clock for every card, read by the second and ticking while a card is on screen (the elapsed times move with it).
 let clock = 0, clockTimer: ReturnType<typeof setInterval> | undefined;
 const clockListeners = new Set<() => void>();
 const thisSecond = () => Math.floor(Date.now() / 1000) * 1000;
@@ -91,7 +68,7 @@ export function subscribeClock(listener: () => void) {
 }
 export const getClock = () => clockTimer ? clock : thisSecond();
 const noSubscription = () => () => {};
-// `live` is whether anything on screen moves with the second (a running background row, a 再等等 timer); without it the card only re-reads the clock when it re-renders.
+// `live` is whether anything on screen moves with the second (a running worker's time, a 再等等 timer); without it the card only re-reads the clock when it re-renders.
 export const useClock = (live = true) => useSyncExternalStore(live ? subscribeClock : noSubscription, getClock, getClock);
 export const hasWaitTimer = (now: number) => [...waited.values()].some(until => until > now);
 
@@ -121,7 +98,7 @@ export const noticeShown = (terminalId: string, item: RowItem, now: number) => i
 // The member list and the Agent tab's model list both word a starting call by this one rule (the key; callers translate it).
 export const startingWord = (item: Pick<RowItem, 'notice'>) => item.notice === 'unconfirmed' ? '启动中 · 未确认' : '正在启动';
 
-// A terminal has one background task view beside its conversation, at any width: opening another replaces it.
+// A terminal has one view beside its conversation, at any width: opening another replaces it.
 export function openSplit(terminalId: string, callId: string) {
   if (isSplitOpen(splits, terminalId, callId)) return;
   publish([...splits.filter(item => item.terminalId !== terminalId), { terminalId, callId }]);
@@ -135,7 +112,6 @@ export function pruneSplits(live: ReadonlySet<string>) {
   for (const key of [...finished]) if (!live.has(key)) finished.delete(key);
   if (splits.some(item => !live.has(item.terminalId))) publish(splits.filter(item => live.has(item.terminalId)));
 }
-export const toggleSplit = (terminalId: string, callId: string) => isSplitOpen(splits, terminalId, callId) ? closeSplit(terminalId, callId) : openSplit(terminalId, callId);
 
 export const getSplits = () => splits;
 export function subscribeSplits(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }

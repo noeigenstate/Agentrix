@@ -69,9 +69,6 @@ function loadUI(name, overrides = {}) {
     if (key === './CommandList') return loadUI('features/reading/CommandList.tsx', overrides);
     if (key === './markdown-escape') return require('../src/features/reading/markdown-escape.ts');
     if (key === './pasted-pictures') return require('../src/features/reading/pasted-pictures.ts');
-    // Module B's split pane and its state are not under test here.
-    if (key === './BackgroundPane') return { BackgroundPane: () => null };
-    if (key === './subagent-splits.ts') return { closeSplit() {}, splitsOf: () => [], useSplits: () => [] };
     if (key === './UserAvatar') return { UserAvatar: () => React.createElement('svg') };
     if (key === './file-popup') return { showPopup: () => {}, closePopup: () => {}, usePopup: () => null };
     return originalRequire(name);
@@ -114,7 +111,6 @@ function projectHeaderHarness(t) {
     './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeTells: () => false },
     './ActivityPane': { ActivityPane: () => null },
     './SubagentChip': { SubagentChip: () => null },
-    './BackgroundBadge': { BackgroundBadge: () => null },
     './ProjectImageDialog': { ProjectImageDialog: () => null },
     './IconButton': loadUI('shared/IconButton.tsx'),
     './active-terminal': { useActiveTerminal: () => null, setActiveTerminal() {} },

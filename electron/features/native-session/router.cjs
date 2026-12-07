@@ -667,7 +667,7 @@ function createRouter({
     const { record } = session;
     const background = record.runtime.activity?.() || { known: true, count: 0 };
     const snapshot = record.runtime.snapshot();
-    return { state: snapshot.state, background, providerSessionId: record.providerSessionId, confirmedInputAt: record.confirmedInputAt,
+    return { state: snapshot.state, background, providerSessionId: record.providerSessionId,
       pending: !!snapshot.requests?.length || !!record.ownerSends || [...record.inputs.values()].includes('queued') };
   }
   async function inspectTarget(session, target, signal) {
@@ -899,9 +899,6 @@ function createRouter({
         }
         if (ownerMessage && ['queued', 'delivered', 'consumed'].includes(receipt.status)) {
           onOwnerReply?.(id, { projectId: record.spec.projectId, runtimeSessionId });
-        }
-        if (ownerMessage && ['delivered', 'consumed'].includes(receipt.status)) {
-          record.confirmedInputAt = Math.max(now(), (record.confirmedInputAt || 0) + 1);
         }
         return !automatic && receipt.status === 'rejected' && !record.inputs.has(message.clientMessageId)
           ? unsent(record, message, receipt.reason || 'input_rejected') : receipt;

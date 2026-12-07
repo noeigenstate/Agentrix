@@ -65,7 +65,7 @@ function leadRunsAtCommit(rows, calls, roleEnds) {
   return rows.map(run => {
     const call = calls?.get(run.run_id);
     return run.status !== 'ended' && (call?.done || roleEnds?.has(run.run_id))
-      ? { ...run, status: 'ended', question: undefined } : run;
+      ? { ...run, status: 'ended' } : run;
   });
 }
 

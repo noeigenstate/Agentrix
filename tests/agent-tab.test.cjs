@@ -131,7 +131,7 @@ const modelCall = (model, items, agent = 'Claude Code') => ({ agent, provider: a
   preparing: 0, running: 0, reviewing: 0, tasks: [], rate: { samples: 2, outputTokens: 1000, activeMs: 10_000 }, items });
 const workTerminal = calls => ({ id: 't1', title: '终端 1', agent: 'claude', cliActive: false, prompts: [], agentUsage: { calls } });
 const workCalls = (extra = []) => [
-  modelCall('gpt-6.1-sol', [task('dispatch:f1', 'frontend', { awaiting: 'owner', title: '请选择成员行样式' })], 'Codex'),
+  modelCall('gpt-6.1-sol', [task('dispatch:f1', 'frontend', { title: '请选择成员行样式' })], 'Codex'),
   modelCall('claude-sonnet-5-5', [task('dispatch:d1', 'designer', { title: '绘制成员目录' }),
     task('dispatch:old', 'legacy', { offTeam: true, seatName: '旧角色', title: '旧任务' })]),
   modelCall('claude-sonnet-5-5', [task('dispatch:b1', 'backend', { state: 'done', endedAt: Date.now() - 150_000, title: '修复记录保存' }), ...extra]),
@@ -184,7 +184,7 @@ test('a card shows avatar, name, one indicator and one line, with speed and sett
   for (const card of cards) {
     assert.deepEqual(React.Children.toArray(card.props.children).map(child => child.props.className), ['team-member-avatar', 'team-member-line', 'team-member-preview']);
   }
-  assert.match(html, /前端<\/b><span class="team-member-indicator"><span class="team-member-badge soft-tag">等你确认<\/span>/, 'waiting for the owner: the badge');
+  assert.match(html, /前端<\/b><span class="team-member-indicator"><time>[\d:]+<\/time>/, 'working: how long it has run');
   assert.match(html, /产品<\/b><span class="team-member-indicator"><\/span><\/span><span class="team-member-preview">待命 · Sonnet 5\.5</, 'idle: its seat model');
   assert.match(html, /后端<\/b><span class="team-member-indicator"><time>2 分钟前<\/time>/, 'a past reply: when it came');
   assert.match(html, /设计师<\/b><span class="team-member-indicator"><time>[\d:]+<\/time><\/span><\/span><span class="team-member-preview">绘制成员目录</);
@@ -232,7 +232,7 @@ test('a member card opens its window, the hover @ asks for an @, and the Orchest
 
 test('parallel work counts on its card, and unread marks stay in the window', async t => {
   const splits = source('features/agents/subagent-splits.ts');
-  const calls = workCalls([task('dispatch:d2', 'designer', { awaiting: 'owner', title: '核对键盘操作' })]);
+  const calls = workCalls([task('dispatch:d2', 'designer', { title: '核对键盘操作' })]);
   const view = await directory(t, 'unread', calls);
   assert.match(view.html(), /设计师<\/b><span class="team-member-count soft-tag">×2<\/span>/, 'two calls of one role: ×2');
   events.length = 0;
@@ -273,7 +273,6 @@ test('finished work stays on the member cards, with no 最近完成 fold at the 
   calls[2].items.push(task('dispatch:q1', 'qa', { state: 'done', endedAt: Date.now() + 1000, title: '跑键盘用例', failure: { reason: 'error', exitCode: 1 } }));
   const html = view.html();
   assert.doesNotMatch(html, /最近完成/, 'no 最近完成 fold');
-  assert.deepEqual(view.nodes().filter(node => node.props?.className === 'team-fold-head').length, 0, 'no fold while nothing runs in the background');
   assert.ok(view.button('团队与模型'), '团队与模型 stays at the foot');
   assert.match(html, /后端<\/b><span class="team-member-indicator"><time>2 分钟前<\/time>/, 'a past handback keeps its time on the card');
   assert.match(html, /team-member is-failed[^]*?测试<\/b>[^]*?出错退出（代码 1） · 跑键盘用例/, 'a failure stays on its card');
@@ -296,8 +295,6 @@ test('the cards show no time when main gives none or gives 0, and a real time wh
   assert.equal(leadTime(view.html()), '', 'a negative time is no time either');
   lead.mainTurn = { state: 'complete', updatedAt: Date.now() - 2 * 86_400_000, background: null };
   assert.match(leadTime(view.html()), /^<time>\d{4}\/\d{1,2}\/\d{1,2}<\/time>$/, 'long ago: its date');
-  const asking = await directory(t, 'no-start', [modelCall('claude-sonnet-5-5', [task('dispatch:ask', 'backend', { awaiting: 'owner', startedAt: null, title: '选一个' })])]);
-  assert.match(asking.html(), /后端<\/b><span class="team-member-indicator"><span class="team-member-badge soft-tag">等你确认/, 'a question whose start main does not know shows its badge, no time');
 });
 
 // The owner's screen: three front-end calls, the newest just handed out and listed last by main (its model not reported yet), and a back-end

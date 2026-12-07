@@ -328,7 +328,7 @@ const fileFields = (required = '', optional, version = 1) => Object.freeze({ ...
 const WIRE_FIELDS = Object.freeze({
   dispatch: Object.freeze({
     'dispatch.started': dispatchFields('agent model effort fast routing pid session', 'fallback autoAllowedTests autoTestsSkipped effective modelSource taskId'),
-    'dispatch.waiting': dispatchFields('kind message', 'menu'),
+    'dispatch.waiting': dispatchFields('kind message'),
     'dispatch.start-failed': dispatchFields('code message'),
     'dispatch.ended': dispatchFields('agent model effort fast exitCode reason rate scope refused needsDecision result routing',
       'interventions stops treeStopFailure warnings fallback stoppedBy detail'),
@@ -371,7 +371,7 @@ const WIRE_FIELDS = Object.freeze({
   memory: Object.freeze({ 'memory.entry': fields('v type at title text', 'runId source') }),
   files: Object.freeze({
     'agentrix.detached-run': fileFields('id argv source cwd out createdAt',
-      'roleFallback roleArtifacts helperPid helperStartedAt lease admitted activityAt startedAt confirmedAt endedAt settled exitCode ownerWait ownerWaitSequence menu refused routing needsDecision'
+      'roleFallback roleArtifacts helperPid helperStartedAt lease admitted activityAt startedAt confirmedAt endedAt settled exitCode refused routing needsDecision'
       + ' launchRuntime started waiting startFailed ended startedLine waitingLine failedLine endedLine', 2),
     'agentrix.bootstrap': fileFields('projectId projectPath sessionKey pipeName', 'roleProjectPath controlAddress controlCapability shims nodePath claudeEnvFile'),
     'agentrix.background-policy': fileFields('claudeBackgroundTasks'),

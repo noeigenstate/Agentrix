@@ -82,6 +82,7 @@ function roleRow(row) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   const kept = ROW_FIELDS.filter(key => key in row && (row[key] === null || typeof row[key] !== 'object'))
     .map(key => [key, typeof row[key] === 'string' ? clip(row[key], 240) : row[key]]);
+  // Only results kept by older versions say a run waits on an answer (waiting or menu).
   return { ...Object.fromEntries(kept), ...(row.waiting != null || row.menu != null ? { waiting: true } : {}) };
 }
 const ROLE_RUNS = value => Array.isArray(value) ? value.map(roleRow) : Array.isArray(value?.roles) ? { roles: value.roles.map(roleRow) } : roleRow(value);

@@ -87,7 +87,6 @@ export type ProjectTerminal = {
   nativePathReason?: string | null;
   agentSettings?: AgentSettings | null;
   agentUsage?: AgentUsage | null;
-  agentCommand?: string | null;
   action: AgentActionBrief | null;
   task: string;
   taskTitle?: string;
@@ -299,7 +298,6 @@ export type RoutingSource = {
 };
 export type SeatsInfo = {
   conductor: boolean;
-  claudeFastRefusal?: string;
   seats: SeatId[];
   // roles follow the active order; shippedOrder lists the built-in and library roles in their shipped order.
   roles: TeamRole[];

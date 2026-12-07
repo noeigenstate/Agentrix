@@ -206,13 +206,13 @@ async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = n
 }
 const classes = node => String(node?.props.className ?? '').split(' ');
 
-test('the window lists only work in progress, the waiting task first, and a finished run opened from the conversation alone', async t => {
-  const items = [task('a', 'frontend', { startedAt: NOW - 90_000 }), task('b', 'frontend', { awaiting: 'owner' }),
+test('the window lists only work in progress, the newest first, and a finished run opened from the conversation alone', async t => {
+  const items = [task('a', 'frontend', { startedAt: NOW - 90_000 }), task('b', 'frontend'),
     task('done', 'frontend', { state: 'done', endedAt: NOW - 5_000 })];
   const runs = { a: view('a', [step('read', 'learn')]), b: view('b', [step('edit', 'edit'), step('ask', 'ask', { status: 'running' })], { state: 'waiting' }),
     done: view('done', [step('read', 'learn'), step('report', 'report', { said: '好了' })], { state: 'done', report: '改好了两处。', endedAt: NOW - 5_000 }) };
   const win = await open(t, { items, runs });
-  assert.deepEqual(win.tasks(), [['Task b', true], ['Task a', false]], 'only the two in progress; the one waiting for the owner first and chosen');
+  assert.deepEqual(win.tasks(), [['Task b', true], ['Task a', false]], 'only the two in progress; the newest first and chosen');
   assert.ok(!classes(win.dialog()).includes('is-single'), 'two tasks: the task column shows');
   assert.equal(win.ui.text(win.ui.byClass('member-window-tasks')[0].children[0]), '正在做 (2)');
   assert.deepEqual(win.reads, [['p', 'b']], 'only the shown run is read');

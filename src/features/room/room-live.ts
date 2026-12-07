@@ -107,6 +107,7 @@ function runItems(entries: readonly LiveEntry[]): RunItem[] {
 }
 
 const inProgress = (run: RunItem) => run.dispatch ? IN_PROGRESS.has(run.dispatch.state) : !run.handback && !run.stop;
+// Only room history saved by older versions holds an owner question.
 const awaitsOwner = (run: RunItem) => run.question?.block.awaiting === 'owner' ? 1 : 0;
 
 // Each role keeps one item in progress: the run that waits on the owner, else its newest; the others are counted on it.

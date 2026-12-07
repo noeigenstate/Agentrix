@@ -28,7 +28,6 @@ export type RunStep = {
 export type StepEvent =
   // at: when the item happened; received (live only): when this update arrived, which orders the updates of one item.
   | { type: 'item.upsert'; itemId: string; at: number; received?: number; kind: AgentItemKind; status: AgentItemStatus; content: Record<string, unknown> }
-  | { type: 'run.awaiting'; at: number; on: boolean }
   | { type: 'run.end'; at: number };
 
 /** Fold state: steps for readers; the rest is bookkeeping, plain JSON. */

@@ -227,7 +227,6 @@ test('grouped call rows show the status icon and the state word on the task line
   const endedAt = Date.now(), worktree = '/workspace/worker-runs/a-long-worktree-name-that-needs-truncation';
   const cases = [
     ['running', 'CircleNotch', '运行中', { state: 'running', declared: { model: 'opus' }, worktree }],
-    ['awaiting', 'DotsThreeCircle', '等待你确认', { state: 'running', awaiting: 'owner', viewable: true }],
     ['failed', 'Circle', '出错退出', { state: 'reviewing', endedAt, failure: { reason: 'error' }, declared: { model: 'not-opus' } }],
     ['stopped', 'Stop', '已停止', { state: 'reviewing', endedAt, failure: { reason: 'killed' } }],
     ['done', 'CheckCircle', '已完成', { state: 'done', endedAt, declared: { model: 'opus' } }],
@@ -250,11 +249,11 @@ test('grouped call rows show the status icon and the state word on the task line
         assert.ok(row, state);
         assert.ok(row.includes(`data-icon="${icon}"></svg></span><p><span class="activity-call-role">${word}</span>Task ${state}</p><time>`));
       }
-      const [running, awaiting, failed, stopped, done] = ['running', 'awaiting', 'failed', 'stopped', 'done'].map(state => rows.find(row => row.startsWith(`<li class="is-${state}"`)));
+      const [running, starting, failed, stopped, done] = ['running', 'starting', 'failed', 'stopped', 'done'].map(state => rows.find(row => row.startsWith(`<li class="is-${state}"`)));
       assert.ok(running.includes(`\n${worktree}\n`));
       assert.equal(running.split(worktree).length, 2, 'the path appears only in the tooltip');
-      assert.doesNotMatch(awaiting, /activity-call-note/, 'no empty note line or premature routing note');
-      assert.match(awaiting, /<button type="button" class="activity-call-open activity-task-open"/);
+      assert.doesNotMatch(starting, /activity-call-note/, 'no empty note line or premature routing note');
+      assert.match(starting, /<button type="button" class="activity-call-open activity-task-open"/);
       const seat = language === 'en' ? 'Developer' : '开发';
       const mode = language === 'en' ? en['普通'] : '普通';
       assert.ok(done.includes(`<p>${seat} · Opus · high · ${mode}</p>`), 'in 最近完成 the note says the role and model');

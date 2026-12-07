@@ -13,7 +13,6 @@ const { TranscriptTail, ActionLog, claudeRecord } = require('../electron/agent-a
 const { ConversationLog, claudeConversation } = require('../electron/conversation.cjs');
 const { claudeResumeCommand } = require('../electron/session-restore.cjs');
 const { HISTORY_WINDOW } = require('../electron/transcript-window.cjs');
-const { agentCommand } = require('../electron/features/agents/agent-command.cjs');
 const { agentSettings } = require('../electron/features/agents/agent-settings.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
@@ -121,9 +120,9 @@ function mainHarness(t, f) {
     claudeConfigDir: () => f.home, findClaudeSession: (cwd, id) => findClaudeSession(cwd, id, f.home),
     describeActions() {}, routing: null, findProject: () => project, broadcast() {}, scheduleState() {}, acceptShellEvent: () => true, startHookLaunch() {}, noteSettings() {}, readEvery: () => 1000,
     startSkillSession() {}, endSkillSession() {},
-    ...require('../electron/features/agents/agent-usage.cjs'), claudeAccount: async () => null, setInterval: (run, ms) => setInterval(run, ms).unref(), clearInterval, agentCommand: require('../electron/features/agents/agent-command.cjs').agentCommand,
+    ...require('../electron/features/agents/agent-usage.cjs'), claudeAccount: async () => null, setInterval: (run, ms) => setInterval(run, ms).unref(), clearInterval,
     claudeAccounts: { account: null, setActive() {}, refresh() {} }, claudeAccountFiles: () => [],
-    quitting: false, Date, claudeResumeCommand, restorePlans: new Map(), agentCommand, sshHandoff: async () => false,
+    quitting: false, Date, claudeResumeCommand, restorePlans: new Map(), sshHandoff: async () => false,
     // The handoff of earlier work is written on start (handoff.cjs, tested on its own).
     writeHandoff: async () => false, handoffFile: id => path.join(f.home, 'handoff', `${id}.md`), memoryDir: () => path.join(f.home, 'memory'), scrubProjectSkills: async () => [],
   });

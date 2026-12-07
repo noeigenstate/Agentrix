@@ -2,6 +2,7 @@
 // Pure: no files, no clock, no Electron. Main, the dispatch helper and the window share this one copy (code-standard 7).
 // Steps carry structure only (act, phase, counts, names); the window builds the sentences with its own words.
 
+// 'ask' (the retired owner-confirmation wait) is no longer folded; it stays so older saved steps and folds still read.
 const PHASES = ['learn', 'research', 'edit', 'command', 'check', 'look', 'ask', 'report'];
 const PHASE_OF = { read: 'learn', search: 'learn', list: 'learn', web: 'research', edit: 'edit', run: 'command', check: 'check',
   look: 'look', ask: 'ask', report: 'report', tool: 'command', say: null };
@@ -206,22 +207,6 @@ function upsert(fold, event, settings) {
   return { items: placed.items, index: Math.min(placed.index, current ? index : Infinity) };
 }
 
-// Main reports the owner-confirmation wait; on opens an ask step, off ends the open one.
-function awaiting(fold, event) {
-  if (!Number.isFinite(event.at)) return null;
-  const index = fold.items.findLastIndex(item => item.act === 'ask' && item.status === 'running');
-  if (!event.on) {
-    const open = fold.items[index];
-    if (!open || event.at < open.at) return null;
-    const items = fold.items.slice();
-    items[index] = { ...open, status: 'done', endedAt: event.at, v: [event.at, 2] };
-    return { items, index };
-  }
-  if (index >= 0 || fold.items.some(item => item.id === `ask:${event.at}`)) return null;
-  return place(fold.items, { id: `ask:${event.at}`, at: event.at, v: [event.at, 0], act: 'ask', phrase: null, check: null, status: 'running',
-    endedAt: null, area: null, files: [], said: null, detail: null });
-}
-
 // After the run ends, an unfinished item is no longer running, and with no finish_role call the last message is the report.
 function shownItems(items, ended) {
   if (ended === null) return items;
@@ -272,8 +257,7 @@ const emptyFold = () => ({ steps: [], omitted: 0, items: [], starts: [], floor: 
 function foldEvent(fold, event, options) {
   const settings = settingsOf(options);
   const change = event?.type === 'item.upsert' ? upsert(fold, event, settings)
-    : event?.type === 'run.awaiting' ? awaiting(fold, event)
-      : event?.type === 'run.end' && fold.ended === null && Number.isFinite(event.at) ? { items: fold.items, ended: event.at, index: 0 } : null;
+    : event?.type === 'run.end' && fold.ended === null && Number.isFinite(event.at) ? { items: fold.items, ended: event.at, index: 0 } : null;
   if (!change) return fold;
   const { index, ...next } = change;
   return bound(regroup({ ...fold, ...next }, index), settings);

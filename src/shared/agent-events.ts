@@ -17,7 +17,7 @@ export type SwitchState = {
   previousSession?: { agent: AgentProvider; providerSessionId: string | null } | null;
 };
 export type NativePendingInput = { clientMessageId: string; text: string; images?: string[] };
-export type NativeDraft = { version: number; text: string; images: string[]; undelivered: NativePendingInput[]; queuedInput?: true };
+export type NativeDraft = { version: number; text: string; images: string[]; undelivered: NativePendingInput[] };
 export type NativeHandoff = { changeId: number; draft: NativeDraft };
 export type NativeHandoffReceipt = { changeId: number; version: number; accepted: boolean };
 export type AgentItemKind = 'user-message' | 'agent-message' | 'reasoning-summary' | 'command' | 'file-change' | 'tool' | 'plan' | 'web' | 'other';

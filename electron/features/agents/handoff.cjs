@@ -75,11 +75,10 @@ const scrubSecrets = text => scrubText(text, { secretsOnly: true }).text;
 const RUN_STATES = { running: 'running', ended: 'ended, result not read yet' };
 const quote = text => text.split('\n').map(line => '> ' + line).join('\n');
 
-function roleEntry({ run_id, seat, title, status, question }) {
-  const label = oneLine(title), ask = oneLine(question);
-  const state = status === 'waiting' ? 'waiting for an answer' + (ask ? ': ' + cut(ask, 600) : '') : RUN_STATES[status] ?? 'running';
-  return { text: '- ' + [oneLine(run_id), oneLine(seat) || 'unassigned', cut(label, 300) || 'untitled', state].join(' | ') + '\n',
-    shortened: bytes(label) > 300 || bytes(ask) > 600 };
+function roleEntry({ run_id, seat, title, status }) {
+  const label = oneLine(title);
+  return { text: '- ' + [oneLine(run_id), oneLine(seat) || 'unassigned', cut(label, 300) || 'untitled', RUN_STATES[status] ?? 'running'].join(' | ') + '\n',
+    shortened: bytes(label) > 300 };
 }
 
 function repositoryLines(repo) {

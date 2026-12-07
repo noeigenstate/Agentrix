@@ -20,7 +20,7 @@ import { agentOfModel } from './routing-seats.ts';
 import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
-  type MemberWindowRequest, type Missing, type TaskState, LOG_START, STATE_WORDS, atLogEnd, clockOf, countWords, isAwaitingRow, isLiveRow, isLiveState,
+  type MemberWindowRequest, type Missing, type TaskState, LOG_START, STATE_WORDS, atLogEnd, clockOf, countWords, isLiveRow, isLiveState,
   isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
@@ -35,7 +35,7 @@ const FOCUSABLE = 'button:not(:disabled), [tabindex="0"]';
 // The member's live calls and those that ended while the window was open (each with the moment it was last seen live).
 function useMemberTasks(project: Project, info: SeatsInfo | null, seat: string) {
   const { groups, recent } = projectCalls(callSources(project.terminals), [], Date.now());
-  const rows = groups.flatMap(group => group.rows), finished = recent.flatMap(entry => entry.call ? [entry.call] : []);
+  const rows = groups.flatMap(group => group.rows), finished = recent.map(entry => entry.call);
   const member = directoryMembers({ roles: teamRoles(info), active: rows, finished, t, unread: () => false }).find(item => item.seat === seat) ?? null;
   const live = member?.active.filter(isLiveRow) ?? [], seen = useRef(new Map<string, { row: CallRow; at: number }>());
   const current = new Map([...rows, ...finished].map(row => [taskKey(row), row]));
@@ -53,7 +53,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const [chosen, choose] = useState<string | null>(null);
   const layout = windowLayout({ live, kept, runId: request.runId, chosen }), row = layout.selected;
   const runId = layout.pinned ? layout.runId : row && runIdOf(row);
-  const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, row.item.awaiting ?? null, !!row.item.failure]) : '';
+  const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, !!row.item.failure]) : '';
   const read = useRunView(project.id, runId, stamp), view = read.view && !isRemote(read.view) ? read.view : null;
   const talk = useRunTalk(project.id, project.terminals.map(terminal => terminal.id), runId);
   const state = taskState(row, view), moving = isLiveState(state) || layout.tasks.some(isLiveRow);
@@ -94,11 +94,10 @@ function WindowHead({ id, name, seat, member, row, info, live, onMention, onClos
   id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; live: readonly CallRow[];
   onMention?: () => void; onClose: () => void;
 }) {
-  const waiting = live.filter(isAwaitingRow).length, model = row ? [row.call.agent, callModelName(row.call), row.call.effort].filter(Boolean).join(' · ') : seatModel(info, seat);
+  const model = row ? [row.call.agent, callModelName(row.call), row.call.effort].filter(Boolean).join(' · ') : seatModel(info, seat);
   const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
-  const mark = memberMark({ awaiting: waiting > 0, stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
-  const words = waiting ? waiting === live.length ? t('{count} 个等你确认', { count: waiting }) : t('{count} 个等你确认 · 共 {total} 个进行中', { count: waiting, total: live.length })
-    : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
+  const mark = memberMark({ stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
+  const words = mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
     : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : live.length ? t(live[0].item.state === 'starting' ? '启动中' : '处理中') : t('待命');
   const atLabel = t('在群聊里 @ {name}', { name });
   return <header className="member-window-head">

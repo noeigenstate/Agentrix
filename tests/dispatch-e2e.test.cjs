@@ -201,11 +201,8 @@ async function endedSession(t, ending) {
   calls.apply({ type: 'assistant', timestamp: new Date(1000).toISOString(), message: { content: [
     { type: 'tool_use', id: 'old-child', name: 'Agent', input: { prompt: 'Synthetic child', subagent_type: 'Explore' } },
   ] } });
-  calls.backgroundRecord({ type: 'assistant', timestamp: new Date(1000).toISOString(), message: { content: [
-    { type: 'tool_use', id: 'old-shell', name: 'Bash', input: { command: 'synthetic command', run_in_background: true } },
-  ] } });
   const id = randomUUID(); calls.dispatch(declaration(id, f.root));
-  assert.equal(calls.calls.size, 2); assert.equal(calls.usage(null).background.length, 1);
+  assert.equal(calls.calls.size, 2);
   Object.assign(f.context, { id: 'terminal', s: f.session, project: f.project, sessionId: f.session.sessionId,
     terminal: f.session.terminal, bootstrapFile: f.session.bootstrapFile, skillNoteFile: null, flush() {}, restorePlans: new Map(), acceptShellEvent: () => true });
   if (ending === 'handoff') f.context.disposeTerminal('terminal', { preserveCalls: true });
@@ -220,13 +217,12 @@ async function endedSession(t, ending) {
     onExit({ exitCode: 0 });
   }
   assert.deepEqual([...calls.calls.keys()], [id]);
-  assert.deepEqual(calls.usage(null)?.background || [], []);
   assert.equal(calls.folder, null);
   t.mock.timers.tick(1000); await calls.work;
   assert.ok(polled.every(folder => folder === null), 'no old subagents folder is polled after exit');
 }
 
-test('a preserved-call handoff clears background tasks and sub-agents while retaining only dispatch rows', t => endedSession(t, 'handoff'));
+test('a preserved-call handoff clears sub-agents while retaining only dispatch rows', t => endedSession(t, 'handoff'));
 
 async function registrationOnBoard(deps, registration, refused) {
   if (!refused) return resolveRegistration(deps, registration);

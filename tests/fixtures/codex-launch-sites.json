@@ -240,10 +240,6 @@
     "id": "electron/boundaries.cjs:2b6717ccfd671609ac733286"
   },
   {
-    "text": "terminalOf('codex').launch(args, routingOwned)",
-    "id": "electron/features/agents/agent-command.cjs:1757921ca476a5deacfe07e9"
-  },
-  {
     "text": "resolveExecutable(env)",
     "id": "electron/features/agents/codex-account-usage.cjs:3a908719d731205401b693b4"
   },

@@ -24,8 +24,6 @@
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
 .explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); background: var(--bg-hover); }
 .explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
-.explorer-tab-background { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 0 0 var(--space-1); color: var(--text-2); }
-.explorer-tab-background > svg { color: var(--running); }
 /* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them. A touch screen has no hover, so they stay shown. */
 .explorer-tools { display: flex; flex-shrink: 0; gap: 2px; opacity: 0; }
 .explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }

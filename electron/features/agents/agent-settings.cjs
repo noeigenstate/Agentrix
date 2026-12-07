@@ -4,7 +4,7 @@
 // every reply (message.model, effort/perTurnEffort, usage.speed) and answers /model, /effort and /fast at once in its own output.
 // The reading view shows them above its message box.
 const EMPTY = { model: null, effort: null, fast: null, ultracode: null };
-const { workerOf, claudeFastModeEcho, claudeSettings, codexSettings } = require('../cli-adapters/workers.cjs');
+const { workerOf, claudeSettings, codexSettings } = require('../cli-adapters/workers.cjs');
 
 function changed(current, patch) {
   const base = current || EMPTY;
@@ -22,4 +22,4 @@ function agentSettings(current, agent, record) {
   return patch ? changed(current, patch) : current;
 }
 
-module.exports = { agentSettings, claudeFastModeEcho, claudeSettings, codexSettings };
+module.exports = { agentSettings, claudeSettings, codexSettings };

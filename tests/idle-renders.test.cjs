@@ -24,7 +24,7 @@ function cardHarness(t, redraw) {
     './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined }, './ProjectTerminals': { ProjectTerminals: noop },
     './terminal-visibility.ts': require('../src/features/terminal/terminal-visibility.ts'),
     './active-terminal': { useActiveTerminal: noop }, './ActivityPane': { ActivityPane: noop }, './SubagentChip': { SubagentChip: noop },
-    './BackgroundBadge': { BackgroundBadge: noop }, './voice-input': { useVoice: () => ({}) },
+    './voice-input': { useVoice: () => ({}) },
     './i18n': { t: fill }, './time': time, './shortcuts': { shortcut: noop }, './ProjectImageDialog': {}, './IconButton': { IconButton: noop },
   }, {}, redraw);
   t.after(() => view.dispose());

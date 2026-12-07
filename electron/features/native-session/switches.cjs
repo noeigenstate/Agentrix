@@ -8,7 +8,6 @@ const idle = { state: 'idle', background: { known: true, count: 0 } };
 const ended = new Set(['stopped', 'failed', 'disconnected']);
 const targetExit = new Set(['switch_target_exited', 'process_exited', 'disconnected']);
 const targetTimeout = new Set(['switch_target_timeout', 'native_ready_timeout', 'sdk_initialization_timeout', 'rpc_timeout', 'timeout']);
-const queuedInputTimeoutMs = 25000;
 const changeError = () => new Error('session_changed');
 const location = session => ({ agent: session.spec.agent, path: session.path });
 const sameLocation = (left, right) => left.agent === right.agent && left.path === right.path;
@@ -60,14 +59,9 @@ function createSwitches({
 }) {
   const entries = new Map(), cleaning = new Set();
   let changeId = 0, closed = false;
-  function clearQueuedInput(entry) {
-    clearTimeout(entry.queuedInputTimer);
-    entry.queuedInputTimer = null;
-  }
   function clearTimers(entry) {
     clearTimeout(entry.retry); clearTimeout(entry.handoffTimer);
     entry.retry = entry.handoffTimer = null;
-    clearQueuedInput(entry);
   }
   function abort(entry) {
     clearTimers(entry);
@@ -211,24 +205,12 @@ function createSwitches({
   function awaitDraft(entry, background) {
     const { changeId: version, phase } = entry.state;
     if (phase !== 'preparing') update(entry, { phase: 'preparing', background, requestId: null, reason: entry.recovery ? restoringSession : null });
-    if (entry.handoffTimer || entry.queuedInputTimer) return;
+    if (entry.handoffTimer) return;
     entry.handoffTimer = setTimeout(() => {
       entry.handoffTimer = null;
       expireDraft(entry, version);
     }, handoffTimeoutMs);
     entry.handoffTimer.unref?.();
-  }
-  function awaitQueuedInput(entry) {
-    entry.handoff = null;
-    if (entry.queuedInputTimer) return;
-    clearTimeout(entry.handoffTimer); entry.handoffTimer = null;
-    entry.queuedInputAt = activityOf(entry).confirmedInputAt ?? 0;
-    // The composer may remain blocked even after the switch returns to waiting-turn.
-    entry.queuedInputTimer = setTimeout(() => {
-      entry.queuedInputTimer = null;
-      expireDraft(entry, entry.state.changeId);
-    }, queuedInputTimeoutMs);
-    entry.queuedInputTimer.unref?.();
   }
   async function advance(entry) {
     const { state, session, target } = entry, signal = entry.attempt.signal;
@@ -238,7 +220,6 @@ function createSwitches({
       if (!currentChange()) return;
     }
     const activity = activityOf(entry);
-    if (entry.queuedInputTimer && activity.confirmedInputAt > entry.queuedInputAt) clearQueuedInput(entry);
     refreshIdentity(entry, activity);
     if (ended.has(activity.state)) {
       if (state.fromAgent && !entry.recovery) { fail(entry, new Error('switch_source_ended')); return; }
@@ -504,11 +485,6 @@ function createSwitches({
       const value = answer.handoff;
       if (!value || value.changeId !== entry.state.changeId || entry.state.phase !== 'preparing'
         || entry.handoff && value.draft.version < entry.handoff.draft.version) return { accepted: false };
-      if (entry.state.fromAgent && !entry.recovery && value.draft.queuedInput) {
-        awaitQueuedInput(entry);
-        return { changeId: value.changeId, version: value.draft.version, accepted: false };
-      }
-      clearQueuedInput(entry);
       if (entry.handoff?.draft.version === value.draft.version) return { changeId: value.changeId, version: value.draft.version,
         accepted: JSON.stringify(entry.handoff.draft) === JSON.stringify(value.draft) };
       if (entry.handoff) Object.assign(entry.handoff, structuredClone(value));

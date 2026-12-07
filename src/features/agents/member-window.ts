@@ -20,15 +20,14 @@ const DISPATCH = 'dispatch:';
 // A dispatched worker's call id is dispatch:<runId>; an in-session helper's has no run of its own.
 export const runIdOf = (row: CallRow) => row.item.id.startsWith(DISPATCH) ? row.item.id.slice(DISPATCH.length) : null;
 export const taskKey = (row: CallRow) => JSON.stringify([row.terminalId, row.item.id]);
-export const isAwaitingRow = (row: CallRow) => row.item.awaiting === 'owner' && row.item.endedAt == null;
 export const isLiveRow = (row: CallRow) => row.item.endedAt == null && row.item.state !== 'done';
 
-// The tasks the window lists: the member's live ones and those that ended while it was open (kept until it closes), waiting for the owner
-// first, then the newest start first. An ended task keeps its place, so nothing jumps under the pointer.
+// The tasks the window lists: the member's live ones and those that ended while it was open (kept until it closes), the newest start
+// first. An ended task keeps its place, so nothing jumps under the pointer.
 export function windowTasks(live: readonly CallRow[], kept: readonly CallRow[]): CallRow[] {
   const rows = new Map<string, CallRow>();
   for (const row of [...kept, ...live]) rows.set(taskKey(row), row);
-  return [...rows.values()].sort((a, b) => Number(isAwaitingRow(b)) - Number(isAwaitingRow(a)) || (b.item.startedAt ?? -Infinity) - (a.item.startedAt ?? -Infinity));
+  return [...rows.values()].sort((a, b) => (b.item.startedAt ?? -Infinity) - (a.item.startedAt ?? -Infinity));
 }
 
 export type WindowLayout = { tasks: CallRow[]; selected: CallRow | null; pinned: boolean; list: boolean; runId: string | null };
@@ -52,7 +51,7 @@ export const isRemote = (view: RunView | RemoteRunView | null): view is RemoteRu
 
 // The listed call is the live truth while it runs; once it ends (or for a run opened by id) the run's record says how it ended.
 export function taskState(row: CallRow | null, view: RunView | null): TaskState {
-  if (row && isLiveRow(row)) return isAwaitingRow(row) ? 'waiting' : row.item.state === 'starting' ? 'starting' : row.item.failure ? 'failed' : 'running';
+  if (row && isLiveRow(row)) return row.item.state === 'starting' ? 'starting' : row.item.failure ? 'failed' : 'running';
   if (view && !isLiveState(view.state)) return view.state;
   if (row) return row.item.failure ? 'failed' : 'done';
   return view?.state ?? 'done';
@@ -147,6 +146,7 @@ export function stepText(step: RunStep, t: Translate): string {
     case 'edit': return count === 1 && name ? t('改了 {name}', { name }) : area ? t('改了 {area} 的 {count} 个文件', { area, count }) : t('改了 {count} 个文件', { count });
     case 'run': case 'check': return commandText(step, t);
     case 'look': return running ? t('正在看界面') : t('看了 {count} 处界面', { count });
+    // Only steps saved by older versions are 'ask' (the retired owner-confirmation wait).
     case 'ask': return running ? t('在等你确认') : t('等你确认过了');
     case 'say': return t('说：{text}', { text: step.said ?? '' });
     case 'report': return t('写了汇报');

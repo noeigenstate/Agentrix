@@ -457,6 +457,8 @@ if (!app.requestSingleInstanceLock()) {
         memorySeat.observeCatalog(routing.modelCatalog.timestamps());
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         send('routing:changed');
+        // A mode switch changes which sub-agents are listed as members.
+        scheduleState();
         return refreshed;
       }, report,
       routingNote: () => routingNote(app.getPath('userData')) });

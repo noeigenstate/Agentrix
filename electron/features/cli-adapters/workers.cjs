@@ -23,16 +23,6 @@ function claudeStdout(record) {
 const fastEcho = /^[ \t]*(?:↯\s*|Kept\s+)?Fast mode\s+(?:is (?:now )?)?(on|enabled|off|disabled)\b/i;
 const fastEnabled = /^(?:on|enabled)$/i;
 
-function claudeFastModeEcho(record) {
-  if (record?.type !== 'user' || record.isSidechain || record.isMeta || record.isCompactSummary) return null;
-  const output = claudeStdout(record);
-  if (!output) return null;
-  const reason = /^[ \t]*(?:↯\s*)?Fast mode unavailable:\s*(.+)/i.exec(output)?.[1].trim();
-  if (!reason && !fastEnabled.test(fastEcho.exec(output)?.[1] ?? '')) return null;
-  const at = Date.parse(record.timestamp);
-  return Number.isFinite(at) ? { at, reason: reason || null } : null;
-}
-
 function claudeCommandOutput(record) {
   const output = claudeStdout(record);
   if (!output) return null;
@@ -399,7 +389,7 @@ function sameWorkerModel(left, right) {
   return local(left) === local(right);
 }
 
-module.exports = { workerOf, readOnlyNotice, workerIds, brokerMethods, claudeSettings, codexSettings, claudeFastModeEcho, agentOfModel, manifestOfModel,
+module.exports = { workerOf, readOnlyNotice, workerIds, brokerMethods, claudeSettings, codexSettings, agentOfModel, manifestOfModel,
   workerManifest, workerLocalModel, workerModelKey, ROLE_MCP_TOOLS,
   defaultWorkerRules: codexWorker.rules, isReadOnly, word, count,
   READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED, workerToolArgs, workerToolEnvironment, forbiddenGit, workerRefusal };

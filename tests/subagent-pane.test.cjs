@@ -12,8 +12,7 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 
 // The called models' rows and what they open: a called model's row asks for its member's window (the Agent sidebar answers for its own
-// project), a background task's row its read-only view in the grid; and the narrow window's header chip that lists the same rows. Source files
-// are transpiled the way the other UI tests do it; the heavy neighbours are stood in.
+// project); and the narrow window's header chip that lists the same rows. Source files are transpiled the way the other UI tests do it.
 const src = path.join(__dirname, '..', 'src');
 
 const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -42,19 +41,9 @@ function makeLoader(overrides = {}) {
   return relative => load(path.join(src, relative));
 }
 
-// The background task view is stood in by an element that says which view it is.
-const backgroundStub = { BackgroundPane: props => React.createElement('div', { className: 'background-stub', 'data-call': props.callId, 'data-close': typeof props.onClose }) };
-// One loader for the store, the activity pane and the grid, so they share one store, as they do in the window.
-const load = makeLoader({
-  '../agents/BackgroundPane': backgroundStub,
-  './LeadStart': { LeadStart: () => null }, './TerminalPane': { TerminalPane: ({ id }) => React.createElement('div', { 'data-pane': id }) },
-  '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
-  // Native sessions have their own tests (native-session-ui.test.cjs); here no terminal runs one, and the usage card is not under test.
-  '../native-session/NativeSessionView': { NativeSessionView: () => null }, '../native-session/NativePathNote': { NativePathNote: () => null },
-  '../native-session/native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} }, './ApiUsage': { ApiUsage: () => null },
-});
+// One loader for the store and the activity pane, so they share one store, as they do in the window.
+const load = makeLoader();
 const zh = run => { load('shared/i18n.ts').applyLanguage('zh'); return run(); };
-const splits = () => load('features/agents/subagent-splits.ts');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const count = (html, pattern) => (html.match(pattern) ?? []).length;
 const elements = node => Array.isArray(node) ? node.flatMap(elements) : React.isValidElement(node) ? [node, ...elements(node.props.children)] : [];
@@ -103,7 +92,7 @@ test('a grouped Agent tab card opens its member’s window by the team it was dr
   loader('shared/i18n.ts').applyLanguage('zh');
   const { CallsCard } = loader('features/agents/AgentCalls.tsx'), store = loader('features/agents/subagent-splits.ts'), ear = heard(store);
   const calls = [call([
-    item(callId, { seat: 'developer', awaiting: 'owner', brief: true, log: true }),
+    item(callId, { seat: 'developer', brief: true, log: true }),
     item('dispatch:unavailable', { seat: 'developer', viewable: false }),
   ])];
   // The card wraps the team groups in their own scope and follows them with the standing 团队与模型 foot.
@@ -118,8 +107,8 @@ test('a grouped Agent tab card opens its member’s window by the team it was dr
   assert.deepEqual(buttons.map(button => button?.props.className), ['activity-call-open activity-task-open', 'activity-call-open activity-task-open'], 'every task line opens its window');
   assert.match(rows[1].props.title, /^Task dispatch:unavailable\n运行中 · [^\n]+\n推断\nGPT-6\.1-Sol · max · 快速\n看它在做什么$/);
   const html = renderToStaticMarkup(rows[0]);
-  assert.match(html, /^<li class="is-awaiting"[^>]*><button[^>]*><span class="activity-row-icon"><svg data-icon="DotsThreeCircle"><\/svg><\/span>/);
-  assert.match(html, /<p><span class="activity-call-role">等待你确认<\/span>Task dispatch:team-open<\/p>/, 'the state word leads the one-line subject');
+  assert.match(html, /^<li class="is-running"[^>]*><button[^>]*><span class="activity-row-icon"><svg data-icon="CircleNotch"><\/svg><\/span>/);
+  assert.match(html, /<p><span class="activity-call-role">运行中<\/span>Task dispatch:team-open<\/p>/, 'the state word leads the one-line subject');
   buttons[0].props.onClick();
   assert.deepEqual(ear.requests.map(({ row, info, trigger }) => [row.item.id, info, trigger]), [[callId, seats, null]], 'the selected terminal’s team names the member');
   assert.deepEqual(store.getSplits(), [], 'no split opens');
@@ -155,7 +144,6 @@ test('the Agent sidebar answers a row’s request for its own project’s termin
 });
 
 // ---- the terminal grid ----------------------------------------------------------------------------------------------------------
-const terminal = id => ({ id, title: id, sessionId: `s-${id}`, status: 'running', cliActive: true, agent: 'claude', readingHistory: false });
 test('a call row is a plain block row with one full-width button: the row has no grid of its own, so the button never lands in the 16px icon column', () => {
   const css = readCss('src/features/agents/activity-pane.css');
   assertRule(css, '.activity-call-rows li.activity-call-item', { display: 'block', height: 'auto' }, 'the row is a plain block, so the button fills it');
@@ -164,33 +152,10 @@ test('a call row is a plain block row with one full-width button: the row has no
   }, 'the button carries the icon column and the two lines inside');
 });
 
-const gridMarkup = (terminals, focused) => renderToStaticMarkup(React.createElement(load('features/terminal/ProjectTerminals.tsx').ProjectTerminals, {
-  project: { id: 'p1', name: 'Project', kind: 'local', terminals }, focused, fontSize: 14, activeId: terminals[0].id, setActiveId() {}, onExpand() {}, onAction: async () => undefined, onError() {}, onOpenLink() {} }));
-
-test('a background task view takes a cell of the expanded grid after the terminals, is no terminal split, and never appears on a small card', () => zh(() => {
-  const s = splits(), one = [terminal('t-grid')], first = s.backgroundCallId('a'), second = s.backgroundCallId('b');
-  const bare = gridMarkup(one, true);
-  assert.equal(count(bare, /subagent-slot/g), 0); assert.doesNotMatch(bare, /has-splits/, 'one conversation and no views is not a split grid');
-  s.toggleSplit('t-grid', first);
-  const single = gridMarkup(one, true);
-  assert.match(single, /terminal-grid has-splits/); assert.match(single, /style="--terminal-columns:2;--terminal-rows:1"/);
-  assert.match(single, /<div class="subagent-slot"><div class="background-stub" data-call="background:a" data-close="function"><\/div><\/div>/);
-  assert.equal(count(single, /data-terminal-slot/g), 1, 'a view is no terminal slot, so the grip’s reordering never sees it');
-  s.toggleSplit('t-grid', second);
-  assert.deepEqual([...gridMarkup(one, true).matchAll(/data-call="([^"]+)"/g)].map(match => match[1]), ['background:b'], 'a second view replaces the first, never stacks beside it');
-  assert.equal(count(gridMarkup(one, false), /subagent-/g), 0, 'a small card shows no views');
-  const two = gridMarkup([terminal('t-grid'), terminal('t-grid-2')], true);
-  assert.match(two, /class="subagent-slot" style="grid-column:span 2"/, 'the last split fills both columns of a short row');
-  s.toggleSplit('t-grid', second);
-  assert.equal(count(gridMarkup(one, true), /subagent-slot/g), 0, 'the same row again closes it');
-  s.toggleSplit('t-gone', first); s.pruneSplits(new Set(['t-grid']));
-  assert.deepEqual(s.getSplits(), [], 'a terminal the workspace no longer has keeps no view');
-}));
-
 test('the grid mounts no view for a called model: those open their member’s window', () => {
   const source = fs.readFileSync(path.join(src, 'features/terminal/ProjectTerminals.tsx'), 'utf8');
-  assert.doesNotMatch(source, /SubagentPane|SubagentInput/);
-  for (const name of ['SubagentPane.tsx', 'SubagentInput.tsx', 'subagent-input.css']) assert.equal(fs.existsSync(path.join(src, 'features/agents', name)), false, `${name} is gone`);
+  assert.doesNotMatch(source, /SubagentPane|SubagentInput|BackgroundPane|subagent-splits/);
+  for (const name of ['SubagentPane.tsx', 'SubagentInput.tsx', 'subagent-input.css', 'BackgroundPane.tsx', 'BackgroundBadge.tsx']) assert.equal(fs.existsSync(path.join(src, 'features/agents', name)), false, `${name} is gone`);
 });
 
 // ---- the narrow window's way in -------------------------------------------------------------------------------------------------
@@ -203,7 +168,7 @@ const chipMarkup = (terminal, open) => {
   return renderToStaticMarkup(React.createElement(chipLoader('features/agents/SubagentChip.tsx').SubagentChip, { terminal }));
 };
 
-test("the narrow window's header chip: counts the called models, shows the running ones, lists the Agent tab's own rows, and exists for any called model or background task", () => zh(() => {
+test("the narrow window's header chip: counts the called models, shows the running ones, lists the Agent tab's own rows, and exists for any called model", () => zh(() => {
   const items = [item('agent:a'), item('agent:b', { state: 'done' }), item('dispatch:c', { viewable: false, state: 'preparing' })];
   const closed = chipMarkup(chipTerminal('t-chip', items), false);
   assert.match(closed, /^<div class="subagent-chip-anchor"><button type="button" class="button small subagent-chip" aria-expanded="false" aria-haspopup="dialog">子 agent 3<span class="subagent-chip-run" title="1 个运行中"><i aria-hidden="true"><\/i>1<\/span><\/button><\/div>$/);
@@ -348,5 +313,5 @@ test("the chip's popover is the Agent tab's card on the menu colour, and the chi
   }, "the pane's ink levels and the menu fill");
   assert.equal(css.rule('.subagent-menu')['box-shadow'], undefined, 'no new shadow');
   assert.deepEqual(identifiers('src/features/agents/SubagentChip.tsx',
-    ['openSplit', 'toggleSplit', 'closeSplit', 'openCall', 'openMemberWindow', 'agentrix', 'writeTerminal', 'onFocus', 'onExpand']), []);
+    ['openSplit', 'closeSplit', 'openCall', 'openMemberWindow', 'agentrix', 'writeTerminal', 'onFocus', 'onExpand']), []);
 });

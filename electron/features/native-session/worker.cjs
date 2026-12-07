@@ -127,7 +127,6 @@ async function driveWorker({ spec, payload, stream, create, approval }) {
     }
   };
   const unsubscribe = stream.onControl(async controlMessage => {
-    if (controlMessage.type === 'answer-role') return runtime?.answerRole?.(controlMessage) ?? { status: 'rejected', reason: 'not_waiting' };
     if (controlMessage.type === 'disconnect' || controlMessage.type === 'stop') {
       cancelled ??= controlMessage.type;
       try { await close(); return 'delivered'; }

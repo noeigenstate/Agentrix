@@ -74,14 +74,6 @@ function cleanRestore(input, kind) {
   };
 }
 
-function cleanClaudeFastMode(value) {
-  if (!Number.isSafeInteger(value?.at) || value.at <= 0) return null;
-  if (value.reason === null) return { at: value.at, reason: null };
-  if (typeof value.reason !== 'string') return null;
-  const reason = value.reason.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500);
-  return reason ? { at: value.at, reason } : null;
-}
-
 // Where the window opens: the decisions to make (the home page) or the grid of projects. Isolated test profiles
 // open on the grid they exercise unless they ask for the home page.
 const DEFAULT_START = process.env.AGENTRIX_DATA_DIR && process.env.AGENTRIX_TEST_HOME !== '1' ? 'workspace' : 'decisions';
@@ -193,7 +185,6 @@ class WorkspaceStore {
     this.projects = [];
     this.history = [];
     this.sshHistory = [];
-    this.claudeFastMode = null;
     this.rolePermissionsNoticeTerminal = null;
     this.settings = { ...defaults, rolePermissionsNoticeSeen: false };
     this.warnings = [];
@@ -243,11 +234,10 @@ class WorkspaceStore {
       };
     });
     const settings = cleanSettings(value.settings ?? {});
-    const claudeFastMode = cleanClaudeFastMode(value.claudeFastMode);
     const history = cleanHistory(value.history), sshHistory = cleanSSHHistory(value.sshHistory);
     const terminalIds = new Set(projects.map(project => project.id));
     for (const project of projects) project.terminals = project.terminals.filter(item => { if (terminalIds.has(item.id)) return false; terminalIds.add(item.id); return true; });
-    Object.assign(this, { projects, settings, claudeFastMode, history, sshHistory });
+    Object.assign(this, { projects, settings, history, sshHistory });
     this.rolePermissionsNoticeTerminal = typeof value.rolePermissionsNoticeTerminal === 'string' ? value.rolePermissionsNoticeTerminal : null;
   }
 
@@ -480,18 +470,10 @@ class WorkspaceStore {
     catch (error) { this.settings = settings; throw error; }
     this.rolePermissionsNoticeTerminal = null;
   }
-  recordClaudeFastMode(echo) {
-    const next = cleanClaudeFastMode(echo), previous = this.claudeFastMode;
-    // Keep the timestamp of an ON echo so replaying an older refusal cannot restore it.
-    if (!next || (previous && next.at <= previous.at)) return;
-    this.claudeFastMode = next;
-    try { this.save(); }
-    catch (error) { this.claudeFastMode = previous; throw error; }
-  }
   save() {
     if (this.readOnly) return;
-    const { projects, settings, history, sshHistory, claudeFastMode } = this;
-    const data = { version: WORKSPACE_VERSION, projects, settings, history, sshHistory, ...(claudeFastMode && { claudeFastMode }),
+    const { projects, settings, history, sshHistory } = this;
+    const data = { version: WORKSPACE_VERSION, projects, settings, history, sshHistory,
       ...(this.pendingRolePermissionsNotice && { rolePermissionsNoticeTerminal: this.rolePermissionsNoticeTerminal }) };
     writeFileAtomic(this.filename, JSON.stringify(data, null, 2), undefined, { flush: true });
     this.restoreDirty = false;

@@ -4,6 +4,7 @@ const { writeFileAtomic } = require('../../atomic-write.cjs');
 const { isNoticeText } = require('../agents/lead-runs.cjs');
 
 const noticeId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id);
+// 'waiting' keys come only from older journals (the retired role-wait notice); keyed apart so they never match an end.
 const noticeKey = ({ id, kind, sequence }) => kind === 'waiting' ? `${id}:wait:${sequence}` : kind === 'system' ? `${id}:system` : `${id}:end`;
 // A batch an earlier Claude Code terminal lead received (its prompt hook, transcript record or queue enqueue).
 const received = notice => !!(notice.hook || notice.record || notice.queue);

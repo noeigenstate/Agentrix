@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createTerminalRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
-const { leadRunRegistry, roleEndText, roleWaitText } = require('../electron/features/agents/lead-runs.cjs');
+const { leadRunRegistry, roleEndText } = require('../electron/features/agents/lead-runs.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
 const { promptText } = require('../electron/prompt-queue.cjs');
 const { isLocalAgentCommand } = require('../electron/agent-commands.cjs');
@@ -69,7 +69,7 @@ function leadTranscript(f, delivery) {
     describeActions() {}, claudeRecord() {}, noteSettings() {}, monitorActivity: read => ({ poll: read, stop() {} }),
     terminalRolePrompt: delivery.terminalRolePrompt, terminalRoleDropped: delivery.terminalRoleDropped,
     terminalRolePulled: delivery.terminalRolePulled,
-    callsOf: () => ({ setFolder() {}, bindBackground() {}, backgroundRecord() {}, remoteRecords() {}, remoteSubagents: () => [], stopSubagents() {} }) };
+    callsOf: () => ({ setFolder() {}, remoteRecords() {}, remoteSubagents: () => [], stopSubagents() {} }) };
   Object.assign(deps, createClaudeActivity(deps));
   deps.followClaude({ ...f.project, kind: 'ssh' }, f.s, { sessionId: 'thread', transcriptPath: '/fixture/thread.jsonl' });
   return async (...added) => {

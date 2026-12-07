@@ -199,7 +199,7 @@ function loadPanel(overrides = {}) {
   const stands = {
     'active-terminal': { useActiveTerminal: () => null, setActiveTerminal: (...args) => overrides.calls?.push(['active', ...args]) },
     ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeTells: () => false }, ActivityPane: { ActivityPane: () => null },
-    SubagentChip: { SubagentChip: () => null }, BackgroundBadge: { BackgroundBadge: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
+    SubagentChip: { SubagentChip: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' }, i18n: { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]) },
     time: { relativeTime: () => '' }, 'voice-input': { useVoice: () => ({ recording: null }), toggleDictation() {} },
     'owner-mention.ts': { decisionTerminal: project => project.terminals.find(item => item.awaitingDecision?.id === project.awaitingDecision?.id),
@@ -263,8 +263,8 @@ test('the pane says 需要你决定 where its waiting states are, and only while
   const grid = rendererLoader({ '@phosphor-icons/react': icons, './i18n': { t: text => text },
     './native-store.ts': { useNativeEntries: () => new Map([['t1', {}]]), useNativeValue: select => select(new Map([['t1', {}]])), nativeShown: () => true, ensureNativeSession() {} },
     './NativeSessionView': { NativeSessionView: props => { given.push(props.decision); return null; } }, './NativePathNote': { NativePathNote: () => null },
-    './TerminalPane': { TerminalPane: () => null }, './LeadStart': { LeadStart: () => null }, './BackgroundPane': { BackgroundPane: () => null },
-    './subagent-splits.ts': { closeSplit() {}, isBackgroundCall: () => false, splitsOf: () => [], useSplits: () => [] }, './useProjectReorder': { TERMINAL_SPLITS: 'splits', useReorder: () => ({}) },
+    './TerminalPane': { TerminalPane: () => null }, './LeadStart': { LeadStart: () => null },
+    './useProjectReorder': { TERMINAL_SPLITS: 'splits', useReorder: () => ({}) },
     './draft-handoff.ts': { useHandoff: () => ({}) }, './NativeToast': { NativeToast: () => null },
     './active-terminal': { useActiveTerminal: () => null, setActiveTerminal() {} }, './VoiceButton': { VoiceButton: () => null } }, relative);
   const { ProjectTerminals } = grid('src/features/terminal/ProjectTerminals.tsx');

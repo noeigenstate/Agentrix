@@ -56,8 +56,7 @@ function validSwitchAnswer(answer) {
 function validHandoff(answer) {
   if (!exact(answer, ['handoff']) || !exact(answer.handoff, ['changeId', 'draft']) || !count(answer.handoff.changeId)) return false;
   const draft = answer.handoff.draft;
-  return exact(draft, ['version', 'text', 'images', 'undelivered', 'queuedInput']) && count(draft.version) && (draft.text === '' || text(draft.text))
-    && (draft.queuedInput === undefined || draft.queuedInput === true)
+  return exact(draft, ['version', 'text', 'images', 'undelivered']) && count(draft.version) && (draft.text === '' || text(draft.text))
     && Array.isArray(draft.images) && validImages(draft.images) && Array.isArray(draft.undelivered) && draft.undelivered.length <= 100
     && draft.undelivered.every(input => exact(input, ['clientMessageId', 'text', 'images']) && id(input.clientMessageId) && text(input.text, 262144, !!input.images?.length) && validImages(input.images))
     // Four 5 MiB images each grow by one third in base64.

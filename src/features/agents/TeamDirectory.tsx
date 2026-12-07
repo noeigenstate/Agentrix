@@ -1,10 +1,10 @@
 // The Agent tab in conductor mode, laid out like a chat app's member list: every member of the team (the Orchestrator first, idle members
-// too), and the folded background tasks and 团队与模型 at the bottom. A card says four things:
+// too), and 团队与模型 at the bottom. A card says four things:
 // who (avatar and its one status mark), its name (×N for parallel work), one indicator and one line of what it does; speed, effort and service are
 // in its tooltip and its window. A click opens the member's window (agentrix:member-window), or for a stuck member the stuck dialog; the hover @
 // puts it in the room's composer (agentrix:room-mention). Nothing here writes to a terminal, expands a project, raises a notice or changes project.unread.
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { At, CaretRight, Clock, Eye, GearSix, Robot } from '@phosphor-icons/react';
+import { At, Clock, Eye, GearSix, Robot } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { fastWord } from '../../shared/fast-mode.ts';
@@ -19,7 +19,7 @@ import { modelLabel, openSeats } from '../../shared/routing-command.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
-import { TeamButton, backgroundItem, failureText, lateNotice, rateValue } from './AgentCalls';
+import { TeamButton, failureText, lateNotice, rateValue } from './AgentCalls';
 import { useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
@@ -165,13 +165,6 @@ function LeadCard({ terminal, now, onOpen, seat, act }: {
 // When the Orchestrator's last round ended, when main knows it: its round's time, else the last completion; a missing one is no time.
 const leadEndedAt = (terminal: ProjectTerminal | undefined) => knownTime(terminal?.mainTurn?.updatedAt) ?? knownTime(terminal?.lastCompletedAt);
 
-function Fold({ open, label, onToggle, children }: { open: boolean; label: string; onToggle: () => void; children: ReactNode }) {
-  return <div className="team-fold">
-    <button type="button" className="team-fold-head" aria-expanded={open} onClick={onToggle}><span>{label}</span><CaretRight size={14} aria-hidden="true" /></button>
-    {open && <ul className="activity-call-rows team-fold-rows">{children}</ul>}
-  </div>;
-}
-
 // The right-click (or Shift+F10) menu of a card: @ it in the room, see what it is doing (its window; the Orchestrator's work is the room
 // itself), configure its model.
 function MemberMenu({ menu, member, lead, onClose, act, projectId, terminalId }: {
@@ -205,17 +198,17 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
 }) {
   const open = useSplits(), info = useDirectorySeats(project.id, lead?.id), projectId = project.id;
   useUiVersion(); useSeenVersion(); watchedSince(projectId);
-  const [backgroundOpen, setBackgroundOpen] = useState(false), [menu, setMenu] = useState<Menu | null>(null), [stuck, setStuck] = useState<Stuck | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null), [stuck, setStuck] = useState<Stuck | null>(null);
   const sources = callSources(project.terminals);
   const moving = !!lead?.prompts?.some(prompt => prompt.state === 'working')
-    || sources.some(source => source.background.some(task => task.state === 'running') || source.calls.some(call => call.items.some(item => item.endedAt == null)));
+    || sources.some(source => source.calls.some(call => call.items.some(item => item.endedAt == null)));
   const live = moving || hasWaitTimer(Date.now()), clock = useClock(live), now = live ? clock : Date.now();
-  const { groups, background, recent } = projectCalls(sources, open, now), labels = sources.length > 1;
+  const { groups, recent } = projectCalls(sources, open, now), labels = sources.length > 1;
   // At rest nothing ticks: the tab draws itself again when an age it shows (刚刚, N 分钟前) moves on or a call ages out of 最近完成.
   const ages = [...recent.map(entry => entry.at), leadEndedAt(lead)].map(at => { const wait = relativeTimeChange(at, now); return wait === null ? null : now + wait; });
   const due = live ? null : nextOf(now, [recentChange(recent), ...ages]), [woken, wake] = useState(0);
   useEffect(() => wakeAt(due, () => wake(count => count + 1)), [due, woken]);
-  const finished = recent.flatMap(entry => entry.call ? [entry.call] : []);
+  const finished = recent.map(entry => entry.call);
   const members = directoryMembers({ roles: teamRoles(info), active: groups.flatMap(group => group.rows), finished, t,
     unread: (seat, row) => isUnread(projectId, seat, row) });
   // The Orchestrator's card brings the room back: the file preview closes (asking about unsaved edits), the splits close, and the composer drops its @.
@@ -249,8 +242,6 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
       </ul>
     </section>
     <div className="team-directory-foot">
-      {background.length > 0 && <Fold open={backgroundOpen} label={t('后台任务（{count} 运行中）', { count: background.length })} onToggle={() => setBackgroundOpen(value => !value)}>
-        {background.map(row => backgroundItem({ row, open, now, label: labels }))}</Fold>}
       <TeamButton projectId={projectId} terminalId={lead?.id} info={info} />
     </div>
     {menu && <MemberMenu menu={menu} member={menu.seat === leadSeat?.seat ? leadSeat : members.find(member => member.seat === menu.seat)}

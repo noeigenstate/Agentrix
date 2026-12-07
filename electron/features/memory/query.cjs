@@ -1335,6 +1335,7 @@ function runView(db, runId) {
   const kept = hasRunSteps(db), steps = kept ? readRunSteps(db, runId) : [];
   const head = kept ? db.prepare('SELECT revision, omitted FROM run_step_heads WHERE run_id=?').get(runId) : null;
   const ended = run.ended_at != null;
+  // Only steps saved by older versions hold an 'ask' step (the retired owner-confirmation wait).
   const asking = steps.some(step => step.act === 'ask' && step.status === 'running');
   const state = ended ? END_STATES[run.end_reason] ?? 'failed'
     : run.confirmed_at == null ? 'starting' : asking || run.task_status === 'waiting' ? 'waiting' : 'running';

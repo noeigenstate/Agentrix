@@ -18,7 +18,7 @@ export default Object.freeze({
   models: {
     match: /^(opus|sonnet|haiku|fable|claude-)/, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], ultracodeLead: true,
     prefix: '', fallback: 'opus', preferred: null, fastDefault: false,
-    fastNotes: { billing: '快速模式可能按不同价格计费（例如 Opus 快速）', retry: 'Claude Code 上次拒绝了快速模式，再点一次可重试' },
+    fastNotes: { billing: '快速模式可能按不同价格计费（例如 Opus 快速）' },
     fileEfforts: ['adaptive'], catalogAge: { startup: null, dialog: 24 * 3600000, manual: 0 }, aliases: ['opus', 'sonnet', 'haiku'],
   },
   words: {

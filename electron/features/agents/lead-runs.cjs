@@ -221,9 +221,6 @@ function latestLeadRun(old, next) {
   if (!old) return next;
   if (!!old.end !== !!next.end) return next.end ? next : old;
   if (old.end && !!old.lost !== !!next.lost) return next.lost ? old : next;
-  const previousWait = old.ownerWaitSequence ?? 0, nextWait = next.ownerWaitSequence ?? 0;
-  if (!next.end && previousWait !== nextWait) return nextWait > previousWait ? next : old;
-  if (!next.end && nextWait && !!old.ownerWait !== !!next.ownerWait) return next.ownerWait ? old : next;
   return next.updatedAt >= (old.updatedAt ?? 0) ? next : old;
 }
 
@@ -268,7 +265,7 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
       const current = runs.get(entry.id);
       if (!current) runs.set(entry.id, entry);
       else if (current.out === entry.out && current.artifacts.token === entry.artifacts?.token && latestLeadRun(current, entry) === entry) {
-        Object.assign(current, entry, { ownerWait: entry.ownerWait, menu: entry.menu, lost: entry.lost });
+        Object.assign(current, entry, { lost: entry.lost });
       }
     }
     if (saved.some(run => expired(run, now()))) await save([]);
@@ -303,15 +300,12 @@ async function leadRunSnapshot(bootstrap, { calls, readReceipt, ...binding } = {
   const rows = await Promise.all(current.map(async run => {
     const call = calls?.get(run.id);
     let receipt;
-    if (!call || call.awaiting || run.ownerWait) {
+    if (!call) {
       try { receipt = await readReceipt?.(run.cwd, run.id); } catch { /* The signed manifest may still know its status. */ }
     }
     const done = call?.done || run.end || receipt?.settled;
     if (done && answerRead(run)) return null;
-    const waiting = !done && (call?.awaiting || receipt?.ownerWait || run.ownerWait);
-    return { run_id: run.id, seat: run.seat, title: call?.title || run.title,
-      status: done ? 'ended' : waiting ? 'waiting' : 'running',
-      ...(waiting && { question: receipt?.menu?.title || run.menu?.title || receipt?.ownerWait || run.ownerWait }) };
+    return { run_id: run.id, seat: run.seat, title: call?.title || run.title, status: done ? 'ended' : 'running' };
   }));
   return rows.filter(Boolean);
 }
@@ -376,9 +370,6 @@ function roleEndText(event, result, limit = Infinity) {
   return prefix.trimEnd() + tail;
 }
 
-const roleWaitText = ({ id }) =>
-  `[Agentrix] Role run ${id} is waiting for an answer. Check roles_status and answer its menu with answer_role if available.`;
-
 // A notice batch typed into a terminal starts with the id of its durable record, so the CLI's echo is known by that id
 // whatever the CLI wraps around the text or cuts from its end.
 const noticeTag = id => `[Agentrix notice ${id}]`;
@@ -390,6 +381,7 @@ const UUID = '[a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12}';
 const NOTICE = [`\\[Agentrix\\] Role run ${UUID} has lost its receipt\\. Check it with role_result and report to the owner\\.`,
   `\\[Agentrix\\] Role run ${UUID} has ended \\([^\\r\\n()]+\\)\\. Read it with role_result and report to the owner\\.`
     + `(?: Outcome: (?:${ROLE_OUTCOMES.map(text => text.replace(/[()]/g, '\\$&')).join('|')})\\.)?`,
+  // The retired role-wait notice: only older transcripts hold it, and it still reads as Agentrix's own there.
   `\\[Agentrix\\] Role run ${UUID} is waiting for an answer\\. Check roles_status and answer its menu with answer_role if available\\.`,
   '\\[Agentrix\\] CI watch (?:[a-f\\d]{4,40}|unknown) [^\\r\\n:]{1,40}: [^\\r\\n]+?\\. Check it with sync_ci and report to the owner\\.'].join('|');
 const NOTICE_BATCH = new RegExp(`^(?:\\[Agentrix notice ${UUID}\\] )?(?:${NOTICE})(?:\\s+(?:${NOTICE}))*$`, 'i');
@@ -415,5 +407,5 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 
 module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadMemorySession, leadRunFile, leadRunRegistry, leadRunSnapshot,
   isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
-  roleWaitText, ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead };
+  ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead };
 

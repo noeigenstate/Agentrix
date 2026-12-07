@@ -24,7 +24,6 @@ type Translate = (key: string, values?: Record<string, string | number>) => stri
 
 // Sort tiers: waiting for the owner, then stuck, failed, working or starting, then an unread reply, then idle or offline.
 const tierOf = (member: Member) => member.status === 'awaiting' ? 0 : member.status !== 'idle' && member.status !== 'offline' ? 1 : member.unread ? 2 : 3;
-const isAwaiting = (row: CallRow) => row.item.awaiting === 'owner' && row.item.state !== 'done';
 
 // The enabled roles after the lead, in the team's order (the selected terminal's frozen roles when it has them).
 export function teamRoles(info: SeatsInfo | null | undefined): TeamRole[] {
@@ -73,7 +72,7 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
     member.stuck = stuckRow?.item.stuck ? { row: stuckRow, stuck: stuckRow.item.stuck } : null;
     // A failure shows even beside parallel work: a live call that failed, or a finished one the owner has not looked at yet.
     const failed = member.active.some(row => !!row.item.failure) || !!member.finished?.item.failure && member.unread;
-    const mark = memberMark({ awaiting: member.active.some(isAwaiting), stuck: !!member.stuck || failed, working: member.active.length > 0, presence: member.presence });
+    const mark = memberMark({ stuck: !!member.stuck || failed, working: member.active.length > 0, presence: member.presence });
     member.status = mark === 'stuck' ? member.stuck ? 'stuck' : 'failed' : mark === 'online' ? 'idle' : mark;
   }
   return [...members.values()].sort((a, b) => Number(a.temporary) - Number(b.temporary) || tierOf(a) - tierOf(b) || a.order - b.order);
@@ -89,8 +88,8 @@ export function memberIndicator(member: Member, now: number): { kind: 'awaiting'
   return ended !== null ? { kind: 'time', at: ended } : { kind: 'none' };
 }
 
-// What the owner most needs to know about a call: waiting for them, then stuck or failed, then running, then still starting.
-const urgency = (row: CallRow) => isAwaiting(row) ? 4 : row.item.stuck || row.item.failure ? 3 : row.item.state === 'starting' ? 1 : row.item.endedAt == null ? 2 : 0;
+// What the owner most needs to know about a call: stuck or failed, then running, then still starting.
+const urgency = (row: CallRow) => row.item.stuck || row.item.failure ? 3 : row.item.state === 'starting' ? 1 : row.item.endedAt == null ? 2 : 0;
 const before = (a: CallRow, b: CallRow) => urgency(a) - urgency(b) || (a.item.startedAt ?? -Infinity) - (b.item.startedAt ?? -Infinity);
 // The call a card speaks for: the most pressing one in progress (the newest of its kind), and a failure the owner has not seen ahead of
 // calls that are only running or starting. The order main lists calls in says nothing about which one matters.

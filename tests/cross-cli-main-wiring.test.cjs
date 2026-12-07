@@ -170,7 +170,6 @@ function setupHost(f, project, root, runtimeDir, memory) {
   };
   host.rooms = roomReader(f, host, memory);
   Object.assign(host, createProjectHandoff({ app: { getPath: () => root }, getStore: () => store, sessions, memory,
-    readRoleReceipt: (_cwd, id) => f.roleReceipts?.get(id),
     execGit: async args => {
       if (args[0] === 'status') return '# branch.oid fedcba9876543210\0# branch.head fixture-branch\0'
         + '1 .M N... 100644 100644 100644 abc def tracked.txt\0? new.txt\0';
@@ -400,9 +399,7 @@ if (process.argv[2] === 'lead-role-peer') {
 
   test('the handoff contains inherited roles, Git totals and the whole owner and reply pair', limits, async t => {
     const f = await fixture(t), role = await startRole(f);
-    const waiting = await startRole(f, 'Waiting fixture'), unread = await startRole(f, 'Unread fixture'), read = await startRole(f, 'Read fixture');
-    f.active().calls.calls.get(waiting.id).awaiting = 'owner';
-    f.roleReceipts = new Map([[waiting.id, { ownerWait: 'waiting for a choice', menu: { title: 'Choose the release branch' } }]]);
+    const running = await startRole(f, 'Running fixture'), unread = await startRole(f, 'Unread fixture'), read = await startRole(f, 'Read fixture');
     for (const finished of [unread, read]) {
       f.finishRole(finished.id);
       f.active().calls.calls.get(finished.id).done = true;
@@ -415,7 +412,7 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.ok(Buffer.byteLength(text) <= 32 * 1024);
     for (const value of [role.id, 'Build a fixture', 'fixture-branch', 'fedcba9876543210',
       'Uncommitted files: 2', 'Unpushed commits: 3', OWNER, 'Original work is in the record.',
-      waiting.id, 'Choose the release branch', unread.id, 'Unread fixture | ended, result not read yet']) assert.ok(text.includes(value), value);
+      running.id, 'Running fixture | running', unread.id, 'Unread fixture | ended, result not read yet']) assert.ok(text.includes(value), value);
     assert.ok(!text.includes(read.id));
     assert.match(f.active().nativeSpec.context, /taking over work in progress/i);
   });

@@ -27,7 +27,7 @@ function registerApplicationIpc(host) {
   else registerUnavailableNative(handle);
   if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);
   registerTitlebarState(host, listen);
-  registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence, claudeFastRefusal: () => store.claudeFastMode?.reason });
+  registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence });
   registerAgentsIpc({ handle, agents, openExternal: url => shell.openExternal(url), getSession: id => sessions.get(id), findProject,
     gradeDelivery: (grade, project, session) => {
       dashboard.grade(grade, project, session);

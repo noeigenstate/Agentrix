@@ -75,7 +75,7 @@ function memberOf(room, role) {
   const presence = running.some(run => run.state !== 'starting') ? { state: 'online' } : role.presence;
   return { seat: role.id, name: role.name, model: role.model, agent: role.agent, billing: role.billing ?? role.agent,
     running: running.map(run => ({ runId: run.id, title: run.title })), lastRunId: runs[0]?.id ?? null,
-    ...(runs.some(run => run.awaiting || run.state === 'waiting') && { awaiting: true }),
+    ...(runs.some(run => run.state === 'waiting') && { awaiting: true }),
     ...(stuck && { stuck }), ...(presence && { presence }) };
 }
 

@@ -594,7 +594,6 @@ function useDialogState(props: SeatsDialogProps) {
     popup.setMenu(null);
   }, [review.visible]);
   const edits = choiceActions(source, draft, popup), drag = useModelDrag(source.catalog, edits.drop);
-  const warnedFast = useRef(false);
   const [tab, setTab] = useState<Tab>('team');
   const switchTab = (next: Tab) => { popup.setMenu(null); panels.setPaletteOpen(false); setTab(next); };
   const reorder = useReorder(!!draft.config.conductor && !draft.saving && tab === 'team' && !review.visible, draft.scope, draft.team,
@@ -621,7 +620,7 @@ function useDialogState(props: SeatsDialogProps) {
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
   };
-  return { props, source, draft, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review, warnedFast };
+  return { props, source, draft, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review };
 }
 type DialogState = ReturnType<typeof useDialogState>;
 type DialogPart = { state: DialogState };
@@ -1025,7 +1024,7 @@ function DialogStrip({ state }: DialogPart) {
 }
 
 function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
-  const { catalog, seatName, info } = state.source, { working, saving, config } = state.draft;
+  const { catalog, seatName } = state.source, { working, saving } = state.draft;
   const { edit } = state.edits;
   const slot = role.id, seat = getSlot(working, slot);
   if (!seat) return null;
@@ -1035,17 +1034,8 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
   const showUltracode = allowsUltracode(seat.model, role.kind === 'lead');
   const ultracodeNote = showUltracode ? t('每个任务都用多代理工作流，消耗更多') : null;
   const notes = model?.fast ? manifest.models.fastNotes : undefined;
-  const refusal = config.conductor && role.kind === 'lead' && notes?.retry ? info.claudeFastRefusal : undefined;
-  const fastNote = showFast ? !model?.fast ? t(FAST_REASONS[model?.fastReason ?? 'unsupported'])
-    : notes && t(refusal && notes.retry ? notes.retry : notes.billing) : undefined;
-  const chooseFast = (next: FastMode) => {
-    if (!isFast(seat.fast) && isFast(next) && refusal && !state.warnedFast.current) {
-      state.warnedFast.current = true;
-      state.props.onError(t('快速模式未开启：{reason}', { reason: refusal }));
-      return;
-    }
-    edit(setFast(working, slot, next, catalog));
-  };
+  const fastNote = showFast ? !model?.fast ? t(FAST_REASONS[model?.fastReason ?? 'unsupported']) : notes && t(notes.billing) : undefined;
+  const chooseFast = (next: FastMode) => edit(setFast(working, slot, next, catalog));
   const tiers = fastTiers(model), fastLabel = t('{seat}快速模式', { seat: seatName(slot) });
   return <div className="seats-menu-settings">
     <div className="seats-picker-efforts" data-effort={slot} data-tile-effort={slot} role="group" aria-label={t('{seat}的推理强度', { seat: seatName(slot) })}>

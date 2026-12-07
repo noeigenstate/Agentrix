@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
-// The small card's corner says who keeps a working project busy: the Orchestrator in its own round, the roles still at work, or background commands alone.
+// The small card's corner says who keeps a working project busy: the Orchestrator in its own round, or the roles still at work.
 const noop = () => null;
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const icons = new Proxy({}, { get: (cache, name) => cache[name] ??= Object.defineProperty(() => null, 'name', { value: String(name) }) });
@@ -15,7 +15,7 @@ function card(t) {
     './native-store.ts': { useNativeValue: select => select(new Map()), nativeTells: () => false }, './ProjectTerminals': { ProjectTerminals: noop },
     './terminal-visibility.ts': require('../src/features/terminal/terminal-visibility.ts'),
     './active-terminal': { useActiveTerminal: noop }, './ActivityPane': { ActivityPane: noop }, './SubagentChip': { SubagentChip: noop },
-    './BackgroundBadge': { BackgroundBadge: noop }, './voice-input': { useVoice: () => ({}) },
+    './voice-input': { useVoice: () => ({}) },
     './i18n': { t: fill }, './time': { relativeTime: () => '', relativeTimeChange: () => null }, './shortcuts': { shortcut: noop }, './ProjectImageDialog': {}, './IconButton': { IconButton: noop },
   });
   t.after(() => view.dispose());
@@ -29,22 +29,21 @@ function card(t) {
 }
 
 const item = (id, patch = {}) => ({ id, state: 'running', role: '执行', title: id, startedAt: 1, endedAt: null, viewable: true, hidden: false, expected: null, ...patch });
-const usage = (items = [], background = []) => ({ provider: 'Anthropic', context: null, round: null, total: null, limits: [], background,
+const usage = (items = []) => ({ provider: 'Anthropic', context: null, round: null, total: null, limits: [],
   calls: [{ agent: 'Claude Code', provider: 'Anthropic', model: 'opus', effort: null, fast: null, preparing: 0, running: 0, reviewing: 0, tasks: [], items }] });
 // The lead's own round as main publishes it: idle is a finished round, and a question to the owner (waiting) is asked inside a working one.
-const terminal = (id, { lead, mainTurn = 'complete', items, background } = {}) => ({
+const terminal = (id, { lead, mainTurn = 'complete', items } = {}) => ({
   id, sessionId: `s-${id}`, status: 'running', cliActive: true, agent: 'claude', codexActivity: 'working', prompts: [],
   needsInput: lead === 'waiting' ? '允许运行命令？' : null,
-  mainTurn: { state: lead ? (lead === 'idle' ? 'complete' : 'working') : mainTurn, updatedAt: 5, background: null }, agentUsage: usage(items, background),
+  mainTurn: { state: lead ? (lead === 'idle' ? 'complete' : 'working') : mainTurn, updatedAt: 5, background: null }, agentUsage: usage(items),
 });
 const working = terminals => ({ id: 'p', name: 'p', kind: 'local', status: 'codex', cliActive: true, agent: 'claude', codexActivity: 'working', lastCompletedAt: null, terminals });
-const runningTask = { id: 'b1', command: 'npm run dev', terminalId: 't1', startedAt: 1, state: 'running' };
 
-test('the Orchestrator still in its own round keeps 正在处理 and its brand, even while roles and background work run', t => {
+test('the Orchestrator still in its own round keeps 正在处理 and its brand, even while roles work', t => {
   const read = card(t);
-  const busy = read(working([terminal('t1', { lead: 'idle', items: [item('a', { seatName: '开发' })] }), terminal('t2', { lead: 'working', background: [runningTask] })]));
+  const busy = read(working([terminal('t1', { lead: 'idle', items: [item('a', { seatName: '开发' })] }), terminal('t2', { lead: 'working' })]));
   assert.equal(busy.text, '正在处理');
-  assert.ok(!['UsersThree', 'Terminal'].includes(busy.icon), 'the Orchestrator keeps its own mark');
+  assert.notEqual(busy.icon, 'UsersThree', 'the Orchestrator keeps its own mark');
   assert.match(busy.badge.props.className, /is-working/);
   const waitingDialog = read(working([terminal('t1', { lead: 'waiting', items: [item('a', { seatName: '开发' })] })]));
   assert.equal(waitingDialog.text, '正在处理', 'a dialog in its round is still the Orchestrator’s');
@@ -64,15 +63,9 @@ test('with the Orchestrator idle, one working role is named by its seat and seve
   assert.equal(unnamed.text, '1 个角色处理中', 'a role without a recorded seat name is counted, never given another name');
 });
 
-test('with the Orchestrator idle and no role at work, background commands alone say 后台处理中', t => {
-  const read = card(t);
-  const background = read(working([terminal('t1', { lead: 'idle', items: [item('gone', { state: 'done' })], background: [runningTask, { ...runningTask, id: 'b2', state: 'done' }] })]));
-  assert.deepEqual([background.text, background.icon], ['后台处理中', 'Terminal']);
-});
-
 test('a working state with nobody found at work stays 正在处理: the card never declares the round finished itself', t => {
   const read = card(t);
-  const stale = read(working([terminal('t1', { lead: 'idle', background: [{ ...runningTask, state: 'done' }] })]));
+  const stale = read(working([terminal('t1', { lead: 'idle', items: [item('gone', { state: 'done' })] })]));
   assert.equal(stale.text, '正在处理');
   assert.match(stale.badge.props.className, /is-working/);
   const rest = read({ ...working([terminal('t1', { lead: 'idle', items: [item('a', { seatName: '开发' })] })]), codexActivity: 'complete' });

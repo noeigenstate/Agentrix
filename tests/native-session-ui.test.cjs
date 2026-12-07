@@ -1763,7 +1763,6 @@ test('questions are answered one by one with options, your own words or a secret
 function gridMarkup(terminals, { focused = false, native = [], moved = [], handoffs = [] } = {}) {
   const marker = (name, props) => React.createElement('div', { className: name, 'data-terminal': props.terminalId ?? props.id, 'data-phase': props.switchState?.phase ?? '' });
   const load = makeLoader({
-    '../agents/BackgroundPane': { BackgroundPane: () => null }, '../agents/subagent-splits.ts': { closeSplit() {}, splitsOf: () => [], useSplits: () => [] },
     './LeadStart': { LeadStart: props => marker('start-stub', props) }, './TerminalPane': { TerminalPane: props => marker('pane-stub', props) },
     '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
     '../native-session/NativeSessionView': { NativeSessionView: props => marker('native-stub', props) }, '../native-session/NativePathNote': { NativePathNote: props => marker('note-stub', props) },

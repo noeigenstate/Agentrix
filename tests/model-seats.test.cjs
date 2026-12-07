@@ -120,22 +120,6 @@ test('routing IPC forwards saves and review actions with the exact contract argu
   assert.deepEqual(await handlers['routing:resolve']('p', 'keep', 'digest'), { ok: true });
   assert.deepEqual(calls, [['project', 'terminal', true], ['project', 'p', config, null], ['p', 'keep', 'digest']]);
 });
-test('seat reads and refreshes carry the last local Claude fast refusal in conductor mode only', async () => {
-  const { registerRoutingIpc } = require('../electron/features/routing/ipc.cjs');
-  const handlers = new Map();
-  let reason = 'Fast mode requires usage credits';
-  const seatsInfo = project => ({ conductor: project !== 'native', routing: { remote: project === 'ssh' } });
-  registerRoutingIpc({ handle: (name, fn) => handlers.set(name, fn), claudeFastRefusal: () => reason,
-    routing: { seatsInfo, refreshSeats: async project => seatsInfo(project) } });
-  for (const channel of ['routing:seats', 'routing:refresh']) {
-    const read = handlers.get(channel);
-    assert.equal((await read('local')).claudeFastRefusal, reason);
-    assert.equal((await read('ssh')).claudeFastRefusal, undefined);
-    assert.equal((await read('native')).claudeFastRefusal, undefined);
-  }
-  reason = null;
-  assert.deepEqual(handlers.get('routing:seats')('local'), seatsInfo('local'));
-});
 
 test('Codex defaults enable fast only when the selected catalog model declares fast support, and connectionSpec stays off', () => {
   const unsupported = catalog({ codex: true }, [{ model: 'gpt-6.2-sol', efforts: ['high'], fast: false }]);

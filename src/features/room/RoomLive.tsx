@@ -88,6 +88,7 @@ function Question({ item, name, projectId, onError }: { item: RunItem; name: str
   const { block: { text, awaiting }, mentionsOwner } = item.question!;
   return <div className={`room-question is-${awaiting}`} role="note">
     <Message id={`${item.key}:question`} className="room-question-body" text={text} who={name} onError={onError}><Markdown text={text} ownerAsk={mentionsOwner} /></Message>
+    {/* Only room history saved by older versions holds an owner question; new ones wait on the lead. */}
     {awaiting === 'owner' ? <button type="button" className="button small" onClick={openMember(projectId, item)}>{t('去确认')}</button>
       : <span className="room-question-wait">{t('等总指挥回答')}</span>}
   </div>;

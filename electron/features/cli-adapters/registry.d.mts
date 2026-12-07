@@ -24,7 +24,7 @@ type Manifest = Readonly<{
     preferred: RegExp | null;
     fastDefault: boolean;
     ultrafastTier?: string;
-    fastNotes?: Readonly<{ billing: string; retry?: string }>;
+    fastNotes?: Readonly<{ billing: string }>;
     defaultRoles?: readonly string[];
     catalogBackground?: boolean;
     remoteCatalog?: boolean;

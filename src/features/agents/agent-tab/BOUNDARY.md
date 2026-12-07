@@ -31,4 +31,4 @@ Shows the selected terminal's Orchestrator, current step and prompt history in t
 
 ## Not ours
 - Choosing the terminal and composing the sidebar — Agent sidebar.
-- Project-wide worker and background rows — Activity pane.
+- Project-wide worker rows — Activity pane.

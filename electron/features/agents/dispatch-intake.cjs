@@ -214,12 +214,8 @@ function createDispatchIntake(deps) {
       const current = () => sessions.get(id);
       return new AgentCalls({ terminalId: id, changed: () => scheduleState(), finished: s.recordRun, local: project.kind !== 'ssh', facts: deps.runFacts,
         readDispatchReceipt: (call, alive) => deps.readRoleReceipt?.(call.cwd, call.key, alive === false ? current()?.bootstrapFile : undefined),
-        awaitingChanged: call => {
-          const active = current();
-          if (!active) return;
-          void deps.roomHost?.observe(project, active, call, { readReceipt: () => deps.readRoleReceipt?.(call.cwd, call.key) })?.catch(deps.report);
-        },
         roles: () => current()?.remoteConnection?.appliedRouting?.roles ?? deps.routing?.sessionRoles?.(project.id) ?? null,
+        conductor: () => (current()?.remoteConnection?.appliedRouting?.conductor ?? deps.routing?.seatsInfo?.(project.id)?.conductor) === true,
         dispatchAlive: async call => {
           if (project.kind === 'ssh') return null;
           const location = await deps.loadTeamLocator().locateTeam(project.path, { details: true });

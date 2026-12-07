@@ -18,7 +18,7 @@ const bytes = text => Buffer.byteLength(text);
 const digest = text => createHash('sha256').update(text).digest('hex');
 const runs = [
   { run_id: 'run-a1', seat: 'backend', title: '切换引擎', status: 'running' },
-  { run_id: 'run-b2', seat: 'frontend', title: '提示文字', status: 'waiting', question: '要不要保留旧按钮？\n选项 1 或 2' },
+  { run_id: 'run-b2', seat: 'frontend', title: '提示文字', status: 'running' },
   { run_id: 'run-c3', seat: 'architect', title: '只读方案', status: 'ended' },
 ];
 const repo = { branch: 'beta', head: 'c795fa21', uncommitted: 12, unpushed: 2 };
@@ -107,13 +107,13 @@ test('Git status lists an untracked directory without walking every untracked fi
   assert.equal(repo.uncommitted, 1);
 });
 
-test('the program handoff names the switch, repository and inherited roles with their questions', () => {
+test('the program handoff names the switch, repository and inherited roles', () => {
   const text = header();
   assert.match(text, /from Claude Code \(claude-opus-5-5\) to Codex \(gpt-6\) at 2026-11-29T08:30:00\.000Z/);
   assert.match(text, /session old-session-1.*kept in history and can be resumed/);
   assert.match(text, /provider_session_id = "old-session-1".*metadata terminalId "pane".*memory_get/);
   assert.ok(text.includes('- run-a1 | backend | 切换引擎 | running'));
-  assert.ok(text.includes('- run-b2 | frontend | 提示文字 | waiting for an answer: 要不要保留旧按钮？ 选项 1 或 2'));
+  assert.ok(text.includes('- run-b2 | frontend | 提示文字 | running'));
   assert.ok(text.includes('- run-c3 | architect | 只读方案 | ended, result not read yet'));
   assert.match(text, /take over these roles with roles_status, wait_roles, role_result and stop_role/i);
   for (const part of ['Branch: beta', 'HEAD: c795fa21', 'Uncommitted files: 12', 'Unpushed commits: 2']) assert.ok(text.includes(part), part);

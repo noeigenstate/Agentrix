@@ -11,7 +11,7 @@ const { appView } = require('./helpers/app-view.cjs');
 const { explorerView } = require('./helpers/explorer-view.cjs');
 const { identifiers, sourceNodes } = require('./helpers/source-structure.cjs');
 
-const splitControls = ['openSplit', 'toggleSplit'];
+const splitControls = ['openSplit'];
 const terminalWrites = ['writeTerminal', 'resizeTerminal', 'startTerminal', 'closeTerminal', 'restartTerminal'];
 const filesIn = folder => fs.readdirSync(path.join(__dirname, '..', folder), { recursive: true })
   .map(name => path.posix.join(folder, name.replaceAll('\\', '/')))
@@ -52,19 +52,16 @@ test('account modules read usage without changing credentials, and only the owne
   assert.deepEqual(credentialWriters.map(node => node.text), []);
 });
 
-// A background task's view is the owner's to open and only reads; a called model's row asks for its member's window, also only on a click.
+// A called model's row asks for its member's window, only on a click; nothing in the window opens a view beside a terminal.
 // Nothing here writes to a terminal, reads the clipboard or speaks to an agent: the views of this module only read.
-test('a background view opens only on the owner’s click on its row, a called model’s row asks for its member’s window on a click, and neither writes anything', () => {
+test('a called model’s row asks for its member’s window only on a click, nothing opens a view beside a terminal, and nothing here writes anything', () => {
   const callers = name => filesIn('src').filter(file => sourceNodes(file, node =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && name.includes(node.expression.text)).length).sort();
   const callsPane = 'src/features/agents/AgentCalls.tsx';
-  assert.deepEqual(callers(splitControls), [callsPane, 'src/features/agents/subagent-splits.ts'], 'only the background row and the store itself open a view');
+  assert.deepEqual(callers(splitControls), [], 'no view opens beside a terminal');
   assert.deepEqual(callers(['openCall']), [callsPane], 'only the model list asks for a row’s window');
   const callsTo = (file, name) => sourceNodes(file, node =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name);
-  const toggles = callsTo(callsPane, 'toggleSplit');
-  assert.equal(toggles.length, 1);
-  assert.ok(ts.isArrowFunction(toggles[0].parent) && ts.isJsxExpression(toggles[0].parent.parent) && toggles[0].parent.parent.parent.name.text === 'onClick');
   // The request is the card's onOpen, and onOpen runs from a row's onClick or a task line's onOpen.
   const [request] = callsTo(callsPane, 'openCall');
   assert.equal(request.parent.parent.name?.text, 'onOpen');
@@ -73,7 +70,7 @@ test('a background view opens only on the owner’s click on its row, a called m
   const clicked = at => ts.isJsxAttribute(at) && at.name.text === 'onClick' || ts.isPropertyAssignment(at) && at.name.text === 'onOpen';
   assert.deepEqual(opens.filter(node => !inside(node, clicked)).map(node => node.getText()), []);
 
-  const files = ['subagent-splits.ts', 'BackgroundPane.tsx', 'SubagentChip.tsx'].map(name => 'src/features/agents/' + name);
+  const files = ['subagent-splits.ts', 'SubagentChip.tsx'].map(name => 'src/features/agents/' + name);
   for (const file of files) assert.deepEqual(identifiers(file, [...terminalWrites, 'readClipboard', 'copy', 'interveneAgent', 'stopAgent']), []);
   assert.deepEqual(files.flatMap(file => sourceNodes(file, node => ts.isPropertyAccessExpression(node)
     && member(node.expression, 'window') && node.expression.name.text === 'agentrix').map(node => node.name.text)), [], 'no bridge call');
@@ -110,12 +107,11 @@ test('the files module imports nothing from the agents module: the Agent tab get
   const app = appView(t);
   const sidebar = app.render().find(node => node.type === app.AgentSidebar);
   const panel = require('react').createElement('div', { id: 'agent-panel' });
-  const explorer = sidebar.props.children({ panel, running: 3, background: 2 });
+  const explorer = sidebar.props.children({ panel, running: 3 });
   assert.equal(explorer.type, app.ProjectExplorer);
-  assert.deepEqual([explorer.props.project, explorer.props.agentPanel, explorer.props.agentRunning, explorer.props.agentBackground],
-    [app.project, panel, 3, 2]);
+  assert.deepEqual([explorer.props.project, explorer.props.agentPanel, explorer.props.agentRunning], [app.project, panel, 3]);
   const view = explorerView(t);
-  const rows = () => view.render({ agentPanel: panel, agentRunning: 3, agentBackground: 2 });
+  const rows = () => view.render({ agentPanel: panel, agentRunning: 3 });
   const button = label => rows().find(node => node.type === 'button' && node.props['aria-label'] === label);
   const treeEnabled = () => rows().find(node => node.props.projectId === 'p' && 'enabled' in node.props).props.enabled;
   assert.equal(button('Agent').props['aria-pressed'], true);
