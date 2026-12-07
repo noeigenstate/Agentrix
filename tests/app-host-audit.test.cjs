@@ -7,11 +7,10 @@ const path = require('node:path');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { retryFileOperation } = require('../electron/file-retry.cjs');
 const { writeFileAtomic } = require('../electron/atomic-write.cjs');
-const { registerAgentLaunch } = require('../electron/app/application-ipc.cjs');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { createPublicState } = require('../electron/app/public-state.cjs');
 const { registerQuit, cleanStaleRuntimeFolders, startNativeWithWarnings } = require('../electron/app/process-lifecycle.cjs');
-const { createCloseGuards, createTerminalLifecycle, launchAfterPrompt } = require('../electron/app/terminal-lifecycle.cjs');
+const { createCloseGuards, createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
 const { registerWindowLifecycle } = require('../electron/app/window-events.cjs');
 const { createWindowHost, createTranslator } = require('../electron/app/window-host.cjs');
 const { createImageTools } = require('../electron/app/images.cjs');
@@ -42,19 +41,6 @@ test('A1 repeated crashes back off and stop after three reloads with one native 
   assert.deepEqual(notices, [true]);
 });
 
-test('A2 an already running terminal cannot keep a plan to launch after its next prompt', async () => {
-  const handlers = new Map(), launchPlans = new Map();
-  const session = { terminalId: 'fixture', status: 'shell', ready: true, claudeAvailable: true, gate: { afterPrompt: assert.fail } };
-  const project = { kind: 'local' };
-  registerAgentLaunch({ findProject: () => project, adapterOf, launchPlans, sessions: new Map([['fixture', session]]),
-    launchCommand: () => 'claude', startTerminal: () => assert.fail('The terminal already exists.'), broadcast() {} },
-  (name, handler) => handlers.set(name, handler));
-  assert.equal(await handlers.get('agent:launch')('fixture', 'claude', 'new'), false);
-  launchAfterPrompt(project, session, { launchPlans });
-  assert.equal(launchPlans.size, 0);
-  assert.equal(session.ready, true);
-});
-
 test('A4 concurrent quit requests share one confirmation', async () => {
   const answer = Promise.withResolvers(), quits = [], dialogs = [];
   const { requestQuit } = createCloseGuards({ app: { quit: () => quits.push(true) }, sessions: new Map([['fixture', { status: 'shell' }]]),
@@ -80,11 +66,11 @@ test('B1 and B5 native errors are logged and every warning reaches the workspace
   const { publicState } = createPublicState({ store, app: { getVersion: () => 'test' }, t: tText, localShell: () => ({ kind: 'bash' }) });
   assert.deepEqual(reported, [error]);
   assert.deepEqual(failed, [true]);
-  assert.deepEqual(store.warnings, [backup, '原生会话暂不可用，已保留终端模式。', 'recovery warning', 'upgrade warning']);
+  assert.deepEqual(store.warnings, [backup, '原生会话暂不可用，请重启 Agentrix。', 'recovery warning', 'upgrade warning']);
   assert.equal(publicState().warning, store.warnings.map(tText).join(' '));
 });
 
-test('A3, B2 and B6 shutdown continues after individual errors and stops waiting for a hung worker', async t => {
+test('A3, B2 and B6 shutdown continues after individual errors and stops waiting for a hung cleanup', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const directory = temp(t), runtimeDir = fs.mkdtempSync(path.join(directory, 'runtime-'));
   const reports = [], actions = [], completed = Promise.withResolvers();
@@ -97,9 +83,9 @@ test('A3, B2 and B6 shutdown continues after individual errors and stops waiting
     retryFileOperation: operation => retryFileOperation(operation, { platform: 'win32' }),
     report: error => reports.push(error), disposeDispatchInbox: () => { throw new Error('inbox'); },
     nativeSessions: { close: () => { throw new Error('native'); } }, claudeRuntime: { close: () => Promise.reject(new Error('runtime')) },
-    projectAccounts: { close: () => actions.push('accounts') }, disposeClaudeAccounts() {}, codexAccounts: { dispose() {} }, claudeAccounts: { dispose() {} },
+    projectAccounts: { close: () => actions.push('accounts') }, codexAccounts: { dispose() {} }, claudeAccounts: { dispose() {} },
     sessions: new Map([['a', {}], ['b', {}]]), disposeTerminal: id => { actions.push(id); if (id === 'a') throw new Error('terminal'); },
-    workerTerminals: { closeAll: () => { actions.push('workers'); return new Promise(() => {}); } },
+    voiceManager: { close: () => { actions.push('voice'); return new Promise(() => {}); } },
     eventServer: { close: () => actions.push('event server') }, cleanupAskpass: () => actions.push('askpass'), dashboard: { waitForQuit: () => null } });
   let prevented = 0;
   const beforeQuit = () => app.emit('before-quit', { preventDefault: () => prevented++ });
@@ -107,7 +93,7 @@ test('A3, B2 and B6 shutdown continues after individual errors and stops waiting
   await completed.promise;
   beforeQuit();
   assert.equal(prevented, 2);
-  assert.deepEqual(actions, ['accounts', 'a', 'b', 'workers', 'event server', 'askpass']);
+  assert.deepEqual(actions, ['voice', 'accounts', 'a', 'b', 'event server', 'askpass']);
   assert.deepEqual(reports.map(error => error.message).sort(), ['Timed out waiting for shutdown cleanup.', 'inbox', 'native', 'runtime', 'runtime locked', 'terminal']);
 });
 

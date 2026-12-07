@@ -2,7 +2,7 @@ const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const { LIMIT_MESSAGES, creditsLow } = require('./identity.cjs');
 const seconds = value => count(value) !== null ? count(value * 1000) : null;
 const refusalReason = code => ({ credits_required: 'credits_exhausted', rate_limited: 'rate_limited', spend_limit: 'account_limit' })[code];
-function rateLimits(message, previous, scopeId, now) {
+function rateLimits(message, previous, scopeId, now, billingRoute = 'api') {
   const info = message.type === 'rate_limit_event' ? message.rate_limit_info : null;
   const failed = message.type === 'assistant' && typeof message.error === 'string'
     || message.type === 'result' && (message.is_error === true || message.subtype?.startsWith('error_'));
@@ -27,7 +27,7 @@ function rateLimits(message, previous, scopeId, now) {
     windowDurationMins, resetsAtMs: seconds(info.resetsAt) } };
   const line = LIMIT_MESSAGES[refusalReason(code)];
   const notice = code ? { code, resetsAtMs: reset, message: line, ...(code === 'credits_required' ? { action: 'check-console', url: 'https://platform.claude.com/settings/billing' } : {}) } : null;
-  return { scopeId, billingRoute: 'api', observedAtMs: now, state: code ? 'unavailable' : 'ready', limitsById: buckets,
+  return { scopeId, billingRoute, observedAtMs: now, state: code ? 'unavailable' : 'ready', limitsById: buckets,
     resetCredits: null, ordinaryUsageAllowed,
     source: 'claude-sdk', ...(info && ['allowed', 'allowed_warning', 'rejected'].includes(info.status) ? { providerStatus: info.status } : {}), notice };
 }

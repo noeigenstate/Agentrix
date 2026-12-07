@@ -1,6 +1,5 @@
 const { adapters, adapterOf, defaultNativeAgent } = require('../cli-adapters/registry.cjs');
 const { agentOfModel } = require('../routing/seat-rules.mjs');
-const { workerOf } = require('../cli-adapters/workers.cjs');
 
 const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const hasDualBilling = (resolveAdapter, agent) => resolveAdapter(agent)?.manifest?.usage?.apiSpend === true;
@@ -235,9 +234,10 @@ function createCooldownObserver({
   };
 }
 
-function withMemberPresence(info, project, terminalId, sessions, presence) {
+// Claude bills the saved key through the API, or else the plan Claude Code is signed in to.
+function withMemberPresence(info, project, terminalId, sessions, presence, keySaved = () => false) {
   if (!info) return info;
-  const localHosts = [...sessions.values()].map(session => session.switchPreviousHost || session)
+  const localHosts = [...sessions.values()]
     .filter(session => session.projectId === project?.id);
   const isLeadOnline = session => session?.status !== 'exited' && session?.cliActive === true;
   const leadHost = terminalId ? localHosts.find(session => session.terminalId === terminalId) : localHosts.find(isLeadOnline);
@@ -253,10 +253,9 @@ function withMemberPresence(info, project, terminalId, sessions, presence) {
   const decorate = (roles, seats) => roles?.map(role => {
     const lead = role.id === info.lead;
     const model = seats?.[role.id]?.model, agent = model && agentOfModel(model);
-    const mode = workerOf(leadHost?.agent)?.leadMode?.(leadHost?.nativeStructured);
     const activity = presence({ projectId: project?.id, model, agent, running: running.has(role.id) || lead && leadOnline,
       remote, ssh: remote && !connected, noLead: !!project && !lead && !hasLead,
-      billingPath: usesClaudeApi(adapterOf, agent) ? (mode === 'terminal' ? 'subscription' : 'api') : 'unknown' });
+      billingPath: usesClaudeApi(adapterOf, agent) ? (keySaved() ? 'api' : 'subscription') : 'unknown' });
     return { ...role, presence: activity };
   }) ?? null;
   return { ...info, roles: decorate(info.roles, info.effective), currentRoles: decorate(info.currentRoles, info.current) };

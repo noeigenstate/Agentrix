@@ -1,7 +1,6 @@
 // The one path decision (C-11, I1): the facts the resolver holds and the run-mode setting give the path a Claude or
 // Codex session takes, and why. Pure: no clock, files or credentials, so every caller (a new session, a running one,
 // the connection test, the usage panel, the dispatcher's worker) gets the same answer for the same facts.
-const { reason } = require('../../shared/reason.cjs');
 const { workerOf, READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED,
   workerToolArgs, workerToolEnvironment, forbiddenGit } = require('../cli-adapters/workers.cjs');
 const { REQUIRED } = require('./locator.cjs');
@@ -18,7 +17,6 @@ const SAID = {
 // reason keeps the bare names.
 const REFUSED = { cli_too_old: SAID.cli_too_old, native_cli_unverified: 'Claude Code 检查没有通过，无法通过 API 运行',
   native_cli_required: '未找到原生 Claude Code，无法通过 API 运行' };
-const TERMINAL_SELECTED = reason('claude.terminal_selected', { source: 'settings', observedAt: 0 });
 
 const nameOf = value => value?.code?.replace(/^claude\./, '') ?? null;
 // A worker keeps the API through the owner's credits refusal, and a session that claimed a limit's trial through that limit.
@@ -30,12 +28,11 @@ const blockers = (facts, options) => facts.filter(value => value?.reason && !exc
 const said = value => value.message ?? SAID[nameOf(value.reason)] ?? nameOf(value.reason);
 
 // facts: the resolver's facts for this session's scope and card. options: `owner`, the `trial` this session claimed,
-// `retained` (a failed switch keeps the session on the API as if API-only) and `running` (a session already on its way:
-// its CLI is not in question, and under API-only a provider limit keeps it on the API to say so instead of refusing
-// it). The answer: `path` ('api', 'terminal', 'native' or null for none), the `reason` (a Reason, null on the API),
+// and `running` (a session already on its way: its CLI is not in question, and a provider limit keeps it on the API to
+// say so instead of refusing it). The answer: `path` ('api', 'native' or null for none), the `reason` (a Reason, null on the API),
 // `wire` (what the windows are told today: the fact's sentence, else the code's name), `message` (the sentence a refusal
 // is told in: the fact's own, else its CLI code's) and every `blockers` Reason.
-function decide(facts = [], settings = {}, { agent = 'claude', owner = 'gui', trial = null, retained = false, running = false } = {}) {
+function decide(facts = [], { agent = 'claude', owner = 'gui', trial = null, running = false } = {}) {
   const held = blockers(running ? facts.filter(value => value.name !== 'cli') : facts, { owner, trial });
   const answer = (path, first, wire = first && said(first)) => ({ path, reason: first?.reason ?? null, wire: wire ?? null,
     message: first?.message ?? REFUSED[nameOf(first?.reason)] ?? null, blockers: held.map(value => value.reason) });
@@ -43,12 +40,10 @@ function decide(facts = [], settings = {}, { agent = 'claude', owner = 'gui', tr
     const cli = held.find(value => value.name === 'cli');
     return cli ? answer(null, cli) : answer('native', null);
   }
-  const mode = retained ? 'api-only' : settings.claudePath || 'api-then-terminal';
-  if (mode === 'terminal-only') return { ...answer('terminal', null), reason: TERMINAL_SELECTED, wire: nameOf(TERMINAL_SELECTED) };
   const [first] = held;
   if (!first) return answer('api', null);
-  if (mode === 'api-only' && running && PROVIDER_LIMITS.has(nameOf(first.reason))) return answer('api', first, nameOf(first.reason));
-  return answer(mode === 'api-only' ? null : 'terminal', first);
+  if (running && PROVIDER_LIMITS.has(nameOf(first.reason))) return answer('api', first, nameOf(first.reason));
+  return answer(null, first);
 }
 
 const workerPolicy = workerOf('claude').policy;

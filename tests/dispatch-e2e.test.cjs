@@ -11,7 +11,6 @@ const vm = require('node:vm');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { spawn } = require('node:child_process');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { argumentsOf, run, runDetached, startDetached } = require('../integration/dispatch.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
@@ -27,12 +26,12 @@ const { teamAt } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
 const { DetachedRuns, DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
 const { writeBootstrap } = require('../electron/features/terminal-events/bootstrap-file.cjs');
-const { terminalHooks } = require('../electron/features/terminal-events/hook-channel.cjs');
 const { DashboardRecords } = require('../electron/features/dashboard/records.cjs');
 const { dispatchDirectory } = require('../electron/features/agents/dispatch-events.cjs');
 const { createEventServer } = require('../electron/events.cjs');
 const { registerTerminalIpc } = require('../electron/features/terminal/ipc.cjs');
 const { WorkspaceStore } = require('../electron/state.cjs');
+const { answeringBroker } = require('./fixtures/claude-broker.cjs');
 
 test('the first confirmed role notice survives restart until its conversation acknowledges it', t => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-role-notice-'));
@@ -98,90 +97,6 @@ async function terminalRoleEnvironment(bootstrapFile) {
     } });
   return mcpEnv;
 }
-
-test('roles from a Windows terminal bootstrap appear under the lead project and reach the run history', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-terminal-roles-'));
-  const project = { id: randomUUID(), path: path.join(root, 'project'), kind: 'local' };
-  const outside = path.join(root, 'outside-worktree');
-  for (const folder of [project.path, outside]) {
-    fs.mkdirSync(folder);
-    initMemoryTestGit(folder);
-  }
-  const session = { terminalId: randomUUID(), sessionKey: randomUUID(), bootstrapFile: path.join(root, 'terminal.json'), agent: 'claude' };
-  const dashboard = new DashboardRecords(root);
-  const calls = new AgentCalls({ terminalId: session.terminalId, finished: (call, event) => dashboard.run(project, call, event), dispatchAlive: () => true });
-  const intake = createDispatchIntake({ callsOf: () => calls, broadcast() {}, rememberClaudeSource() {} });
-  const server = await createEventServer(event => {
-    if (event.projectId === session.terminalId) intake.acceptDispatchEvent(session, project, event);
-  });
-  const inbox = intake.bindDispatchInbox(session, project);
-  t.after(async () => {
-    await server.close();
-    await inbox.work;
-    intake.disposeDispatchInbox(session.terminalId);
-    calls.dispose();
-    await dashboard.flush();
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-  const script = path.resolve(__dirname, '../integration/claude-hook.ps1');
-  const hooks = terminalHooks({ platform: 'win32', port: 12345, terminalId: session.terminalId, sessionKey: session.sessionKey,
-    eventServer: server, env: {}, cwd: project.path, seatRouting: true, read: () => '{}',
-    shell: { powershellPath: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', script,
-      node: process.execPath } });
-  hooks.fastSettings = Object.fromEntries(Object.entries(hooks.settings).map(([channel, settings]) =>
-    [channel, JSON.stringify({ ...JSON.parse(settings), fastMode: true })]));
-  writeBootstrap({ file: session.bootstrapFile, eventServer: server, projectId: session.terminalId, projectPath: project.path,
-    sessionKey: session.sessionKey, claudeHookPath: script, hooks, conductor: true,
-    dispatchSeats: { reviewer: { model: 'sonnet', effort: 'high', fast: false } } });
-  assert.ok(fs.statSync(session.bootstrapFile).size > 16 * 1024);
-
-  const mcpEnv = await terminalRoleEnvironment(session.bootstrapFile);
-  assert.equal(mcpEnv.AGENTRIX_BOOTSTRAP, session.bootstrapFile);
-
-  const records = fs.readFileSync(path.join(__dirname, 'fixtures/claude-dispatch-stream.jsonl'), 'utf8').trimEnd().split('\n');
-  for (const cwd of [project.path, outside]) {
-    const store = new DetachedRuns(path.join(cwd, 'receipts'));
-    const finish = Promise.withResolvers();
-    let settled;
-    const roles = createRoleTools({ env: mcpEnv, cwd: project.path, engine: (argv, options) => startDetached(argv, {
-      ...options, store, timeout: 5000, launch: (_file, args, { env }) => {
-        const { argv: saved } = store.read(path.basename(args.at(-1), '.json'));
-        const artifacts = path.dirname(saved[saved.indexOf('--out') + 1]);
-        t.after(() => fs.rmSync(artifacts, { recursive: true, force: true }));
-        const helper = Object.assign(new EventEmitter(), { unref() {} });
-        queueMicrotask(() => helper.emit('spawn'));
-        settled = runDetached(args.at(-1), { env, pinnedSeats: true,
-          resolveExecutable: () => ({ file: 'fake-worker', args: [] }),
-          launch: () => fakeClaudeWorker(records, finish.promise) });
-        settled.then(code => helper.emit('exit', code), () => helper.emit('exit', 1));
-        return helper;
-      } }) });
-    let id;
-    try {
-      const started = await roles.tools.start_role({ cwd, seat: 'reviewer', title: 'Terminal review', brief: 'Review the fixture.', readOnly: true });
-      id = started.id;
-      assert.match(started.started, /routing ok/);
-      await inbox.sweep();
-      const group = calls.snapshot().find(value => value.items.some(item => item.id === `dispatch:${id}`));
-      const item = group?.items.find(value => value.id === `dispatch:${id}`);
-      assert.ok(item, 'the confirmed role must reach the lead terminal inbox');
-      assert.equal(item.seat, 'reviewer');
-      assert.equal(group.model, 'claude-sonnet-5-5');
-      assert.notEqual(item.state, 'done');
-      assert.equal(item.controlFailure, 'bootstrap/missing_address');
-      assert.equal(calls.byId(`dispatch:${id}`).cwd, cwd);
-    } finally {
-      finish.resolve();
-      await settled;
-    }
-    await inbox.sweep();
-    const item = calls.snapshot().flatMap(group => group.items).find(value => value.id === `dispatch:${id}`);
-    assert.deepEqual([item?.state, item?.seat], ['reviewing', 'reviewer']);
-    await dashboard.flush();
-    const logged = fs.readFileSync(dashboard.file('runs'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.id === id);
-    assert.deepEqual(logged.map(row => [row.projectId, row.agent, row.verdict]), [[project.id, 'claude', 'ok']]);
-  }
-});
 
 function mainFixture(t, { native = true, now = Date.now } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-dispatch-e2e-'));
@@ -311,23 +226,7 @@ async function endedSession(t, ending) {
   assert.ok(polled.every(folder => folder === null), 'no old subagents folder is polled after exit');
 }
 
-test('PTY exit clears background tasks and sub-agents while retaining only dispatch rows', t => endedSession(t, 'pty'));
-test('CLI exit clears background tasks and sub-agents while retaining only dispatch rows', t => endedSession(t, 'cli'));
 test('a preserved-call handoff clears background tasks and sub-agents while retaining only dispatch rows', t => endedSession(t, 'handoff'));
-
-test('the native-to-terminal fallback preserves the admitted worker and its inbox', async t => {
-  const f = mainFixture(t, { now: () => 1000 }), calls = f.session.calls;
-  const inbox = f.context.bindDispatchInbox(f.session, f.project), id = randomUUID();
-  calls.local = false; calls.dispatch(declaration(id, f.root));
-  Object.assign(f.context, { launchPlans: new Map(), launchCommand: () => '', startTerminal: () => f.start('fallback-key') });
-  const { terminal } = createNativeHost(f.context).nativeRouterOptions();
-  await terminal(f.session.nativeSpec, 'synthetic fallback');
-  const next = f.sessions.get('terminal');
-  assert.equal(next.calls, calls);
-  assert.equal(next.calls.byId(`dispatch:${id}`).done, false);
-  assert.equal(f.context.bindDispatchInbox(next, f.project), inbox);
-  assert.deepEqual(f.errors, []);
-});
 
 async function registrationOnBoard(deps, registration, refused) {
   if (!refused) return resolveRegistration(deps, registration);
@@ -339,20 +238,6 @@ async function registrationOnBoard(deps, registration, refused) {
   finally { fs.writeFileSync(file, entry, { flag: 'wx' }); }
 }
 
-test('a transient registration refusal preserves the admitted helper\'s final control-inbox check', async t => {
-  const f = mainFixture(t, { native: false }), team = teamAt(f.root, f.root, true), id = randomUUID();
-  team.register({ agent: 'claude', role: '审查', title: 'Synthetic refusal', model: 'synthetic-model', cwd: f.root, allow: [] }, id);
-  const inbox = new RunInbox(team, id); await inbox.open();
-  const deps = { sessions: f.sessions, store: f.context.store,
-    locateTeam: async (_cwd, options) => options?.details ? { status: 'found', common: f.root, team } : team };
-  const result = await registrationOnBoard(deps, { runId: id, projectId: 'terminal', sessionKey: f.session.sessionKey,
-    capability: f.session.controlCapability, cwd: f.root, agent: 'claude', allow: [], readOnly: true }, true);
-  assert.deepEqual(result, { refused: 'dispatch.unknown_run', leadMode: 'terminal' });
-  assert.deepEqual(await inbox.take(true), []);
-  await inbox.close();
-  assert.equal(team.live().find(run => run.id === id).closing, true);
-});
-
 async function boardRun(t, { refused = false, native = false } = {}) {
   const lifetime = resources(t), f = mainFixture(t, { native });
   assert.equal(f.binds(), 1, 'main must bind the real helper delivery before registration');
@@ -362,25 +247,17 @@ async function boardRun(t, { refused = false, native = false } = {}) {
   const control = createDispatchControl({ resolveRun: registration => registrationOnBoard(
     { sessions: f.sessions, store: f.context.store, locateTeam }, registration, refused) });
   const { address } = await control.listen(); lifetime.defer('close control', () => control.close());
-  control.onRequest('claude-sdk.run', async (_run, _payload, stream) => {
-    stream.emit({ type: 'path.changed', payload: { selected: 'terminal', reason: 'terminal lead (subscription)' } });
-  });
-  const brief = path.join(f.root, 'brief.md'), out = path.join(f.root, 'out.md'), fixture = path.join(f.root, 'fixture.json');
+  control.onRequest('claude-sdk.run', answeringBroker('Synthetic result'));
+  const brief = path.join(f.root, 'brief.md'), out = path.join(f.root, 'out.md');
   fs.writeFileSync(brief, 'Synthetic real-board task');
   fs.writeFileSync(f.session.bootstrapFile, JSON.stringify({ pipeName: server.address, projectId: 'terminal', sessionKey: f.session.sessionKey,
     controlAddress: address, controlCapability: f.session.controlCapability }));
-  fs.writeFileSync(fixture, JSON.stringify({ lines: [
-    { record: { type: 'system', subtype: 'init', session_id: 'synthetic-child', model: 'synthetic-model' } },
-    { delay: 25 }, { record: { type: 'result', result: 'Synthetic result', usage: { output_tokens: 1 }, duration_api_ms: 1 } },
-  ] }));
   let stdout = '', launches = 0;
   const code = await run(['claude', '--role', 'review', '--title', 'Synthetic real-board task', '--model', 'synthetic-model', '--effort', 'high',
     '--permission', 'plan', '--cwd', f.root, '--brief', brief, '--out', out], {
-    env: { PATH: '', HOME: f.root, USERPROFILE: f.root, CODEX_HOME: path.join(f.root, 'codex'), AGENTRIX_BOOTSTRAP: f.session.bootstrapFile,
-      DISPATCH_FIXTURE: fixture, DISPATCH_CAPTURE: path.join(f.root, '.git', 'capture.json') },
+    env: { PATH: '', HOME: f.root, USERPROFILE: f.root, CODEX_HOME: path.join(f.root, 'codex'), AGENTRIX_BOOTSTRAP: f.session.bootstrapFile },
     stdout: { write: value => { stdout += value; } },
-    resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/dispatch-worker.cjs'), ...args] }),
-    launch: (file, args, options) => { launches++; return lifetime.child(spawn(file, args, options)); },
+    launch: () => { launches++; throw new Error('a Claude role must not launch a CLI'); },
   });
   for (let n = 0; !events.some(event => event.type === 'dispatch-end') && n < 200; n++) await new Promise(resolve => setTimeout(resolve, 5));
   await f.context.bindDispatchInbox(f.session, f.project).work;
@@ -389,21 +266,13 @@ async function boardRun(t, { refused = false, native = false } = {}) {
 
 test('the real helper registers against main on its admitted Git board and delivers one completed row', async t => {
   const f = await boardRun(t);
-  assert.equal(f.code, 0, f.stdout); assert.equal(f.launches, 1);
-  assert.match(f.stdout, /claude-cli: terminal lead \(subscription\)/);
+  assert.equal(f.code, 0, f.stdout); assert.equal(f.launches, 0);
+  assert.doesNotMatch(f.stdout, /claude-cli:/);
   assert.equal(f.session.calls.snapshot()[0].items.length, 1);
   assert.equal(f.session.calls.snapshot()[0].items[0].state, 'reviewing');
 });
 
-test('the real helper reports a coded board refusal while retaining its authenticated visibility row', async t => {
-  const f = await boardRun(t, { refused: true });
-  assert.equal(f.code, 0, f.stdout); assert.equal(f.launches, 1);
-  assert.match(f.stdout, /control_register\/dispatch\.unknown_run/);
-  assert.equal(f.session.calls.snapshot()[0].items.length, 1);
-  assert.match(f.session.calls.snapshot()[0].items[0].controlFailure, /dispatch\.unknown_run/);
-});
-
-test('the real helper fails an authenticated native-lead refusal without launching a subscription CLI', async t => {
+test('the real helper fails a Claude role on a board refusal without launching any CLI', async t => {
   const f = await boardRun(t, { refused: true, native: true });
   assert.equal(f.code, 1); assert.equal(f.launches, 0);
   assert.match(f.stdout, /failed to start .*control_register\/dispatch\.unknown_run/);

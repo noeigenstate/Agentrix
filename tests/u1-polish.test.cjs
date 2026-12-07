@@ -5,7 +5,6 @@ const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createElement } = require('react');
-const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { selectRows } = require('./helpers/select-view.cjs');
 
@@ -27,7 +26,7 @@ test('light text-3 is lighter than text-2, both pass 4.5:1 where they are used, 
 });
 
 test('on a selected row light text-3 is the main text colour', () => {
-  const rows = ['.select-menu li[aria-selected="true"]', '.inbox-row[aria-selected="true"]', '.tree-row.file-selected', '.settings-nav button[aria-current="page"]'];
+  const rows = ['.select-menu li[aria-selected="true"]', '.tree-row.file-selected', '.settings-nav button[aria-current="page"]'];
   assert.ok(selectedRows.some(({ selector }) => rows.every(row => selector.includes(row))), 'a rule sets --text-3 to --text-1 on all selected rows');
 });
 
@@ -63,28 +62,6 @@ test('the reading view keeps its own small buttons at 12px/32px', () => {
   assertRule(css, '.reading-view .button.small', { height: 'var(--h-control)', 'font-size': 'var(--fs-meta)' });
 });
 
-test('every card hint ladder gets strictly shorter, in Chinese and in English, and the agent ladder ends in the 240px fallback', () => {
-  const load = rendererLoader({ './i18n': { t: text => text } });
-  const { composerHints } = load('src/features/reading/composer-hints.ts');
-  const en = require('../electron/locales/en.json');
-  const width = text => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 14 : 7), 0);
-  const ladders = [
-    { locked: true }, { preview: true }, { live: false }, { hasChoice: true },
-    { shownBlocked: true }, { result: true }, { cliActive: true }, {},
-  ].map(state => composerHints({ live: true, ...state }));
-  assert.equal(ladders.length, 8, 'the result, agent and command ladders, the two busy ones (a dialog open, input not ready), and the switching, history-preview and not-running ones');
-  for (const first of ['正在切换运行方式，稍后继续', '历史预览，等待会话输入就绪', '会话未启动或已退出']) assert.ok(ladders.some(list => list[0] === first && list.length >= 3), `${first} steps down to a short hint, so a narrow card is never blank`);
-  for (const list of ladders) for (const [name, words] of [['zh', list.map(key => key.replace('{agent}', 'Codex'))], ['en', list.map(key => (en[key] ?? key).replace('{agent}', 'Codex'))]]) {
-    words.forEach((word, index) => { if (index) assert.ok(width(word) < width(words[index - 1]), `${name}: "${word}" is shorter than "${words[index - 1]}"`); });
-  }
-  assert.equal(ladders.filter(list => list.includes('输入消息…')).length, 1, 'only the agent ladder has the fallback');
-  assert.equal(ladders.find(list => list.includes('输入消息…')).at(-1), '输入消息…');
-  assert.equal(en['输入消息…'], 'Message…');
-  for (const list of ladders.filter(list => list[0] === '等终端处理完后发送' || list[0] === '等待终端输入就绪后发送')) {
-    assert.ok(width(list.at(-1)) <= 200 && width(en[list.at(-1)]) <= 200, 'a busy ladder ends in a phrase that fits a 240px box');
-  }
-});
-
 test('Settings small buttons are 28px and the standard ones stay 36px', () => {
   const css = readCss('src/features/settings/settings.css');
   assertRule(css, '.settings-paned .button', { height: '36px' });
@@ -109,42 +86,4 @@ test('a Select option\'s description is its own element, not part of the option\
   assert.equal(rich.props.title, 'Rich');
   assert.equal(plain.props['aria-describedby'], undefined);
   assert.equal(row.props.title, 'Name\nDetail');
-});
-
-test('no selected-row override touches the reading view or the Agent tab rows, and the lead start never calls text-3 the darker', () => {
-  assert.ok(selectedRows.length > 0);
-  assert.deepEqual(selectedRows.filter(({ selector }) => /\.reading-command|\.activity-call-rows/.test(selector)), []);
-  const css = readCss('src/features/terminal/lead-start.css');
-  assert.deepEqual(css.declarations.filter(({ selector, property, value }) =>
-    selector.startsWith('.lead-start') && property === 'color' && value === 'var(--text-3)'), []);
-});
-
-test('the busy card composer: the hint fits from the row, not from the textarea own (content-sized) width, and a short rung shows at card widths', t => {
-  const view = hookHarness('src/shared/useFittingHint.ts');
-  t.after(() => view.dispose());
-  const { rowRoom, fittingIndex } = view.load('src/shared/useFittingHint.ts');
-  // A 317px card: the box is 317 - 2*30 margin - 26 padding/border, less three 32px buttons and their gaps; at 237px there is next to nothing.
-  const room317 = rowRoom(317 - 60 - 26, 8, [32, 32, 32]), room237 = rowRoom(237 - 60 - 26, 8, [32, 32, 32]);
-  assert.ok(room317 > 60 && room237 >= 0 && room237 < room317);
-  const width = text => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 14 : 7), 0);
-  const { composerHints } = rendererLoader({ './i18n': { t: text => text } })('src/features/reading/composer-hints.ts');
-  const ladder = composerHints({ live: true, shownBlocked: true });
-  const observed = [], row = { clientWidth: room317, children: [] };
-  const box = { current: { clientWidth: 0, parentElement: row } };
-  stubGlobals(t, {
-    document: { createElement: () => ({ getContext: () => ({ measureText: text => ({ width: width(text) }) }) }) },
-    getComputedStyle: () => ({ paddingLeft: '0px', paddingRight: '0px', columnGap: '8px' }),
-    // Like the browser's, the observer reports the size once when observing starts; the hook measures only then and on later reports.
-    ResizeObserver: class {
-      constructor(run) { this.run = run; }
-      observe(node) { observed.push(node); if (!this.started) { this.started = true; this.run(); } }
-      disconnect() {}
-    },
-  });
-  assert.equal(view.render('useFittingHint', box, ladder).result, ladder[fittingIndex(ladder, room317, width)]);
-  assert.deepEqual(observed, [box.current, row]);
-  assert.equal(ladder[0], '等待终端输入就绪后发送');
-  assert.ok(fittingIndex(ladder, room317, width) > 0, 'at 317px a shorter rung of the blocked ladder shows');
-  assert.equal(fittingIndex(ladder, 0, width), -1, 'the old zero-width measure showed nothing');
-  assert.equal(rowRoom(100, 8, [32, 32, 32]), 0);
 });

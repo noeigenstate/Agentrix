@@ -1,12 +1,12 @@
-// Only a planner's environment has these shims on PATH: withShims puts the folder first for the Claude Code or Codex an owner
-// starts and for every dispatched worker, and its hooks put it first again after the user's start-up files.
+// Only a planner's environment has these shims on PATH: withShims puts the folder first for every native lead and every
+// dispatched worker, and its hooks put it first again after the user's start-up files.
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const SHIM_MARKER = '.agentrix-shims';
 const ZSH_PHASES = ['.zshenv', '.zprofile', '.zshrc', '.zlogin'];
-const HOOK_FILES = ['hooks/path.sh', 'hooks/bash-env.sh', 'hooks/claude-env.sh', 'hooks/owner.sh', 'hooks/terminal-wire.sh',
+const HOOK_FILES = ['hooks/path.sh', 'hooks/bash-env.sh', 'hooks/claude-env.sh', 'hooks/owner.sh',
   'hooks/zsh/phase.zsh', ...ZSH_PHASES.map(name => `hooks/zsh/${name}`)];
 const sourceAdapters = path.resolve(__dirname, '../../electron/features/cli-adapters');
 const terminalSource = path.join(sourceAdapters, 'terminal.cjs');
@@ -45,17 +45,15 @@ function hookFiles() { return Object.fromEntries(HOOK_FILES.map(name => [name, f
 function runtimeFiles() {
   const intercept = fs.readFileSync(__filename, 'utf8');
   if (!fs.existsSync(terminalSource)) return { 'shims/intercept.cjs': intercept, 'shims/launchers.cjs': fs.readFileSync(carriedEnvelope(), 'utf8') };
-  const manifests = sourceManifests(), words = wordsOf(manifests), source = fs.readFileSync(terminalSource, 'utf8');
-  const { claudeWire } = require(terminalSource);
-  const speedTiers = manifests.map(({ models }) => [models.match.source, models.ultrafastTier ?? null]);
+  const words = wordsOf(sourceManifests()), source = fs.readFileSync(terminalSource, 'utf8');
   const envelope = [
-    'const terminalWire = ' + JSON.stringify({ format: 'agentrix.terminal-wire', version: 1, words, claude: claudeWire, speedTiers }) + ';',
+    'const terminalWords = ' + JSON.stringify(words) + ';',
     'const terminalModule = { exports: {} };',
     '(function (module) {',
     source,
     '})(terminalModule);',
     'module.exports = ' + JSON.stringify(shimFiles()) + ';',
-    'Object.defineProperty(module.exports, "terminal", { value: terminalModule.exports.terminalAdapters(terminalWire.words) });',
+    'Object.defineProperty(module.exports, "terminal", { value: terminalModule.exports.terminalAdapters(terminalWords) });',
     '',
   ].join('\n');
   return { 'shims/intercept.cjs': intercept, 'shims/launchers.cjs': envelope };
@@ -106,15 +104,7 @@ function readBootstrap(file, format = 'agentrix.bootstrap') {
   } catch { return undefined; }
 }
 
-// What withShims changes, as words for env(1): -u NAME or NAME=VALUE. A shell wrapper starts one planner with them.
-const shimWords = (source, options) => envWords(envChanges(source, withShims(claudeLaunchEnvironment(source), options)));
-const envWords = ({ unset, env }) => [...unset.flatMap(name => ['-u', name]), ...Object.entries(env).map(([name, value]) => `${name}=${value}`)];
-function envChanges(source, next) {
-  return { unset: Object.keys(source).filter(name => !Object.hasOwn(next, name)),
-    env: Object.fromEntries(Object.entries(next).filter(([name, value]) => source[name] !== value)) };
-}
-
-// Wrappers call this immediately before each Claude launch, including terminals opened before a Settings change.
+// A Claude Code a planner runs gets the background-task policy Settings chose (shared/claude-background.cjs).
 function claudeLaunchEnvironment(source) {
   const next = { ...source };
   for (const name of Object.keys(next)) if (name.toUpperCase() === 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS') delete next[name];
@@ -211,14 +201,7 @@ async function intercept(argv, { env = process.env, cwd = process.cwd(), stderr 
   const options = { env, cwd, stderr, locate, launch };
   const adapters = terminalFacets(), adapter = Object.hasOwn(adapters, agent) ? adapters[agent] : null;
   const isPlanner = planner(env), terminal = adapter?.terminal;
-  if (terminal?.shimPassthrough) {
-    const utility = args.length === 1 && adapter.words.utilities.includes(args[0]);
-    if (utility) return passThrough(agent, args, options);
-    if (isPlanner && !terminal.delegates(args)) {
-      stderr.write(`[agentrix] Type ${agent} in the Agentrix terminal to open a native session.\n`);
-      return 2;
-    }
-  }
+  if (terminal?.shimPassthrough && args.length === 1 && adapter.words.utilities.includes(args[0])) return passThrough(agent, args, options);
   if (!isPlanner || !terminal) {
     if (args.length === 1 && adapter?.words?.harmless?.includes(args[0])) return passThrough(agent, args, options);
     stderr.write('[agentrix] not run: a role cannot start another role\n');
@@ -227,52 +210,15 @@ async function intercept(argv, { env = process.env, cwd = process.cwd(), stderr 
   const { delegates, converses } = adapter.terminal;
   const delegation = delegates(args);
   if (sessionMode(env) === 'conductor' && delegation) {
-    if (terminal.shimPassthrough) stderr.write(`[agentrix] not run: in conductor mode a role starts with the start_role tool, not with ${agent} from the shell\n`);
-    else stderr.write('[agentrix] not run: in conductor mode a role starts with the start_role tool, not with codex or claude from the shell\n');
+    stderr.write(`[agentrix] not run: in conductor mode a role starts with the start_role tool, not with ${agent} from the shell\n`);
     return 2;
   }
   // Native mode runs a delegation on the real CLI, as it was before Agentrix; a lead's conversation gets the role tools in both modes.
   return passThrough(agent, converses(args) && !delegation ? [...roleToolArgs(agent, env), ...args] : args, options);
 }
 
-// Both terminal protocols give the MCP server the same environment as its planner.
-function plannerLaunch(source, agent, args) {
-  const next = withShims(claudeLaunchEnvironment(source), { depth: 0 });
-  const terminal = Object.hasOwn(terminalFacets(), agent) && terminalFacets()[agent].terminal;
-  const tools = planner(next) && terminal?.converses?.(args) && !terminal.delegates?.(args);
-  return { ...envChanges(source, next), roleTools: tools ? roleToolArgs(agent, next) : [] };
-}
 
-function terminalLaunch(source, agent, action, mode, args, lookup = id => Object.hasOwn(terminalFacets(), id) ? terminalFacets()[id] : undefined,
-  legacy = false) {
-  const adapter = lookup(agent), terminal = adapter?.terminal;
-  if (!terminal) throw new Error('Unknown terminal adapter');
-  const remote = mode === 'remote';
-  if (action === 'classify') {
-    const alias = remote ? undefined : source.AGENTRIX_LAUNCH_ALIAS;
-    const hasAliasArgument = Boolean(alias || (!remote && source.AGENTRIX_LAUNCH_HAS_ALIAS_ARGUMENT === '1'));
-    const classified = terminal.classify?.(args, { native: mode === 'native', remote, alias, hasAliasArgument });
-    const words = adapter.manifest?.words ?? adapter.words;
-    const route = classified ?? (words?.utilities.includes(args[0]) ? 'passthrough' : terminal.redirect ?? 'conversation');
-    return legacy ? route : wire().writeKeyValue({ format: 'agentrix.launch-route', version: '1', route });
-  }
-  if (terminal.redirect) throw new Error('Terminal launch redirects to ' + terminal.redirect);
-  const { AGENTRIX_LAUNCH_MODEL: model, AGENTRIX_LAUNCH_EFFORT: effort,
-    AGENTRIX_LAUNCH_NOTE: note, AGENTRIX_LAUNCH_SETTINGS: file, AGENTRIX_LAUNCH_ROLE: role, AGENTRIX_LAUNCH_ROLE_ERROR: roleError } = source;
-  const { unset, env, roleTools } = mode === 'shims' ? plannerLaunch(source, agent, args) : { unset: [], env: {}, roleTools: remote && role ? [role] : [] };
-  const { argv } = terminal.launch({ roleTools, seat: { model, effort }, note, roleError: remote ? roleError : undefined, hooks: { file }, remote });
-  if (legacy) {
-    const words = [...envWords({ unset, env }), '--', ...argv];
-    return action === 'json' ? JSON.stringify(words) : nulWords(words);
-  }
-  if (action === 'json') return JSON.stringify({ v: 1, type: 'launch.words', unset, env, argv });
-  return nulWords(['format=agentrix.launch-words', 'version=1', ...unset.map(name => 'unset=' + name),
-    ...Object.entries(env).map(([name, value]) => `env=${name}=${value}`), ...argv.map(word => 'arg=' + word)]);
-}
-
-const nulWords = words => words.map(word => word + '\0').join('');
-
-module.exports = { intercept, terminalLaunch, terminalFacets, withShims, shimWords, shimFiles, hookFiles, runtimeFiles };
+module.exports = { intercept, terminalFacets, withShims, shimFiles, hookFiles, runtimeFiles };
 
 if (require.main === module) {
   let argv = process.argv.slice(2);
@@ -281,24 +227,5 @@ if (require.main === module) {
   }
   delete process.env.AGENTRIX_INTERCEPT_ARGV;
   if (!Array.isArray(argv) || !argv.every(word => typeof word === 'string')) argv = [];
-  if (argv[0] === '--bootstrap-shims') {
-    const file = process.env.AGENTRIX_BOOTSTRAP;
-    const bootstrap = file ? readBootstrap(file) : null;
-    if (file && !bootstrap) process.exitCode = 1;
-    else process.stdout.write(bootstrap?.value.shims || '');
-  } else if (argv[0] === '--launch') {
-    const [, agent, action, mode, ...args] = argv;
-    // Terminals already open across an in-place update still send the original launch request.
-    const legacy = process.env.AGENTRIX_LAUNCH_WIRE !== '1' && readBootstrap(process.env.AGENTRIX_BOOTSTRAP)?.legacy === true;
-    delete process.env.AGENTRIX_LAUNCH_WIRE;
-    process.stdout.write(terminalLaunch(process.env, agent, action, mode, args, undefined, legacy));
-  } else if (argv[0] === '--shim-env') {
-    // Remove next version, once old terminal wrappers are gone.
-    // --shim-env [json] [--role-tools <agent> <the user's arguments>]: NUL-terminated words, or JSON. A terminal opened
-    // before an update still asks without --role-tools, for the planner's words alone.
-    const json = argv[1] === 'json', [flag, agent, ...args] = argv.slice(json ? 2 : 1);
-    const plan = flag === '--role-tools' && plannerLaunch(process.env, agent, args);
-    const words = plan ? [...envWords(plan), '--', ...plan.roleTools] : shimWords(process.env, { depth: 0 });
-    process.stdout.write(json ? JSON.stringify(words) : nulWords(words));
-  } else intercept(argv).then(code => { process.exitCode = code; });
+  intercept(argv).then(code => { process.exitCode = code; });
 }

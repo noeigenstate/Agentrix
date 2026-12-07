@@ -37,16 +37,15 @@ function agentsPage(t, updates) {
   };
   return { tree, row, calls };
 }
-const UNVERIFIED = 'Agentrix 还没在 2.1.400 上验证过终端里的自动切换模型；更新后仍会尝试切换，切换不成功时会提示。';
 const AGY_REASON = 'Antigravity 不在 npm 上发布，Agentrix 无法检查它的新版本；可用下面的官方命令更新。';
 
-test('a newer release offers its version and an update button, and says when terminal model switching is unverified for it', async t => {
+test('a newer release offers its version and an update button, with no model-switching caveat since both CLIs switch through their API', async t => {
   const updates = { current: { claude: entry({ latest: '2.1.400' }), codex: entry({ latest: '0.167.0' }), agy: entry({ check: 'unsupported', checkedAt: null }) } };
   const page = agentsPage(t, updates);
   const claude = page.row('claude');
   assert.equal(claude.version, '可更新到 2.1.400 · 最低要求 2.1.317');
   assert.deepEqual(claude.buttons, ['更新']);
-  assert.ok(claude.hints.includes(UNVERIFIED), 'the owner decides knowing the switch is untested on that version');
+  assert.ok(!claude.hints.some(hint => hint.includes('自动切换模型')), 'Claude switches through the Agent SDK');
   const codex = page.row('codex');
   assert.equal(codex.version, '可更新到 0.167.0 · 最低要求 0.166.0');
   assert.ok(!codex.hints.some(hint => hint.includes('自动切换模型')), 'Codex switches through its API');

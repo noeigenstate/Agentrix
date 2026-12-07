@@ -9,7 +9,7 @@ const { githubActions } = require('../scripts/clipboard-policy.cjs');
 // Every clipboard suite runs only in GitHub Actions, including directly named entrypoints.
 const script = path.join(__dirname, '..', 'scripts', 'windows-gui-smoke.mjs');
 const load = () => import(pathToFileURL(path.join(__dirname, '..', 'scripts', 'gui-suites.mjs')).href);
-const CLIPBOARD = ['session', 'workspace', 'editor-terminals', 'clipboard', 'composer', 'gpu-terminal'];
+const CLIPBOARD = ['workspace', 'editor-terminals', 'clipboard', 'gpu-terminal'];
 
 test('only GitHub Actions keeps clipboard suites in the default list; local CI=true is insufficient', async () => {
   const { selectSuites, suites, clipboardSuites } = await load();
@@ -19,7 +19,7 @@ test('only GitHub Actions keeps clipboard suites in the default list; local CI=t
   assert.deepEqual(local.selected, suites.filter(name => !CLIPBOARD.includes(name)));
   const remote = selectSuites(['node', 'windows-gui-smoke.mjs'], { GITHUB_ACTIONS: 'true' });
   assert.deepEqual([remote.selected, remote.skipped], [suites, []]);
-  assert.deepEqual(selectSuites(['node', 'x', '--only', 'git,reading'], {}).selected, ['git', 'reading'], 'the others can be named anywhere');
+  assert.deepEqual(selectSuites(['node', 'x', '--only', 'git,dashboard'], {}).selected, ['git', 'dashboard'], 'the others can be named anywhere');
   assert.throws(() => selectSuites(['node', 'x', '--only', 'clipboard,git'], { CI: 'true' }), /system clipboard/);
   assert.throws(() => selectSuites(['node', 'x', '--only', 'clipboard'], { GITHUB_ACTIONS: '1' }), /system clipboard/);
 });
@@ -69,9 +69,7 @@ test('scripts and tests cannot add an unguarded system clipboard or browser path
     const relative = path.relative(root, file).replaceAll('\\', '/'), text = fs.readFileSync(file, 'utf8');
     // Linux unit tests inject both the clipboard and the command runner; they never invoke a desktop tool.
     if (relative === 'tests/linux-integration.test.cjs') continue;
-    // This sole Ctrl+C dismisses /side without a selection. It is a terminal interrupt, not a copy.
-    const reviewed = relative === 'scripts/slash-live.mjs' ? text.replace("await page.keyboard.press(command === '/side' ? 'Control+c' : command === '/diff' ? 'q' : 'Escape');", '') : text;
-    if (clipboard.test(reviewed) || key.test(reviewed)) {
+    if (clipboard.test(text) || key.test(text)) {
       if (file.endsWith('.mjs')) assert.equal(text.split(/\r?\n/)[0], "import './clipboard-guard.mjs';", relative);
       else if (file.endsWith('.ps1')) assert.match(text.split(/\r?\n/)[1], /GITHUB_ACTIONS -cne 'true'.*exit 1/, relative);
       else assert.fail('New clipboard path requires a guard or an audited in-memory fixture: ' + relative);
@@ -81,7 +79,7 @@ test('scripts and tests cannot add an unguarded system clipboard or browser path
     }
   }
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8');
-  for (const name of ['sessions', 'workspace', 'editor-terminals', 'clipboard', 'composer', 'gpu-terminal']) {
+  for (const name of ['workspace', 'editor-terminals', 'clipboard', 'gpu-terminal']) {
     assert.match(workflow, new RegExp('run: node scripts/retry\\.mjs npm run test:' + name + ' -- --packaged'), name);
   }
   assert.doesNotMatch(workflow, /GITHUB_ACTIONS\s*[:=]/, 'Actions supplies its own true value; no step masks it');

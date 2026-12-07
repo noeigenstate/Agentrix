@@ -323,12 +323,13 @@ function workerRules(rules) {
 
 const claudeWorker = Object.freeze({
   roomImages: true,
-  command: claudeCommand, policy: claudePolicy, validate: claudeOptions, ...workerOutput(claudeRecord),
+  // Every Claude role runs through main's SDK broker; only the Lab's sandbox, which has no broker, runs Claude Code itself.
+  command: () => 'broker', labCommand: claudeCommand, policy: claudePolicy, validate: claudeOptions, ...workerOutput(claudeRecord),
   resultServer: roleResultConfig,
   roleArgs: readOnly => ['--permission', claudePermission(readOnly)],
   nativeUsage: claudeUsage, multilineOutput: true, pinEffort: true, cliEnvironment: workerToolEnvironment,
   confirmMemoryWithFirstModel: true,
-  brokerMethod: 'claude-sdk.run', leadMode: structured => structured ? 'native' : 'terminal', terminalAnswers: true, routingVerdict: claudeRoutingVerdict,
+  brokerMethod: 'claude-sdk.run', leadMode: () => 'native', routingVerdict: claudeRoutingVerdict,
   acceptsRateRecord: (meter, record) => (!record.isSidechain || meter.sidechain) && !!(record.uuid || record.message || meter.pending.size),
   applyRateRecord: (meter, record) => meter.claude(record),
   parseSettings: claudeSettings,

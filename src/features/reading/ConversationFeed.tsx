@@ -6,7 +6,6 @@ import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs'
 import { t } from '../../shared/i18n';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { speakerOf } from '../../shared/speaker.ts';
-import { routingNotice, type LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
 import { recordedStep, roleLines, roleOf, roleRuns, type RoleRuns } from '../../shared/role-steps.ts';
 import { cliMemoryFile, memoryLine, memoryOf } from '../../shared/memory-steps.ts';
 import { useSeatNames, useTeam } from '../../shared/useSeatNames.ts';
@@ -40,7 +39,6 @@ import './reading-flow.css';
 type Decorations = {
   start: number; hasEarlier?: boolean; status: ReactNode; running: boolean; anchor?: string; ended?: ReactNode; beforeResult: ReactNode; afterResult: ReactNode;
   asks?: readonly RoundAsk[];
-  notices?: ReadonlyMap<string, LeadRoutingNotice | null>;
   quote?: MessageQuoteAction;
   frame?: { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; before: ReactNode };
 };
@@ -445,7 +443,7 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   const decorations = useContext(ConversationDecorations);
   const pathLinks = useReadingPaths(projectId, onError, decorations?.frame?.ref);
   const main = decorations !== null, grouped = useMemo(() => blocks(entries, main), [entries, main]);
-  const turns = useMemo(() => conversationTurns(grouped, decorations?.start ?? 0, decorations?.notices, main), [grouped, decorations?.start, decorations?.notices, main]);
+  const turns = useMemo(() => conversationTurns(grouped, decorations?.start ?? 0, main), [grouped, decorations?.start, main]);
   const result = useMemo(() => decorations ? null : latestResult(entries, { idle: !live, interrupted: false }), [entries, live, decorations]);
   const copies = useMemo(() => generatedCopies(entries), [entries]);
   // The turns take these under one identity, so a new error handler or a new picture copy redraws no finished turn; a link reads the copies when clicked.
@@ -481,7 +479,6 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
     <FeedQuote.Provider value={quote}>
       {decorations?.frame?.before}
       {placed.interleave(turns.map((turn, index) => {
-        if (turn.kind === 'routing') return <p key={turn.id} data-reading-entry={turn.id} className="reading-status reading-routing-notice">{routingNotice(turn.notice, t)}</p>;
         if (turn.kind === 'user') return <UserTurnStep key={turn.entry.id} entry={turn.entry} lead={lead} members={members} latest={index === latestUser} onError={report} />;
         const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent, tail = turn.blocks.at(-1) === last;
         return <AgentTurnView key={turn.id} turn={turn} agent={kind} who={speaker.name} detail={speaker.detail} model={spoke} projectId={projectId} main={main}

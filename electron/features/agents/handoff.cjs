@@ -270,7 +270,7 @@ function buildHandoffText(base, details, { limit = SWITCH_LIMIT } = {}) {
   const when = new Date(at), time = Number.isNaN(when.getTime()) ? 'an unknown time' : when.toISOString();
   const start = `# Lead switch handoff\n\nAgentrix moved this conversation from ${cliName(fromAgent, fromModel)} to ${cliName(toAgent, toModel)} at ${time}. `
     + 'You are the new lead and carry on the work in progress.\n' + previousConversation(details);
-  const roleTools = 'with roles_status, wait_roles, answer_role, role_result and stop_role';
+  const roleTools = 'with roles_status, wait_roles, role_result and stop_role';
   const roles = '## Roles you inherit\n' + (activeRuns?.length ? `Take over these roles ${roleTools}. Do not dispatch them again.\n`
     : activeRuns ? 'No role is running or waiting to be read.\n' : '');
   const parts = [
@@ -315,7 +315,7 @@ function startupNote(readingNote, file, skills, launch = null, dispatchHelper = 
   else if (dispatchHelper) note += ` Dispatch helper: node ${dispatchHelper.replace(/\\/g, '/')} — start every command-line Codex or Claude worker through it; a call made from a terminal is rerouted through it automatically, and a Claude worker follows your run mode (see the agent-dispatch rules).`;
   if (takeover) note += ` You are taking over work in progress from ${cliName(takeover.fromAgent, takeover.fromModel)}, the previous lead of this conversation. `
     + `Before your first reply, read ${file ? `the whole file ${file.replace(/\\/g, '/')}` : 'the lead switch handoff Agentrix gave you'}: `
-    + 'the recent conversation, the roles you inherit and the project state. Take over those roles with roles_status, wait_roles, answer_role, role_result and stop_role; '
+    + 'the recent conversation, the roles you inherit and the project state. Take over those roles with roles_status, wait_roles, role_result and stop_role; '
     + 'do not dispatch a running role again and do not redo finished work. Use memory_search, memory_get, task_board or file_history for details.';
   else if (file) note += ` Before your first reply in this session, read the file ${file.replace(/\\/g, '/')} for any recent development work in this folder. `
     + 'Use memory_search, task_board or file_history for more detail. Do not mention reading it unless asked.';

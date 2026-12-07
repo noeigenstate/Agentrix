@@ -24,8 +24,6 @@ module.exports = {
     billing_unconfirmed: {},
     route_config: {},
     api_unavailable: {},
-    terminal_selected: {},
-    set_terminal: {},
     set_api: {},
     // Limits the provider reports; Agentrix sets none of its own.
     credits_exhausted: {},

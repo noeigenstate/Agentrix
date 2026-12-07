@@ -46,6 +46,7 @@ function paneHarness(t, agentrix = {}) {
       this.parser = { registerOscHandler: (code, handler) => { this.osc.set(code, handler); return disposable; } }; }
     open(parent) { this.element = node(parent); this.textarea = node(this.element); }
     attachCustomKeyEventHandler(handler) { this.keys = handler; }
+    write(data) { screen.push(data); }
     hasSelection() { return !!this.selection; }
     getSelection() { return this.selection; }
     selectAll() { calls.push('select-all'); }
@@ -57,12 +58,11 @@ function paneHarness(t, agentrix = {}) {
     'react/jsx-runtime': { ...jsx, jsx: (type, props) => { if (props.className === 'terminal-host') props.ref.current = host; return jsx.jsx(type, props); } },
     'react-dom': { createPortal: element => element },
     '@xterm/xterm': { Terminal }, '@xterm/xterm/css/xterm.css': {},
-    './terminal-popup': { registerReadingTerminal: () => noop }, './terminal-fit': { fitTerminal: noop },
+    './terminal-fit': { fitTerminal: noop },
     './terminal-links': { createTerminalLinkProvider: noop }, './terminal-styling': { styleTerminal: () => disposable },
     './terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: noop },
     './terminal-renderer': { gpuRenderer: () => ({ set: noop, dispose: noop }), setTerminalWeight: noop, terminalRenderer: () => 'dom', useTerminalRenderer: () => 'dom' },
     './terminal-font': { terminalFontFamily: () => 'monospace' },
-    './terminal-screen': { registerScreen: () => noop, setQueueCount: noop, setScreenAgent: noop, writeScreen: (id, data) => screen.push(data) },
     './i18n': { t: text => text }, './platform': {
       isMac: !!agentrix.mac, isWindows: false, commandShortcut: key => agentrix.mac ? '⌘' + key : 'Ctrl+' + key,
     },
@@ -120,25 +120,6 @@ test('terminal output applies in sequence order: the attach snapshot, then newer
   assert.deepEqual(screen, ['snapshot', 'six', 'again-7']);
 });
 
-test('OSC 52 requires a recent gesture and shows a receipt', async t => {
-  let now = 10;
-  t.mock.method(performance, 'now', () => now);
-  const { calls, terminal, render, gesture } = paneHarness(t, { agent: 'codex' });
-  const osc = terminal.osc.get(52), text = 'c;' + Buffer.from('copied text').toString('base64');
-  const copies = () => calls.filter(call => typeof call !== 'string' || call === 'read-clipboard');
-  assert.equal(osc(text), true);
-  gesture('keydown', { isTrusted: false }); osc(text);
-  gesture('pointerdown', { isTrusted: true }); now += 3001; osc(text);
-  assert.deepEqual(copies(), []);
-  gesture('keydown', { isTrusted: true });
-  for (const blocked of ['c;?', 'c;not base64!', 'c;' + Buffer.alloc(65537).toString('base64')]) osc(blocked);
-  assert.deepEqual(copies(), []);
-  osc(text); osc(text);
-  await Promise.resolve();
-  assert.deepEqual(copies(), [['copy', 'copied text']]);
-  assert.equal(elements(render()).find(node => node.props?.role === 'status').props.children, '终端已将文字复制到剪贴板');
-});
-
 test('OSC 8 allows HTTP(S) and file URLs and blocks other URL schemes', t => {
   const urls = [], { terminal } = paneHarness(t, { openLink: (_, url) => urls.push(url) });
   const event = { ctrlKey: true, button: 0, preventDefault() {} };
@@ -151,13 +132,11 @@ test("typing, selecting or copying in a small card's terminal never expands the 
   const expanded = [], selected = [];
   const harness = hookHarness('src/features/terminal/ProjectTerminals.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }),
-    './LeadStart': { LeadStart: () => null }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: () => null },
+    './LeadStart': { LeadStart: () => null }, './TerminalPane': { TerminalPane: () => null },
     './NativeSessionView': { NativeSessionView: () => null }, './NativePathNote': { NativePathNote: () => null },
     './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} }, './draft-handoff.ts': { useHandoff: () => ({}) },
-    './ReadingView': { ReadingView: () => null },
     './BackgroundPane': { BackgroundPane: () => null },
     './subagent-splits.ts': { closeSplit: noop, splitsOf: () => [], useSplits: () => [] },
-    './reading-mode': { useRawTerminals: () => [], syncReading: noop, readingShown: () => false },
     './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) }, './i18n': { t: text => text },
   });
   t.after(() => { harness.dispose(); restore(); });

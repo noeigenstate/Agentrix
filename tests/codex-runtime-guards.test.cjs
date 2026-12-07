@@ -64,7 +64,7 @@ test('every way Codex can be found is in the locator, the shared type and the wo
       if (!/markStandIn\(|windowsCodexStandIn\(/.test(source)) unmarked.push(file);
     }
   }
-  assert.ok(builders.length >= 9, `the guard sees the stand-in builders (${builders.join(', ')})`);
+  assert.ok(builders.length >= 5, `the guard sees the stand-in builders (${builders.join(', ')})`);
   assert.deepEqual(unmarked, [], 'files that build a stand-in codex.exe without marking its folder');
   const selected = path.join(bin, 'layout-from-locator.exe');
   const { resolveCli } = loadWithStubs(require.resolve('../scripts/codex-cli-resolution.cjs'), (name, load) => {

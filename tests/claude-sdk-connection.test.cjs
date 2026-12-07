@@ -147,8 +147,8 @@ test('a Claude Code that is too old: billing names the version it needs', async 
   assert.deepEqual(await skippedBilling(async () => ({ status: 'too_old', version: '2.1.316' })),
     unknownBecause('Claude Code 版本过低（需要 ≥ {required}），无法确认计费来源。', { required: '2.1.317' }));
 });
-test('no saved key: billing says it was not checked for want of one; an unreadable saved key is not called missing', async () => {
-  assert.deepEqual(await skippedBilling(cli, noKey), unknownBecause('没有保存 API 密钥，所以没有检查计费来源。'));
+test('no saved key: billing says Claude Code\'s own sign-in pays; an unreadable saved key is not called missing', async () => {
+  assert.deepEqual(await skippedBilling(cli, noKey), unknownBecause('没有保存 API 密钥，Claude 使用 Claude Code 自己的登录（Pro/Max 套餐）。'));
   assert.deepEqual(await skippedBilling(cli, { read: () => { throw new Error('locked'); }, status: () => ({ saved: true }) }),
     unknownBecause('读不到已保存的 API 密钥，所以没有检查计费来源。'));
 });
@@ -156,12 +156,12 @@ test('with no key and no Claude Code both, billing names the Claude Code (the ke
   assert.deepEqual(await skippedBilling(async () => ({ status: 'missing', version: null }), noKey), unknownBecause('没有找到能用的 Claude Code，无法确认计费来源。'));
 });
 
-for (const mode of ['api-only', 'api-then-terminal']) test(`the real connection facade and a real session agree on billing mismatch under ${mode}`, async t => {
+test('the real connection facade and a real session agree on a billing mismatch', async t => {
   const root = directory(t), fake = fakeSdk({ preflightSource: 'apiKeyHelper' }), directoryPath = path.join(root, 'data');
   const factory = createClaudeRuntime({ directory: directoryPath, safeStorage, inspectCli: cli, request: http(200).request,
     loadSdk: async () => fake.sdk, resolveExecutable: async () => 'synthetic-only', connectionSpec: () => specOf(root) });
   t.after(() => factory.close()); factory.credentials.save(key);
-  fs.writeFileSync(path.join(directoryPath, 'settings.json'), JSON.stringify({ claudePath: mode, codexView: 'native', monthlyBudgetUsd: 10 }));
+  fs.writeFileSync(path.join(directoryPath, 'settings.json'), JSON.stringify({ codexView: 'native', monthlyBudgetUsd: 10 }));
   const native = createNativeSessions({ directory: directoryPath, claude: factory });
   const result = await native.testConnection();
   assert.equal(result.key.status, 'ok'); assert.equal(result.cli.status, 'ok');
@@ -169,7 +169,7 @@ for (const mode of ['api-only', 'api-then-terminal']) test(`the real connection 
     { status: 'mismatch', source: 'apiKeyHelper', reported: { apiKeySource: 'apiKeyHelper', tokenSource: 'none' } });
   // The billing line says why (a helper the native channel cannot clear comes from a managed policy); the path names the consequence.
   assert.match(result.billing.detail.text, /托管策略配置了 apiKeyHelper/); assert.equal(result.reason, 'billing_identity_mismatch');
-  assert.equal(result.path, mode === 'api-only' ? null : 'terminal');
+  assert.equal(result.path, null);
   factory.resetAvailability();
   const session = factory.create({ ...specOf(root), projectId: 'p', terminalId: 't', runtimeSessionId: 'r', monthlyBudgetUsd: 10 }, () => {});
   await session.start();
@@ -320,14 +320,14 @@ test('the reason in a refusal is kept short, without control characters or anyth
   }
 });
 
-test('the new-session path follows the token count: a refused list alone keeps the API, a refused key moves to the terminal', async t => {
-  for (const [count, route, reason] of [[200, 'api', null], [403, 'terminal', 'API 密钥没有调用权限。']]) {
+test('the new-session path follows the token count: a refused list alone keeps the API, a refused key leaves none', async t => {
+  for (const [count, route, reason] of [[200, 'api', null], [403, null, 'API 密钥没有调用权限。']]) {
     const root = directory(t), fake = fakeSdk(), directoryPath = path.join(root, 'data');
     const factory = createClaudeRuntime({ directory: directoryPath, safeStorage, inspectCli: cli, loadSdk: async () => fake.sdk,
       request: api({ '/v1/models': [403, refusal('list refused')], '/v1/messages/count_tokens': [count, refusal('use refused')] }).request,
       resolveExecutable: async () => 'synthetic-only', connectionSpec: () => specOf(root) });
     t.after(() => factory.close()); factory.credentials.save(key);
-    fs.writeFileSync(path.join(directoryPath, 'settings.json'), JSON.stringify({ claudePath: 'api-then-terminal', codexView: 'native', monthlyBudgetUsd: 10 }));
+    fs.writeFileSync(path.join(directoryPath, 'settings.json'), JSON.stringify({ codexView: 'native', monthlyBudgetUsd: 10 }));
     const result = await createNativeSessions({ directory: directoryPath, claude: factory }).testConnection();
     assert.equal(result.path, route); assert.equal(result.reason, reason);
     assert.equal(result.key.status, count === 200 ? 'ok' : 'forbidden'); assert.equal(result.models, null);
@@ -373,7 +373,7 @@ test('an inspection that throws, also inside the runtime\'s CLI observer, is a f
   t.after(() => factory.close()); factory.credentials.save(key);
   const result = await createNativeSessions({ directory: directoryPath, claude: factory }).testConnection();
   assert.equal(result.key.status, 'ok'); assert.deepEqual(result.cli, failed);
-  assert.equal(result.reason, 'native_cli_unverified'); assert.equal(result.path, 'terminal');
+  assert.equal(result.reason, 'native_cli_unverified'); assert.equal(result.path, null);
 });
 test('a CLI check that comes back after a later one was seen is stale: the later result stands and availability is not reset', async t => {
   const root = directory(t);
@@ -497,16 +497,43 @@ test('terminal escapes are stripped before the key is masked, so an escape insid
   assert.ok(!failure.message.includes(key.slice(12))); assert.ok(!failure.message.includes('another-key'));
 });
 
-test('a session started with no saved key says so, before any input', async t => {
-  const root = directory(t), events = [], fake = fakeSdk();
+// No saved key: the session runs on Claude Code's own sign-in (a Pro or Max plan), with the CLI's login left in its
+// environment, no API key, no pinned route and no API spend; a CLI signed in to nothing is told so before any input.
+function planSession(t, sdkOptions) {
+  const root = directory(t), events = [], fake = fakeSdk(sdkOptions), costs = [];
   const factory = createClaudeRuntime({ directory: path.join(root, 'data'), safeStorage, inspectCli: cli, loadSdk: async () => fake.sdk,
-    resolveExecutable: async () => 'synthetic-only', connectionSpec: () => specOf(root) });
+    resolveExecutable: async () => 'synthetic-only', connectionSpec: () => specOf(root), onCost: entry => costs.push(entry) });
   t.after(() => factory.close());
-  const session = factory.create({ ...specOf(root), projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => events.push(event));
+  const spec = { ...specOf(root), projectId: 'p', terminalId: 't', runtimeSessionId: 'r',
+    env: { ...specOf(root).env, CLAUDE_CODE_OAUTH_TOKEN: 'synthetic-plan-token', ANTHROPIC_BASE_URL: 'https://gateway.invalid' } };
+  const session = factory.create(spec, event => events.push(event));
   t.after(() => session.close());
-  const expected = '还没有保存 API 密钥，尚未发送消息。请在设置里保存密钥后重试。';
-  await assert.rejects(session.start(), error => error.beforeInput === true && error.code === 'sdk_startup_failed' && error.message === expected);
-  assert.equal(events.find(event => event.type === 'error').payload.message, expected); assert.equal(fake.inputs.length, 0);
+  return { factory, session, fake, events, costs };
+}
+
+test('with no saved key a session runs on Claude Code’s own sign-in and records no API spend', async t => {
+  const f = planSession(t, { source: 'none', preflightSource: 'none', tokenSource: 'claude.ai' });
+  await f.session.start();
+  assert.equal((await f.session.send({ clientMessageId: 'm', text: 'synthetic plan work' })).status, 'queued');
+  await settled(() => f.events.some(event => event.type === 'turn.completed'));
+  const { env, settings } = f.fake.calls[0].options;
+  assert.equal(Object.hasOwn(env, 'ANTHROPIC_API_KEY'), false);
+  assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, 'synthetic-plan-token', 'the CLI keeps its own sign-in');
+  assert.equal(env.ANTHROPIC_BASE_URL, 'https://gateway.invalid', 'and its own routing');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(settings, 'utf8'))), ['fastMode'], 'no route is pinned');
+  assert.equal(f.session.connection().kind, 'subscription');
+  assert.equal(f.events.some(event => event.type === 'error'), false);
+  assert.deepEqual(f.costs, [], 'a plan turn is no API spend');
+  assert.equal(f.factory.usage.summary().apiRecords, false);
+});
+
+test('with no saved key and no sign-in the session says what to do before any input', async t => {
+  const f = planSession(t, { source: 'none', preflightSource: 'none', tokenSource: 'none' });
+  await f.session.start();
+  const expected = 'Claude Code 还没有登录，也没有保存 API 密钥，尚未发送消息。请在终端运行 claude 完成登录，或在设置里保存 API 密钥。';
+  await assert.rejects(f.session.send({ clientMessageId: 'm', text: 'never sent' }),
+    error => error.beforeInput === true && error.code === 'claude_login_required' && error.message === expected);
+  assert.equal(f.events.findLast(event => event.type === 'error').payload.message, expected); assert.equal(f.fake.inputs.length, 0);
   assert.ok(Object.hasOwn(en, expected));
 });
 
@@ -519,19 +546,19 @@ async function settled(check) {
   assert.ok(check(), 'offline session did not settle');
 }
 
-test('a console balance that has run out is named on the key line and moves new sessions to the terminal, never in Anthropic\'s words', async t => {
+test('a console balance that has run out is named on the key line and stops new sessions, never in Anthropic\'s words', async t => {
   const listRefused = { '/v1/models': [400, creditRefusal] };
   const countRefused = { '/v1/models': [403, refusal('list refused')], '/v1/messages/count_tokens': [400, creditRefusal] };
-  for (const routes of [listRefused, countRefused]) for (const mode of ['api-then-terminal', 'api-only']) {
+  for (const routes of [listRefused, countRefused]) {
     const root = directory(t), fake = fakeSdk(), directoryPath = path.join(root, 'data');
     const factory = createClaudeRuntime({ directory: directoryPath, safeStorage, inspectCli: cli, loadSdk: async () => fake.sdk,
       request: api(routes).request, resolveExecutable: async () => 'synthetic-only', connectionSpec: () => specOf(root) });
     t.after(() => factory.close()); factory.credentials.save(key);
-    fs.writeFileSync(path.join(directoryPath, 'settings.json'), JSON.stringify({ claudePath: mode, codexView: 'native', monthlyBudgetUsd: null }));
+    fs.writeFileSync(path.join(directoryPath, 'settings.json'), JSON.stringify({ codexView: 'native', monthlyBudgetUsd: null }));
     const result = await createNativeSessions({ directory: directoryPath, claude: factory }).testConnection();
     assert.deepEqual(result.key, { status: 'ok', detail: CREDITS, latencyMs: result.key.latencyMs, error: null }, 'the key was accepted; the account cannot pay');
     assert.deepEqual(result.billing, { status: 'ok', source: 'ANTHROPIC_API_KEY' });
-    assert.equal(result.path, mode === 'api-only' ? null : 'terminal'); assert.equal(result.reason, CREDITS);
+    assert.equal(result.path, null); assert.equal(result.reason, CREDITS);
     assert.doesNotMatch(JSON.stringify(result), /credit balance/i);
     assert.deepEqual(factory.apiState(), { status: 'credits_exhausted', reason: CREDITS });
   }
@@ -562,11 +589,11 @@ test('a start whose stderr says the console balance ran out names that cause, be
   await session.close();
 });
 
-for (const fallback of [false, true]) test(`a turn the console balance refused is told by its cause${fallback ? ' and the coming switch' : ''}, never in the CLI's words`, async t => {
+test('a turn the console balance refused is told by its cause, never in the CLI\'s words', async t => {
   const root = directory(t), fake = fakeSdk({ auto: false });
   const factory = createClaudeRuntime({ directory: path.join(root, 'data'), safeStorage, inspectCli: cli, loadSdk: async () => fake.sdk, resolveExecutable: async () => 'synthetic-only' });
   t.after(() => factory.close()); factory.credentials.save(key);
-  const events = [], session = factory.create({ ...specOf(root), projectId: 'p', terminalId: 't', runtimeSessionId: 'r', quotaFallback: () => fallback }, event => events.push(event));
+  const events = [], session = factory.create({ ...specOf(root), projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => events.push(event));
   await session.start(); await session.send({ clientMessageId: 'm', text: 'refused offline' });
   await settled(() => fake.inputs.length === 1);
   // What real Claude Code 2.1.317 emits for that refusal from a local service.
@@ -575,10 +602,8 @@ for (const fallback of [false, true]) test(`a turn the console balance refused i
     total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: {}, queued_turn_count: 0 });
   await settled(() => events.some(event => event.type === 'turn.completed'));
   assert.equal(events.find(event => event.type === 'turn.completed').payload.error, CREDITS);
-  assert.equal(events.find(event => event.type === 'error' && event.payload.code === 'credits_required').payload.message,
-    fallback ? `${CREDITS}本轮结束后将转到 Claude Code 终端。` : CREDITS);
+  assert.equal(events.find(event => event.type === 'error' && event.payload.code === 'credits_required').payload.message, CREDITS);
   assert.deepEqual(factory.apiState('p'), { status: 'credits_exhausted', reason: CREDITS });
   assert.doesNotMatch(JSON.stringify(events), /credit balance/i);
-  assert.ok(Object.hasOwn(en, `${CREDITS}本轮结束后将转到 Claude Code 终端。`));
   await session.close();
 });

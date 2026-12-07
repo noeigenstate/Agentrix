@@ -1,8 +1,8 @@
 import policy from './clipboard-policy.cjs';
-// These six read or write the system clipboard and run only in GitHub Actions.
+// These four read or write the system clipboard and run only in GitHub Actions.
 // Locally the default list skips them; naming one with --only is refused.
-export const suites = ['smoke', 'restore-slow', 'session', 'completion', 'gpu-terminal', 'workspace', 'editor-terminals', 'themes-markdown', 'visual', 'navigation', 'git', 'cmd', 'clipboard', 'material', 'composer', 'reading', 'dashboard', 'native-question', 'native-session', 'native-session-runtime', 'reading-hierarchy', 'path-refresh'];
-export const clipboardSuites = ['session', 'workspace', 'editor-terminals', 'clipboard', 'composer', 'gpu-terminal'];
+export const suites = ['smoke', 'gpu-terminal', 'workspace', 'editor-terminals', 'themes-markdown', 'visual', 'navigation', 'git', 'cmd', 'clipboard', 'material', 'dashboard', 'native-question', 'native-session', 'native-session-runtime', 'path-refresh'];
+export const clipboardSuites = ['workspace', 'editor-terminals', 'clipboard', 'gpu-terminal'];
 
 // A local preflight sets CI=true too, so it must not admit clipboard suites.
 export function selectSuites(argv, env) {

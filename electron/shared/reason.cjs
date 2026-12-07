@@ -5,7 +5,6 @@ const { stderrTail } = require('../features/agents/start-failure.cjs');
 const TABLES = {
   claude: require('./reasons/claude.cjs'),
   dispatch: require('./reasons/dispatch.cjs'),
-  term: require('./reasons/term.cjs'),
   codex: require('./reasons/codex.cjs'),
 };
 const DETAIL_LIMIT = 300;

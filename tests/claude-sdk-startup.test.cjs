@@ -12,7 +12,6 @@ const { registerClaudeWorker } = require('../electron/features/native-session/wo
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { run } = require('../integration/dispatch.cjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
-const { terminalPreparation, completeSwitch } = require('./fixtures/native-switch.cjs');
 
 const key = 'sk-ant-api03-offline-startup-never-real';
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value).reverse(), decryptString: value => Buffer.from(value).reverse().toString() };
@@ -120,26 +119,19 @@ for (const type of ['assistant', 'result']) test(`${type} before stream init fai
   assert.equal(f.events.some(event => event.type === 'usage.updated'), false);
 });
 
-for (const claudePath of ['api-only', 'api-then-terminal']) test(`GUI identity mismatch obeys ${claudePath} before input`, async t => {
-  const f = fixture(t, { preflightSource: 'apiKeyHelper' }), terminals = [], events = [];
-  const router = createRouter({ claude: f.factory, settings: { get: () => ({ claudePath, monthlyBudgetUsd: null }) },
-    prepareTerminal: terminalPreparation(spec => terminals.push({ spec })),
-    resolveSpec: () => f.spec, terminal: async (spec, reason) => terminals.push({ spec, reason }), emit: event => events.push(event) });
+test('a GUI identity mismatch refuses the first message before input', async t => {
+  const f = fixture(t, { preflightSource: 'apiKeyHelper' }), events = [];
+  const router = createRouter({ claude: f.factory, settings: { get: () => ({ monthlyBudgetUsd: null }) },
+    resolveSpec: () => f.spec, emit: event => events.push(event) });
   t.after(() => router.close());
   const { runtimeSessionId } = await router.start('t', { agent: 'claude' });
   const send = router.send('t', runtimeSessionId, { clientMessageId: 'm', text: 'unsent work' });
-  if (claudePath === 'api-only') { await assert.rejects(send, /apiKeySource=apiKeyHelper/); assert.equal(terminals.length, 0); }
-  else {
-    assert.deepEqual(await send, { status: 'rejected', reason: 'path_changed' });
-    assert.equal(terminals.length, 0, 'fallback still waits for draft handoff'); await completeSwitch(router, 't');
-    assert.equal(terminals.length, 1); assert.equal(JSON.stringify(terminals).includes('unsent work'), false);
-    assert.match(events.findLast(event => event.type === 'path.changed').payload.reason, /apiKeySource=apiKeyHelper/);
-    assert.equal(router.snapshot('t').events.findLast(event => event.type === 'path.changed').payload.selected, 'terminal');
-  }
+  await assert.rejects(send, /apiKeySource=apiKeyHelper/);
+  assert.equal(JSON.stringify(events).includes('unsent work'), false);
   assert.equal(f.fake.inputs.length, 0);
 });
 
-for (const failure of ['identity', 'timeout', 'query_refused']) for (const claudePath of ['api-only', 'api-then-terminal']) test(`real helper ${failure} obeys ${claudePath} with a fake SDK and CLI`, async t => {
+for (const failure of ['identity', 'timeout', 'query_refused']) test(`real helper ${failure} fails the role before input and never launches Claude Code`, async t => {
   const f = fixture(t, { preflightSource: failure === 'identity' ? '/login managed key' : 'ANTHROPIC_API_KEY', initializationTimeoutMs: 20 }), lifetime = resources(t);
   if (failure !== 'identity') {
     const query = f.fake.sdk.query;
@@ -151,7 +143,7 @@ for (const failure of ['identity', 'timeout', 'query_refused']) for (const claud
   const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session' && auth.capability === 'synthetic-capability'
     ? { runId: auth.runId, agent: 'claude', projectId: 'p', cwd: f.root, allow: [], readOnly: true } : null });
   const { address } = await control.listen(); lifetime.defer('close control', () => control.close());
-  registerClaudeWorker({ control, claude: f.factory, settings: () => ({ claudePath, monthlyBudgetUsd: null }), env: () => f.env });
+  registerClaudeWorker({ control, claude: f.factory, env: () => f.env });
   const bootstrap = path.join(f.root, 'bootstrap.json'), brief = path.join(f.root, 'brief.md'), out = path.join(f.root, 'out.md');
   fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, controlCapability: 'synthetic-capability', sessionKey: 'synthetic-session', projectId: 'p' }));
   fs.writeFileSync(brief, 'Synthetic unsent task');
@@ -168,8 +160,6 @@ for (const failure of ['identity', 'timeout', 'query_refused']) for (const claud
   assert.equal(f.fake.inputs.length, 0);
   assert.match(stdout, failure === 'identity' ? /apiKeySource=\/login managed key/ : failure === 'timeout' ? /初始化 \d+ 秒仍未完成，尚未发送消息/ : /^(?![^]*Claude API 启动失败)[^]*尚未发送消息/);
   assert.equal(stdout.includes(key), false);
-  assert.equal(launches, claudePath === 'api-only' ? 0 : 1);
-  assert.equal(code, claudePath === 'api-only' ? 1 : 0);
-  if (claudePath === 'api-only') assert.doesNotMatch(stdout, /claude-cli:/);
-  else { assert.match(stdout, /claude-cli:/); assert.doesNotMatch(stdout, /control unavailable|failed to start/); }
+  assert.equal(launches, 0); assert.equal(code, 1);
+  assert.doesNotMatch(stdout, /claude-cli:/);
 });

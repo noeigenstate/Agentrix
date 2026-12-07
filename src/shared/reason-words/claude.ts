@@ -18,8 +18,6 @@ export const claudeWords: Record<string, string> = {
   'claude.billing_identity_mismatch': 'Claude Code 没有使用这个密钥',
   'claude.billing_unconfirmed': '无法确认 Claude Code 的计费来源',
   'claude.api_unavailable': 'Claude API 路径当前不可用。',
-  'claude.terminal_selected': '按设置使用终端',
-  'claude.set_terminal': '按设置使用终端',
   'claude.set_api': '按设置只用 API',
   'claude.route_config': '线路设置有问题',
   'claude.native_cli_unverified': '还没有确认可用的 Claude Code，无法使用原生模式',

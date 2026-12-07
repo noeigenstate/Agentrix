@@ -10,9 +10,8 @@ const { createEventServer } = require('../electron/events.cjs');
 const { run, commandOf, claudeStreamInput } = require('../integration/dispatch.cjs');
 const { createRoleArtifacts } = require('../integration/role-artifacts.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
-const { projectTeam } = require('../electron/features/team/team.cjs');
 const { apiEnvironment } = require('../electron/features/claude-sdk/credentials.cjs');
-const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
+const { answeringBroker } = require('./fixtures/claude-broker.cjs');
 
 async function visibilityFixture(t, refused, agent = 'claude') {
   const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
@@ -35,11 +34,8 @@ async function visibilityFixture(t, refused, agent = 'claude') {
     if (name.replaceAll('\\', '/').endsWith('/features/agents/dispatch-control.cjs')) return { async connectDispatchControl(auth) {
       assert.equal(auth.cwd, root); assert.equal(auth.agent, agent); assert.deepEqual(auth.allow, []);
       if (refused) throw Object.assign(new Error('control_unavailable'), { stage: 'control_register',
-        category: agent === 'codex' ? 'dispatch.project_mismatch' : 'dispatch.unknown_run', leadMode: refused === 'native' ? 'native' : 'terminal' });
-      return { connected: true, close() {}, async request(method) {
-        assert.equal(method, 'claude-sdk.run');
-        auth.onEvent({ type: 'path.changed', payload: { selected: 'terminal', reason: 'terminal lead (subscription)' } });
-      } };
+        category: agent === 'codex' ? 'dispatch.project_mismatch' : 'dispatch.unknown_run', leadMode: 'native' });
+      return { connected: true, close() {}, async request(method) { assert.equal(method, 'claude-sdk.run'); } };
     } };
     return realRequire(name);
   };
@@ -85,32 +81,8 @@ async function visibilityFixture(t, refused, agent = 'claude') {
   return { calls, events, child, until, finished, output: () => output };
 }
 
-test('a terminal-only Claude helper creates one running sidebar row before its first result', async t => {
-  const f = await visibilityFixture(t, false);
-  await f.until(() => f.calls.snapshot()[0]?.items[0]?.state === 'starting');
-  assert.equal(f.events.filter(event => event.type === 'dispatch-declared').length, 1);
-  f.child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'synthetic-session', model: 'synthetic-model' }) + '\n');
-  await f.until(() => f.calls.snapshot()[0]?.items[0]?.state === 'running');
-  assert.equal(f.calls.snapshot()[0].items.length, 1);
-  assert.match(f.output(), /claude-cli: terminal lead \(subscription\)/);
-  f.child.stdout.write(JSON.stringify({ type: 'result', result: 'Synthetic result', usage: { output_tokens: 1 }, duration_api_ms: 1 }) + '\n');
-  f.child.end(); assert.equal(await f.finished, 0);
-});
-
-test('a rejected execution-control registration does not discard an authenticated Claude visibility declaration', async t => {
+test('a refused control registration ends a Claude role with its code and never invokes a CLI', async t => {
   const f = await visibilityFixture(t, true);
-  await f.until(() => !!f.calls.snapshot()[0]?.items[0]?.controlFailure);
-  const item = f.calls.snapshot()[0].items[0];
-  assert.equal(item.state, 'starting'); assert.match(item.controlFailure, /^control_register\//);
-  f.child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'synthetic-session', model: 'synthetic-model' }) + '\n');
-  await f.until(() => f.calls.snapshot()[0]?.items[0]?.state === 'running');
-  assert.equal(f.calls.snapshot()[0].items[0].id, item.id);
-  f.child.stdout.write(JSON.stringify({ type: 'result', result: 'Synthetic result', usage: { output_tokens: 1 }, duration_api_ms: 1 }) + '\n');
-  f.child.end(); assert.equal(await f.finished, 0);
-});
-
-test('an authenticated native-lead refusal ends startup with its code and never invokes a CLI', async t => {
-  const f = await visibilityFixture(t, 'native');
   assert.equal(f.child, undefined);
   assert.equal(await f.finished, 1);
   assert.match(f.output(), /failed to start .*control_register\/dispatch\.unknown_run/);
@@ -118,7 +90,7 @@ test('an authenticated native-lead refusal ends startup with its code and never 
 });
 
 test('a Codex worker under a native lead still starts after a project-mismatch control refusal', async t => {
-  const f = await visibilityFixture(t, 'native', 'codex');
+  const f = await visibilityFixture(t, true, 'codex');
   assert.ok(f.child, f.output());
   assert.equal(await f.finished, 0, f.output());
   await f.until(() => f.events.some(event => event.type === 'dispatch-start' && !event.unconfirmed));
@@ -183,16 +155,14 @@ for (const scenario of ['native', 'no_environment', 'missing_address', 'invalid_
   });
 }
 
-test('a GUI Claude SDK planner passes its bootstrap to the helper and its CLI fallback uses the inherited default config', async t => {
+test('a GUI Claude SDK planner passes its bootstrap to the helper and its role runs on the SDK broker without a CLI', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-gui-bootstrap-')), lifetime = resources(t);
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session' && auth.capability === 'synthetic-capability'
     ? { runId: auth.runId, projectId: 'p', agent: 'claude', cwd: root, allow: [], readOnly: true } : null });
   const { address } = await control.listen(); lifetime.defer('close control', () => control.close());
   let brokerCalls = 0, launched = false, stdout = '';
-  control.onRequest('claude-sdk.run', async (_run, _payload, stream) => {
-    brokerCalls++; stream.emit({ type: 'path.changed', payload: { selected: 'terminal', reason: 'synthetic_fallback' } });
-  });
+  control.onRequest('claude-sdk.run', answeringBroker('Synthetic GUI answer', { onRun: () => { brokerCalls++; } }));
   const bootstrap = path.join(root, 'bootstrap.json'), brief = path.join(root, 'brief.md'), out = path.join(root, 'out.md');
   fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, projectId: 'p', sessionKey: 'synthetic-session', controlCapability: 'synthetic-capability' }));
   fs.writeFileSync(brief, 'Synthetic task');
@@ -201,19 +171,14 @@ test('a GUI Claude SDK planner passes its bootstrap to the helper and its CLI fa
   const code = await run(['claude', '--role', 'review', '--title', 'Synthetic GUI worker', '--model', 'synthetic-model', '--effort', 'high',
     '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], {
     env, stdout: { write: value => { stdout += value; } },
-    resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server-env.cjs'), ...args] }),
-    launch: (file, args, options) => {
-      launched = true; assert.equal(Object.hasOwn(options.env, 'CLAUDE_CONFIG_DIR'), false);
-      assert.equal(options.env.HOME, root); assert.equal(options.env.ANTHROPIC_API_KEY, undefined);
-      assert.equal(options.env.AGENTRIX_BOOTSTRAP, undefined);
-      return lifetime.child(spawn(file, args, options));
-    },
+    launch: () => { launched = true; throw new Error('a Claude role must not launch a CLI'); },
   });
-  assert.equal(code, 0); assert.equal(brokerCalls, 1); assert.equal(launched, true);
-  assert.match(stdout, /claude-cli: synthetic_fallback/); assert.doesNotMatch(stdout, /bootstrap\/missing_environment/);
+  assert.equal(code, 0, stdout); assert.equal(brokerCalls, 1); assert.equal(launched, false);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'Synthetic GUI answer');
+  assert.doesNotMatch(stdout, /claude-cli:|bootstrap\/missing_environment/);
 });
 
-test('claudeStreamInput and commandOf encode validated multimodal stream-json payloads', () => {
+test('claudeStreamInput and the Lab\'s commandOf encode validated multimodal stream-json payloads', () => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const webp = 'UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==';
   const line = claudeStreamInput(Buffer.from('Inspect this layout'), [`data:image/png;base64,${png}`, `data:image/webp;base64,${webp}`]);
@@ -235,103 +200,37 @@ test('claudeStreamInput and commandOf encode validated multimodal stream-json pa
     assert.throws(() => claudeStreamInput('hi', [bad]), /Invalid room attachments/);
   }
   const base = { agent: 'claude', model: 'sonnet', effort: 'high', permission: 'dontAsk' };
-  assert.equal(commandOf(base).includes('--input-format'), false);
-  assert.deepEqual(commandOf({ ...base, inputFormat: 'stream-json' }).slice(-2), ['--input-format', 'stream-json']);
+  assert.equal(commandOf(base), 'broker', 'a Claude role runs on the SDK broker');
+  assert.equal(commandOf(base, true).includes('--input-format'), false);
+  assert.deepEqual(commandOf({ ...base, inputFormat: 'stream-json' }, true).slice(-2), ['--input-format', 'stream-json']);
   assert.deepEqual(commandOf({ agent: 'codex', inputFormat: 'stream-json' }), ['app-server', '--listen', 'stdio://']);
 });
 
-test('claude-cli fallback delivers room image attachments over stream-json stdin', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-cli-images-')), lifetime = resources(t);
+test('a Claude role hands room image attachments to the SDK broker', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-images-')), lifetime = resources(t);
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session' && auth.capability === 'synthetic-capability'
     ? { runId: auth.runId, projectId: 'p', agent: 'claude', cwd: root, allow: [], readOnly: true } : null });
   const { address } = await control.listen(); lifetime.defer('close control', () => control.close());
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const images = [`data:image/png;base64,${png}`];
-  let brokerImages = null, stdout = '';
-  control.onRequest('claude-sdk.run', async (_run, payload, stream) => {
-    brokerImages = payload.images;
-    stream.emit({ type: 'path.changed', payload: { selected: 'terminal', reason: 'terminal_selected' } });
-  });
+  let brokerPayload = null, stdout = '';
+  control.onRequest('claude-sdk.run', answeringBroker('已收到截图并定位按钮对齐问题。', { onRun: (_run, payload) => { brokerPayload = payload; } }));
   const roleArtifacts = await createRoleArtifacts(root);
   fs.writeFileSync(path.join(roleArtifacts.folder, 'room-images.json'), JSON.stringify(images), { mode: 0o600 });
   const bootstrap = path.join(root, 'bootstrap.json'), brief = path.join(root, 'brief.md'), out = path.join(root, 'out.md');
-  const fixtureFile = path.join(root, 'fixture.json'), captureFile = path.join(root, 'capture.json');
   fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, projectId: 'p', sessionKey: 'synthetic-session', controlCapability: 'synthetic-capability' }));
   fs.writeFileSync(brief, '请检查这张截图的按钮对齐问题。');
-  fs.writeFileSync(fixtureFile, JSON.stringify({ lines: [
-    { record: { type: 'system', subtype: 'init', session_id: 'claude-img-session', model: 'claude-sonnet-5-5' } },
-    { record: { type: 'result', result: '已收到截图并定位按钮对齐问题。', usage: { output_tokens: 8 }, duration_api_ms: 12 } },
-  ] }));
   const code = await run(['claude', '--role', 'investigate', '--title', '前端 · 回答主人', '--model', 'sonnet', '--effort', 'high',
     '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], {
     roleArtifacts,
     env: { PATH: '', HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'), AGENTRIX_BOOTSTRAP: bootstrap,
-      AGENTRIX_ROOM_OWNER_MESSAGE_ID: randomUUID(), DISPATCH_FIXTURE: fixtureFile, DISPATCH_CAPTURE: captureFile },
+      AGENTRIX_ROOM_OWNER_MESSAGE_ID: randomUUID() },
     stdout: { write: value => { stdout += value; } },
-    resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/dispatch-worker.cjs'), ...args] }),
-    launch: (file, args, options) => lifetime.child(spawn(file, args, options)),
+    launch: () => { throw new Error('a Claude role must not launch a CLI'); },
   });
   assert.equal(code, 0, stdout);
-  assert.deepEqual(brokerImages, images);
-  assert.match(stdout, /claude-cli: terminal_selected/);
+  assert.deepEqual(brokerPayload.images, images);
+  assert.match(brokerPayload.prompt, /请检查这张截图的按钮对齐问题。/);
   assert.equal(fs.readFileSync(out, 'utf8'), '已收到截图并定位按钮对齐问题。');
-  const capture = JSON.parse(fs.readFileSync(captureFile, 'utf8'));
-  assert.deepEqual(capture.args.slice(-5), ['--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json']);
-  const payload = JSON.parse(capture.brief);
-  assert.equal(payload.type, 'user');
-  assert.equal(payload.parent_tool_use_id, null);
-  assert.equal(payload.message.role, 'user');
-  assert.equal(payload.message.content[0].type, 'text');
-  assert.match(payload.message.content[0].text, /请检查这张截图的按钮对齐问题。/);
-  assert.deepEqual(payload.message.content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } });
-});
-
-test('claude-cli resumes a running worker with stream-json when a mid-run room follow-up carries images', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-cli-resume-img-')), lifetime = resources(t);
-  t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
-  initMemoryTestGit(root);
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-  const images = [`data:image/png;base64,${png}`];
-  const brief = path.join(root, 'brief.md'), out = path.join(root, 'out.md');
-  const fixtureFile = path.join(root, 'fixture.json'), release = path.join(root, 'release');
-  const captures = [path.join(root, 'capture-1.json'), path.join(root, 'capture-2.json')];
-  fs.writeFileSync(brief, '先检查页面结构。');
-  fs.writeFileSync(fixtureFile, JSON.stringify({ release, lines: [
-    { record: { type: 'system', subtype: 'init', session_id: 'claude-resume-session', model: 'claude-sonnet-5-5' } },
-    { record: { type: 'result', result: '已完成。', usage: { output_tokens: 5 }, duration_api_ms: 10 } },
-  ] }));
-  let segment = 0, runId = null, queued = false, stdout = '';
-  const team = projectTeam(root, true);
-  const code = await run(['claude', '--role', 'investigate', '--title', '前端 · 回答主人', '--model', 'sonnet', '--effort', 'high',
-    '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], {
-    env: { PATH: '', HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'), DISPATCH_FIXTURE: fixtureFile },
-    stdout: { write: value => {
-      stdout += value;
-      const match = /\[dispatch\] started ([\da-f-]{36}) /.exec(stdout);
-      if (match && !queued) {
-        queued = true;
-        runId = match[1];
-        void team.queueControl(runId, { id: randomUUID(), at: Date.now(), text: '补发一张最新报错截图。',
-          room: { ownerMessageId: randomUUID(), images } }).then(() => fs.writeFileSync(release, 'go'));
-      }
-    } },
-    resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/dispatch-worker.cjs'), ...args] }),
-    launch: (file, args, options) => {
-      const env = { ...options.env, DISPATCH_CAPTURE: captures[segment++] };
-      return lifetime.child(spawn(file, args, { ...options, env }));
-    },
-  });
-  assert.equal(code, 0, stdout);
-  assert.equal(segment, 2);
-  const first = JSON.parse(fs.readFileSync(captures[0], 'utf8'));
-  assert.equal(first.args.includes('--input-format'), false);
-  assert.match(first.brief, /先检查页面结构。/);
-  const second = JSON.parse(fs.readFileSync(captures[1], 'utf8'));
-  assert.deepEqual(second.args.slice(0, 3), ['-p', '--resume', 'claude-resume-session']);
-  assert.deepEqual(second.args.slice(-2), ['--input-format', 'stream-json']);
-  const resumed = JSON.parse(second.brief);
-  assert.equal(resumed.type, 'user');
-  assert.match(resumed.message.content[0].text, /补发一张最新报错截图。/);
-  assert.deepEqual(resumed.message.content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } });
 });

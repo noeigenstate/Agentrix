@@ -137,7 +137,6 @@ function compile(file, hooks, stubs = {}) {
     if (name === '../../shared/model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/lead-routing-notices.ts') return require('../src/shared/lead-routing-notices.ts');
     if (name === '../../shared/fast-mode.ts') return require('../src/shared/fast-mode.ts');
-    if (name === '../cli-screens/index.ts') return require('../src/features/cli-screens/index.ts');
     if (name.endsWith('.css')) return {};
     if (name in stubs) return stubs[name];
     return name.startsWith('.') ? {} : original(name);
@@ -207,7 +206,7 @@ function dialogHarness(t, info, props = {}) {
   const listeners = [];
   globalThis.document = { activeElement: null, elementFromPoint: () => null, addEventListener: (type, fn) => listeners.push([type, fn]), removeEventListener: (type, fn) => { const at = listeners.findIndex(entry => entry[0] === type && entry[1] === fn); if (at >= 0) listeners.splice(at, 1); } };
   const h = mount(t, 'SeatsDialog.tsx', 'SeatsDialog',
-    { info, projectId: 'p1', terminalId: 't1', onClose: () => closed.push(true), get lead() { return props.frame?.() ?? null; }, ...props.dialog },
+    { info, projectId: 'p1', terminalId: 't1', onClose: () => closed.push(true), ...props.dialog },
     { language: props.language });
   const outsideMouseDown = target => listeners.filter(entry => entry[0] === 'mousedown').forEach(entry => entry[1]({ target }));
   const fire = (type, event) => listeners.filter(entry => entry[0] === type).forEach(entry => entry[1](event));
@@ -730,25 +729,6 @@ test('其他模型… takes an id in the menu: a good id is assigned and saved, 
   byAttr(openMenu(lead, 'orchestrator'), 'data-custom').props.onClick();
   typeCustom(lead, 'claude-opus-9'); applyCustom(lead);
   assert.match(textOf(byAttr(lead.render(), 'data-seat', 'orchestrator')), /Opus 9/);
-});
-
-test('an unverified running CLI disables the four lead controls in the project but leaves template and worker choices editable', t => {
-  const base = seatsInfo({ conductor: true, catalog: catalog({ opus: { fast: true } }) });
-  const info = { ...base, config: { roles: {}, conductor: true }, template: { roles: {}, conductor: true } };
-  let agentVersion = '2.1.316';
-  const h = dialogHarness(t, info, { frame: () => ({ sessionId: 'pty', agent: 'claude', agentVersion }) });
-  const buttons = menu => [byAttr(menu, 'data-assign', 'opus'), byAttr(menu, 'data-pop-effort', 'high'),
-    byAttr(menu, 'data-fast', 'orchestrator'), byAttr(menu, 'data-ultracode', 'orchestrator')];
-  const unavailable = openMenu(h, 'orchestrator');
-  assert.ok(buttons(unavailable).every(button => button.props.disabled));
-  assert.match(textOf(unavailable), /This Claude Code version is unverified/);
-  const worker = openMenu(h, 'architect');
-  assert.equal(byAttr(worker, 'data-assign', 'opus').props.disabled, false);
-  byAttr(h.render(), 'data-scope', 'template').props.onClick();
-  assert.ok(buttons(openMenu(h, 'orchestrator')).every(button => !button.props.disabled));
-  byAttr(h.render(), 'data-scope', 'project').props.onClick();
-  agentVersion = '2.1.331';
-  assert.ok(buttons(openMenu(h, 'orchestrator')).every(button => !button.props.disabled));
 });
 
 test('the Claude orchestrator can toggle Ultracode, show it on its card and include it in the save', async t => {
@@ -1309,7 +1289,7 @@ test('the app seats host opens only when main supplies routing info', async t =>
   assert.equal(h.render(), null);
   show(); await settle(); assert.equal(h.render(), null, 'routing is disabled');
   answer = seatsInfo(); show(); await settle();
-  const { dialog } = find(h.render(), node => node.props.dialog).props;
+  const dialog = find(h.render(), node => node.props.info).props;
   assert.equal(dialog.info, answer);
   assert.deepEqual([dialog.projectId, dialog.terminalId], ['p1', 't1']);
 });

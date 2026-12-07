@@ -1,7 +1,7 @@
 {
   "name": "agentrix",
   "productName": "Agentrix",
-  "version": "1.6.12-beta.7",
+  "version": "1.6.12-beta.8",
   "description": "面向未来的 AI 编辑器：任何 AI 编程命令行工具都能接入，多个项目并排开工，对话排成可读的文档，完成即提醒。",
   "author": "Agentrix",
   "license": "MIT",
@@ -25,12 +25,9 @@
     "audit:design": "node scripts/design-audit.mjs",
     "clean:test-output": "node scripts/clean-test-output.mjs",
     "test:desktop": "node scripts/smoke.mjs",
-    "test:sessions": "node scripts/session-smoke.mjs",
-    "test:restore-slow": "node scripts/restore-slow-smoke.mjs",
     "test:workspace": "node scripts/workspace-smoke.mjs",
     "test:open-latency": "node scripts/open-latency-smoke.mjs",
     "test:motion": "node scripts/focus-motion-smoke.mjs",
-    "test:completion": "node scripts/completion-smoke.mjs",
     "test:gpu-terminal": "node scripts/gpu-terminal-smoke.mjs",
     "test:editor-terminals": "node scripts/editor-terminals-smoke.mjs",
     "test:themes-markdown": "node scripts/themes-markdown-smoke.mjs",
@@ -38,10 +35,7 @@
     "test:navigation": "node scripts/navigation-smoke.mjs",
     "test:clipboard": "node scripts/clipboard-smoke.mjs",
     "test:material": "node scripts/material-smoke.mjs",
-    "test:composer": "node scripts/composer-smoke.mjs",
-    "test:reading": "node scripts/reading-smoke.mjs",
     "test:dashboard": "node scripts/dashboard-smoke.mjs",
-    "test:reading-focus": "node scripts/reading-focus-smoke.mjs --startup",
     "test:path-refresh": "node scripts/path-refresh-smoke.mjs",
     "test:git": "node scripts/git-smoke.mjs",
     "test:cmd": "node scripts/cmd-smoke.mjs",
@@ -155,7 +149,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Agentrix",
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "include": "build/installer.nsh"
     },
     "win": {
       "icon": "assets/icon.ico",

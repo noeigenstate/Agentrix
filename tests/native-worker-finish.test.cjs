@@ -14,7 +14,7 @@ function fixture({ rejectedIntervention = false } = {}) {
         emit({ type: 'turn.started', turnId: 'turn-' + ++turn, payload: { origin: 'user' } }); state('running'); return { status: 'queued' }; } };
   } };
   registerClaudeWorker({ control: { onRequest(_name, value) { handler = value; } }, claude,
-    settings: () => ({ claudePath: 'api-only' }), env: () => ({ PATH: '' }) });
+    env: () => ({ PATH: '' }) });
   const result = handler({ runId: 'worker', projectId: 'p', cwd: '/synthetic' }, { prompt: 'First turn' },
     { supportsFinish: true, emit: event => events.push(event), onControl(value) { answer = value; return () => {}; } }).then(value => { finished = true; return value; });
   return { result, state, events, control: value => answer(value), finished: () => finished, release: () => release(),

@@ -22,12 +22,11 @@ function createNativeSessions(options) {
   const router = createRouter({ ...options, settings });
   async function testConnection(projectId) {
     if (options.validateProject?.(projectId)?.kind === 'ssh') projectId = undefined;
-    const result = await options.claude.testConnection({ ...settings.get(), projectId });
+    const result = await options.claude.testConnection({ projectId });
     // The facts a new session in this scope is decided from, with what this test itself saw in place of the held ones.
-    const facts = overlay(options.claude.facts(projectId), testFacts(result)), chosen = decide(facts, settings.get());
+    const chosen = decide(overlay(options.claude.facts(projectId), testFacts(result)));
     router.reconcile();
-    // The reason says why the API cannot be used, whichever path the settings then choose.
-    return { ...result, path: chosen.path, reason: decide(facts).wire ?? chosen.wire };
+    return { ...result, path: chosen.path, reason: chosen.wire };
   }
   const facade = { ...router, testConnection,
     forgetProject(projectId) {

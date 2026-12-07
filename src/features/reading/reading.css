@@ -35,20 +35,6 @@
 .reading-jump.icon-button:hover { color: var(--text-1); background: var(--bg-hover); }
 .reading-unseen { padding: 4px 9px; border-radius: var(--radius-pill); font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.5 var(--font-ui); color: var(--text-1);
   background: var(--bg-input); }
-.reading-welcome { margin: auto; width: min(100%, 460px); padding: 14px 0; color: var(--text-2); }
-.reading-welcome h2 { margin: 0 0 5px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 9px; color: var(--text-1); font-size: calc(var(--fs-verdict) * var(--reading-text));
-  line-height: 1.4; }
-.reading-welcome h2 small { font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); color: var(--text-3); }
-.reading-welcome p { margin: 3px 0; }
-.reading-welcome-starting { display: flex; align-items: center; gap: 7px; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); }
-.reading-welcome-directory { display: block; margin-top: 5px; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); overflow-wrap: anywhere; color: var(--text-3); }
-.reading-welcome h3 { margin: 22px 0 6px; font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--text-2); }
-.reading-welcome-commands { display: flex; flex-direction: column; gap: 2px; }
-.reading-welcome-commands button { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; width: 100%; padding: 7px 9px; border: 0; border-radius: var(--radius-control);
-  background: transparent; text-align: left; color: var(--text-2); }
-.reading-welcome-commands button:hover:not(:disabled) { background: var(--bg-hover); }
-.reading-welcome-commands code { font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); }
-.reading-welcome-commands span { font-size: calc(var(--fs-meta) * var(--reading-text)); overflow-wrap: anywhere; }
 
 /* List bullets and numbers are the one colour left in the text (the owner's exception): the usage teal, and Claude's own orange in a Claude Code project, so the list tells the agent at a glance. */
 :is(.reading-view, .conversation-feed)[data-agent="claude"] { --list-marker: var(--agent-claude); --list-number: var(--agent-claude-text); }
@@ -147,7 +133,7 @@
 .reading-composer:focus-within { border-color: var(--accent-fill); }
 .reading-composer textarea { flex: 1; min-width: 0; max-height: 140px; field-sizing: content; resize: none; border: 0; outline: 0; padding: 4px 0; min-height: 32px; background: transparent;
   color: var(--text-1); font: var(--fw-regular) calc(var(--fs-body) * var(--reading-text))/calc(24px * var(--reading-text)) var(--font-ui); }
-/* One line at any width, so the empty box keeps its height; Chromium gives a textarea placeholder no ellipsis, so ReadingView swaps in a shorter hint that fits (useFittingHint). */
+/* One line at any width, so the empty box keeps its height; Chromium gives a textarea placeholder no ellipsis, so the native view swaps in a shorter hint that fits (useFittingHint). */
 .reading-composer textarea::placeholder { color: var(--text-2); white-space: nowrap; overflow: hidden; }
 .reading-attachments { display: flex; align-items: center; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); font-size: calc(var(--fs-meta) * var(--reading-text));
   color: var(--text-2); }
@@ -163,8 +149,6 @@
 .reading-composer:has(textarea:disabled) { background: transparent; border-color: var(--divider); box-shadow: none; }
 .reading-composer textarea:disabled { color: var(--text-2); }
 
-/* Native CLI prompts remain above the input until the CLI dismisses them. */
-.reading-choice-host { flex: 0 1 auto; min-height: 0; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); overflow: auto; }
 .reading-choice { --choice-accent: var(--warning); padding: 12px; border-radius: var(--radius-panel); background: var(--bg-card); border: 1px solid var(--border);
   box-shadow: inset 2px 0 0 var(--choice-accent);
   max-height: min(45vh, 380px); overflow: auto; color: var(--text-1); font-size: calc(var(--fs-ui) * var(--reading-text)); }
@@ -263,16 +247,6 @@
 /* With motion stopped (the app's animation setting) the bar stands full and faint instead. */
 :root[data-motion="off"] .reading-generating-bar i { width: 100%; opacity: .6; }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .reading-generating-bar i { width: 100%; opacity: .6; } }
-/* A run of the CLI that is no conversation (codex update): what it does over what it prints. */
-.reading-command-run { display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; width: min(860px, 100%); margin: 24px auto; padding: 18px 20px;
-  border-radius: var(--radius-panel); background: var(--flow-card); }
-.reading-command-run header { display: flex; align-items: center; gap: 10px; font-size: calc(var(--fs-body) * var(--reading-text)); }
-.reading-command-run header code { margin-left: auto; font: calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); color: var(--text-3); }
-.reading-command-run pre { margin: 0; max-height: 50vh; overflow: auto; padding: 12px 14px; border-radius: var(--radius-control);
-  font: calc(var(--fs-meta) * var(--reading-text))/1.55 var(--font-mono);
-  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-1); background: var(--bg-app); }
-.reading-command-run p { margin: 0; font-size: calc(var(--fs-ui) * var(--reading-text)); color: var(--text-2); }
-.reading-command-run > .text-button { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; }
 
 /* The reading view's sizes: body text at 13px (14px in a focused project) on a 1.6 line, the cards 14px apart, 24px to the sides of the column, measured inside the 6px scrollbar gutter on the right (16px in a card narrower than 480px), the composer and the command list on the same left and right edges. */
 .reading-scroll { font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.6 var(--font-ui); }
@@ -292,23 +266,16 @@
 .focus-mode .reading-composer { margin-bottom: 20px; }
 .reading-commands.is-inline { margin: 4px var(--reading-edge-right) 4px var(--reading-edge-left); }
 /* What waits above the message box (unsent messages, words left in the CLI's input) stands in the composer's column: the same edges at every width. Title in the weakest text, the words in the main text on one line (the full text on hover), the buttons on a row of their own, wrapping as a group. */
-.reading-outbox, .reading-leftover { display: flex; flex-direction: column; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); padding: 12px 16px;
+.reading-outbox { display: flex; flex-direction: column; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); padding: 12px 16px;
   border: 1px solid var(--divider); border-radius: var(--radius-panel); font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 20px; color: var(--text-3); }
 /* The list scrolls when it is long; its 4px padding keeps the buttons' focus rings (2px + 2px offset) inside the scrolled box, and the same negative margin keeps the notice's own spacing. */
-.reading-outbox > :is(ul, ol), .reading-leftover > :is(ul, ol) { display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; max-height: 192px; overflow-y: auto; list-style: none; }
-.reading-outbox li, .reading-leftover li { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+.reading-outbox > :is(ul, ol) { display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; max-height: 192px; overflow-y: auto; list-style: none; }
+.reading-outbox li { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading-notice-text { max-width: 100%; font-size: calc(var(--fs-ui) * var(--reading-text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-outbox li > span:not(.reading-notice-text) { color: var(--text-3); }
 .reading-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .reading-notice-actions .button { max-width: 100%; font-weight: var(--fw-regular); }
 /* The reading view's small buttons (notices, the ended-session bar) keep the 12px/32px they had before small buttons became 14/28 everywhere else: the reading layout is the owner's and does not change. */
 .reading-view .button.small { height: var(--h-control); font-size: var(--fs-meta); }
-/* What only the command line can settle, over the conversation: the outbox's box, its sentence in the main text, its buttons on a row of their own. */
-.reading-cli-notice { display: flex; flex-direction: column; gap: 8px; margin: 12px var(--reading-edge-right) 4px var(--reading-edge-left); padding: 12px 16px; border: 1px solid var(--divider);
-  border-radius: var(--radius-panel);
-  font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: 20px; color: var(--text-1); overflow-wrap: anywhere; }
-.reading-cli-notice .button { display: inline-flex; align-items: center; gap: 6px; }
 .reading-notice-actions .button:not(:disabled) { color: var(--text-2); }
 .reading-notice-actions .button:hover:not(:disabled) { color: var(--text-1); }
-.reading-leftover .reading-notice-actions .button:first-child { font-weight: var(--fw-strong); }
-.reading-leftover .reading-notice-actions .button:first-child:not(:disabled) { color: var(--text-1); border-color: var(--border-hover); }

@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const React = require('react');
 const jsx = require('react/jsx-runtime');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
-const { parseAgentScreen, waitingTitle } = require('../src/features/agents/agent-screen.ts');
 const { blocks } = require('../src/features/reading/useVisibleTail.ts');
 
 // Typing in the reading view's message box redraws the box only: the conversation and the room's history and live items above and in it keep
@@ -11,7 +10,6 @@ const { blocks } = require('../src/features/reading/useVisibleTail.ts');
 // again, unless it is a memo whose props are all the same.
 const elements = node => Array.isArray(node) ? node.flatMap(elements) : React.isValidElement(node) ? [node, ...elements(node.props.children)] : [];
 const shallowSame = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.is(a[key], b[key]));
-const idle = ['› Ask Codex to do anything', '', 'gpt-6.1-sol · high · 100% context left'];
 const noop = () => null;
 const conversation = [
   { id: 'u1', role: 'user', text: 'first ask', at: 1000, sender: { kind: 'owner' } },
@@ -19,85 +17,6 @@ const conversation = [
   { id: 'u2', role: 'user', text: 'second ask', at: 3000, sender: { kind: 'owner' } },
   { id: 'a2', role: 'assistant', text: 'second answer', at: 4000 },
 ];
-
-function typingHarness(t, { original = '' } = {}) {
-  const previous = { window: global.window, document: global.document, textarea: global.HTMLTextAreaElement };
-  global.HTMLTextAreaElement = class {};
-  const node = Object.assign(new HTMLTextAreaElement(), { value: '', dataset: {}, disabled: false, selectionStart: 0, selectionEnd: 0,
-    matches: selector => selector.split(/,\s*/).includes('textarea'), setSelectionRange() {}, focus() { document.activeElement = this; } });
-  global.document = { body: {}, activeElement: null, getElementById: () => null };
-  global.window = { addEventListener() {}, removeEventListener() {}, agentrix: {
-    terminalCommands: async () => ({ ok: true, value: [] }), terminalFocus() {}, writeTerminal() {}, pasteTerminal: async () => ({ ok: true }),
-    saveImage: async () => ({ ok: true, value: '/pictures/one.png' }),
-  } };
-  const runtime = Object.fromEntries(['jsx', 'jsxs'].map(name => [name, (...args) => {
-    const tree = jsx[name](...args);
-    if (tree.type === 'textarea') { tree.props.ref.current = node; node.value = tree.props.value; }
-    return tree;
-  }]));
-  function ConversationFeed() {} function RoomHistory() {} function RoomLiveSource() {}
-  const ConversationDecorations = React.createContext(null), entries = conversation, compact = async () => {};
-  // What the stores hand the view stays the same object until it changes, as theirs do.
-  const frame = { rows: idle }, pending = [], members = [];
-  const arrived = Promise.resolve(original);
-  // The next state change of the view's own, as its hooks report it.
-  let changed = () => {};
-  const changes = () => new Promise(resolve => { changed = () => { changed = () => {}; resolve(); }; });
-  const offers = [], handoff = { locked: false, incoming: null, take: () => null, offer: draft => offers.push(draft) };
-  const harness = hookHarness('src/features/reading/ReadingView.tsx', {
-    'react/jsx-runtime': runtime,
-    '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
-    './action-text': { actionText: () => '' },
-    './reading-command': require('../src/features/reading/reading-command.ts'),
-    // The picture itself arrives before its thumbnail, whose arrival redraws the box.
-    './image-thumbnail': { dataUrl: () => arrived, thumbnail: async () => { await arrived; return 'data:image/png;base64,thumb'; } },
-    './pasted-pictures': { rememberPicture() {} },
-    './typing': require('../src/features/reading/typing.ts'),
-    './pending-prompts': require('../src/features/reading/pending-prompts.ts'),
-    './terminal-screen': { useScreen: () => frame, readScreen: () => frame, bindApproval: choice => choice },
-    './agent-screen': { parseAgentScreen, waitingTitle }, './cli-panel': require('../src/features/reading/cli-panel.ts'),
-    './reading-mode': { setChoiceVisible() {} }, './reading.css': {}, './reading-flow.css': {},
-    './Markdown': { Markdown: noop }, './ConversationFeed': { ConversationFeed, ConversationDecorations, StepLabel: noop,
-      latestModel: () => null, useLeadSpeaker: () => ({ name: '总指挥', detail: null, mark: null, lead: '总指挥', members }) },
-    './RoomHistory': { RoomHistory }, './RoomLive': { RoomLiveSource },
-    './ReadingQuote': { QuoteChip: noop }, './message-quote': require('../src/features/reading/message-quote.ts'),
-    './ReadingTerminalPopup': { ReadingTerminalPopup: noop }, './WaitingCard': { WaitingCard: noop },
-    './CliNotice': { CliNotice: noop, cliNoticeText: () => null },
-    './ReadingWelcome': { ReadingWelcome: noop }, './reading-welcome': { useWelcomeStarting: () => false },
-    './reading-ready': require('../src/features/reading/reading-ready.ts'),
-    './useReadingConversation': { useReadingHistory: () => ({ entries, compact }) },
-    './useStickToBottom': { useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, holdPosition() {}, toBottom() {} }) },
-    './useVisibleTail': { blocks, useVisibleTail: grouped => ({ visible: grouped, earlier: 0, hasEarlier: false, showEarlier: async () => {} }) },
-    './useFittingHint': { ...require('../src/shared/useFittingHint.ts'), useFittingHint: (box, hints) => hints[0] },
-    './cli-input': { useCliInput: () => ({ readInput: () => null }) },
-    './usePendingPrompts': { usePendingPrompts: () => ({ pending, echo: noop, cancelEcho() {} }) },
-    './useMentions': { useMentions: () => ({ open: false, keys: () => false }) },
-    './MentionPalette': { MentionPalette: noop, MentionTargets: noop }, './PendingPromptEntries': { PendingPromptEntries: noop, UserImages: noop, missedWords: noop },
-    './Timeline': { TimelineStep: noop, AgentMark: noop },
-    './ResultCard': { ResultActions: noop, ResultChecks: noop, ResultStatus: noop, WorkingLine: noop, OwnerDecisionLine: noop }, './ReplyQuote': { ResultLead: noop },
-    './result-round': require('../src/features/reading/result-round.ts'), './AgentCommandRun': { AgentCommandRun: noop },
-    './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: noop },
-    './i18n': { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match) },
-  // The room loads as chunks of their own; here a chunk is its loader, opened by the test.
-  }, { lazy: open => ({ open }) }, () => changed());
-  const props = { projectId: 'fixture', terminal: { id: 'typing-fixture', sessionId: 'fixture-session', agent: 'codex', cliActive: true,
-    codexActivity: 'complete', status: 'codex', needsInput: null }, active: true, autoFocus: false, handoff, onError: assert.fail, onOpenLink() {} };
-  const trees = [];
-  const render = () => { const { renders } = harness.render('ReadingView', props); trees.push(...renders); return renders.at(-1); };
-  t.after(() => { harness.dispose(); global.window = previous.window; global.document = previous.document;
-    if (previous.textarea === undefined) delete global.HTMLTextAreaElement; else global.HTMLTextAreaElement = previous.textarea; });
-  render();
-  const box = () => elements(trees.at(-1)).find(element => element.type === 'textarea');
-  return { node, offers, trees, render, changes, ConversationFeed,
-    type(text) { for (let length = 1; length <= text.length; length++) { box().props.onChange({ target: { value: text.slice(0, length) } }); render(); } },
-    paste(file) {
-      box().props.onPaste({ clipboardData: { getData: () => '', items: [{ kind: 'file', type: file.type, getAsFile: () => file }] }, preventDefault() {} });
-      render();
-    },
-    // The chunk's component, as React gets it once the chunk has loaded.
-    async loaded(element) { return (await element.type.open()).default; },
-  };
-}
 
 // How many of the renders since `from` React would redraw the element `find` picks; memoized: the loaded component is a memo. A state setter keeps
 // its identity in React (not in the test's hooks), so a prop the test proves is one is left out of the comparison.
@@ -110,43 +29,6 @@ function redraws(trees, from, find, memoized = false, setter = null) {
   }
   return count;
 }
-
-test('typing twenty characters redraws neither the conversation nor the room’s history and live items', async t => {
-  const h = typingHarness(t);
-  const feed = tree => {
-    const all = elements(tree), element = all.find(item => item.type === h.ConversationFeed);
-    return { element, value: all.find(item => item.props?.value?.frame)?.props.value };
-  };
-  const chunk = index => tree => ({ element: elements(tree).filter(item => item.type?.open)[index] });
-  const from = h.trees.length - 1;
-  h.type('twenty characters ok');
-  assert.equal(h.node.value, 'twenty characters ok', 'the box shows what was typed');
-  assert.ok(h.trees.length - from >= 20, 'every character rendered the view');
-  assert.equal(redraws(h.trees, from, feed), 0, 'the conversation is not drawn again');
-  const [history, live] = [0, 1].map(index => chunk(index)(h.trees.at(-1)).element);
-  assert.equal((await h.loaded(history)).$$typeof, Symbol.for('react.memo'), 'the history is skipped when its props are the same');
-  assert.equal((await h.loaded(live)).$$typeof, Symbol.for('react.memo'), 'the live items are skipped when their props are the same');
-  assert.equal(redraws(h.trees, from, chunk(0), true), 0, 'the room’s history is not drawn again');
-  assert.equal(redraws(h.trees, from, chunk(1), true, 'onInserts'), 0, 'the room’s live items are not drawn again');
-  const said = [{ key: 'said', at: 2500, node: null }];
-  live.props.onInserts(said); h.render();
-  assert.equal(feed(h.trees.at(-1)).element.props.inserts[0], said[0], 'the live items’ handler is the view’s own state setter');
-});
-
-test('typing with a picture attached never serialises the picture, and a switch is still offered the picture itself', async t => {
-  const marker = 'PICTURE-BYTES-' + 'A'.repeat(200_000), original = 'data:image/png;base64,' + marker;
-  const h = typingHarness(t, { original });
-  h.paste({ type: 'image/png', size: 1000, arrayBuffer: async () => new ArrayBuffer(4) });
-  await h.changes(); h.render();
-  assert.deepEqual(h.offers.at(-1).images, [original], 'the thumbnail’s arrival offers the picture itself, which came first');
-  const real = JSON.stringify; let serialised = 0;
-  JSON.stringify = (...args) => { const text = real(...args); if (typeof text === 'string' && text.includes(marker)) serialised++; return text; };
-  try { h.type('with a picture'); } finally { JSON.stringify = real; }
-  assert.equal(serialised, 0, 'no keystroke serialises the picture');
-  assert.deepEqual(h.offers.at(-1), { text: 'with a picture', images: [original], undelivered: [] }, 'what main is offered is unchanged: the words and the picture');
-  h.offers.slice(1).forEach((offer, index) => assert.notDeepEqual(offer, h.offers[index], 'an offer only when something changed'));
-  assert.equal(h.offers.filter(offer => offer.images.length).length, 'with a picture'.length + 1, 'the picture’s arrival and each keystroke');
-});
 
 // The room's history: the owner pages far up, then goes back to the end. The history keeps the newest pages drawn, as the conversation below does.
 test('after paging the room’s history far up and back to the end, it draws no more records than its limit, and paging up again shows them in place', () => {

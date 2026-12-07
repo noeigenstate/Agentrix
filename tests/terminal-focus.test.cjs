@@ -36,17 +36,17 @@ function terminalHarness(t, initial = {}) {
     onSelectionChange() { return disposable; }
     onResize() { return disposable; }
     attachCustomKeyEventHandler() {}
+    write() {}
     dispose() { if (document.activeElement === this.textarea) body.focus(); }
   }
   const harness = hookHarness('src/features/terminal/TerminalPane.tsx', {
     'react/jsx-runtime': { ...jsx, jsx: (type, props) => { if (props.className === 'terminal-host') props.ref.current = host; return jsx.jsx(type, props); } },
     '@xterm/xterm': { Terminal }, '@xterm/xterm/css/xterm.css': {},
-    './terminal-popup': { registerReadingTerminal: () => noop },
     './terminal-fit': { fitTerminal: terminal => fits.push(terminal) },
     './terminal-links': { createTerminalLinkProvider: noop }, './terminal-styling': { styleTerminal: () => disposable },
     './terminal-theme': { terminalOptions: { fontWeight: 400 }, terminalTheme: noop },
     './terminal-renderer': { gpuRenderer: () => ({ set: noop, dispose: noop }), setTerminalWeight: noop, terminalRenderer: () => 'dom', useTerminalRenderer: () => 'dom' },
-    './terminal-font': { terminalFontFamily: () => 'monospace' }, './terminal-screen': { registerScreen: () => noop, setScreenAgent: noop, writeScreen: noop },
+    './terminal-font': { terminalFontFamily: () => 'monospace' },
     './i18n': { t: text => text }, './platform': { isMac: false, isWindows: false },
   });
   t.after(() => {

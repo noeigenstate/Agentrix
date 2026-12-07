@@ -6,11 +6,12 @@ const { agentSettings } = require('../agents/agent-settings.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
 const { createRequests } = require('./requests.cjs');
 const { createPolicy } = require('./policy.cjs');
-const { billingIdentityError, startupFailure, LIMIT_MESSAGES, LIMIT_SWITCHING } = require('./identity.cjs');
+const { billingIdentityError, startupFailure, LIMIT_MESSAGES } = require('./identity.cjs');
 const { stderrCollector } = require('../agents/start-failure.cjs');
 const { inputQueue, queryOptions, openQuery, readBillingIdentity } = require('./query.cjs');
 const { turnResult, tokensOf, hasModelReply } = require('./result.cjs');
 const { rateLimits, refusalReason } = require('./limits.cjs');
+const { snapshotOf } = require('./usage.cjs');
 const { claudeCommands } = require('./commands.cjs');
 const { runShell } = require('./shell.cjs');
 const { sessionHistory } = require('./history.cjs');
@@ -27,11 +28,12 @@ function createClaudeSession(spec, emit, dependencies) {
     onCost = () => {}, observe = () => {}, onSession = () => {} } = dependencies;
   // What this session saw of its route, told to the resolver with the generation its query began in.
   const failed = (code, error, observed) => observe({ kind: 'failure', code, message: error?.message, observed });
+  const billingOf = run => run.key ? 'api' : 'subscription';
   const stream = createEventStream(spec, emit, now), secrets = new Set();
   const sent = new Map(), results = new Set(), internalIds = new Set();
   let active, opening, preparing, closing, sdk, executable, started = false, closed = false, stopping = false;
   let providerId = spec.providerSessionId || null, state = 'starting', turnId = null;
-  let apiObservedAt = null, limits = null, fallbackInput = null, resultCost = 0, observedModel = null;
+  let apiObservedAt = null, limits = null, resultCost = 0, observedModel = null;
   let providerFailure = null, shellAbort = null;
   const shellControllers = new Set();
   async function stopShells(foregroundOnly = false) {
@@ -111,15 +113,15 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   function unavailable(message, run) {
     if (message.parent_tool_use_id || message.isSidechain) return;
-    const observed = rateLimits(message, limits, spec.scopeId || spec.runtimeSessionId, now());
+    const observed = rateLimits(message, limits, spec.scopeId || spec.runtimeSessionId, now(), billingOf(run));
     if (observed) {
       limits = observed; publish('limits.updated', limits);
       if (observed.notice && message.type !== 'rate_limit_event') run.limitCandidate = observed.notice;
     }
-    // A key revoked mid-session leaves the route unavailable, so the next message takes the run mode's fallback.
+    // A key revoked mid-session (or a sign-in that expired) leaves the route unavailable until it is fixed.
     if (message.error === 'authentication_failed') {
       failed('invalid_key', null, run.generation);
-      publish('limits.updated', { scopeId: spec.scopeId || spec.runtimeSessionId, billingRoute: 'api', observedAtMs: now(),
+      publish('limits.updated', { scopeId: spec.scopeId || spec.runtimeSessionId, billingRoute: billingOf(run), observedAtMs: now(),
         state: 'unavailable', limitsById: {}, resetCredits: null, ordinaryUsageAllowed: null, source: 'invalid_key' });
     }
     // A warning or a retry is only an observation. The CLI owns retries; only its final refusal stops input.
@@ -129,8 +131,7 @@ function createClaudeSession(spec, emit, dependencies) {
     run.limitReason = refusalReason(notice.code); run.limitMessage = notice.message; run.quotaRejected = true;
     providerFailure = Object.assign(new Error(notice.message), { code: run.limitReason, beforeInput: true });
     if (spec.owner !== 'dispatch' || run.limitReason !== 'credits_exhausted') failed(run.limitReason, providerFailure, run.generation);
-    const messageText = (spec.quotaFallback?.() ? LIMIT_SWITCHING : LIMIT_MESSAGES)[run.limitReason];
-    publish('error', { code: notice.code, message: messageText, retryable: false, willRetry: false, stage: 'turn' });
+    publish('error', { code: notice.code, message: LIMIT_MESSAGES[run.limitReason], retryable: false, willRetry: false, stage: 'turn' });
   }
   function observeBackground(run, message) {
     if (message.type !== 'system') return;
@@ -179,7 +180,7 @@ function createClaudeSession(spec, emit, dependencies) {
           } else if (message.subtype === 'commands_changed' && Array.isArray(message.commands)) run.commands = message.commands;
         }
         if (message.type === 'system' && message.subtype === 'init' && !message.parent_tool_use_id) {
-          if (message.apiKeySource !== 'ANTHROPIC_API_KEY') throw billingIdentityError(message.apiKeySource);
+          if (run.key && message.apiKeySource !== 'ANTHROPIC_API_KEY') throw billingIdentityError(message.apiKeySource);
           run.initialized = true; run.init = initFacts(message); providerId = message.session_id; stream.provider(providerId);
           apiObservedAt = now();
           onSession(providerId);
@@ -240,21 +241,13 @@ function createClaudeSession(spec, emit, dependencies) {
           : run.quotaRejected && run.synthetic && !run.executed && message.total_cost_usd === resultCost;
         const rejected = refusal && message.is_error === true && message.usage
           && Object.values(tokensOf(message.usage)).every(value => value === null || value === 0);
-        if (run.quotaRejected && spec.owner !== 'dispatch') {
-          // Shell context is already recorded by the CLI. Never turn it back into
-          // an executable !command in the fallback composer or automatic replay.
-          const inputs = (run.turnInputs || []).filter(input => !run.shellInputs?.has(input.clientMessageId));
-          // A CLI consumption receipt proves stdin delivery, not model execution. Only the final
-          // synthetic refusal plus explicit zero usage can override that receipt for this one input.
-          fallbackInput = inputs.length ? { input: inputs[0], ...(inputs.length > 1 ? { remaining: inputs.slice(1) } : {}),
-            safe: !!(inputs.length === 1 && rejected && sent.get(inputs[0].clientMessageId) === 'consumed'
-            && message.usage?.input_tokens === 0 && message.usage?.output_tokens === 0 && !run.interrupted) } : null;
-        }
         // A refusal stops only the turn it ended. A later turn the provider accepted, automatic or a worker's, clears it.
         const limited = run.quotaRejected, accepted = !message.is_error && !limited && Object.values(tokensOf(message.usage) || {}).some(value => value > 0);
         if (accepted) providerFailure = null;
         if (accepted && spec.owner !== 'dispatch') observe({ kind: 'success', observed: run.generation });
-        const entry = usage.record(providerId, message, { resume: !!run.resumeId, rejected });
+        // Only a saved key's spend is the owner's API bill; a plan sign-in's turns are counted in tokens only.
+        const entry = run.key ? usage.record(providerId, message, { resume: !!run.resumeId, rejected })
+          : { snapshot: { ...snapshotOf(message), costUsdMicros: null, costEstimated: null }, deltaUsdMicros: null };
         resultCost = message.total_cost_usd;
         tally.result(message);
         run.billingRejected = false;
@@ -273,8 +266,7 @@ function createClaudeSession(spec, emit, dependencies) {
         }
         if (run.limitMessage) outcome.error = outcome.message = run.limitMessage;
         if (!run.interrupted && !run.modelReplied && (message.is_error === true || outcome.status === 'failed')) {
-          for (const id of run.shellInputs || []) shells.get(id)?.reject(null, { completedTurn: true,
-            switching: spec.quotaFallback?.() && run.quotaRejected });
+          for (const id of run.shellInputs || []) shells.get(id)?.reject(null, { completedTurn: true });
         }
         for (const id of run.shellInputs || []) delete shells.get(id)?.reject;
         if (outcome.status === 'interrupted') {
@@ -342,7 +334,6 @@ function createClaudeSession(spec, emit, dependencies) {
     try {
       executable = await resolveExecutable({ env: spec.env || process.env });
       if (!executable) throw Object.assign(new Error('未找到原生 Claude Code，无法通过 API 运行'), { code: 'native_cli_required' });
-      if (!credentials.status?.().saved && !credentials.read()) throw Object.assign(new Error(), { code: 'no_key' });
       sdk = await loadSdk(); started = true; setState('idle');
       return { runtimeSessionId: spec.runtimeSessionId };
     } catch (error) {
@@ -358,12 +349,12 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   async function createQuery(prepareOnly = false) {
     if (closed) throw new Error('会话已停止。');
-    const key = credentials.read();
-    if (!key) throw new Error('请先保存 API 密钥。');
+    // A saved key bills the API; without one the query runs on Claude Code's own sign-in (a Pro or Max plan).
+    const key = credentials.read() || null;
     const run = { key, resumeId: providerId, abort: new AbortController(), initialized: false, closing: null,
       generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(),
       busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), seatNotices: new Set(), stderr: stderrCollector() };
-    secrets.add(key);
+    if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     try {
       const options = queryOptions(spec, { key, executable, abort: run.abort,
@@ -396,7 +387,7 @@ function createClaudeSession(spec, emit, dependencies) {
       opening = run;
       // The pinned SDK initializes its control channel without consuming a user prompt.
       // Check this account snapshot before allowing input; stream init remains an independent guard.
-      await readBillingIdentity(run.query, { signal: run.abort.signal, timeoutMs: dependencies.initializationTimeoutMs });
+      await readBillingIdentity(run.query, { signal: run.abort.signal, timeoutMs: dependencies.initializationTimeoutMs, key });
       observe({ kind: 'identity', observed: run.generation });
       if (closed || stopping || run.closing) throw new Error('会话已停止。');
       if (!prepareOnly && !canContinue()) {
@@ -425,7 +416,8 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   const connection = () => !active || closed || ['stopped', 'failed', 'disconnected'].includes(state)
     ? { kind: 'none', source: null, observedAt: null }
-    : { kind: active.initialized ? 'api' : 'unknown', source: active.initialized ? 'claude-sdk init: ANTHROPIC_API_KEY' : null,
+    : { kind: active.initialized ? billingOf(active) : 'unknown',
+      source: active.initialized ? active.key ? 'claude-sdk init: ANTHROPIC_API_KEY' : 'claude-sdk init: Claude Code sign-in' : null,
       observedAt: active.initialized ? apiObservedAt : null };
   // /context, /cost, /status and /usage are read-only questions for the owner's window: they are no input of the model, leave no receipt or item and take no turn.
   async function panel(command, images, clientMessageId) {
@@ -490,7 +482,6 @@ function createClaudeSession(spec, emit, dependencies) {
     if (!active.busy) active.generation = dependencies.generation?.();
     active.busy = true;
     (active.turnInputs ||= []).push({ clientMessageId, text, images });
-    fallbackInput = null;
     if (shellContent) { active.executed = true; (active.shellInputs ||= new Set()).add(clientMessageId); }
     sent.set(clientMessageId, 'queued');
     if (internal === true) internalIds.add(clientMessageId);
@@ -603,13 +594,12 @@ function createClaudeSession(spec, emit, dependencies) {
     };
     // Whole sentences, so the translation table holds each notice exactly as it is shown.
     const notSent = '命令已执行，但输出未发送给模型。请检查 API 后重试。';
-    const notSentSwitching = '命令已执行，但输出未发送给模型。命令输出保留在本次会话历史中，切换到终端后会随下一条消息发送给模型，无需重新执行命令。';
-    const rejected = (error, { completedTurn = false, switching = false } = {}) => {
+    const rejected = (error, { completedTurn = false } = {}) => {
       if (!notified) {
         notified = true;
         delete shells.get(clientMessageId)?.reject;
         card(savedExitCode === 0 ? 'completed' : savedExitCode === null ? 'interrupted' : 'failed', savedOutput, savedExitCode, { modelDelivery: 'rejected' });
-        publish('error', { code: 'shell_context_rejected', message: switching ? notSentSwitching : notSent, retryable: false, willRetry: false, stage: completedTurn ? 'turn' : 'input' });
+        publish('error', { code: 'shell_context_rejected', message: notSent, retryable: false, willRetry: false, stage: completedTurn ? 'turn' : 'input' });
       }
       const detail = typeof error?.message === 'string' ? clean(error.message) : '';
       return new Error(notSent + (detail && detail !== notSent ? '\n' + detail : ''));
@@ -646,7 +636,6 @@ function createClaudeSession(spec, emit, dependencies) {
   return { start, resume: start, send, close, stopBackground, answer: requests.answer, snapshot: stream.snapshot,
     tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
     runOptions, applyRouting, models, shell,
-    fallbackInput: () => fallbackInput && structuredClone(fallbackInput),
     async commands(fallback = []) {
       if (closed) return [];
       const run = active;
@@ -662,12 +651,13 @@ function createClaudeSession(spec, emit, dependencies) {
       return claudeCommands(Array.isArray(current) ? current : null, fallback, run.terminalCommands)
         .map(row => ({ ...row, description: clean(row.description) }));
     },
-    checkpoint(restore) {
-      let key; try { key = active?.key || credentials.read(); } catch { return null; }
-      return key ? (spec, emit) => restore(spec, emit, { status: credentials.status,
-        read: () => credentials.status().saved ? credentials.read() : key }) : null;
+    // An idle query whose key was cleared or replaced ends here, so no automatic turn bills the old key; the next message
+    // opens one with the current credentials (or Claude Code's own sign-in).
+    policyChanged() {
+      if (active && !active.busy && !active.background.size && (!canContinue() || active.keyVersion !== dependencies.credentialVersion?.())) {
+        cancelQuery(active, 'path_changed');
+      }
     },
-    policyChanged() { if (!canContinue() && active && !active.busy && !active.background.size) cancelQuery(active, 'path_changed'); },
     activity: () => ({ known: true, count: active?.background.size || 0 }),
     async prepareResume({ allowFresh = false, silent = spec.silentReplay === true } = {}) {
       if (!started || closed || !providerId && !allowFresh) throw new Error('resume_unavailable');

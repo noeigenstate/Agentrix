@@ -284,55 +284,6 @@ test('dispatch step admission drops invalid memory alone and still rejects inval
   assert.equal(admitDispatch({ ...frame, steps: [requiredInvalid] }), null);
 });
 
-test('entering and leaving owner confirmation writes one ask step with settled endedAt', t => {
-  let clock = 5000;
-  const store = stepStore(), pushes = [];
-  const project = { id: 'p', kind: 'local', path: '/w/proj' };
-  const s = { terminalId: 'term', sessionKey: 'k' };
-  const context = {
-    AgentCalls, sessions: new Map([['term', s]]), scheduleState() {}, broadcast() {},
-    send: (channel, payload) => pushes.push({ channel, payload }),
-    appendRunSteps: store.appendRunSteps, now: () => clock, os, claudeConfigDir: () => os.tmpdir(), sameDirectory: (a, b) => a === b,
-  };
-  Object.assign(context, createDispatchIntake(context));
-  const calls = context.callsOf(s, project);
-  t.after(() => calls.dispose());
-  const id = randomUUID();
-  context.acceptDispatchEvent(s, project, {
-    type: 'dispatch-declared', id, projectId: 'term', sessionKey: 'k', helperPid: process.pid,
-    agent: 'claude', role: '执行', title: 'Ask test', cwd: '/w/proj', worktree: '/w/proj',
-    requested: { model: 'claude-sonnet-5-5', effort: 'high', fast: false }, source: 'dispatch', at: 4000,
-  });
-
-  assert.equal(calls.setAwaiting(id, 'owner'), true);
-  assert.equal(store.calls.length, 1);
-  assert.deepEqual(store.stepsOf(id), [{
-    id: 'ask:5000', at: 5000, endedAt: null, act: 'ask', phase: 'ask', status: 'running',
-    count: 1, area: null, phrase: null, check: null, items: [], said: null, detail: null,
-  }]);
-  assert.deepEqual(pushes.at(-1), { channel: 'run-steps:changed', payload: { runId: id, revision: 1, current: 'ask' } });
-
-  clock = 6200;
-  assert.equal(calls.setAwaiting(id, null), true);
-  assert.equal(store.calls.length, 2);
-  assert.deepEqual(store.stepsOf(id), [{
-    id: 'ask:5000', at: 5000, endedAt: 6200, act: 'ask', phase: 'ask', status: 'done',
-    count: 1, area: null, phrase: null, check: null, items: [], said: null, detail: null,
-  }]);
-  assert.equal(pushes.at(-1).payload.revision, 2);
-
-  // An ask still open when the run ends settles its endedAt on dispatch-end.
-  clock = 7000;
-  calls.setAwaiting(id, 'owner');
-  context.acceptDispatchEvent(s, project, {
-    type: 'dispatch-end', id, projectId: 'term', sessionKey: 'k', model: 'claude-sonnet-5-5', effort: 'high', fast: false,
-    exitCode: 0, reason: 'exit', outputTokens: null, activeMs: null, endedAt: 7800,
-  });
-  const askSteps = store.stepsOf(id).filter(item => item.act === 'ask');
-  assert.equal(askSteps.length, 2);
-  assert.deepEqual([askSteps[1].id, askSteps[1].status, askSteps[1].endedAt], ['ask:7000', 'done', 7800]);
-});
-
 test('steps are throttled at 500ms, idle leaves no timer, and pending steps flush at run end within 16 KiB', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let clock = 10000;

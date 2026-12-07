@@ -259,23 +259,6 @@ function terminalAddition({ running = true, terminals = [], fail = false } = {})
   return { add: h.handles.get('terminal:add'), calls, project };
 }
 
-test('role delivery uses validated draft and screen facts only from the bound terminal', () => {
-  const h = handlers(), session = { sessionId: 'current', agent: 'claude', cliActive: true };
-  require('../electron/features/terminal/ipc.cjs').registerTerminalIpc({ ...h, getSession: id => id === 'pane' ? session : null });
-  const facts = h.listeners.get('terminal:screenFacts');
-  const screen = { sessionId: 'current', revision: 2, inputPresent: true, busy: false, dialog: false, menu: false, queueShown: false, draft: true };
-  facts('pane', screen);
-  facts('pane', { ...screen, revision: 1, draft: false });
-  assert.equal(session.roleNoticeScreen.draft, true);
-  facts('pane', { sessionId: 'previous', composerBlocked: true });
-  facts('pane', { sessionId: 'current', composerBlocked: true, text: 'private draft' });
-  assert.equal(session.roleNoticeComposerBlocked, undefined);
-  facts('pane', { sessionId: 'current', composerBlocked: true });
-  assert.equal(session.roleNoticeComposerBlocked, true);
-  facts('pane', { sessionId: 'current', composerBlocked: false });
-  assert.equal(session.roleNoticeComposerBlocked, false);
-});
-
 test('terminal add starts the new terminal when start is omitted or true', () => {
   for (const args of [[], [undefined], [true]]) {
     const h = terminalAddition();
@@ -336,31 +319,6 @@ test('terminal attach returns an empty PTY snapshot for native hosts without inv
   assert.deepEqual(attach('t'), { sessionId: null, seq: 0, data: '' });
 });
 
-test('terminal registrar flushes attach, validates paste and resize, and changes focus ownership', () => {
-  const h = handlers(), calls = []; let active = null, fileTree = 'p';
-  const session = { status: 'shell', sessionId: 'session', seq: 0, chunks: ['data'], flush: () => { calls.push('flush'); session.seq++; }, terminal: { resize: (...args) => calls.push(args) } };
-  require('../electron/features/terminal/ipc.cjs').registerTerminalIpc({ ...h, findProject: () => ({ id: 'p' }), getSession: id => id === 't' ? session : undefined,
-    hasSession: id => id === 't', getActiveTerminal: () => active, setActiveTerminal: id => { active = id; }, setActiveFileTree: id => { fileTree = id; },
-    send: (...args) => calls.push(args),
-  });
-  assert.deepEqual(h.handles.get('terminal:attach')('t'), { sessionId: 'session', seq: 1, data: 'data' }); assert.equal(calls[0], 'flush');
-  assert.deepEqual(h.handles.get('terminal:attach')('missing'), { sessionId: null, seq: 0, data: '' });
-  const paste = h.handles.get('terminal:paste'); assert.throws(() => paste('t', 'text', 'stale'), /终端已变化/);
-  session.status = 'starting'; assert.throws(() => paste('t', 'text', 'session'), /终端已变化/);
-  session.status = 'shell'; assert.throws(() => paste('t', 'x'.repeat(1024 * 1024 + 1), 'session'), /无效的文字/);
-  paste('t', 'text', 'session'); assert.deepEqual(calls.at(-1), ['terminal:paste', { id: 't', sessionId: 'session', text: 'text', lineBreak: null }]);
-  // Codex on Windows starts a new line with Alt+Enter; a pasted line break would submit.
-  Object.assign(session, { cliActive: true, agent: 'codex' }); paste('t', 'a\nb', 'session');
-  assert.equal(calls.at(-1)[1].lineBreak, process.platform === 'win32' ? '\x1b\r' : null);
-  session.agent = 'claude'; paste('t', 'a\nb', 'session'); assert.equal(calls.at(-1)[1].lineBreak, null);
-  Object.assign(session, { cliActive: false, agent: null });
-  const count = calls.length;
-  for (const [cols, rows] of [[1, 2], [501, 2], [2, 251], [2.5, 10]]) h.listeners.get('terminal:resize')('t', cols, rows);
-  assert.equal(calls.length, count); h.listeners.get('terminal:resize')('t', 500, 250); assert.deepEqual(calls.at(-1), [500, 250]);
-  h.listeners.get('terminal:focus')('t', true); assert.equal(active, 't'); assert.equal(fileTree, null);
-  h.listeners.get('terminal:focus')('other', false); assert.equal(active, 't'); h.listeners.get('terminal:focus')('t', false); assert.equal(active, null);
-});
-
 test('window IPC toggles and reports fullscreen and reads the live window', () => {
   const h = handlers(), calls = []; let fullscreen = false, maximized = false;
   let window = { isFullScreen: () => fullscreen, setFullScreen: value => { fullscreen = value; calls.push(value); },
@@ -390,4 +348,25 @@ test('新建终端并分屏 asks for a terminal of the owner’s own; a pane the
   require('../electron/features/terminal/ipc.cjs').registerTerminalIpc({ ...h, findProject: () => ({ id: 'p', terminals: [] }), hasSession: () => false,
     addTerminal: (_id, option) => { options.push(option); return 'new'; }, startTerminal() {}, removeTerminal() {}, broadcast() {} });
   assert.equal(h.handles.get('terminal:add')('p', true), 'p'); assert.deepEqual(options, [], 'the project’s first pane is its conversation pane');
+});
+
+test('terminal registrar flushes attach, validates paste and resize, and changes focus ownership', () => {
+  const h = handlers(), calls = []; let active = null, fileTree = 'p';
+  const session = { status: 'shell', sessionId: 'session', seq: 0, chunks: ['data'], flush: () => { calls.push('flush'); session.seq++; }, terminal: { resize: (...args) => calls.push(args) } };
+  require('../electron/features/terminal/ipc.cjs').registerTerminalIpc({ ...h, findProject: () => ({ id: 'p' }), getSession: id => id === 't' ? session : undefined,
+    hasSession: id => id === 't', getActiveTerminal: () => active, setActiveTerminal: id => { active = id; }, setActiveFileTree: id => { fileTree = id; },
+    send: (...args) => calls.push(args),
+  });
+  assert.deepEqual(h.handles.get('terminal:attach')('t'), { sessionId: 'session', seq: 1, data: 'data' }); assert.equal(calls[0], 'flush');
+  assert.deepEqual(h.handles.get('terminal:attach')('missing'), { sessionId: null, seq: 0, data: '' });
+  const paste = h.handles.get('terminal:paste'); assert.throws(() => paste('t', 'text', 'stale'), /终端已变化/);
+  session.status = 'starting'; assert.throws(() => paste('t', 'text', 'session'), /终端已变化/);
+  session.status = 'shell'; assert.throws(() => paste('t', 'x'.repeat(1024 * 1024 + 1), 'session'), /无效的文字/);
+  paste('t', 'text', 'session'); assert.deepEqual(calls.at(-1), ['terminal:paste', { id: 't', sessionId: 'session', text: 'text', lineBreak: null }]);
+  paste('t', 'a\nb', 'session'); assert.equal(calls.at(-1)[1].lineBreak, null, 'a CLI typed in the shell is untracked, so a line break is pasted as it is');
+  const count = calls.length;
+  for (const [cols, rows] of [[1, 2], [501, 2], [2, 251], [2.5, 10]]) h.listeners.get('terminal:resize')('t', cols, rows);
+  assert.equal(calls.length, count); h.listeners.get('terminal:resize')('t', 500, 250); assert.deepEqual(calls.at(-1), [500, 250]);
+  h.listeners.get('terminal:focus')('t', true); assert.equal(active, 't'); assert.equal(fileTree, null);
+  h.listeners.get('terminal:focus')('other', false); assert.equal(active, 't'); h.listeners.get('terminal:focus')('t', false); assert.equal(active, null);
 });

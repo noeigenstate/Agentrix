@@ -94,13 +94,13 @@ for (const [platform, arch, key, relative] of [
 ]) {
   test(`afterPack trims and copies the dispatch runtime for ${key} before platform cleanup`, async () => {
     const calls = [], removed = [], created = [], written = [], modes = [];
-    const runtime = { 'transcript-tail.cjs': 'tail source\n', 'features/agents/token-rate.cjs': 'rate source\n', 'features/native-session/routing.cjs': 'routing source\n',
+    const runtime = { 'transcript-tail.cjs': 'tail source\n', 'features/agents/token-rate.cjs': 'rate source\n',
       'shims/intercept.cjs': 'intercept source\n' };
     const shimFiles = { codex: '#!/bin/sh\n', agy: '#!/bin/sh\n', 'codex.cmd': 'cmd launcher\n' }, hookFiles = { 'hooks/zsh/.zshenv': 'zsh stub\n' };
     const verified = [];
     const hook = await loadScript('after-pack.cjs', {
       './claude-sdk-pack.cjs': { verifyPackage: async resources => verified.push(resources) },
-      'node:fs/promises': { readFile: async () => runtime['features/native-session/routing.cjs'], rm: async file => removed.push(file), readdir: async () => ['keep.sh', 'drop.ps1', 'drop.cmd', 'drop.exe', 'drop.cs'],
+      'node:fs/promises': { rm: async file => removed.push(file), readdir: async () => ['keep.sh', 'drop.ps1', 'drop.cmd', 'drop.exe', 'drop.cs'],
         mkdir: async folder => created.push(folder), writeFile: async (...args) => written.push(args), chmod: async (...args) => modes.push(args) },
       './trim-electron-pak.cjs': { trimElectronPak: async (...args) => { calls.push(args); return { removedBytes: 1 }; } },
       '../integration/dispatch.cjs': { runtimeFiles: () => runtime },

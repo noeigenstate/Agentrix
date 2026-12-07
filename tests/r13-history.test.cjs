@@ -1,4 +1,3 @@
-const { registerAgentLaunch } = require('../electron/app/application-ipc.cjs');
 const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
 require('./fixtures/team-isolation.cjs');
 const { test } = require('node:test'), assert = require('node:assert/strict');
@@ -6,29 +5,6 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const { spawn } = require('node:child_process');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 const { createNativeSessions } = require('../electron/features/native-session/index.cjs');
-test('R1 R7 launcher mount reads saved SSH identity without any RemoteConnection; local history needs no native runtime', async () => {
-  for (const kind of ['ssh', 'local']) for (const threadId of [null, 'saved-thread']) {
-    let handler, connections = 0, reads = 0;
-    const context = { handle(name, fn) { if (name === 'agent:history') handler = fn; },
-      findProject: () => ({ kind }), store: { findTerminal: () => ({ record: { restore: { threadId } } }) },
-      folderOf: () => '/local', folderHistory: async () => { reads++; return { claude: { id: 'local-claude' }, codex: null }; },
-      nativeSessions: kind === 'ssh' ? { history() { connections++; throw new Error('RemoteConnection created during mount'); } } : null };
-    registerAgentLaunch(context, context.handle);
-    const history = await handler('terminal');
-    assert.equal(connections, 0);
-    if (kind === 'ssh') { assert.equal(reads, 0); assert.equal(history.codex?.id || null, threadId); assert.equal(history.claude, null); }
-    else { assert.equal(reads, 1); assert.equal(history.claude.id, 'local-claude'); }
-  }
-});
-test('R1 clicking continue defers unknown SSH history to router.start and retains the resume request', async () => {
-  let handler, options;
-  const context = { adapterOf: require('../electron/features/cli-adapters/registry.cjs').adapterOf, handle(name, fn) { if (name === 'agent:launch') handler = fn; }, findProject: () => ({ kind: 'ssh' }),
-    launchPlans: new Map(), restorePlans: new Map(), broadcast() {},
-    nativeSessions: { history() { assert.fail('launch must let start own lookup and cancellation'); }, async start(_id, value) { options = value; } } };
-  registerAgentLaunch(context, context.handle);
-  await handler('t', 'codex', 'continue'); assert.equal(options.resume, true);
-  await handler('t', 'codex', 'new'); assert.equal(options.resume, false);
-});
 for (const kind of ['local', 'ssh']) test(`N10 ${kind} history lookup resumes the listed thread without a model or account read`, async t => {
   // A remote folder is compared as the host names it, and the stand-in server names its own by the physical path
   // (macOS keeps its temporary folder behind a link).

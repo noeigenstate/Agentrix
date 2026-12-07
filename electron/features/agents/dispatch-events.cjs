@@ -343,17 +343,8 @@ const WIRE_FIELDS = Object.freeze({
     'dispatch.failed': dispatchFields('message'),
   }),
   shell: Object.freeze({
-    'shell-ready': shellFields('codexAvailable claudeAvailable codexHome cwd agent exitCode'),
-    'shell-prompt': shellFields('codexAvailable claudeAvailable codexHome cwd agent exitCode'),
-    'agent-started': shellFields('agent exitCode codexAvailable claudeAvailable codexHome cwd command accountLaunch args'),
-    'agent-exited': shellFields('agent exitCode codexAvailable claudeAvailable codexHome cwd command'),
-    'hook-channel': shellFields('agent exitCode codexAvailable claudeAvailable codexHome cwd command'),
-  }),
-  hook: Object.freeze({
-    'agent-activity': fields('v type projectId sessionKey agent state sessionId eventId',
-      'message sentAt hookEvent sessionSource menuTool turnId requestId promptId transcriptPath prompt agentId agentType'),
-    'claude-seat-input': fields('v type projectId sessionKey toolUseId model effort phase', 'sessionId expected cwd sentAt sequence'),
-    'turn-complete': fields('v type projectId sessionKey eventId threadId turnId', 'cwd sentAt sequence'),
+    'shell-ready': shellFields('codexAvailable codexHome cwd'),
+    'shell-prompt': shellFields('codexAvailable codexHome cwd'),
   }),
   journal: Object.freeze({
     end: fields('v type id time agent title session role kind model reason outputTokens totalOutputTokens activeMs',
@@ -378,7 +369,6 @@ const WIRE_FIELDS = Object.freeze({
     withdrawn: fields('v type id at'),
   }),
   memory: Object.freeze({ 'memory.entry': fields('v type at title text', 'runId source') }),
-  launch: Object.freeze({ 'launch.words': fields('v type unset env argv') }),
   files: Object.freeze({
     'agentrix.detached-run': fileFields('id argv source cwd out createdAt',
       'roleFallback roleArtifacts helperPid helperStartedAt lease admitted activityAt startedAt confirmedAt endedAt settled exitCode ownerWait ownerWaitSequence menu refused routing needsDecision'
@@ -386,13 +376,10 @@ const WIRE_FIELDS = Object.freeze({
     'agentrix.bootstrap': fileFields('projectId projectPath sessionKey pipeName', 'roleProjectPath controlAddress controlCapability shims nodePath claudeEnvFile'),
     'agentrix.background-policy': fileFields('claudeBackgroundTasks'),
     'agentrix.seat-map': fileFields('seats'),
-    'agentrix.terminal-wire': fileFields('words claude'),
     'agentrix.board': fileFields('id pid title role agent model cwd allow startedAt', 'session controls closing room seat readOnly'),
     'agentrix.role-result': fileFields('runId source answer needsDecision needsApproval findings calls at', 'verification warnings'),
     'agentrix.lead-seat': fileFields('model effort fast ultracode seats'),
     'agentrix.session-mode': fileFields('mode'),
-    'agentrix.launch-route': fileFields('route'),
-    'agentrix.launch-words': fileFields('', 'unset env arg'),
   }),
 });
 

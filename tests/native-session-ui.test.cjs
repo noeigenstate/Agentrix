@@ -46,7 +46,6 @@ const load = makeLoader({
   './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
   '../../shared/UserAvatar': { UserAvatar: () => React.createElement('i', { className: 'avatar' }) },
   '../../shared/useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[fit.index] ?? '' },
-  './ResetQuota': { ResetQuota: () => null },
   '../voice/voice-input': { dictateInto: () => () => {} },
   '../voice/VoiceButton': { VoiceButton: ({ disabled, name }) => React.createElement('button', { type: 'button', className: 'icon-button voice-button', disabled, 'aria-label': `语音输入 ${name}` }) },
 });
@@ -527,12 +526,12 @@ test('a reasoning summary, a diff and a plan are no part of the model, and a tur
     ev('item.delta', { channel: 'reasoning-summary', text: 'first ', index: 0 }, { itemId: 'th' }),
     ev('turn.diff', { diff: '+one' }), ev('turn.diff', { diff: '+one\n+two' }),
     ev('plan.updated', { explanation: 'x', steps: [{ step: 'A', status: 'pending' }] }), ev('plan.updated', { explanation: null, steps: [{ step: 'A', status: 'completed' }, { step: 'B', status: null }] }),
-    ev('path.changed', { previous: 'api', selected: 'terminal', reason: 'credits_exhausted' }),
+    ev('path.changed', { previous: 'api', selected: 'subscription', reason: 'credits_exhausted' }),
     ev('error', { code: 'rate', message: 'Too many requests', retryable: true, willRetry: true, stage: 'turn' }),
   ]).model;
   assert.deepEqual([model.items.th, model.order], [undefined, []], 'a thinking summary is kept nowhere: the conversation does not show it');
   assert.deepEqual(['diff', 'plan'].filter(key => key in model), [], 'the round’s diff and plan are the agent’s work, which the conversation does not show');
-  assert.deepEqual([model.path.selected, model.path.reason, model.error.willRetry, model.turn.running], ['terminal', 'credits_exhausted', true, true]);
+  assert.deepEqual([model.path.selected, model.path.reason, model.error.willRetry, model.turn.running], ['subscription', 'credits_exhausted', true, true]);
   const ended = applyEvents(model, [ev('turn.completed', { status: 'interrupted', error: null })]).model;
   assert.deepEqual([ended.turn, ended.error], [{ running: false, status: 'interrupted', error: null, end: { reason: null, message: null, durationMs: null, costUsdMicros: null, costEstimated: null, tokens: null } }, model.error]);
   const next = applyEvents(ended, [ev('turn.started', {})]).model;
@@ -607,32 +606,18 @@ test('a gap in the sequence asks for one new snapshot, which covers the missing 
   });
 });
 
-test('a finished session’s view can be closed until another starts, and a session moved to the terminal gives way to it with its reason', async () => {
-  const ev = stream(), second = stream({ runtimeSessionId: 'rs2' }), moved = stream({ terminalId: 't2' });
+test('a finished session’s view can be closed until another starts', async () => {
+  const ev = stream(), second = stream({ runtimeSessionId: 'rs2' });
   const ended = [ev('session.state', { state: 'stopped', reason: 'user' })], next = [second('session.state', { state: 'idle' })];
-  const switched = [moved('session.state', { state: 'running' }), moved('path.changed', { previous: 'api', selected: 'terminal', reason: 'rate_limited' })];
-  let emit = null, answer = { t1: ended, t2: switched };
+  let emit = null, answer = { t1: ended };
   const bridge = { onEvent: listener => { emit = listener; return () => {}; }, snapshot: async id => ({ ok: true, value: { runtimeSessionId: answer[id][0].runtimeSessionId, lastSequence: answer[id].at(-1).sequence, events: answer[id] } }) };
   await withBridge(bridge, async store => {
-    store.ensureNativeSession('t1'); store.ensureNativeSession('t2'); await settle();
+    store.ensureNativeSession('t1'); await settle();
     assert.equal(store.nativeShown(entriesOf(store).get('t1')), true);
     store.dismissNative('t1');
     assert.equal(store.nativeShown(entriesOf(store).get('t1')), false, 'the owner closed the finished view');
     answer = { t1: next }; emit(next[0]); await sleep(400);
     assert.equal(store.nativeShown(entriesOf(store).get('t1')), true, 'a session that starts there shows again');
-    const away = entriesOf(store).get('t2');
-    assert.deepEqual([store.nativeShown(away), store.terminalSwitch(away).reason], [false, 'rate_limited'], 'the terminal’s reading view takes the cell and the reason stays');
-    store.dismissNote('t2');
-    assert.equal(store.terminalSwitch(entriesOf(store).get('t2')), null);
-    store.noteTerminalSwitch('t3', 'no_key');
-    const own = entriesOf(store).get('t3');
-    assert.deepEqual([store.nativeShown(own), store.terminalSwitch(own).reason], [false, 'no_key']);
-    // The terminal the settings chose (main's reason for a terminal-only start) takes the cell and tells nothing; a limit's move still does.
-    for (const reason of ['terminal_selected', 'set_terminal']) {
-      store.noteTerminalSwitch('t4', reason);
-      const chosen = entriesOf(store).get('t4');
-      assert.deepEqual([store.nativeShown(chosen), store.terminalSwitch(chosen)], [false, null], reason);
-    }
   });
 });
 
@@ -856,7 +841,7 @@ test('a message main sent the agent on its own (internal) is no bubble, no pendi
   assert.deepEqual(entries.map(entry => [entry.role, entry.text, !!entry.internal]), [['user', '改按钮', false], ['user', '角色已交回，请查看', true], ['assistant', '已看过', false]],
     'the wake-up stays an entry marked internal, as in a terminal conversation; the queued one is not in it yet');
   const { blocks, conversationTurns } = load('features/reading/useVisibleTail.ts');
-  const drawn = list => conversationTurns(blocks(list, true), 0, undefined, true).map(turn => turn.kind === 'user' ? turn.entry.text : turn.blocks.map(block => block.entry.text));
+  const drawn = list => conversationTurns(blocks(list, true), 0, true).map(turn => turn.kind === 'user' ? turn.entry.text : turn.blocks.map(block => block.entry.text));
   assert.deepEqual(drawn(entries), ['改按钮', ['已看过']], 'no bubble for it');
   assert.deepEqual(pending.prompts, [], 'a queued wake-up is no card of the owner’s');
   assert.deepEqual(sentTexts(entries, pending.prompts), ['改按钮']);
@@ -870,7 +855,7 @@ test('a wake-up after the round ended begins a round of its own: its answer is i
   const model = applyEvents(emptyModel(), [user('c1', '发布了吗'), reply('a1', '还没发布'), user('w1', '[Agentrix] Role run r1 has ended.', { internal: true })]).model;
   assert.equal(turnOpen(nativeEntries(model)), false, 'the working line after it starts a turn of its own');
   const entries = nativeEntries(applyEvents(model, [reply('a2', '通知说的都处理过了')]).model);
-  const turns = conversationTurns(blocks(entries, true), 0, undefined, true);
+  const turns = conversationTurns(blocks(entries, true), 0, true);
   assert.deepEqual(turns.map(turn => turn.kind === 'user' ? turn.entry.text : turn.blocks.map(block => block.entry.text)), ['发布了吗', ['还没发布'], ['通知说的都处理过了']]);
   const result = latestResult(entries, { idle: true, interrupted: false });
   assert.deepEqual([result.anchor, result.asks, result.request, shellRound(entries)], ['a2', [], '', false]);
@@ -997,7 +982,7 @@ function sessionView(events, bridge, base = {}) {
   const VoiceButton = () => null, NativePanel = function NativePanel() {}, NativeToast = function NativeToast() {}, NativeCutOff = function NativeCutOff() {};
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge, room: base.room } }) });
-  const build = list => ({ model: model.applyEvents(model.emptyModel(), list).model, dismissed: null, noteDismissed: false, handoff: null });
+  const build = list => ({ model: model.applyEvents(model.emptyModel(), list).model, dismissed: null, handoff: null });
   const parts = { turnOpen: load('features/reading/result-round.ts').turnOpen,
     AgentMark() {}, PendingPromptEntries() {}, QuoteChip() {}, quoteExcerpt: load('features/reading/message-quote.ts').quoteExcerpt, withQuote: load('features/reading/message-quote.ts').withQuote, ResultActions() {}, ResultChecks() {}, ResultLead() {}, ResultStatus() {}, TimelineStep() {}, UserImages() {}, WorkingLine() {}, pastedPicture: load('features/reading/image-input.ts').pastedPicture, latestResult: load('features/reading/result-round.ts').latestResult, useStickToBottom: () => ({ stuck: true, unseen: 0, toBottom: () => toBottom.push(true), ready: true }) };
   // The message box's helpers are the reading view's real ones, run on the same hooks as the view (the harness is made just below).
@@ -1776,20 +1761,20 @@ test('questions are answered one by one with options, your own words or a secret
 
 // ---- the grid cell ------------------------------------------------------------------------------------------------------------------
 function gridMarkup(terminals, { focused = false, native = [], moved = [], handoffs = [] } = {}) {
-  const marker = (name, props) => React.createElement('div', { className: name, 'data-terminal': props.terminalId ?? props.id, 'data-phase': props.switchState?.phase ?? '', 'data-active': String(props.terminalActive ?? '') });
+  const marker = (name, props) => React.createElement('div', { className: name, 'data-terminal': props.terminalId ?? props.id, 'data-phase': props.switchState?.phase ?? '' });
   const load = makeLoader({
     '../agents/BackgroundPane': { BackgroundPane: () => null }, '../agents/subagent-splits.ts': { closeSplit() {}, splitsOf: () => [], useSplits: () => [] },
-    './LeadStart': { LeadStart: props => marker('start-stub', props) }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: props => marker('pane-stub', props) }, '../reading/ReadingView': { ReadingView: () => null },
-    '../reading/reading-mode': { readingShown: () => false, syncReading() {}, useRawTerminals: () => [] }, '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
+    './LeadStart': { LeadStart: props => marker('start-stub', props) }, './TerminalPane': { TerminalPane: props => marker('pane-stub', props) },
+    '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
     '../native-session/NativeSessionView': { NativeSessionView: props => marker('native-stub', props) }, '../native-session/NativePathNote': { NativePathNote: props => marker('note-stub', props) },
     '../native-session/draft-handoff.ts': { useHandoff: (id, session, state) => { handoffs.push([id, session, state?.phase ?? null]); return {}; } },
     '../native-session/native-store.ts': { useNativeValue: select => select(new Map(native.map(id => [id, { shown: true }]))), nativeShown: entry => !!entry?.shown, ensureNativeSession() {} },
   });
   return renderToStaticMarkup(React.createElement(load('features/terminal/ProjectTerminals.tsx').ProjectTerminals, { project: { id: 'p', name: 'P', kind: 'local', terminals }, focused, fontSize: 13, activeId: null, setActiveId() {}, onExpand() { throw new Error('expanded'); }, onAction: async () => {}, onError() {}, onOpenLink() {} }));
 }
-const terminal = (id, patch = {}) => ({ id, title: id, sessionId: null, status: 'stopped', cliActive: false, readingHistory: null, agentStarting: false, needsInput: null, ...patch });
+const terminal = (id, patch = {}) => ({ id, title: id, sessionId: null, status: 'stopped', cliActive: false, agentStarting: false, needsInput: null, ...patch });
 
-test('a native session takes the card’s cell where a terminal would, with no lead start; the terminal’s own view takes it back with the reason', () => {
+test('a native session takes the card’s cell where a terminal would, with no lead start; a running terminal shows its terminal', () => {
   const small = gridMarkup([terminal('t1')], { native: ['t1'] });
   assert.match(small, /class="native-stub" data-terminal="t1"/); assert.doesNotMatch(small, /start-stub|pane-stub/); assert.match(small, /data-reading="true"/);
   assert.match(gridMarkup([terminal('t1')]), /start-stub/, 'without a session the lead start stays');
@@ -1803,8 +1788,8 @@ test('a native session takes the card’s cell where a terminal would, with no l
 test('the native view writes to no terminal, never expands a project, and reaches the main process only through the bridge file', () => {
   const folder = 'src/features/native-session';
   const files = fs.readdirSync(path.join(src, 'features/native-session')).filter(file => /\.tsx?$/.test(file));
-  const forbidden = ['writeTerminal', 'writeApproval', 'answerTerminal', 'startTerminal', 'closeTerminal',
-    'sendToAgent', 'readClipboard', 'onExpand', 'expandProject', 'console', 'localStorage', 'sessionStorage'];
+  const forbidden = ['writeTerminal', 'startTerminal', 'closeTerminal',
+    'readClipboard', 'onExpand', 'expandProject', 'console', 'localStorage', 'sessionStorage'];
   for (const file of files) assert.deepEqual(identifiers(folder + '/' + file, forbidden), [], file);
   const windowBridge = node => ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
     && node.expression.text === 'window' && node.name.text === 'agentrix';
@@ -1816,24 +1801,24 @@ test('interventions have no planner relay sender or mounted renderer listener', 
   assert.deepEqual(identifiers('src/App.tsx', ['startParentRelay']), []);
 });
 
-test('terminal fallback exposes unsent text for copying without submitting it or claiming delivery', async () => {
+test('a failed switch offers its unsent text for copying without submitting it or claiming delivery', async () => {
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
   const text = 'keep this draft\n保留原文', copied = [], dismissed = [];
   const model = applyEvents(emptyModel(), [
     ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'already sent' } }, { itemId: 'old' }),
     ev('item.upsert', { kind: 'user-message', status: 'interrupted', content: { text, clientMessageId: 'draft', unsent: true } }, { itemId: 'draft' }),
     ev('input.receipt', { clientMessageId: 'draft', status: 'rejected' }),
-    ev('path.changed', { previous: 'api', selected: 'terminal', reason: 'credits_exhausted' }),
   ]).model;
-  const entry = { model, dismissed: null, noteDismissed: false, handoff: null };
+  const entry = { model, dismissed: null, handoff: null }, failed = switchState({ phase: 'rolling-back', reason: '终端没有启动' });
+  let shown = true;
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {},
-    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined), terminalSwitch: load('features/native-session/native-store.ts').terminalSwitch, dismissNote: id => dismissed.push(id),
-      resolveSwitch: load('features/native-session/native-store.ts').resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
-    './native-words': words(), './native-bridge.ts': { copyNativeText: async value => { copied.push(value); return { ok: true }; } }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
+    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined),
+      resolveSwitch: load('features/native-session/native-store.ts').resolveSwitch, useSwitchNoteShown: () => shown, dismissSwitchNote: id => dismissed.push(id) },
+    './native-words': words(), './native-bridge.ts': { copyNativeText: async value => { copied.push(value); return { ok: true }; } },
   });
   try {
-    const nodes = () => elements(harness.render('NativePathNote', { terminalId: 't1' }).result);
+    const nodes = () => elements(harness.render('NativePathNote', { terminalId: 't1', switchState: failed }).result);
     const box = nodes().find(node => node.type === 'textarea');
     assert.equal(box.props.readOnly, true); assert.equal(box.props.value, text);
     assert.equal(nodes().filter(node => node.type === 'textarea').length, 1, 'sent messages are not recovery drafts');
@@ -1842,7 +1827,7 @@ test('terminal fallback exposes unsent text for copying without submitting it or
     assert.deepEqual(copied, [text]); assert.equal(model.receipts.draft, 'rejected', 'copying never changes delivery');
     nodes().find(node => node.type === 'button' && node.props.title === '知道了').props.onClick();
     assert.deepEqual(dismissed, ['t1']);
-    entry.noteDismissed = true; assert.equal(harness.render('NativePathNote', { terminalId: 't1' }).result, null);
+    shown = false; assert.equal(harness.render('NativePathNote', { terminalId: 't1', switchState: failed }).result, null);
   } finally { harness.dispose(); }
 });
 
@@ -1890,21 +1875,6 @@ test('the message box always has a hint: the longest that fits, and the shortest
   } finally { fit.index = 0; }
 });
 
-test('Codex falling back to the terminal leaves its reason where the native view stood, in words; the owner’s own choice of the terminal gives no reason to tell', async () => {
-  const cases = [['codex_cli_required', '已改用终端 · 未找到 Codex 命令行，无法使用原生模式'], ['unsupported_codex_version', '已改用终端 · 这个 Codex 版本不支持原生模式'], ['some_new_code', '已改用终端'], [null, '已改用终端']];
-  for (const [reason, words] of cases) {
-    const ev = stream({ provider: 'codex', transport: 'codex-app-server' }), events = [ev('path.changed', { previous: null, selected: 'terminal', reason })];
-    let html = '', shown = null;
-    await withBridge({ onEvent: () => () => {}, snapshot: async () => ({ ok: true, value: { runtimeSessionId: 'rs1', lastSequence: 1, events } }) }, async store => {
-      store.ensureNativeSession('t1'); await settle();
-      shown = store.nativeShown(entriesOf(store).get('t1'));
-      html = renderToStaticMarkup(React.createElement(load('features/native-session/NativePathNote.tsx').NativePathNote, { terminalId: 't1' }));
-    });
-    assert.equal(shown, false, 'the terminal’s own view takes the cell');
-    assert.ok(html.includes(`<span>${words}</span>`), String(reason)); assert.doesNotMatch(html, /暂时不可用|some_new_code/, 'a reason nobody gave is not made up, and a code is not shown');
-  }
-});
-
 // ---- the API usage card -------------------------------------------------------------------------------------------------------------
 const words = () => load('features/native-session/native-words.ts');
 const usageOf = (patch = {}) => ({
@@ -1920,7 +1890,7 @@ const quietTerminal = { id: 't1', agent: 'claude', cliActive: false, sessionId: 
 async function usageHtml(bridge, terminal = quietTerminal, projectId = 'p1') {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { agentrix: bridge ? { nativeSession: bridge } : {} } });
-  const harness = hookHarness('src/features/agents/ApiUsage.tsx', { './i18n': { t: fill }, './native-store.ts': { useUsageRevision: () => 0 }, './native-words': words(), './Metric': load('features/agents/Metric.tsx'), './ResetQuota': { ResetQuota: () => null }, './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './activity-pane.css': {} });
+  const harness = hookHarness('src/features/agents/ApiUsage.tsx', { './i18n': { t: fill }, './native-store.ts': { useUsageRevision: () => 0 }, './native-words': words(), './Metric': load('features/agents/Metric.tsx'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './activity-pane.css': {} });
   try {
     harness.render('ApiUsage', { terminal, projectId }); await sleep(30);
     return renderToStaticMarkup(harness.render('ApiUsage', { terminal, projectId }).result);
@@ -1941,7 +1911,7 @@ test('a quota change reported for one project makes only that project’s usage 
   const bridge = { onEvent: () => () => {}, snapshot: async () => ({ ok: true, value: null }), usage: async id => { reads.push(id); return { ok: true, value: usageOf() }; }, onUsageChanged: listener => { bridge.changed = listener; return () => {}; } }, reads = [];
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge } }) });
   const mount = projectId => {
-    const harness = hookHarness('src/features/agents/ApiUsage.tsx', { './i18n': { t: fill }, './native-store.ts': { useUsageRevision: id => read(() => store.useUsageRevision(id)) }, './native-words': words(), './Metric': load('features/agents/Metric.tsx'), './ResetQuota': { ResetQuota: () => null }, './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './activity-pane.css': {} });
+    const harness = hookHarness('src/features/agents/ApiUsage.tsx', { './i18n': { t: fill }, './native-store.ts': { useUsageRevision: id => read(() => store.useUsageRevision(id)) }, './native-words': words(), './Metric': load('features/agents/Metric.tsx'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './activity-pane.css': {} });
     harness.render('ApiUsage', { terminal: quietTerminal, projectId }); return harness;
   };
   try {
@@ -1962,7 +1932,7 @@ test('a burst of quota changes is read at most once a second and never moves the
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window'), store = load('features/native-session/native-store.ts'), reads = [];
   const bridge = { onEvent: () => () => {}, snapshot: async () => ({ ok: true, value: null }), usage: async () => { reads.push(Date.now()); return { ok: true, value: usageOf() }; }, onUsageChanged: listener => { bridge.changed = listener; return () => {}; } };
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge } }) });
-  const harness = hookHarness('src/features/agents/ApiUsage.tsx', { './i18n': { t: fill }, './native-store.ts': { useUsageRevision: id => read(() => store.useUsageRevision(id)) }, './native-words': words(), './Metric': load('features/agents/Metric.tsx'), './ResetQuota': { ResetQuota: () => null }, './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './activity-pane.css': {} });
+  const harness = hookHarness('src/features/agents/ApiUsage.tsx', { './i18n': { t: fill }, './native-store.ts': { useUsageRevision: id => read(() => store.useUsageRevision(id)) }, './native-words': words(), './Metric': load('features/agents/Metric.tsx'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './activity-pane.css': {} });
   const render = () => harness.render('ApiUsage', { terminal: quietTerminal, projectId: 'a' });
   try {
     store.ensureNativeSession('t1'); await settle(); render();
@@ -2053,13 +2023,13 @@ test('the usage block distinguishes no API records from records with unknown or 
 
 test('the allowance of each agent follows its connection: the current session’s agent shows its windows and no round, windows come from main with the session’s own as fallback', async () => {
   const future = Date.now() + 3600_000, tokens = { input: 496000, cached: 476000, output: 5100 };
-  const current = (agent, extra = {}) => ({ id: 't1', agent, cliActive: true, sessionId: 's1', agentStartedAt: 1, agentUsage: { provider: null, limits: [], context: { used: 170000, window: 1000000 }, round: tokens, total: null, ...extra } });
+  const current = (agent, extra = {}) => ({ id: 't1', agent, cliActive: true, sessionId: null, agentStartedAt: 1, agentUsage: { provider: null, limits: [], context: { used: 170000, window: 1000000 }, round: tokens, total: null, ...extra } });
   const usage = usageOf(), sub = { kind: 'subscription', source: null, observedAt: 1 };
   usage.agents.claude = { ...usage.agents.claude, connection: sub, limits: null };
   // The session's agent without windows from main falls back to what its own records gave; the other agent has neither context nor round.
   const fallback = await usageHtml({ usage: async () => ({ ok: true, value: usage }) }, current('claude', { limits: [{ minutes: 300, percent: 20, resetsAt: future }, { minutes: 10080, percent: 26, resetsAt: future }], limitsAt: Date.now(), limitsFrom: 'Claude Code' }));
   const claude = usageSection(fallback, 'Claude'), codex = usageSection(fallback, 'Codex');
-  const order = ['<dt>通道</dt><dd><span>终端模式</span>', '5 小时额度', '每周额度'].map(text => claude.indexOf(text));
+  const order = ['<dt>通道</dt><dd><span>原生模式</span>', '5 小时额度', '每周额度'].map(text => claude.indexOf(text));
   assert.ok(order.every((position, i) => position >= 0 && (!i || position > order[i - 1])), 'the channel, then the two windows');
   assert.doesNotMatch(claude, /本轮|本次对话/, 'no round or conversation row');
   assert.doesNotMatch(claude, /额度来自|本次对话的总量/, 'no line says where the numbers come from or that the total is in earlier records');
@@ -2084,7 +2054,7 @@ test('the allowance of each agent follows its connection: the current session’
   assert.equal(words().nextPathWord, undefined, 'the route of the next session is not drawn any more, so its words are gone');
 });
 
-test('Claude’s channel says how it runs: 终端模式 or 原生模式 for the session in view, else for its next session; no agent has a connection row', async () => {
+test('Claude’s channel says it runs natively, or that a session in view still holding an older terminal needs restoring; no agent has a connection row', async () => {
   assert.equal(words().connectionWord, undefined, 'the connection words are gone with their row');
   const c = kind => ({ kind, source: 'terminal: Claude Code login', observedAt: 1 });
   const channel = async (next, terminal) => {
@@ -2094,10 +2064,9 @@ test('Claude’s channel says how it runs: 终端模式 or 原生模式 for the 
     assert.doesNotMatch(html, NO_CONNECTION);
     return /<dt>通道<\/dt><dd><span>([^<]+)<\/span>/.exec(usageSection(html, 'Claude'))?.[1] ?? null;
   };
-  const session = nativeMode => ({ id: 't1', agent: 'claude', cliActive: true, sessionId: 's1', nativeMode, agentUsage: { limits: [] } });
-  assert.equal(await channel('api', session(undefined)), '终端模式', 'the session in view runs in the terminal, whatever the next one would do');
-  assert.equal(await channel('terminal', session('claude-sdk')), '原生模式');
-  assert.equal(await channel('terminal'), '终端模式', 'no Claude session: how the next one starts');
+  const session = sessionId => ({ id: 't1', agent: 'claude', cliActive: true, sessionId, nativeMode: sessionId ? undefined : 'claude-sdk', agentUsage: { limits: [] } });
+  assert.equal(await channel('api', session('s1')), '需用原生模式恢复', 'a session in view from an older version still holds a terminal');
+  assert.equal(await channel('api', session(null)), '原生模式');
   assert.equal(await channel('api'), '原生模式');
   assert.equal(await channel(null), null, 'nobody said: no channel row');
 });
@@ -2124,8 +2093,8 @@ test('a connection test reads as four lines, each with a tone and a next step fo
   assert.deepEqual(lines.map(line => [line.id, line.tone, line.label, line.text, line.hint]), [
     ['key', 'ok', '密钥', '有效 · 182 ms', null], ['models', 'ok', '可用模型', 'claude-opus-5-5、a、b、c、d 等 7 个', null],
     ['cli', 'ok', 'Claude Code', '版本 2.1.317（满足 ≥ 2.1.317）', null], ['path', 'ok', '新会话将使用', 'API', null]]);
-  const bad = connectionLines({ ...good, key: { status: 'invalid', detail: 'The key was refused.', latencyMs: 40 }, models: null, cli: { status: 'too_old', version: '2.0.0', required }, path: 'terminal', reason: 'no_key' });
-  assert.deepEqual(bad.map(line => [line.id, line.tone, line.text]), [['key', 'bad', '无效'], ['models', 'warn', '未知'], ['cli', 'bad', '版本 2.0.0 过低（需要 ≥ 2.1.317）'], ['path', 'ok', '终端（订阅） · 还没有保存 API key']]);
+  const bad = connectionLines({ ...good, key: { status: 'invalid', detail: 'The key was refused.', latencyMs: 40 }, models: null, cli: { status: 'too_old', version: '2.0.0', required }, path: 'api', reason: 'no_key' });
+  assert.deepEqual(bad.map(line => [line.id, line.tone, line.text]), [['key', 'bad', '无效'], ['models', 'warn', '未知'], ['cli', 'bad', '版本 2.0.0 过低（需要 ≥ 2.1.317）'], ['path', 'ok', 'API · 还没有保存 API key']]);
   assert.match(bad[0].hint, /检查密钥/); assert.equal(bad[0].title, 'The key was refused.'); assert.equal(bad[2].hint, '请升级 Claude Code。');
   const hint = (status, detail = null) => connectionLines({ ...good, key: { status, detail, latencyMs: null } })[0];
   assert.deepEqual(['missing', 'forbidden', 'rate_limited', 'unreachable', 'error'].map(status => [hint(status).tone, hint(status).hint !== null]), [['bad', true], ['bad', true], ['warn', true], ['bad', true], ['bad', true]]);
@@ -2178,17 +2147,17 @@ test('a connection test reads as four lines, each with a tone and a next step fo
   assert.equal(okLine({ via: 'path', fileShown: 'x', split: { terminal: { version: null, via: 'path', fileShown: 'y' } } }).blocks, undefined, 'a split without the notice is not announced');
   assert.deepEqual(okLine({ notice: 'cli_split_versions', split: { terminal: { version: null, via: 'npm', fileShown: 'y' } } }).blocks.map(block => [block.label, block.text, block.file]),
     [['终端', '版本未知 · 来自 npm 全局安装', 'y'], ['原生', '版本 2.1.322', null]]);
-  assert.equal(connectionLines({ ...good, cli: { status: 'missing', version: null, required, reason: 'failed' }, path: 'terminal', reason: 'native_cli_unverified' })[3].text,
-    '终端（订阅） · Claude Code 检查没有通过，无法通过 API 运行');
+  assert.equal(connectionLines({ ...good, cli: { status: 'missing', version: null, required, reason: 'failed' }, path: 'api', reason: 'native_cli_unverified' })[3].text,
+    'API · Claude Code 检查没有通过，无法通过 API 运行');
   // The billing line says why and what to check; the path line only the consequence, so the card says the reason once.
   const why = { text: 'Claude Code 的托管策略配置了 apiKeyHelper。（{detail}）', values: { detail: 'tokenSource=apiKeyHelper' } };
   const billed = connectionLines({ ...good, billing: { status: 'mismatch', source: 'ANTHROPIC_API_KEY', reported: { apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'apiKeyHelper' }, detail: why },
-    path: 'terminal', reason: 'billing_identity_mismatch' });
+    path: 'api', reason: 'billing_identity_mismatch' });
   assert.deepEqual([billed[3].tone, billed[3].text, billed[3].hint], ['bad', 'apiKeyHelper', 'Claude Code 的托管策略配置了 apiKeyHelper。（tokenSource=apiKeyHelper）']);
-  assert.equal(billed[4].text, '终端（订阅） · Claude Code 没有使用这个密钥');
+  assert.equal(billed[4].text, 'API · Claude Code 没有使用这个密钥');
   assert.equal(JSON.stringify(billed).split('托管策略').length, 2, 'the reason appears once');
-  const unread = connectionLines({ ...good, billing: { status: 'unknown', source: null, detail: { text: '没有找到能用的 Claude Code，无法确认计费来源。', values: {} } }, path: 'terminal', reason: 'billing_unconfirmed' });
-  assert.deepEqual([unread[3].text, unread[3].hint, unread[4].text], ['未知', '没有找到能用的 Claude Code，无法确认计费来源。', '终端（订阅） · 无法确认 Claude Code 的计费来源']);
+  const unread = connectionLines({ ...good, billing: { status: 'unknown', source: null, detail: { text: '没有找到能用的 Claude Code，无法确认计费来源。', values: {} } }, path: 'api', reason: 'billing_unconfirmed' });
+  assert.deepEqual([unread[3].text, unread[3].hint, unread[4].text], ['未知', '没有找到能用的 Claude Code，无法确认计费来源。', 'API · 无法确认 Claude Code 的计费来源']);
   assert.doesNotMatch(JSON.stringify([lines, bad, odd]), /sk-ant/);
 });
 
@@ -2196,7 +2165,7 @@ test('in English the sentences main writes for a console balance and a billing m
   const words = load('features/native-session/native-words.ts'), i18n = load('shared/i18n.ts'), zh = /[一-鿿]/;
   const credits ='控制台余额不足，请到 Claude Console 的 Billing 充值。';
   const mismatch = 'Claude API 计费身份不符（apiKeySource=missing）。', managed = 'Claude Code 没有使用 API 密钥，可能在用 claude.ai 登录或云服务商的凭据。请检查 Claude Code 的登录方式和环境变量。（apiKeySource=none）';
-  const test = patch => ({ checkedAt: 1, key: { status: 'ok', detail: null, latencyMs: 1 }, models: ['m'], cli: { status: 'ok', version: '2.1.317', required: '2.1.317' }, path: 'terminal', reason: null, ...patch });
+  const test = patch => ({ checkedAt: 1, key: { status: 'ok', detail: null, latencyMs: 1 }, models: ['m'], cli: { status: 'ok', version: '2.1.317', required: '2.1.317' }, path: 'api', reason: null, ...patch });
   i18n.applyLanguage('en');
   try {
     assert.deepEqual([credits, mismatch, managed].map(words.reasonWords), [
@@ -2204,7 +2173,7 @@ test('in English the sentences main writes for a console balance and a billing m
       'Claude Code uses no API key; it may be using a claude.ai login or a cloud provider\'s credentials. Check how Claude Code signs in and its environment variables. (apiKeySource=none)']);
     const failed = words.switchNote({ phase: 'stable', outcome: 'failed', current: 'api', reason: credits });
     assert.doesNotMatch(failed, zh, 'a failed switch tells the balance in English');
-    const balance = words.connectionLines(test({ key: { status: 'error', detail: credits, latencyMs: null }, path: 'terminal', reason: credits }));
+    const balance = words.connectionLines(test({ key: { status: 'error', detail: credits, latencyMs: null }, path: 'api', reason: credits }));
     assert.doesNotMatch(JSON.stringify(balance), zh, 'the balance line, its hint, its tooltip and the path line are English');
     const billed = words.connectionLines(test({ billing: { status: 'mismatch', source: 'none', reported: { apiKeySource: 'none' }, detail: { text: 'Claude API 计费身份不符（{detail}）。', values: { detail: 'apiKeySource=none' } } }, path: null, reason: 'billing_identity_mismatch' }));
     assert.equal(billed[3].hint, 'Claude API billing identity mismatch (apiKeySource=none). The current settings allow no new session.');
@@ -2216,14 +2185,14 @@ test('when main gives no usage (a read that failed or has not come back, a proje
   const session = { id: 't1', agent: 'claude', cliActive: true, sessionId: null, agentStartedAt: 1, agentUsage: { provider: null, limits: [{ minutes: 300, percent: 20, resetsAt: future }], limitsAt: Date.now(), limitsFrom: 'Claude Code', context: { used: 170000, window: 1000000 }, round, total: null } };
   for (const bridge of [{ usage: async () => ({ ok: false, error: 'native sessions are local only' }) }, { usage: async () => new Promise(() => {}) }, null]) {
     const html = await usageHtml(bridge, session), claude = usageSection(html, 'Claude'), codex = usageSection(html, 'Codex');
-    assert.match(claude, /<dt>通道<\/dt><dd><span>终端模式<\/span>/); assert.match(claude, /5 小时额度/); assert.doesNotMatch(claude, /本轮|本次对话/, 'its channel and bar are the session’s own, with no round row');
+    assert.match(claude, /<dt>通道<\/dt><dd><span>原生模式<\/span>/); assert.match(claude, /5 小时额度/); assert.doesNotMatch(claude, /本轮|本次对话/, 'its channel and bar are the session’s own, with no round row');
     assert.doesNotMatch(claude + codex, /上下文长度|<dt>连接<\/dt>/); assert.doesNotMatch(codex, />本轮</); assert.match(codex, /<dt>额度<\/dt><dd><span>未知<\/span>/);
     assert.equal((html.match(/role="alert"/g) ?? []).length, bridge?.usage.toString().includes('local only') ? 1 : 0, 'an error is one line, not the whole block');
   }
   assert.match(await usageHtml({ usage: async () => ({ ok: false, error: 'locked' }) }), /role="alert">无法读取额度：locked/, 'a failed read says so');
   assert.equal(await usageHtml(null), '', 'a window without the bridge and without a session shows no card');
   const unanswered = await usageHtml(null, { ...session, agentUsage: null });
-  assert.match(unanswered, /<dt>通道<\/dt><dd><span>终端模式<\/span>/, 'a session that has not answered yet still names its channel');
+  assert.match(unanswered, /<dt>通道<\/dt><dd><span>原生模式<\/span>/, 'a session that has not answered yet still names its channel');
   assert.doesNotMatch(unanswered, /上下文长度|第一次回复后显示/);
 });
 
@@ -2239,15 +2208,15 @@ test('a failed read says so, a window without the bridge shows no card, and limi
 });
 
 // ---- the run-mode switch (r12) -------------------------------------------------------------------------------------------------------
-const switchState = (patch = {}) => ({ changeId: 3, current: 'api', target: 'terminal', phase: 'waiting-turn', background: { count: null, known: false }, requestId: null, reason: null, ...patch });
+const switchState = (patch = {}) => ({ changeId: 3, current: 'api', target: 'native', phase: 'waiting-turn', background: { count: null, known: false }, requestId: null, reason: null, ...patch });
 
 test('switch words: the header says where a change goes and when, a failure says the session stayed, and an unknown background count is never a number', () => {
   const words = load('features/native-session/native-words.ts'), line = patch => words.switchLine(switchState(patch));
-  assert.equal(line(), '本轮结束后切到 终端');
+  assert.equal(line(), '本轮结束后切到 原生模式');
   assert.equal(line({ target: 'native' }), '本轮结束后切到 原生模式'); assert.equal(line({ target: 'api' }), '本轮结束后切到 API');
   assert.equal(line({ reason: '输入框里有未发送的文字' }), '输入框里有未发送的文字', 'a reason from main is the line');
-  assert.equal(line({ phase: 'waiting-background' }), '等后台任务结束后再切到 终端');
-  assert.deepEqual(['preparing', 'switching'].map(phase => line({ phase })), ['正在切到 终端', '正在切到 终端']);
+  assert.equal(line({ phase: 'waiting-background' }), '等后台任务结束后再切到 原生模式');
+  assert.deepEqual(['preparing', 'switching'].map(phase => line({ phase })), ['正在切到 原生模式', '正在切到 原生模式']);
   assert.deepEqual(['stable', 'awaiting-choice', 'rolling-back'].map(phase => line({ phase })), [null, null, null], 'nothing under way, the question has its card and a failure its note');
   assert.equal(words.switchLine(null), null);
   const failure = patch => words.switchNote(switchState({ phase: 'rolling-back', ...patch }));
@@ -2331,7 +2300,7 @@ test('the question card shows only while main asks, says what a switch ends, and
     for (const state of [null, switchState(), asking({ requestId: null }), asking({ phase: 'waiting-background', requestId: null }), asking({ phase: 'stable' })]) assert.deepEqual(view.question(state), [], JSON.stringify(state));
     const nodes = view.question(asking());
     assert.equal(nodes.find(node => node.type === 'section').props.className, 'reading-choice native-request native-switch-question', 'the request card’s look');
-    assert.equal(nodes.find(node => node.type === 'strong').props.children, '现在切到 终端？'); assert.equal(nodes.find(node => node.props?.className === 'native-switch-text').props.children, '切换会结束 2 个后台任务。');
+    assert.equal(nodes.find(node => node.type === 'strong').props.children, '现在切到 原生模式？'); assert.equal(nodes.find(node => node.props?.className === 'native-switch-text').props.children, '切换会结束 2 个后台任务。');
     assert.deepEqual(nodes.filter(node => node.type === 'button').map(node => node.props.children), ['等它们结束', '现在切换']);
     assert.equal(answers.length, 0, 'it waits for the owner’s click');
     view.button(asking(), '等它们结束').props.onClick(); await settle();
@@ -2495,9 +2464,9 @@ test('the draft keeps its text when individual, count and combined picture limit
 });
 
 test('R5 a preparing snapshot cannot give the outgoing draft back to its source; only the committed surface takes it once', () => {
-  const state = switchState({ current: 'terminal', target: 'api', phase: 'preparing' });
+  const state = switchState({ current: 'native', target: 'api', phase: 'preparing' });
   const draft = { version: 1, text: 'survive the fast switch', images: [], undelivered: [] };
-  const hook = handoffHook({ answer: async () => ({ ok: true, value: {} }) }, { state, surface: 'terminal', incoming: draft, incomingChange: state.changeId });
+  const hook = handoffHook({ answer: async () => ({ ok: true, value: {} }) }, { state, surface: 'native', incoming: draft, incomingChange: state.changeId });
   try {
     assert.equal(hook.render().incoming, null); assert.equal(hook.render().take(), null); assert.equal(hook.taken.length, 0);
     hook.set({ state: { ...state, current: 'api', phase: 'stable' } });
@@ -2604,30 +2573,28 @@ test('the draft that arrives is read from the entry and handed over by take', ()
   } finally { hook.done(); }
 });
 
-test('a failed switch is told in the path note whichever transport the card is on, until the owner closes it; the move-to-terminal note is still the terminal’s only', () => {
+test('a failed switch is told in the path note until the owner closes it; a switch under way is not', () => {
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream(), store = load('features/native-session/native-store.ts');
-  const model = applyEvents(emptyModel(), [ev('session.state', { state: 'idle' }), ev('path.changed', { previous: 'api', selected: 'terminal', reason: 'credits_exhausted' })]).model;
-  const entry = { model, dismissed: null, noteDismissed: false, handoff: null }, dismissed = []; let shown = true;
+  const model = applyEvents(emptyModel(), [ev('session.state', { state: 'idle' })]).model;
+  const entry = { model, dismissed: null, handoff: null }, dismissed = []; let shown = true;
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(), './native-bridge.ts': { copyNativeText: async () => ({ ok: true }) }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
-    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined), terminalSwitch: store.terminalSwitch, dismissNote: () => dismissed.push('path'), resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => shown, dismissSwitchNote: (id, state) => dismissed.push([id, state.changeId]) },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(), './native-bridge.ts': { copyNativeText: async () => ({ ok: true }) },
+    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined), resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => shown, dismissSwitchNote: (id, state) => dismissed.push([id, state.changeId]) },
   });
   const note = props => harness.render('NativePathNote', { terminalId: 't1', ...props }).result;
   const text = props => { const result = note(props); return result && elements(result).find(node => node.type === 'span')?.props.children; };
   try {
     const failed = switchState({ phase: 'rolling-back', reason: '终端没有启动' });
-    assert.equal(text({ terminalActive: false, switchState: failed }), '没有切换成功，仍使用 API · 终端没有启动', 'a native card has no terminal move to tell, but a failure it does');
-    assert.equal(text({ terminalActive: false }), null, 'a native card says nothing about the terminal move'); assert.match(text({ terminalActive: true }), /已改用终端/);
-    assert.match(text({ terminalActive: true, switchState: failed }), /没有切换成功/, 'the failure of the change in hand comes first');
+    assert.equal(text({ switchState: failed }), '没有切换成功，仍使用 API · 终端没有启动');
+    assert.equal(text({}), null, 'no switch, nothing to say');
     elements(note({ switchState: failed })).find(node => node.props?.title === '知道了').props.onClick();
     assert.deepEqual(dismissed, [['t1', 3]], 'closing it is for that change');
-    shown = false; assert.match(text({ terminalActive: true, switchState: failed }), /已改用终端/, 'closed: the older note is not hidden by it');
-    assert.equal(text({ terminalActive: false, switchState: failed }), null);
-    assert.equal(text({ terminalActive: false, switchState: switchState({ phase: 'preparing' }) }), null, 'a switch under way is not a failure');
+    shown = false; assert.equal(text({ switchState: failed }), null);
+    shown = true; assert.equal(text({ switchState: switchState({ phase: 'preparing' }) }), null, 'a switch under way is not a failure');
   } finally { harness.dispose(); }
 });
 
-test('every card holds its draft handoff, whatever it shows: the raw terminal, the reading view and the native view alike, so a switch never waits for a view that is not there', () => {
+test('every card holds its draft handoff, whatever it shows: the owner’s terminal, the lead start and the native view alike, so a switch never waits for a view that is not there', () => {
   const handoffs = [], state = switchState({ phase: 'preparing' });
   gridMarkup([terminal('t1', { sessionId: 's1', cliActive: true, switchState: state, nativeRuntimeSessionId: 'rs1' }), terminal('t2'), terminal('t3', { switchState: state })], { focused: true, native: ['t3'], handoffs });
   assert.deepEqual(handoffs.sort(), [['t1', 'rs1', 'preparing'], ['t2', null, null], ['t3', null, 'preparing']], 'one per card, with its own switch state');
@@ -2636,35 +2603,14 @@ test('every card holds its draft handoff, whatever it shows: the raw terminal, t
   assert.equal(calls('src/features/native-session/NativeSessionView.tsx').length, 0);
 });
 
-test('the grid hands each card’s switch state to the note over it and to the native view, on both transports', () => {
+test('the grid hands each card’s switch state to the note over it and to the native view', () => {
   const state = switchState({ phase: 'preparing' });
   const term = gridMarkup([terminal('t1', { sessionId: 's1', cliActive: true, switchState: state })]);
-  assert.match(term, /class="note-stub" data-terminal="t1" data-phase="preparing" data-active="true"/);
+  assert.match(term, /class="note-stub" data-terminal="t1" data-phase="preparing"/);
   const native = gridMarkup([terminal('t1', { switchState: state })], { native: ['t1'] });
   assert.match(native, /class="native-stub" data-terminal="t1" data-phase="preparing"/, 'the native view draws its own line in its header');
-  assert.match(native, /class="note-stub" data-terminal="t1" data-phase="preparing" data-active="false"/, 'the failure note reaches a native card too');
+  assert.match(native, /class="note-stub" data-terminal="t1" data-phase="preparing"/, 'the failure note reaches a native card too');
   assert.match(gridMarkup([terminal('t1', { sessionId: 's1' })]), /data-phase=""/, 'no switch, no state');
-});
-
-test('over a terminal card the path note carries the switch line and the question, in one frame with the other notes; over a native card it leaves them to the view', () => {
-  const store = load('features/native-session/native-store.ts'), SwitchLine = () => null, SwitchQuestion = () => null;
-  const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(), './native-bridge.ts': { copyNativeText: async () => ({ ok: true }) },
-    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, terminalSwitch: store.terminalSwitch, dismissNote() {}, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
-    './SwitchNotice': { asksChoice: state => state?.phase === 'awaiting-choice' && !!state.requestId, SwitchLine, SwitchQuestion },
-  });
-  const frame = props => harness.render('NativePathNote', { terminalId: 't1', ...props }).result;
-  const parts = result => elements(result).filter(node => node.type === SwitchLine || node.type === SwitchQuestion).map(node => [node.type === SwitchLine ? 'line' : 'question', node.props.sessionId ?? null, node.props.state.phase]);
-  try {
-    assert.equal(frame({ terminalActive: true, switchState: switchState({ phase: 'stable' }) }), null, 'a settled change has nothing to say');
-    assert.equal(frame({ terminalActive: true }), null);
-    const waiting = frame({ terminalActive: true, switchState: switchState({ phase: 'waiting-turn' }), sessionId: 'rs9' });
-    assert.equal(waiting.props.className, 'native-path-note'); assert.deepEqual(parts(waiting), [['line', null, 'waiting-turn'], ['question', 'rs9', 'waiting-turn']]);
-    const question = frame({ terminalActive: true, switchState: asking() });
-    assert.ok(question, 'the question alone is enough to show the frame'); assert.deepEqual(parts(question).map(part => part[0]), ['question']);
-    assert.equal(frame({ terminalActive: false, switchState: asking() }), null, 'a native card’s view draws the question itself');
-    assert.equal(frame({ terminalActive: false, switchState: switchState({ phase: 'switching' }) }), null);
-  } finally { harness.dispose(); }
 });
 
 test('a switch to another CLI that went as chosen shows no note (the room draws its switch line); a warning main gave is told, with no button to open the old conversation', () => {
@@ -2672,8 +2618,8 @@ test('a switch to another CLI that went as chosen shows no note (the room draws 
   const bridge = { openPrevious(...args) { calls.push(args); return Promise.resolve({ ok: true, value: 'history-pane' }); } };
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(),
-    './native-bridge.ts': { nativeBridge: () => bridge }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
-    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, terminalSwitch: store.terminalSwitch, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true },
+    './native-bridge.ts': { nativeBridge: () => bridge },
+    './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true },
   });
   const state = switchState({ phase: 'stable', outcome: 'switched', fromAgent: 'codex', toAgent: 'agy', previousSession: { agent: 'codex', providerSessionId: 'original' } });
   const nodes = (patch = {}) => elements(harness.render('NativePathNote', { terminalId: 't1', switchState: { ...state, ...patch } }).result);
@@ -2699,60 +2645,6 @@ test('the switch parts write to no terminal, never expand a project and keep no 
   const sends = sourceNodes(dir + 'draft-handoff.ts', node => ts.isCallExpression(node)
     && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'send');
   assert.equal(sends.length, 0, 'a draft is handed to main and never sent by the handoff');
-});
-
-// ---- the reading view's side of the draft handoff -------------------------------------------------------------------------------------
-const { popupHarness } = require('./reading-popup-coverage.test.cjs');
-const { DIALOG_SETTLE } = require('../src/features/reading/reading-ready.ts');
-
-function handoffProps() {
-  return { locked: false, incoming: null, offers: [], taken: 0, offer(draft) { this.offers.push(draft); }, take() { const draft = this.incoming; this.incoming = null; this.taken++; return draft; } };
-}
-
-test('the reading view offers its words and the messages still waiting to be written, and nothing else; the box shuts only when the handoff says so', t => {
-  const h = popupHarness(t, 'codex'), handoff = handoffProps();
-  h.props.handoff = handoff; h.render();
-  assert.deepEqual(handoff.offers.at(-1), { text: '', images: [], undelivered: [] });
-  h.edit('half a thought');
-  assert.deepEqual(handoff.offers.at(-1), { text: 'half a thought', images: [], undelivered: [] });
-  // A dialog is waiting, so a sent message waits in the outbox for the input to come back.
-  h.view.rows = ['Settings', 'Esc to close']; h.render(); h.tick(DIALOG_SETTLE);
-  h.keys('Enter');
-  const waiting = handoff.offers.at(-1);
-  assert.equal(waiting.text, ''); assert.deepEqual(waiting.undelivered.map(message => message.text), ['half a thought']); assert.match(waiting.undelivered[0].clientMessageId, /^waiting-\d+$/);
-  const box = () => elements(h.tree()).find(element => element.type === 'textarea').props;
-  assert.equal(box().disabled, false, 'until the handoff is accepted the input is untouched');
-  handoff.locked = true; h.render();
-  assert.equal(box().disabled, true); assert.equal(box().placeholder, '正在切换运行方式，稍后继续');
-  assert.deepEqual(h.writes, []); assert.deepEqual(h.pastes, []);
-});
-
-test('a draft that comes with the new session goes into the empty box, beside typed words otherwise; its messages wait as unsent for the owner’s click, and nothing is written to the terminal', t => {
-  const h = popupHarness(t, 'codex'), handoff = handoffProps(), box = () => elements(h.tree()).find(element => element.type === 'textarea').props;
-  const unsent = () => elements(h.tree()).filter(element => element.type === 'li').map(element => element.props.children[0].props.children);
-  const retrieve = () => elements(h.tree()).find(element => element.type === 'button' && element.props.children === '取回');
-  h.props.handoff = handoff; h.render();
-  handoff.incoming = { version: 2, text: 'carried words', images: ['data:image/png;base64,AAAA'], undelivered: [{ clientMessageId: 'u1', text: 'never delivered' }] };
-  h.render(); h.render();
-  assert.equal(box().value, 'carried words'); assert.equal(handoff.taken, 1, 'taken once');
-  assert.deepEqual(unsent(), ['never delivered'], 'an undelivered message is shown as unsent and is not sent');
-  assert.deepEqual(handoff.offers.at(-1).undelivered.map(message => message.text), ['never delivered'], 'and a second switch offers it again: it is still not delivered');
-  assert.deepEqual(elements(h.tree()).find(element => element.props?.images)?.props.images, ['data:image/png;base64,AAAA'], 'the picture is shown, to be pasted again');
-  assert.equal(retrieve().props.disabled, true, 'the box holds words: the message does not replace them');
-  h.edit(''); retrieve().props.onClick(); h.render();
-  assert.equal(box().value, 'never delivered'); assert.deepEqual(unsent(), []);
-  h.edit('typing now'); handoff.incoming = { version: 3, text: 'second draft', images: [], undelivered: [] }; h.render(); h.render();
-  assert.equal(box().value, 'typing now'); assert.deepEqual(unsent(), ['second draft'], 'the arriving words wait beside what is being typed');
-  assert.deepEqual(h.writes, []); assert.deepEqual(h.pastes, [], 'handing a draft over writes nothing and sends nothing');
-});
-
-test('a draft waits while the box cannot take it', t => {
-  const h = popupHarness(t, 'codex'), handoff = handoffProps();
-  h.props.handoff = handoff; handoff.locked = true; handoff.incoming = { version: 1, text: 'later', images: [], undelivered: [] };
-  h.render(); h.render();
-  assert.equal(handoff.taken, 0, 'a shut box does not take it'); assert.equal(handoff.incoming.text, 'later');
-  handoff.locked = false; h.render(); h.render();
-  assert.equal(handoff.taken, 1);
 });
 
 // ---- the structured end of a turn, the provider's notice, command phrases ------------------------------------------------------------
@@ -2964,12 +2856,12 @@ test('the billing link opens the console page through the project and shows a re
 
 test('a switch that worked with a warning, one restored and one stopped tell their reason in the path note; only a failed one says it did not switch', () => {
   const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream(), store = load('features/native-session/native-store.ts');
-  const entry = { model: applyEvents(emptyModel(), [ev('session.state', { state: 'idle' })]).model, dismissed: null, noteDismissed: false, handoff: null };
+  const entry = { model: applyEvents(emptyModel(), [ev('session.state', { state: 'idle' })]).model, dismissed: null, handoff: null };
   const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(), './native-bridge.ts': { copyNativeText: async () => ({ ok: true }) }, './SwitchNotice': load('features/native-session/SwitchNotice.tsx'),
-    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined), terminalSwitch: store.terminalSwitch, dismissNote() {}, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
+    './native-store.ts': { useNativeEntries: () => new Map([['t1', entry]]), useNativeEntry: id => (id === 't1' ? entry : undefined), resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true, dismissSwitchNote() {} },
   });
-  const text = patch => { const result = harness.render('NativePathNote', { terminalId: 't1', terminalActive: false, switchState: switchState({ phase: 'stable', ...patch }) }).result; return result && elements(result).find(node => node.type === 'span')?.props.children; };
+  const text = patch => { const result = harness.render('NativePathNote', { terminalId: 't1', switchState: switchState({ phase: 'stable', ...patch }) }).result; return result && elements(result).find(node => node.type === 'span')?.props.children; };
   try {
     assert.equal(text({ outcome: 'failed', reason: '终端没有启动' }), '没有切换成功，仍使用 API · 终端没有启动');
     assert.equal(text({ outcome: 'switched', reason: '旧进程没有正常退出' }), '旧进程没有正常退出'); assert.equal(text({ outcome: 'restored', reason: '已恢复到原来的会话' }), '已恢复到原来的会话');
@@ -3159,7 +3051,7 @@ test('the sentence that ends a session is told above the box once: not again in 
     assert.deepEqual(elements(view.tree()).filter(node => node.props?.className === 'native-ended').flatMap(node => elements(node).filter(child => child.type === 'span').map(child => child.props.children)), [words], 'it is told with the way to a new conversation');
     assert.equal(alertOf(other)?.[0], '另一句话', 'a different sentence is still told');
     const { nativeTells } = load('features/native-session/native-store.ts'), { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
-    const entry = { model: applyEvents(emptyModel(), failedWith(ev)).model, dismissed: null, noteDismissed: false, handoff: null };
+    const entry = { model: applyEvents(emptyModel(), failedWith(ev)).model, dismissed: null, handoff: null };
     assert.deepEqual([nativeTells(entry, words), nativeTells(entry, '另一句话'), nativeTells(undefined, words), nativeTells({ ...entry, dismissed: 'rs1' }, words)], [true, false, false, false], 'a bar elsewhere leaves out what the view tells, and says anything else');
   } finally { view.done(); other.done(); }
 });

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Terminal } from '@xterm/xterm';
-import { registerReadingTerminal } from './terminal-popup';
-import type { ScreenAgent } from '../cli-screens/index.ts';
 import { fitTerminal } from './terminal-fit';
 import type { TerminalPacket } from '../../shared/types';
 import { createTerminalLinkProvider } from './terminal-links';
@@ -10,7 +8,6 @@ import { styleTerminal } from './terminal-styling';
 import { terminalOptions, terminalTheme } from './terminal-theme';
 import { gpuRenderer, setTerminalWeight, terminalRenderer, useTerminalRenderer } from './terminal-renderer';
 import { terminalFontFamily } from './terminal-font';
-import { receiveScreenPaste, registerScreen, setScreenAgent, writeScreen } from './terminal-screen';
 import '@xterm/xterm/css/xterm.css';
 import { t } from '../../shared/i18n';
 import { commandShortcut, isMac, isWindows } from '../../shared/platform';
@@ -18,31 +15,21 @@ import { commandShortcut, isMac, isWindows } from '../../shared/platform';
 // The terminal text weight chosen in Settings, which App writes on the document; 400 when none is chosen.
 const chosenWeight = () => Number(document.documentElement.dataset.terminalWeight) || Number(terminalOptions.fontWeight);
 
-export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agent, agentStartedAt, installedVersion, fontSize,
-  onError, focused, onOpenLink, remote = false }: {
-  id: string; sessionId: string | null; agent?: ScreenAgent | null; agentActive?: boolean; agentStartedAt?: number | null; installedVersion?: string | null;
-  fontSize: number; focused: boolean; onError: (message: string) => void;
+export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpenLink, remote = false }: {
+  id: string; sessionId: string | null; fontSize: number; focused: boolean; onError: (message: string) => void;
   onOpenLink: (id: string, target: string) => void;
   remote?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; selection: string } | null>(null);
-  const [clipboardNotice, setClipboardNotice] = useState(false);
-  const clipboardNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const gpu = useRef<ReturnType<typeof gpuRenderer> | null>(null);
   const renderer = useTerminalRenderer();
   const menuRef = useRef<HTMLDivElement>(null);
   const report = useRef(onError);
   report.current = onError;
-  const currentAgent = useRef(agent); currentAgent.current = agent;
-  const activeAgent = useRef(agentActive); activeAgent.current = agentActive;
   const openLink = useRef(onOpenLink);
   openLink.current = onOpenLink;
-  // Read-only: the screen registry learns which agent runs here.
-  useEffect(() => { setScreenAgent(id, agent, { active: agentActive, startedAt: agentStartedAt, installedVersion }); },
-    [id, agent, agentActive, agentStartedAt, installedVersion]);
-  useEffect(() => () => { setScreenAgent(id, null); }, [id]);
   const copy = async (text: string) => { const result = await window.agentrix.copy(text); if (!result.ok) report.current(result.error); };
   const paste = async () => {
     const terminal = term.current;
@@ -109,36 +96,12 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
       theme: terminalTheme(),
     });
     terminal.open(host.current);
-    setClipboardNotice(false);
     setTerminalWeight(terminal, chosenWeight());
     gpu.current = gpuRenderer(terminal); gpu.current.set(terminalRenderer() === 'gpu');
     // node-pty uses its bundled modern ConPTY, including on Windows 10.
     // 21376 is xterm's capability threshold for VT wrapping and reflow.
     if (!remote && isWindows) terminal.options.windowsPty = { backend: 'conpty', buildNumber: 21376 };
     const links = terminal.registerLinkProvider(createTerminalLinkProvider(terminal, activateLink, hoverLink, leaveLink));
-    let clipboardGesture = -Infinity;
-    const rememberGesture = (event: Event) => { if (event.isTrusted) clipboardGesture = performance.now(); };
-    const clipboardWrites = terminal.parser.registerOscHandler(52, data => {
-      const separator = data.indexOf(';'), payload = data.slice(separator + 1);
-      if (remote || !currentAgent.current || !activeAgent.current || separator < 0 || !payload || payload === '?'
-        || payload.length > 4 * Math.ceil(64 * 1024 / 3) || performance.now() - clipboardGesture > 3000) return true;
-      try {
-        const bytes = Uint8Array.from(atob(payload), character => character.charCodeAt(0));
-        if (bytes.length > 64 * 1024) return true;
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        clipboardGesture = -Infinity;
-        void window.agentrix.copy(text).then(result => {
-          if (disposed) return;
-          if (!result.ok) { report.current(result.error); return; }
-          setClipboardNotice(true);
-          clearTimeout(clipboardNoticeTimer.current);
-          clipboardNoticeTimer.current = setTimeout(() => setClipboardNotice(false), 3000);
-        }, error => { if (!disposed) report.current(String(error)); });
-      } catch { /* Ignore invalid clipboard payloads. */ }
-      return true;
-    });
-    terminal.element?.addEventListener('pointerdown', rememberGesture, true);
-    terminal.element?.addEventListener('keydown', rememberGesture, true);
     const styling = styleTerminal(terminal);
     const fontObserver = new MutationObserver(records => {
       if (records.some(record => record.attributeName === 'data-terminal-weight')) setTerminalWeight(terminal, chosenWeight());
@@ -149,13 +112,10 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
     });
     fontObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-terminal-weight', 'data-terminal-font-family'] });
     term.current = terminal;
-    const unregister = registerScreen(id, terminal, sessionId);
-    const unregisterPopup = registerReadingTerminal(id, sessionId, terminal);
     const contextMenu = (event: MouseEvent) => {
       event.preventDefault();
       setMenu({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 180)), selection: terminal.getSelection() });
     };
-    // xterm moves into the reading popup; its menu must follow its DOM rather than React's original host.
     terminal.element?.addEventListener('contextmenu', contextMenu);
     let disposed = false;
     let ready = false;
@@ -164,7 +124,7 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
     const apply = (packet: TerminalPacket) => {
       if (packet.sessionId !== sessionId || packet.seq <= lastSeq) return;
       lastSeq = packet.seq;
-      writeScreen(id, packet.data, packet.approval);
+      terminal.write(packet.data);
     };
     const unsubscribe = window.agentrix.onTerminalData(packet => {
       if (packet.id !== id || packet.sessionId !== sessionId || disposed) return;
@@ -176,7 +136,7 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
       if (disposed) return;
       if (!result.ok) { queued = []; unsubscribe(); report.current(result.error); return; }
       if (result.value.sessionId === sessionId) {
-        writeScreen(id, result.value.data, result.value.approval);
+        terminal.write(result.value.data);
         lastSeq = result.value.seq;
       }
       ready = true;
@@ -184,14 +144,12 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
       queued = [];
     }).catch(error => { if (!disposed) { queued = []; unsubscribe(); report.current(String(error)); } });
     const input = terminal.onData(data => window.agentrix.writeTerminal(id, data));
-    // Messages from the reading view and dictation. Where the program would take a pasted line break as Enter, the
+    // Dictation. Where the program would take a pasted line break as Enter, the
     // main process names the key that starts a new line instead, and the text is typed with it.
     const offPaste = window.agentrix.onTerminalPaste(packet => {
       if (disposed || packet.id !== id || packet.sessionId !== sessionId) return;
-      receiveScreenPaste(id, sessionId, packet.text, () => disposed ? null : currentAgent.current, () => {
-        if (packet.lineBreak) terminal.input(packet.text.replace(/\r\n?|\n/g, packet.lineBreak), true);
-        else terminal.paste(packet.text);
-      });
+      if (packet.lineBreak) terminal.input(packet.text.replace(/\r\n?|\n/g, packet.lineBreak), true);
+      else terminal.paste(packet.text);
     });
     const selection = terminal.onSelectionChange(() => { if (host.current) host.current.dataset.hasSelection = String(terminal.hasSelection()); });
     const resized = terminal.onResize(({ cols, rows }) => window.agentrix.resizeTerminal(id, cols, rows));
@@ -254,14 +212,11 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
     const frame = requestAnimationFrame(resize);
     return () => {
       disposed = true; queued = [];
-      clearTimeout(clipboardNoticeTimer.current);
-      unsubscribe(); offPaste(); input.dispose(); selection.dispose(); resized.dispose(); links.dispose(); clipboardWrites.dispose(); styling.dispose();
+      unsubscribe(); offPaste(); input.dispose(); selection.dispose(); resized.dispose(); links.dispose(); styling.dispose();
       fontObserver.disconnect(); observer.disconnect(); motion?.disconnect(); cancelAnimationFrame(frame); clearTimeout(settle);
       terminal.textarea?.removeEventListener('focus', focusIn); terminal.textarea?.removeEventListener('blur', focusOut); focusOut();
       terminal.element?.removeEventListener('contextmenu', contextMenu);
-      terminal.element?.removeEventListener('pointerdown', rememberGesture, true);
-      terminal.element?.removeEventListener('keydown', rememberGesture, true); unregisterPopup();
-      gpu.current?.dispose(); gpu.current = null; unregister();
+      gpu.current?.dispose(); gpu.current = null;
       terminal.dispose(); term.current = null;
     };
   }, [id, sessionId]);
@@ -288,7 +243,6 @@ export function TerminalPane({ id, sessionId, agent = null, agentActive = !!agen
   }, [focused, sessionId]);
   const action = (callback: () => void) => { callback(); setMenu(null); term.current?.focus(); };
   return <><div className="terminal-host" ref={host} aria-label={t('项目终端')} />
-    {clipboardNotice && createPortal(<div className="notice-toast" role="status">{t('终端已将文字复制到剪贴板')}</div>, document.body)}
     {menu && createPortal(<div ref={menuRef} className="dropdown terminal-context-menu" role="menu" aria-label={t('终端操作')} style={{ left: menu.x, top: menu.y }}>
     <button role="menuitem" disabled={!menu.selection} onClick={() => action(() => { void copy(menu.selection); })}>{t('复制')}<span>{commandShortcut('C')}</span></button>
     <button role="menuitem" onClick={() => action(copyAll)}>{t('复制全部终端文字')}</button>

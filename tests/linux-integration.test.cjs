@@ -13,7 +13,6 @@ const { READING_NOTE: NOTE } = require('../electron/features/agents/reading-note
 const { findShell, linuxShell, shellEnvironment, bashArguments, withoutAppImage } = require('../electron/zsh-terminal.cjs');
 const { linuxFileClipboard, readFileList, parseFileList } = require('../electron/file-clipboard.cjs');
 const { shellEvent } = require('../integration/agent-event.cjs');
-const { terminalHooks } = require('../electron/features/terminal-events/hook-channel.cjs');
 
 const integrationDir = path.resolve(__dirname, '../integration');
 const helper = path.join(integrationDir, 'agent-event.cjs');
@@ -65,15 +64,6 @@ test('terminals started from an AppImage leave out its folders and variables', (
   assert.deepEqual(withoutAppImage(env), { HOME: '/home/u', PATH: '/home/u/.local/bin:/usr/bin', XDG_DATA_DIRS: '/usr/share/gnome:/usr/share/', GSETTINGS_SCHEMA_DIR: '/opt/s' });
   assert.equal(withoutAppImage({ PATH: '/tmp/.mount_ab/bin', APPDIR: '/tmp/.mount_ab' }).PATH, '/tmp/.mount_ab/bin', 'only inside an AppImage');
   assert.equal(withoutAppImage({ APPIMAGE: 'a', APPDIR: '/tmp/.mount_ab', PATH: '/tmp/.mount_abc/bin' }).PATH, '/tmp/.mount_abc/bin', 'a neighbouring folder stays');
-});
-
-test('a Bash report becomes the event zsh sends', () => {
-  assert.deepEqual(shellEvent(['shell-prompt', '7', '0', 'codex', 'true', 'false', '/h/.codex', '/p/中文 项目'], 'p', 'k'),
-    { v: 1, projectId: 'p', sessionKey: 'k', type: 'shell-prompt', sequence: 7, exitCode: 0, agent: 'codex', codexAvailable: true, claudeAvailable: false, codexHome: '/h/.codex', cwd: '/p/中文 项目' });
-  assert.equal(shellEvent(['agent-exited', '8', '130', 'claude', 'false', 'true', '', '/'], 'p', 'k').exitCode, 130);
-  assert.equal(shellEvent(['agent-exited', '8', 'x', 'other', 'yes', 'no', '', '/'], 'p', 'k').agent, 'codex');
-  assert.equal(shellEvent(['turn-complete', '1'], 'p', 'k'), null, 'only shell reports');
-  assert.equal(shellEvent(['shell-prompt', '-1'], 'p', 'k'), null);
 });
 
 test('the Linux file clipboard writes the formats file managers read and reads theirs back', async () => {

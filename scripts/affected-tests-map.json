@@ -27,7 +27,6 @@
     "tests/ci-preflight.test.cjs",
     "tests/ci-select-build.test.cjs",
     "tests/ci-workflow.test.cjs",
-    "tests/claude-hook-url.test.cjs",
     "tests/cli-branch-guard.test.cjs",
     "tests/clipboard-writes.test.cjs",
     "tests/collab-metrics.test.cjs",
@@ -59,7 +58,6 @@
     "tests/motion-bounds.test.cjs",
     "tests/native-approval-probe.test.cjs",
     "tests/native-titlebar-style.test.cjs",
-    "tests/notify.test.cjs",
     "tests/oversized-record.test.cjs",
     "tests/project-files.test.cjs",
     "tests/project-git.test.cjs",
@@ -73,7 +71,6 @@
     "tests/readme.test.cjs",
     "tests/reason-words.test.cjs",
     "tests/release-notes.test.cjs",
-    "tests/review-grade.test.cjs",
     "tests/select.test.cjs",
     "tests/self-format-guard.test.cjs",
     "tests/session-files.test.cjs",
@@ -95,7 +92,7 @@
     "tests/voice-motion.test.cjs",
     "tests/voice-runtime.test.cjs",
     "tests/voice.test.cjs",
-    "tests/waiting-card.test.cjs",
+    "tests/watch-folder-windows.test.cjs",
     "tests/workspace-ipc-updates.test.cjs"
   ],
   "tests": {
@@ -110,10 +107,6 @@
     ],
     "tests/room-mentions.test.cjs": [
       "src/features/agents/agent-sidebar/BOUNDARY.md"
-    ],
-    "tests/folder-trust.test.cjs": [
-      "src/features/terminal/BOUNDARY.md",
-      "src/features/reading/BOUNDARY.md"
     ],
     "tests/lead-start.test.cjs": [
       "src/features/terminal/BOUNDARY.md",
@@ -214,12 +207,7 @@
       "electron/features/claude-sdk/BOUNDARY.md",
       "electron/features/codex-app-server/BOUNDARY.md"
     ],
-    "tests/codex-scope-wrappers.test.cjs": [
-      "electron/features/codex-app-server/BOUNDARY.md"
-    ],
-    "tests/cross-cli-answer-role.test.cjs": [
-      "electron/features/native-session/BOUNDARY.md",
-      "electron/features/agents/lead-runs/BOUNDARY.md",
+    "tests/powershell-find-program.test.cjs": [
       "integration/BOUNDARY.md"
     ],
     "tests/codex-credits-availability.test.cjs": [
@@ -244,10 +232,6 @@
     "tests/lead-switch-handoff.test.cjs": [
       "electron/app/BOUNDARY.md",
       "electron/features/memory/BOUNDARY.md"
-    ],
-    "tests/lead-sync-cross-cli.test.cjs": [
-      "src/features/terminal/BOUNDARY.md",
-      "src/features/agents/routing/BOUNDARY.md"
     ],
     "tests/main-model-lead-move.test.cjs": [
       "src/features/agents/agent-tab/BOUNDARY.md",
@@ -320,15 +304,9 @@
       "electron/features/routing/BOUNDARY.md",
       "electron/features/native-session/BOUNDARY.md"
     ],
-    "tests/seats-dialog-cross-cli.test.cjs": [
-      "src/features/agents/routing/BOUNDARY.md"
-    ],
     "tests/remote_worker_test.py": [
       "electron/features/ssh/BOUNDARY.md",
       "integration/BOUNDARY.md"
-    ],
-    "tests/remote_claude_test.py": [
-      "electron/features/ssh/BOUNDARY.md"
     ],
     "tests/windows-integration.test.cjs": [
       "electron/features/terminal/BOUNDARY.md"
@@ -339,24 +317,12 @@
     "tests/files-preview.test.cjs": [
       "electron/features/files/BOUNDARY.md"
     ],
-    "tests/reading-ready.test.cjs": [
-      "src/features/reading/BOUNDARY.md"
-    ],
     "tests/role-steps.test.cjs": [
       "src/features/reading/BOUNDARY.md",
       "src/features/native-session/BOUNDARY.md"
     ],
     "tests/native-cli-resolution.test.cjs": [
       "src/features/native-session/BOUNDARY.md"
-    ],
-    "tests/sign-in-screen.test.cjs": [
-      "electron/features/agents/BOUNDARY.md"
-    ],
-    "tests/agent-screen.test.cjs": [
-      "electron/features/agents/BOUNDARY.md"
-    ],
-    "tests/agent-question.test.cjs": [
-      "electron/features/agents/BOUNDARY.md"
     ],
     "tests/role-rules.test.cjs": [
       "electron/features/routing/BOUNDARY.md"
@@ -388,6 +354,12 @@
       "electron/app/BOUNDARY.md",
       "electron/features/terminal-events/BOUNDARY.md",
       "integration/BOUNDARY.md"
+    ],
+    "tests/launch-folder.test.cjs": [
+      "electron/app/BOUNDARY.md"
+    ],
+    "tests/watch-folder.test.cjs": [
+      "electron/BOUNDARY.md"
     ]
   },
   "helpers": {
@@ -397,24 +369,11 @@
     "src/features/agents/StuckDialog.tsx": [
       "src/features/agents/agent-sidebar/BOUNDARY.md"
     ],
-    "integration/claude-hook.ps1": [
-      "electron/features/terminal-events/BOUNDARY.md",
-      "integration/BOUNDARY.md"
-    ],
     "tests/helpers/claude-files.cjs": [
       "electron/features/claude-runtime/BOUNDARY.md"
     ]
   },
   "gui": {
-    "session": {
-      "file": "scripts/session-smoke.mjs",
-      "shard": "interaction",
-      "modules": [
-        "electron/features/terminal/BOUNDARY.md",
-        "electron/features/ssh/BOUNDARY.md",
-        "electron/features/native-session/BOUNDARY.md"
-      ]
-    },
     "focus-motion": {
       "file": "scripts/focus-motion-smoke.mjs",
       "shard": "interaction",
@@ -475,22 +434,6 @@
         "electron/features/terminal/BOUNDARY.md"
       ]
     },
-    "restore-slow": {
-      "file": "scripts/restore-slow-smoke.mjs",
-      "shard": "terminals",
-      "modules": [
-        "electron/features/terminal/BOUNDARY.md",
-        "electron/features/native-session/BOUNDARY.md"
-      ]
-    },
-    "completion": {
-      "file": "scripts/completion-smoke.mjs",
-      "shard": "terminals",
-      "modules": [
-        "electron/BOUNDARY.md",
-        "electron/features/terminal-events/BOUNDARY.md"
-      ]
-    },
     "gpu-terminal": {
       "file": "scripts/gpu-terminal-smoke.mjs",
       "shard": "terminals",
@@ -535,22 +478,6 @@
       "modules": [
         "src/features/terminal/BOUNDARY.md",
         "src/features/reading/BOUNDARY.md"
-      ]
-    },
-    "composer": {
-      "file": "scripts/composer-smoke.mjs",
-      "shard": "reading",
-      "modules": [
-        "src/features/reading/BOUNDARY.md"
-      ]
-    },
-    "reading": {
-      "file": "scripts/reading-smoke.mjs",
-      "shard": "reading",
-      "modules": [
-        "src/features/reading/BOUNDARY.md",
-        "electron/features/terminal/BOUNDARY.md",
-        "electron/features/terminal-events/BOUNDARY.md"
       ]
     },
     "native-question": {
@@ -599,15 +526,6 @@
         "integration/BOUNDARY.md",
         "src/features/native-session/BOUNDARY.md"
       ]
-    },
-    "reading-hierarchy": {
-      "file": "scripts/reading-hierarchy-smoke.mjs",
-      "shard": "reading",
-      "modules": [
-        "src/features/reading/BOUNDARY.md",
-        "src/features/agents/BOUNDARY.md",
-        "electron/features/agents/BOUNDARY.md"
-      ]
     }
   },
   "dynamicLoads": {
@@ -619,7 +537,7 @@
       "reason": "Reads and reconciles local role receipts through the dispatch helper in the installed integration directory."
     },
     "src/features/agents/SeatsHost.tsx": {
-      "digest": "a0e617d9465b5ecabd38890e66834ccf28bd6d8153ed957521f9d1f370bccf4f",
+      "digest": "f5cc21b00541974120737c97538e692ac7505cefe0726c867dc7f610f13ebca6",
       "targets": [
         "src/features/agents/SeatsDialog.tsx"
       ],
@@ -647,7 +565,7 @@
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "c8db80138a87be484318a438d6dc16df8f0db0d3ad574dad8304323bb7fe9895"
+      "digest": "222ad6477d8d21a041ba4ffd9c490f9daa7759303a897753fca298e806d1bb2d"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
@@ -663,13 +581,6 @@
       ],
       "reason": "Antigravity ACP loads on demand when the app probes models or starts a role.",
       "digest": "8ef3e6573c6fa6f4b93c46e387bb76c23945a29163893ffed08551769115f65c"
-    },
-    "electron/features/terminal-events/shell-events.cjs": {
-      "targets": [
-        "electron/features/agents/agent-command.cjs"
-      ],
-      "reason": "The shell event handler loads the Codex argument mapper when admitting a native launch.",
-      "digest": "326c5ec82b1b5aa6b4109ab953e9f028bdfb4c269bd81875a7d49dc350534109"
     },
     "electron/features/agents/agent-command.cjs": {
       "targets": [
@@ -688,7 +599,7 @@
     "electron/events.cjs": {
       "targets": [],
       "reason": "Socket address helper loads only Node path and os builtins.",
-      "digest": "4af7b480a0627897640088fd67f35ca7de02ffe694dc4996784d1012bbf8197d"
+      "digest": "d2ecb9a463fd55b521033953afa201fde17f4553194849a7c9948bd43d6ddb66"
     },
     "electron/features/lab/process.cjs": {
       "targets": [
@@ -708,7 +619,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "243ab3c1f8cc2d8b80c81b24b0f342a82788397a7b2814a2906f72b694b6b14e",
+      "digest": "ee45cf483513a89681ff69d79039fc516a6c8dc31989a649fa3d2c6fb9715071",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -720,19 +631,14 @@
       "reason": "Loads the external Sherpa wrapper and seeds it with the native engine chosen by the voice runtime."
     },
     "integration/agent-event.cjs": {
-      "digest": "4e71c198afdb26736a89b3235ed2fd9e0988f17d0e34b48fadb7c2b3f3665fe8",
+      "digest": "6f3989525fa2ea784110be0b0b15498db2a8e88dde398b72257393f5ebc7a860",
       "targets": [
-        "electron/features/routing/agent-seat.cjs",
-        "electron/features/agents/call-seat.cjs",
-        "electron/features/agents/dispatch-events.cjs",
-        "electron/features/agents/start-failure.cjs",
-        "electron/features/cli-adapters/workers.cjs",
-        "electron/features/cli-adapters/manifests/worker.cjs"
+        "electron/features/agents/dispatch-events.cjs"
       ],
-      "reason": "The packaged runtime root is electron. The carried manifest defines the supported shell event providers."
+      "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "a2c5ea3b89fff01f9cff2e5181af2087f7db35bb53a2606eee73e30aa5ec1db4",
+      "digest": "1fbd60eed718c1d1fdfec488dec4a6fe595618da5e6b7cae5b0316afcec50f47",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -788,7 +694,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "97693b050ab850a659aa344fd6c216f56d3bd3372041a2815304ee72afe73874",
+      "digest": "3a077a207aa5c9dc57dc61d81e3a8ec4f3db910126e532fd819a6b01926caff6",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
@@ -811,7 +717,7 @@
       "reason": "The Lab loads the configured source or packaged dispatch helper to get its runtime bundle and render delegated events."
     },
     "integration/shims/intercept.cjs": {
-      "digest": "cbfa71338ff016b05af9a7d803102c3ed3736e333751f3a4aad38074a1228355",
+      "digest": "f8141fad0dfa284034b5162d51ee62a7a4dbf0174d26428701c9b4161851d5ef",
       "targets": [
         "integration/dispatch.cjs",
         "electron/features/agents/call-seat.cjs",
@@ -820,13 +726,6 @@
         "electron/features/cli-adapters/terminal.cjs"
       ],
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
-    },
-    "electron/features/worker-terminals/worker-terminals.cjs": {
-      "digest": "e1d9437a50b03d1b34961ba2f88ac71aede2dc816ef77ae051ad4c0968ea85ff",
-      "targets": [
-        "integration/shims/intercept.cjs"
-      ],
-      "reason": "A worker terminal applies the installed intercept module the parent terminal's bootstrap names (withShims at depth 1)."
     },
     "integration/role-tools.cjs": {
       "digest": "170c9799c00c475d34cdb7080b331e6c7823204f3320f0132ecebb7815fe9bed",

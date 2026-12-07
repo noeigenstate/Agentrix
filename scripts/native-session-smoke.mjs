@@ -22,7 +22,6 @@ const { isolatedEnvironment } = require('./native-approval-probe.cjs');
 const { createSmokeStages, closeSmokeApplication, offlineStorage } = require('../tests/fixtures/claude-sdk-smoke.cjs');
 const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
 const packaged = process.argv.includes('--packaged');
-const coldStart = process.argv.includes('--cold-start');
 
 export function codexPanelEvents(projectId, terminalId) {
   let sequence = 0;
@@ -155,7 +154,6 @@ async function runtimeSmoke(output, stages) {
     const searchPath = process.platform === 'linux' ? [bin, '/usr/bin', '/bin'].join(path.delimiter) : bin;
     const env = { ...isolatedEnvironment(runtime), ...displayEnvironment(), PATH: searchPath, AGENTRIX_DATA_DIR: profile,
       AGENTRIX_FAKE_NODE: await fs.realpath(process.execPath), AGENTRIX_FAKE_CLI: cli, AGENTRIX_FAKE_OUTPUT: runtime };
-    if (coldStart) env.PSModuleAnalysisCachePath = path.join(runtime, 'cold-module-cache');
     delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
     if (process.platform === 'win32') delete env.Path;
     for (const name of ['claude', 'codex']) {
@@ -186,14 +184,8 @@ async function runtimeSmoke(output, stages) {
         process.env.NODE_PATH = modules; process.getBuiltinModule('module').Module._initPaths();
       }, process.env.NODE_PATH);
     });
-    if (coldStart) {
-      assert.equal(process.platform, 'win32', '--cold-start measures Windows PowerShell');
-      const { installColdPowerShell } = require('../tests/fixtures/powershell-cold.cjs');
-      await stage('prepare owned cold PowerShell load', () => app.evaluate(installColdPowerShell,
-        { node: env.AGENTRIX_FAKE_NODE, cache: env.PSModuleAnalysisCachePath }), 20000);
-    }
     const recovered = await stage('read recovered settings', () => page.evaluate(() => window.agentrix.nativeSession.getSettings()));
-    assert.equal(recovered.value.claudePath, 'api-then-terminal');
+    assert.equal(recovered.value.codexAutoReset, false);
     assert.ok((await fs.readdir(path.join(profile, 'native-session'))).some(name => name.includes('.corrupt')));
     checks.push('corrupt usage is quarantined without blocking the real main window');
     // Always use the isolated fake backend, including macOS where a real Keychain prompt can block main IPC.
@@ -201,7 +193,6 @@ async function runtimeSmoke(output, stages) {
     const fakeKey = 'sk-ant-api03-packaged-offline-only-not-a-real-key';
     await stage('save isolated fake key and settings', async () => {
       assert.equal((await page.evaluate(key => window.agentrix.nativeSession.keySave(key), fakeKey)).ok, true);
-      assert.equal((await page.evaluate(() => window.agentrix.nativeSession.setSettings({ claudePath: 'api-only' }))).ok, true);
     });
     // The stub replaces the channel main gives the connection test (Electron net); a unit test keeps the two in step.
     await stage('stub model-list HTTP in this isolated application', () => installModelListStub(app));
@@ -220,13 +211,7 @@ async function runtimeSmoke(output, stages) {
       await app.evaluate(() => { delete process.env.AGENTRIX_FAKE_TOKEN_SOURCE; });
       assert.equal((await testConnection()).value.billing.status, 'ok');
       assert.equal((await page.evaluate(id => window.agentrix.nativeSession.usage(id), projectId)).value.agents.claude.next.path, 'api', 'successful identity probe clears this project immediately');
-      await app.evaluate(() => { process.env.AGENTRIX_FAKE_TOKEN_SOURCE = 'apiKeyHelper'; });
-      await page.evaluate(() => window.agentrix.nativeSession.setSettings({ claudePath: 'api-then-terminal' }));
-      const fallback = await testConnection();
-      assert.equal(fallback.value.path, 'terminal');
-      assert.equal((await page.evaluate(id => window.agentrix.nativeSession.usage(id), projectId)).value.agents.claude.next.path, 'terminal');
-      await app.evaluate(() => { delete process.env.AGENTRIX_FAKE_TOKEN_SOURCE; process.env.AGENTRIX_FAKE_INIT_FAILURE = '1'; });
-      await page.evaluate(() => window.agentrix.nativeSession.setSettings({ claudePath: 'api-only' }));
+      await app.evaluate(() => { process.env.AGENTRIX_FAKE_INIT_FAILURE = '1'; });
       const refused = await testConnection();
       assert.equal(refused.value.billing.status, 'unknown'); assert.equal(refused.value.path, null);
       assert.equal(refused.value.reason, 'billing_unconfirmed');
@@ -300,88 +285,6 @@ async function runtimeSmoke(output, stages) {
           assert.equal(afterResume.events.findLast(event => event.providerSessionId)?.providerSessionId, completed.value.events.findLast(event => event.providerSessionId)?.providerSessionId, 'resume keeps the exact provider thread');
         }
       }
-      if (agent === 'claude') {
-        const before = await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId);
-        const provider = before.value.events.findLast(event => event.providerSessionId)?.providerSessionId;
-        for (const [mode, expected] of [['terminal-only', 'terminal'], ['api-only', 'api']]) {
-          const switchTimeout = coldStart ? 90000 : 30000;
-          await stage(`switch actual main to ${expected}`, async () => {
-            stages.observe('switchRequest', { expected, operation: 'settings' });
-            assert.equal((await page.evaluate(mode => window.agentrix.nativeSession.setSettings({ claudePath: mode }), mode)).ok, true);
-            let observed;
-            await waitFor(async () => {
-              stages.observe('switchRequest', { expected, operation: 'snapshot' });
-              const snapshot = await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId);
-              const value = snapshot.value, state = value?.switchState;
-              const diagnostic = JSON.stringify({ ok: snapshot.ok, error: snapshot.error, state: value?.state, switchState: state });
-              stages.observe('switch', JSON.parse(diagnostic));
-              assert.equal(snapshot.ok, true, diagnostic);
-              if (diagnostic !== observed) { observed = diagnostic; console.log(`[native-smoke] switch observation ${diagnostic}`); }
-              if (state?.phase === 'stable' && state.outcome === 'failed') {
-                const host = (await page.evaluate(() => window.agentrix.getState())).value.projects
-                  .flatMap(project => project.terminals).find(terminal => terminal.id === terminalId);
-                const terminal = await page.evaluate(id => window.agentrix.attachTerminal(id), terminalId);
-                throw new Error(`switch failed: ${JSON.stringify({ state, host, terminal })}`);
-              }
-              if (state?.phase === 'stable' && state.current === expected) {
-                id = value.runtimeSessionId;
-                if (coldStart && expected === 'terminal') {
-                  const cold = await app.evaluate(() => process.__agxColdPowerShellClose());
-                  stages.observe('coldStartup', cold);
-                  assert.ok(cold.startupMs > 15000, `cold startup must cross the old product deadline: ${cold.startupMs}ms`);
-                  checks.push(`cold PowerShell resumed after ${cold.startupMs}ms without abandoning the API source`);
-                }
-                return true;
-              }
-              if (['awaiting-choice', 'waiting-background'].includes(state?.phase)) {
-                stages.observe('switchRequest', { expected, operation: 'choice' });
-                await page.evaluate(p => window.agentrix.nativeSession.answer(p.terminalId, p.runtime, p.state.requestId,
-                  { switch: { changeId: p.state.changeId, requestId: p.state.requestId, action: 'now' } }), { terminalId, runtime: value.runtimeSessionId, state });
-              } else if (state?.phase === 'preparing') {
-                stages.observe('switchRequest', { expected, operation: 'handoff' });
-                const receipt = await page.evaluate(p => window.agentrix.nativeSession.answer(p.terminalId, p.runtime, `handoff-${p.state.changeId}`,
-                  { handoff: { changeId: p.state.changeId, draft: { version: p.version, text: '', images: [], undelivered: [] } } }),
-                { terminalId, runtime: value.runtimeSessionId, state, version: (value.handoff?.draft.version || 0) + 1 });
-                stages.observe('handoff', receipt);
-              }
-              return false;
-            }, `actual main switched to ${expected}`, switchTimeout - 5000);
-          }, switchTimeout * timeoutScale);
-        }
-        const after = await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId);
-        assert.equal(after.value.events.findLast(event => event.providerSessionId)?.providerSessionId, provider);
-        assert.equal(after.value.events.some(event => event.type === 'turn.started' && !event.replay), false);
-        checks.push('actual main SDK to PTY terminal to SDK, authenticated SessionStart, InputGate, activation and persisted history without a new turn');
-        await stage('G1 failed PTY switch retains a usable API host without retry on send', async () => {
-          const launches = async () => (await fs.readFile(path.join(runtime, 'claude-wire.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
-            .filter(row => row.spawn && !row.args.some(arg => arg === '--input-format' || arg.startsWith('--input-format='))).length;
-          const previousLaunches = await launches();
-          await fs.writeFile(path.join(runtime, 'exit-terminal'), 'owned offline failure');
-          await page.evaluate(() => window.agentrix.nativeSession.setSettings({ claudePath: 'terminal-only' }));
-          await waitFor(async () => {
-            const value = (await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId)).value;
-            if (value?.switchState?.phase === 'preparing') await page.evaluate(p => window.agentrix.nativeSession.answer(p.terminalId, p.runtimeSessionId, `handoff-${p.changeId}`,
-              { handoff: { changeId: p.changeId, draft: { version: 1, text: '', images: [], undelivered: [] } } }), { terminalId, runtimeSessionId: value.runtimeSessionId, changeId: value.switchState.changeId });
-            return value?.switchState?.phase === 'stable' && value.switchState.outcome === 'failed';
-          }, 'failed terminal switched back to API', 20000);
-          const kept = (await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId)).value;
-          id = kept.runtimeSessionId; assert.equal(kept.switchState.current, 'api');
-          assert.match(kept.switchState.cause, /^terminal_(start_failed|agent_exited)$/, 'the failure names what stopped it beside the general sentence');
-          const messageId = randomUUID();
-          const receipt = await page.evaluate(p => window.agentrix.nativeSession.send(p.terminalId, p.id, p.messageId, 'AFTER_FAILED_SWITCH'), { terminalId, id, messageId });
-          assert.equal(receipt.ok, true); assert.notEqual(receipt.value.status, 'rejected');
-          await waitFor(async () => (await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId)).value.events.some(event => event.type === 'input.receipt' && event.payload.clientMessageId === messageId && event.payload.status === 'consumed'), 'retained API consumes the new message', 10000);
-          assert.equal(await launches(), previousLaunches + 1, 'sending cannot start a second failed terminal');
-          const host = (await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals.find(item => item.id === terminalId);
-          assert.equal(host.nativeMode, 'claude-sdk'); assert.equal(host.status, 'codex');
-          const raw = await page.evaluate(id => window.agentrix.attachTerminal(id), terminalId);
-          assert.equal(raw.ok, true, JSON.stringify(raw));
-          assert.deepEqual(raw.value, { sessionId: null, seq: 0, data: '' }, 'a restored native host has no raw PTY snapshot');
-          await fs.unlink(path.join(runtime, 'exit-terminal'));
-          await page.evaluate(() => window.agentrix.nativeSession.setSettings({ claudePath: 'api-only' }));
-        }, 30000);
-        checks.push('G1 actual main rolls back an immediately exiting PTY; the next input stays on API and starts no second TUI');
-      }
       const hold = await stage(`${agent} send active turn to stop`, () => page.evaluate(p => window.agentrix.nativeSession.send(p.terminalId, p.id, p.messageId, 'HOLD'), { terminalId, id, messageId: randomUUID() }));
       assert.equal(hold.ok, true);
       assert.equal((await stage(`${agent} stop active turn`, () => page.evaluate(p => window.agentrix.nativeSession.stop(p.terminalId, p.id), { terminalId, id }))).ok, true);
@@ -417,12 +320,7 @@ async function runtimeSmoke(output, stages) {
     // Dispatched workers scrub credentials in the independent claude-sdk-wire test.
     await stage('capture runtime evidence', () => page.screenshot({ path: path.join(output, 'runtime-providers.png'), timeout: 5000 }));
   } finally {
-    let coldCleanupError;
-    if (coldStart && app) await stage('stop owned cold PowerShell load', async () => {
-      const cold = await app.evaluate(() => process.__agxColdPowerShellClose?.());
-      if (cold) stages.observe('coldStartup', cold);
-    }, 10000).catch(error => { coldCleanupError = error; });
-    try { await closeSmokeApplication(app, stages); if (coldCleanupError) throw coldCleanupError; }
+    try { await closeSmokeApplication(app, stages); }
     finally {
       await stage('write runtime results', () => fs.writeFile(path.join(output, 'runtime-results.json'), JSON.stringify({ checks, stages: stages.history }, null, 2)), 3000);
       await stage('remove isolated runtime', () => fs.rm(runtime, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }), 5000);
@@ -962,7 +860,7 @@ async function run(output, stages) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const stages = createSmokeStages(coldStart ? { totalMs: 210000 } : {});
+  const stages = createSmokeStages({});
   try {
     const contractsOnly = process.argv.includes('--switch-contracts');
     const output = await stages.run('prepare output', async () => {

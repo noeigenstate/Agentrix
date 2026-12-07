@@ -66,12 +66,6 @@ test('the update follows how each CLI was installed: npm, its own updater, or on
   assert.equal(updatePlan(manifest('codex'), { installed: false }, true), null);
 });
 
-test('only a Claude Code release past the verified range is marked as unverified for terminal model switching', () => {
-  assert.equal(switchUnverified(manifest('claude'), '2.1.331'), false);
-  assert.equal(switchUnverified(manifest('claude'), '2.1.400'), true);
-  assert.equal(switchUnverified(manifest('codex'), '9.0.0'), false, 'Codex switches through its API');
-});
-
 test('the background check waits after startup, asks npm only for the package name, and is not repeated in the same run', async () => {
   const npm = registry({ [CLAUDE_URL]: '2.1.340', [CODEX_URL]: '0.166.0' }), { agents } = fakeAgents();
   const { cli, timers } = updates({ fetch: npm.fetch, agents });

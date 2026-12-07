@@ -1,6 +1,7 @@
 // The facts a Claude path is decided from (C-11), each with its own scope, fingerprint and expiry:
-// - key: no key saved, or the saved one refused (the key's: every project; a refusal the connection test saw keeps new
-//   sessions off the API until the key changes, one a session saw keeps every session off it for a minute);
+// - key: the saved key refused (the key's: every project; a refusal the connection test saw keeps new sessions off the
+//   API until the key changes, one a session saw keeps every session off it for a minute). No saved key is no fact:
+//   sessions then run on Claude Code's own sign-in;
 // - limit: credits or an account limit the provider reported (the key's: every project), with one ten-minute trial;
 // - billing: Claude Code billing another credential than the key, for one project, while its settings chain (the user's,
 //   the managed and the project's settings files) and the key are what they were when it was seen (N1);
@@ -47,7 +48,9 @@ function cliFact(value, observedAt = Date.now()) {
 // answer: a key or billing answer it could not get is not held for later sessions, and its billing answer is told as the
 // test's own reason says it.
 function testFacts(result, observedAt = Date.now()) {
-  const said = { forbidden: 'key_forbidden', rate_limited: 'rate_limited', unreachable: 'api_unreachable', error: 'key_check_failed', missing: 'no_key', invalid: 'invalid_key' };
+  // No saved key: sessions run on Claude Code's own sign-in, so neither the key nor its billing is in question.
+  if (result.key?.status === 'missing') return [cliFact(result.cli, observedAt) || { name: 'cli', reason: null }, { name: 'key', reason: null }, { name: 'billing', reason: null }];
+  const said = { forbidden: 'key_forbidden', rate_limited: 'rate_limited', unreachable: 'api_unreachable', error: 'key_check_failed', invalid: 'invalid_key' };
   const value = (name, code, message) => code ? fact(name, code, { source: 'connection-test', observedAt, message }) : { name, reason: null };
   const billing = result.billing?.status === 'ok' ? null : result.billing?.status === 'mismatch' ? 'billing_identity_mismatch' : 'billing_unconfirmed';
   return [value('key', said[result.key?.status]), cliFact(result.cli, observedAt) || value('cli', null), value('billing', billing, result.reason || undefined)];
@@ -145,7 +148,7 @@ function createResolver({ keySaved, keyVersion = () => 0, inspectCli, now = Date
   // (it never stopped a running one), and a billing refusal holds it while Claude Code itself rewrites settings files
   // (/model, "always allow"): N1 is about the next new session.
   function held(scope = '', card = null, { running = false } = {}) {
-    const key = keySaved() ? facts.get('key', KEY) || !running && facts.get('key', TESTED) : fact('key', 'no_key', { source: 'credentials', observedAt: now() });
+    const key = keySaved() && (facts.get('key', KEY) || !running && facts.get('key', TESTED));
     return [key, cliFact(cliLatest, now()), facts.get('billing', scope, { anyFingerprint: running }), facts.get('limit', KEY),
       card && facts.get('rate', card)].filter(Boolean);
   }

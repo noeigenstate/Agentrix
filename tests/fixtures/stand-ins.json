@@ -48,11 +48,6 @@
       "launches": [{ "args": ["--version"], "product": "claude" }],
       "note": "A Claude Code print-mode stand-in (it reads the prompt from its input), named for the folder it began in."
     },
-    "tests/fixtures/codex-app-server-scope.cjs": {
-      "build": "node",
-      "launches": [{ "args": ["--version"], "product": "claude" }],
-      "note": "A Claude Code print-mode stand-in that edits files for the dispatch scope tests."
-    },
     "tests/fixtures/claude-sdk-process.cjs": {
       "build": "node",
       "launches": [{ "args": ["claude", "--version"], "product": "claude" }, { "args": ["codex", "--version"], "product": "codex" }]

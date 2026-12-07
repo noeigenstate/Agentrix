@@ -610,54 +610,12 @@ test('each place a search looked is said once', async () => {
   assert.deepEqual([found.searched, found.reason.params.searched], [windowsSearched, windowsSearched.join('; ')]);
 });
 
-test('the terminal, the helper and native mode get the same file', async () => {
-  // Main's locator finds an npm install; a local terminal is told the shim (main.cjs's own code, run here).
-  const name = 'npm11-global-0.166.0', prefix = 'D:\\nodejs', entries = { ...install(name, prefix), 'D:\\Elsewhere\\codex.exe': { size: NATIVE } };
-  const main = windowsLocator(entries).locator, found = await main.refresh({ env: windowsEnv({ PATH: prefix }), platform: 'win32', arch: 'x64' });
-  const terminal = told({ kind: 'local' }, main);
-  assert.equal(terminal.AGENTRIX_CODEX_EXECUTABLE, W.join(prefix, 'codex.ps1'));
-  // The dispatch helper, a process of its own started from that terminal, runs the same program, even where its own
-  // PATH would find another Codex first.
-  const helper = windowsLocator(entries).locator;
-  const asWindows = { locate: options => helper.locate({ ...options, platform: 'win32', arch: 'x64' }) };
-  assert.equal(await locateCodex({ ...windowsEnv({ PATH: 'D:\\Elsewhere' }), ...terminal }, asWindows), found.file);
-  assert.equal(await locateCodex(windowsEnv({ PATH: 'D:\\Elsewhere' }), asWindows), 'D:\\Elsewhere\\codex.exe', 'untold, the helper searches');
-  // Native mode, the account reads and the usage inputs resolve through main's one locator, to its file.
-  let creations = 0, accountOptions;
-  const { codexLocator, codexExecutable, codexAccounts } = createCodexServices({
-    env: { AGENTRIX_DATA_DIR: 'fixture' }, createCodexLocator: options => {
-      creations++;
-      assert.equal(options.scan, null);
-      return { peek: () => found, locate: () => main.locate({ env: windowsEnv({ PATH: prefix }), platform: 'win32', arch: 'x64' }) };
-    },
-    CodexAccountUsage: class { constructor(options) { this.options = options; } }, createProjectAccounts: options => options,
-    adapterOf: () => ({ usage: { accountReader: options => { accountOptions = options; } } }),
-  });
-  const host = createNativeHost({ codexExecutable, generatedImages: {} });
-  const { resolveExecutable } = host.createCodexProvider(options => options);
-  assert.equal(resolveExecutable, codexExecutable);
-  assert.equal(await resolveExecutable(), found.file);
-  codexAccounts.options.read({ cwd: 'fixture' });
-  assert.equal(accountOptions.resolveExecutable, codexExecutable);
-  assert.equal(codexAccounts.options.resetClient.resolveExecutable, codexExecutable);
-  assert.equal(told({ kind: 'local' }, codexLocator).AGENTRIX_CODEX_EXECUTABLE, terminal.AGENTRIX_CODEX_EXECUTABLE);
-  assert.equal(creations, 1);
-});
-
 // What the terminal launch tells a project about Codex.
 function told(project, codexLocator) {
   const env = {};
   createTerminalLifecycle({ codexLocator, claudeLocator: { peek: () => null } }).setTerminalExecutables(project, env);
   return env;
 }
-
-test("an SSH terminal is never told this machine's Codex", async () => {
-  const locator = { peek: () => ({ file: 'D:\\npm\\node_modules\\x\\codex.exe', path: 'D:\\npm\\codex.ps1' }) };
-  assert.equal(told({ kind: 'ssh' }, locator).AGENTRIX_CODEX_EXECUTABLE, undefined, 'an SSH project runs the server’s own');
-  assert.equal(told({ kind: 'local' }, locator).AGENTRIX_CODEX_EXECUTABLE, 'D:\\npm\\codex.ps1', 'a local one is told where it was found');
-  assert.equal(told({ kind: 'local' }, { peek: () => null }).AGENTRIX_CODEX_EXECUTABLE, undefined, 'nothing found, nothing told');
-  assert.equal(told({ kind: 'local' }, { peek: () => ({ file: null, path: null }) }).AGENTRIX_CODEX_EXECUTABLE, undefined);
-});
 
 // Which Codex a terminal's wrapper runs: the user's alias, then AGENTRIX_CODEX_EXECUTABLE while that file is there, then
 // the wrapper's own PATH search. Only stand-in files are named; nothing is run.
@@ -667,49 +625,4 @@ function fixture(t) {
   return root;
 }
 const exec = promisify(execFile), integration = path.resolve(__dirname, '../integration'), slashes = file => file.replace(/\\/g, '/');
-for (const kind of ['bash', 'zsh']) {
-  const shell = kind === 'bash' && process.env.AGENTRIX_TEST_BASH || (process.platform === 'win32' ? kind === 'bash' && 'C:/Program Files/Git/bin/bash.exe' : `/bin/${kind}`);
-  test(`${kind} wrapper runs the Codex Agentrix chose while it exists, and otherwise the first on PATH`, { skip: !shell || !fs.existsSync(shell), timeout: 60000 * timeoutScale }, async t => {
-    const root = fixture(t), bin = path.join(root, 'bin'), chosen = path.join(root, 'chosen', 'codex');
-    for (const file of [path.join(bin, 'claude'), path.join(bin, 'codex'), chosen]) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 }); }
-    const source = fs.readFileSync(path.join(integration, `${kind}-integration.${kind}`), 'utf8').replace(/\r\n/g, '\n');
-    const begin = source.indexOf('__pg_program() {'), program = source.slice(begin, source.indexOf('\n}\n', begin) + 3);
-    const probe = path.join(root, 'probe.sh'), words = kind === 'bash' ? '"${__pg_words[@]}"' : '"${reply[@]}"';
-    // Set PATH in the shell so Git Bash cannot translate or inherit the Windows PATH entry.
-    fs.writeFileSync(probe, `PATH="$PWD/bin:/usr/bin:/bin"\n${kind === 'zsh' ? 'typeset -gA __pg_aliases\n' : ''}${program}for name in codex claude; do __pg_program $name && printf 'WORDS=%s\\n' "$(printf '%s|' ${words})" || printf 'WORDS=none\\n'; done\n`);
-    const run = async hint => {
-      const env = { ...process.env, AGENTRIX_CODEX_EXECUTABLE: hint, AGENTRIX_CLAUDE_EXECUTABLE: '' };
-      const { stdout } = await exec(shell, [...(kind === 'bash' ? ['--noprofile', '--norc'] : ['-f']), slashes(probe)], { cwd: root, env, windowsHide: true, timeout: 10000 * timeoutScale });
-      return [...stdout.matchAll(/WORDS=(.*)/g)].map(match => match[1]);
-    };
-    const [, claude] = await run('');
-    assert.deepEqual(await run(slashes(chosen)), [`${slashes(chosen)}|`, claude], 'the chosen file, and claude is not touched');
-    assert.match((await run(slashes(path.join(root, 'gone', 'codex'))))[0], /bin\/codex\|$/, 'a chosen file that is gone falls back to PATH');
-    assert.match((await run(''))[0], /bin\/codex\|$/);
-  });
-}
 
-test('PowerShell wrapper runs the Codex Agentrix chose while it exists, and otherwise the first codex on PATH', { skip: process.platform !== 'win32', timeout: 60000 * timeoutScale }, async t => {
-  const root = fixture(t), bin = path.join(root, 'nodejs'), chosen = path.join(root, 'chosen', 'codex.ps1');
-  for (const file of [path.join(bin, 'codex.cmd'), chosen]) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, ''); }
-  const bootstrap = path.join(root, 'bootstrap.json'), script = path.join(root, 'probe.ps1'), copied = path.join(root, 'integration');
-  fs.writeFileSync(bootstrap, JSON.stringify({ projectPath: root, projectId: 't', sessionKey: 'key', pipeName: 'unused' }));
-  // bootstrap.ps1 loads refresh-path.ps1 from its own folder: its copy here reads an empty stored PATH, so this
-  // computer's registry is never read.
-  const quoted = file => `'${file.replace(/'/g, "''")}'`;
-  fs.mkdirSync(copied); fs.copyFileSync(path.join(integration, 'bootstrap.ps1'), path.join(copied, 'bootstrap.ps1'));
-  fs.writeFileSync(path.join(copied, 'refresh-path.ps1'), `. ${quoted(path.join(integration, 'refresh-path.ps1'))} -ReadPath { param($Scope) '' }\n`);
-  fs.writeFileSync(script, `$env:AGENTRIX_AGENT_ONLY='1'\n. ${quoted(path.join(copied, 'bootstrap.ps1'))}\nWrite-Output "CODEX=$global:AgentrixCodexCommand"\n`);
-  const run = async hint => {
-    const env = { ...isolatedEnvironment(root), AGENTRIX_BOOTSTRAP: bootstrap, PATH: `${bin};${path.join(process.env.SystemRoot, 'System32')}`,
-      AGENTRIX_CODEX_EXECUTABLE: hint, PSModuleAnalysisCachePath: path.join(root, 'module-cache') };
-    delete env.Path;
-    const { stdout } = await exec(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
-      { cwd: root, env, windowsHide: true, timeout: 20000 * timeoutScale });
-    // PowerShell spells the extension as PATHEXT does.
-    return /CODEX=(.*)/.exec(stdout)[1].trim().toLowerCase();
-  };
-  assert.equal(await run(chosen), chosen.toLowerCase());
-  assert.equal(await run(path.join(root, 'gone', 'codex.exe')), path.join(bin, 'codex.cmd').toLowerCase());
-  assert.equal(await run(''), path.join(bin, 'codex.cmd').toLowerCase());
-});

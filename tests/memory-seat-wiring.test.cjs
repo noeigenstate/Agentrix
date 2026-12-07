@@ -212,8 +212,18 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
   assert.equal(agySeen[0].decidePermission({ operation: 'read' }), 'service_read_only_denied');
   assert.equal(agySeen[0]._meta?.antigravity?.systemPrompt?.append, 'System guidance');
 
-  // 3. Claude API path uses --bare + ANTHROPIC_API_KEY + tool-free read-only flags; subscription strips ANTHROPIC_API_KEY and omits --bare.
-  let claudePath = 'api-only';
+  // 3. Claude asks through the Agent SDK with no tools, MCP, settings files or saved session. A saved key is the API path
+  // (bare mode, the saved key in place of any inherited one); without one Claude Code's own sign-in is used.
+  let saved = true;
+  const sdkCalls = [];
+  const sdk = { query: ({ prompt, options }) => {
+    sdkCalls.push({ prompt, options });
+    return (async function* () {
+      yield { type: 'system', subtype: 'init' };
+      yield { type: 'result', subtype: 'success', is_error: false, result: `reply to ${prompt}`, duration_ms: 17, total_cost_usd: 0.0012,
+        usage: { input_tokens: 33, cache_read_input_tokens: 4, output_tokens: 9 }, modelUsage: { [options.model]: { inputTokens: 33, outputTokens: 9 } } };
+    })();
+  } };
   const seat3 = createMemorySeat({
     dataDir,
     getRouting: () => ({
@@ -223,43 +233,41 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
         chain: [{ agent: 'claude', model: 'claude-opus-5-5', effort: 'low', fast: false }],
       }),
     }),
-    getNativeSessions: () => ({ getSettings: () => ({ claudePath }) }),
     getClaudeRuntime: () => ({
-      credentials: { status: () => ({ saved: true }), read: () => 'sk-ant-api03-test-fixture-key-1234567890' },
+      credentials: { status: () => ({ saved }), read: () => (saved ? 'sk-ant-api03-test-fixture-key-1234567890' : null) },
       facts: () => [],
     }),
+    loadClaudeSdk: async () => sdk,
     resolveClaudeExecutable: async () => fakeClaude,
-    spawnProcess: nodeLauncher(fakeClaude),
-    getEnv: () => ({ ...process.env, ANTHROPIC_API_KEY: 'sk-ant-env-should-be-scrubbed', AGENTRIX_BOOTSTRAP: '/tmp/boot.json' }),
+    getEnv: () => ({ PATH: process.env.PATH, ...(saved && { ANTHROPIC_API_KEY: 'sk-ant-env-should-be-replaced' }), AGENTRIX_BOOTSTRAP: '/tmp/boot.json' }),
   });
 
   const apiRes = await seat3.runMemoryCall({ projectId: 'p1', cwd: workDir, prompt: 'Say OK', systemPrompt: 'Brief' });
   assert.equal(apiRes.ok, true);
+  assert.equal(apiRes.text, 'reply to Say OK');
   assert.equal(apiRes.receipt.actual.billingPath, 'api');
   assert.equal(apiRes.receipt.actual.observedModel, 'claude-opus-5-5');
   assert.equal(apiRes.receipt.usage.reportedCostUsd, 0.0012);
-  const apiEcho = JSON.parse(apiRes.text);
-  assert.equal(apiEcho.stdin, 'Say OK');
-  assert.equal(apiEcho.hasApiKey, true);
-  assert.equal(apiEcho.hasBootstrap, false);
-  assert.ok(apiEcho.args.includes('--bare'));
-  assert.ok(apiEcho.args.includes('--no-session-persistence'));
-  assert.ok(apiEcho.args.includes('--tools'));
-  assert.ok(apiEcho.args.includes('--strict-mcp-config'));
-  assert.ok(apiEcho.args.includes('--permission-prompts'));
+  const api = sdkCalls[0].options;
+  assert.equal(api.pathToClaudeCodeExecutable, fakeClaude);
+  assert.equal(api.env.ANTHROPIC_API_KEY, 'sk-ant-api03-test-fixture-key-1234567890');
+  assert.equal(api.env.AGENTRIX_BOOTSTRAP, undefined);
+  assert.equal(api.systemPrompt, 'Brief');
+  assert.equal(api.effort, 'low');
+  assert.deepEqual([api.tools, api.mcpServers, api.settingSources, api.strictMcpConfig, api.persistSession, api.permissionMode, api.maxTurns],
+    [[], {}, [], true, false, 'plan', 1]);
+  assert.deepEqual(api.extraArgs, { 'disable-slash-commands': null, bare: null });
 
-  claudePath = 'terminal-only';
+  saved = false;
   const subRes = await seat3.runMemoryCall({ projectId: 'p1', cwd: workDir, prompt: 'Sub OK', systemPrompt: 'Brief' });
   assert.equal(subRes.ok, true);
   assert.equal(subRes.receipt.actual.billingPath, 'subscription');
   assert.equal(subRes.receipt.usage.reportedCostUsd, null);
-  const subEcho = JSON.parse(subRes.text);
-  assert.equal(subEcho.stdin, 'Sub OK');
-  assert.equal(subEcho.hasApiKey, false);
-  assert.equal(subEcho.hasBootstrap, false);
-  assert.ok(!subEcho.args.includes('--bare'));
-  assert.ok(subEcho.args.includes('--no-session-persistence'));
-  assert.ok(subEcho.args.includes('--tools'));
+  const sub = sdkCalls[1].options;
+  assert.equal(sub.env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(sub.env.AGENTRIX_BOOTSTRAP, undefined);
+  assert.deepEqual(sub.extraArgs, { 'disable-slash-commands': null });
+  assert.deepEqual([sub.tools, sub.persistSession], [[], false]);
 });
 
 test('unknown install, account, quota and unrefreshed catalog states never skip candidates', async t => {
@@ -313,7 +321,6 @@ test('all four recovery events clear their matching cooldowns', async t => {
   let agyFailure = { ok: false, reason: 'model_unavailable' };
   let claudeApiFailure = { ok: false, reason: 'not_logged_in' };
   let claudeSubFailure = { ok: false, reason: 'quota_exhausted' };
-  let claudePath = 'api-only';
   const listeners = new Set();
   const fakeClaudeRuntime = {
     saved: true,
@@ -342,23 +349,21 @@ test('all four recovery events clear their matching cooldowns', async t => {
         ],
       }),
     }),
-    getNativeSessions: () => ({ getSettings: () => ({ claudePath }) }),
     getClaudeRuntime: () => fakeClaudeRuntime,
     getProjectAccounts: () => ({ snapshot: () => projectAccountsSnap }),
     readSubscriptionLimits: () => subscriptionLimitsSnap,
     providers: {
       codex: async () => codexFailure,
       agy: async () => agyFailure,
-      claudeApi: async () => claudeApiFailure,
-      claudeSubscription: async () => claudeSubFailure,
+      claude: async ({ spec }) => (spec.billingPath === 'api' ? claudeApiFailure : claudeSubFailure),
     },
   });
   seat.observeClaudeRuntime(fakeClaudeRuntime);
 
   // Seed cooldowns: codex=not_installed, agy=model_unavailable, claude(api)=not_logged_in
   await seat.runMemoryCall({ projectId: 'p1', prompt: 'seed-1' });
-  // Seed claude(subscription)=quota_exhausted
-  claudePath = 'terminal-only';
+  // Seed claude(subscription)=quota_exhausted: without a saved key Claude Code's own sign-in is used
+  fakeClaudeRuntime.saved = false;
   await seat.runMemoryCall({ projectId: 'p1', prompt: 'seed-2' });
 
   const reasons = () => seat.cooldowns().map(c => `${c.agent}:${c.billingPath || '-'}:${c.reason}`).sort();
@@ -380,6 +385,8 @@ test('all four recovery events clear their matching cooldowns', async t => {
   fakeClaudeRuntime.credentials.save('sk-ant-api03-new-key-1234567890123456');
   assert.ok(!reasons().includes('claude:api:not_logged_in'));
   assert.equal(reasons().length, 2);
+  // The new key works, so the later seeding run that reaches Claude is answered on the API path.
+  claudeApiFailure = { ok: true, text: 'ok', observedModel: 'claude-opus-5-5' };
 
   // 2b. Login succeeded (for codex) -> clears codex not_logged_in
   codexFailure = { ok: false, reason: 'not_logged_in' };
@@ -422,13 +429,12 @@ test('native turn recovery clears API auth and quota only for API-native adapter
         ],
       }),
     }),
-    getNativeSessions: () => ({ getSettings: () => ({ claudePath: 'api-only' }) }),
     getClaudeRuntime: () => ({ credentials: { status: () => ({ saved: true }) }, facts: () => [] }),
     getProjectAccounts: () => ({ snapshot: () => ({ agy: agySnap }) }),
     providers: {
       agy: async () => ({ ok: true, text: 'agy', observedModel: 'gemini-4-neon' }),
       codex: async () => ({ ok: false, reason: 'quota_exhausted' }),
-      claudeApi: async () => ({ ok: false, reason: 'quota_exhausted' }),
+      claude: async () => ({ ok: false, reason: 'quota_exhausted' }),
     },
   });
 

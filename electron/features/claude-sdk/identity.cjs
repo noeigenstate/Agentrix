@@ -10,10 +10,10 @@ const routeFailures = new WeakSet();
 
 function routeFailure(code, file) {
   const message = code === 'user_api_key_override'
-    ? 'Claude 用户设置不能覆盖应用保存的 API 密钥。请删除用户 settings.json 中的 env.ANTHROPIC_API_KEY，或改用终端。'
+    ? 'Claude 用户设置不能覆盖应用保存的 API 密钥。请删除用户 settings.json 中的 env.ANTHROPIC_API_KEY。'
     : code === 'project_api_key_override'
-    ? `项目 Claude 配置 ${file} 不能覆盖应用保存的 API 密钥。请删除其中的 env.ANTHROPIC_API_KEY，或改用终端。`
-    : `无法安全读取 Claude 路由配置 ${file}。请缩小文件或改用终端。`;
+    ? `项目 Claude 配置 ${file} 不能覆盖应用保存的 API 密钥。请删除其中的 env.ANTHROPIC_API_KEY。`
+    : `无法安全读取 Claude 路由配置 ${file}。请缩小文件后重试。`;
   const error = Object.assign(new Error(message), { code, beforeInput: true });
   routeFailures.add(error); return error;
 }
@@ -24,11 +24,6 @@ function routeFailure(code, file) {
 const CREDITS_LOW = '控制台余额不足，请到 Claude Console 的 Billing 充值。';
 const LIMIT_MESSAGES = { credits_exhausted: CREDITS_LOW,
   rate_limited: 'API 请求达到速率限制，请稍后重试。', account_limit: 'Claude 账号或组织的 API 用量已达上限，请检查控制台的用量限制。' };
-// The same refusal when "API, then terminal" moves the session on at the end of the turn. Each is one whole sentence, so the
-// translation table holds it exactly as it is shown.
-const LIMIT_SWITCHING = { credits_exhausted: `${CREDITS_LOW}本轮结束后将转到 Claude Code 终端。`,
-  rate_limited: 'API 请求达到速率限制，本轮结束后将转到 Claude Code 终端。',
-  account_limit: 'Claude 账号或组织的 API 用量已达上限，请检查控制台的用量限制。本轮结束后将转到 Claude Code 终端。' };
 const creditsLow = text => /credit balance is too low/i.test(String(text ?? ''));
 
 const whyText = ({ text, values }) => text.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match);
@@ -38,9 +33,9 @@ const whyText = ({ text, values }) => text.replace(/\{(\w+)\}/g, (match, name) =
 // key), so either one still reported comes from a managed policy, which outranks flag settings.
 const MISMATCHES = [
   [({ apiKeySource, tokenSource }) => tokenSource === 'apiKeyHelper' || apiKeySource === 'apiKeyHelper',
-    'Claude Code 的托管策略配置了 apiKeyHelper，它优先于 Agentrix 的设置，请求会带上它给出的凭据，费用不一定记在这个密钥上。请联系管理员，或改用终端。（{detail}）'],
+    'Claude Code 的托管策略配置了 apiKeyHelper，它优先于 Agentrix 的设置，请求会带上它给出的凭据，费用不一定记在这个密钥上。请联系管理员。（{detail}）'],
   [({ tokenSource }) => tokenSource === 'ANTHROPIC_AUTH_TOKEN',
-    'Claude Code 的托管策略设置了 ANTHROPIC_AUTH_TOKEN，它会覆盖这个密钥。请联系管理员，或改用终端。（{detail}）'],
+    'Claude Code 的托管策略设置了 ANTHROPIC_AUTH_TOKEN，它会覆盖这个密钥。请联系管理员。（{detail}）'],
   [({ apiKeySource }) => apiKeySource === '/login managed key',
     'Claude Code 用的是 /login 登录 Anthropic 控制台时保存的密钥，不是这个密钥。请在 Claude Code 里退出这个登录后重试。（{detail}）'],
   [({ apiKeySource }) => apiKeySource === 'none',
@@ -49,6 +44,13 @@ const MISMATCHES = [
   [() => true, 'Claude Code 报告的计费来源不是 ANTHROPIC_API_KEY。请检查 Claude Code 的设置和环境变量。（{detail}）'],
 ];
 const mismatchWhy = (reported, detail) => ({ text: MISMATCHES.find(([matches]) => matches(reported))[1], values: { detail } });
+
+// No key is saved and Claude Code reported no sign-in of its own: there is nothing to run the session on.
+function loginRequired() {
+  const text = 'Claude Code 还没有登录，也没有保存 API 密钥，尚未发送消息。请在终端运行 claude 完成登录，或在设置里保存 API 密钥。';
+  const error = Object.assign(new Error(text), { code: 'claude_login_required', beforeInput: true, why: { text, values: {} } });
+  identityFailures.add(error); return error;
+}
 
 function billingIdentityError(source, { beforeInput = false, messageType, tokenSource } = {}) {
   const reported = { apiKeySource: reportedName(source), tokenSource: reportedName(tokenSource) };
@@ -71,7 +73,6 @@ function startWhy(error, stderr, key) {
   if (error?.code === 'sdk_initialization_timeout') {
     return { text: 'Claude Code 初始化 {seconds} 秒仍未完成，尚未发送消息。请稍后重试。', values: { seconds: Math.max(1, Math.round((error.elapsedMs ?? 0) / 1000)) } };
   }
-  if (error?.code === 'no_key') return { text: '还没有保存 API 密钥，尚未发送消息。请在设置里保存密钥后重试。', values: {} };
   const tail = stderrTail(String(stderr), { mask }), output = tail ? '，尚未发送消息。错误输出：{stderr}' : '，尚未发送消息，也没有错误输出。';
   if (error?.errorClass === 'process_exited_nonzero' && Number.isInteger(error.exitCode)) {
     return { text: `Claude Code 启动后退出（退出码 {code}）${output}`, values: { stderr: tail, code: error.exitCode } };
@@ -87,7 +88,6 @@ function startWhy(error, stderr, key) {
 }
 
 // A start failure the owner can read: identity and route failures as they are, anything else with its cause (`why`).
-// The code and beforeInput, which decide a fallback to the terminal, are the same whatever the cause.
 function startupFailure(error, { stderr = '', key = null } = {}) {
   if (identityFailures.has(error) || routeFailures.has(error)) return error;
   if (['route_config_unreadable', 'project_api_key_override', 'user_api_key_override'].includes(error?.code)) {
@@ -106,4 +106,4 @@ function startupFailure(error, { stderr = '', key = null } = {}) {
   });
 }
 
-module.exports = { billingIdentityError, billingSource, startupFailure, routeFailure, whyText, CREDITS_LOW, creditsLow, LIMIT_MESSAGES, LIMIT_SWITCHING };
+module.exports = { billingIdentityError, billingSource, loginRequired, startupFailure, routeFailure, whyText, CREDITS_LOW, creditsLow, LIMIT_MESSAGES };

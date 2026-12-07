@@ -9,7 +9,6 @@ const { PassThrough } = require('node:stream');
 const { createClaudeRuntime } = require('../../electron/features/claude-sdk/index.cjs');
 const { createNativeSessions } = require('../../electron/features/native-session/index.cjs');
 const { fakeSdk } = require('./claude-sdk.cjs');
-const { terminalPreparation } = require('./native-switch.cjs');
 
 const KEY = 'sk-ant-api03-route-offline-only';
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value).reverse(), decryptString: value => Buffer.from(value).reverse().toString() };
@@ -21,11 +20,11 @@ const ANSWERS = {
   unreachable: [null, null],
 };
 
-// key: 'ok', 'missing' (none saved), 'invalid', 'credits' or 'unreachable'; cli: what the CLI check returns; billing: the
-// apiKeySource the SDK's initialize reports.
-function routeFixture(t, { mode = 'api-then-terminal', key = 'ok', cli = { status: 'ok', version: '2.1.318' }, billing = 'ANTHROPIC_API_KEY' } = {}) {
+// key: 'ok', 'missing' (none saved: Claude Code's own sign-in), 'invalid', 'credits' or 'unreachable'; cli: what the CLI
+// check returns; billing: the apiKeySource the SDK's initialize reports.
+function routeFixture(t, { key = 'ok', cli = { status: 'ok', version: '2.1.318' }, billing = 'ANTHROPIC_API_KEY' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-route-')), home = path.join(root, 'home'), project = path.join(root, 'project');
-  const data = path.join(root, 'data'), fake = fakeSdk(), terminals = [];
+  const data = path.join(root, 'data'), fake = fakeSdk();
   for (const folder of [home, project, data]) fs.mkdirSync(folder, { recursive: true });
   let source = billing;
   const query = fake.sdk.query;
@@ -44,18 +43,17 @@ function routeFixture(t, { mode = 'api-then-terminal', key = 'ok', cli = { statu
   const runtime = createClaudeRuntime({ directory: data, safeStorage, loadSdk: async () => fake.sdk, resolveExecutable: async () => 'synthetic-only',
     inspectCli: async () => cli, connectionSpec: projectId => ({ ...spec, projectId }), request });
   if (key !== 'missing') runtime.credentials.save(KEY);
-  fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ claudePath: mode, codexView: 'native' }));
-  const native = createNativeSessions({ directory: data, claude: runtime, prepareTerminal: terminalPreparation(() => {}),
-    resolveSpec: id => ({ ...spec, terminalId: id }), terminal: async (value, reason) => terminals.push({ spec: value, reason }), emit() {} });
+  fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ codexView: 'native' }));
+  const native = createNativeSessions({ directory: data, claude: runtime, resolveSpec: id => ({ ...spec, terminalId: id }), emit() {} });
   t.after(async () => { await native.close(); await runtime.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  // The path a new session takes ('api', 'terminal', or null when it is refused) and the reason it was told.
+  // The path a new session takes ('api', or null when it is refused) and the reason it was told.
   async function newSession(id) {
     let started;
     try { started = await native.start(id, { agent: 'claude' }); } catch (error) { return { path: null, reason: error.message }; }
     const changed = native.snapshot(id).events.findLast(event => event.type === 'path.changed').payload;
-    return { path: changed.selected === 'api' ? 'api' : 'terminal', reason: changed.reason, runtimeSessionId: started.runtimeSessionId };
+    return { path: changed.selected, reason: changed.reason, runtimeSessionId: started.runtimeSessionId };
   }
-  return { root, home, project, spec, fake, runtime, native, terminals, newSession, billing: value => { source = value; } };
+  return { root, home, project, spec, fake, runtime, native, newSession, billing: value => { source = value; } };
 }
 
 module.exports = { routeFixture };

@@ -51,10 +51,10 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
     claimApiRetry: () => resolver.claimTrial(),
     // The API route in the shape the dispatcher's worker reads (worker.cjs), until R4 moves it onto decide().
     apiState(projectId = '', trial = null, owner = 'gui', card = null) {
-      const { path: route, reason, message } = decide(apiFacts(projectId, card), {}, { owner, trial });
+      const { path: route, reason, message } = decide(apiFacts(projectId, card), { owner, trial });
       return route === 'api' ? { status: 'ready' } : { status: nameOf(reason), ...(message ? { reason: message } : {}) };
     },
-    create(spec, emit, rollbackCredentials = null) {
+    create(spec, emit) {
       const remember = id => {
         rememberClaudeSource(id, spec.owner === 'dispatch' ? 'dispatch' : 'gui', spec.cwd);
         if (spec.owner === 'dispatch' || !id || !spec.cwd || ownerSessions.get(id) === spec.cwd) return;
@@ -71,11 +71,11 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
       }
       const release = () => { if (leasedId && leases.get(leasedId) === owner) leases.delete(leasedId); };
       const scope = spec.projectId || '', card = spec.terminalId || spec.runtimeSessionId;
-      const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, credentials: rollbackCredentials || credentials, usage, now, onCost,
+      const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, credentials, usage, now, onCost,
         generation: resolver.generation, initializationTimeoutMs,
         credentialVersion: () => credentialVersion,
-        providerReady: () => decide(apiFacts(scope, card, { running: true }), {}, { trial: spec.apiTrial }).path === 'api',
-        canContinue: () => spec.owner === 'dispatch' || credentials.status().saved && spec.mayContinue?.() !== false,
+        providerReady: () => decide(apiFacts(scope, card, { running: true }), { trial: spec.apiTrial }).path === 'api',
+        canContinue: () => spec.owner === 'dispatch' || spec.mayContinue?.() !== false,
         observe: observation => resolver.observe({ ...observation, scope, card, spec }),
         onSession: id => { acquire(id); remember(id); onSession?.(spec, id); }, audit: decision => recordDecision({ runId: spec.runId || null, ...decision }) });
       let closing;
@@ -86,8 +86,8 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
           // A billing refusal or a provider limit held for this project closes the session before it asks the SDK anything.
           // The rest (no key, a key a session saw refused, its card's rate limit) is for its own start and first message to find.
           const held = apiFacts(scope).filter(value => ['billing', 'limit'].includes(value.name));
-          const blocked = !rollbackCredentials && decide(held, {}, { owner: spec.owner, trial: spec.apiTrial });
-          if (blocked && blocked.path !== 'api') {
+          const blocked = decide(held, { owner: spec.owner, trial: spec.apiTrial });
+          if (blocked.path !== 'api') {
             const failure = Object.assign(new Error(blocked.message || ''), { code: nameOf(blocked.reason), beforeInput: true });
             await session.close(); throw failure;
           }
@@ -95,7 +95,6 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
         } catch (error) { release(); throw error; }
       };
       const runtime = { ...session, start: open, resume: open,
-        checkpoint: () => session.checkpoint((spec, emit, credentials) => runtimeApi.create(spec, emit, credentials)),
         close() {
           return closing ||= (async () => {
             try { await session.close(); } finally { release(); sessions.delete(runtime); }

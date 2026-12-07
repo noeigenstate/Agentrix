@@ -10,8 +10,7 @@ const { EventEmitter, once } = require('node:events');
 const { spawn, execFileSync } = require('node:child_process');
 const { argumentsOf, startDetached, waitDetached, run, renderDispatchLine } = require('../integration/dispatch.cjs');
 const { started: startEvent, ended: endEvent, waiting: waitingEvent } = require('./helpers/dispatch-events.cjs');
-const { DetachedRuns, DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
-const { dispatchDirectory } = require('../electron/features/agents/dispatch-events.cjs');
+const { DetachedRuns } = require('../integration/dispatch-outbox.cjs');
 const { updateDispatchSeats, updateDispatchLaunchSeats } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 
 test('receipt rename retries sharing errors with bounded backoff while a reader holds the file', async t => {
@@ -275,8 +274,11 @@ test('receipt write failures cannot prevent the signed start and end events', as
   };
   loaded._compile(fs.readFileSync(filename, 'utf8'), filename);
   store.create({ id, source: 'dispatch', createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Synthetic failure', '--model', 'sonnet', '--effort', 'high', '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', path.join(store.directory, 'answer.md')] });
+  // Claude Code runs only in the Virtual Lab, so its meter carries the signed events.
+  const events = [];
   const code = await loaded.exports.runDetached(store.file(id), {
     env: { PATH: '', HOME: store.directory, USERPROFILE: store.directory, CODEX_HOME: path.join(store.directory, 'codex'), CLAUDE_CONFIG_DIR: path.join(store.directory, 'claude'), AGENTRIX_BOOTSTRAP: bootstrap },
+    labMeter: async event => { events.push(event); return true; },
     resolveExecutable: () => ({ file: 'synthetic-worker', args: [] }), launch: () => {
       const child = new EventEmitter(); child.pid = 123; child.exitCode = null; child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
       child.stdin.once('finish', () => queueMicrotask(() => {
@@ -286,7 +288,6 @@ test('receipt write failures cannot prevent the signed start and end events', as
       })); return child;
     },
   });
-  const events = new DispatchOutbox({ directory: dispatchDirectory(bootstrap), id, projectId: 'synthetic', sessionKey: 'synthetic-key' }).pending();
   assert.equal(code, 0); assert.equal(events.filter(event => event.type === 'dispatch-start').length, 1);
   assert.equal(events.filter(event => event.type === 'dispatch-end').length, 1); assert.equal(attempts.length, 2);
   const { settled, endedAt } = store.read(id);
@@ -295,7 +296,7 @@ test('receipt write failures cannot prevent the signed start and end events', as
   assert.ok(startedAt <= confirmedAt && confirmedAt <= endedAt && endedAt <= Date.now());
 });
 
-test('a failed Claude broker turn acknowledges finish and saves the failed receipt and last reply', async t => {
+test('a failed Claude broker turn acknowledges finish and saves the failed receipt', async t => {
   const store = receipts(t), id = randomUUID(), session = randomUUID();
   const bootstrap = path.join(store.directory, 'bootstrap.json'), brief = path.join(store.directory, 'brief.md');
   const out = path.join(store.directory, 'answer.md'), answer = 'I cannot complete that request.';
@@ -312,7 +313,7 @@ test('a failed Claude broker turn acknowledges finish and saves the failed recei
       }
       assert.equal(method, 'claude-sdk.run');
       const push = (type, payload) => onEvent({ type, payload, providerSessionId: session, turnId: 'turn' });
-      push('path.changed', { selected: 'terminal-worker' });
+      push('path.changed', { selected: 'subscription' });
       push('turn.started', {});
       push('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: answer, phase: 'commentary' } });
       push('turn.completed', { status: 'failed' });
@@ -332,7 +333,7 @@ test('a failed Claude broker turn acknowledges finish and saves the failed recei
   const receipt = store.read(id);
   assert.equal(receipt.settled, true);
   assert.equal(receipt.ended.reason, 'error');
-  assert.equal(fs.readFileSync(out, 'utf8'), answer);
+  assert.equal(fs.existsSync(out), false, 'a commentary reply is not the role’s answer');
 });
 
 function receipts(t) {
@@ -544,24 +545,6 @@ test('wait for any detached run returns when the first settles and reports the o
   assert.ok(text.includes(`[dispatch] still running ${ids[0]} `));
 });
 
-test('wait for any ignores a cleared owner prompt and wakes on the next active prompt', async t => {
-  const store = receipts(t), id = randomUUID();
-  store.create({ id, createdAt: Date.now(), ownerWait: null, ownerWaitSequence: 1 });
-  const updates = [];
-  const ownerWait = 'waiting for the owner: answer a Claude Code question';
-  const result = await waitDetached({ ids: [id], timeout: 240 }, {
-    store, untilAny: true, stdout: { write() {} },
-    onTiming: status => updates.push(status),
-    async observe(check) {
-      assert.equal(await check(), undefined);
-      await store.update(id, { ownerWait, ownerWaitSequence: 2 });
-      assert.equal(await check(), true);
-    },
-  });
-  assert.equal(result, 75);
-  assert.deepEqual(updates.map(status => [status.ownerWait, status.ownerWaitSequence]), [[ownerWait, 2]]);
-});
-
 test('detached helper uses an independent process group, file stdio and the original start receipt', async t => {
   const store = receipts(t), brief = path.join(store.directory, 'brief.md');
   fs.writeFileSync(brief, 'Synthetic brief');
@@ -599,7 +582,8 @@ test('without detach the helper waits for the worker and preserves its exit code
   const ready = new Promise(resolve => { launched = resolve; });
   const completed = loaded.exports.run(['claude', '--role', 'review', '--title', 'Synthetic foreground', '--model', 'sonnet', '--effort', 'high', '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', out], {
     env: { PATH: '', HOME: store.directory, USERPROFILE: store.directory, CODEX_HOME: path.join(store.directory, 'codex'), CLAUDE_CONFIG_DIR: path.join(store.directory, 'claude') },
-    stdout: { write: value => { text += value; } }, resolveExecutable: () => ({ file: 'synthetic-worker', args: [] }),
+    // Claude Code runs only in the Virtual Lab: elsewhere a Claude role runs on main's SDK broker.
+    stdout: { write: value => { text += value; } }, resolveExecutable: () => ({ file: 'synthetic-worker', args: [] }), labMeter: async () => true,
     launch: () => {
       worker = new EventEmitter(); worker.pid = 123; worker.exitCode = null;
       worker.stdin = new PassThrough(); worker.stdout = new PassThrough(); worker.stderr = new PassThrough();
@@ -673,7 +657,7 @@ async function fixture(t) {
     const args = ['claude', '--detach', '--role', 'exec', '--title', 'Synthetic detached', '--model', 'sonnet', '--effort', 'high',
       '--permission', 'acceptEdits', '--cwd', repo, '--brief', brief, '--out', out, '--allow', scope];
     // The foreground launcher exits; its detached Node helper and stand-in must remain alive.
-    const script = `const h=require(${JSON.stringify(helper)}),cp=require('node:child_process');h.startDetached(JSON.parse(process.argv[1]),{launch:(file,args,options)=>cp.spawn(file,['-e',${JSON.stringify(`require(${JSON.stringify(helper)}).runDetached(process.argv[1], {resolveExecutable:()=>({file:process.execPath,args:[${JSON.stringify(worker)}]}),locate:()=>null,locateClaude:()=>null}).then(code=>{process.exitCode=code;});`)},args.at(-1)],options)}).then(code=>{process.exitCode=code;});`;
+    const script = `const h=require(${JSON.stringify(helper)}),cp=require('node:child_process');h.startDetached(JSON.parse(process.argv[1]),{launch:(file,args,options)=>cp.spawn(file,['-e',${JSON.stringify(`require(${JSON.stringify(helper)}).runDetached(process.argv[1], {resolveExecutable:()=>({file:process.execPath,args:[${JSON.stringify(worker)}]}),locate:()=>null,locateClaude:()=>null,labMeter:async()=>true}).then(code=>{process.exitCode=code;});`)},args.at(-1)],options)}).then(code=>{process.exitCode=code;});`;
     const child = spawn(process.execPath, ['-e', script, JSON.stringify(args)], { env: { ...env, SYNTHETIC_RELEASE: release, SYNTHETIC_SESSION: randomUUID() }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let text = '', errors = ''; child.stdout.on('data', bytes => { text += bytes; }); child.stderr.on('data', bytes => { errors += bytes; });
     const [code] = await once(child, 'close');

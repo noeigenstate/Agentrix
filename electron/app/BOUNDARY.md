@@ -30,12 +30,12 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `createSessionPresentation` (`electron/app/session-presentation.cjs`) — reading history, conversation batches and routing launch notes
 - `createProjectPreviews` (`electron/app/project-previews.cjs`) — generated image and themed project previews
 - `createWindowHost` (`electron/app/window-host.cjs`) — theme, menus, indicators and completion notifications
-- `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading
+- `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading; `launchFolder` gives the folder an `agentrix [folder]` launch opens
 
 - `createProjectHandoff` (`electron/app/project-handoff.cjs`) — project memory scope, launch-note files and the legacy round archive, with an injected database writer and reader
 - `createRunFacts` (`electron/app/run-facts.cjs`) — combine recent authenticated facts with the bounded project record lookup and read known role sessions.
 
-- `createUsageHost` (`electron/features/agents/usage-host.cjs`) — usage meters, account watchers, CLI checks and model probes
+- `createCodexServices` (`electron/features/agents/usage-host.cjs`) — Codex usage meters and account watchers; `createClaudeAccountService`, `createCliChecks` and `createModelProbes` from the same file give the Claude account, CLI checks and model probes
 - `ownerDecisionsOf` (`electron/app/owner-decisions.cjs`) — per-pane awaiting-decision state and waiting-owner notification helper
 
 ## May import
@@ -43,7 +43,6 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/features/cli-adapters/capabilities.mjs` (owner session eligibility)
 - `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/registry.cjs` (the quota model's provider and the terminal's hook capability)
 - `electron/project-svg.cjs` (project image theming)
-- `electron/conversation-timing.cjs` (publication delay)
 - `electron/app/mac-menu.cjs` (native menu template)
 - `electron/i18n.cjs` (main-process translation)
 - `electron/features/agents/handoff.cjs` and `electron/atomic-write.cjs` (startup notes and bounded, atomically published handoff files)
@@ -53,11 +52,12 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/conversation.cjs` (remote transcript records for the legacy archive)
 
 ## Invariants
-- Terminal exit removes abandoned runtime files for its own session — test: `tests/main-terminal-cleanup.test.cjs` › "normal terminal exit also removes abandoned settings"
-- Startup restore waits for both CLI discovery attempts within its existing bound — test: `tests/main-startup-first-looks.test.cjs` › "a restored terminal waits for the Codex first look"
-- A lead-switch handoff never types into the old terminal and first takes the owner round finished there, even during warmup. The file includes only proved owner messages of this pane and session and roles bound to this pane — test: `tests/cross-cli-main-wiring.test.cjs` › "an owner turn completed in the old terminal during prewarm is included before switching"; test: `tests/cross-cli-main-wiring.test.cjs` › "the handoff pairs only this pane and session and includes the owner turn finished during warmup"; test: `tests/cross-cli-main-wiring.test.cjs` › "an owner quoting the handoff request keeps the owner identity in a Claude terminal"
+- Terminal cleanup does not throw when its runtime folder was removed from outside — test: `tests/main-terminal-cleanup.test.cjs` › "a runtime folder removed from outside does not make terminal cleanup throw in main"
+- Startup restore waits for both CLI discovery attempts within its existing bound — test: `tests/main-startup-first-looks.test.cjs` › "a restored terminal waits for the Codex first look as well as the Claude Code one"
+- A lead switch's handoff first takes the owner round finished in the old conversation, even during warmup. The file includes only proved owner messages of this pane and session and roles bound to this pane — test: `tests/cross-cli-main-wiring.test.cjs` › "the handoff pairs only this pane and session and includes the owner turn finished during warmup"; test: `tests/cross-cli-main-wiring.test.cjs` › "an owner quoting the handoff request keeps the owner identity in a native session"
 - Recent run facts are scoped to the project and supplement durable facts for the matching run, session or message. Replayed provenance changes only the displayed sender — test: `tests/subagent-feed.test.cjs` › "resume replays identifier provenance from the project record and late input facts never change completion or review"
 - Restarting a pane follows its pane type and CLI adapter capabilities: agent conversations wait for the old process or native runtime to close before reopening the same conversation, plain terminals reopen as shells, and failed restarts leave no session behind while reporting a one-sentence startup error — test: `tests/pane-restart.test.cjs` › "restarting native Claude, Codex and Antigravity panes waits for old close to finish and reopens the exact same conversation"; test: `tests/pane-restart.test.cjs` › "failed native restart leaves no session in main or router and exposes a single-sentence error on the pane"
+- `agentrix [folder]` opens the folder (the terminal's own by default) as a project, added if new: the first existing directory argument, never a flag, a file or the unpackaged app path — test: `tests/launch-folder.test.cjs` › "the folder a launch asks for is its first existing directory argument, resolved against the launch directory"
 
 ## Not ours
 - Shell event admission and CLI state updates — Terminal events

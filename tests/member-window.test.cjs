@@ -181,7 +181,6 @@ function environment(t) {
 // member directory the sidebar hands its host.
 async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = null, room = [], panel = false }) {
   const ui = renderer(), reads = [], stepListeners = new Set(), env = environment(t), events = env.events, focus = env.focus;
-  const terminal = props => React.createElement('div', { className: 'worker-terminal-stub', 'data-terminal': props.terminalId, 'data-call': props.callId });
   env.window.agentrix = {
     routingSeats: () => Promise.resolve(TEAM), onRouting: () => () => {},
     runView: (projectId, id) => { reads.push([projectId, id]); const value = typeof runs[id] === 'function' ? runs[id]() : runs[id]; return Promise.resolve(value ?? null); },
@@ -190,7 +189,7 @@ async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = n
     room: { onEntries: () => () => {}, entries: (projectId, terminalId) => Promise.resolve({ ok: true, value: terminalId === 't1' ? room : [] }) },
   };
   env.disposers.push(() => ui.dispose());
-  const source = loader(ui.hooks, { './WorkerTerminal': { WorkerTerminal: terminal }, '../reading/feed-parts': feedParts });
+  const source = loader(ui.hooks, { '../reading/feed-parts': feedParts });
   source('shared/i18n.ts').applyLanguage('zh');
   const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), windowRules = source('features/agents/member-window.ts');
   // The directory is drawn once the team's conductor mode is read; before that the sidebar's panel is the plain calls card.
@@ -216,14 +215,11 @@ test('the window lists only work in progress, the waiting task first, and a fini
   assert.deepEqual(win.tasks(), [['Task b', true], ['Task a', false]], 'only the two in progress; the one waiting for the owner first and chosen');
   assert.ok(!classes(win.dialog()).includes('is-single'), 'two tasks: the task column shows');
   assert.equal(win.ui.text(win.ui.byClass('member-window-tasks')[0].children[0]), '正在做 (2)');
-  const stub = win.ui.byClass('worker-terminal-stub')[0];
-  assert.deepEqual([stub?.props['data-terminal'], stub?.props['data-call']], ['t1', 'dispatch:b'], 'the waiting task’s own terminal is in the window');
   assert.deepEqual(win.reads, [['p', 'b']], 'only the shown run is read');
   win.ui.all().find(node => node.props.role === 'tab' && node.props['aria-selected'] === false).props.onClick();
   await win.redraw();
   assert.deepEqual(win.tasks(), [['Task b', false], ['Task a', true]], 'a click picks the other task');
   assert.deepEqual(win.reads.at(-1), ['p', 'a']);
-  assert.equal(win.ui.byClass('worker-terminal-stub').length, 0, 'a running task has no terminal in the window');
 
   // Opened from the conversation on a run that already finished: that run alone, its report above its steps.
   const chat = await open(t, { items, runs, runId: 'done' });

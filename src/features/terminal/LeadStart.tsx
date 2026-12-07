@@ -23,7 +23,7 @@ const RoomHistory = lazy(() => import('../room/RoomHistory').then(module => ({ d
 type OnAction = <T,>(promise: Promise<Result<T>>) => Promise<T | undefined>;
 // Why the pane has no session: the sentence, the settings page that deals with it, whether Team & models does, whether trying again can help,
 // and whether the CLI keeps exiting (then a new terminal of the owner's is offered for running it by hand).
-type Notice = { text: string; section?: 'agents' | 'runtime'; seats?: true; retry?: true; exits?: true };
+type Notice = { text: string; section?: 'agents'; seats?: true; retry?: true; exits?: true };
 type Seat = AgentProvider | null | 'unreadable';
 
 const labelOf = (agent: AgentProvider) => adapterOf(agent)!.manifest.label;
@@ -59,8 +59,7 @@ function blocked(agent: AgentProvider, agents: AgentsState | null, remote: boole
   const found = agents[agent], name = labelOf(agent);
   if (!found?.installed) return { text: t('总指挥用的 {name} 还没有安装，请在智能体设置里安装。', { name }), section: 'agents' };
   if ('incomplete' in found && found.incomplete) return { text: t('{name} 的安装不完整，请在智能体设置里查看。', { name }), section: 'agents' };
-  // An old Claude Code still runs in the terminal; a CLI with no terminal path cannot start at all.
-  if (found.reason === 'too_old' && !support(adapterOf(agent)!.manifest, 'terminal').ok) return { text: t('{name} 版本过低，请在智能体设置里升级。', { name }), section: 'agents' };
+  if (found.reason === 'too_old') return { text: t('{name} 版本过低，请在智能体设置里升级。', { name }), section: 'agents' };
   return null;
 }
 
@@ -93,24 +92,18 @@ async function startLead(terminalId: string, projectId: string, agent: AgentProv
   const id = free ? terminalId : terminal ? await onAction(window.agentrix.addTerminal(projectId, false)) : undefined;
   if (!id) return { notice: failed(), id: terminalId };
   if (words !== null) holdFirstMessage(id, words);
-  const notice = await startIn(id, projectId, agent, remote, terminals, onAction);
+  const notice = await startIn(id, agent, remote, terminals);
   if (!notice) noteLeadStarted(id);
   return { notice, id };
 }
 
-async function startIn(id: string, projectId: string, agent: AgentProvider, remote: boolean, terminals: ProjectTerminal[], onAction: OnAction): Promise<Notice | null> {
+async function startIn(id: string, agent: AgentProvider, remote: boolean, terminals: ProjectTerminal[]): Promise<Notice | null> {
   // The latest conversation is continued only where no other split of the project already runs this CLI: never one conversation twice.
   const fresh = terminals.some(item => item.id !== id && item.agent === agent && (item.cliActive || !!item.agentStarting || !!item.nativeRuntimeSessionId));
   const bridge = nativeBridge();
-  if (!bridge || !support(adapterOf(agent)!.manifest, remote ? 'ssh.native' : 'native').ok) {
-    // The folder's history read: one that fails is told with 重试, never taken for "no history".
-    const history = fresh ? null : await window.agentrix.agentHistory(id).catch(refusal);
-    if (history && !history.ok) return { text: failedWords(history.error), retry: true };
-    return await onAction(window.agentrix.agentLaunch(id, agent, history?.value[agent] ? 'continue' : 'new')) === undefined ? failed() : null;
-  }
-  // Main refuses a Claude start with no path only for a missing key under API-only.
-  const usage = await bridge.usage(projectId).catch(() => null), next = usage?.ok ? usage.value.agents[agent]?.next : null;
-  if (next?.reason === 'no_key' && !next.path) return { text: t('只用 API 运行，但还没有保存 API key。请到设置的「运行方式」里保存。'), section: 'runtime', retry: true };
+  if (!bridge) return failed();
+  // Every CLI runs natively; one that cannot do so on another computer (Claude over SSH) is said, never started in a terminal.
+  if (!support(adapterOf(agent)!.manifest, remote ? 'ssh.native' : 'native').ok) return { text: t('{name} 不能在远程项目里运行。', { name: labelOf(agent) }), section: 'agents' };
   const started = await startNative(bridge, id, agent, fresh).catch(refusal);
   refreshNativeSession(id);
   return started.ok ? null : { text: failedWords(started.error), section: 'agents', retry: true };

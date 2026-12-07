@@ -45,4 +45,4 @@ async function modelProbe(host, cwd, installed) {
   return rows;
 }
 
-module.exports = { createInstall, modelProbe, transcript: require('./transcript.cjs'), events: { hooks: require('./hooks.cjs') } };
+module.exports = { createInstall, modelProbe, transcript: require('./transcript.cjs') };

@@ -53,6 +53,6 @@ test('desktop smokes and manual tools with Chinese UI selectors pin Chinese in t
     checked.push(file);
   }
   for (const file of manualTools) assert.ok(checked.includes(file), `${file}: manual fixture audited`);
-  assert.ok(checked.length >= 26, `expected broad fixture coverage, checked ${checked.length}`);
+  assert.ok(checked.length >= 22, `expected broad fixture coverage, checked ${checked.length}`);
   t.diagnostic(`Audited ${checked.length} isolated fixtures, including both manual tools.`);
 });

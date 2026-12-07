@@ -8,7 +8,6 @@ const { historyDirectory } = require('../electron/features/agy-acp/history.cjs')
 const { supportedExecutable } = require('../electron/features/agy-acp/locator.cjs');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
-const { choosePath } = require('../electron/features/native-session/routing.cjs');
 const { createNativeUsage } = require('../electron/features/native-session/agent-usage.cjs');
 const { WorkspaceStore, cleanSettings } = require('../electron/state.cjs');
 const { registerWorkspaceIpc } = require('../electron/features/workspace/ipc.cjs');
@@ -50,7 +49,6 @@ test('agy owner uses its isolated test profile and reports the effective model, 
     assert.partialDeepStrictEqual(usage.snapshot(), { provider: 'Google Antigravity', model: flash,
       context: { used: 10220, window: 1048576 }, round: { input: 20250, cached: 15976, output: 66 } });
     assert.ok(events.all.every(event => event.provider === agy && event.transport === 'agy-acp'));
-    assert.equal(choosePath({ agent: agy, claudePath: 'terminal-only' }).path, 'native');
     const rows = await log(), launch = rows[0].launch, open = rows.find(row => row.method === 'session/new');
     assert.deepEqual([launch.acp, launch.flag, launch.autoUpdate], ['acp', '--gemini-dir', 'true']);
     assert.equal(fs.realpathSync.native(launch.profile), fs.realpathSync.native(spec.geminiDir));

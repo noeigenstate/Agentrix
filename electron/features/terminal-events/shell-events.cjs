@@ -1,40 +1,7 @@
 const paths = require('node:path');
-const { createHash, randomUUID } = require('node:crypto');
-const { canMatchOwner, inputFields, inputLookup, inputReceiptId, internalFields, internalKind, mergeInputReceipt, takeOwnerSubmission,
-  transcriptSource } = require('./memory-input.cjs');
+const { inputFields, inputLookup, inputReceiptId, internalFields, internalKind, mergeInputReceipt, transcriptSource } = require('./memory-input.cjs');
 
-async function openNativeFromShell(deps, project, s, event, adapter = deps.adapterOf(event.agent ?? deps.legacyRestoreAgent ?? 'codex')) {
-  try {
-    const { routingOwned } = require('../agents/agent-command.cjs');
-    const { manifest: { id: agent, label }, nativePolicy } = adapter;
-    const launch = adapter.terminal.launch(event.args === undefined && !event.command ? [] : event.args, routingOwned);
-    const paths = project.kind === 'ssh' ? deps.path.posix : deps.path;
-    if (typeof event.cwd !== 'string' || !paths.isAbsolute(event.cwd) || event.cwd.length > 4096 || event.cwd.includes('\0'))
-      throw new Error(`${label} 启动目录无效，请重启终端后重试。`);
-    launch.cwd = launch.cwd ? paths.resolve(event.cwd, launch.cwd) : event.cwd;
-    if (launch.cwd.length > 4096) throw new Error(`${label} 启动目录无效，请重启终端后重试。`);
-    if (nativePolicy.shellHome && typeof event.codexHome === 'string' && paths.isAbsolute(event.codexHome) && event.codexHome.length <= 4096 && !event.codexHome.includes('\0')) {
-      launch.codexHome = event.codexHome;
-    }
-    if (!deps.nativeSessions) throw new Error(nativePolicy.restoreWithoutNative);
-    deps.launchPlans.delete(s.terminalId); deps.restorePlans.delete(s.terminalId);
-    const opened = await deps.nativeSessions.start(s.terminalId, { agent, resume: launch.resume, launch });
-    if (launch.prompt) await deps.nativeSessions.send(s.terminalId, opened.runtimeSessionId, { clientMessageId: deps.randomUUID(), text: launch.prompt });
-    deps.broadcast();
-  } catch (error) {
-    if (deps.sessions.get(s.terminalId) === s && !s.nativeStructured) writeNotice(s, error.message);
-    else if (deps.store.findTerminal(s.terminalId)) deps.startupErrors.set(s.terminalId, error.message);
-    deps.broadcast();
-  }
-}
-
-// A terminal the owner opened with 新建终端并分屏 stays a terminal: its saved record says so (terminal:add, start true).
-const ownerShell = (deps, s) => deps.store.findTerminal(s.terminalId)?.record.ownerShell === true;
-function writeNotice(s, text) {
-  const data = `\r\n${text}\r\n`;
-  s.chunks.push(data); s.bytes += data.length; s.pending += data; s.flush();
-}
-
+// A terminal is the owner's own shell: every CLI typed there runs as it would in any other terminal, untracked.
 function onEvent(deps, event, remote) {
   const s = deps.sessions.get(event.projectId);
   if (!s) return;
@@ -44,340 +11,20 @@ function onEvent(deps, event, remote) {
   if (event.version === 1 && deps.acceptDispatchEvent(s, project, event, remote && (ack => remote.ackDispatch(ack)))) return;
   if (event.sessionKey !== s.sessionKey) return;
   if (deps.acceptDispatchEvent(s, project, event)) return;
-  // Remove next version. Shells opened before the update still send these names.
-  if (event.type === 'codex-started') event = { ...event, type: 'agent-started' };
-  if (event.type === 'codex-exited') event = { ...event, type: 'agent-exited' };
-  if (event.type === 'claude-seat-input') {
-    if (s.cliActive && s.agent === 'claude' && !s.nativeStructured && event.sessionId === s.claudeSessionId) deps.callsOf(s, project).observeSeatInput(event);
-    return;
-  }
-  if (event.type === 'agent-activity') { deps.claudeActivity(project, s, event); return; }
-  // The claude wrapper found a proxy set since the terminal started; its command field names the variable.
-  if (event.type === 'hook-channel') { deps.reportHookChannel(s, event.command, event.sequence); return; }
-  if (event.type !== 'turn-complete' && !deps.acceptShellEvent(s, event)) return;
-  const shellAdapter = event.type === 'agent-started' ? deps.adapterOf(event.agent) ?? deps.adapterOf('codex') : null;
-  if (shellAdapter?.terminal?.redirect === 'native') {
-    // The owner's own terminal is never taken over by a conversation; it says so where the command was typed.
-    if (ownerShell(deps, s)) writeNotice(s, `这是你新建的终端，${shellAdapter.manifest.label} 不会在这里打开对话。要和它对话，请用项目的对话窗格；要直接运行命令行，请在 Agentrix 外的终端里运行。`);
-    else void openNativeFromShell(deps, project, s, event, shellAdapter);
-    return;
-  }
-  if (event.type === 'agent-exited') {
-    const terminal = deps.adapterOf(event.agent)?.terminal;
-    if (!terminal || terminal.redirect) return;
-  }
-  s.approval?.context('shell-event', [event.type, event.sequence]);
-  if (event.type === 'shell-ready' || event.type === 'shell-prompt') resetShellState(deps, s, project, event);
-  else if (event.type === 'agent-started') { startAgent(deps, s, project, event, shellAdapter); return; }
-  else if (event.type === 'agent-exited') {
-    exitAgent(deps, s, project, event);
-    deps.syncProjectCommits?.(project, s.agentCwd);
-  }
-  else if (event.type === 'turn-complete') {
-    if (s.agent === 'codex' && event.threadId && event.turnId && s.cliStateMeta?.turnId === event.turnId
-      && (s.cliProviderId || s.rootThreadId || s.reportedThreadId) === event.threadId) {
-      // Notify is an immediate UI hint, not a newer rollout record. Preserve the
-      // record watermark so this turn's earlier task_complete can still end its work.
-      deps.publishCliState(s, 'idle', { at: s.cliStateMeta.at, threadId: event.threadId, turnId: event.turnId, eventId: `notify:${event.eventId}` });
-    }
-    // notify is inherited by child agents. It only requests a refresh; the
-    // interactive parent's task lifecycle is the authority for completion.
-    if (s.cliActive && (!s.rootThreadId || event.threadId === s.rootThreadId)) { s.usageAccount?.refresh(); void s.activityMonitor?.poll(); }
-    return;
-  } else return;
+  if (!deps.acceptShellEvent(s, event)) return;
+  if (event.type !== 'shell-ready' && event.type !== 'shell-prompt') return;
+  resetShellState(deps, s, event);
   deps.broadcast();
-  if (event.type === 'shell-prompt') {
-    deps.syncProjectCommits?.(project, event.cwd || project.path);
-    void deps.resumeAfterPrompt(project, s); deps.launchAfterPrompt(project, s);
-  }
+  if (event.type === 'shell-prompt') deps.syncProjectCommits?.(project, event.cwd || project.path);
 }
 
-function resetShellState(deps, s, project, event) {
-  deps.stopTerminalRoleWatch?.(s);
-  s.roleNoticeScreen = null;
-  s.roleNoticeThreadSince = null;
-  s.cliState = s.cliStateMeta = s.cliProviderId = null;
-  s.codexReadEvent = null;
-  deps.endSkillSession(s);
-  s.needsInput = null; s.agentCommand = null; deps.stopUsageAccount(s);
-  s.claudeResumeId = null; s.claudeFollowRequest = (s.claudeFollowRequest || 0) + 1;
-  s.activityMonitor?.stop(); s.activityMonitor = null;
-  s.cliActive = false; s.codexActivity = 'unknown'; s.reportedThreadId = null; s.promptQueue.reset(); s.activitySnapshot = s.activityRawSnapshot = null;
-  if (s.completionWork?.reset()) deps.store.expectCompletion(project.id, false);
+function resetShellState(deps, s, event) {
   s.ready = event.type === 'shell-prompt';
   s.inputDirty = false;
-  s.memoryOwnerSubmissions = [];
-  s.memoryRestoringPrompt = null;
   s.status = 'shell';
-  // A prompt after the launch command was typed means the agent ended before it started: show the terminal.
-  if (!deps.launchPlans.has(s.terminalId)) s.agentStarting = false;
   s.codexAvailable = event.codexAvailable === true;
-  s.claudeAvailable = event.claudeAvailable === true;
   if (typeof event.codexHome === 'string') s.codexHome = event.codexHome;
   if (!deps.quitting && typeof event.cwd === 'string') deps.store.setRestore(s.terminalId, { cwd: event.cwd });
-}
-
-function startAgent(deps, s, project, event, shellAdapter) {
-  const hookSession = shellAdapter?.terminal?.hookSession;
-  if (hookSession) deps.startHookLaunch(s, event.sequence);
-  s.cliState = s.cliStateMeta = s.cliProviderId = null;
-  s.roleNoticeScreen = null;
-  s.codexReadEvent = null;
-  s.needsInput = null;
-  s.agentStarting = false;
-  const restored = deps.store.findTerminal(s.terminalId)?.record.restore;
-  const startingAgent = shellAdapter.manifest.id;
-  // A new CLI run must learn its own root before a received prompt can bind CLI state.
-  if (!hookSession) s.rootThreadId = null;
-  s.agentCwd = event.cwd || restored?.cwd || project.path;
-  if (typeof event.codexHome === 'string') s.codexHome = event.codexHome;
-  if (restored?.codex !== true || (restored.agent || 'codex') !== startingAgent) deps.readingHistory.close(s.terminalId);
-  else void deps.prepareReading(s.terminalId, { ...restored, agent: startingAgent, cwd: event.cwd || restored.cwd });
-  // A run of the CLI that is no conversation (codex update, claude --version: agent-command.cjs): the reading view
-  // says what it does and shows its output; nothing is handed over, followed or restored for it.
-  s.agentCommand = deps.agentCommand(event.agent, event.command);
-  if (s.agentCommand) {
-    deps.readingHistory.close(s.terminalId);
-    deps.stopUsageAccount(s);
-    s.ready = false; s.cliActive = true; s.status = 'codex'; s.error = null; s.codexActivity = 'unknown'; s.agentSettings = null; s.usage = null;
-    s.agent = startingAgent;
-    deps.startSkillSession(project, s, event.sequence, false);
-    s.activityMonitor?.stop(); s.activityMonitor = null; s.actions.reset(); s.conversation.reset(); s.promptQueue.reset();
-    deps.broadcast(); return;
-  }
-  // The work done in this folder before, brought up to date for the CLI that starts now (handoff.cjs).
-  if (project.kind !== 'ssh') {
-    const options = { memoryDir: deps.memoryDir(), codexHome: event.codexHome || s.codexHome || undefined };
-    void deps.writeHandoff(deps.handoffFile(s.terminalId), event.cwd || project.path, options, project).catch(() => {});
-    void deps.scrubProjectSkills(project).catch(() => {});
-  } else void deps.sshHandoff(project, s).catch(() => {});
-  const claudeResumeId = hookSession ? s.claudeResumeId : null;
-  const keepClaudeHistory = claudeResumeId && s.claudeSessionId === claudeResumeId && s.claudeTranscript;
-  if (!keepClaudeHistory) s.claudeSessionId = null;
-  s.ready = false;
-  s.cliActive = true;
-  // A resumed Claude conversation whose transcript is still followed keeps what its records showed.
-  if (!keepClaudeHistory) s.agentSettings = null;
-  s.status = 'codex';
-  s.error = null;
-  s.submissions.reset();
-  s.memoryOwnerSubmissions = [];
-  s.codexActivity = 'unknown'; s.activitySince = (deps.now ?? Date.now)(); s.activityInputAt = s.activityConfirmedInputAt = 0;
-  s.activitySnapshot = s.activityRawSnapshot = null;
-  // The kept tail has already replayed its prefix, including outstanding workers.
-  if (!keepClaudeHistory) s.completionWork?.reset();
-  s.activityPromptAt = 0; s.claudePromptEventId = null;
-  s.activityClockOffset = Number.isFinite(event.sentAt) ? s.activitySince - event.sentAt : 0;
-  if (!keepClaudeHistory) { s.actions.reset(); s.conversation.reset(); s.claudeTranscript = null; s.claudeSessionId = null; }
-  s.promptQueue.reset();
-  s.agent = startingAgent;
-  deps.startSkillSession(project, s, event.sequence);
-  if (!keepClaudeHistory) { s.activityMonitor?.stop(); s.activityMonitor = null; }
-  if (!keepClaudeHistory || !s.usage) deps.startUsage(project, s, event);
-  else if (project.kind === 'ssh') deps.bindRemoteClaudeAccount(s);
-  // A terminal restores the agent it last ran. Switching agents drops the other one's conversation id.
-  const previousAgent = deps.store.findTerminal(s.terminalId)?.record.restore?.agent || 'codex';
-  const agentRestore = { agent: s.agent, ...(previousAgent !== s.agent ? { threadId: null, interrupted: false } : {}) };
-  if (hookSession) {
-    // Claude reports turns and its session id through hooks (claudeActivity).
-    deps.store.setRestore(s.terminalId, { terminal: true, codex: true, cwd: event.cwd, ...agentRestore });
-    s.claudeResumeId = null;
-    if (claudeResumeId) void deps.followClaudeSession(project, s, claudeResumeId).catch(error => { s.error = String(error); deps.broadcast(); });
-    deps.broadcast(); return;
-  }
-  deps.store.setRestore(s.terminalId, agentRestore);
-  watchCodexActivity(deps, project, s, event);
-  deps.store.setRestore(s.terminalId, { terminal: true, codex: true, cwd: event.cwd });
-  // Unread completion is independent of session activity. It survives new turns.
-  deps.broadcast();
-}
-
-const CODEX_ENDS = new Set(['task_complete', 'turn_completed', 'turn_aborted', 'turn_interrupted']);
-const rolloutText = value => typeof value === 'string' ? value : Array.isArray(value)
-  ? value.filter(part => typeof part?.text === 'string').map(part => part.text).join('\n') : '';
-
-function codexTerminalMemory(deps, project, s, cwd) {
-  if (!deps.recordMemoryRound) return {};
-  let round, session;
-  const open = id => round ||= { id, inputs: new Map(), replies: new Map(), formats: new Map() };
-  const providerId = () => session || s.reportedThreadId || s.rootThreadId;
-  function finish(at, status) {
-    const ended = round, identity = providerId();
-    round = null;
-    if (ended && identity) finishCodexMemory(deps, project, s, cwd, identity, ended, at, status);
-  }
-  function retire() {
-    if (round?.replies.size) finish(round.replyAt, 'unknown');
-  }
-  function recordMemory(record) {
-    const { type, payload } = record;
-    if (!payload || record.workOnly) return;
-    if (type === 'session_meta') { session = payload.id; return; }
-    const at = Date.parse(record.timestamp) + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
-    if (!Number.isFinite(at)) return;
-    const historical = at < s.activitySince;
-    if (type === 'turn_context' || type === 'event_msg' && ['task_started', 'turn_started'].includes(payload.type)) {
-      const id = payload.turn_id || payload.id;
-      if (id && id !== round?.id) { retire(); round = null; }
-      if (id) open(id);
-      return;
-    }
-    if (type === 'event_msg' && CODEX_ENDS.has(payload.type)) {
-      if (!round || payload.turn_id && payload.turn_id !== round.id) return;
-      if (historical && !round.replies.size) { round = null; return; }
-      finish(Date.parse(record.timestamp), payload.type);
-      return;
-    }
-    if (!round) return;
-    const item = payload.item, structured = type === 'event_msg' && payload.type === 'item_completed';
-    const typeOf = structured ? { UserMessage: 'user', AgentMessage: 'assistant' }[item?.type] : type === 'event_msg'
-      ? { user_message: 'user', agent_message: 'assistant' }[payload.type] : type === 'response_item' && payload.type === 'message' ? payload.role : null;
-    if (typeOf !== 'user' && (typeOf !== 'assistant' || historical)) return;
-    const text = rolloutText(structured ? item.content : payload.content ?? payload.message);
-    if (!text) return;
-    const parts = typeOf === 'user' ? round.inputs : round.replies;
-    const signature = `${typeOf}:${text}`;
-    const format = structured ? 'item' : type;
-    // The same rollout may include an event message and its structured item.
-    // Equal text in two different items of the same format is still two messages.
-    if (round.formats.has(signature) && round.formats.get(signature) !== format) return;
-    round.formats.set(signature, format);
-    const occurredAt = Date.parse(record.timestamp);
-    const key = item?.id || payload.id || `${occurredAt}:${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
-    if (typeOf === 'assistant') { parts.set(key, text); round.replyAt = occurredAt; return; }
-    const identity = providerId();
-    if (!identity || parts.has(key)) return;
-    const origin = structured ? { ...payload, ...item } : payload;
-    const sent = !historical && canMatchOwner(origin) && takeOwnerSubmission(s, text, at);
-    const source = transcriptSource(deps, text, origin, sent ? 'owner' : null, s.usageEnv?.AGENTRIX_READING_NOTE);
-    parts.set(key, true);
-    const entry = { ...codexMemoryFields(identity, round.id), ...inputFields(source), body: text, occurred_at: occurredAt,
-      id: `terminal:codex:${identity}:${round.id}:in:${key}`, provenance: source === 'owner' ? 'ipc_send' : 'transcript_backfill',
-      metadata: { terminalId: s.terminalId, ...internalFields(source === 'system' && internalKind(origin, text)) } };
-    const final = mergeInputReceipt(entry, sent?.receipt);
-    if (historical && !deps.recordMemoryRound.recoversInputs) return;
-    deps.recordMemoryRound(project, cwd, { entries: [final],
-      ...(final === entry && { inputLookup: inputLookup('codex-terminal', identity, null, { time: true, only: historical }) }) });
-  }
-  return { record: recordMemory, retire };
-}
-
-const codexMemoryFields = (session, turn) => ({ speaker_agent: 'codex', provider_session_id: session, turn_id: turn });
-
-function rememberTerminalInput(deps, s, submission) {
-  const session = s.reportedThreadId || s.rootThreadId;
-  if (!s.codexReadEvent || typeof session !== 'string' || !session || s.needsInput || s.cliState?.state === 'waiting' || /^[/!]/.test(submission.text)) return;
-  const project = deps.store.projects.find(project => project.id === s.projectId);
-  if (!project) return;
-  const receipt = submission.receipt = { ...codexMemoryFields(session, null), ...inputFields('owner'),
-    id: inputReceiptId('codex-terminal', session, randomUUID()), body: submission.text,
-    occurred_at: submission.at - (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0), provenance: 'ipc_send', metadata: { terminalId: s.terminalId } };
-  deps.recordMemoryRound(project, s.agentCwd || project.path, { entries: [receipt] });
-}
-
-function finishCodexMemory(deps, project, s, cwd, providerId, round, at, status) {
-  const key = `terminal:codex:${providerId}:${round.id}`;
-  const body = [...round.replies.values()].join('\n\n');
-  const entries = body ? [{ ...codexMemoryFields(providerId, round.id), id: key + ':reply', kind: 'orchestrator_reply',
-    speaker_kind: 'orchestrator', provenance: 'transcript_backfill', speaker_model: s.agentSettings?.model ?? null, speaker_seat: s.memorySeat ?? null,
-    occurred_at: at, body, metadata: { status, terminalId: s.terminalId, ...(status === 'unknown' && { possiblyIncomplete: true }) } }] : [];
-  deps.recordMemoryRound(project, cwd, { entries, completed: true });
-}
-
-function watchCodexActivity(deps, project, s, event) {
-  const remoteSince = Number.isFinite(event.sentAt) ? event.sentAt : s.activitySince;
-  s.activityMonitor?.stop();
-  const readCurrent = () => deps.sessions.get(s.terminalId) === s && s.codexReadEvent === event && s.cliActive && s.agent === 'codex';
-  // Its records feed the reading view and the activity pane: read here, or, over SSH, read on that computer and
-  // sent back compacted with each status (integration/remote-worker.py), with the same history start and end.
-  const onHistory = ready => {
-    if (ready) s.conversation.endHistory();
-    else {
-      s.activitySnapshot = s.activityRawSnapshot = null;
-      s.conversation.beginHistory(); s.actions.reset(); s.conversation.reset(); s.usage?.reset(true);
-      if (s.completionWork?.reset()) deps.store.expectCompletion(project.id, false);
-      s.usage?.resetScope(); s.bindUsageAccount?.();
-    }
-    if (s.completionWork) s.completionWork.reading = !ready;
-    deps.usageHistory(s, ready);
-  };
-  const memory = codexTerminalMemory(deps, project, s, event.cwd || project.path);
-  const onRecord = record => {
-    if (!readCurrent()) return;
-    s.completionWork?.record(record, 'codex', project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
-    if (record.workOnly) return;
-    deps.codexConversation(s.conversation, record, event.cwd || project.path); deps.describeActions(s, event.cwd || project.path, deps.codexRecord(s.actions, record, event.cwd || project.path));
-    deps.noteSettings(s, 'codex', record);
-    memory.record?.(record);
-    if (record?.type === 'event_msg' && CODEX_ENDS.has(record.payload?.type)) {
-      const at = Date.parse(record.timestamp) + (project.kind === 'ssh' ? s.activityClockOffset || 0 : 0);
-      s.promptQueue.finish(Number.isFinite(at) ? at : (deps.now ?? Date.now)());
-    }
-  };
-  s.codexReadEvent = event;
-  const remoteStatus = value => {
-    if (!value || typeof value !== 'object' || !('snapshot' in value)) return value;
-    if (!readCurrent()) return null;
-    if (value.reset) onHistory(false);
-    for (const record of Array.isArray(value.records) ? value.records : []) { try { onRecord(record); } catch { } }
-    if (value.historyDone) onHistory(true);
-    if (s.completionWork) s.completionWork.reading = !value.historyDone;
-    if (s.completionWork && value.completionUncertain) s.completionWork.uncertain = true;
-    return value.snapshot;
-  };
-  const reader = project.kind === 'ssh' ? null : new deps.CodexActivityReader(event.cwd || project.path, event.codexHome || s.codexHome, s.activitySince, {
-    threadId: () => s.reportedThreadId, requireBinding: () => (project.terminals?.length || 0) > 0,
-    onHistory: ready => { if (readCurrent()) onHistory(ready); },
-    catchUpHistory: true, isCurrent: readCurrent,
-    onReset: partial => { if (readCurrent() && s.usage?.rates) s.usage.rates.partial = partial; }, onRecord, onWorkRecord: record => onRecord({ ...record, workOnly: true }) });
-  s.activityMonitor = deps.monitorActivity(
-    async () => {
-      let snapshot = await (reader ? reader.read() : project.terminals?.length && !s.reportedThreadId ? null :
-        s.terminal.request('codex-status', { since: remoteSince, threadId: s.reportedThreadId }).then(remoteStatus));
-      if (!readCurrent()) return null;
-      // Fresh SSH snapshots use the remote clock; cached snapshots already use this clock.
-      if (snapshot && !reader) snapshot = { ...snapshot, updatedAt: snapshot.updatedAt + s.activitySince - remoteSince };
-      if (reader?.filename && snapshot?.threadId) void deps.prepareReading(s.terminalId,
-        { agent: 'codex', threadId: snapshot.threadId, cwd: event.cwd || project.path }, reader.filename);
-      if (s.completionWork && reader) {
-        s.completionWork.reading = reader.historyPending || reader.offset < reader.fileSize || reader.buffer.length > 0;
-        s.completionWork.uncertain ||= reader.workHistory?.uncertain;
-      }
-      const latest = snapshot || s.activityRawSnapshot;
-      return latest && { ...latest, workVersion: s.completionWork?.version, reading: !!s.completionWork?.reading };
-    },
-    snapshot => {
-      // Codex can record the received prompt after task_started for the same open turn.
-      if (snapshot.state === 'working' && s.activityPromptAt > snapshot.updatedAt) snapshot = { ...snapshot, updatedAt: s.activityPromptAt };
-      deps.applyActivity(project, s, snapshot);
-    },
-    // A rollout here is read as it is written; over SSH the server is asked more often while the agent works.
-    { interval: () => deps.readEvery(s), watch: () => reader?.filename || null },
-  );
-  if (!memory.retire) return;
-  const monitor = s.activityMonitor, stop = monitor.stop;
-  if (stop) monitor.stop = () => { memory.retire(); stop.call(monitor); };
-}
-
-function exitAgent(deps, s, project, event) {
-  s.calls?.endSession();
-  s.cliState = s.cliStateMeta = s.cliProviderId = null;
-  s.codexReadEvent = null;
-  deps.readingHistory.close(s.terminalId);
-  deps.endSkillSession(s);
-  s.needsInput = null; s.agentCommand = null; deps.stopUsageAccount(s);
-  s.claudeResumeId = null; s.claudeFollowRequest = (s.claudeFollowRequest || 0) + 1;
-  s.activityMonitor?.stop(); s.activityMonitor = null; s.codexActivity = 'unknown';
-  if (s.completionWork?.reset()) deps.store.expectCompletion(project.id, false);
-  s.activitySnapshot = s.activityRawSnapshot = null;
-  s.ready = false;
-  s.cliActive = false;
-  s.memoryOwnerSubmissions = [];
-  s.status = 'shell';
-  s.reportedThreadId = null;
-  if (!deps.quitting) deps.store.setRestore(s.terminalId, { codex: false });
-  const code = Number(event.exitCode);
-  if (code && code !== 130 && code !== -1073741510) s.error = deps.t('{agent} 已退出（代码 {code}），请查看终端输出。', { agent: deps.adapterOf(s.agent)?.manifest.label ?? 'Codex', code });
 }
 
 const MAX_NATIVE_MESSAGES = 512;
@@ -661,7 +308,7 @@ function trackNativeInput(deps, s, event) {
 function structuredEvent(deps, id, event, autoContinue) {
   if (event.replay || deps.quitting) return;
   if (event.type === 'switch.updated') {
-    const host = deps.sessions.get(id), s = host?.switchPreviousHost || host;
+    const s = deps.sessions.get(id);
     if (s && (!s.nativeRuntimeSessionId || s.nativeRuntimeSessionId === event.runtimeSessionId)) { s.switchState = event.payload; s.nativePathReason = event.payload.reason; }
     deps.scheduleState(); return;
   }
@@ -766,8 +413,7 @@ function createShellEvents(deps) {
     .then(() => recordTranscriptCompleteness(writeRound, project, cwd, round)).catch(() => deps.report?.('memory_write_failed')),
   { recoversInputs: writeRound.recoversInputs });
   return {
-    // Main shares this callback with both terminal transcript readers.
-    ...(recordMemoryRound && { recordMemoryRound, rememberTerminalInput: rememberTerminalInput.bind(null, deps) }),
+    ...(recordMemoryRound && { recordMemoryRound }),
     ...nativeMemory,
     rememberNativeInput(spec, message, source) {
       nativeMemory.rememberNativeInput(spec, message, source);
@@ -786,8 +432,6 @@ function createShellEvents(deps) {
     },
     onEvent: onEvent.bind(null, deps),
     structuredEvent: (id, event) => structuredEvent(deps, id, event, autoContinue),
-    openCodexFromShell: openNativeFromShell.bind(null, deps),
-    watchCodexActivity: watchCodexActivity.bind(null, deps),
   };
 }
 

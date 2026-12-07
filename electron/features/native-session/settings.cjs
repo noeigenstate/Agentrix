@@ -1,10 +1,10 @@
 const { readJson, writeJson } = require('./storage.cjs');
-const defaults = { claudePath: 'api-then-terminal', codexAutoReset: false };
+const defaults = { codexAutoReset: false };
 function validSettings(value, partial = false) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !Object.hasOwn(defaults, key))) return false;
-  return (partial && value.claudePath === undefined || ['api-then-terminal', 'api-only', 'terminal-only'].includes(value.claudePath)) &&
-    (value.codexAutoReset === undefined || typeof value.codexAutoReset === 'boolean');
+  return partial && value.codexAutoReset === undefined || typeof value.codexAutoReset === 'boolean';
 }
+// A stored file keeps only the settings that still exist; one an older version wrote (claudePath) is dropped on read.
 function createSettings(file) {
   const current = stored => {
     if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return stored;

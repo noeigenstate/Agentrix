@@ -26,14 +26,14 @@ test('a worker in a worktree registers against the board its helper admitted it 
   const f = fixture(t);
   const first = await resolveRegistration(f.deps, f.registration);
   assert.equal(first.run.cwd, f.worker.cwd); assert.ok(f.asked.includes(f.worker.cwd), 'look up the board from the worker cwd');
-  assert.equal(first.run.leadMode, 'terminal');
+  assert.equal(first.run.leadMode, 'native');
   f.locations.set(f.worker.cwd, { status: 'found', common: path.join(f.root, 'other.git'), team: { live: () => [f.worker] } });
-  assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: 'dispatch.project_mismatch', leadMode: 'terminal' });
+  assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: 'dispatch.project_mismatch', leadMode: 'native' });
   f.locations.set(f.worker.cwd, { status: 'outside_git', common: null, team: null });
   const declared = { ...f.registration, readOnly: true, allow: ['docs/**'], leadMode: 'native', local: false, worktree: f.root };
   const outside = (await resolveRegistration(f.deps, declared)).run;
   assert.deepEqual(outside, { runId: declared.runId, projectId: declared.projectId, agent: 'claude', cwd: declared.cwd,
-    worktree: declared.cwd, allow: ['docs/**'], readOnly: true, local: true, leadMode: 'terminal' });
+    worktree: declared.cwd, allow: ['docs/**'], readOnly: true, local: true, leadMode: 'native' });
   declared.allow.push('**'); assert.deepEqual(outside.allow, ['docs/**'], 'later declaration mutations cannot widen a binding');
 });
 
@@ -61,21 +61,21 @@ test('a Git error, timeout, missing team or missing run cannot become a boardles
   const f = fixture(t);
   for (const status of ['git_error', 'no_team']) {
     f.locations.set(f.worker.cwd, { status, common: f.common, team: null });
-    assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: status === 'no_team' ? 'dispatch.unknown_run' : 'dispatch.project_mismatch', leadMode: 'terminal' });
+    assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: status === 'no_team' ? 'dispatch.unknown_run' : 'dispatch.project_mismatch', leadMode: 'native' });
   }
   f.locations.set(f.worker.cwd, { status: 'found', common: f.common, team: { live: () => [] } });
-  assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: 'dispatch.unknown_run', leadMode: 'terminal' });
+  assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: 'dispatch.unknown_run', leadMode: 'native' });
   f.locations.set(f.worker.cwd, { status: 'found', common: f.common, team: { live() { throw new Error('synthetic board loss'); } } });
-  assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: 'dispatch.unknown_run', leadMode: 'terminal' });
+  assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: 'dispatch.unknown_run', leadMode: 'native' });
   f.locations.set(f.project.path, { status: 'git_error', common: null, team: null });
   f.locations.set(f.worker.cwd, { status: 'found', common: f.common, team: { live: () => [f.worker] } });
-  assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: 'dispatch.project_mismatch', leadMode: 'terminal' });
+  assert.deepEqual(await resolveRegistration(f.deps, f.registration), { refused: 'dispatch.project_mismatch', leadMode: 'native' });
 });
 
 test('board scope and lead mode come from main and the admitted run, never a wider declaration', async t => {
   const f = fixture(t);
   f.worker.readOnly = true;
-  for (const [agent, nativeStructured, leadMode] of [['claude', false, 'terminal'], ['claude', true, 'native'], ['codex', true, 'codex']]) {
+  for (const [agent, nativeStructured, leadMode] of [['claude', false, 'native'], ['claude', true, 'native'], ['codex', true, 'codex']]) {
     Object.assign(f.session, { agent, nativeStructured });
     const { run } = await resolveRegistration(f.deps, { ...f.registration, allow: ['**'], readOnly: false, leadMode: 'forged' });
     assert.equal(run.leadMode, leadMode); assert.deepEqual(run.allow, ['src/**']); assert.equal(run.readOnly, true);
@@ -88,7 +88,7 @@ test('outside-Git declarations require a bounded relative scope and cannot claim
   const f = fixture(t); f.locations.set(f.worker.cwd, { status: 'outside_git', common: null, team: null });
   for (const patch of [{ cwd: 'relative' }, { agent: 'other' }, { allow: ['../outside/**'] }, { allow: ['/absolute/**'] },
     { allow: ['C:/absolute/**'] }, { allow: ['src\n/**'] }, { allow: [null] }, { allow: 'src/**' }, { readOnly: 'false' }]) {
-    assert.deepEqual(await resolveRegistration(f.deps, { ...f.registration, ...patch }), { refused: 'dispatch.control_unbound', leadMode: 'terminal' });
+    assert.deepEqual(await resolveRegistration(f.deps, { ...f.registration, ...patch }), { refused: 'dispatch.control_unbound', leadMode: 'native' });
   }
   const { run } = await resolveRegistration(f.deps, { ...f.registration, allow: [], worktree: f.root });
   assert.equal(run.readOnly, true, 'without a declared write scope a boardless run is read-only');
@@ -157,7 +157,7 @@ test('non-Git project admits roles at project root and subfolders, while still r
   assert.equal(inSub.run.cwd, sub);
   assert.deepEqual(inSub.run.allow, ['index.js']);
   const atParent = await resolveRegistration(f.deps, { ...f.registration, cwd: f.root, allow: ['main/src/**'] });
-  assert.deepEqual(atParent, { refused: 'dispatch.project_mismatch', leadMode: 'terminal' });
+  assert.deepEqual(atParent, { refused: 'dispatch.project_mismatch', leadMode: 'native' });
 });
 
 test('an undetected terminal agent uses the Codex lead mode and therefore the Settings path', async t => {

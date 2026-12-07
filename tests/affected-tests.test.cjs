@@ -181,7 +181,7 @@ test('the Codex module skips isolated Claude SDK tests and selects tests that im
 
 test('--run keeps selected file argv, rejects ambiguous options, and never permits clipboard suites with CI=true alone', async () => {
   const { runCommands, parseOptions } = await cli;
-  const c = await actual(), plan = { unit: ['tests/affected-tests.test.cjs'], real: [], python: [], gui: ['clipboard', 'composer', 'session', 'gpu-terminal', 'workspace', 'editor-terminals'] };
+  const c = await actual(), plan = { unit: ['tests/affected-tests.test.cjs'], real: [], python: [], gui: ['clipboard', 'gpu-terminal', 'workspace', 'editor-terminals'] };
   assert.deepEqual(runCommands(plan, c, { env: { CI: 'true' } }).at(-1).args, ['--test', '--test-concurrency=4', 'tests/affected-tests.test.cjs']);
   assert.equal(runCommands(plan, c, { kind: 'gui', env: { GITHUB_ACTIONS: 'true' } }).length, 1);
   assert.deepEqual(parseOptions(['--repin', 'integration/role-tools.cjs']), { repin: 'integration/role-tools.cjs' });

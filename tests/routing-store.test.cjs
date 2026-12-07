@@ -98,8 +98,6 @@ test('Ultracode saves and reloads as an opt-in, and appears in both lead seat ta
   const info = store.seatsInfo(project.id);
   assert.deepEqual(info.config, saved);
   assert.deepEqual(info.effective.orchestrator, orchestrator);
-  assert.equal(store.terminalLead(project.id).ultracode, true);
-  assert.equal(store.terminalLead(project.id, { remote: true }).ultracode, true);
   assert.match(store.seatTable(project.id), /\(orchestrator\): opus · high · ultracode;/);
   const skill = store.launch(project, false, 'ultracode', { agent: 'claude' }).guide.text;
   assert.match(skill, /^summary: .*opus · high · ultracode/m);

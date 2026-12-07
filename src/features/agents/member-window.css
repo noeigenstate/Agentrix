@@ -111,10 +111,6 @@ button.member-window-step:hover { background: var(--bg-hover); }
 .member-window-detail p { margin: 0; }
 .member-window-quiet { margin: 0; padding: 16px 0; color: var(--text-2); }
 .member-window-quiet b { display: block; margin-bottom: 4px; color: var(--text-1); font-weight: 600; }
-.member-window-wait { margin-top: 12px; }
-.member-window-wait > p { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; }
-.member-window-wait > p svg { flex: none; margin-top: 2px; color: var(--warning); }
-.member-window-term { display: flex; height: 240px; }
 .member-window-error { margin: 8px 0 0; color: var(--danger); font-size: 12px; }
 .member-window-jump { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--bg-menu); }
 

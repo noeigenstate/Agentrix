@@ -4,9 +4,6 @@ import {
   ArrowCounterClockwise, ArrowsClockwise, CaretDown, CheckCircle, DotsThree, LockSimple, MagnifyingGlass, Plus, Prohibit, SidebarSimple, User, Warning, X,
 } from '@phosphor-icons/react';
 import { aliasTarget, modelLabel } from '../../shared/routing-command.ts';
-import { routingNotice, unverifiedSwitchWords } from '../../shared/lead-routing-notices.ts';
-import { unverifiedScreenSwitch } from '../cli-screens/index.ts';
-import type { Screen } from '../terminal/terminal-screen.ts';
 import { useReorder, type ReorderTarget } from '../workspace/useProjectReorder';
 import { nativeBridge } from '../native-session/native-bridge.ts';
 import type { AgentProvider } from '../../shared/agent-events';
@@ -87,11 +84,10 @@ const ROLE_CARDS: ReorderTarget = {
   area: container => container.closest<HTMLElement>('.seats-chart') ?? container,
 };
 
-function modelMenuItems(catalog: SeatModel[], selected: string | undefined, pick: (model: string) => void,
-  unavailable: (model: string) => string | undefined = () => undefined) {
+function modelMenuItems(catalog: SeatModel[], selected: string | undefined, pick: (model: string) => void) {
   const current = selected && (aliasTarget(catalog, selected) ?? selected);
   return catalog.filter(row => !aliasTarget(catalog, row.model)).map(row => <button key={row.model} type="button" role="menuitemradio" className="seats-menu-item" aria-checked={row.model === current}
-    data-assign={row.model} title={unavailable(row.model) ?? modelLabel(catalog, row.model, true)} disabled={!!unavailable(row.model) || !row.available} onClick={() => pick(row.model)}>
+    data-assign={row.model} title={modelLabel(catalog, row.model, true)} disabled={!row.available} onClick={() => pick(row.model)}>
     <i className="seats-mk" data-family={row.family} />
     <span className="seats-menu-model">{modelLabel(catalog, row.model, true)}</span>
     <span className="seats-menu-details">
@@ -128,10 +124,8 @@ function MenuHeader({ title, close }: { title: string; close: () => void }) {
   </div>;
 }
 
-// The CLI running in the terminal the dialog opened from, as its screen shows it.
-export type LeadScreen = Pick<Screen, 'sessionId' | 'agent' | 'agentVersion'>;
 type SeatsDialogProps = {
-  info: SeatsInfo; projectId?: string; terminalId?: string; lead?: LeadScreen | null;
+  info: SeatsInfo; projectId?: string; terminalId?: string;
   onClose: () => void;
   onError: (message: string) => void;
 };
@@ -401,22 +395,19 @@ function useMenu({ catalog }: ReturnType<typeof useCatalog>, { setNowOpen }: Ret
   return { menu, setMenu, custom, setCustom, menuBox, openMenu, closeMenu, menuKeys, modelFolds, setModelFolds };
 }
 
-// model: the lead model the control applies to; a model of another CLI is never switched on this screen.
-type SwitchReason = (slot: SlotId, control: Parameters<typeof unverifiedScreenSwitch>[1], model?: string) => string | undefined;
-
 function ProviderMark({ family }: { family: AgentProvider }) {
   const Logo = roleBrandIcons[family];
   return Logo ? <Logo size={12} /> : <i className="seats-mk" data-family={family} aria-hidden="true" />;
 }
 
 function choiceActions(
-  source: ReturnType<typeof useCatalog> & ReturnType<typeof routingNames>, draft: ReturnType<typeof useDraft>, popup: ReturnType<typeof useMenu>, switchReason: SwitchReason,
+  source: ReturnType<typeof useCatalog> & ReturnType<typeof routingNames>, draft: ReturnType<typeof useDraft>, popup: ReturnType<typeof useMenu>,
 ) {
   const { label, seatName, catalog, setNotice } = source;
   const { working, setDraft, setDiscarding, saving } = draft;
   const { custom, setCustom, closeMenu } = popup;
   const modelReason = (slot: SlotId, model?: string) => model && draft.enabled.some(role => role.id === slot && role.kind === 'lead')
-    && !canLead(adapterOfModel(model).manifest) ? t('此 CLI 当前只能用于被派出的角色。') : switchReason(slot, 'liveModel', model);
+    && !canLead(adapterOfModel(model).manifest) ? t('此 CLI 当前只能用于被派出的角色。') : undefined;
   const refusalText = (result: Extract<Edit, { ok: false }>, model: string) => {
     if (result.reason === 'same') return null;
     if (result.reason === 'unavailable') return t('{model}（{reason}）不能放入座位', { model: label(model), reason: modelRow(catalog, model)?.reason ?? t(REFUSALS.unavailable) });
@@ -602,14 +593,7 @@ function useDialogState(props: SeatsDialogProps) {
     if (!review.visible) return;
     popup.setMenu(null);
   }, [review.visible]);
-  const frame = props.lead;
-  const switchReason: SwitchReason = (slot, control, model) => {
-    if (draft.scope !== 'project' || !draft.config.conductor || slot !== source.info.lead || !frame?.sessionId || !frame.agent) return;
-    if (model && agentOfModel(model) !== frame.agent) return;
-    const cli = unverifiedScreenSwitch(frame.agent, control, frame.agentVersion);
-    return cli ? unverifiedSwitchWords(cli, t) : undefined;
-  };
-  const edits = choiceActions(source, draft, popup, switchReason), drag = useModelDrag(source.catalog, edits.drop);
+  const edits = choiceActions(source, draft, popup), drag = useModelDrag(source.catalog, edits.drop);
   const warnedFast = useRef(false);
   const [tab, setTab] = useState<Tab>('team');
   const switchTab = (next: Tab) => { popup.setMenu(null); panels.setPaletteOpen(false); setTab(next); };
@@ -637,7 +621,7 @@ function useDialogState(props: SeatsDialogProps) {
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
   };
-  return { props, source, draft, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review, warnedFast, switchReason };
+  return { props, source, draft, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review, warnedFast };
 }
 type DialogState = ReturnType<typeof useDialogState>;
 type DialogPart = { state: DialogState };
@@ -670,7 +654,7 @@ function SeatPicker({ state, role }: DialogPart & { role: TeamRole }) {
   return <button type="button" className="seats-gem" data-pick={slot} data-ultracode-on={seat?.ultracode || undefined} aria-haspopup="menu"
     aria-expanded={menu?.slot === slot && menu.kind === 'model'} title={[name, summary].filter(Boolean).join(' · ')}
     aria-label={t('{seat}：选择模型（{model}）', { seat: seatName(slot), model: [name, summary].filter(Boolean).join(' · ') })}
-    onPointerDown={event => { if (model && !state.switchReason(slot, 'liveModel')) startDrag(event, model, slot); }}
+    onPointerDown={event => { if (model) startDrag(event, model, slot); }}
     onClick={event => { if (!dragged.current || event.detail === 0) openMenu(slot, event.currentTarget); }}>
     {model && <i className="seats-mk" data-family={rowFor(catalog, model)?.family ?? agentOfModel(model)} aria-hidden="true" />}
     <span className="seats-gem-name">{name}</span><span className="seats-gem-summary">{summary}</span><CaretDown size={14} aria-hidden="true" />
@@ -1049,17 +1033,15 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
   const { manifest } = adapterOfModel(seat.model);
   const showFast = support(manifest, 'fast').ok;
   const showUltracode = allowsUltracode(seat.model, role.kind === 'lead');
-  const reason = (control: Parameters<SwitchReason>[1]) => state.switchReason(slot, control, seat.model);
-  const effortReason = reason('liveEffort'), fastReason = reason('fast'), ultraReason = reason('ultracode');
-  const ultracodeNote = showUltracode ? ultraReason ?? t('每个任务都用多代理工作流，消耗更多') : null;
+  const ultracodeNote = showUltracode ? t('每个任务都用多代理工作流，消耗更多') : null;
   const notes = model?.fast ? manifest.models.fastNotes : undefined;
   const refusal = config.conductor && role.kind === 'lead' && notes?.retry ? info.claudeFastRefusal : undefined;
-  const fastNote = showFast ? fastReason ?? (!model?.fast ? t(FAST_REASONS[model?.fastReason ?? 'unsupported'])
-    : notes && t(refusal && notes.retry ? notes.retry : notes.billing)) : undefined;
+  const fastNote = showFast ? !model?.fast ? t(FAST_REASONS[model?.fastReason ?? 'unsupported'])
+    : notes && t(refusal && notes.retry ? notes.retry : notes.billing) : undefined;
   const chooseFast = (next: FastMode) => {
     if (!isFast(seat.fast) && isFast(next) && refusal && !state.warnedFast.current) {
       state.warnedFast.current = true;
-      state.props.onError(routingNotice({ fastError: { target: true, reason: refusal } }, t));
+      state.props.onError(t('快速模式未开启：{reason}', { reason: refusal }));
       return;
     }
     edit(setFast(working, slot, next, catalog));
@@ -1069,20 +1051,19 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
     <div className="seats-picker-efforts" data-effort={slot} data-tile-effort={slot} role="group" aria-label={t('{seat}的推理强度', { seat: seatName(slot) })}>
       <span>{t('强度')}</span>
       {(model?.efforts ?? [seat.effort]).map(effort => <button key={effort} type="button" className="seats-btn is-small"
-        data-pop-effort={effort} aria-pressed={effort === seat.effort} disabled={saving || !!effortReason} title={effortReason}
+        data-pop-effort={effort} aria-pressed={effort === seat.effort} disabled={saving}
         onClick={() => edit(setEffort(working, slot, effort, catalog))}>{effort}</button>)}
     </div>
     {showFast && tiers.length > 2 && <FastTiers slot={slot} tiers={tiers} value={fastValue(seat.fast)} label={fastLabel} note={fastNote}
-      disabled={saving || !!fastReason} choose={chooseFast} />}
+      disabled={saving} choose={chooseFast} />}
     {showFast && tiers.length <= 2 && <button type="button" className="seats-switch" role="switch" aria-checked={isFast(seat.fast)} data-fast={slot} data-tile-fast={slot}
-      disabled={saving || !!fastReason || !model?.fast && !isFast(seat.fast)} aria-label={fastLabel} title={fastNote}
+      disabled={saving || !model?.fast && !isFast(seat.fast)} aria-label={fastLabel} title={fastNote}
       onClick={() => chooseFast(!isFast(seat.fast))}>{t('快速')}<i /></button>}
     {showUltracode && <button type="button" className="seats-switch" role="switch" aria-checked={!!seat.ultracode} data-ultracode={slot}
-      disabled={saving || !!ultraReason} aria-describedby="seats-ultracode-note"
+      disabled={saving} aria-describedby="seats-ultracode-note"
       onClick={() => edit({ ok: true, map: withSlot(working, slot, { ...seat, ultracode: !seat.ultracode }) })}>Ultracode<i /></button>}
     {role.kind !== 'lead' && <button type="button" className="seats-switch" role="switch" aria-checked={role.fresh} data-fresh={slot}
       disabled={saving} onClick={() => state.roles.change(role, { fresh: !role.fresh })}>{t('新实例')}<i /></button>}
-    {effortReason && effortReason !== fastNote && effortReason !== ultracodeNote && <small className="seats-menu-note">{effortReason}</small>}
     {fastNote && fastNote !== ultracodeNote && <small className="seats-menu-note" data-fast-note>{fastNote}</small>}
     {ultracodeNote && <small className="seats-menu-note" id="seats-ultracode-note">{ultracodeNote}</small>}
   </div>;
@@ -1099,8 +1080,8 @@ function FastTiers({ slot, tiers, value, label, note, disabled, choose }: {
   </div>;
 }
 
-function TeamModelOptions({ state, selected, pick, unavailable, lead }: DialogPart & {
-  selected?: string; pick: (model: string) => void; unavailable: (model: string) => string | undefined; lead: boolean;
+function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
+  selected?: string; pick: (model: string) => void; lead: boolean;
 }) {
   const { catalog } = state.source, { modelFolds, setModelFolds } = state.popup;
   const groups = paletteGroups(catalog).filter(({ family, lines }) => {
@@ -1113,13 +1094,13 @@ function TeamModelOptions({ state, selected, pick, unavailable, lead }: DialogPa
     const open = !!modelFolds[family];
     return <div key={family} className="seats-picker-family" role="group" aria-label={shortLabel}>
       <span aria-hidden="true">{roleBrandIcons[family] && <ProviderMark family={family} />}{shortLabel}</span>
-      {modelMenuItems(current, selected, pick, unavailable)}
+      {modelMenuItems(current, selected, pick)}
       {older.length > 0 && <>
         <button type="button" className="seats-menu-item seats-menu-fold" role="menuitem" data-picker-fold={family} aria-expanded={open}
           onClick={() => setModelFolds(previous => ({ ...previous, [family]: !open }))}>
           {open ? t('收起更早版本') : t('更早版本 ({count})', { count: older.length })}
         </button>
-        {open && modelMenuItems(older, selected, pick, unavailable)}
+        {open && modelMenuItems(older, selected, pick)}
       </>}
     </div>;
   });
@@ -1133,7 +1114,6 @@ function DialogMenu({ state }: DialogPart) {
   const pick = (slot: SlotId, model: string) => { assign(slot, model); closeMenu(); };
   const role = state.draft.enabled.find(item => item.id === menu.slot);
   const selected = getSlot(state.draft.working, menu.slot)?.model;
-  const modelReason = state.switchReason(menu.slot, 'liveModel');
   const menuStyle = { left: menu.left, top: menu.top, bottom: menu.bottom, width: menu.width, maxHeight: menu.maxHeight };
   return <>
   {menu.kind === 'role' && role && <div ref={menuBox} className="seats-menu is-role" role="menu"
@@ -1143,11 +1123,9 @@ function DialogMenu({ state }: DialogPart) {
   </div>}
   {menu.kind === 'model' && <div key={menu.slot} ref={menuBox} className="seats-menu" data-model-picker-menu style={menuStyle}>
     <MenuHeader title={t('{seat}：选择模型', { seat: seatName(menu.slot) })} close={closeMenu} />
-    {modelReason && <small className="seats-menu-note" role="status">{modelReason}</small>}
     <div className="seats-menu-list seats-model-list" role="menu"
       aria-label={t('{seat}：选择模型', { seat: seatName(menu.slot) })} onKeyDown={menuKeys}>
-    <TeamModelOptions state={state} selected={selected} pick={model => pick(menu.slot, model)} lead={role?.kind === 'lead'}
-      unavailable={model => state.switchReason(menu.slot, 'liveModel', model)} />
+    <TeamModelOptions state={state} selected={selected} pick={model => pick(menu.slot, model)} lead={role?.kind === 'lead'} />
     {/* A custom name may belong to another CLI; submitCustom refuses one of the running CLI. */}
     {!custom && <button type="button" role="menuitem" className="seats-menu-item" data-custom
       onClick={() => setCustom({ text: '', error: '' })}>{t('其他模型…')}</button>}

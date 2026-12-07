@@ -5,7 +5,6 @@ const { isDeepStrictEqual } = require('node:util');
 const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
 const { adapters, adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
-const { support } = require('../cli-adapters/capabilities.mjs');
 const { adapterOfModel, agentOfModel, allowsUltracode, resolveSeatFast } = require('./seat-rules.mjs');
 const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
 const { resolveMemorySeat } = require('./service-seats.cjs');
@@ -48,13 +47,6 @@ function launchSeatMap(map, catalog, roles, localCard, remote) {
     localCard?.(card, text);
     return [id, { ...choice, agentModel, access: role.definition.access, fresh: role.fresh, card }];
   }));
-}
-
-function leadForHost({ effective, installed, catalog, lead, leads }, agent, remote) {
-  const terminal = remote && adapterOf(agent)?.manifest.supports['ssh.terminal'];
-  // The SSH terminal resolves its executable on the remote host.
-  if (terminal && !terminal.unsupported) return modelSeats.leadOptions(effective, agent, { ...installed, [agent]: true }, catalog, lead);
-  return leads[agent];
 }
 
 const routingFailure = (code, error = {}) => ({
@@ -286,16 +278,6 @@ class RoutingStore {
     return modelSeats.leadOptions(info.effective, agent, { ...info.installed, [agent]: true }, info.catalog, info.lead, info.routing.remote);
   }
 
-  // A terminal lead takes its seat only in conductor mode. In native mode it is the plain CLI, which /model and /effort change.
-  terminalLead(projectId, { remote = false } = {}) {
-    const info = this.seatsInfo(projectId);
-    const manifest = adapterOf(info?.leadAgent)?.manifest;
-    if (!info?.conductor || !manifest || !support(manifest, remote ? 'ssh.terminal' : 'terminal').ok) return null;
-    const seat = this.leadOptions(projectId, info.leadAgent, { remote });
-    if (!seat) return null;
-    return { ...seat, seatsMap: this.dispatchSeats(projectId) };
-  }
-
   dispatchSeats(projectId) {
     const info = this.seatsInfo(projectId);
     const remote = this.getProjects().some(project => project.id === projectId && project.kind === 'ssh');
@@ -459,7 +441,7 @@ class RoutingStore {
     const runningLead = snapshot?.seatsMap?.[lead];
     const agent = runningLead && agentOfModel(runningLead.model), remote = project?.kind === 'ssh';
     // A seat that moved to another CLI leaves this conversation on the model it runs, not on its CLI's default.
-    const restartLead = agent && agent === leadConfig.leadAgent && leadForHost({ effective, installed, catalog, lead, leads: leadConfig.leads }, agent, remote);
+    const restartLead = agent && agent === leadConfig.leadAgent && leadConfig.leads[agent];
     const applied = snapshot && binding.appliedRouting;
     const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: restartLead || runningLead } : null;
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
@@ -650,7 +632,7 @@ class RoutingStore {
 
   launchSnapshot(remote, seats, agent, weights) {
     const leadAgent = agent || seats?.leadAgent;
-    const lead = seats && leadForHost(seats, leadAgent, remote);
+    const lead = seats?.leads[leadAgent];
     const seatsMap = seats ? { ...seats.effective, ...(lead && { [seats.lead]: lead }) } : null;
     const agentSeats = this.roleSeats(seatsMap, seats, remote);
     const roles = seats?.roles.slice().sort((a, b) => Number(b.enabled) - Number(a.enabled)) ?? null;

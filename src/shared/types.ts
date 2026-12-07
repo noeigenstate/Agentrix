@@ -75,31 +75,16 @@ export type AgentIntervention = { id: string; callId: string; text: string; at: 
 export type AgentUsage = { provider: string | null; context: { used: number; window: number } | null; round: AgentTokens | null; total: AgentTokens | null; limits: { minutes: number | null; percent: number; resetsAt: number | null }[]; limitsAt?: number | null; limitsFrom?: string | null; resets?: { left: number | null; total: number | null } | null; resetQuery?: { state: 'loading' | 'ready' | 'unavailable' | 'error'; reason?: string; at?: number }; calls?: AgentCall[]; model?: string | null; rate?: TokenRate | null };
 export type RolePermissionsNotice = { projectId: string; terminalId: string; message: string };
 
-export type CliState = { sessionId: string; revision: number; updatedAt: number; state: 'idle' | 'working' | 'waiting'; message?: string;
-  // Esc without a Stop that the screen confirms idle: state stays 'working' so no action treats it as idle; only the status light shows it idle.
-  screenIdle?: true;
-  // Claude terminals, from main: its lifecycle, turn count, background work and the dialogs open.
-  phase?: 'starting' | 'ready' | 'working' | 'exited'; turn?: number; background?: boolean; open?: { permission?: true; question?: true; menu?: true };
-  // A role or CI notice held back from this Claude Code lead for over two minutes, since when and why.
-  noticeHeld?: { since: number; reason: string };
-  // A role or CI notice Agentrix typed into this lead is on its way in: a draft in its input now is that notice, sent by itself.
-  noticeSending?: true };
-// What the renderer reads off a Claude terminal's screen, as booleans only; main drops a sessionId that is not the live PTY's.
-export type ScreenFacts = { sessionId: string; revision: number; inputPresent: boolean; busy: boolean; dialog: boolean; menu: boolean; queueShown: boolean; draft: boolean };
-export type ComposerFacts = { sessionId: string; composerBlocked: boolean };
 export type ProjectTerminal = {
   // A terminal the owner opened with 新建终端并分屏 (saved with its record, so it outlives a restart): it always shows
   // its terminal, a CLI started in it included, and Agentrix never turns it into a conversation of its own.
   ownerShell?: boolean;
   switchState?: SwitchState | null;
-  cliState?: CliState | null;
-  readingHistory?: ReadingHistoryScope | null;
   mainTurn?: MainAgentTurn | null;
   agentStarting?: boolean;
   nativeMode?: 'codex-native' | NativeTransport | null;
   nativeRuntimeSessionId?: string | null;
   nativePathReason?: string | null;
-  agentStartedAt?: number | null;
   agentSettings?: AgentSettings | null;
   agentUsage?: AgentUsage | null;
   agentCommand?: string | null;
@@ -171,10 +156,7 @@ export type Workspace = { projects: Project[]; settings: Settings; warning: stri
   localShell: { kind: 'bash' | 'zsh'; zsh: boolean } | null;
   // The interface zoom in effect, in percent of the system scale: the chosen one, or what 自动 picked for the window's display.
   uiZoom: number };
-// A backend observation epoch; no native Claude Code/Codex approval request ID is exposed by terminal mode.
-export type ApprovalStamp = { sessionId: string; revision: number };
-export type ApprovalResult = { mode: 'terminal-only'; reason: 'native-request-identity-unavailable' };
-type TerminalSnapshot = { sessionId: string | null; seq: number; data: string; approval?: ApprovalStamp };
+type TerminalSnapshot = { sessionId: string | null; seq: number; data: string };
 export type TerminalPacket = TerminalSnapshot & { id: string };
 // size (bytes) and mtimeMs come with a listing that has them; the remote files dialog leaves their cells empty otherwise.
 export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' | 'link'; size?: number; mtimeMs?: number };
@@ -199,7 +181,6 @@ export type AgentActionBrief = { kind: AgentActionKind; tool: string; target: st
 export type MainAgentTurn = { state: Project['codexActivity']; updatedAt: number | null; background: { text: string; summary: string; count: number; at: number } | null };
 // state: delivered — the CLI has it and reads it at its next pause; queued — Agentrix still holds it, so it goes when the turn ends.
 export type PendingPrompt = { id: string; text: string; summary: string; state: 'queued' | 'delivered' | 'working'; at: number };
-export type AgentAction = AgentActionBrief & { id: string; at: number; description: string; failed: boolean; server?: string; files?: { path: string; change: 'add' | 'update' | 'delete' | 'write' }[] };
 // One message or tool call of an agent's conversation, for the reading view.
 // queued: a message Claude Code holds in its queue until it takes it up, never shown as a message itself.
 // cancelled: a retired queue receipt. undeliveredAt: a resume lost this message and the reader offers it again.
@@ -222,22 +203,6 @@ export type ConversationEntry = {
   model?: string;
   // Main found a paragraph that opens with the owner's @ (@主人 / @Owner) in this reply: the window marks that paragraph.
   mentionsOwner?: true;
-};
-export type ConversationPacket = { id: string; sessionId?: string; historyKey?: string; list?: ConversationEntry[]; changes?: ConversationEntry[] };
-export type ReadingHistoryScope = { key: string; agent: AgentProvider; threadId: string };
-export type ConversationPage = { key: string; entries: ConversationEntry[]; beforeCursor: string | null };
-// A dispatched worker's terminal: the snapshot attach returns (null when there is none, it is remote, or it is retired) and what is pushed after it.
-// epoch (a string) is new for each PTY spawn; attach answers in the IPC envelope, like every Result method; seq orders data within one epoch.
-export type WorkerTerminalSnapshot = { epoch: string; seq: number; data: string; cols: number; rows: number; awaiting: 'owner' | null; exited: boolean };
-export type WorkerTerminalPacket = { terminalId: string; callId: string; epoch: string; seq: number; data: string; exited?: undefined } | { terminalId: string; callId: string; epoch: string; exited: true; exitCode: number | null; seq?: undefined; data?: undefined };
-export type WorkerScreenPacket = { epoch: string; seq: number; cols: number; rows: number; data: string; exited?: true; snapshotRequired?: true };
-export type WorkerMenuFrame = {
-  kind: 'question' | 'plan' | 'permission';
-  title: string;
-  identity: string;
-  selected: number | null;
-  navigable: boolean;
-  options: { number: number; label: string; role?: 'answer' | 'input' | 'chat' }[];
 };
 type GitDiffLine = { type: ' ' | '+' | '-' | '\\'; text: string };
 export type GitHunk = { header: string; oldStart: number; oldLines: number; newStart: number; newLines: number; lines: GitDiffLine[]; patch: string };
@@ -436,7 +401,7 @@ export type ConnectionTest = {
   // billing is not this key or could not be read, as a Chinese template and its values the view translates.
   billing: { status: 'ok' | 'mismatch' | 'unknown'; source: string | null;
     reported?: { apiKeySource: string | null; tokenSource: string | null }; detail?: { text: string; values: Record<string, string | number> } };
-  path: 'api' | 'terminal' | null; reason: string | null;
+  path: 'api' | null; reason: string | null;
 };
 // The native composer can read the current options with an empty patch and change Codex permissions.
 export type NativeRunOptionsPatch = {
@@ -446,7 +411,7 @@ export type NativeRunOptions = { model: string | null; effort: string | null; fa
 export type NativeHistorySession = { id: string; title: string | null; at: number | null };
 export type BillingConnection = { kind: 'api' | 'subscription' | 'none' | 'unknown'; active?: boolean; source: string | null; observedAt: number | null };
 type ConnectedUsage = Omit<NativeUsage, 'agents'> & { apiRecords: boolean; agents: Record<AgentProvider, NativeUsage['agents'][AgentProvider] & {
-  connection: BillingConnection; next: { path: 'api' | 'native' | 'terminal' | null; reason: string | null };
+  connection: BillingConnection; next: { path: 'api' | 'native' | null; reason: string | null };
 }> };
 type Bridge = {
   // The pane's earlier conversations, before the segment that runs now (src/features/room).
@@ -495,6 +460,7 @@ type Bridge = {
   openProjectPage(page: 'releases' | 'docs' | 'license' | 'notices' | 'repository'): Promise<Result<void>>;
   onUpdateState(callback: (state: AppUpdateState) => void): () => void;
   addProjects(): Promise<Result<string[]>>;
+  takeLaunchProject(): Promise<Result<string | null>>;
   getRecentProjects(): Promise<Result<RecentProject[]>>;
   addRecentProject(folder: string): Promise<Result<string>>;
   forgetRecentProject(folder: string): Promise<Result<RecentProject[]>>;
@@ -568,8 +534,6 @@ type Bridge = {
   // Every running pane of the project, each as restartTerminal does; false when the owner cancelled.
   restartProject(id: string): Promise<Result<boolean>>;
   attachTerminal(id: string): Promise<Result<TerminalSnapshot>>;
-  screenFacts(terminalId: string, facts: ScreenFacts | ComposerFacts): void;
-  terminalCommands(id: string): Promise<Result<AgentCommand[]>>;
   // projectId: where a relative name starts and, for an SSH project, the computer the picture is read back from.
   agentImage(file: string, projectId?: string): Promise<Result<{ url: string; width: number; height: number }>>;
   // A copy of a generated picture to where the reader picks in a save dialog: the path written, null when dismissed.
@@ -578,8 +542,6 @@ type Bridge = {
   saveImage(terminalId: string, bytes: ArrayBuffer, type: string): Promise<Result<string>>;
   clipboardImage(terminalId: string): Promise<Result<string | null>>;
   fileCard(id: string, file: string): Promise<Result<FileCard>>;
-  agentHistory(id: string): Promise<Result<Partial<Record<AgentProvider, { id: string; at: number } | null>>>>;
-  agentLaunch(id: string, agent: AgentProvider, mode: 'new' | 'continue'): Promise<Result<boolean>>;
   onRouting(callback: () => void): () => void;
   // A null terminal id reads the configured seats without a running session.
   routingSeats(projectId?: string | null, terminalId?: string | null): Promise<SeatsInfo | null>;
@@ -587,24 +549,12 @@ type Bridge = {
   refreshRouting(projectId?: string | null, terminalId?: string | null, reason?: 'dialog' | 'manual'): Promise<SeatsInfo | null>;
   saveRouting(scope: 'template' | 'project', projectId: string | null, config: RoutingConfig, base: string | null): Promise<{ ok: true } | SeatsSaveError>;
   resolveRouting(projectId: string, action: RoutingAction, digest: string): Promise<{ ok: true } | SeatsSaveError>;
-  terminalConversationPage(id: string, request: { key: string; cursor?: string | null }): Promise<Result<ConversationPage>>;
   callFile(terminalId: string, callId: string, kind: 'brief' | 'log'): Promise<CallFileResult>;
   interveneAgent(terminalId: string, callId: string, text: string): Promise<Result<AgentIntervention>>;
   stopAgent(terminalId: string, callId: string): Promise<Result<AgentIntervention>>;
   // Reserved for main: the owner chose 再等等 on a stuck run, so main starts judging it again from now. Absent until main provides it.
   waitStuckRole?(projectId: string, runId: string): Promise<Result<void>>;
-  attachWorkerTerminal(terminalId: string, callId: string): Promise<Result<WorkerTerminalSnapshot | null>>;
-  onWorkerTerminalData(callback: (packet: WorkerTerminalPacket) => void): () => void;
-  onWorkerScreen(callback: (packet: WorkerScreenPacket) => void): () => void;
-  workerScreenSnapshot(epoch: string): Promise<Result<WorkerScreenPacket | null>>;
-  reportWorkerMenu(epoch: string, seq: number, menu: WorkerMenuFrame | null): void;
-  workerTerminalKeys(terminalId: string, callId: string, epoch: string, data: string): void;
-  resizeWorkerTerminal(terminalId: string, callId: string, epoch: string, cols: number, rows: number): void;
-  detachWorkerTerminal(terminalId: string, callId: string): void;
   writeTerminal(id: string, data: string): void;
-  writeApproval(id: string, key: string, stamp: ApprovalStamp, actionId: string): Promise<Result<ApprovalResult>>;
-  answerTerminal(id: string, data: string): void;
-  leadFastSettings(id: string, request: { sessionId: string; target: boolean } | { token: string; confirmed: boolean }): Promise<Result<string | null>>;
   resizeTerminal(id: string, cols: number, rows: number): void;
   copy(text: string): Promise<Result<void>>;
   readClipboard(): Promise<Result<string>>;
@@ -612,11 +562,9 @@ type Bridge = {
   onState(callback: (state: Workspace) => void): () => void;
   onTerminalData(callback: (packet: TerminalPacket) => void): () => void;
   onFocusProject(callback: (id: string) => void): () => void;
-  notifyDecision(projectId: string, title: string, kind: string): Promise<Result<boolean>>;
-  onDecisionShow(callback: () => void): () => void;
   onError(callback: (message: string) => void): () => void;
   acknowledgeRolePermissionsNotice(terminalId: string): void;
-  minimize(): void; maximize(): void; toggleFullScreen(): void; isFullScreen(): Promise<Result<boolean>>; onFullScreen(callback: (fullScreen: boolean) => void): () => void; terminalActions(id: string): Promise<Result<AgentAction[]>>; terminalConversation(id: string): Promise<Result<ConversationEntry[]>>; onTerminalConversation(callback: (packet: ConversationPacket) => void): () => void; close(): void;
+  minimize(): void; maximize(): void; toggleFullScreen(): void; isFullScreen(): Promise<Result<boolean>>; onFullScreen(callback: (fullScreen: boolean) => void): () => void; close(): void;
   quit(): Promise<Result<boolean>>;
   onMenuCommand(callback: (command: MenuCommand) => void): () => void;
   setTitlebarState(state: TitlebarState): void;

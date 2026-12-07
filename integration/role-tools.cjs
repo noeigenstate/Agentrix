@@ -141,12 +141,6 @@ const TOOLS = [
       ids: { type: 'array', items: { type: 'string' }, description: 'Run ids; defaults to all running roles in this conversation' },
       seconds: { type: 'integer', minimum: 0, maximum: 540, description: 'Local: defaults to 0 and waits at most 15 seconds. SSH: defaults to 240.' },
     } } },
-  { name: 'answer_role', description: 'Answer a hidden Claude role’s question or plan menu using the wait id and a listed option.',
-    inputSchema: { type: 'object', required: ['id', 'wait', 'choice'], properties: {
-      id: text('The run id start_role returned'),
-      wait: text('The current menu id from wait_roles or roles_status'),
-      choice: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string' }] },
-    } } },
   { name: 'role_result', description: 'Read a role’s full status, refusal details and final answer when available.',
     annotations: { readOnlyHint: true },
     inputSchema: { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } } },
@@ -609,8 +603,6 @@ function summarize(run) {
     state: run.end ? 'ended' : 'running', seconds: elapsedSeconds(run),
     ...(run.end && { reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }) }),
     ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
-    ...(!run.end && run.ownerWait && { waiting: run.ownerWait }),
-    ...(!run.end && run.ownerWait && run.menu && { menu: { id: run.menu.id, kind: run.menu.kind } }),
     ...(run.needsDecision && { needsDecision: true }), refusedCount: run.refusedCount ?? run.refused?.length ?? 0 };
 }
 
@@ -693,7 +685,6 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     if (ownerCalled(run)) throw new Error(`Role run ${id} was called by the owner directly; only read it.`);
     return run;
   };
-  const seenOwnerWaits = new Map();
   // A lost run has its own wording in its end line; every other end says whether the role handed back.
   const ended = run => run.lost ? {} : { outcome: roleOutcome(run), ...(run.reason === 'no-result' && { failed: true, lastWords: run.detail ?? null }) };
   const describe = run => {
@@ -707,7 +698,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       ...(run.needsDecision && { needsDecision: true }),
       ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
       ...(run.end ? { end: run.end, reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }), ...ended(run) }
-        : { activity: run.activity ?? null, ...(run.ownerWait && { waiting: run.ownerWait }), ...(run.menu && { menu: run.menu }) }) };
+        : { activity: run.activity ?? null }) };
   };
 
   async function refreshGroup(folder, open, seconds, untilAny, signal) {
@@ -723,12 +714,6 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       run.confirmedAt ??= timestamp(status?.confirmedAt);
       if (status?.routing) run.routing = mergeRouting(run.routing, status.routing);
       if (validRefusals(status?.refused) && status.refused.length >= (run.refused?.length ?? 0)) run.refused = status.refused;
-      if (status?.ownerWaitSequence >= (run.ownerWaitSequence ?? 0)) {
-        Object.assign(run, { ownerWait: status.ownerWait, ownerWaitSequence: status.ownerWaitSequence, menu: status.menu });
-        if (untilAny && status.ownerWait && status.ownerWaitSequence > (seenOwnerWaits.get(run.id) ?? 0)) {
-          seenOwnerWaits.set(run.id, status.ownerWaitSequence);
-        }
-      }
       const relevant = events.filter(event => event.id === run.id);
       const end = relevant.find(event => event.type === 'dispatch.ended');
       if (end) {
@@ -748,7 +733,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (registry && previous !== JSON.stringify(run)) changed.push(run);
     }
     if (changed.length) await observedRegistry?.save(changed);
-    return open.some(run => run.end || run.ownerWait);
+    return open.some(run => run.end);
   }
 
   async function refresh(selected, seconds = 0, untilAny = false, cancellation) {
@@ -809,8 +794,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           roleArtifacts: artifacts,
           beforeLaunch: async runId => { await launchRegistry?.save([register(runId)]); },
           onTiming: status => {
-            if (!(status.waiting || status.ownerWait) || launchRuns.get(status.id)?.ownerWait) return;
-            const run = register(status.id, { activity: status.waiting ? renderDispatchLine(status.waiting) : status.ownerWait, ownerWait: status.ownerWait });
+            if (!status.waiting) return;
+            const run = register(status.id, { activity: renderDispatchLine(status.waiting) });
             void launchRegistry?.save([run]);
           },
         });
@@ -825,7 +810,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const routing = buildStartRouting(started, choice);
         const runRouting = routing.source === 'configured' ? mergeRouting(routing, status?.routing) : status?.routing;
         const run = register(runId, { ...(runRouting && { routing: runRouting }),
-          startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: status?.ownerWait ?? null, ownerWait: status?.ownerWait });
+          startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: null });
         await launchRegistry?.save([run]);
         lastRoleCwd = work;
         return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
@@ -854,7 +839,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         earlierEnded: runs.size - running.length - recent.length, omittedRecentEnded: Math.max(0, recent.length - RECENT_END_LIMIT) };
       if (!ssh) {
         const snapshot = JSON.stringify([status.roles.map(({ seconds, activity, ...role }) => role),
-          status.earlierEnded, status.omittedRecentEnded, running.map(run => run.ownerWaitSequence)]);
+          status.earlierEnded, status.omittedRecentEnded]);
         if (snapshot === lastRoleStatus) status.advice = END_TURN_ADVICE;
         lastRoleStatus = snapshot;
       }
@@ -865,31 +850,14 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) throw new Error('ids must be an array of run ids.');
       if (localLead) await loadRuns();
       const selected = ids === undefined ? [...runs.values()].filter(run => !run.end) : [...new Set(ids)].map(own);
-      const waitState = run => [run.end, run.ownerWait, run.ownerWaitSequence, seenOwnerWaits.get(run.id)];
+      const waitState = run => [run.end];
       const before = selected.map(waitState);
       const timeout = ssh ? seconds : Math.min(seconds, LOCAL_WAIT_LIMIT);
       await refresh(selected, selected.some(run => run.end) ? 0 : timeout, true, signal);
       const roles = selected.map((run, index) => waitState(run).some((value, field) => value !== before[index][field]) ? describe(run) : summarize(run));
-      const unchanged = roles.length && roles.every(role => role.state === 'running' && !role.waiting && !('startSeconds' in role));
+      const unchanged = roles.length && roles.every(role => role.state === 'running' && !('startSeconds' in role));
       if (!ssh && (seconds > LOCAL_WAIT_LIMIT || unchanged)) roles.advice = END_TURN_ADVICE;
       return roles;
-    },
-    async answer_role({ id, wait, choice }) {
-      if (ssh) throw new Error('SSH roles have no interactive menu to answer.');
-      if (localLead) await loadRuns();
-      const run = controlled(id);
-      if (typeof wait !== 'string' || !/^[a-f\d-]{36}$/.test(wait)) throw new Error('A current menu wait id is required.');
-      if (!(Number.isInteger(choice) && choice > 0) && !(typeof choice === 'string' && choice.length > 0 && choice.length <= 512)) {
-        throw new Error('Choose a listed option number or exact label.');
-      }
-      await refresh([run]);
-      if (run.end || !run.menu) throw new Error('The role is not waiting on a menu.');
-      if (run.menu.id !== wait) throw new Error('That menu wait is stale.');
-      if (run.menu.kind === 'permission') throw new Error('Permission prompts cannot be answered by the lead.');
-      const result = await control(env.AGENTRIX_BOOTSTRAP, { runId: run.id, cwd: run.cwd, agent: run.agent, allow: run.allow,
-        readOnly: run.readOnly, answerOnly: true }, 'role.answer', { wait, choice });
-      if (result?.status !== 'delivered') throw new Error(`The answer was not delivered (${result?.reason ?? 'unknown'}).`);
-      return { id, wait, status: result.status };
     },
     async role_result({ id }) {
       const isEmptyAnswer = value => typeof value !== 'string' || !value.trim();

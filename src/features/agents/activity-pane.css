@@ -70,8 +70,6 @@
 .activity-call-rows li.activity-call-note { height: 24px; }
 .activity-call-rows li.activity-call-note p { font-size: 12px; line-height: 16px; color: var(--flow-faint); }
 .activity-call-rows li.activity-call-note:hover::before { background: none; }
-.activity-call-rows li.activity-routing-wait { height: auto; min-height: 24px; }
-.activity-call-rows li.activity-routing-wait p { white-space: normal; overflow-wrap: anywhere; }
 .activity-call-rows li.is-idle p { color: var(--flow-faint); }
 .activity-call-rows li.is-step p { color: var(--flow-faint); }
 .activity-call-rows li.is-step p { color: var(--flow-faint); }
@@ -141,22 +139,6 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* The link to the console's billing page under the API spend: a quiet text button on the label column's left edge. */
 .api-agent .api-billing { justify-self: start; min-height: 32px; padding: 0; }
 
-/* A limit reset: a 32px row on the task grid, its icon (or, counting down, the seconds), its label and, at the right, how many are left (or, counting down, the way out).
-   With no reset to use it is the disabled grey. */
-.activity-reset { display: grid; gap: 8px; }
-.activity-reset-row { position: relative; display: grid; grid-template-columns: 16px max-content minmax(0, 1fr); column-gap: 8px; align-items: center; width: 100%; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--flow-ink); font: inherit; text-align: left; }
-.activity-reset-row::before { content: ''; position: absolute; inset: 0 -8px; border-radius: 8px; }
-.activity-reset-row > * { position: relative; }
-.activity-estop { cursor: pointer; }
-.activity-estop:hover:not(:disabled)::before { background: var(--bg-hover); }
-.activity-estop:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.activity-estop:disabled { cursor: default; }
-.activity-estop:disabled :is(.activity-row-icon, .activity-reset-label) { color: var(--text-disabled); }
-.activity-reset-label { font-size: 13px; line-height: 20px; color: var(--flow-ink); white-space: nowrap; }
-/* The label is never cut: the status in the right-hand slot, right-aligned like the other figures, takes what is left and ends in an ellipsis. A note after a run starts under the label. */
-.activity-reset-row small { min-width: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; font-size: 12px; line-height: 16px; color: var(--flow-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.activity-reset > .activity-note { padding-left: 24px; }
-.activity-reset-row .activity-row-icon { color: var(--flow-muted); }
 
 /* A background task's read-only view beside the conversation (BackgroundPane): a header of the command over a quiet line, its output, a note at the foot.
    It narrows by its own width, not the window's. */
@@ -175,10 +157,6 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .subagent-empty { margin: 0; color: var(--text-2); }
 .subagent-note { flex: none; margin: 0; padding: 8px 24px 16px; color: var(--text-2); font-size: 12px; }
 .focus-mode .subagent-note { padding-bottom: 20px; }
-/* A worker waiting for the owner: its terminal (WorkerTerminal, in the member window) sits on the card colour like the other terminals. */
-.subagent-worker-term { display: flex; flex: 1; min-height: 0; padding: 12px; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
-.subagent-worker-term:focus-within { border-color: var(--border-hover); }
-.subagent-worker-host { flex: 1; min-width: 0; min-height: 0; }
 @container (max-width: 480px) { .subagent-body { padding: 12px 16px; } .subagent-note { padding-inline: 16px; } }
 @container (max-width: 420px) { .subagent-meta { padding-right: 8px; } }
 

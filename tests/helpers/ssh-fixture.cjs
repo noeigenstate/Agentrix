@@ -111,7 +111,7 @@ class SSHWorker {
 }
 
 async function createSSHFixture({ password = false, unknownHost = false, nativeWorker = process.platform !== 'win32',
-  diagnostic = () => {}, claudeAccount = { state: 'skipped', reason: 'credentials' } } = {}) {
+  diagnostic = () => {} } = {}) {
   const prefix = path.join(os.tmpdir(), 'agentrix-ssh-test-');
   const directory = await fs.mkdtemp(prefix);
   const hostKey = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey;
@@ -161,7 +161,6 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
           let buffer = ''; let started = false;
           const send = (name, value) => channel.write('PGW1 ' + JSON.stringify({ ...value, channel: name }) + '\n');
           const request = async message => {
-            if (message.op === 'claude-account') return claudeAccount;
             const local = { path: project };
             if (message.op === 'directory') return listDirectory(local, message.path, message.offset || 0);
             if (message.op === 'git') return readGitRaw(project, message.action, message.value);

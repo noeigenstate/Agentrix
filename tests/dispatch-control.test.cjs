@@ -114,7 +114,7 @@ test('registration rejection reports the failed binding without exposing credent
       socket.once('connect', () => socket.write(JSON.stringify({ v: 1, type: 'register', ...registration, ...patch }) + '\n'));
     });
     assert.deepEqual(JSON.parse(wire), { v: 1, type: 'refused', runId: patch.runId || registration.runId, code,
-      ...(!Object.hasOwn(patch, 'sessionKey') && !Object.hasOwn(patch, 'capability') ? { leadMode: 'terminal' } : {}) });
+      ...(!Object.hasOwn(patch, 'sessionKey') && !Object.hasOwn(patch, 'capability') ? { leadMode: 'native' } : {}) });
     assert.doesNotMatch(wire, /synthetic-.*secret/);
     assert.equal(client.connected, true, 'a refused duplicate never replaces the admitted client');
   }
@@ -146,7 +146,7 @@ test('the register frame carries the worker declaration and never accepts its cl
 test('authenticated refusals carry the lead mode on the wire and client error; failed authentication carries none', async t => {
   const { createDispatchControl, connectDispatchControl, net } = registrationChannel();
   const { resolveRegistration } = require('../electron/features/agents/dispatch-registration.cjs');
-  for (const leadMode of ['native', 'terminal', 'codex']) {
+  for (const leadMode of ['native', 'codex']) {
     const session = { agent: leadMode === 'codex' ? 'codex' : 'claude', nativeStructured: leadMode === 'native',
       sessionKey: 'synthetic-session-secret', controlCapability: 'synthetic-control-secret' };
     const project = { id: 'project', kind: 'local', path: os.tmpdir() }, worker = { id: 'worker', agent: 'claude', cwd: os.tmpdir(), allow: ['src/**'] };

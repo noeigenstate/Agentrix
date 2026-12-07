@@ -25,7 +25,7 @@ test('every script with an Agentrix profile isolates Codex or marks a live login
   const sources = files(scripts).map(file => ({ name: path.relative(scripts, file), source: fs.readFileSync(file, 'utf8') }));
   assert.ok(sources.some(({ source }) => sets('AGENTRIX_DATA_DIR').test(source)), 'the guard found profile scripts');
   assert.deepEqual(sources.filter(({ source }) => !isolatedOrLive(source)).map(({ name }) => name), []);
-  for (const name of ['routing-acceptance.mjs', 'reading-live.mjs', 'slash-live.mjs']) {
+  for (const name of ['routing-acceptance.mjs']) {
     const lines = fs.readFileSync(path.join(scripts, name), 'utf8').split(/\r?\n/);
     const index = lines.findIndex(line => line.trim() === marker);
     assert.ok(index >= 0 && sets('AGENTRIX_DATA_DIR').test(lines[index + 1] || ''), `${name}: marker must precede the profile environment`);

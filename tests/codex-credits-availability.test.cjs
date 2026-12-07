@@ -183,27 +183,3 @@ test('explicitly configured unavailable lead CLI is never silently replaced by a
   assert.equal(unset.leadAgent, 'claude');
 });
 
-test('cross-CLI lead switch replaces an unstarted trust-blocked Claude terminal while live sessions still wait', () => {
-  const host = createSwitchHost({ isLocalAgentCommand: () => false });
-  const unstarted = {
-    identity: {
-      agent: 'claude', cliActive: true, status: 'codex', sessionId: 's1',
-      needsInput: { message: 'trust folder', since: NOW },
-      cliState: { sessionId: 's1', state: 'waiting' },
-      completionWork: { reading: true, tasks: new Map(), services: new Set() },
-    },
-    spec: { agent: 'claude', hasHistory: false },
-  };
-  const switching = host.observeSwitchTerminal(unstarted, { agent: 'codex', path: 'native' });
-  assert.equal(switching.state, 'idle');
-  assert.equal(switching.pending, false);
-  assert.deepEqual(switching.background, { known: true, count: 0 });
-
-  // Same-provider switch or live session with a providerSessionId keeps pending=true.
-  const sameProvider = host.observeSwitchTerminal(unstarted, { agent: 'claude', path: 'api' });
-  assert.equal(sameProvider.pending, true);
-  const live = { ...unstarted, identity: { ...unstarted.identity, claudeSessionId: randomUUID() } };
-  const liveCross = host.observeSwitchTerminal(live, { agent: 'codex', path: 'native' });
-  assert.equal(liveCross.pending, true);
-  assert.equal(liveCross.state, 'working');
-});

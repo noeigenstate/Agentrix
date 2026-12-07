@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { choosePath } = require('../electron/features/native-session/routing.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createSettings } = require('../electron/features/native-session/settings.cjs');
 const { readJson, recoveryWarnings } = require('../electron/features/native-session/storage.cjs');
@@ -47,16 +46,6 @@ test('native storage retries temporary reads, propagates persistent errors and o
   }
   assert.deepEqual(fs.readdirSync(root).map(name => fs.readFileSync(path.join(root, name), 'utf8')).sort(), ['{', '{"version":2}']);
   assert.ok(recoveryWarnings(root, true).length);
-});
-
-for (const setting of ['api-then-terminal', 'api-only', 'terminal-only']) test(`Claude routing obeys ${setting} for available and unavailable API`, () => {
-  for (const status of ['ready', 'no_key', 'account_limit', 'rate_limited', 'credits_exhausted', 'native_cli_required']) {
-    const expected = setting === 'terminal-only' ? 'terminal' : status === 'ready' ? 'api' : setting === 'api-only' ? null : 'terminal';
-    assert.equal(choosePath({ agent: 'claude', claudePath: setting, apiState: { status } }).path, expected);
-  }
-});
-test('Codex always selects app-server even with a legacy terminal preference', () => {
-  assert.equal(choosePath({ agent: 'codex' }).path, 'native'); assert.equal(choosePath({ agent: 'codex', codexView: 'terminal' }).path, 'native');
 });
 
 test('an explicit shell resume with no matching history refuses instead of starting a different thread', async t => {
@@ -145,20 +134,6 @@ test('native router owns session identity and rejects old runtime answers', asyn
 test('api-only does not fall back when native Claude is missing', async () => {
   const { router, claude, terminals } = fixture({ claudePath: 'api-only' }); claude.fail = 'native_cli_required';
   await assert.rejects(router.start('t', { agent: 'claude' })); assert.equal(terminals.length, 0);
-});
-test('missing native Claude falls back only under api-then-terminal', async () => {
-  const { router, claude, terminals } = fixture(); claude.fail = 'native_cli_required';
-  await router.start('t', { agent: 'claude' }); assert.equal(terminals.length, 1); assert.equal(terminals[0][1], 'native_cli_required');
-  assert.equal(router.usage().agents.claude.path, 'terminal');
-});
-test('fallback at a message boundary never replays the submitted text', async () => {
-  const { router, claude, terminals, created } = fixture(); const first = await router.start('t', { agent: 'claude' });
-  claude.facts = () => [{ name: 'limit', reason: { code: 'claude.account_limit' } }];
-  const receipt = await router.send('t', first.runtimeSessionId, { clientMessageId: 'message', text: 'must not replay' });
-  assert.equal(receipt.status, 'rejected'); assert.equal(terminals.length, 0); assert.ok(!JSON.stringify(terminals).includes('must not replay'));
-  assert.equal(created[0].runtime.snapshot().state, 'idle', 'the old path remains alive until handoff and readiness');
-  await completeSwitch(router, 't'); assert.equal(terminals.length, 1); assert.equal(created[0].runtime.snapshot().state, 'stopped');
-  assert.ok(router.snapshot('t').events.some(event => event.type === 'item.upsert' && event.payload.content.unsent === true && event.payload.content.text === 'must not replay'));
 });
 test('an active runtime cannot be replaced by a concurrent start', async () => {
   const { router } = fixture(); await router.start('t', { agent: 'claude' }); await assert.rejects(router.start('t', { agent: 'codex' }));
@@ -251,9 +226,11 @@ test('a start that fails leaves no session on the pane and hands main one senten
 test('settings validate exact fields and persist independently of workspace settings', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-native-settings-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'settings.json'), settings = createSettings(file);
-  assert.equal(settings.get().claudePath, 'api-then-terminal');
-  settings.set({ claudePath: 'api-only' }); assert.equal(createSettings(file).get().claudePath, 'api-only');
-  for (const patch of [{ env: {} }, { claudePath: 'subscription-first' }, { monthlyBudgetUsd: NaN }, { monthlyBudgetUsd: -1 }, { key: 'not-allowed' }]) assert.throws(() => settings.set(patch));
+  assert.deepEqual(settings.get(), { codexAutoReset: false });
+  settings.set({ codexAutoReset: true }); assert.equal(createSettings(file).get().codexAutoReset, true);
+  for (const patch of [{ env: {} }, { claudePath: 'api-only' }, { codexAutoReset: 'yes' }, { key: 'not-allowed' }]) assert.throws(() => settings.set(patch));
+  fs.writeFileSync(file, JSON.stringify({ claudePath: 'terminal-only', codexAutoReset: true }));
+  assert.deepEqual(createSettings(file).get(), { codexAutoReset: true }, 'a run-mode setting an older version saved is dropped');
 });
 test('native IPC denies extra options and accepts only bound structured answers', () => {
   const handles = new Map(), { router, settings, claude } = fixture();

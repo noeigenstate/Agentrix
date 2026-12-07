@@ -49,7 +49,7 @@ function verifiedVersion(version, [min, max]) {
   return compareVersion(actual, upper) > 0 ? 'newer' : 'verified';
 }
 
-export const canLead = manifest => !!manifest && (support(manifest, 'native').ok || support(manifest, 'terminal').ok);
+export const canLead = manifest => !!manifest && support(manifest, 'native').ok;
 
 export function support(manifest, key, version) {
   const capability = Object.hasOwn(manifest.supports, key) ? manifest.supports[key] : undefined;
@@ -77,7 +77,7 @@ export function updatePlan({ command, install }, installation, windows) {
   return { runs: null, command: commands?.[windows ? 'windows' : 'unix'] ?? null };
 }
 
-// Terminal model switching is tried on a release newer than the verified range, but not yet checked on it.
+// Model switching read from a CLI's screen is tried on a release newer than the verified range, but not yet checked on it.
 export function switchUnverified(manifest, version) {
   const result = support(manifest, 'liveModel', version);
   return result.via === 'screen' && !!result.unverified;

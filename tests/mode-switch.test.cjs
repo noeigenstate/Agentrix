@@ -52,19 +52,11 @@ test('conductor startup and mode switching both give the lead the role escalatio
 
 test('SSH conductor notes describe the tool connection and the lack of interactive role menus', () => {
   const context = launchNote({ conductor: true, remote: true, guidePath: '{AGENTRIX_ROUTING}' });
-  assert.match(context, /SSH roles have no interactive menu for answer_role/);
+  assert.doesNotMatch(context, /answer_role/);
   const change = modeNote(true, null, true);
   assert.match(change, /reopen it to connect the role tools/);
   assert.doesNotMatch(change, /read and follow/);
   assert.doesNotMatch(modeNote(false, null, true), /reopen/);
-});
-
-// Whether a prompt is a role notice is decided from its text by the hook server (tests/terminal-role-notices.test.cjs).
-test('the mode note is handed out once', () => {
-  const session = { modeNote: 'Conductor mode is on.' };
-  const host = createNativeHost({ sessions: new Map([['pane', session]]) });
-  assert.equal(host.takeModeNote('pane'), 'Conductor mode is on.');
-  assert.equal(host.takeModeNote('pane'), null);
 });
 
 test('a running conductor is told a changed seat table once; native mode and an unchanged table tell nothing', t => {

@@ -16,7 +16,7 @@ function sections(updates) {
   const hooks = { ...React, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} };
   const load = rendererLoader({ react: hooks,
     './i18n': { t: fill }, './native-bridge.ts': { nativeBridge: () => null }, './native-store.ts': { useUsageRevision: () => 0 },
-    './native-billing-link.ts': { BillingLink: () => null }, './ResetQuota': { ResetQuota: () => null },
+    './native-billing-link.ts': { BillingLink: () => null },
     './cli-updates.ts': { subscribeCliUpdates: () => () => {}, cliUpdatesSnapshot: () => updates, openAgentsSettings: () => opened.push('agents') } }, /\/(Metric|native-words)(\.tsx?)?$/);
   const { AgentSections } = load('src/features/agents/ApiUsage.tsx');
   const props = installations => ({ usage: null, installations, terminal: { id: 'terminal', cliActive: false, prompts: [] } });

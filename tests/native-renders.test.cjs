@@ -86,8 +86,8 @@ async function window2(t, count = 2) {
   const { NativePathNote } = rendererLoader(shared, REAL)('src/features/native-session/NativePathNote.tsx');
   const { ProjectTerminals } = rendererLoader({ ...shared, './draft-handoff.ts': handoff, './BackgroundPane': { BackgroundPane: none },
     './subagent-splits.ts': { closeSplit() {}, splitsOf: () => [], useSplits: () => [] }, './LeadStart': { LeadStart: none },
-    './TerminalPane': { TerminalPane: none }, './lead-sync': { LeadSync: none }, './folder-trust.ts': { FolderTrust: none }, './ReadingView': { ReadingView: none },
-    './reading-mode': { readingShown: () => false, syncReading() {}, useRawTerminals: () => [] }, './NativePathNote': { NativePathNote }, './NativeToast': { NativeToast: none },
+    './TerminalPane': { TerminalPane: none },
+    './NativePathNote': { NativePathNote }, './NativeToast': { NativeToast: none },
     './NativeSessionView': { NativeSessionView: none }, './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) } }, /terminal-visibility/)('src/features/terminal/ProjectTerminals.tsx');
   const { NativeSessionView } = sessionModule(run.hooks, store);
   for (const id of ids) store.ensureNativeSession(id);

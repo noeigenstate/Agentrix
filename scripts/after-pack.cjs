@@ -13,8 +13,7 @@ const { verifyPackage } = require('./claude-sdk-pack.cjs');
 
 // extraResources excludes its source files from app.asar on POSIX. Both the app and plain Node need these modules.
 async function copyDispatchRuntime(integration) {
-  const files = { ...require('../integration/dispatch.cjs').runtimeFiles(),
-    'features/native-session/routing.cjs': await fs.readFile(path.join(__dirname, '../electron/features/native-session/routing.cjs'), 'utf8') };
+  const files = require('../integration/dispatch.cjs').runtimeFiles();
   for (const [name, source] of Object.entries(files)) {
     const target = path.join(integration, 'electron', name);
     await fs.mkdir(path.dirname(target), { recursive: true });

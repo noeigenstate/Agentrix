@@ -62,28 +62,6 @@ test('I3/I7: switch state updates and replay do not arm completion or expand a p
   assert.deepEqual(calls, ['state']); assert.equal(host.switchState, state);
 });
 
-test('the terminal started by the agent launcher publishes a failed switch into the workspace state', async t => {
-  const host = {}, sessions = new Map([['t', host]]);
-  const spec = { owner: 'gui', kind: 'local', projectId: 'p', terminalId: 't', sessionId: 'source' };
-  const shell = createShellEvents({ sessions, scheduleState() {} });
-  let source;
-  const router = createRouter({
-    settings: { get: () => ({ claudePath: 'terminal-only' }) },
-    claude: { facts: () => [] }, agy: { create: assert.fail }, resolveSpec: () => spec,
-    terminal(opened) { host.nativeRuntimeSessionId = opened.runtimeSessionId; source = { identity: host, spec: opened, path: 'terminal' }; },
-    terminalSessions: () => source ? [source] : [],
-    observeTerminal: () => ({ state: 'idle', background: { known: true, count: 0 } }),
-    chooseSwitchTarget: () => ({ agent: 'agy', path: 'native', model: 'gemini-4-neon' }),
-    checkSwitchTarget() { throw Object.assign(new Error('Authentication required'), { code: 'agy_auth_required' }); },
-    emit() {}, changed(id, event) { if (event?.type === 'switch.updated') shell.structuredEvent(id, event); },
-  });
-  t.after(() => router.close());
-  await router.start('t', { agent: 'claude' });
-  await router.reconcileLead('p', new Set(['t']));
-  assert.equal(router.snapshot('t').switchState.cause, 'agy_auth_required');
-  assert.deepEqual(host.switchState, router.switchState('t'));
-});
-
 test('I4: preparation failure retains the old path with a readable reason and never retries at idle', async t => {
   const f = fixture(t); f.fail(); f.switches.reconcile(); await settle(); f.handoff(); await settle();
   assert.equal(f.commits.length, 0); assert.equal(f.live()[0].path, 'terminal');
@@ -94,33 +72,6 @@ test('I4: preparation failure retains the old path with a readable reason and ne
   assert.ok(validEvent(createEventStream({ projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, () => {}, () => 1).publish('switch.updated', failed)));
   f.switches.reconcile(true); await settle();
   assert.equal(f.switches.state('t').phase, 'preparing'); assert.equal(f.switches.state('t').cause, undefined, 'a retry starts without the last cause');
-});
-
-test('I4: failure during commit restores the source, retrying temporary restore failures without losing a newer draft', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let source = { identity: {}, path: 'terminal', spec: { owner: 'gui', agent: 'claude', terminalId: 't', runtimeSessionId: 'old' } };
-  let restores = 0, restoredDraft;
-  const switches = createSwitches({ list: () => [source], choose: () => ({ path: 'api' }), retryMs: 5,
-    observe: () => ({ state: 'idle', background: { known: true, count: 0 } }), publish() {},
-    async prepare(value, selected, handoff, _current, restoring) {
-      if (restoring && ++restores === 1) throw new Error('Synthetic temporary restore failure');
-      const session = { ...value, identity: {}, path: selected, spec: { ...value.spec, runtimeSessionId: restoring ? 'restored' : 'new' } };
-      return { session, cancel() {}, commit() {
-        source = session;
-        if (restoring) restoredDraft = structuredClone(handoff.draft);
-        else assert.equal(switches.failed('t', 'new'), true, 'failure can arrive before the commit promise completes');
-      } };
-    } });
-  t.after(() => switches.close());
-  switches.reconcile(); await settle();
-  switches.answer('t', 't', { handoff: { changeId: switches.state('t').changeId, draft: draft(1) } }); await settle();
-  assert.equal(switches.state('t').target, 'terminal'); assert.equal(switches.state('t').phase, 'preparing');
-  const changeId = switches.state('t').changeId;
-  assert.equal(switches.answer('t', 'new', { handoff: { changeId, draft: draft(2) } }).accepted, true); await settle();
-  assert.equal(switches.state('t').phase, 'rolling-back'); assert.match(switches.state('t').reason, /草稿已保留/);
-  t.mock.timers.tick(5); await settle();
-  assert.equal(restores, 2); assert.equal(switches.state('t').current, 'terminal');
-  assert.match(switches.state('t').reason, /已恢复原会话/); assert.deepEqual(restoredDraft, draft(2));
 });
 
 test('I5/I6: dispatch workers, shells, and SSH projects never enter switch preparation', async t => {
@@ -153,26 +104,6 @@ test('F9/F24 unchanged routing preserves a background choice; an obsolete failur
   let release; f.delay(new Promise(resolve => { release = resolve; })); f.handoff(); await settle();
   f.target('terminal'); f.switches.reconcile(); f.fail(); release(); await settle();
   assert.equal(f.switches.state('t').phase, 'stable'); assert.equal(f.switches.state('t').reason, null);
-});
-
-test('F10 permanent recovery failure stops after a bounded number of attempts and keeps the last draft', async t => {
-  let source = { identity: {}, path: 'terminal', spec: { owner: 'gui', agent: 'claude', terminalId: 't', runtimeSessionId: 'old' } }, attempts = 0, retired = 0;
-  const switches = createSwitches({ list: () => [source], choose: () => ({ path: 'api' }), retryMs: 1, maxRetries: 2,
-    observe: () => ({ state: 'idle', background: { known: true, count: 0 } }), publish() {}, retire() { retired++; },
-    async prepare(value, selected, _handoff, _current, restoring) {
-      if (restoring) { attempts++; throw new Error('Synthetic restore unavailable'); }
-      const session = { ...value, identity: {}, path: selected, spec: { ...value.spec, runtimeSessionId: 'new' } };
-      return { session, cancel() {}, commit() { source = session; } };
-    } });
-  t.after(() => switches.close()); switches.reconcile(); await settle();
-  switches.answer('t', 't', { handoff: { changeId: switches.state('t').changeId, draft: draft() } }); await settle();
-  switches.failed('t', 'new'); await settle();
-  switches.answer('t', 'new', { handoff: { changeId: switches.state('t').changeId, draft: draft(2) } });
-  const end = Date.now() + 1000;
-  while (switches.state('t').phase !== 'stable' && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(attempts, 2); assert.equal(retired, 1); assert.match(switches.state('t').reason, /重新启动/);
-  assert.equal(switches.handoff('t').draft.version, 2);
-  switches.observe('t'); await settle(); assert.equal(attempts, 2);
 });
 
 for (const background of [{ known: true, count: 2 }, { known: false, count: null }]) test(`background choice is required for ${JSON.stringify(background)} and stale answers are ignored`, async t => {
@@ -208,24 +139,3 @@ test('IPC accepts bounded frozen switch/handoff shapes and rejects extra options
   for (const cause of [7, '', 'x'.repeat(201)]) assert.equal(validEvent({ ...stream.publish('switch.updated', failed), payload: { ...failed, cause } }), false);
 });
 
-test('I1: router freezes new input, preserves receipts, and never hands delivered or unknown messages back as unsent', async t => {
-  let config = { claudePath: 'api-only', monthlyBudgetUsd: 10 }, source;
-  const provider = { credentials: { clear: () => ({ saved: false }) }, facts: () => [], usage: { summary: () => ({}) }, create(spec, emit) {
-    const stream = createEventStream(spec, emit); source = stream;
-    return { start() { stream.provider('provider'); stream.publish('session.state', { state: 'idle', reason: null }); },
-      snapshot: () => ({ ...stream.snapshot(), state: 'idle' }), activity: () => ({ known: true, count: 0 }),
-      send() { assert.fail('a frozen or previously delivered input cannot reach a provider'); }, close() {} };
-  } };
-  const router = createRouter({ claude: provider, settings: { get: () => config }, emit() {}, resolveSpec: id => ({ owner: 'gui', projectId: 'p', terminalId: id, agent: 'claude' }), terminal() {} });
-  t.after(() => router.close());
-  const started = await router.start('t', { agent: 'claude' });
-  source.publish('input.receipt', { clientMessageId: 'delivered', status: 'delivered' });
-  source.publish('input.receipt', { clientMessageId: 'uncertain', status: 'unknown' });
-  config = { ...config, claudePath: 'terminal-only' }; router.reconcile(); await settle();
-  assert.equal((await router.send('t', started.runtimeSessionId, { clientMessageId: 'delivered', text: 'already executed' })).status, 'delivered');
-  assert.equal((await router.send('t', started.runtimeSessionId, { clientMessageId: 'fresh', text: 'keep me', images: ['data:image/png;base64,AA=='] })).status, 'rejected');
-  assert.ok(router.snapshot('t').events.some(event => event.type === 'input.receipt' && event.payload.clientMessageId === 'fresh' && event.payload.status === 'rejected'), 'G11 freezing also publishes the rejected receipt');
-  const handoff = { changeId: router.switchState('t').changeId, draft: { ...draft(), undelivered: ['delivered', 'uncertain', 'fresh'].map(clientMessageId => ({ clientMessageId, text: clientMessageId })) } };
-  assert.equal(router.answer('t', started.runtimeSessionId, 'handoff', { handoff }).accepted, true);
-  assert.deepEqual(router.snapshot('t').handoff.draft.undelivered.map(input => input.clientMessageId), ['fresh']);
-});

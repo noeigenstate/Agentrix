@@ -14,15 +14,13 @@ function createWindowHost(host) {
   // macOS draws its own window parts (the full-screen title strip, menus, dialogs) in the system appearance unless given the theme's.
   function applyNativeTheme() { if (platform() === 'darwin') host.nativeTheme.themeSource = host.store.settings.theme === 'light' ? 'light' : 'dark'; }
   function updateStoreSettings(patch) {
-    const { store, sessions, updateBootstrapBackground, RemoteConnection, report, window, windowZoom, macTitlebar } = host;
+    const { store, sessions, updateBootstrapBackground, report, window, windowZoom, macTitlebar } = host;
     const { theme, uiZoom, language, shortcuts, claudeBackgroundTasks } = store.settings || {};
     store.updateSettings(patch);
     if (claudeBackgroundTasks !== store.settings?.claudeBackgroundTasks) for (const session of sessions.values()) {
       if (session.bootstrapFile) {
         void Promise.resolve(updateBootstrapBackground(session.bootstrapFile, store.settings?.claudeBackgroundTasks)).catch(error => report(error));
       }
-      const remote = session.remoteConnection || (session.terminal instanceof RemoteConnection ? session.terminal : null);
-      remote?.setBackgroundTasks?.(store.settings?.claudeBackgroundTasks).catch(error => report(error));
     }
     if (theme !== store.settings.theme) applyNativeTheme();
     if (theme !== store.settings.theme && window && !window.isDestroyed()) window.setBackgroundColor(windowBackgroundColor());

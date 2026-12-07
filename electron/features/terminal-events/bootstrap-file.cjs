@@ -10,9 +10,8 @@ const { readEnvelope, writeKeyValue } = require('../agents/dispatch-events.cjs')
 const BOOTSTRAP_FORMAT = 'agentrix.bootstrap';
 const BACKGROUND_FORMAT = 'agentrix.background-policy';
 
-// The file a terminal's shell integration and the dispatch helper read to reach main: the session's key, the event
-// pipe and the control channel, and for a terminal also its hook channel and settings (hook-channel.cjs) and the paths
-// its command hooks run. Only its owner can read it.
+// The file a session's shell integration, shims and the dispatch helper read to reach main: the session's key, the event
+// pipe and the control channel. Only its owner can read it.
 // Beside it, the session's own copy of the Claude Code start-up hook (claudeEnvFile, the planner's CLAUDE_ENV_FILE): Claude
 // Code lets SessionStart hooks append to that file, so it is never the installed one.
 const claudeEnvFile = file => file.replace(/\.json$/i, '') + '-claude-env.sh';
@@ -48,18 +47,17 @@ function writeSeatSnapshot(file, seats) {
 const updateDispatchSeats = (file, seats) => writeSeatSnapshot(file + '.seats', seats);
 const updateDispatchLaunchSeats = (file, seats) => writeSeatSnapshot(file + '.launch-seats', seats);
 
-function writeBootstrap({ file, eventServer, projectId, projectPath, sessionKey, controlAddress, controlCapability, lead, dispatchSeats, conductor = false, ...terminal }) {
+function writeBootstrap({ file, eventServer, projectId, projectPath, sessionKey, controlAddress, controlCapability, lead, dispatchSeats, conductor = false, ...fields }) {
   updateBootstrapMode(file, conductor);
   fs.rmSync(file + '.background.json', { force: true });
   const pipeName = process.platform === 'win32' ? eventServer.name : eventServer.address;
   const packaged = process.resourcesPath && path.join(process.resourcesPath, 'integration');
-  const integration = terminal.claudeHookPath ? path.dirname(terminal.claudeHookPath)
-    : packaged && fs.existsSync(path.join(packaged, 'shims', '.agentrix-shims')) ? packaged : path.resolve(__dirname, '../../../integration');
+  const integration = packaged && fs.existsSync(path.join(packaged, 'shims', '.agentrix-shims')) ? packaged : path.resolve(__dirname, '../../../integration');
   const shims = path.join(integration, 'shims'), hook = path.join(shims, 'hooks/claude-env.sh');
   const copy = fs.existsSync(hook) ? claudeEnvFile(file) : undefined;
   if (copy) fs.writeFileSync(copy, fs.readFileSync(hook), { mode: 0o600 });
   fs.writeFileSync(file, JSON.stringify({ projectId, projectPath, sessionKey, controlAddress, controlCapability, pipeName,
-    shims, nodePath: process.execPath, claudeEnvFile: copy, ...terminal, format: BOOTSTRAP_FORMAT, version: 1 }), { mode: 0o600 });
+    shims, nodePath: process.execPath, claudeEnvFile: copy, ...fields, format: BOOTSTRAP_FORMAT, version: 1 }), { mode: 0o600 });
   if (lead !== undefined) updateBootstrapLead(file, lead);
   else for (const suffix of ['.lead', '.lead.env']) fs.rmSync(file + suffix, { force: true });
   try { fs.rmSync(file + '.launch-seats', { force: true }); } catch {}

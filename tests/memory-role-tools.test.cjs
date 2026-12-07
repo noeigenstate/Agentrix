@@ -1,11 +1,10 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PassThrough, Readable, Writable } = require('node:stream');
+const { Readable, Writable } = require('node:stream');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 require('./fixtures/team-isolation.cjs');
@@ -14,10 +13,12 @@ const { createRoleArtifacts, readRoleBinding, roleResultServer, writeRoleBinding
 const { openDispatchMemory, readCodeFingerprint, run, startMemoryRun } = require('../integration/dispatch.cjs');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { ROLE_MCP_TOOLS, workerToolArgs } = require('../electron/features/cli-adapters/workers.cjs');
+const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { createPolicy } = require('../electron/features/claude-sdk/policy.cjs');
 const { createRequests } = require('../electron/features/agy-acp/requests.cjs');
 const { ROLE_SERVER } = require('../electron/features/agy-acp/session.cjs');
 const { started } = require('./helpers/dispatch-events.cjs');
+const { answeringBroker } = require('./fixtures/claude-broker.cjs');
 
 function fixture(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-memory-tools-')));
@@ -104,27 +105,18 @@ test('release regression: start_role forwards optional dependencies and includes
 
 test('start_role with task_id records a rework run under the same task and parent_task_id links a child task', async t => {
   const { cwd, root, env, close } = fixture(t);
-  let sessionCount = 0;
-  const fakeCliEngine = (args, options) => run(args.filter(arg => arg !== '--detach'), {
+  const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session'
+    ? { runId: auth.runId, projectId: 'p', agent: 'claude', cwd, allow: ['a.js'], readOnly: false } : null });
+  const { address } = await control.listen();
+  t.after(() => control.close());
+  control.onRequest('claude-sdk.run', answeringBroker('Done'));
+  fs.writeFileSync(env.AGENTRIX_BOOTSTRAP, JSON.stringify({ controlAddress: address, projectId: 'p', sessionKey: 'synthetic-session', controlCapability: 'synthetic-capability' }));
+  const engine = (args, options) => run(args.filter(arg => arg !== '--detach'), {
     ...options,
     env: { ...env, AGENTRIX_SEATS: fs.readFileSync(env.AGENTRIX_BOOTSTRAP + '.seats', 'utf8') },
-    resolveExecutable: (_agent, argv) => ({ file: 'fake-claude', args: argv }),
-    launch: () => {
-      const child = Object.assign(new EventEmitter(), {
-        pid: 20000 + ++sessionCount, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-      });
-      queueMicrotask(() => {
-        child.stdout.end(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-session-' + sessionCount,
-          model: 'claude-sonnet-5-5', fast_mode_state: 'off' }) + '\n');
-        child.stderr.end();
-        child.exitCode = 0;
-        child.emit('exit', 0, null);
-        child.emit('close', 0, null);
-      });
-      return child;
-    },
+    launch: () => assert.fail('a Claude role must not launch a CLI'),
   });
-  const roles = createRoleTools({ cwd, env, tempRoot: root, engine: fakeCliEngine });
+  const roles = createRoleTools({ cwd, env, tempRoot: root, engine });
   const { task_id: taskId } = await roles.tools.plan_task({ title: 'Repair parser', description: 'Fix bug', seat: 'developer', allow: ['a.js'] });
   const first = await roles.tools.start_role({ seat: 'developer', title: 'Repair parser', brief: 'First attempt', allow: ['a.js'], task_id: taskId });
   const second = await roles.tools.start_role({ seat: 'developer', title: 'Repair parser', brief: 'Second attempt after feedback', allow: ['a.js'], task_id: taskId });

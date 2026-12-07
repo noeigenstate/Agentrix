@@ -23,14 +23,3 @@ test('every way Claude Code can be found is in the locator, the shared type and 
   assert.equal(new Set(VIAS).size, VIAS.length, 'no way is listed twice');
 });
 
-test("an SSH project's terminal is never told the Claude Code file of this computer, and a local one is told the terminal's", () => {
-  const run = (project, peek = () => ({ terminal: { path: '/usr/local/bin/claude', file: '/opt/claude' },
-    native: { path: '/opt/other', file: '/opt/other' } })) => {
-    const env = {};
-    createTerminalLifecycle({ claudeLocator: { peek }, codexLocator: { peek: () => null } }).setTerminalExecutables(project, env);
-    return env.AGENTRIX_CLAUDE_EXECUTABLE;
-  };
-  assert.equal(run({ kind: 'ssh' }), undefined, 'an SSH project runs the server’s own');
-  assert.equal(run({ kind: 'local' }), '/usr/local/bin/claude', 'a local one runs the terminal’s file, not the native path’s');
-  assert.equal(run({ kind: 'local' }, () => null), undefined, 'nothing found, nothing told');
-});

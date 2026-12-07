@@ -45,8 +45,6 @@ function compile(file, hooks, stubs = {}) {
     if (name === '../../shared/model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/lead-routing-notices.ts') return require('../src/shared/lead-routing-notices.ts');
     if (name === '../../shared/fast-mode.ts') return require('../src/shared/fast-mode.ts');
-    if (name === '../cli-screens/index.ts') return require('../src/features/cli-screens/index.ts');
-    if (name === '../terminal/terminal-screen.ts') return { useScreen: () => null };
     if (name.endsWith('.css')) return {};
     if (name === '../../shared/agent-label.ts' || name === './AgentBrandIcon.ts' || name === '../native-session/native-bridge.ts'
       || name.endsWith('/seat-rules.mjs') || name.endsWith('/role-rules.mjs') || name.includes('/cli-adapters/')) return original(name);

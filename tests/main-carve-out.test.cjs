@@ -8,7 +8,8 @@ const tree = syntax('electron/main.cjs');
 const modules = {
   'electron/app/terminal-lifecycle.cjs': 'createTerminalLifecycle',
   'electron/features/terminal-events/shell-events.cjs': 'createShellEvents',
-  'electron/features/terminal-events/claude-activity.cjs': 'createClaudeActivity',
+  'electron/features/terminal-events/turn-activity.cjs': 'createTurnActivity',
+  'electron/features/terminal-events/role-notices.cjs': 'createRoleNotices',
   'electron/features/terminal-events/bootstrap-file.cjs': 'writeBootstrap',
   'electron/features/terminal/switch-host.cjs': 'createSwitchHost',
   'electron/features/native-session/host.cjs': 'createNativeHost',

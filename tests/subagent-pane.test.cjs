@@ -12,9 +12,8 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 
 // The called models' rows and what they open: a called model's row asks for its member's window (the Agent sidebar answers for its own
-// project), a background task's row its read-only view in the grid; the narrow window's header chip that lists the same rows; and a waiting
-// worker's own terminal (WorkerTerminal, mounted by the member window). Source files are transpiled the way the other UI tests do it; the
-// heavy neighbours are stood in.
+// project), a background task's row its read-only view in the grid; and the narrow window's header chip that lists the same rows. Source files
+// are transpiled the way the other UI tests do it; the heavy neighbours are stood in.
 const src = path.join(__dirname, '..', 'src');
 
 const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -45,12 +44,10 @@ function makeLoader(overrides = {}) {
 
 // The background task view is stood in by an element that says which view it is.
 const backgroundStub = { BackgroundPane: props => React.createElement('div', { className: 'background-stub', 'data-call': props.callId, 'data-close': typeof props.onClose }) };
-const screenStub = { readScreen: () => null, subscribeScreen: () => () => {} }, sendStub = { sendToAgent() { throw new Error('rendering must not send input'); } };
 // One loader for the store, the activity pane and the grid, so they share one store, as they do in the window.
 const load = makeLoader({
-  '../agents/BackgroundPane': backgroundStub, '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub,
-  './LeadStart': { LeadStart: () => null }, './lead-sync': { LeadSync: () => null }, './TerminalPane': { TerminalPane: ({ id }) => React.createElement('div', { 'data-pane': id }) },
-  '../reading/ReadingView': { ReadingView: () => null }, '../reading/reading-mode': { readingShown: () => false, syncReading() {}, useRawTerminals: () => [] },
+  '../agents/BackgroundPane': backgroundStub,
+  './LeadStart': { LeadStart: () => null }, './TerminalPane': { TerminalPane: ({ id }) => React.createElement('div', { 'data-pane': id }) },
   '../workspace/useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
   // Native sessions have their own tests (native-session-ui.test.cjs); here no terminal runs one, and the usage card is not under test.
   '../native-session/NativeSessionView': { NativeSessionView: () => null }, '../native-session/NativePathNote': { NativePathNote: () => null },
@@ -81,7 +78,7 @@ test('every called model’s row is one button that opens its member’s window;
   assert.doesNotMatch(html, /data-icon="(Play|Split|Columns|ArrowSquare)/, 'no new icon');
   assert.equal(count(html, /<small class="activity-call-sub">执行 · 运行中<\/small>/g), 1, 'the second line: the role and the state');
   // A click is driven through the card itself. Called as a plain function: state is its first value and effects (the card's wake for 最近完成) do not run.
-  const clicker = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: { ...React,
+  const clicker = makeLoader({ react: { ...React,
     useSyncExternalStore: (subscribe, snapshot) => snapshot(), useState: initial => [initial, () => {}], useEffect: () => {} } });
   clicker('shared/i18n.ts').applyLanguage('zh');
   const { CallsCard } = clicker('features/agents/AgentCalls.tsx'), store = clicker('features/agents/subagent-splits.ts'), ear = heard(store);
@@ -200,7 +197,7 @@ test('the grid mounts no view for a called model: those open their member’s wi
 // CSS hides the activity pane below 1000px; the header of the expanded project then carries a chip that opens the called models' own rows (the left bar's Agent tab list) in a popover, for a window whose bar is collapsed.
 const chipTerminal = (id, items) => ({ id, agentUsage: { provider: 'Anthropic', limits: [], calls: [call(items)] } });
 const chipMarkup = (terminal, open) => {
-  const chipLoader = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub,
+  const chipLoader = makeLoader({
     react: { ...React, useState: () => [open, () => {}], useRef: current => ({ current }), useEffect() {}, useSyncExternalStore: (subscribe, snapshot) => snapshot() } });
   chipLoader('shared/i18n.ts').applyLanguage('zh');
   return renderToStaticMarkup(React.createElement(chipLoader('features/agents/SubagentChip.tsx').SubagentChip, { terminal }));
@@ -253,8 +250,8 @@ test('at rest the calls card and the header chip wake themselves when a finished
   globalThis.setInterval = (...args) => { ticking++; return interval(...args); };
   const card = slotHooks(), chip = slotHooks();
   try {
-    const cardLoader = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: card.hooks });
-    const chipLoader = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: chip.hooks });
+    const cardLoader = makeLoader({ react: card.hooks });
+    const chipLoader = makeLoader({ react: chip.hooks });
     cardLoader('shared/i18n.ts').applyLanguage('zh'); chipLoader('shared/i18n.ts').applyLanguage('zh');
     const { CallsCard } = cardLoader('features/agents/AgentCalls.tsx'), { SubagentChip } = chipLoader('features/agents/SubagentChip.tsx');
     const ended = Date.now() - 60_000, terminal = chipTerminal('t-rest', [item('agent:rest', { state: 'done', startedAt: ended - 1000, endedAt: ended })]);
@@ -289,7 +286,7 @@ test('the chip opens on a click and closes on Escape (focus back on it, the key 
     addEventListener: (name, listener, capture) => listeners.push({ name, listener, capture }),
     removeEventListener: (name, listener) => listeners.splice(0, listeners.length, ...listeners.filter(entry => entry.name !== name || entry.listener !== listener)) } });
   try {
-    const chipLoader = makeLoader({ '../terminal/terminal-screen': screenStub, '../home/send-to-agent': sendStub, react: hooks });
+    const chipLoader = makeLoader({ react: hooks });
     chipLoader('shared/i18n.ts').applyLanguage('zh');
     const { SubagentChip } = chipLoader('features/agents/SubagentChip.tsx'), { CallsCard } = chipLoader('features/agents/AgentCalls.tsx');
     const terminal = chipTerminal('t-esc', [item('agent:a')]), popup = {}, elsewhere = {};
@@ -353,127 +350,3 @@ test("the chip's popover is the Agent tab's card on the menu colour, and the chi
   assert.deepEqual(identifiers('src/features/agents/SubagentChip.tsx',
     ['openSplit', 'toggleSplit', 'closeSplit', 'openCall', 'openMemberWindow', 'agentrix', 'writeTerminal', 'onFocus', 'onExpand']), []);
 });
-
-
-// ---- a worker waiting for the owner: its own terminal, mounted by the member window ----------------------------------------------
-// The terminal itself, with xterm and the bridge stood in and effects run at once.
-function workerTerminal({ attach, epoch = 'e-3', selection = '' } = {}) {
-  const written = [], handlers = {}, cleanups = [], log = [];
-  class FakeTerminal {
-    constructor(options) { this.options = options; this.cols = 80; this.rows = 24; }
-    open() {} write(data) { written.push(data); } hasSelection() { return Boolean(selection); } getSelection() { return selection; }
-    onData(callback) { handlers.data = callback; return { dispose() {} }; }
-    onResize(callback) { handlers.resize = callback; return { dispose() {} }; }
-    attachCustomKeyEventHandler(callback) { handlers.key = callback; }
-    resize(cols, rows) { this.cols = cols; this.rows = rows; handlers.resize?.({ cols, rows }); }
-    reset() { log.push('reset'); }
-    dispose() { log.push('dispose'); }
-  }
-  const calls = [], copies = [], unavailable = [], errors = [];
-  let push;
-  const bridge = {
-    attachWorkerTerminal: (...args) => { calls.push(['attach', ...args]); return attach ?? Promise.resolve({ ok: true, value: { epoch, seq: 5, data: 'old', cols: 100, rows: 30, awaiting: 'owner', exited: false } }); },
-    onWorkerTerminalData: callback => { push = callback; return () => calls.push(['off']); },
-    workerTerminalKeys: (...args) => calls.push(['keys', ...args]), resizeWorkerTerminal: (...args) => calls.push(['resize', ...args]),
-    detachWorkerTerminal: (...args) => calls.push(['detach', ...args]), copy: text => { copies.push(text); return Promise.resolve({ ok: true }); },
-  };
-  const host = { clientWidth: 400, clientHeight: 300 };
-  const react = { ...React, useRef: current => ({ current: current === null ? host : current }), useEffect: effect => { cleanups.push(effect()); } };
-  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window'), savedObserver = globalThis.ResizeObserver;
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { agentrix: bridge } });
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-  const loader = makeLoader({ react, '@xterm/xterm': { Terminal: FakeTerminal }, '@xterm/xterm/css/xterm.css': {}, '../terminal/terminal-fit': { fitTerminal() {} },
-    '../terminal/terminal-font': { terminalFontFamily: () => 'mono' }, '../terminal/terminal-theme': { terminalOptions: {}, terminalTheme: () => ({}) }, '../../shared/platform': { isMac: false, isWindows: false } });
-  loader('shared/i18n.ts').applyLanguage('zh');
-  const tree = loader('features/agents/WorkerTerminal.tsx').WorkerTerminal({ terminalId: 't1', callId: 'dispatch:a', name: 'Opus', onError: message => errors.push(message), onUnavailable: () => unavailable.push(true) });
-  const restore = () => { if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow); else delete globalThis.window; globalThis.ResizeObserver = savedObserver; };
-  return { bridge, calls, written, handlers, host, log, copies, unavailable, errors, tree, push: packet => push(packet), cleanup: () => cleanups.forEach(clean => clean?.()), restore };
-}
-
-test('the worker terminal reads the scrollback then the stream in order, sends keys and sizes only for its own live epoch, and cleans up', async () => zh(async () => {
-  const view = workerTerminal();
-  try {
-    const packet = (seq, data, over = {}) => ({ terminalId: 't1', callId: 'dispatch:a', epoch: 'e-3', seq, data, ...over });
-    view.push(packet(4, 'stale')); view.push(packet(6, 'new')); view.push({ ...packet(1, 'other worker'), callId: 'dispatch:b' });
-    await settle();
-    assert.deepEqual(view.calls[0], ['attach', 't1', 'dispatch:a']);
-    assert.deepEqual(view.written, ['old', 'new'], 'the scrollback first, then what came after it; an older or another worker’s packet is dropped');
-    view.push(packet(6, 'again')); view.push(packet(7, '!'));
-    assert.deepEqual(view.written, ['old', 'new', '!'], 'a repeated sequence number is not written twice');
-    assert.equal(view.calls.some(call => call[0] === 'resize'), false, 'sizing the screen to the worker’s own size tells nobody');
-    view.handlers.data('1');
-    view.handlers.resize({ cols: 90, rows: 20 });
-    view.host.clientWidth = 0; view.handlers.resize({ cols: 91, rows: 20 }); view.host.clientWidth = 400;
-    assert.deepEqual(view.calls.filter(call => call[0] === 'keys' || call[0] === 'resize'), [['keys', 't1', 'dispatch:a', 'e-3', '1'], ['resize', 't1', 'dispatch:a', 'e-3', 90, 20]], 'keys and the size carry the epoch; a hidden view sends no size');
-    for (let seq = 8; seq < 40; seq++) view.push(packet(seq, '.'));
-    assert.deepEqual([view.log, view.calls.filter(call => call[0] === 'attach').length], [[], 1], 'a stream for the attached epoch never remounts or reads the snapshot again');
-    view.push({ terminalId: 't1', callId: 'dispatch:a', epoch: 'e-3', exited: true, exitCode: 0 });
-    view.handlers.data('2'); view.handlers.resize({ cols: 80, rows: 24 });
-    assert.equal(view.calls.filter(call => call[0] === 'keys' || call[0] === 'resize').length, 2, 'an exited worker takes no more keys or sizes');
-    view.cleanup();
-    assert.deepEqual([view.log.at(-1), view.calls.at(-1)], ['dispose', ['detach', 't1', 'dispatch:a']], 'the screen is disposed and the worker detached');
-    assert.deepEqual(view.log, ['dispose']);
-    for (const name of ['onKeyDown', 'onPointerDown', 'onClick']) { const heard = []; view.tree.props[name]({ stopPropagation: () => heard.push(name) }); assert.deepEqual(heard, [name], `${name} goes no further`); }
-  } finally { view.restore(); }
-}));
-
-test('a worker terminal retries a snapshot that still names the preceding epoch', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const view = workerTerminal();
-  try {
-    await settle();
-    const attach = view.bridge.attachWorkerTerminal;
-    let requests = 0;
-    view.bridge.attachWorkerTerminal = () => ++requests === 1 ? attach() : Promise.resolve({
-      ok: true, value: { epoch: 'new', seq: 1, data: 'snapshot', cols: 80, rows: 24, exited: false },
-    });
-    view.push({ terminalId: 't1', callId: 'dispatch:a', epoch: 'new', seq: 2, data: 'live' });
-    await settle();
-    view.handlers.data('old-key');
-    assert.equal(view.calls.some(call => call[0] === 'keys'), false);
-    t.mock.timers.runAll(); await settle();
-    assert.deepEqual(view.written, ['old', 'snapshot', 'live']);
-    view.handlers.data('new-key');
-    assert.deepEqual(view.calls.at(-1), ['keys', 't1', 'dispatch:a', 'new', 'new-key']);
-  } finally { view.cleanup(); view.restore(); }
-});
-
-test('the worker terminal copies only a selection, never reads the clipboard, and says so when there is no terminal', async () => zh(async () => {
-  const key = (view, init) => view.handlers.key({ type: 'keydown', preventDefault() {}, isComposing: false, ...init });
-  const plain = workerTerminal();
-  try {
-    await settle();
-    assert.equal(key(plain, { ctrlKey: true, code: 'KeyC' }), true, 'Ctrl+C without a selection reaches the CLI');
-    assert.equal(key(plain, { ctrlKey: true, code: 'KeyV' }), false, 'paste is xterm’s own event, not a key it sends');
-    assert.deepEqual(plain.copies, []);
-  } finally { plain.restore(); }
-  const selected = workerTerminal({ selection: 'answer' });
-  try {
-    await settle();
-    assert.equal(key(selected, { ctrlKey: true, code: 'KeyC' }), false); assert.equal(key(selected, { ctrlKey: true, shiftKey: true, code: 'KeyC' }), false);
-    assert.deepEqual(selected.copies, ['answer', 'answer'], 'an explicit copy of the selection, through the bridge');
-  } finally { selected.restore(); }
-  const none = workerTerminal({ attach: Promise.resolve({ ok: true, value: null }) });
-  try { await settle(); assert.deepEqual([none.unavailable, none.written], [[true], []], 'no terminal for this worker: the view says so'); } finally { none.restore(); }
-  const failed = workerTerminal({ attach: Promise.resolve({ ok: false, error: 'no worker' }) });
-  try { await settle(); assert.deepEqual([failed.errors, failed.unavailable, failed.written], [['no worker'], [true], []], 'a refusal is reported'); } finally { failed.restore(); }
-  // The same worker's PTY started over: a new epoch reads the snapshot once, resets the screen and keys carry the new epoch; a repeat of an epoch already tried, or the same epoch again, changes nothing.
-  const moved = workerTerminal();
-  try {
-    await settle();
-    const next = { ok: true, value: { epoch: 'e-4', seq: 1, data: 'fresh', cols: 80, rows: 24, awaiting: 'owner', exited: false } };
-    moved.bridge.attachWorkerTerminal = () => Promise.resolve(next);
-    for (let seq = 1; seq < 5; seq++) moved.push({ terminalId: 't1', callId: 'dispatch:a', epoch: 'e-4', seq, data: 's' + seq });
-    await settle();
-    moved.handlers.data('y');
-    assert.deepEqual([moved.log, moved.written.slice(-4), moved.calls.at(-1)], [['reset'], ['fresh', 's2', 's3', 's4'], ['keys', 't1', 'dispatch:a', 'e-4', 'y']], 'one re-read, the screen reset once, the stream continues after the snapshot');
-  } finally { moved.restore(); }
-  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { agentrix: {} } });
-  try {
-    const old = [];
-    const react = { ...React, useRef: current => ({ current: current === null ? {} : current }), useState: start => [start, () => {}], useEffect: effect => effect() };
-    makeLoader({ react, '@xterm/xterm': { Terminal: class {} }, '@xterm/xterm/css/xterm.css': {} })('features/agents/WorkerTerminal.tsx').WorkerTerminal({ terminalId: 't', callId: 'c', name: 'n', onError() {}, onUnavailable: () => old.push(true) });
-    assert.deepEqual(old, [true], 'an older preload without the worker terminal bridge is the same as none');
-  } finally { if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow); else delete globalThis.window; }
-}));

@@ -3,7 +3,8 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '../..');
 const modules = [
-  ['electron/features/terminal-events/claude-activity.cjs', 'createClaudeActivity'],
+  ['electron/features/terminal-events/turn-activity.cjs', 'createTurnActivity'],
+  ['electron/features/terminal-events/role-notices.cjs', 'createRoleNotices'],
   ['electron/features/terminal/switch-host.cjs', 'createSwitchHost'],
   ['electron/features/native-session/host-inputs.cjs', 'createHostInputs'],
   ['electron/features/agents/dispatch-intake.cjs', 'createDispatchIntake'],

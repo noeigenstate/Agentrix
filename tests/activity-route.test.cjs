@@ -1,7 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
-const { quotaView } = require('./helpers/quota-view.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
@@ -9,8 +8,6 @@ const ts = require('typescript');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const en = require('../electron/locales/en.json');
-const { hookHarness } = require('./helpers/hook-harness.cjs');
-
 // A component of a feature folder compiled with its imports stubbed (the language, the icons, the portal), for static rendering.
 // The terminals' native sessions as the conversation knows them: by terminal, the turn status (the pane reads it to tell a failed round from an interrupted one).
 const nativeTurns = new Map();
@@ -42,19 +39,14 @@ function compileFile(filename, language, hooks, overrides = {}) {
     if (name === './model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/model-name') return require('../src/shared/model-name.ts');
     if (name === '../../shared/useNow') return require('../src/shared/useNow.ts');
-    if (name === '../terminal/terminal-screen') return { readScreen: () => null, subscribeScreen: () => () => {} };
     if (name === '../terminal/active-terminal') return { useActiveTerminal: () => 'selected' };
-    if (name === '../home/send-to-agent') return { sendToAgent: () => { throw new Error('render must not send input'); } };
     if (name === './AgentBrandIcon') return require('../src/features/agents/AgentBrandIcon.ts');
-    if (name === './reset-count') return require('../src/features/agents/reset-count.ts');
     if (name === './ApiUsage') return { ApiUsage: () => null };
     if (name === './AgentCalls') return loadAgentsFile('AgentCalls.tsx', language);
     if (name === './team-directory.ts') return loadAgentsFile('team-directory.ts', language);
     if (name === '../../shared/time.ts') return compileFile(path.join(__dirname, '../src/shared/time.ts'), language);
     if (name === './MainModel') return loadAgentsFile('MainModel.tsx', language);
     if (name === './Metric') return loadAgentsFile('Metric.tsx', language);
-    if (name === './ResetQuota') return loadAgentsFile('ResetQuota.tsx', language);
-    if (name === './ResetCountdown') return loadAgentsFile('ResetCountdown.tsx', language);
     if (name === './action-text') return loadAgentsFile('action-text.ts', language);
     if (name === '../native-session/native-bridge.ts') return { nativeBridge: () => null };
     if (name === '../native-session/native-store.ts') return { useUsageRevision: () => 0, useNativeEntries: () => nativeTurns, useNativeValue: select => select(nativeTurns), useNativeEntry: id => nativeTurns.get(id) };
@@ -115,7 +107,7 @@ test('routing shows the lead hammer only while the selected main conversation wo
   const working = routingWorkMarkup(terminal, { language: 'zh' });
   assert.deepEqual(hammerSeats(working), ['orchestrator']);
   assert.match(working, /data-icon="Hammer" role="img" aria-label="正在工作" focusable="false"/);
-  const waiting = { ...terminal, cliState: { sessionId: 'pty', revision: 1, updatedAt: 1, state: 'waiting' } };
+  const waiting = { ...terminal, needsInput: 'Allow command?' };
   assert.deepEqual(hammerSeats(routingWorkMarkup(waiting)), []);
   const finished = { ...terminal, mainTurn: { state: 'complete' } };
   assert.deepEqual(hammerSeats(routingWorkMarkup(finished, { terminals: [finished, terminal] })), []);
@@ -307,43 +299,6 @@ test('with routing off the lead panel is the main model and names no routing mod
   assert.match(markup(null), /<h4>总指挥<\/h4>/, 'the heading is unchanged until the routing is known');
 });
 
-test('the lead panel replaces pending with the failure of the current seat and conversation', t => {
-  const { MainModel, useMainTurn } = loadAgentsFile('MainModel.tsx');
-  const { leadRoutingScope, setLeadRoutingFailure } = require('../src/shared/lead-routing-notices.ts');
-  const terminal = { id: 'lead-failure', sessionId: 'pty', agent: 'claude', cliActive: true, agentUsage: { model: 'claude-fable-5-2' } };
-  const scope = leadRoutingScope(terminal);
-  const render = (model, sessionId = terminal.sessionId) => renderToStaticMarkup(React.createElement(() => React.createElement(MainModel, {
-    turn: useMainTurn({ ...terminal, sessionId }), seats: { conductor: true, leads: { claude: { model, effort: 'medium' } } },
-  })));
-  t.after(() => setLeadRoutingFailure(scope, null));
-  setLeadRoutingFailure(scope, { targetModel: 'opus', notice: { incomplete: true } });
-  assert.match(render('opus'), /未能切换到 Opus，可在终端里用 \/model 手动切换/);
-  assert.doesNotMatch(render('opus'), /正在切换到/);
-  assert.match(render('sonnet'), /正在切换到 Sonnet/);
-  assert.match(render('opus', 'another-pty'), /正在切换到 Opus/);
-  setLeadRoutingFailure(scope, null);
-  assert.match(render('opus'), /正在切换到 Opus/);
-});
-
-test('the lead model keeps the current effort visible and shows a deferred switch only in its own conversation', t => {
-  const { MainModel, useMainTurn } = loadAgentsFile('MainModel.tsx');
-  const { leadRoutingScope, setLeadRoutingPending, setLeadRoutingFailure } = require('../src/shared/lead-routing-notices.ts');
-  const terminal = { id: 'lead-wait-panel', sessionId: 'pty', agent: 'claude', cliActive: true, readingHistory: { threadId: 'current' },
-    agentUsage: { model: 'claude-fable-5-2' }, agentSettings: { model: 'claude-fable-5-2', effort: 'medium' } };
-  const scope = leadRoutingScope(terminal);
-  const render = (conductor = true, threadId = 'current') => renderToStaticMarkup(React.createElement(() => React.createElement(MainModel, {
-    turn: useMainTurn({ ...terminal, readingHistory: { threadId } }), seats: { conductor, leads: { claude: { model: 'fable', effort: 'high' } } },
-  })));
-  t.after(() => { setLeadRoutingPending(scope, null); setLeadRoutingFailure(scope, null); });
-  setLeadRoutingPending(scope, { effort: 'high' });
-  assert.match(render(), /activity-call-settings[^>]*>medium<.*role="status"><span><\/span><p>这一轮结束后切换到 high</);
-  assert.doesNotMatch(render(false), /这一轮结束后/);
-  assert.doesNotMatch(render(true, 'other'), /这一轮结束后/);
-  setLeadRoutingFailure(scope, { targetModel: 'fable', notice: { incomplete: true } });
-  assert.match(render(), /按模型路由切换未完成/);
-  assert.doesNotMatch(render(), /这一轮结束后/);
-});
-
 test('the Agent tab leads with the selected terminal’s Orchestrator above calls from every terminal', () => {
   const { AgentSidebar } = loadAgentsFile('AgentSidebar.tsx');
   const call = { agent: 'Claude Code', model: 'claude-sonnet-5-5', items: [{ id: 'one', state: 'running', role: '执行', title: 'First terminal’s worker' }] };
@@ -354,72 +309,6 @@ test('the Agent tab leads with the selected terminal’s Orchestrator above call
   const html = renderToStaticMarkup(React.createElement(AgentSidebar, { project: { id: 'p1', terminals } }, ({ panel }) => panel));
   assert.match(html, /aria-label="主模型"[^>]*><h4>总指挥<\/h4>[\s\S]*?GPT-6\.1-Sol[\s\S]*?First terminal’s worker/);
   assert.doesNotMatch(html, /Opus 5\.5/);
-});
-
-test('a terminal screen frame updates the mounted Orchestrator without rendering a sidebar sibling', t => {
-  const directory = 'src/features/agents/';
-  // The sidebar listens for member-window requests on the window; here nothing asks.
-  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener() {}, removeEventListener() {} } });
-  const terminal = { id: 'selected', agent: 'claude', cliActive: true, sessionId: 'pty', codexActivity: 'working' };
-  const listeners = new Set();
-  const screenFor = rerender => ({
-    ...require('../src/features/terminal/terminal-screen.ts'),
-    readScreen: () => null,
-    subscribeScreen(id, receive) {
-      assert.equal(id, terminal.id);
-      const listener = frame => { receive(frame); rerender(); };
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  });
-  let panel, siblingRenders = 0, groupRender;
-  const Sibling = () => { siblingRenders++; return null; };
-  const sidebarProps = { project: { id: 'p1', terminals: [terminal] }, children: agent => {
-    panel = agent.panel;
-    return React.createElement(Sibling);
-  } };
-  const renderSidebar = () => {
-    const { result } = sidebar.render('AgentSidebar', sidebarProps);
-    renderToStaticMarkup(result);
-  };
-  const mainImports = {
-    '@phosphor-icons/react': {},
-    './i18n': { t: text => text }, './model-name': {},
-    './routing-command.ts': {}, './useNow': {}, './native-store.ts': {},
-    './action-text': {}, './AgentCalls': { CallsCard: () => null }, './Metric': {},
-  };
-  const main = hookHarness(directory + 'MainModel.tsx', { ...mainImports, './terminal-screen.ts': screenFor(() => {
-    groupRender = main.render('MainModelGroup', panel.props.children[0].props).result;
-  }) });
-  const sidebar = hookHarness(directory + 'AgentSidebar.tsx', {
-    ...mainImports,
-    './active-terminal': { useActiveTerminal: () => terminal.id }, './team-directory.ts': loadAgentsFile('team-directory.ts'),
-    './terminal-screen.ts': screenFor(renderSidebar),
-    './MainModel': { ...main.load(directory + 'MainModel.tsx'), useMainTurn: terminal => sidebar.load(directory + 'MainModel.tsx').useMainTurn(terminal) },
-  });
-  t.after(() => {
-    main.dispose(); sidebar.dispose();
-    if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow); else delete globalThis.window;
-  });
-  const sendFrame = () => { for (const receive of listeners) receive({ rows: ['────', '❯ ', '────'], sessionId: 'pty', revision: 1 }); };
-
-  renderSidebar();
-  const before = siblingRenders;
-  sendFrame();
-  assert.equal(siblingRenders, before, 'a closed Agent panel leaves the sidebar sibling idle');
-  assert.equal(listeners.size, 0);
-
-  const group = panel.props.children[0];
-  assert.equal(group.type, main.load(directory + 'MainModel.tsx').MainModelGroup);
-  groupRender = main.render('MainModelGroup', group.props).result;
-  assert.equal(groupRender.props.turn.activity, 'working');
-  assert.equal(listeners.size, 1);
-  sendFrame();
-  assert.equal(groupRender.props.turn.activity, 'complete');
-  assert.equal(siblingRenders, before, 'the mounted Agent panel still leaves the sidebar sibling idle');
-  main.dispose();
-  assert.equal(listeners.size, 0);
 });
 
 test('the right Activity pane has no copy of the main model or its prompt list', () => {
@@ -669,65 +558,7 @@ test('hover titles give one-decimal limit percentages and their observation time
   }
 });
 
-test('Codex reset count arrives automatically, shows zero and bounded query states, preserving explicit reset controls', () => {
-  const render = (language, state, left = null, reason) => usageMarkup(language, { agent: 'codex', agentUsage: {
-    limits: [], resets: left === null ? null : { left, total: null }, resetQuery: state && { state, reason },
-  } });
-  // The row's right-hand slot (a short status) and its hover (the whole sentence); renderToStaticMarkup escapes the apostrophe in English.
-  const status = html => /<small>([^<]*)<\/small><\/button>/.exec(html)[1];
-  const hover = html => /class="activity-reset-row activity-estop"[^>]*? title="([^"]*)"/.exec(html)[1].replaceAll('&#x27;', "'");
-  const click = {
-    zh: '点击后开始 10 秒倒计时，期间可取消；结束后打开 Codex 的 /usage，由你选择并确认重置',
-    en: "Click to start a 10-second countdown; you can cancel it. Afterward, Codex's /usage opens, where you choose and confirm a reset.",
-  };
-  const unsupportedFull = ['这个账号没有返回重置次数，5 小时和每周额度照常显示；将定时再查', 'This account did not return a reset count; the 5-hour and weekly limits still show. It will be checked again on a schedule'];
-  const unknownFull = ['无法确定重置次数，将定时再查', 'Cannot tell how many resets are left; it will be checked again on a schedule'];
-  // [state, count, reason, short and hover in Chinese, short and hover in English]
-  const cases = [
-    [undefined, null, undefined, ['暂无状态', '当前会话还没有重置次数的查询状态；符合条件的本地账号会自动查询'], ['No status yet', 'No reset-count query status is available for this session yet; eligible local accounts are checked automatically.']],
-    ['loading', null, undefined, ['查询中…', '正在查询剩余重置次数，结果出来后会显示在这里'], ['Checking…', 'Checking the remaining reset count; the result will appear here.']],
-    ['error', null, 'timeout', ['查询失败', '查询失败，将自动重试'], ['Query failed', 'Query failed; retrying automatically']],
-    ['unavailable', null, 'remote', ['暂不支持', '远程账号暂不支持后台查询'], ['Not supported', 'Background queries are not yet supported for remote accounts']],
-    ['unavailable', null, 'provider', ['暂不支持', '当前接口不提供重置次数'], ['Not supported', 'This provider does not provide reset counts']],
-    ['unavailable', null, 'version', ['暂不支持', '当前 Codex 版本不支持查询重置次数'], ['Not supported', 'This Codex version cannot query the reset count.']],
-    ['unavailable', null, 'missing', ['暂不支持', '找不到 Codex 程序，无法查询重置次数'], ['Not supported', 'Codex was not found, so the reset count cannot be queried.']],
-    ['unavailable', null, 'scope', ['无法确认', '无法确认账号环境，暂不能查询'], ['Unconfirmed', 'Cannot verify the account environment; query unavailable']],
-    ['unavailable', null, 'unsupported', ['未提供次数', unsupportedFull[0]], ['Not provided', unsupportedFull[1]]],
-    ['ready', null, undefined, ['未提供次数', unsupportedFull[0]], ['Not provided', unsupportedFull[1]]],
-    ['unavailable', null, 'something-new', ['次数未知', unknownFull[0]], ['Unknown', unknownFull[1]]],
-    ['unavailable', null, undefined, ['次数未知', unknownFull[0]], ['Unknown', unknownFull[1]]],
-  ];
-  for (const language of ['zh', 'en']) {
-    const shown = language === 'zh' ? 0 : 1, hovers = [];
-    assert.match(render(language, 'ready', 2), language === 'zh' ? /<small>剩余 2 次<\/small>/ : /<small>2 left<\/small>/);
-    assert.equal(hover(render(language, 'ready', 2)), click[language], 'a known count has only the click explanation');
-    const zero = render(language, 'ready', 0);
-    assert.match(zero, language === 'zh' ? /<small>已用完<\/small>/ : /<small>None left<\/small>/); assert.match(zero, /<button[^>]*disabled/);
-    assert.equal(hover(zero), language === 'zh' ? '没有剩余重置次数，此行不可点击' : 'No resets remain; this row is disabled.', 'none left says the row is disabled');
-    assert.doesNotMatch(zero, /剩余 0 次|0 left/, 'none left is told apart from not knowing');
-    for (const [state, left, reason, ...texts] of cases) {
-      const html = render(language, state, left, reason), [short, full] = texts[shown];
-      assert.equal(status(html), short, `${state} ${reason}`); assert.equal(hover(html), `${full}\n${click[language]}`, `${state} ${reason}`);
-      assert.doesNotMatch(/<div class="activity-reset">[\s\S]*?<\/div>/.exec(html)[0], /activity-note/, 'no separate status line');
-      assert.doesNotMatch(html, /剩余 0 次|已用完|0 left|None left/, `${short} is not zero`);
-      assert.equal(/<button[^>]*disabled/.test(html), false, 'an unknown count can still be used');
-      hovers.push(full);
-    }
-    // Each reason has its own words; only two pairs share them: an answer without a count (unsupported or ready) and an unnamed or absent reason.
-    assert.equal(new Set(hovers).size, cases.length - 2);
-  }
-  // Without a background answer, a count the screen once said still shows.
-  assert.match(usageMarkup('zh', { agent: 'codex', agentUsage: { limits: [], resets: { left: 2, total: null } } }), /<small>剩余 2 次<\/small>/);
-  // Only a subscription has limit resets: a Codex on the API, or not connected, has no reset row.
-  for (const kind of ['api', 'none', 'unknown']) assert.doesNotMatch(usageMarkup('zh', { agent: 'codex', agentUsage: { limits: [], resets: { left: 2, total: null } } }, { codex: kind }), /activity-estop|重置额度/);
-  // Nor does the other agent's section, which cannot type into the session in view.
-  assert.doesNotMatch(usageMarkup('zh', { agent: 'claude', agentUsage: { limits: [] } }), /activity-estop|重置额度/);
-  for (const [, , , zh, english] of cases) for (const [key, value] of [[zh[0], english[0]], [zh[1], english[1]]]) assert.equal(en[key], value, key);
-  for (const [key, value] of Object.entries({ '没有剩余重置次数，此行不可点击': 'No resets remain; this row is disabled.', '点击后开始 10 秒倒计时，期间可取消；结束后打开 {agent} 的 /usage，由你选择并确认重置': click.en.replace('Codex', '{agent}') })) assert.equal(en[key], value, key);
-  for (const gone of ['尚未查询', '还没有查询过这个账号的重置次数', '正在查询剩余次数…', '点击后有 10 秒可以取消，然后由 {agent} 自己完成重置']) assert.ok(!(gone in en), `${gone} is no longer used`);
-});
-
-test('the lead shows the current prompt while Codex usage lists its channel, limit bars and reset controls in order', () => {
+test('the lead shows the current prompt while Codex usage lists its channel and limit bars in order', () => {
   const terminal = { agent: 'codex', codexActivity: 'working',
     prompts: [{ id: 'work', text: 'Continue responding while usage hangs', summary: 'Continue responding while usage hangs', state: 'working' }],
     agentUsage: { provider: 'OpenAI', context: { used: 25000, window: 100000 }, limits: [{ minutes: 300, percent: 60 }], resets: { left: 2 }, resetQuery: { state: 'ready' }, calls: [{ agent: 'Codex', provider: 'OpenAI', model: 'gpt-6.1-sol', effort: null, fast: null, preparing: 0, running: 1, reviewing: 0, tasks: [], items: [{ state: 'running', role: '执行', title: 'one' }] }] },
@@ -736,9 +567,9 @@ test('the lead shows the current prompt while Codex usage lists its channel, lim
   assert.match(/<section class="activity-card activity-main agent-team-group"[\s\S]*?<\/section>/.exec(html)[0], /Continue responding while usage hangs/);
   assert.doesNotMatch(html, /activity-calls|activity-context|activity-usage|activity-gauges|activity-tasks|正在处理的任务|activity-progress/, 'the called models and the figures are not blocks of the pane');
   const codex = agentSection(usageMarkup('zh', terminal), 'Codex');
-  const positions = ['<dt>通道</dt>', '5 小时额度', 'activity-estop'].map(name => codex.indexOf(name));
-  assert.ok(positions.every((position, i) => position >= 0 && (!i || position > positions[i - 1])), 'the channel, then the limit bars, then the reset controls');
-  assert.match(codex, /剩余 2 次/); assert.doesNotMatch(codex, /上下文长度|aria-valuenow="25"/); assert.match(codex, /aria-valuenow="60"/);
+  const positions = ['<dt>通道</dt>', '5 小时额度'].map(name => codex.indexOf(name));
+  assert.ok(positions.every((position, i) => position >= 0 && (!i || position > positions[i - 1])), 'the channel, then the limit bars');
+  assert.doesNotMatch(codex, /上下文长度|aria-valuenow="25"/); assert.match(codex, /aria-valuenow="60"/);
   assert.match(html, /class="loading-spinner"/);
   const css = readCss('src/features/agents/activity-pane.css');
   const removed = /activity-progress|activity-tasks|activity-prompts|activity-prompt-state|activity-task-quiet|activity-gauges|activity-count/;
@@ -908,82 +739,6 @@ test('metrics are label | meter | figure blocks: one number format, a warning co
   assert.doesNotMatch(full, /<h4[^>]*>用量<\/h4>|上下文长度/);
 });
 
-test('the reset action is a 32px row on the task grid and keeps unknown, failed and zero counts apart', () => {
-  const render = (resets, resetQuery) => usageMarkup('zh', { agent: 'codex', agentUsage: { limits: [], resets, resetQuery } });
-  const row = /<button[^>]*class="activity-reset-row activity-estop"[\s\S]*?<\/button>/.exec(render({ left: 2, total: null }, { state: 'ready' }))[0];
-  assert.ok(row.indexOf('activity-row-icon') < row.indexOf('activity-reset-label') && row.indexOf('activity-reset-label') < row.indexOf('<small>剩余 2 次</small>'));
-  assert.match(render({ left: 0, total: null }, { state: 'ready' }), /<small>已用完<\/small>/);
-  assert.doesNotMatch(/<button[^>]*activity-estop[\s\S]*?<\/button>/.exec(render(null, { state: 'error', reason: 'timeout' }))[0], /剩余/, 'an unknown count is not shown as a number');
-  assert.match(/<button[^>]*activity-estop[\s\S]*?<\/button>/.exec(render(null, { state: 'error', reason: 'timeout' }))[0], /<span class="activity-reset-label">重置额度<\/span><small>查询失败<\/small>/, 'the status is on the row itself');
-  const css = readCss('src/features/agents/activity-pane.css');
-  assertRule(css, '.activity-reset-row', { 'grid-template-columns': '16px max-content minmax(0, 1fr)', 'column-gap': '8px', height: '32px' });
-  const label = css.rule('.activity-reset-label');
-  assert.equal(label['white-space'], 'nowrap', 'the label is never cut');
-  assert.equal(label['text-overflow'], undefined);
-  assertRule(css, '.activity-reset-row small', {
-    'text-align': 'right', 'text-overflow': 'ellipsis', 'font-size': '12px', 'white-space': 'nowrap',
-  }, 'the slot is right-aligned like the other figures and gives way first');
-  assertRule(css, '.activity-reset > .activity-note', { 'padding-left': '24px' }, 'a note after a run starts under the label');
-});
-
-test('the reset countdown is one large overlay: a draining ring with the seconds, its text, cancel and the hint, warning only in the last seconds, with no per-second announcement', t => {
-  const previous = globalThis.document; globalThis.document = { body: {} };
-  t.after(() => { if (previous) globalThis.document = previous; else delete globalThis.document; });
-  const { CountdownView, ResetCountdown } = loadAgentsFile('ResetCountdown.tsx');
-  const view = count => renderToStaticMarkup(React.createElement(CountdownView, { count, total: 10, armed: false, announcement: '', onCancel() {} }));
-  const html = view(7);
-  assert.match(html, /role="timer" aria-label="7 秒后重置额度"/);
-  assert.match(html, /<span class="reset-countdown-number">7<\/span><span class="reset-countdown-unit">秒<\/span>/);
-  for (const text of ['秒后重置 Codex 额度', '取消', '<kbd>Esc</kbd>', '或点击空白处取消']) assert.ok(html.includes(text), text);
-  assert.doesNotMatch(html, /is-warning|立即重置|<ol|<li/, 'only the ring, the text, cancel and the hint');
-  assert.doesNotMatch(view(4), /is-warning/); assert.match(view(3), /is-warning/); assert.match(view(1), /is-warning/);
-  // The ring is full at 10 and drains to the next second's share: --ring-now is where this second starts, --ring-next where it ends.
-  const circumference = 2 * Math.PI * 100, [now, next] = /--ring-now:([\d.]+);--ring-next:([\d.]+)/.exec(html).slice(1).map(Number);
-  assert.ok(Math.abs(now - circumference * 0.3) < 0.01 && Math.abs(next - circumference * 0.4) < 0.01);
-  // Only the start and 5 seconds are announced.
-  const announced = (count, language) => /<span class="reset-countdown-announce" role="status">([^<]*)<\/span>/.exec(renderToStaticMarkup(React.createElement(loadAgentsFile('ResetCountdown.tsx', language).ResetCountdown, { count, total: 10, onCancel() {} })))[1];
-  assert.deepEqual([10, 9, 6, 5, 4, 1].map(count => announced(count, 'zh')), ['10 秒后重置额度', '', '', '还剩 5 秒', '', '']);
-  assert.deepEqual([10, 5, 4].map(count => announced(count, 'en')), ['Resetting the limit in 10 s', '5 seconds left', '']);
-  assert.ok(typeof ResetCountdown === 'function');
-  for (const key of ['秒', '秒后重置 Codex 额度', '或点击空白处取消', '还剩 {seconds} 秒', '倒计时中…']) assert.ok(en[key], key);
-  const css = readCss('src/features/agents/reset-countdown.css');
-  assertRule(css, '.reset-countdown', {
-    position: 'fixed', inset: '0', 'z-index': '400', background: 'color-mix(in srgb, var(--bg-app) 72%, transparent)', '-webkit-app-region': 'no-drag',
-  }, 'over the whole window, title bar included, at 72% of the canvas colour');
-  assertRule(css, '.reset-countdown-ring', { width: '240px', height: '240px' });
-  assert.match(css.rule('.reset-countdown-number').font, /^600 104px\b/);
-  assertRule(css, '.reset-countdown-cancel', { height: '32px' });
-  assertRule(css, '.reset-countdown.is-warning .reset-countdown-ring', { '--ring-ink': 'var(--warning)' });
-  assertRule(css, '.reset-countdown-arc', { transition: 'stroke-dashoffset 1s linear' });
-  const draining = '.reset-countdown.is-draining .reset-countdown-arc';
-  assertRule(css, `:root[data-motion="off"] ${draining}`, { 'stroke-dashoffset': 'var(--ring-now)' }, 'without motion the ring steps with the number');
-  const reduced = css.rule(`:root[data-motion="system"] ${draining}`, '@media (prefers-reduced-motion: reduce)');
-  assert.equal(reduced['stroke-dashoffset'], 'var(--ring-now)');
-  assert.deepEqual(css.atRules.filter(rule => /keyframes|bounce/.test(rule)), []);
-  assert.deepEqual(css.declarations.filter(({ property, value }) => property.includes('animation') || /bounce|scale\(/.test(value)), []);
-});
-
-test('the reset row stays the trigger: it never turns into a countdown row, and the old row countdown is gone', t => {
-  const html = usageMarkup('zh', { agent: 'codex', agentUsage: { limits: [], resets: { left: 2, total: null }, resetQuery: { state: 'ready' } } });
-  assert.match(html, /<button type="button" class="activity-reset-row activity-estop" title="点击后开始 10 秒倒计时，期间可取消；结束后打开 Codex 的 \/usage，由你选择并确认重置"><span class="activity-row-icon">[\s\S]*?<\/span><span class="activity-reset-label">重置额度<\/span><small>剩余 2 次<\/small><\/button>/);
-  assert.doesNotMatch(html, /reset-countdown|role="timer"|倒计时中/, 'nothing counts before the click');
-  const view = quotaView(t);
-  view.row().props.onClick();
-  const row = view.row().props;
-  assert.equal(row.className, 'activity-reset-row activity-estop');
-  assert.equal(row.children.at(-1).props.children, '倒计时中…');
-  assert.equal(row.disabled, true);
-  assert.equal(row.title, '倒计时进行中，可点击「取消」、按 Esc 或点击空白处取消');
-  assert.deepEqual([view.countdown().props.count, view.countdown().props.total], [10, 10]);
-  view.countdown().props.onCancel();
-  assert.equal(view.countdown(), undefined);
-  assert.equal(view.row().props.disabled, false);
-  assert.equal(en['倒计时进行中，可点击「取消」、按 Esc 或点击空白处取消'], 'The countdown is in progress. Cancel it with the button, Esc, or a click outside.');
-  const css = readCss('src/features/agents/activity-pane.css');
-  assert.deepEqual(css.blocks.filter(({ selector }) => /activity-reset-cancel|is-counting/.test(selector)), []);
-  assert.ok(!('{seconds} 秒后重置' in en), 'the old row label is gone from the translations');
-});
-
 test('the main model section: the model its latest reply records (the setting only until there is one), its rate, and the step it is on, never borrowed from a prompt or a sub-agent', () => {
   const main = html => /<section class="activity-card activity-main agent-team-group"[\s\S]*?<\/section>/.exec(html)[0];
   const head = html => /<li class="activity-call-head" title="([^"]*)"><span class="activity-row-icon">[\s\S]*?<\/span><p><b>([^<]*)<\/b>/.exec(main(html)).slice(1);
@@ -1038,7 +793,6 @@ test('no CLI shows round or conversation token rows, and the bars and other rows
       assert.doesNotMatch(plan, rows, `${agent} ${nativeMode ?? 'terminal'} has no round or conversation row`);
       assert.match(plan, /<dt>[^<]+<\/dt><dd><span>[^<]+<\/span>/, 'the channel row stays');
       assert.equal((plan.match(/class="activity-metric(?: is-warn)? activity-limit"/g) || []).length, 2, 'the 5-hour and weekly bars stay');
-      assert.equal(/activity-estop/.test(plan), agent === 'codex', 'Codex keeps its reset row');
       if (agent === 'agy') continue;
       const api = agentSection(usageMarkup(language, terminal, { ...options, [agent]: 'api' }), name);
       assert.doesNotMatch(api, rows, `${agent} on the API has no round or conversation row`);
@@ -1235,18 +989,6 @@ test('the main card tells a round that ended unknown quietly: no check, not comp
   assert.match(unknown, /本轮已结束，完成状态未知。/); assert.doesNotMatch(unknown, /本轮已完成|已中断|is-done|data-icon="CheckCircle"/);
   assert.match(complete, /本轮已完成/); assert.doesNotMatch(complete, /完成状态未知/);
   assert.doesNotMatch(main(mainMarkup([], 'zh', { cliActive: true })), /完成状态未知/, 'a session that has not ended a round says nothing of one');
-});
-
-test('a ready Claude terminal before its first turn is idle despite unknown completion history', () => {
-  for (const codexActivity of ['unknown', 'working']) {
-    const cliState = { sessionId: 'pty', state: 'idle', revision: 1, updatedAt: 100, phase: 'ready', turn: 0 };
-    const terminal = { sessionId: 'pty', codexActivity, cliState, mainTurn: { state: 'unknown', updatedAt: 100, background: null } };
-    const html = mainMarkup([], 'zh', terminal);
-    assert.match(html, />已就绪</);
-    assert.doesNotMatch(html, /完成状态未知|本轮已完成|正在处理/);
-    assert.match(mainMarkup([], 'zh', { ...terminal, mainTurn: null }), />已就绪</);
-    assert.match(mainMarkup([], 'zh', { ...terminal, cliState: { ...cliState, turn: 1 } }), /本轮已结束，完成状态未知。/);
-  }
 });
 
 test('the main card says 失败 for a round that failed (a /compact that compacted nothing), as the conversation’s card does, and 已中断 for a real interruption or another session', () => {

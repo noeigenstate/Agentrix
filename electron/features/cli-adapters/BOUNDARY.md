@@ -12,13 +12,12 @@ Manifest `models.ultrafastTier` names the catalog tier that enables the seat's u
 Manifest `catalogAge` gives cache ages in milliseconds for `startup`, `dialog` and `manual`. A null age skips that refresh.
 Manifest `fallback` is null when the provider's model list comes entirely from its runtime.
 Manifest `install.commands` gives display-only official commands when installation is done outside Agentrix.
-Installer version floors describe the native runtime. Each capability's `via` describes its primary path. Claude's live controls describe the terminal path.
+Installer version floors describe the native runtime. Each capability's `via` describes its primary path.
 After the migration, adding a CLI requires only its manifest, adapter and screen files, with the entries wired into their registries.
 Keep CLI names out of generic control flow, including regex tests, string tricks and lookup tables that evade the branch guard.
 Regenerate branch count reductions with `node tests/cli-branch-guard.test.cjs --write` and review the affected module JSON in the same change.
 The S2 worker facet will expose `resultServer({ command, args, env })` for the role's own stdio result server.
 The facet translates its descriptor into provider launch options or the native runtime's server spec.
-The terminal migration uses the shared launch field names and supplies separate delivery note components.
 Git approval checks recognize explicit subcommands. The final snapshot can detect ref changes made by a script or alias.
 
 ## Owns
@@ -26,7 +25,7 @@ Git approval checks recognize explicit subcommands. The final snapshot can detec
 
 ## Interface
 - `adapters` (`electron/features/cli-adapters/registry.cjs`) — install, runtime and model catalog facets. `settingsInstall` binds locator snapshots and refreshes, including `agy` and `refreshAgy` for Antigravity.
-- `terminalAdapters` (`electron/features/cli-adapters/terminal.cjs`) — launch argv, resume lines, note delivery and role server config. Antigravity supplies ACP `mcpServers`, `_meta` and `send` text.
+- `terminalAdapters` (`electron/features/cli-adapters/terminal.cjs`) — each CLI's delegation facets, note delivery and role server config (`claudeWire`). Agentrix types no CLI launch into a terminal. Antigravity supplies ACP `mcpServers`, `_meta` and `send` text.
 - `adapters` (`electron/features/cli-adapters/registry.mjs`) — shared manifests and model matching. `agentIds()` returns provider IDs in registry order. `localModel(model)` returns the CLI's model ID.
 - `support` (`electron/features/cli-adapters/capabilities.mjs`) — reports `via` or a reason key. Older versions are refused; newer ones are tried and flagged `unverified`. `canLead` checks local session capability. `updatePlan` and `newerVersion` decide how an installed CLI is updated from its manifest's `install.update`.
 - `events` (`electron/features/cli-adapters/registry.cjs`) - optional settings builder and hook signal decoder.
@@ -34,7 +33,7 @@ Git approval checks recognize explicit subcommands. The final snapshot can detec
 - `usage` (`electron/features/cli-adapters/usage.cjs`) — reads account limits, selects usage record handling and supplies dashboard identity and quota scope. `focusedLimits` projects a focused account read into the native usage payload.
 - `bindNativeAdapters` (`electron/features/cli-adapters/registry.cjs`) — binds each host's runtime as `native.create(spec, emit)`. The registered facet loads the factory with `native.load()`.
 
-- `workerOf` (`electron/features/cli-adapters/workers.cjs`) — the CJS worker registry for CLI argv, output and standing rules. Antigravity uses `agy-acp.run` and its routing verdict requires the observed model.
+- `workerOf` (`electron/features/cli-adapters/workers.cjs`) — the CJS worker registry for CLI argv, output and standing rules. Antigravity uses `agy-acp.run` and its routing verdict requires the observed model. Claude's `command` is always `broker` (the Agent SDK in main); its `labCommand` builds the `claude -p` argv only for the Virtual Lab, which runs the helper offline with no control channel. Every lead mode is `native`; there are no terminal answers.
 - `workerRefusal` (`electron/features/cli-adapters/workers.cjs`) — shared command and file scope decisions for worker approvals. The Claude worker policy also exposes it with the role's access level bound.
 - `isolatedRoot` (`electron/features/cli-adapters/worker-git.cjs`) — resolves the linked Git worktree root for dispatch scope restoration.
 - `worker-manifests` (`electron/features/cli-adapters/manifests/worker.cjs`) — the carried install floors and ordered model matches projected from the shared manifests.

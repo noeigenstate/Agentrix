@@ -3,11 +3,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { rolloutFiles, sessionMeta } = require('../../session-files.cjs');
 const { interactiveSession } = require('../../session-restore.cjs');
-const { sameThread } = require('../../terminal-title.cjs');
 const { codexConversation } = require('../../conversation.cjs');
 const { promptText } = require('../../prompt-queue.cjs');
 const { codexSettings } = require('../agents/agent-settings.cjs');
 const { completion, nativeCompletion, turnOf } = require('./transcript-completion.cjs');
+
+// Whether a session id is the one reported, whole or cut short.
+function sameThread(id, reported) {
+  return typeof id === 'string' && typeof reported === 'string' && !!reported && id.toLowerCase().startsWith(reported.toLowerCase());
+}
 
 const home = (env = process.env) => env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const terminalHome = session => session?.codexHome || home();

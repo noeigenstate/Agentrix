@@ -85,34 +85,6 @@ test('new conversation activation failure keeps the old binding usable', async t
   assert.equal(native.snapshot('terminal').runtimeSessionId, first.runtimeSessionId);
 });
 
-test('Claude terminal-to-API resume selects the current seat and preserves the terminal binding', async t => {
-  const source = { identity: {}, path: 'terminal', spec: { owner: 'gui', agent: 'claude', projectId: 'project', terminalId: 't',
-    runtimeSessionId: 'old-runtime', providerSessionId: 'provider', sessionId: 'pty', skillSessionId: 'old-snapshot', model: 'old-seat' } };
-  const resumes = [], releases = [];
-  const provider = { facts: () => [], create: spec => ({
-    resume() { resumes.push(spec); return { providerSessionId: 'provider' }; },
-    prepareResume: () => ({ providerSessionId: 'provider' }), snapshot: () => ({ state: 'idle', events: [] }), close() {},
-  }) };
-  const router = createRouter({ claude: provider, codex: {}, settings: { get: () => ({ claudePath: 'api-only' }) },
-    resolveSpec() {}, emit() {}, terminalSessions: () => [source],
-    observeTerminal: () => ({ state: 'idle', background: { known: true, count: 0 } }),
-    prepareConversation: spec => {
-      Object.assign(spec, { model: 'current-seat', effort: 'max', fast: true, skillSessionId: 'new-snapshot' });
-      return committed => releases.push(committed);
-    },
-    activateNative: spec => assert.equal(spec.sessionId, source.spec.sessionId),
-  });
-  t.after(() => router.close());
-  await router.reconcile();
-  const changeId = router.switchState('t').changeId;
-  assert.equal(router.answer('t', 'old-runtime', 'handoff', { handoff: { changeId, draft: { version: 1, text: '', images: [], undelivered: [] } } }).accepted, true);
-  await router.settled();
-  assert.equal(resumes.length, 1);
-  assert.deepEqual([resumes[0].model, resumes[0].effort, resumes[0].fast, resumes[0].providerSessionId, resumes[0].skillSessionId],
-    ['current-seat', 'max', true, 'provider', 'new-snapshot']);
-  assert.equal(source.spec.model, 'old-seat'); assert.deepEqual(releases, [true]);
-});
-
 test('native controls refuse routing patches with the shared code and forward permissions only', () => {
   const handlers = new Map(), calls = [];
   const router = Object.fromEntries(['runOptions', 'newConversation', 'shell'].map(name => [name, (...args) => calls.push([name, ...args])]));

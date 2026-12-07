@@ -1,4 +1,3 @@
-const { registerAgentLaunch } = require('../electron/app/application-ipc.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createPublicState } = require('../electron/app/public-state.cjs');
 const { test } = require('node:test');
@@ -7,40 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { folderHistory, latestCodexSession, launchCommand } = require('../electron/features/agents/launch.cjs');
+const { folderHistory, latestCodexSession } = require('../electron/features/agents/launch.cjs');
 const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
-const { launchAfterPrompt } = require('../electron/app/terminal-lifecycle.cjs');
-
-test('a new project starts each agent fresh, or resumes the conversation found for its folder', () => {
-  assert.equal(launchCommand('claude', null), 'claude\r');
-  assert.throws(() => launchCommand('codex', null), /app-server/);
-  assert.equal(launchCommand('claude', { id: '0b7c2b4e-5f0a-4d43-9a43-8f1f2f8f0c11', at: 1 }), 'claude --resume 0b7c2b4e-5f0a-4d43-9a43-8f1f2f8f0c11\r');
-  assert.throws(() => launchCommand('codex', { id: '01a12122-af65-73b0-88ef-19fd79292360', at: 1 }), /app-server/);
-});
-
-test('Claude launch commands leave all seat flags to the terminal wrappers', () => {
-  const seat = { model: 'sonnet', effort: 'xhigh' };
-  assert.equal(launchCommand('claude', null, seat), 'claude\r');
-  assert.equal(launchCommand('claude', { id: 'saved' }, seat), 'claude --resume saved\r');
-});
-
-test('missing Claude at the first prompt points to the machine that runs it', () => {
-  const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
-  for (const [kind, message] of [
-    ['local', '没有找到 Claude Code，请在设置 › 编码助手中安装。'],
-    ['ssh', '远端主机上没有找到 Claude Code。请在该主机上安装，并确保它在 PATH 中。'],
-  ]) {
-    const session = { terminalId: 'terminal', ready: true, claudeAvailable: false };
-    const launchPlans = new Map([['terminal', { command: 'claude\r' }]]);
-    let broadcasts = 0;
-    launchAfterPrompt({ kind }, session, { launchPlans, t, broadcast: () => { broadcasts++; },
-      followClaudeSession: () => assert.fail('unavailable Claude has no conversation to follow') });
-    assert.equal(session.error, message, kind);
-    assert.equal(broadcasts, 1);
-    assert.equal(launchPlans.size, 0);
-    assert.equal(session.ready, true);
-  }
-});
 
 test('bootstrap writes and refreshes versioned lead and mode sidecars alongside the legacy files', t => {
   const { writeBootstrap, updateBootstrapLead, updateBootstrapMode, removeBootstrap } = require('../electron/features/terminal-events/bootstrap-file.cjs');
@@ -189,7 +156,7 @@ test('folder history reports each agent separately and survives one of them fail
 
 test('public state reserves the reading surface during agent startup and releases it on success, error or exit', () => {
   const session = { sessionId: 'session', status: 'starting', agentStarting: true, promptQueue: { list: () => [] } };
-  const context = vm.createContext({ restorePlans: new Map(), readingHistory: { summary: () => null }, dispatchedOnly: () => null,
+  const context = vm.createContext({ restorePlans: new Map(), dispatchedOnly: () => null,
     store: { projects: [{ id: 'project', name: 'Project' }], settings: {} }, sessions: new Map([['project', session]]), startupErrors: new Map(),
     terminalIds: () => ['project'], shownTerminalIds: () => ['project'], getBranch: () => '', t: text => text,
     localShell: () => ({ kind: 'powershell' }), process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'isolated' } },
@@ -205,21 +172,6 @@ test('public state reserves the reading surface during agent startup and release
   session.status = 'shell'; session.agentStarting = false; assert.equal(terminal().agentStarting, false, 'a plain shell stays visible');
 });
 
-test('agent:launch refuses the removed native mode and opens Codex and agy through the native router', async () => {
-  const handlers = {}, starts = [], deleted = [];
-  const context = vm.createContext({ handle: (name, run) => handlers[name] = run, findProject: () => ({ kind: 'local' }), sessions: new Map(),
-    adapterOf: require('../electron/features/cli-adapters/registry.cjs').adapterOf,
-    launchPlans: { delete: id => deleted.push(id) }, restorePlans: { delete: id => deleted.push(id) }, startTerminal: () => assert.fail('no Codex TUI'),
-    store: { findTerminal: () => ({ record: {} }) }, nativeSessions: { start: async (...args) => starts.push(args) }, broadcast() {} });
-  registerAgentLaunch(context, context.handle);
-  for (const agent of ['claude', 'codex', 'agy']) await assert.rejects(handlers['agent:launch']('fixture', agent, 'native'), /Unsupported agent session mode/);
-  assert.deepEqual(starts, []); assert.deepEqual(deleted, []);
-  assert.equal(await handlers['agent:launch']('fixture', 'codex', 'new'), true);
-  for (const mode of ['new', 'continue']) assert.equal(await handlers['agent:launch']('fixture', 'agy', mode), true);
-  assert.deepEqual(starts, [['fixture', { agent: 'codex', resume: false }], ['fixture', { agent: 'agy', resume: false }],
-    ['fixture', { agent: 'agy', resume: true }]]);
-});
-
 test('an SSH resume carries both the saved conversation settings and the default seat for a different conversation', () => {
   const { randomUUID } = require('node:crypto');
   const project = { id: 'remote', kind: 'ssh', path: '/remote/project' }, nativeSpecs = new Map();
@@ -231,20 +183,4 @@ test('an SSH resume carries both the saved conversation settings and the default
   const spec = host.nativeSpec('terminal', 'agy', true);
   assert.partialDeepStrictEqual(spec, { ...saved.nativeModelOptions, providerSessionId: saved.threadId, launchModelOptions: seat });
   assert.equal(nativeSpecs.get('terminal'), spec);
-});
-
-test('a terminal lead takes its seat only in conductor mode; in native mode the plain CLI picks its own model', t => {
-  const { RoutingStore } = require('../electron/features/routing/store.cjs');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-terminal-lead-'));
-  const project = { id: 'p', name: 'Isolated', path: path.join(root, 'project') }; fs.mkdirSync(project.path);
-  const store = new RoutingStore({ dataDir: path.join(root, 'profile'), guideFile: path.join(__dirname, '../resources/routing/model-routing.md'),
-    getProjects: () => [project], getAgents: () => ({ claude: { installed: true }, codex: { installed: true } }) });
-  t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const orchestrator = { model: 'sonnet', effort: 'max' };
-  assert.deepEqual(store.setRouting('template', null, { roles: { orchestrator } }, null), { ok: true });
-  assert.equal(store.routingOwned('p'), false);
-  assert.equal(store.terminalLead('p'), null);
-  assert.deepEqual(store.setRouting('project', 'p', { roles: { orchestrator }, conductor: true }, null), { ok: true });
-  assert.equal(store.routingOwned('p'), true);
-  assert.deepEqual({ model: store.terminalLead('p').model, effort: store.terminalLead('p').effort }, orchestrator);
 });

@@ -114,81 +114,6 @@ function timelineFixtures(db, agent) {
   };
 }
 
-test('switched terminal history keeps durable speakers, repeated owner messages and their pictures across pages', async t => {
-  using db = openMemoryDb(':memory:');
-  assert.equal(db.available, true);
-  const add = timelineFixtures(db, 'claude');
-  add('owner-first', 'owner', 'Repeat this\n verbatim ', 1500, { imageCount: 1 });
-  add('owner-second', 'owner', 'Repeat this\n verbatim ', 3000, { imageCount: 1 });
-  add('role-notice', 'system', 'Worker has finished', 4800);
-  add('lead-reply', 'orchestrator', 'Lead confirms', 6000);
-  add('unproved', 'unknown', 'Unverified input', 8000);
-  add('other-pane', 'owner', 'Unverified input', 8500, { terminalId: 'other' });
-  add('other-session', 'owner', 'Unverified input', 8500, { session: 'other' });
-  const image1 = 'data:image/png;base64,b25l', image2 = 'data:image/png;base64,dHdv';
-  const source = { spec: { ...spec, agent: 'claude' }, identity: { activitySince: at } };
-  const snapshot = captureRoomSnapshot(source, null, [
-    { id: 'first', role: 'user', text: 'Repeat this\n verbatim', original: 'Repeat this\n verbatim ', at: at + 1000, images: [image1] },
-    { id: 'second', role: 'user', text: 'Repeat this\n verbatim', original: 'Repeat this\n verbatim ', at: at + 2700, images: [image2] },
-    { id: 'notice', role: 'user', text: 'Worker has finished', at: at + 5000 },
-    { id: 'reply', role: 'assistant', text: 'Lead confirms', at: at + 6900 },
-    { id: 'unknown', role: 'user', text: 'Unverified input', at: at + 8500 },
-  ]);
-  const room = roomWithTimeline(t, db, source, snapshot);
-  const entries = [];
-  try {
-    let cursor = null;
-    do {
-      const page = await room.history(spec.projectId, spec.terminalId, cursor, 2);
-      entries.unshift(...page.segments[0].entries);
-      cursor = page.nextCursor;
-    } while (cursor);
-    assert.deepEqual(entries.map(entry => [
-      entry.id, entry.speaker.kind, entry.provenance, entry.blocks[1]?.items[0]?.src,
-    ]), [
-      ['source-runtime:record:owner-first', 'owner', 'owner_hook', image1],
-      ['source-runtime:record:owner-second', 'owner', 'owner_hook', image2],
-      ['source-runtime:record:role-notice', 'system', 'transcript', undefined],
-      ['source-runtime:record:lead-reply', 'agent', 'transcript', undefined],
-      ['source-runtime:record:unproved', 'unconfirmed_input', 'unconfirmed', undefined],
-    ]);
-  } finally { await room.flush(); }
-});
-
-test('switched history keeps system wake-ups as hidden markers, drops suppressed self-check answers and unpaired queues, and keeps unproved owner input', async t => {
-  using db = openMemoryDb(':memory:');
-  const add = timelineFixtures(db, 'claude');
-  add('wake', 'system', 'Lead, a role has finished', 1000, { metadata: { internalKind: 'role_wake' } });
-  add('check', 'system', 'Check the CI run', 1500, { metadata: { internalKind: 'scheduled_queue' } });
-  add('quiet', 'orchestrator', 'No changes.', 2000, { metadata: { internalTurn: 'scheduled_queue', suppressedNoChange: true } });
-  add('terminal-in:claude:source:queue-operation:2500:abc', 'unknown', 'Queued self-check', 2500);
-  add('old-wake', 'unknown', '[Agentrix] Role run abc finished', 3000);
-  add('old-ci', 'system', '[Agentrix] CI watch ended: passed', 3500);
-  add('old-mode', 'system', "Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before.", 3750);
-  add('old-task', 'system', '<task-notification>Background check</task-notification>', 4000);
-  add('old-owner', 'unknown', 'Please look at the build', 4500);
-  add('notice', 'system', 'Worker has finished', 5000);
-  add('report', 'orchestrator', 'CI passed; ready to release', 5500, { metadata: { internalTurn: 'scheduled_queue' } });
-  const source = { spec: { ...spec, agent: 'claude' }, identity: { activitySince: at } };
-  const snapshot = captureRoomSnapshot(source, null, [
-    { id: 'live-check', role: 'user', text: 'Check the CI run', at: at + 1600 },
-    { id: 'live-wake', role: 'user', text: 'Lead, a role has finished', at: at + 900, internal: true },
-    { id: 'live-quiet', role: 'assistant', text: 'No changes.', at: at + 2100 },
-  ]);
-  assert.deepEqual(snapshot.entries.map(entry => [entry.id, entry.actor, !!entry.internal]), [
-    ['live-wake', 'system', true], ['live-check', 'unconfirmed_input', false], ['live-quiet', 'agent', false],
-  ]);
-  const room = roomWithTimeline(t, db, source, snapshot);
-  try {
-    const { segments: [{ entries }] } = await room.history(spec.projectId, spec.terminalId);
-    assert.deepEqual(entries.map(entry => [entry.id.replace('source-runtime:', ''), entry.speaker.kind]), [
-      ['record:wake', 'system'], ['record:check', 'system'], ['record:old-wake', 'system'], ['record:old-ci', 'system'],
-      ['record:old-mode', 'system'], ['record:old-task', 'system'], ['record:old-owner', 'unconfirmed_input'],
-      ['record:notice', 'system'], ['record:report', 'agent'],
-    ]);
-  } finally { await room.flush(); }
-});
-
 test('snapshot keeps system notices as hidden markers so reply, notice and reply-to-notice stay two separate answers in the view', async t => {
   const source = nativeSource({ count: 0 });
   source.record.roomInputs = new Map([['ask-1', { text: '发布了吗' }]]);
@@ -232,58 +157,12 @@ test('snapshot keeps system notices as hidden markers so reply, notice and reply
     assert.deepEqual(feed.entries.map(entry => [entry.id.replace('source-runtime:snapshot:', ''), !!entry.internal]), [
       ['ask-1', false], ['reply-1', false], ['wake-1', true], ['reply-2', false], ['ci-replay', true], ['reply-3', false],
     ]);
-    const turns = conversationTurns(blocks(feed.entries, true), 0, undefined, true);
+    const turns = conversationTurns(blocks(feed.entries, true), 0, true);
     assert.deepEqual(turns.map(turn => turn.kind === 'user' ? ['user', turn.entry.text] : ['agent', turn.blocks.map(block => block.entry.text)]), [
       ['user', '发布了吗'], ['agent', ['还没发布']], ['agent', ['通知都处理过了']], ['agent', ['CI 已全部通过']],
     ]);
     assert.deepEqual(sentTexts(feed.entries, []), ['发布了吗']);
   } finally { await room.flush(); }
-});
-
-test('terminal snapshot with roleNoticeSender and reopened timeline-only history both keep notice replies separate', async t => {
-  const noticeText = '[Agentrix] Role run r1 has ended (exit, exit 0). Read it with role_result and report to the owner.';
-  const terminalSource = { spec: { ...spec, agent: 'claude' }, identity: { activitySince: at, conversation: { snapshot: () => [
-    { id: 'a1', role: 'assistant', text: '先回答这一句', at: at + 100 },
-    { id: 'u:notice', role: 'user', text: noticeText, at: at + 200 },
-    { id: 'a2', role: 'assistant', text: '再汇报角色结果', at: at + 300 },
-  ] } } };
-  const mapEntry = entry => entry.id === 'u:notice' ? { ...entry, sender: { kind: 'system' }, internal: true } : entry;
-  const terminalSnap = captureRoomSnapshot(terminalSource, null, [], mapEntry);
-  assert.deepEqual(terminalSnap.entries.map(entry => [entry.id, entry.actor, !!entry.internal]), [
-    ['a1', 'agent', false], ['u:notice', 'system', true], ['a2', 'agent', false],
-  ]);
-
-  using db = openMemoryDb(':memory:');
-  const add = timelineFixtures(db, 'claude');
-  add('a1', 'orchestrator', '先回答这一句', 100);
-  add('wake', 'system', noticeText, 200, { metadata: { internalKind: 'role_wake' } });
-  add('a2', 'orchestrator', '再汇报角色结果', 300);
-  const userData = roomDirectory(t), project = { id: spec.projectId };
-  const commitRoom = createRoomHistory({
-    userData, findTerminal: () => ({ project }), getSession: () => null, report: assert.fail,
-    memory: { openProjectMemory: () => ({ available: true, rows: [], matches: [] }) },
-  });
-  commitRoom.commit(terminalSource, { ...terminalSource.spec, agent: 'agy', providerSessionId: 'target', runtimeSessionId: 'target-runtime' },
-    at + 20_000, { snapshot: terminalSnap, sourceRoles: [], targetRoles: [] });
-  let fromSnapshot;
-  try { fromSnapshot = await commitRoom.history(spec.projectId, spec.terminalId); }
-  finally { await commitRoom.flush(); }
-
-  const reopened = createRoomHistory({
-    userData, findTerminal: () => ({ project }), getSession: () => null, report: assert.fail,
-    memory: { openProjectMemory: (_project, _operation, data) => readRoomTimeline(db, data) },
-  });
-  let fromTimeline;
-  try { fromTimeline = await reopened.history(spec.projectId, spec.terminalId); }
-  finally { await reopened.flush(); }
-
-  for (const [label, page] of [['snapshot', fromSnapshot], ['reopened timeline', fromTimeline]]) {
-    const [feed] = segmentParts(page.segments[0]);
-    const turns = conversationTurns(blocks(feed.entries, true), 0, undefined, true);
-    assert.deepEqual(turns.map(turn => turn.kind === 'agent' ? turn.blocks.map(block => block.entry.text) : turn.entry.text),
-      [['先回答这一句'], ['再汇报角色结果']], label);
-    assert.deepEqual(sentTexts(feed.entries, []), [], label);
-  }
 });
 
 test('switched native history matches a system input and consumes each durable reply once', async t => {

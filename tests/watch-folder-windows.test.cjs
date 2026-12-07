@@ -97,27 +97,3 @@ async function liveAliasWatchers() {
   }
 }
 
-test('native watchers follow real Windows 8.3 aliases without changing caller-visible paths', { skip: process.platform !== 'win32' && 'Windows 8.3 directory aliases are required' }, async t => {
-  const { timeoutScale } = await import('../scripts/wait.mjs');
-  const directory = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix native watcher long directory '));
-  t.after(async () => { await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
-  const script = "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $files = New-Object -ComObject Scripting.FileSystemObject; $folder = $files.GetFolder($env:AGENTRIX_WATCH_ALIAS_DIRECTORY); [Console]::Write(($folder.ShortPath | ConvertTo-Json -Compress))";
-  const aliasResult = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-    env: { ...process.env, AGENTRIX_WATCH_ALIAS_DIRECTORY: directory }, encoding: 'utf8', windowsHide: true, timeout: 10000 * timeoutScale,
-  });
-  assert.ifError(aliasResult.error);
-  assert.equal(aliasResult.status, 0, `COM ShortPath failed (${aliasResult.signal || aliasResult.status}):\n${aliasResult.stdout}\n${aliasResult.stderr}`);
-  const alias = JSON.parse(aliasResult.stdout.trim());
-  assert.equal(typeof alias, 'string'); assert.ok(path.isAbsolute(alias), 'COM ShortPath returns an absolute directory');
-  assert.equal(fs.realpathSync.native(alias).toLowerCase(), fs.realpathSync.native(directory).toLowerCase(), 'the alias resolves to the exact test directory');
-  if (path.basename(alias).toLowerCase() === path.basename(directory).toLowerCase()) {
-    t.skip('the temporary volume did not provide an 8.3 alias for the new long directory'); return;
-  }
-  assert.match(path.basename(alias), /~/, 'COM ShortPath must provide an 8.3 alias or the unchanged long leaf');
-  const child = spawnSync(process.execPath, ['-e', `(${liveAliasWatchers.toString()})().catch(error => { console.error(error); process.exitCode = 1; });`,
-    require.resolve('../electron/session-files.cjs'), require.resolve('../electron/features/agents/usage-host.cjs'), require.resolve('../electron/codex-activity.cjs'), alias, String(timeoutScale)], {
-    encoding: 'utf8', windowsHide: true, timeout: 45000 * timeoutScale,
-  });
-  assert.ifError(child.error);
-  assert.equal(child.status, 0, `alias watcher child failed (${child.signal || child.status}):\n${child.stdout}\n${child.stderr}`);
-});

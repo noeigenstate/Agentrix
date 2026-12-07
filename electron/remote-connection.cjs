@@ -113,7 +113,6 @@ class RemoteConnection {
     }, 1000);
     this.connectTimer.unref?.();
     this.link.send({ channel: this.channel, op: 'open', path: project.path, codingPath, projectId: project.id, token: sessionKey, cols: 90, rows: 24, readingNote, guide, native: options.native === true,
-      allowBackgroundTasks: options.allowBackgroundTasks === true, claudeLead: options.claudeLead ?? null,
       ...(options.nativeAgent && { nativeAgent: options.nativeAgent }), dispatchHelper, dispatchModules, dispatchCompanions: companions });
   }
   onData(callback) { this.events.on('data', callback); return { dispose: () => this.events.off('data', callback) }; }
@@ -157,8 +156,6 @@ class RemoteConnection {
   send(message) {
     if (!this.closed) this.link.send({ ...message, channel: this.channel });
   }
-  setBackgroundTasks(allow) { return this.request('claude-background', { allow: allow === true }); }
-  setClaudeLead(claudeLead) { return this.request('claude-lead', { claudeLead }); }
   ackDispatch(ack) { this.send({ op: 'dispatch-ack', ack }); }
   async request(op, data = {}, { signal, timeout = 30000, timeoutMessage = '读取远程文件超时，请重试。' } = {}) {
     await this.ready;

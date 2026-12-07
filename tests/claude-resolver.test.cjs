@@ -22,7 +22,7 @@ const resolverOf = (fields = {}) => createResolver({ keySaved: () => true, inspe
 test('N1: changing only ~/.claude/settings.json makes the next new session decide again', async t => {
   const f = routeFixture(t, { billing: '/login managed key' });
   assert.equal((await f.native.testConnection('p')).billing.status, 'mismatch');
-  assert.equal((await f.newSession('before')).path, 'terminal', 'the refusal is held for the project');
+  assert.equal((await f.newSession('before')).path, null, 'the refusal is held for the project');
   // The owner fixes the user settings: the key, the run mode and the CLI are as they were.
   fs.mkdirSync(path.join(f.home, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(f.home, '.claude', 'settings.json'), '{}');
@@ -53,13 +53,13 @@ test('credits belong to the key: cleared by success, a test or a new key, with o
   const refuse = () => resolver.observe({ kind: 'failure', scope: 'p', code: 'credits_exhausted', message: 'console balance', observed: resolver.generation() });
   refuse();
   for (const project of ['p', 'q', '']) assert.deepEqual(codes(resolver.facts(project)), ['claude.credits_exhausted'], `${project} meets the key's limit`);
-  assert.equal(decide(resolver.facts('q')).path, 'terminal');
-  assert.equal(decide(resolver.facts('q'), {}, { owner: 'dispatch' }).path, 'api', 'a worker is not stopped by the owner’s credits');
+  assert.equal(decide(resolver.facts('q')).path, null);
+  assert.equal(decide(resolver.facts('q'), { owner: 'dispatch' }).path, 'api', 'a worker is not stopped by the owner’s credits');
   assert.equal(resolver.claimTrial(), null, 'no trial within ten minutes');
   time.advance(600000);
   const trial = resolver.claimTrial();
   assert.equal(typeof trial, 'string'); assert.equal(resolver.claimTrial(), null, 'one trial at a time');
-  assert.equal(decide(resolver.facts('q'), {}, { trial }).path, 'api'); assert.equal(decide(resolver.facts('q')).path, 'terminal');
+  assert.equal(decide(resolver.facts('q'), { trial }).path, 'api'); assert.equal(decide(resolver.facts('q')).path, null);
   resolver.observe({ kind: 'identity', scope: 'q', observed: resolver.generation() });
   assert.equal(resolver.facts('q').length, 1, 'Claude Code reporting the key is not proof the account can pay');
   resolver.observe({ kind: 'success', scope: 'q', observed: resolver.generation() });
@@ -139,7 +139,7 @@ test('a running session keeps its billing refusal while Claude Code rewrites its
   for (const file of [settingsChain(files.spec)[0], settingsChain(files.spec).at(-1)]) files.touch(file);
   assert.deepEqual(resolver.facts('p'), [], 'the next new session checks again (N1)');
   assert.deepEqual(codes(resolver.facts('p', 'card', running)), ['claude.billing_identity_mismatch'], 'a running card is not offered the API again');
-  assert.equal(decide(resolver.facts('p', 'card', running), {}, running).path, 'terminal');
+  assert.equal(decide(resolver.facts('p', 'card', running), running).path, null);
 });
 
 test('a test with no project ends only the billing refusals seen before it began', () => {
@@ -156,7 +156,7 @@ test('a test with no project ends only the billing refusals seen before it began
 test('a test with no project that finds another credential tells it in its answer and holds it for no scope', async t => {
   const f = routeFixture(t, { billing: '/login managed key' });
   const tested = await f.native.testConnection();
-  assert.equal(tested.billing.status, 'mismatch'); assert.equal(tested.path, 'terminal'); assert.equal(tested.reason, 'billing_identity_mismatch');
+  assert.equal(tested.billing.status, 'mismatch'); assert.equal(tested.path, null); assert.equal(tested.reason, 'billing_identity_mismatch');
   assert.deepEqual(f.runtime.facts('').filter(value => value.name === 'billing'), [], 'no project means no project to hold it for');
   assert.equal(f.runtime.apiState('p').status, 'ready');
 });

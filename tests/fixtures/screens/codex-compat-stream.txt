@@ -1,2 +1,0 @@
-• Working (5s · esc to interrupt)
-Partial output

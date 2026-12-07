@@ -28,7 +28,6 @@ A called model's row in the model list or the narrow window's chip asks by its c
 - `src/features/agents/routing-seats.ts` (a call's role and a seat's model family)
 - `src/features/agents/AgentBrandIcon.ts`
 - `src/features/agents/action-text.ts`
-- `src/features/agents/WorkerTerminal.tsx` (a waiting worker's terminal, in its member window)
 - `src/features/room/RoomTalk.tsx` (the roles' talk of the run a member window shows, and its messages)
 - `src/features/terminal/active-terminal.ts`
 - `src/features/terminal/terminal-visibility.ts`

@@ -439,13 +439,3 @@ test('N7 real terminal and native background processes survive a later model int
 
 // Agentrix's status hooks answer {} and print nothing, so whichever channel carries them the model is sent the same request as with no
 // hooks at all (G1). Each channel is a session of its own against its own stub; what differs between runs is normalised away.
-test('Agentrix terminal hooks leave the model context byte-identical', { skip, timeout: 600000 }, async t => {
-  const { hooked, MODES, normalize, plainAnswer, playTurn } = require('./fixtures/claude-hooks-real.cjs');
-  const requests = {};
-  for (const mode of MODES) {
-    const run = await hooked(t, mode, { respond: plainAnswer, drive: session => playTurn(session) });
-    assert.ok(run.body, `${mode}: the prompt reached the model`);
-    requests[mode] = normalize(run.body, run.f);
-  }
-  for (const mode of MODES.filter(mode => mode !== 'none')) assert.equal(requests[mode], requests.none, `${mode} changes the model request`);
-});

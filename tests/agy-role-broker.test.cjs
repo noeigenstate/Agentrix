@@ -106,10 +106,10 @@ test('agy dispatch without a broker ends before locating or launching another CL
   const events = [];
   const status = await run(['agy', '--role', 'exec', '--title', 'Missing broker', '--cwd', root, '--brief', brief,
     '--out', 'answer.md', '--model', 'gemini-3.8-flash', '--effort', 'low'],
-  { env: { AGENTRIX_REMOTE_ROLE_TOOLS: '1' }, onEvent: event => events.push(event),
+  { env: {}, onEvent: event => events.push(event),
     locateClaude: () => assert.fail('Claude lookup'), launch: () => assert.fail('CLI launch') });
   assert.equal(status, 1);
-  assert.equal(events.find(event => event.type === 'dispatch.start-failed')?.message, 'bootstrap/missing_environment');
+  assert.equal(events.find(event => event.type === 'dispatch.start-failed')?.message, 'Agentrix control is unavailable (bootstrap/missing_environment), so the role was not started.');
 });
 
 test('local workers do not inherit the SSH role flag', () => {

@@ -10,7 +10,7 @@ const helpers = import('../scripts/ci-preflight-core.mjs');
 const source = fs.readFileSync(path.join(__dirname, '../.github/workflows/build-windows.yml'), 'utf8');
 const workflow = async () => (await helpers).parseWorkflow(source);
 
-// Exact Windows desktop steps from 9c7bd75, before introducing parallel shards.
+// Exact Windows desktop steps from 9c7bd75, before introducing parallel shards, less the suites of the removed Claude-in-terminal view.
 const originalDesktopSteps = [
   {
     "name": "Verify desktop with actual terminal button clicks",
@@ -21,20 +21,8 @@ const originalDesktopSteps = [
     "run": "node scripts/retry.mjs npm run test:path-refresh -- --packaged"
   },
   {
-    "name": "Verify session recovery, clipboard and SSH desktop interaction",
-    "run": "node scripts/retry.mjs npm run test:sessions -- --packaged"
-  },
-  {
-    "name": "Verify session recovery with delayed window cursor-position answers",
-    "run": "node scripts/retry.mjs npm run test:restore-slow -- --packaged"
-  },
-  {
     "name": "Verify animated project expansion and return",
     "run": "node scripts/verify-installer-payload.cjs\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n$installed = Get-Content -LiteralPath .test-output/installer-payload.json -Raw -Encoding UTF8 | ConvertFrom-Json\nnode scripts/retry.mjs node scripts/focus-motion-smoke.mjs --executable $installed.executable\n"
-  },
-  {
-    "name": "Verify completion notifications only rearm after new input",
-    "run": "node scripts/retry.mjs npm run test:completion -- --packaged"
   },
   {
     "name": "Test GPU terminal renderer",
@@ -77,24 +65,12 @@ const originalDesktopSteps = [
     "run": "node scripts/retry.mjs npm run test:material -- --packaged"
   },
   {
-    "name": "Verify transparent composer input and bright text on the Claude stand-in without model requests",
-    "run": "node scripts/retry.mjs npm run test:composer -- --packaged"
-  },
-  {
-    "name": "Verify reading commands, CLI keys and permission handoff",
-    "run": "node scripts/retry.mjs npm run test:reading -- --packaged"
-  },
-  {
     "name": "Verify the model dashboard window, its filters, adoption and layouts",
     "run": "node scripts/retry.mjs npm run test:dashboard -- --packaged"
   },
   {
     "name": "Verify app-server question cards at the minimum window and exact validated answers",
     "run": "node scripts/retry.mjs npm run test:native-question -- --packaged"
-  },
-  {
-    "name": "Verify agent hierarchy, queued messages, paged popups and slow autosave",
-    "run": "node scripts/retry.mjs node scripts/reading-hierarchy-smoke.mjs --packaged"
   }
 ];
 
@@ -102,7 +78,7 @@ test('every original desktop step runs in exactly one shard with its entire comm
   const { localPlan } = await helpers;
   const parsed = await workflow();
   const actual = localPlan(parsed).filter(step => step.kind === 'gui');
-  assert.equal(originalDesktopSteps.length, 21);
+  assert.equal(originalDesktopSteps.length, 15);
   assert.equal(actual.length, originalDesktopSteps.length + 3);
   const native = actual.filter(step => step.run?.includes('npm run test:native-session'));
   assert.equal(native.length, 2);
@@ -129,7 +105,7 @@ test('every original desktop step runs in exactly one shard with its entire comm
     assert.ok(matches[0].key.startsWith('windows-desktop/'), original.name);
   }
   for (const { shard } of parsed.jobs['windows-desktop'].strategy.matrix.include) {
-    assert.equal(actual.filter(step => step.key.startsWith(`windows-desktop/${shard}/`)).length, shard === 'reading' ? 10 : 7);
+    assert.equal(actual.filter(step => step.key.startsWith(`windows-desktop/${shard}/`)).length, shard === 'reading' ? 7 : shard === 'terminals' ? 5 : 6);
   }
 });
 

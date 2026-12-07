@@ -139,7 +139,7 @@ function billingSkippedWhy(key, cli, keyStatus) {
   if (cli.status === 'missing') return say(cli.incomplete ? 'Claude Code 安装不完整：npm 装了，但里面没有原生程序，无法确认计费来源。'
     : '没有找到能用的 Claude Code，无法确认计费来源。');
   if (cli.status === 'too_old') return say('Claude Code 版本过低（需要 ≥ {required}），无法确认计费来源。', { required: cli.required });
-  if (!key) return say(keyStatus === 'missing' ? '没有保存 API 密钥，所以没有检查计费来源。' : '读不到已保存的 API 密钥，所以没有检查计费来源。');
+  if (!key) return say(keyStatus === 'missing' ? '没有保存 API 密钥，Claude 使用 Claude Code 自己的登录（Pro/Max 套餐）。' : '读不到已保存的 API 密钥，所以没有检查计费来源。');
   return null;
 }
 

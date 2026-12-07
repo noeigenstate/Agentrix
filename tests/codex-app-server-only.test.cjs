@@ -12,46 +12,6 @@ function files(folder) {
     return entry.isDirectory() ? files(file) : /\.(?:cjs|js|ts|tsx|py)$/.test(file) ? [file] : [];
   });
 }
-test('product Codex command builders cannot restore exec or terminal input', () => {
-  const root = path.resolve(__dirname, '..'), allow = new Set(admitted.map(site => site.id)), actual = new Set();
-  for (const file of ['electron', 'integration', 'src'].flatMap(folder => files(path.join(root, folder)))) {
-    const name = path.relative(root, file).split(path.sep).join('/'), source = fs.readFileSync(file, 'utf8');
-    assert.deepEqual(violations(source, name, allow), [], name + ': review the call; regenerate with node scripts/generate-codex-launch-sites.cjs --write');
-    for (const site of calls(source, name)) actual.add(site.id);
-  }
-  assert.deepEqual([...allow].filter(id => !actual.has(id)), [], 'remove obsolete callsite admissions');
-  for (const resume of [[], ['--resume', '22222222-2222-4222-8222-222222222222']]) {
-    const options = argumentsOf(['codex', '--role', 'exec', '--title', 'Offline', '--model', 'fixture', '--effort', 'high',
-      '--cwd', os.tmpdir(), '--brief', 'brief.md', '--out', 'out.md', ...resume]);
-    assert.deepEqual(commandOf(options), ['app-server', '--listen', 'stdio://']);
-  }
-  assert.equal(require('../electron/session-restore.cjs').resumeCommand, undefined);
-  assert.equal(fs.existsSync(path.join(root, 'electron/features/terminal/native-session.cjs')), false);
-});
-
-test('Agentrix injected shells never start a Codex TUI: a typed codex runs the CLI only for its management commands', () => {
-  const { TERMINAL_COMMANDS } = require('./fixtures/codex-terminal-commands.cjs');
-  const { terminalLaunch } = require('../integration/shims/intercept.cjs');
-  const { readKeyValue } = require('../electron/features/agents/dispatch-events.cjs');
-  const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
-  // Whatever starts or continues a conversation, as `codex --help` of 0.167.0 lists it, with the options that take a prompt.
-  const conversational = ['exec', 'e', 'review', 'resume', 'fork', 'agents', 'queue', 'cloud', 'mcp-server',
-    '-m', '--model', '-c', '--config', '-p', '--profile', '-i', '--image'];
-  assert.deepEqual(TERMINAL_COMMANDS.filter(word => conversational.includes(word)), []);
-  assert.deepEqual(adapterOf('codex').manifest.words.utilities, TERMINAL_COMMANDS);
-  const classify = args => readKeyValue(terminalLaunch({}, 'codex', 'classify', '', args), { format: 'agentrix.launch-route' }).route;
-  for (const word of TERMINAL_COMMANDS) assert.equal(classify([word]), 'passthrough', word);
-  for (const word of conversational) assert.equal(classify([word]), 'native', word);
-  assert.equal(classify([]), 'native');
-  for (const file of ['bootstrap.ps1', 'bash-integration.bash', 'zsh-integration.zsh', 'remote-worker.py']) {
-    const source = fs.readFileSync(path.join(__dirname, '../integration', file), 'utf8');
-    assert.match(source, /agentrix_agent codex/, file + ' uses the classifier');
-    assert.match(source, /passthrough/, file + ' admits management commands before executing the CLI');
-    assert.match(source, /agent-started/, file + ' uses the existing authenticated shell event');
-    assert.match(source, /原生模式/, file + ' tells the owner where Codex opens');
-    assert.doesNotMatch(source, /notify=|tui\.terminal_title/, file + ' has no Codex terminal conversation');
-  }
-});
 
 test('Python lookup follows CI order and supports python3-only and py-only hosts', () => {
   const { findPython } = require('../scripts/python-command.cjs');

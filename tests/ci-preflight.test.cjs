@@ -13,7 +13,7 @@ const workflow = async () => (await helpers).parseWorkflow(source);
 test('local selection skips clipboard steps with a reason and retains subsequent work', async () => {
   const { localPlan, selectSteps } = await helpers;
   const steps = localPlan(await workflow());
-  for (const name of ['sessions', 'workspace', 'editor-terminals', 'clipboard', 'composer', 'gpu-terminal']) {
+  for (const name of ['workspace', 'editor-terminals', 'clipboard', 'gpu-terminal']) {
     const step = steps.find(step => step.run.includes('npm run test:' + name + ' '));
     assert.ok(step, name); assert.match(step.skip || '', /system clipboard.*GitHub Actions/, name);
     assert.equal(selectSteps(steps, { only: step.key })[0].skip, step.skip);
@@ -27,8 +27,8 @@ test('local selection skips clipboard steps with a reason and retains subsequent
 test('local selection recognizes direct guarded scripts without masking unrelated commands', async () => {
   const { localPlan } = await helpers;
   const parsed = await workflow();
-  const commands = ['node scripts/session-smoke.mjs', 'node scripts/retry.mjs node scripts/gpu-terminal-smoke.mjs --packaged',
-    'npm.cmd run test:clipboard -- --packaged', 'node --test tests/clipboard-writes.test.cjs', 'npm run test:reading -- --packaged'];
+  const commands = ['node scripts/workspace-smoke.mjs', 'node scripts/retry.mjs node scripts/gpu-terminal-smoke.mjs --packaged',
+    'npm.cmd run test:clipboard -- --packaged', 'node --test tests/clipboard-writes.test.cjs', 'npm run test:dashboard -- --packaged'];
   parsed.jobs.windows.steps = commands.map((run, index) => ({ name: 'Command ' + index, run }));
   const steps = localPlan(parsed).slice(0, commands.length);
   for (const row of steps.slice(0, 3)) assert.match(row.skip || '', /system clipboard/);
@@ -53,7 +53,7 @@ test('local plan replays the Windows build followed by every desktop shard in ma
   const ordered = [...parsed.jobs.windows.steps, ...desktop.strategy.matrix.include.flatMap(({ shard }) =>
     desktop.steps.filter(step => !step.if || step.if === 'always()' || step.if === 'contains(fromJSON(needs.windows.outputs.shards), matrix.shard)' || step.if.startsWith(`matrix.shard == '${shard}'`)))];
   assert.deepEqual(steps.map(step => step.name), ordered.map(step => step.name));
-  assert.equal(steps.length, 72);
+  assert.equal(steps.length, 66);
   assert.equal(steps.filter(step => step.run?.includes('lead-switch-smoke.mjs')).length, 1);
   const roleChecks = steps.filter(step => step.name === 'Verify role replies and read-only dispatch');
   assert.equal(roleChecks.length, 1);
@@ -83,7 +83,7 @@ test('local plan replays the Windows build followed by every desktop shard in ma
   assert.equal(realCli.env.AGENTRIX_REQUIRE_REAL_CLI, '1');
   assert.match(realCli.run, /package-lock\.json/); assert.match(realCli.run, /claude\.exe/);
   assert.match(realCli.run, /node scripts\/real-cli-tests\.cjs --locked-prefix "\$RUNNER_TEMP\/claude-contract"/);
-  assert.equal(steps.filter(step => step.kind === 'gui').length, 24);
+  assert.equal(steps.filter(step => step.kind === 'gui').length, 18);
   assert.equal(steps.find(step => step.name === 'Build Windows installer').kind, 'command');
   assert.equal(steps.find(step => step.name === 'Create checksum and build notes').skip, null);
   const setup = steps.filter(step => step.run === 'node scripts/build-ssh-askpass.cjs');

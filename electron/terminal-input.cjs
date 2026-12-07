@@ -7,78 +7,11 @@ function isTerminalResponse(data) {
   return data === '' || reply.test(data);
 }
 
-// Local commands do not imply a model turn; custom slash commands report turns through hooks or rollouts.
-function isLocalCommand(text) {
-  return /^[/!]/.test(text);
-}
-
-// Observe actual submissions. xterm sends focus, mouse and protocol reports on this same channel; none are
-// new work. The text of each submission is kept in sent (until the next write) for the list of prompts;
-// it is empty when the line was recalled from history, whose text the terminal never sees.
-const TEXT_LIMIT = 4000;
-class SubmissionTracker {
-  constructor({ captureText = true } = {}) { this.captureText = captureText; this.reset(); this.sent = []; }
-  reset() { this.clearLine(); this.pasting = false; this.escape = ''; this.mouseBytes = 0; }
-  clearLine() { this.characters = 0; this.hasText = false; this.history = false; this.text = ''; }
-  type(character) {
-    if (character >= ' ') { this.characters++; this.hasText ||= /\S/.test(character); }
-    if (this.captureText && this.text.length < TEXT_LIMIT) this.text += character;
-  }
-  write(data) {
-    let submitted = false;
-    this.sent = [];
-    // Escape dismisses history recall; it cannot turn an unknown recalled line into a permanent draft.
-    if (data === '\x1b') this.history = false;
-    // Escape pressed on its own (to interrupt, or to close a dialog) is a key, not the start of what is typed next:
-    // only a sequence's own tail ([, ], P, O, or Enter for Alt+Enter) continues it.
-    if (this.escape === '\x1b' && !/^[[\]PO\r]/.test(data)) this.escape = '';
-    const enter = () => {
-      if (this.hasText || this.history) { submitted = true; this.sent.push(this.history ? '' : this.text.trim()); }
-      this.clearLine();
-    };
-    for (const character of data) {
-      if (this.mouseBytes) { this.mouseBytes--; continue; }
-      if (this.escape) {
-        this.escape += character;
-        if (['\x1b[', '\x1b]', '\x1bP', '\x1bO'].includes(this.escape)) continue;
-        if (this.escape.startsWith('\x1b[')) {
-          if (!/[@-~]/.test(character)) { if (this.escape.length > 128) this.escape = ''; continue; }
-          const sequence = this.escape; this.escape = '';
-          if (sequence === '\x1b[200~') this.pasting = true;
-          else if (sequence === '\x1b[201~') this.pasting = false;
-          else if (sequence === '\x1b[M') this.mouseBytes = 3;
-          else if (!this.pasting && /^\x1b\[(?:1;\d+)?[AB]$/.test(sequence)) this.history = true;
-          else if (!this.pasting && /^\x1b\[13(?:;1)?u$/.test(sequence)) enter();
-          continue;
-        }
-        if (this.escape.startsWith('\x1b]') || this.escape.startsWith('\x1bP')) {
-          if (character === '\x07' || this.escape.endsWith('\x1b\\') || this.escape.length > 4096) this.escape = '';
-          continue;
-        }
-        if (!this.pasting && ['\x1bOA', '\x1bOB'].includes(this.escape)) this.history = true;
-        if (!this.pasting && this.escape === '\x1bOM') enter();
-        // Alt+Enter is a newline in Codex, not a submitted prompt.
-        if (this.escape === '\x1b\r') this.type('\n');
-        this.escape = ''; continue;
-      }
-      if (character === '\x1b') { this.escape = character; continue; }
-      if (this.pasting) { if (character >= ' ') this.type(character); else if (character === '\r' || character === '\n') this.type('\n'); continue; }
-      if (character === '\r') enter();
-      else if (character === '\n') this.type('\n');
-      else if (character === '\x03' || character === '\x15') this.clearLine();
-      else if (character === '\x7f' || character === '\b') { this.characters = Math.max(0, this.characters - 1); if (!this.characters) this.hasText = false; this.text = Array.from(this.text).slice(0, -1).join(''); }
-      else if (character >= ' ') this.type(character);
-    }
-    return submitted;
-  }
-}
-
 // Each shell event uses its own pipe connection. A later connection can be
 // delivered first, so startup must never overwrite a newer prompt-ready event.
-// A native host has no shell, yet across a run-mode switch it keeps the key of the terminal it replaces or stages. That
-// terminal's last reports (its CLI exiting, its next prompt) can arrive after the host is back, and are never the host's.
+// A native session has no shell, so a late report that still carries its key is never its own.
 function acceptShellEvent(session, event) {
-  if (session.nativeStructured || !['shell-ready', 'shell-prompt', 'agent-started', 'agent-exited'].includes(event.type)) return false;
+  if (session.nativeStructured || !['shell-ready', 'shell-prompt'].includes(event.type)) return false;
   if (!Number.isSafeInteger(event.sequence) || event.sequence <= (session.lastShellEventSequence || 0)) return false;
   session.lastShellEventSequence = event.sequence;
   return true;
@@ -179,4 +112,4 @@ class InputGate {
   dispose() { clearTimeout(this.timer); this.timer = null; this.questions.length = 0; this.held = []; this.expecting = this.settling = false; }
 }
 
-module.exports = { isTerminalResponse, isLocalCommand, acceptShellEvent, SubmissionTracker, PromptMarkers, PROMPT_MARKER, InputGate };
+module.exports = { isTerminalResponse, acceptShellEvent, PromptMarkers, PROMPT_MARKER, InputGate };

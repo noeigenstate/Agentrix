@@ -1,25 +1,21 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Terminal } from '@xterm/xterm';
 import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, Circle, CirclesFour } from '@phosphor-icons/react';
-import type { AgentsState, AppUpdateState, Project, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
+import type { AgentsState, AppUpdateState, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
 import { ProjectSwitchHud } from './features/workspace/ProjectSwitchHud';
 import { ProjectExplorer } from './features/files/ProjectExplorer';
 import { AgentTabScope } from './features/agents/AgentCalls';
 import { SeatsHost } from './features/agents/ActivityPane';
 import { AgentSidebar } from './features/agents/AgentSidebar';
-import { observeWorkerMenus } from './features/agents/worker-menu-screen';
 import { AddProjectDialog } from './features/workspace/AddProjectDialog';
 import { SSHAuthDialog } from './features/ssh/SSHAuthDialog';
 import { useProjectReorder } from './features/workspace/useProjectReorder';
 import { pruneSplits } from './features/agents/subagent-splits';
-import { pruneReadingCli } from './features/terminal/terminal-popup';
-import { showTerminal } from './features/reading/reading-mode';
 import { useProjectFocusMotion } from './features/workspace/useProjectFocusMotion';
 import { useWorkspaceAppearance } from './features/workspace/useWorkspaceAppearance';
 import { VoiceOverlay } from './features/voice/VoiceButton';
 import { applyLanguage, t } from './shared/i18n';
 import { cliNames } from './shared/cli-names';
-import { isMac, isWindows } from './shared/platform';
+import { isMac } from './shared/platform';
 import { applyShortcuts, shortcut, type ShortcutAction } from './features/shortcuts/shortcuts';
 import { gridColumns, gridNeighbor } from './features/workspace/grid-navigation';
 import { quickDictation } from './features/voice/voice-input';
@@ -32,26 +28,19 @@ import { showPopup, usePopup } from './features/files/file-popup';
 import { ProjectCard } from './features/workspace/ProjectPanel';
 import { keepUnchanged } from './shared/keep-unchanged';
 import { SettingsDialog } from './features/settings/SettingsDialog';
-import { useDecisions, type Decision } from './features/home/decisions';
 import { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } from './app-commands';
-import { openDecisionTerminal } from './open-decision';
-import { decisionTitle, kindLabel } from './features/home/DecisionCard';
 const FilePreview = lazy(() => import('./features/files/FilePreview').then(module => ({ default: module.FilePreview })));
 const FilePopup = lazy(() => import('./features/files/FilePopup').then(module => ({ default: module.FilePopup })));
 const GitDiffView = lazy(() => import('./features/git/GitDiffView').then(module => ({ default: module.GitDiffView })));
 
 const api = window.agentrix;
-if (typeof api?.onWorkerScreen === 'function') observeWorkerMenus(api, (cols, rows) => new Terminal({
-  cols, rows, scrollback: 0, ...(isWindows && { windowsPty: { backend: 'conpty', buildNumber: 21376 } }),
-}));
-
 // A terminal added by shortcut appears after the next state update; focus it once its input exists.
 function focusTerminalWhenReady(id: string, tries = 60) {
   const input = document.querySelector<HTMLElement>(`[data-terminal-id="${CSS.escape(id)}"] .xterm-helper-textarea`);
   if (input?.getClientRects().length) input.focus(); else if (tries > 0) requestAnimationFrame(() => focusTerminalWhenReady(id, tries - 1));
 }
 
-// A reading view hides xterm's input. Check each focus attempt before falling back.
+// The conversation's message box first, then a terminal's input. Check each focus attempt before falling back.
 function focusOverviewProject(id: string) {
   const panel = document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(id)}"]`);
   if (!panel) return;
@@ -62,8 +51,6 @@ function focusOverviewProject(id: string) {
   }
   panel.scrollIntoView({ block: 'nearest' });
 }
-
-const NO_PROJECTS: Project[] = [];
 
 export function App() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -167,9 +154,6 @@ export function App() {
 
   useEffect(() => {
     if (!workspace) return;
-    const live = workspace.projects.flatMap(project => project.terminals)
-      .filter(terminal => terminal.sessionId && terminal.status !== 'exited');
-    pruneReadingCli(new Set(live.map(terminal => JSON.stringify([terminal.id, terminal.sessionId]))));
     pruneSplits(new Set(workspace.projects.flatMap(project => project.terminals.map(terminal => terminal.id))));
   }, [workspace]);
 
@@ -207,7 +191,9 @@ export function App() {
     perform(api.getSSHAuth()).then(requests => { if (requests) setSSHAuth(requests); });
     perform(api.getAgents()).then(state => { if (state) setAgents(state); });
     perform(api.getUpdateState()).then(state => { if (state) setUpdates(state); });
-    perform(api.getState()).then(state => { if (live && !pushed && state) setWorkspace(state); });
+    perform(api.getState()).then(state => { if (live && !pushed && state) setWorkspace(state); })
+      // A launch by `agentrix <folder>` shows its project once the workspace is here.
+      .then(() => perform(api.takeLaunchProject())).then(id => { if (live && id) void focusProjectRef.current(id); });
     return () => {
       live = false;
       offState(); offFocus(); offError(); offUpdates(); offAgents(); offFullScreen(); offAuth(); offEditor();
@@ -277,8 +263,6 @@ export function App() {
     return () => document.removeEventListener('keydown', handler, true);
   }, [runAction]);
 
-  // Decisions across every project, for a notice when one arrives.
-  const { decisions } = useDecisions(workspace?.projects ?? NO_PROJECTS);
   // The title bar's two pages: 总览, the grid of every project, and 工作台, one project expanded. The native title bar
   // still calls the overview 'decisions': the IPC keeps that value until the main process renames it.
   const page: TitlebarView = focusedId ? 'workspace' : 'decisions';
@@ -313,25 +297,6 @@ export function App() {
     const show = (target: TitlebarView) => { if (target === 'workspace') openWorkbench(); else void returnToGrid(); };
     return api.onTitlebarNavigate(target => handleTitlebarNavigate(document, target, show));
   }, [nativeTitlebar, openWorkbench, returnToGrid]);
-  const seenDecisions = useRef<Set<string> | null>(null);
-  // The decision the last notice named: a click on the notice opens it where it is answered.
-  const noticed = useRef<Decision | null>(null);
-  useEffect(() => {
-    const ids = new Set(decisions.map(decision => decision.id));
-    // What was waiting when the window opened already lights its card; only new arrivals are announced (never to a focused window).
-    if (seenDecisions.current) for (const decision of decisions) {
-      // Work handed in is announced by the round's own completion notice; announcing it again would ring twice.
-      if (decision.kind === 'review' || seenDecisions.current.has(decision.id)) continue;
-      noticed.current = decision;
-      void api?.notifyDecision(decision.projectId, decisionTitle(decision), kindLabel(decision.kind));
-    }
-    if (workspace) seenDecisions.current = ids;
-  }, [decisions, workspace]);
-  useEffect(() => api?.onDecisionShow(() => {
-    const decision = noticed.current;
-    if (decision) openDecisionTerminal(decision, focusProject, showTerminal, focusTerminalWhenReady, callback => requestAnimationFrame(callback));
-  }), [focusProject]);
-
   if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Agentrix 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
   if (!workspace) return <div className="startup-message"><SquaresFour size={34} /><p>{error || t('正在打开工作区…')}</p></div>;
   const { projects, settings } = workspace;

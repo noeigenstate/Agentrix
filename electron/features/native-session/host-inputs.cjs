@@ -1,4 +1,5 @@
 const { subscriptionLimits } = require('./usage.cjs');
+const { claudeBackgroundEnvironment } = require('../../shared/claude-background.cjs');
 const { adapters, adapterOf, defaultNativeAgent, legacyRestoreAgent, supportsNative } = require('../cli-adapters/registry.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,7 +21,7 @@ function createHostInputs(deps) {
         result[agent] = { ...result[agent], active: false }; continue; }
       observed.set(agent, host);
       const unknown = { kind: 'unknown', source: null, observedAt: null };
-      if (!host.nativeStructured) result[agent] = nativePolicy.terminalConnection?.(host) ?? unknown;
+      if (!host.nativeStructured) result[agent] = unknown;
       else if (nativePolicy.readNativeConnection) result[agent] = await nativePolicy.readNativeConnection(host);
       else result[agent] = nativePolicy.nativeConnection?.(host, claudeRuntime) ?? unknown;
     }
@@ -36,13 +37,10 @@ function createHostInputs(deps) {
   }
 
   function readNativeSubscriptionLimits(projectId) {
-    const { projectAccounts, claudeAccounts, codexAccounts, localClaudeMeters, dispatchReading } = deps;
+    const { projectAccounts, claudeAccounts, codexAccounts, dispatchReading } = deps;
     const latest = candidates => candidates.filter(Boolean).sort((a, b) => (b.observedAtMs ?? -Infinity) - (a.observedAtMs ?? -Infinity))[0] || null;
     const account = projectAccounts.snapshot(projectId);
     const claude = [subscriptionLimits(account?.claude || (!projectId ? claudeAccounts.account : null), 'claude-account', 120000)];
-    // Meters also hold the existing local-cache fallback. Reading them must never refresh an account.
-    for (const s of localClaudeMeters()) if ((!projectId || s.projectId === projectId) && s.usage.limits.length) claude.push(subscriptionLimits({
-      limits: s.usage.limits, at: s.usage.limitsAt, source: s.usage.limitsFrom }, 'claude-account', 120000));
     const codex = projectId ? [subscriptionLimits(account?.codex, 'codex-account', 2 * codexAccounts.interval), dispatchReading(projectId, account?.codex, 2 * codexAccounts.interval)]
       : [...codexAccounts.entries].map(([key, entry]) => subscriptionLimits(entry.value, key, 2 * codexAccounts.interval));
     const fallback = { claude: latest(claude), codex: latest(codex) };
@@ -98,12 +96,13 @@ function createHostInputs(deps) {
     return { agent: defaultNativeAgent, owner: 'gui', projectId, cwd: project?.path || process.cwd(), effort: 'high', fast: false };
   }
 
-  // The environment a native session's CLI runs with, and an account read: a terminal's, pointed at the session's
+  // The environment a native session's CLI runs with, and an account read: a pane shell's, pointed at the session's
   // bootstrap file, with the Codex home its launch names. A planner's env has the shims; the owner's own commands
   // (`planner: false`) run without them.
   function nativeEnvironment(bootstrapFile, codexHome, { planner = true } = {}) {
     const { createTerminalEnvironment, withoutAppImage } = deps;
-    let env = createTerminalEnvironment(withoutAppImage(process.env), bootstrapFile, { allowBackgroundTasks: deps.store?.settings?.claudeBackgroundTasks });
+    // Settings decide whether a Claude Code process Agentrix starts may run background tasks (shared/claude-background.cjs).
+    let env = claudeBackgroundEnvironment(createTerminalEnvironment(withoutAppImage(process.env), bootstrapFile), deps.store?.settings?.claudeBackgroundTasks);
     if (planner && bootstrapFile && fs.existsSync(bootstrapFile)) {
       const { shims } = JSON.parse(fs.readFileSync(bootstrapFile, 'utf8'));
       if (shims) env = require(path.join(shims, 'intercept.cjs')).withShims(env, { depth: 0 });
@@ -163,7 +162,7 @@ function createHostInputs(deps) {
     const encodeSeats = seats => JSON.stringify({ format: 'agentrix.seat-map', version: 1, seats: seats ?? null });
     env.AGENTRIX_SEATS = nativePolicy.envSeats?.(dispatchSnapshot ?? encodeSeats(null)) ?? encodeSeats(spec.seatsMap);
     nativePolicy.observeSubagents?.(spec, (session, signal, binding) => deps.nativeSubagent(session, signal, binding));
-    const running = s => s.cliActive && [s.claudeSessionId, s.reportedThreadId, s.claudeResumeId].includes(spec.providerSessionId);
+    const running = s => s.cliActive && [s.claudeSessionId, s.reportedThreadId].includes(spec.providerSessionId);
     if (spec.providerSessionId && [...sessions.values()].some(running)) throw new Error('该会话正在其他终端运行。');
     nativeSpecs.set(id, spec); return spec;
   }
@@ -189,7 +188,8 @@ function createHostInputs(deps) {
     if (!credentials) return;
     let key;
     try { key = credentials.read(); } catch { throw new Error('api_unavailable'); }
-    if (!key) throw new Error('api_unavailable');
+    // Without a saved key Claude runs on Claude Code's own sign-in.
+    if (!key) return;
     return deps.listModels?.(key, { request: deps.netRequest(deps.electronNet), timeoutMs: 5000 }).then(result => {
       // Some valid keys disallow the model catalog. Only a proved refusal of the key or balance blocks the switch here.
       if (result?.status === 'invalid' || result?.credits) throw new Error('api_unavailable');

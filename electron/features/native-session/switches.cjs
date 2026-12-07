@@ -6,8 +6,8 @@ const restoreFailed = '原会话恢复失败，草稿已保留，请重新启动
 const restoringSession = '新运行方式连接失败，正在恢复原会话。';
 const idle = { state: 'idle', background: { known: true, count: 0 } };
 const ended = new Set(['stopped', 'failed', 'disconnected']);
-const targetExit = new Set(['switch_target_exited', 'terminal_agent_exited', 'process_exited', 'disconnected']);
-const targetTimeout = new Set(['switch_target_timeout', 'native_ready_timeout', 'terminal_ready_timeout', 'sdk_initialization_timeout', 'rpc_timeout', 'timeout']);
+const targetExit = new Set(['switch_target_exited', 'process_exited', 'disconnected']);
+const targetTimeout = new Set(['switch_target_timeout', 'native_ready_timeout', 'sdk_initialization_timeout', 'rpc_timeout', 'timeout']);
 const queuedInputTimeoutMs = 25000;
 const changeError = () => new Error('session_changed');
 const location = session => ({ agent: session.spec.agent, path: session.path });
@@ -322,11 +322,10 @@ function createSwitches({
       entry.pendingSession = null;
       const recovered = !!entry.recovery;
       if (warm && entry.state.previousSession?.providerSessionId) {
-        entry.history = { changeId: entry.state.changeId, spec: source.spec, exit: result?.retirement ?? result?.terminalExit };
+        entry.history = { changeId: entry.state.changeId, spec: source.spec, exit: result?.retirement };
       }
       entry.previous = recovered || entry.inputStarted ? null : { ...source, retirement: result?.retirement,
         draft: transition.crossProvider ? entry.handoff?.draft : null };
-      if (entry.previous && transition.crossProvider && target.path === 'terminal') entry.terminalInputAt = observe(entry.session, target).confirmedInputAt || 0;
       entry.recovery = null; entry.recoveryDraft = null;
       const reason = recovered ? '新运行方式连接失败，已恢复原会话。' : result?.reason || null;
       await update(entry, { current: target.path, phase: 'stable', reason, requestId: null, outcome: recovered ? 'restored' : 'switched' });
@@ -379,12 +378,6 @@ function createSwitches({
       fromAgent: crossed ? source.agent : undefined, toAgent: crossed ? failed.agent : undefined, toModel: crossed ? failed.model ?? null : undefined,
       previousSession: crossed ? { agent: source.agent, providerSessionId: source.providerSessionId ?? null } : undefined });
     kick(entry);
-  }
-  function confirmTerminalInput(entry) {
-    if (!entry.previous || entry.session.path !== 'terminal' || entry.previous.spec.agent === entry.session.spec.agent) return;
-    if (observe(entry.session, entry.target).confirmedInputAt > entry.terminalInputAt) {
-      entry.inputStarted = true; entry.previous = null;
-    }
   }
   function decisionFor(session) {
     const chosen = choose(session), value = typeof chosen === 'string' ? { path: chosen } : chosen;
@@ -460,22 +453,12 @@ function createSwitches({
     reconcile,
     observe(id) {
       const entry = entries.get(id);
-      if (entry && entry.state.phase === 'stable') confirmTerminalInput(entry);
       if (entry && entry.state.phase !== 'stable' && !entry.retry) kick(entry);
-    },
-    observeTerminalBackground() {
-      for (const entry of entries.values()) {
-        if (entry.session.path === 'terminal' && ['awaiting-choice', 'waiting-background'].includes(entry.state.phase)) kick(entry);
-      }
     },
     state: id => entries.get(id)?.state || null,
     previousHistory(id, version) {
       const entry = entries.get(id);
       return entry?.history?.changeId === version && entry.state.phase === 'stable' && entry.state.outcome === 'switched' ? entry.history : null;
-    },
-    retained: id => {
-      const entry = entries.get(id);
-      return !!entry && (entry.failed === entry.state.changeId || entry.state.outcome === 'restored') && entry.state.phase === 'stable' && entry.state.current === 'api';
     },
     handoff: id => entries.get(id)?.handoff || null,
     recovering: id => !!entries.get(id)?.recovery,
@@ -490,16 +473,15 @@ function createSwitches({
         await Promise.allSettled(tasks);
       }
     },
-    input(id, runtimeSessionId, terminalKey = false) {
+    input(id, runtimeSessionId) {
       const entry = entries.get(id);
       if (!entry) return;
       const bound = [entry.session, entry.pendingSession].find(session => session?.spec.runtimeSessionId === runtimeSessionId);
-      if (!bound || terminalKey && entry.state.fromAgent && bound.path === 'terminal' && !observe(bound, entry.target).submitted) return;
+      if (!bound) return;
       entry.inputStarted = true; entry.previous = null;
     },
     failed(id, runtimeSessionId) {
       const entry = entries.get(id);
-      if (entry && entry.session.spec.runtimeSessionId === runtimeSessionId) confirmTerminalInput(entry);
       if (!entry || entry.inputStarted || entry.recovery) return false;
       if (entry.pendingSession?.spec.runtimeSessionId === runtimeSessionId) { entry.pendingFailure = true; return true; }
       if (entry.session.spec.runtimeSessionId !== runtimeSessionId || !entry.previous) return false;
@@ -507,7 +489,7 @@ function createSwitches({
     },
     answer(id, runtimeSessionId, answer) {
       const entry = entries.get(id);
-      if (!entry || entry.session.spec.runtimeSessionId !== runtimeSessionId && !(entry.session.path === 'terminal' && runtimeSessionId === id)) return { accepted: false };
+      if (!entry || entry.session.spec.runtimeSessionId !== runtimeSessionId) return { accepted: false };
       if (answer.switch) {
         const value = answer.switch;
         if (!entry.state.requestId || value.changeId !== entry.state.changeId || value.requestId !== entry.state.requestId) return { accepted: false };

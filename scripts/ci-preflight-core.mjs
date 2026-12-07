@@ -27,7 +27,7 @@ function readContinuation(row) {
 
 const slug = name => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const isNpmTest = run => /^\s*npm test\s*$/m.test(run || '');
-const clipboardCommands = new Set([...clipboardSuites, 'sessions']);
+const clipboardCommands = new Set(clipboardSuites);
 
 function skipReason(step) {
   if (step.name === 'Record beta build-only mode') return 'The full local replica never enables beta build-only mode.';

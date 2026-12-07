@@ -1,5 +1,4 @@
 {
   "electron/features/agents/dispatch-events.cjs": 1,
-  "electron/features/agents/dispatch-intake.cjs": 1,
-  "integration/agent-event.cjs": 3
+  "electron/features/agents/dispatch-intake.cjs": 1
 }

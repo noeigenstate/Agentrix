@@ -57,6 +57,7 @@ function mcpTool(name) {
 
 // The conductor's role tools and the project record tools beside them (integration/role-tools.cjs) in each CLI's spelling,
 // the same names src/shared/role-steps.ts roleToolOf reads; change both together.
+// answer_role is retired; it stays so older conversations still read its calls as role steps.
 const ROLE_TOOLS = ['start_role', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'];
 const RECORD_TOOLS = new Set(['plan_task', 'update_task', 'record_commit', 'sync_ci', 'watch_ci', 'cancel_ci_watch', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
   'file_history', 'check_result', 'my_task', 'update_my_task', 'finish_role']);

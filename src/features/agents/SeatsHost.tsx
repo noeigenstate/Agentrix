@@ -1,8 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { SeatsInfo } from '../../shared/types';
 import { OPEN_SEATS, type SeatsRequest, type SeatsTarget } from '../../shared/routing-command.ts';
-import { useScreenValue, type Screen } from '../terminal/terminal-screen.ts';
-import type { LeadScreen } from './SeatsDialog';
 
 // The module loader keeps one load of the dialog's code: an early load and the lazy mount share it.
 const loadDialog = () => import('./SeatsDialog').then(module => ({ default: module.SeatsDialog }));
@@ -27,18 +25,6 @@ export function SeatsHost({ onError }: { onError: (message: string) => void }) {
     return () => { request++; window.removeEventListener(OPEN_SEATS, open); };
   }, []);
 
-  return dialog && <Suspense fallback={null}><SeatsLead dialog={dialog} onError={onError}
-    onClose={() => { setDialog(null); dialog.opener?.focus(); }} /></Suspense>;
-}
-
-const leadOf = (screen: Screen | null): LeadScreen | null =>
-  screen && { sessionId: screen.sessionId, agent: screen.agent, agentVersion: screen.agentVersion };
-const sameLead = (a: LeadScreen | null, b: LeadScreen | null) =>
-  a?.sessionId === b?.sessionId && a?.agent === b?.agent && a?.agentVersion === b?.agentVersion;
-
-// The open dialog with the CLI its terminal runs: it redraws when that CLI or its version changes, not while the CLI works.
-export function SeatsLead({ dialog, onError, onClose }: { dialog: OpenDialog; onError: (message: string) => void; onClose: () => void }) {
-  const lead = useScreenValue(dialog.terminalId ?? '', undefined, leadOf, sameLead);
-  return <SeatsDialog key={dialog.request} info={dialog.info} projectId={dialog.projectId} terminalId={dialog.terminalId} lead={lead}
-    onError={onError} onClose={onClose} />;
+  return dialog && <Suspense fallback={null}><SeatsDialog key={dialog.request} info={dialog.info} projectId={dialog.projectId}
+    terminalId={dialog.terminalId} onError={onError} onClose={() => { setDialog(null); dialog.opener?.focus(); }} /></Suspense>;
 }

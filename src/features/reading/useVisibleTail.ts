@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ConversationEntry } from '../../shared/types';
-import type { LeadRoutingNotice } from '../../shared/lead-routing-notices.ts';
 import { timelineIdentity } from './reading-timeline-identity.ts';
 import { opensRound } from './result-round.ts';
 import { conversationBlocks } from '../../../electron/conversation-blocks.mjs';
@@ -9,7 +8,7 @@ type ConversationBlock = { kind: 'message'; entry: ConversationEntry } | { kind:
 // openedAt: when the message that opened the turn was sent (the owner's, or one main sent that it hides), even when that message is not shown; absent
 // for a turn nothing opened. The turn's id and time stay its own records'.
 type AgentTurn = { kind: 'agent'; id: string; at: number; openedAt?: number; blocks: ConversationBlock[] };
-type ConversationTurn = { kind: 'user'; entry: ConversationEntry } | { kind: 'routing'; id: string; notice: LeadRoutingNotice } | AgentTurn;
+type ConversationTurn = { kind: 'user'; entry: ConversationEntry } | AgentTurn;
 export const VISIBLE_TAIL_PAGE = 40;
 // The main conversation's window, in blocks it shows: about two screens when it opens, a page more each time the owner reaches its top, and back to
 // the opening window once the owner is at the end with more than this many drawn.
@@ -33,16 +32,14 @@ export function blocks(entries: readonly ConversationEntry[], main = false): Con
 // Page by content blocks, then nest the visible ones in turns. Read the prefix only for parent identity/time:
 // revealing earlier content in the same turn must not remount its tools or change the agent's timestamp.
 // main: the main conversation, whose hidden messages end the agent's turn and are drawn as nothing.
-export function conversationTurns(grouped: readonly ConversationBlock[], start = 0, notices?: ReadonlyMap<string, LeadRoutingNotice | null>, main = false): ConversationTurn[] {
+export function conversationTurns(grouped: readonly ConversationBlock[], start = 0, main = false): ConversationTurn[] {
   const result: ConversationTurn[] = [];
   let agent: AgentTurn | undefined, opened: number | undefined;
   grouped.forEach((block, index) => {
     if (block.kind === 'message' && block.entry.role === 'user') {
       agent = undefined; opened = block.entry.at;
       if (index < start || main && mainHides(block.entry)) return;
-      const notice = notices?.get(block.entry.id);
-      if (notice) result.push({ kind: 'routing', id: block.entry.id, notice });
-      else result.push({ kind: 'user', entry: block.entry });
+      result.push({ kind: 'user', entry: block.entry });
     } else {
       if (!agent) {
         const entry = block.kind === 'tools' ? block.entries[0] : block.entry;

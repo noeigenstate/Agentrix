@@ -2,7 +2,7 @@ const { sanitizeProjectSvg } = require('../../project-svg.cjs');
 const { CODEX_PERMISSIONS } = require('../../state.cjs');
 const { AGY_PERMISSIONS } = require('../../agy-permissions.mjs');
 
-function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, addProject, getRecentProjects, existsSync, getRecentEntry, forgetRecent, clearHistory, getRecentSSH, forgetRecentSSH, clearSSHHistory, reorderTerminals, getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews, removeProject, forgetBranch, broadcast, acknowledgeProject, reorderProjects, setProjectImage, listProjectImageCandidates, getSettings, updateStoreSettings, clearRestorePlans, chooseVoiceModel }) {
+function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeLaunchProject, addProject, getRecentProjects, existsSync, getRecentEntry, forgetRecent, clearHistory, getRecentSSH, forgetRecentSSH, clearSSHHistory, reorderTerminals, getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews, removeProject, forgetBranch, broadcast, acknowledgeProject, reorderProjects, setProjectImage, listProjectImageCandidates, getSettings, updateStoreSettings, clearRestorePlans, chooseVoiceModel }) {
   // Adds a local folder as a project; an already open folder just returns its id. Its card then offers Claude Code
   // and Codex (new or continuing), so no terminal is opened before one is chosen.
   function addLocalProject(folder, name) {
@@ -10,6 +10,8 @@ function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, addPr
   }
 
   handle('workspace:state', publicState);
+  // The project an `agentrix` command opened Agentrix with, given once to the window that asks after loading.
+  handle('workspace:launch-project', takeLaunchProject);
   handle('workspace:add', async () => {
     const result = await dialog.showOpenDialog(getWindow(), { title: t('添加项目文件夹（可多选）'), properties: ['openDirectory', 'multiSelections'] });
     if (result.canceled) return [];

@@ -3,10 +3,9 @@ const assert = require('node:assert/strict');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { handleMenuCommand } = rendererLoader({}, /\/shortcuts$/)('src/app-commands.ts');
 
-function menu(open = '', inPopup = false) {
+function menu(open = '') {
   const calls = [];
   const document = {
-    activeElement: { closest: selector => inPopup && selector === '.reading-terminal-popup' ? {} : null },
     querySelector: selector => selector.split(', ').includes(open) ? {} : null,
   };
   return { send: command => handleMenuCommand(document, command, action => calls.push(['action', action]), () => calls.push(['installUpdate'])), calls };
@@ -28,12 +27,10 @@ test('a dialog or the tour blocks every menu command except installUpdate', () =
   }
 });
 
-test('a modeless terminal popup blocks menu commands only while its CLI owns focus', () => {
-  for (const inPopup of [false, true]) {
-    const { send, calls } = menu('dialog[open]', inPopup);
-    for (const command of ['addProject', 'settings']) send(command);
-    assert.deepEqual(calls, inPopup ? [] : [['action', 'addProject'], ['action', 'settings']]);
-    send('installUpdate');
-    assert.deepEqual(calls.at(-1), ['installUpdate']);
-  }
+test('an open non-modal dialog blocks no menu command', () => {
+  const { send, calls } = menu('dialog[open]');
+  for (const command of ['addProject', 'settings']) send(command);
+  assert.deepEqual(calls, [['action', 'addProject'], ['action', 'settings']]);
+  send('installUpdate');
+  assert.deepEqual(calls.at(-1), ['installUpdate']);
 });

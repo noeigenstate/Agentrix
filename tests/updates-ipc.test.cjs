@@ -142,7 +142,7 @@ test('with roles at work, install first asks; Later keeps the update installable
   assert.equal(now.quitting(), true);
 });
 
-test('with assistants answering, terminal or native, install asks the same way and names their projects', async t => {
+test('with native assistants answering, install asks and names their projects; a CLI typed in a shell is not counted', async t => {
   const sessions = new Map([
     ['alpha', { status: 'codex', cliActive: true, codexActivity: 'working' }],
     ['alpha-2', { status: 'codex', cliActive: true, nativeStructured: true }],
@@ -152,11 +152,11 @@ test('with assistants answering, terminal or native, install asks the same way a
   assert.deepEqual(await later.install(), { ok: true, value: false });
   assert.deepEqual(later.installs, []);
   assert.equal(later.manager.canInstall(), true);
-  assert.match(later.dialogs[0].detail, /^2 个助手正在回答（“Alpha” 2 个），重启会打断回答。/);
+  assert.match(later.dialogs[0].detail, /^1 个助手正在回答（“Alpha” 1 个），重启会打断回答。/);
   assert.doesNotMatch(later.dialogs[0].detail, /Beta|角色/);
   const now = await installFixture(t, { sessions, native: { beta: 'waiting' }, response: 1 });
   assert.deepEqual(await now.install(), { ok: true, value: true });
-  assert.match(now.dialogs[0].detail, /^2 个助手正在回答（“Alpha” 1 个、“Beta” 1 个）/);
+  assert.match(now.dialogs[0].detail, /^1 个助手正在回答（“Beta” 1 个）/);
   assert.deepEqual(now.installs, [[true, true]]);
 });
 

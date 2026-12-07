@@ -29,17 +29,6 @@ async function fixture(t) {
     switch: async () => { config = { ...config, claudePath: 'terminal-only' }; router.reconcile(true); await tick(); },
     result: async message => { await tick(); fake.emit({ type: 'result', uuid: require('node:crypto').randomUUID(), total_cost_usd: 0, modelUsage: {}, ...message }); await tick(); } };
 }
-for (const subtype of ['success', 'error_during_execution']) test(`G4 stop with ${subtype}/is_error can finish a pending switch through real SDK session/router/coordinator`, async t => {
-  const f = await fixture(t); await f.switch(); assert.equal(f.router.switchState('t').phase, 'waiting-turn');
-  await f.router.interrupt('t', f.runtimeSessionId); await tick();
-  // Cover the CLI's alternate interrupted result shape too, without replacing the session's pump.
-  await f.result({ subtype, is_error: subtype !== 'success', terminal_reason: 'aborted_streaming' });
-  assert.equal(f.router.switchState('t').phase, 'preparing');
-  const state = f.router.switchState('t');
-  f.router.answer('t', f.runtimeSessionId, `handoff-${state.changeId}`, { handoff: { changeId: state.changeId, draft: { version: 1, text: '', images: [], undelivered: [] } } });
-  await tick(); assert.equal(f.commits(), 1); assert.equal(f.router.switchState('t').current, 'terminal');
-  assert.equal(f.events.some(event => event.type === 'session.state' && event.payload.state === 'failed'), false);
-});
 test('G6 terminal_reason controls the outcome even when subtype is success, and absent data remains unknown', () => {
   assert.equal(turnResult({ subtype: 'success', terminal_reason: 'completed' }).status, 'completed');
   for (const reason of ['tool_deferred', 'max_turns', 'background_requested', 'stop_hook_prevented']) {

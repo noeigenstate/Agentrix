@@ -20,7 +20,6 @@ const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createNativeSessions } = require('../electron/features/native-session/index.cjs');
-const { monitorActivity } = require('../electron/codex-activity.cjs');
 
 test('updateIndicators caches tray icons and skips redundant window and tray updates', () => {
   let reads = 0, resizes = 0, titles = 0, trayImages = 0, trayTips = 0;
@@ -83,38 +82,6 @@ test('updateIndicators caches tray icons and skips redundant window and tray upd
   assert.equal(resizes, 2);
 });
 
-test('readEvery slows idle local watched transcript fallback to 10s while keeping working and SSH rates', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { readEvery } = createSessionPresentation({});
-  const watchedLocal = { codexActivity: 'complete', approvalRemote: false, claudeTranscript: { filename: '/tmp/a.jsonl' } };
-  const working = { codexActivity: 'working', approvalRemote: false, claudeTranscript: { filename: '/tmp/a.jsonl' } };
-  const reading = { codexActivity: 'complete', approvalRemote: false, completionWork: { reading: true }, claudeTranscript: { filename: '/tmp/a.jsonl' } };
-  const ssh = { codexActivity: 'complete', approvalRemote: true, claudeTranscript: { filename: '/remote/a.jsonl' } };
-  const unbound = { codexActivity: 'complete', approvalRemote: false };
-
-  assert.equal(readEvery(working), 250);
-  assert.equal(readEvery(reading), 250);
-  assert.equal(readEvery(watchedLocal), 10000);
-  assert.equal(readEvery(ssh), 1000);
-  assert.equal(readEvery(unbound), 1000);
-
-  let polls = 0, onPoll;
-  const nextPoll = () => new Promise(resolve => { onPoll = resolve; });
-  const first = nextPoll();
-  const monitor = monitorActivity(() => { polls++; onPoll?.(); return { state: 'complete' }; }, () => {}, { interval: () => readEvery(watchedLocal) });
-  t.after(() => monitor.stop());
-  await first;
-  // Wait for monitorActivity's finally block to schedule the next fallback timer.
-  await Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve());
-  assert.equal(polls, 1);
-  t.mock.timers.tick(9999);
-  assert.equal(polls, 1, 'no idle poll fires before 10s');
-  const second = nextPoll();
-  t.mock.timers.tick(1);
-  await second;
-  assert.equal(polls, 2, 'idle fallback fires once at 10s');
-});
-
 test('roomHost does not pin closed sessions in messages and forgetTerminal drops pane state and snapshots', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-room-mem-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -158,62 +125,6 @@ test('roomHost does not pin closed sessions in messages and forgetTerminal drops
   history.forgetTerminal('t1');
   assert.equal(roomHost.claimNote('p1', 't1'), null);
   assert.equal(typeof weakSession.deref, 'function');
-});
-
-test('disposeTerminal and removeProject clean pane maps and project caches with zero idle timers', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  const sessions = new Map(), nativeSpecs = new Map(), launchPlans = new Map();
-  const forgottenRooms = [], forgottenHost = [], forgottenNativeProjects = [], closedProjects = [];
-  const lifecycle = createTerminalLifecycle({
-    sessions, nativeSpecs, launchPlans,
-    readingHistory: { close() {} },
-    rooms: { forgetTerminal: id => forgottenRooms.push(id) },
-    roomHost: { forgetTerminal: id => forgottenHost.push(id) },
-    nativeSessions: { forget: async () => {} },
-    disposeDispatchInbox() {},
-    AgentCalls: { forTerminal: () => null },
-    endSkillSession() {},
-    routing: { endSession() {} },
-    stopUsageAccount() {},
-  });
-  launchPlans.set('t1', { agent: 'claude', command: 'claude\r' });
-  nativeSpecs.set('t1', { terminalId: 't1' });
-  lifecycle.disposeTerminal('t1');
-  assert.equal(launchPlans.size, 0);
-  assert.equal(nativeSpecs.size, 0);
-  assert.deepEqual(forgottenRooms, ['t1']);
-  assert.deepEqual(forgottenHost, ['t1']);
-
-  const removed = [];
-  removeProject({
-    projectAccounts: { close: id => closedProjects.push(id) },
-    codexAccounts: { closeProject: id => closedProjects.push(`codex:${id}`) },
-    clearDispatchAccount: id => closedProjects.push(`dispatch:${id}`),
-    nativeSessions: { forgetProject: id => forgottenNativeProjects.push(id) },
-    store: { projects: [{ id: 'p1', terminals: [] }], remove: id => removed.push(id) },
-    ciWatch: { cancelProject() {} },
-    sessions,
-  }, 'p1');
-  assert.deepEqual(forgottenNativeProjects, ['p1']);
-  assert.deepEqual(removed, ['p1']);
-  assert.deepEqual(closedProjects, ['p1', 'codex:p1', 'dispatch:p1']);
-
-  let claudePolls = 0;
-  const usageHost = createUsageHost({
-    fs, path, sessions: new Map(), store: { projects: [] },
-    claudeAccounts: { setActive() {}, refresh() {}, account: null },
-    claudeAccount: async () => { claudePolls++; return null; },
-    claudeAccountFiles: () => [],
-    scheduleState() {},
-    quitting: false,
-  });
-  await usageHost.refreshClaudeAccounts();
-  t.mock.timers.tick(120000);
-  const res = usageHost.usageResources();
-  assert.equal(res.claudeAccountTimer, null);
-  assert.equal(res.claudeAccountWatchers.size, 0);
-  assert.equal(res.usageRolloverTimer, null);
-  assert.equal(claudePolls, 0);
 });
 
 test('CodexAccountUsage releaseCache drops idle entry once past throttle and leaves no timers', async t => {

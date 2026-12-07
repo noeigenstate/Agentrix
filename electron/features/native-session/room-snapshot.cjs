@@ -45,40 +45,15 @@ function nativeItem(event, record) {
     ...(internal && { internal: true }), ...(mentionsOwner && { mentionsOwner: true }) };
 }
 
-function terminalItem(entry) {
-  if (entry.cancelled || entry.queued || entry.ignored) return null;
-  const { role, tool, id, at } = entry;
-  const internal = role === 'user' && (entry.internal === true || entry.sender?.kind === 'system');
-  if (!internal && entry.internal === true) return null;
-  const body = text(entry.text, 262144);
-  const match = role === 'user' || role === 'assistant' && !!body && !entry.generated;
-  const original = typeof entry.original === 'string' && entry.original.length <= 262144 ? entry.original : null;
-  const blocks = role === 'tool' && tool
-    ? [tools(tool.kind, tool.target || tool.tool, tool.failed ? 'failed' : tool.done ? 'completed' : 'interrupted', tool.detail, tool.output)]
-    : [body && { kind: 'text', text: body }, !internal && imageBlock(entry.images, entry.imagesOmitted, entry.generated)].filter(Boolean);
-  if (!blocks.length || !['user', 'assistant', 'tool'].includes(role)) return null;
-  const mentionsOwner = role === 'assistant' && (entry.mentionsOwner === true || hasOwnerMention(body));
-  return { id, inputId: null, at, turnId: null, blocks, model: knownModel(entry.model),
-    actor: role === 'user' ? internal ? 'system' : 'unconfirmed_input' : 'agent',
-    provenance: role === 'user' && !internal ? 'unconfirmed' : 'transcript', match,
-    ...(internal && { internal: true }), ...(mentionsOwner && { mentionsOwner: true }),
-    ...(match && original !== null && original !== body && { matchText: original }) };
-}
-
-function captureRoomSnapshot(session, stream, loaded = [], mapEntry = null) {
-  const { record, identity, spec } = session;
-  let source = record ? stream?.snapshot().events ?? [] : identity.conversation?.snapshot() ?? [];
-  if (!record && loaded.length) {
-    const byId = new Map(loaded.map(entry => [entry.id, entry]));
-    for (const entry of source) byId.set(entry.id, entry);
-    source = [...byId.values()].sort((a, b) => a.at - b.at);
-  }
+// A pane's last native items, for the room record of a conversation that ends with a switch.
+function captureRoomSnapshot(session, stream) {
+  const { record, spec } = session;
+  const source = stream?.snapshot().events ?? [];
   const entries = [];
-  let bytes = 0, model = record?.roomModel ?? null;
+  let bytes = 0, model = record.roomModel ?? null;
   for (let i = source.length - 1; i >= 0 && entries.length < SNAPSHOT_ENTRIES; i--) {
     const item = source[i];
-    const entry = record ? item.type === 'item.upsert' && item.itemId && item.providerSessionId === spec.providerSessionId && nativeItem(item, record)
-      : terminalItem(mapEntry ? mapEntry(item) : item);
+    const entry = item.type === 'item.upsert' && item.itemId && item.providerSessionId === spec.providerSessionId && nativeItem(item, record);
     if (!entry) continue;
     model ||= entry.model;
     if (entry.blocks.some(block => block.kind === 'images' && block.items.some(item => item.src.length > SNAPSHOT_BYTES))) break;

@@ -21,7 +21,6 @@ import { BillingLink } from '../native-session/native-billing-link.ts';
 import { clockWords, consoleCheck, money, noticeWords, windowWords } from '../native-session/native-words';
 import { Metric, resetTime } from './Metric';
 import { brandIconOf } from './AgentBrandIcon.ts';
-import { ResetQuota } from './ResetQuota';
 import { displayedSeat } from './routing-seats.ts';
 import { cliUpdatesSnapshot, openAgentsSettings, subscribeCliUpdates } from '../../shared/cli-updates.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
@@ -158,15 +157,10 @@ function shownGroups(display: UsageDisplay, limits: LimitsPayload | null | undef
   return ids.map(id => ({ id, label: named ? t(display.quotaGroups?.[id] ?? buckets[id]?.limitName ?? '额度') : null }));
 }
 
-// How the agent runs: the session in view's own way, else how its next session starts; null when that is not known.
-function channelOf(agent: NativeAgent, state: NativeUsage['agents'][NativeAgent] | undefined, terminal: ProjectTerminal, current: boolean) {
-  const manifest = adapterOf(agent)?.manifest, path = state?.next?.path;
-  // Every Codex session runs on app-server; a legacy PTY snapshot needs restoration, not a second supported run mode.
-  if (manifest && !support(manifest, 'terminal').ok && support(manifest, 'native').ok) {
-    return current || path ? current && terminal.sessionId ? t('需用原生模式恢复') : t('原生模式') : null;
-  }
-  if (current) return terminal.nativeMode ? t('原生模式') : t('终端模式');
-  return path === 'api' ? t('原生模式') : path === 'terminal' ? t('终端模式') : null;
+// How the agent runs: every agent runs natively; a session in view that still holds a terminal from an older version needs restoring. Null when that is not known.
+function channelOf(state: NativeUsage['agents'][NativeAgent] | undefined, terminal: ProjectTerminal, current: boolean) {
+  if (!current && !state?.next?.path) return null;
+  return current && terminal.sessionId ? t('需用原生模式恢复') : t('原生模式');
 }
 
 // update: a newer published release of this CLI than the installed one; its mark only opens the agents settings.
@@ -184,7 +178,7 @@ export function AgentSection({ agent, usage, terminal, projectId, models, update
   const manifest = adapterOf(agent)?.manifest, display = manifest?.usage, label = display?.label ?? manifest?.label ?? agent;
   const grouped = !!display?.quotaGroup, useScreen = current && !grouped;
   const unavailable = state?.limits?.state === 'unavailable' ? state.limits.reason || display?.quotaUnavailable : undefined;
-  const channel = channelOf(agent, state, terminal, current);
+  const channel = channelOf(state, terminal, current);
   // A session that reported plan windows of its own is on a plan even when main could not tell the connection (a terminal session): its bars show, and it is not 额度 未知.
   const plan = !unavailable && (kind === 'subscription' || (kind !== 'api' && (grouped
     ? windowsOf(state?.limits).some(Boolean) : useScreen && windowsFromScreen(tokens).length > 0)));
@@ -210,7 +204,6 @@ export function AgentSection({ agent, usage, terminal, projectId, models, update
     {notice && <p className="activity-note" role="status">{[notice.text, notice.resets].filter(Boolean).join(' · ')}</p>}
     {notice && checkNotice && <BillingLink projectId={projectId} />}
     {quotaNote && <p className="activity-note" data-usage-detail>{quotaNote}</p>}
-    {current && display?.resetCredits && plan && <ResetQuota key={`${terminal.id}:${terminal.sessionId}:${terminal.agentStartedAt}`} terminal={terminal} />}
   </section>;
 }
 

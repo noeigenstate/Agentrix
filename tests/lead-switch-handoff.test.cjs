@@ -115,7 +115,7 @@ test('the program handoff names the switch, repository and inherited roles with 
   assert.ok(text.includes('- run-a1 | backend | 切换引擎 | running'));
   assert.ok(text.includes('- run-b2 | frontend | 提示文字 | waiting for an answer: 要不要保留旧按钮？ 选项 1 或 2'));
   assert.ok(text.includes('- run-c3 | architect | 只读方案 | ended, result not read yet'));
-  assert.match(text, /take over these roles with roles_status, wait_roles, answer_role, role_result and stop_role/i);
+  assert.match(text, /take over these roles with roles_status, wait_roles, role_result and stop_role/i);
   for (const part of ['Branch: beta', 'HEAD: c795fa21', 'Uncommitted files: 12', 'Unpushed commits: 2']) assert.ok(text.includes(part), part);
   assert.deepEqual(text.match(/^## .*/gm), ['## Roles you inherit', '## Repository', '## Recent conversation']);
 });
@@ -206,7 +206,7 @@ test('the takeover startup note tells the new lead to read the whole handoff, ta
   const note = startupNote('Read.', 'C:\\h\\t1.md', null, null, null, { fromAgent: 'claude', fromModel: 'claude-opus-5-5' });
   assert.match(note, /taking over work in progress from Claude Code \(claude-opus-5-5\)/);
   assert.match(note, /read the whole file C:\/h\/t1\.md/);
-  assert.match(note, /roles_status, wait_roles, answer_role, role_result and stop_role/);
+  assert.match(note, /roles_status, wait_roles, role_result and stop_role/);
   assert.match(note, /do not dispatch a running role again and do not redo finished work/);
   assert.match(note, /memory_search, memory_get, task_board or file_history/);
   assert.ok(!note.includes('for any recent development work') && !/["\\\n]/.test(note));

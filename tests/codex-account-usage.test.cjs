@@ -490,40 +490,6 @@ function mainUsage(service, env = {}) {
   }) };
 }
 
-test('main project-open handover shows loading or the cached answer immediately and rebinds to real session metadata', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
-  const pending = [];
-  const service = new CodexAccountUsage({ scope: async () => null, read: opts => new Promise(resolve => pending.push({ opts, resolve })) });
-  t.after(() => service.dispose());
-  const { startUsage, stopUsageAccount, noteSettings, sessions, store } = mainUsage(service, { CODEX_HOME: options.codexHome });
-  const project = { id: 'project', path: options.cwd, kind: 'local' };
-  const s = { terminalId: 'test', cliActive: true, agent: 'codex', usageEnv: { CODEX_HOME: options.codexHome, AGENTRIX_BOOTSTRAP: 'different-copy' } };
-  sessions.set(s.terminalId, s);
-  const event = { codexHome: options.codexHome, accountLaunch: 'model-only-v1' };
-  const meta = (provider, cwd = project.path) => ({ type: 'session_meta', payload: { model_provider: provider, cwd } });
-  store.projects.push(project); service.openProject(project.id, { cwd: project.path, env: { CODEX_HOME: options.codexHome } }); await flush();
-  startUsage(project, s, event);
-  assert.equal(s.usage.snapshot().resetQuery.state, 'loading');
-  noteSettings(s, 'codex', meta('openai')); await flush(); assert.equal(pending.length, 1);
-  pending[0].resolve(ready(2)); await flush();
-  startUsage(project, s, event);
-  assert.equal(s.usage.snapshot().resets.left, 2);
-  assert.equal(s.usage.providerId, null, 'inheriting a default account result does not invent recorded provider data');
-  noteSettings(s, 'codex', meta(undefined));
-  assert.equal(s.usage.snapshot().resetQuery.reason, 'scope', 'reported missing metadata cannot fall back to the open-project proof');
-  noteSettings(s, 'codex', meta('relay')); assert.equal(s.usage.snapshot().resetQuery.reason, 'provider');
-  noteSettings(s, 'codex', meta('openai')); assert.equal(s.usage.snapshot().resets.left, 2);
-  noteSettings(s, 'codex', meta('openai', path.join(project.path, 'elsewhere')));
-  assert.equal(s.usage.snapshot().resetQuery.reason, 'scope');
-  startUsage(project, s, { ...event, accountLaunch: 'unavailable' });
-  assert.equal(s.usage.snapshot().resetQuery.reason, 'scope');
-  startUsage(project, s, event); s.usageEnv = { ...s.usageEnv, HOME: 'different-account-home' }; s.bindUsageAccount();
-  assert.equal(s.usage.snapshot().resetQuery.reason, 'scope', 'a different environment cannot inherit the default scope before metadata');
-  noteSettings(s, 'codex', meta('openai')); await flush(); assert.equal(pending.length, 2);
-  t.mock.timers.tick(4999); await flush(); assert.equal(pending.length, 2);
-  stopUsageAccount(s);
-});
-
 test('opening and restoring background projects never starts account checks', () => {
   let workspace;
   const project = { id: 'p', kind: 'local' }, calls = [];
@@ -538,53 +504,6 @@ test('opening and restoring background projects never starts account checks', ()
   assert.deepEqual(calls, []);
   workspace.removeProject('p');
   assert.deepEqual(calls, [['native', 'p'], ['codex', 'p'], ['dispatch', 'p'], ['store', 'p']]);
-});
-
-test('main lifecycle follows recorded provider, replaces sessions safely and never uses local queries for SSH/Claude', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
-  const pending = [];
-  const service = new CodexAccountUsage({ scope: async () => null, read: opts => new Promise(resolve => pending.push({ opts, resolve })) });
-  const { startUsage, stopUsageAccount, noteSettings, sessions } = mainUsage(service);
-  const s = { terminalId: 'test', cliActive: true, agent: 'codex', usageEnv: {} };
-  sessions.set(s.terminalId, s);
-  const project = { path: os.tmpdir(), kind: 'local' };
-  const event = { codexHome: options.codexHome, accountLaunch: 'model-only-v1', command: '-m' };
-  const meta = model_provider => ({ type: 'session_meta', payload: { model_provider, cwd: project.path } });
-  startUsage(project, s, event); await flush();
-  assert.equal(pending.length, 0, 'wait for the actual recorded provider, without querying the wrong account');
-  noteSettings(s, 'codex', meta('relay')); await flush();
-  assert.equal(pending.length, 0); assert.equal(s.usage.snapshot().resetQuery.reason, 'provider');
-  noteSettings(s, 'codex', meta('openai')); await flush();
-  assert.equal(pending.length, 1);
-  const previous = pending[0];
-  startUsage(project, s, event); noteSettings(s, 'codex', meta('openai')); await flush();
-  assert.equal(previous.opts.signal.aborted, true);
-  assert.equal(pending.length, 1, 'rebinding a scope waits for its cancelled read to settle');
-  previous.resolve(ready(2)); await flush(); t.mock.timers.tick(5000); await flush();
-  pending[1].resolve(ready(0)); await flush();
-  assert.equal(s.usage.snapshot().resets.left, 0);
-  s.usageAccount.refresh(); t.mock.timers.tick(5000); await flush(); const exiting = pending[2];
-  stopUsageAccount(s); assert.equal(exiting.opts.signal.aborted, true);
-  exiting.resolve(ready(2)); await flush(); assert.equal(s.usage.snapshot().resetQuery.state, 'loading');
-  startUsage({ ...project, kind: 'ssh' }, s, event); noteSettings(s, 'codex', meta('openai')); await flush();
-  assert.equal(s.usage.snapshot().resetQuery.reason, 'remote');
-  s.agent = 'claude'; startUsage(project, s, event); await flush();
-  assert.equal(pending.length, 3); assert.equal(s.usage.agent, 'claude');
-  s.agent = 'codex'; const proofEvent = { ...event };
-  startUsage(project, s, proofEvent); noteSettings(s, 'codex', meta('openai')); await flush();
-  t.mock.timers.tick(5000); await flush();
-  pending.at(-1).resolve(ready(2)); await flush();
-  assert.equal(s.usage.snapshot().resets.left, 2);
-  proofEvent.accountLaunch = 'unavailable'; s.bindUsageAccount(); await flush();
-  assert.equal(s.usage.snapshot().resets, null); assert.equal(s.usage.snapshot().resetQuery.reason, 'scope');
-  assert.equal(pending.length, 4, 'a scope-proof change invalidates the cached count without querying');
-  proofEvent.accountLaunch = 'model-only-v1'; s.bindUsageAccount(); await flush();
-  t.mock.timers.tick(5000); await flush();
-  const untrustedLate = pending.at(-1);
-  noteSettings(s, 'codex', meta('relay')); assert.equal(untrustedLate.opts.signal.aborted, true);
-  untrustedLate.resolve(ready(2)); await flush();
-  assert.equal(s.usage.snapshot().resets, null); assert.equal(s.usage.snapshot().resetQuery.reason, 'provider');
-  stopUsageAccount(s); service.dispose();
 });
 
 test('project opens serialize background reads, keep their registry private and cancel queued or closed projects', async t => {

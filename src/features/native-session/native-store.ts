@@ -12,8 +12,6 @@ export type NativeEntry = {
   model: NativeModel;
   // The session the owner closed the finished view of: a different session shows again.
   dismissed: string | null;
-  // The notice of a switch to the terminal, dismissed by the owner.
-  noteDismissed: boolean;
   // The draft the session this one replaced left for it (snapshot.handoff); taken once per change by `takeHandoff`.
   handoff: NativeHandoff | null;
 };
@@ -84,8 +82,7 @@ async function load(terminalId: string) {
   const snapshot = result?.ok && result.value ? fromSnapshot(result.value) : null;
   const base = snapshot ? known ? keepEarlier(known.model, snapshot) : snapshot : known?.model ?? emptyModel();
   const { model, resync: again } = applyEvents(base, asked);
-  const same = !!known && known.model.identity?.runtimeSessionId === model.identity?.runtimeSessionId;
-  publish(terminalId, { model, dismissed: known?.dismissed ?? null, noteDismissed: same && (known?.noteDismissed ?? false), handoff: newHandoff(terminalId, result?.ok ? result.value?.handoff : undefined) ?? known?.handoff ?? null });
+  publish(terminalId, { model, dismissed: known?.dismissed ?? null, handoff: newHandoff(terminalId, result?.ok ? result.value?.handoff : undefined) ?? known?.handoff ?? null });
   if (again) {
     if (asked.some(leadBindingChanged)) void load(terminalId);
     else resync(terminalId);
@@ -174,17 +171,9 @@ const keep = (terminalId: string, change: (entry: NativeEntry) => NativeEntry) =
 
 // The owner is done with a finished session's view: the launcher comes back until a new session starts there.
 export const dismissNative = (terminalId: string) => keep(terminalId, entry => ({ ...entry, dismissed: entry.model.identity?.runtimeSessionId ?? null }));
-export const dismissNote = (terminalId: string) => keep(terminalId, entry => ({ ...entry, noteDismissed: true }));
 
-// A switch to the terminal the window itself decided on (no key saved): the same notice as one the main process reports.
-export function noteTerminalSwitch(terminalId: string, reason: string) {
-  const model = { ...emptyModel(), path: { previous: 'api', selected: 'terminal', reason, at: Date.now() } };
-  publish(terminalId, { model, dismissed: null, noteDismissed: false, handoff: null });
-}
-
-// Whether the terminal's card shows the native view: a session exists, the owner has not closed its finished view, and it was not moved to
-// the terminal (then the terminal's own reading view takes the cell).
-export const nativeShown = (entry: NativeEntry | undefined): entry is NativeEntry => !!entry?.model.identity && entry.model.identity.runtimeSessionId !== entry.dismissed && entry.model.path?.selected !== 'terminal';
+// Whether the terminal's card shows the native view: a session exists and the owner has not closed its finished view.
+export const nativeShown = (entry: NativeEntry | undefined): entry is NativeEntry => !!entry?.model.identity && entry.model.identity.runtimeSessionId !== entry.dismissed;
 
 // An item of the terminal's session as the window knows it right now (not as the last render saw it, and with what waited for the frame); undefined when there is none.
 export const nativeItem = (terminalId: string, itemId: string) => { flush(terminalId); return entries.get(terminalId)?.model.items[itemId]; };
@@ -217,11 +206,6 @@ export function loadEarlierNativeHistory(terminalId: string): Promise<boolean> {
 
 // Whether the terminal's native view already tells this sentence (the reason its session ended with, or its error), so a bar elsewhere need not say it again.
 export const nativeTells = (entry: NativeEntry | undefined, text: string) => nativeShown(entry) && [entry.model.session?.reason, entry.model.error?.message].some(told => told === text);
-
-// The terminal the owner chose in the settings: main names it as the reason of a start that goes there, and it is nothing to tell.
-const OWN_CHOICE = new Set(['terminal_selected', 'set_terminal']);
-// The reason a session was moved to the terminal, while the owner has not dismissed the notice; the owner's own choice of the terminal is not a move.
-export const terminalSwitch = (entry: NativeEntry | undefined) => (entry && !entry.noteDismissed && entry.model.path?.selected === 'terminal' && !OWN_CHOICE.has(entry.model.path.reason ?? '') ? entry.model.path : null);
 
 // ── The run-mode switch ──
 // Phases in the order a change goes through them: when two copies of one change differ, the later phase is the newer copy.

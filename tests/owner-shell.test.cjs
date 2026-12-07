@@ -72,3 +72,16 @@ test('the workspace snapshot publishes the marker for the owner split only', t =
   assert.deepEqual(terminals.map(item => item.id), [project.id, owner, lead]);
   assert.deepEqual(terminals.filter(item => Object.hasOwn(item, 'ownerShell')).map(item => [item.id, item.ownerShell]), [[owner, true]]);
 });
+
+test('the shell integrations put nothing in front of claude, codex or agy and clear the bootstrap before the prompt', () => {
+  const { createTerminalEnvironment } = require('../electron/terminal-env.cjs');
+  for (const file of ['integration/bash-integration.bash', 'integration/zsh-integration.zsh', 'integration/bootstrap.ps1']) {
+    const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    assert.doesNotMatch(source, /(?:^|\n)\s*(?:function\s+|alias\s+|Set-Alias\s+(?:-Name\s+)?)(?:claude|codex|agy)\b/i, file);
+    assert.doesNotMatch(source, /(?:^|\n)\s*(?:claude|codex|agy)\s*\(\)/, file);
+    assert.match(source, /(?:unset|Remove-Item)\b[^\n]*AGENTRIX_BOOTSTRAP/, file);
+  }
+  const env = createTerminalEnvironment({ PATH: '/usr/bin', AGENTRIX_SHIMS: '/agentrix/shims' });
+  assert.equal(env.AGENTRIX_SHIMS, undefined);
+  assert.doesNotMatch(env.PATH ?? env.Path ?? '', /agentrix[\/]shims/);
+});

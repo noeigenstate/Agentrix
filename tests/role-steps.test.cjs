@@ -372,18 +372,3 @@ test('a long title stays on its line with an ellipsis and says itself whole on h
   const css = readCss('src/features/reading/reading-flow.css');
   assertRule(css, '.reading-tools-tree li.is-role > b', { overflow: 'hidden', 'text-overflow': 'ellipsis' });
 });
-
-test('the terminal reading view’s working line names the role from the team and the conversation, as the native view does', () => {
-  // Main's live step keeps only the tool's name; the conversation's record of the same call, still running, has its arguments.
-  const steps = [step('start_role', { seat: 'qa', title: '回归测试' }, { id: 'r2', seat: 'qa' }), { ...step('stop_role', { id: 'r2' }, undefined, { done: false }), tool: 'mcp__agentrix__stop_role' }];
-  const label = tool => renderToStaticMarkup(React.createElement(StepLabel, { tool, projectId: 'p', steps }));
-  assert.equal(label({ kind: 'mcp', tool: 'mcp__agentrix__stop_role', target: 'agentrix · stop_role', detail: '', done: false }), '让 测试 停止：回归测试');
-  assert.equal(label({ kind: 'mcp', tool: 'mcp__agentrix__task_board', target: 'agentrix · task_board', detail: '', done: false }), '查看任务安排');
-  assert.equal(label({ kind: 'command', tool: 'Bash', target: 'npm test', detail: '', done: false }), '正在运行 npm test');
-  const source = syntax('src/features/reading/ReadingView.tsx');
-  const [stepLabel] = nodes(source, node => ts.isJsxSelfClosingElement(node) && node.tagName.getText() === 'StepLabel');
-  assert.ok(stepLabel, 'ReadingView renders StepLabel');
-  const props = stepLabel.attributes.properties.filter(ts.isJsxAttribute);
-  assert.deepEqual(Object.fromEntries(props.map(prop => [prop.name.getText(), prop.initializer?.getText()])),
-    { tool: '{terminal.action}', projectId: '{projectId}', steps: '{steps}' });
-});

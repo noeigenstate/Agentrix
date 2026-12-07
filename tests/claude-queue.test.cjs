@@ -3,8 +3,6 @@ const assert = require('node:assert/strict');
 const { ConversationLog, claudeConversation, codexConversation } = require('../electron/conversation.cjs');
 const { PromptQueue } = require('../electron/prompt-queue.cjs');
 const { roundsOf } = require('../electron/features/agents/project-memory.cjs');
-const { createPendingPrompts, addPendingPrompt, reconcilePendingPrompts, pendingPromptCards } = require('../src/features/reading/pending-prompts.ts');
-
 const stamp = at => new Date(at).toISOString();
 const queued = log => log.list.filter(entry => entry.queued && !entry.cancelled).map(entry => entry.text);
 function harness(limit = 400) {
@@ -123,24 +121,6 @@ test('matching does not truncate long prompts or treat paste summaries as the ex
   assert.equal(h.log.queue.length, 2, 'an opaque input summary is not proof of receipt');
 });
 
-test('Esc popAll, popOne and cancellation remove only the withdrawn occurrences and never resend their echoes', () => {
-  for (const operation of ['popAll', 'popOne', 'remove']) {
-    const h = harness();
-    let state = addPendingPrompt(createPendingPrompts('session'), 'one', 'same', 1000);
-    state = addPendingPrompt(state, 'two', 'same', 1050);
-    h.activity.submit('same', true, 1000); h.activity.submit('same', true, 1050);
-    h.queue('enqueue', 'same', 1100); h.queue('enqueue', 'same', 1150);
-    h.queue(operation, 'same', 1200, operation === 'remove' ? { reason: 'cleared_on_cancel' } : {});
-    assert.deepEqual(queued(h.log), ['same']);
-    state = reconcilePendingPrompts(state, 'session', h.log.list, 25000);
-    assert.deepEqual(state.prompts.map(prompt => prompt.id), ['two']);
-    const cards = pendingPromptCards(state.prompts, h.log.list);
-    assert.deepEqual([...cards.queuedIds], ['two']);
-    assert.equal(h.activity.list().length, 1);
-    assert.deepEqual(roundsOf(h.log.list, 'claude', 'session'), [], 'withdrawals are not worked user turns');
-  }
-});
-
 test('a clear or contentless popAll cancels the visible human queue, while commands and notices have no cards', () => {
   for (const operation of ['clear', 'popAll']) {
     const h = harness();
@@ -149,22 +129,4 @@ test('a clear or contentless popAll cancels the visible human queue, while comma
     h.queue(operation, undefined, 1200); assert.deepEqual(queued(h.log), []);
     h.log.reset(); assert.deepEqual(h.log.list, []); assert.equal(h.log.queue.length, 0);
   }
-});
-
-test('an accepted duplicate leaves the next identical echo queued until its own receipt', () => {
-  const h = harness();
-  let state = addPendingPrompt(createPendingPrompts('session'), 'one', 'same', 1000);
-  state = addPendingPrompt(state, 'two', 'same', 1050);
-  h.queue('enqueue', 'same', 1100); h.queue('enqueue', 'same', 1150); h.user('same', 1200, 'one');
-  state = reconcilePendingPrompts(state, 'session', h.log.list, 1250);
-  assert.deepEqual(pendingPromptCards(state.prompts, h.log.list).prompts.map(prompt => prompt.id), ['two']);
-  h.user('same', 1300, 'two'); state = reconcilePendingPrompts(state, 'session', h.log.list, 1400);
-  assert.deepEqual(pendingPromptCards(state.prompts, h.log.list).prompts, []);
-});
-
-test('Codex user records never produce queued cards and a session reset removes Claude queue state', () => {
-  const h = harness(); h.queue('enqueue', 'Claude pending');
-  codexConversation(h.log, { type: 'session_meta', payload: { cwd: '/project' } });
-  codexConversation(h.log, { type: 'event_msg', timestamp: stamp(1500), payload: { type: 'user_message', message: 'Codex received' } });
-  assert.deepEqual(queued(h.log), []); assert.deepEqual([...pendingPromptCards([], h.log.list).queuedIds], []);
 });

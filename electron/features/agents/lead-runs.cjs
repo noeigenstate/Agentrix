@@ -286,32 +286,6 @@ function manifestSession(bootstrap, session = leadRunSession(bootstrap)) {
 
 const watchedLeadRunFile = (bootstrap, id) => manifestSession(bootstrap)?.file ?? leadRunFile(bootstrap, id);
 
-// A restart of the pane's conversation signs a new manifest, while the conversation it resumes still has roles it was
-// told about under the old one. Main signs those entries (as the old manifest held them) into the current manifest before
-// the lead is told, so its role_result reads every run it was told about. An entry already there is left as it is.
-async function adoptLeadRuns(bootstrap, entries, now = Date.now) {
-  const session = manifestSession(bootstrap);
-  const adopted = entries.filter(run => runId(run?.id));
-  if (!session || !adopted.length) return;
-  const { projectId, file, sessionKey, leadScope, sign } = session;
-  const stillCurrent = () => {
-    const current = manifestSession(bootstrap);
-    return current?.file === file && current.sessionKey === sessionKey && current.leadScope === leadScope;
-  };
-  await withLeadLock(file, async () => {
-    if (!stillCurrent()) return;
-    const known = new Map((await retryLeadFile(() => readLeadRuns(file, projectId, sign))).map(run => [run.id, run]));
-    const added = adopted.filter(run => !known.has(run.id));
-    if (!added.length) return;
-    for (const { leadScope: _previous, ...run } of added) {
-      known.set(run.id, { ...run, cwd: path.resolve(run.cwd), updatedAt: now(), ...(leadScope && { leadScope }) });
-    }
-    const retained = [...known.values()].filter(run => !expired(run, now()));
-    const body = { format: LEAD_RUN_FORMAT, version: 1, projectId, runs: retained };
-    await writeLeadRuns(file, { ...body, mac: sign(body).toString('hex') }, stillCurrent);
-  });
-}
-
 function readLeadRolesSync(bootstrap, { terminalId, sessionKey, recovery = false } = {}) {
   const session = manifestSession(bootstrap);
   if (!session || session.projectId !== terminalId || !recovery && session.sessionKey !== sessionKey) return [];
@@ -440,6 +414,6 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 }
 
 module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadMemorySession, leadRunFile, leadRunRegistry, leadRunSnapshot,
-  adoptLeadRuns, isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
+  isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   roleWaitText, ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead };
 

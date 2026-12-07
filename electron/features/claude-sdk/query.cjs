@@ -1,5 +1,5 @@
 const { apiEnvironment } = require('./credentials.cjs');
-const { billingIdentityError } = require('./identity.cjs');
+const { billingIdentityError, loginRequired } = require('./identity.cjs');
 const { routeSettings } = require('./routing.cjs');
 const { workerTools, roleMcpNames } = require('./policy.cjs');
 const { READ_ONLY_MODE, READ_ONLY_DENIED, WORKER_DENIED } = require('../claude-runtime/decide.cjs');
@@ -74,7 +74,8 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
   };
   return {
     cwd: spec.cwd, model: spec.model || undefined, effort: spec.effort || 'high', pathToClaudeCodeExecutable: executable,
-    settings: privateSettings({ fastMode: spec.fast === true, ...routeSettings(spec) }, abort.signal),
+    // A saved key pins the route so only that key is billed; a plan sign-in keeps Claude Code's own settings.
+    settings: privateSettings({ fastMode: spec.fast === true, ...(key && routeSettings(spec)) }, abort.signal),
     env: apiEnvironment(spec.env || process.env, key, spec.owner || 'gui'),
     // The owner's choice: SDK sessions do not ask about each tool. A worker's limits are its PreToolUse policy, which still denies under
     // this mode, and questions still reach canUseTool: both proved against the real CLI in tests/claude-sdk-real-cli.test.cjs.
@@ -119,7 +120,7 @@ function openQuery(sdk, prompt, options) {
 
 // The deadline yields one turn of the event loop before it fails: an initialize answer already waiting while main was
 // busy wins, so a busy main is not taken for a slow CLI. The failure says how long it waited.
-async function readBillingIdentity(query, { signal, timeoutMs = 30000 }) {
+async function readBillingIdentity(query, { signal, timeoutMs = 30000, key = null }) {
   const started = Date.now();
   let timer, abort, initialization;
   try {
@@ -133,6 +134,11 @@ async function readBillingIdentity(query, { signal, timeoutMs = 30000 }) {
   } finally { clearTimeout(timer); if (abort) signal.removeEventListener('abort', abort); }
   if (signal.aborted) throw new Error('会话已停止。');
   const source = initialization?.account?.apiKeySource, tokenSource = initialization?.account?.tokenSource;
+  // Without a saved key any credential Claude Code signed in with is the owner's choice; only none at all is refused.
+  if (!key) {
+    if (source === 'none' && [undefined, null, 'none'].includes(tokenSource)) throw loginRequired();
+    return source ?? null;
+  }
   if (source !== 'ANTHROPIC_API_KEY' || ['apiKeyHelper', 'ANTHROPIC_AUTH_TOKEN'].includes(tokenSource)) {
     throw billingIdentityError(source, { beforeInput: true, tokenSource });
   }

@@ -4,11 +4,11 @@ const { randomUUID } = require('node:crypto');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { CompletionWork, LOST_WORK_TIMEOUT } = require('../electron/completion-work.cjs');
-const { createClaudeActivity } = require('../electron/features/terminal-events/claude-activity.cjs');
+const { createTurnActivity } = require('../electron/features/terminal-events/turn-activity.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
 const { sameDirectory } = require('../electron/session-files.cjs');
 
-function fixture(t, agent = 'claude', nativeStructured = false) {
+function fixture(t, agent = 'claude', nativeStructured = true) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 2000 });
   let armed = true, notifications = 0, alive = true, serial = 0;
   const completed = new Set(), project = { id: 'project', kind: 'local', path: '/synthetic' };
@@ -24,22 +24,18 @@ function fixture(t, agent = 'claude', nativeStructured = false) {
     memoryFolder: () => '', memoryDir: () => '', remember: async () => {}, roundsOf: () => [], scrubProjectSkills: async () => {},
     promptText: require('../electron/prompt-queue.cjs').promptText,
     isLocalAgentCommand: require('../electron/agent-commands.cjs').isLocalAgentCommand, rememberClaudeSource() {} };
-  Object.assign(deps, createClaudeActivity(deps), createDispatchIntake(deps));
+  Object.assign(deps, createTurnActivity(deps), createDispatchIntake(deps));
   deps.followClaude = () => {};
   deps.bindDispatchInbox(s, project);
   t.after(() => { deps.disposeDispatchInbox(); calls.dispose(); s.completionWork?.reset(); });
   const event = value => deps.acceptDispatchEvent(s, project, { projectId: s.terminalId, sessionKey: s.sessionKey, ...value });
   function begin() {
     t.mock.timers.tick(1);
-    if (agent === 'claude' && !nativeStructured) deps.claudeActivity(project, s, { state: 'working', sessionId: 'provider',
-      eventId: `provider:begin-${++serial}`, sentAt: Date.now(), prompt: 'Synthetic owner task' });
-    else { s.completionWork?.begin(); deps.store.expectCompletion(project.id); deps.applyActivity(project, s, { state: 'working', threadId: 'provider', turnId: `turn-${++serial}`, updatedAt: Date.now() }); }
+    { s.completionWork?.begin(); deps.store.expectCompletion(project.id); deps.applyActivity(project, s, { state: 'working', threadId: 'provider', turnId: `turn-${++serial}`, updatedAt: Date.now() }); }
   }
   function end() {
     t.mock.timers.tick(1);
-    if (agent === 'claude' && !nativeStructured) deps.claudeActivity(project, s, { state: 'complete', sessionId: 'provider',
-      eventId: `provider:end-${++serial}`, sentAt: Date.now() });
-    else deps.applyActivity(project, s, { state: 'complete', threadId: 'provider', turnId: `turn-${serial}`, updatedAt: Date.now() });
+    deps.applyActivity(project, s, { state: 'complete', threadId: 'provider', turnId: `turn-${serial}`, updatedAt: Date.now() });
   }
   function launch() {
     const id = randomUUID();
@@ -54,7 +50,7 @@ function fixture(t, agent = 'claude', nativeStructured = false) {
     die: () => { alive = false; }, replay: () => deps.replayCompletion(project, s) };
 }
 
-for (const [agent, native] of [['claude', false], ['codex', false], ['claude', true]]) {
+for (const [agent, native] of [['claude', true], ['codex', true]]) {
   test(`${agent} ${native ? 'native' : 'terminal'} waits for a declared dispatch and completes once on its end`, t => {
     const h = fixture(t, agent, native); h.begin(); const id = h.launch(); h.end();
     assert.equal(h.notifications(), 0); assert.equal(h.s.codexActivity, 'working');
@@ -80,7 +76,7 @@ test('the liveness sweep releases a killed helper once', async t => {
   assert.equal(h.notifications(), 1); h.replay(); assert.equal(h.notifications(), 1);
 });
 
-for (const [agent, native] of [['claude', false], ['codex', false], ['claude', true]]) {
+for (const [agent, native] of [['claude', true], ['codex', true]]) {
 test(`the dispatch deadline interrupts ${agent} ${native ? 'native' : 'terminal'} without notifying, including after late end`, t => {
   const h = fixture(t, agent, native); h.begin(); const id = h.launch();
   // The deadline timer is independent of the native CompletionWork changed callback.
@@ -142,7 +138,7 @@ test('a fresh run board inherits no hold, and done or reviewed rows do not count
   assert.equal(h.calls.openDispatch().count, 0);
 });
 
-for (const [agent, native] of [['claude', false], ['codex', false], ['claude', true]]) {
+for (const [agent, native] of [['claude', true], ['codex', true]]) {
   for (const fallback of [false, true]) {
     test(`an expired dispatch releases later ${agent} ${native ? 'native' : 'terminal'} rounds${fallback ? ' without CompletionWork' : ''}`, t => {
       const h = fixture(t, agent, native);
@@ -174,7 +170,7 @@ for (const [agent, native] of [['claude', false], ['codex', false], ['claude', t
   });
 }
 
-test('activity publication never creates a run board and reads a retained board through host switches', t => {
+test('activity publication never creates a run board and reads a retained board', t => {
   const h = fixture(t);
   const intakeLookup = h.deps.callsOf;
   delete h.s.calls;
@@ -187,8 +183,6 @@ test('activity publication never creates a run board and reads a retained board 
   const id = h.launch();
   h.deps.callsOf = () => assert.fail('publication must only look up an existing tracker');
   h.end(); assert.equal(h.notifications(), 1);
-  h.s.switchPreviousHost = { terminalId: h.s.terminalId, calls: h.calls };
-  h.s.calls = { openDispatch: () => assert.fail('the staged host does not own the live tracker') };
   h.replay(); assert.equal(h.s.codexActivity, 'working');
   h.calls.dispatch({ type: 'dispatch-end', id, reason: 'exit', exitCode: 0, model: 'opus', effort: 'high', fast: true,
     endedAt: Date.now(), outputTokens: null, activeMs: null });

@@ -403,14 +403,6 @@ jobs:
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'terminals' && contains(fromJSON(needs.windows.outputs.gui), 'path-refresh')) }}
         run: node scripts/retry.mjs npm run test:path-refresh -- --packaged
 
-      - name: Verify session recovery, clipboard and SSH desktop interaction
-        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'interaction' && contains(fromJSON(needs.windows.outputs.gui), 'session')) }}
-        run: node scripts/retry.mjs npm run test:sessions -- --packaged
-
-      - name: Verify session recovery with delayed window cursor-position answers
-        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'terminals' && contains(fromJSON(needs.windows.outputs.gui), 'restore-slow')) }}
-        run: node scripts/retry.mjs npm run test:restore-slow -- --packaged
-
       - name: Verify animated project expansion and return
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && needs.windows.result == 'success' && (matrix.shard == 'interaction' && contains(fromJSON(needs.windows.outputs.gui), 'focus-motion')) }}
         run: |
@@ -418,10 +410,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installed = Get-Content -LiteralPath .test-output/installer-payload.json -Raw -Encoding UTF8 | ConvertFrom-Json
           node scripts/retry.mjs node scripts/focus-motion-smoke.mjs --executable $installed.executable
-
-      - name: Verify completion notifications only rearm after new input
-        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'terminals' && contains(fromJSON(needs.windows.outputs.gui), 'completion')) }}
-        run: node scripts/retry.mjs npm run test:completion -- --packaged
 
       - name: Test GPU terminal renderer
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'terminals' && contains(fromJSON(needs.windows.outputs.gui), 'gpu-terminal')) }}
@@ -463,14 +451,6 @@ jobs:
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'material')) }}
         run: node scripts/retry.mjs npm run test:material -- --packaged
 
-      - name: Verify transparent composer input and bright text on the Claude stand-in without model requests
-        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'composer')) }}
-        run: node scripts/retry.mjs npm run test:composer -- --packaged
-
-      - name: Verify reading commands, CLI keys and permission handoff
-        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'reading')) }}
-        run: node scripts/retry.mjs npm run test:reading -- --packaged
-
       - name: Verify the model dashboard window, its filters, adoption and layouts
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'interaction' && contains(fromJSON(needs.windows.outputs.gui), 'dashboard')) }}
         run: node scripts/retry.mjs npm run test:dashboard -- --packaged
@@ -498,10 +478,6 @@ jobs:
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'lead-switch')) }}
         run: node --test --test-concurrency=1 tests/room-role-tools.test.cjs tests/room-send.test.cjs tests/role-definition.test.cjs tests/codex-permissions.test.cjs
 
-      - name: Verify agent hierarchy, queued messages, paged popups and slow autosave
-        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && (matrix.shard == 'reading' && contains(fromJSON(needs.windows.outputs.gui), 'reading-hierarchy')) }}
-        run: node scripts/retry.mjs node scripts/reading-hierarchy-smoke.mjs --packaged
-
       - name: Upload desktop test screenshots
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -511,9 +487,7 @@ jobs:
             .test-output/desktop-*/*.png
             .test-output/cmd-*/*.png
             .test-output/cmd-*/*.json
-            .test-output/sessions-*/*.png
             .test-output/workspace-*/*.png
-            .test-output/reading-hierarchy-*/*.png
             .test-output/lead-switch-*/**/*.png
             .test-output/lead-switch-*/**/failure.json
             .test-output/focus-motion-*/*.png
@@ -596,7 +570,6 @@ jobs:
           export AGENTRIX_TEST_BASH="$(brew --prefix bash)/bin/bash"
           "$AGENTRIX_TEST_BASH" --version
           npm test
-          AGENTRIX_TEST_BASH=/bin/bash node --test --test-name-pattern='^bash wrapper' tests/codex-scope-wrappers.test.cjs
 
       - name: Build the macOS app, DMG and zip
         id: build

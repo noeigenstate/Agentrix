@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   openProjectPage: page => ipcRenderer.invoke('updates:open-page', page),
   onUpdateState: callback => listen('updates:changed', callback),
   addProjects: () => ipcRenderer.invoke('workspace:add'),
+  takeLaunchProject: () => ipcRenderer.invoke('workspace:launch-project'),
   getRecentProjects:() => ipcRenderer.invoke('workspace:recent'),
   addRecentProject: folder => ipcRenderer.invoke('workspace:add-recent', folder),
   forgetRecentProject: folder => ipcRenderer.invoke('workspace:forget-recent', folder),
@@ -138,20 +139,13 @@ contextBridge.exposeInMainWorld('agentrix', {
   restartProject: id => ipcRenderer.invoke('terminal:restartProject', id),
   attachTerminal: id => ipcRenderer.invoke('terminal:attach', id),
   writeTerminal: (id, data) => ipcRenderer.send('terminal:write', id, data),
-  // Compatibility endpoint for retained cards; main always returns terminal-only and never writes keys.
-  writeApproval: (id, key, stamp, actionId) => ipcRenderer.invoke('terminal:approval', id, key, stamp, actionId),
-  answerTerminal: (id, data) => ipcRenderer.send('terminal:write', id, data, true),
-  leadFastSettings: (id, request) => ipcRenderer.invoke('terminal:leadFastSettings', id, request),
   resizeTerminal: (id, cols, rows) => ipcRenderer.send('terminal:resize', id, cols, rows),
   copy: text => ipcRenderer.invoke('clipboard:copy', text),
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
   terminalFocus: (id, focused) => ipcRenderer.send('terminal:focus', id, focused),
-  screenFacts: (id, facts) => ipcRenderer.send('terminal:screenFacts', id, facts),
   onState: callback => listen('workspace:changed', callback),
   onTerminalData: callback => listen('terminal:data', callback),
   onFocusProject: callback => listen('project:focus', callback),
-  notifyDecision: (projectId, title, kind) => ipcRenderer.invoke('decision:notify', projectId, title, kind),
-  onDecisionShow: callback => listen('decision:show', callback),
   onError: callback => listen('app:error', callback),
   acknowledgeRolePermissionsNotice: terminalId => ipcRenderer.send('app:role-permissions-notice-shown', terminalId),
   minimize: () => ipcRenderer.send('window:minimize'),
@@ -159,9 +153,6 @@ contextBridge.exposeInMainWorld('agentrix', {
   toggleFullScreen: () => ipcRenderer.send('window:fullscreen'),
   isFullScreen: () => ipcRenderer.invoke('window:is-fullscreen'),
   onFullScreen: callback => listen('window:fullscreen-changed', callback),
-  terminalActions: id => ipcRenderer.invoke('terminal:actions', id),
-  terminalConversation: id => ipcRenderer.invoke('terminal:conversation', id),
-  terminalConversationPage: (id, request) => ipcRenderer.invoke('terminal:conversationPage', id, request),
   callFile: (terminalId, callId, kind) => ipcRenderer.invoke('agents:callFile', terminalId, callId, kind)
     .then(result => result.ok ? result.value : { ok: false, code: 'refused' }),
   // One run's record, steps and progress for the member window; null when it is unknown or cannot be read now.
@@ -170,28 +161,12 @@ contextBridge.exposeInMainWorld('agentrix', {
   interveneAgent: (terminalId, callId, text) => ipcRenderer.invoke('agents:intervene', terminalId, callId, text),
   stopAgent: (terminalId, callId) => ipcRenderer.invoke('agents:stop', terminalId, callId),
   waitStuckRole: (projectId, runId) => ipcRenderer.invoke('agents:wait-stuck-role', projectId, runId),
-  // A dispatched worker's hidden terminal (worker-terminals): its keys reach it only while it waits for the owner.
-  attachWorkerTerminal: (terminalId, callId) => ipcRenderer.invoke('worker-terminal:attach', terminalId, callId),
-  onWorkerTerminalData: callback => listen('worker-terminal:data', callback),
-  onWorkerScreen: callback => {
-    const off = listen('worker-terminal:screen', callback);
-    ipcRenderer.send('worker-terminal:screen-ready');
-    return off;
-  },
-  workerScreenSnapshot: epoch => ipcRenderer.invoke('worker-terminal:screen-snapshot', epoch),
-  reportWorkerMenu: (epoch, seq, menu) => ipcRenderer.send('worker-terminal:menu', epoch, seq, menu),
-  workerTerminalKeys: (terminalId, callId, epoch, data) => ipcRenderer.send('worker-terminal:keys', terminalId, callId, epoch, data),
-  resizeWorkerTerminal: (terminalId, callId, epoch, cols, rows) => ipcRenderer.send('worker-terminal:resize', terminalId, callId, epoch, cols, rows),
-  detachWorkerTerminal: (terminalId, callId) => ipcRenderer.send('worker-terminal:detach', terminalId, callId),
-  terminalCommands: id => ipcRenderer.invoke('terminal:commands', id),
-  agentHistory: id => ipcRenderer.invoke('agent:history', id),
   agentImage: (file, projectId) => ipcRenderer.invoke('agent:image', file, projectId),
   saveImageAs: (file, projectId) => ipcRenderer.invoke('agent:saveImageAs', file, projectId),
   agentDocument: (id, file) => ipcRenderer.invoke('agent:document', id, file),
   saveImage: (id, bytes, type) => ipcRenderer.invoke('agent:saveImage', id, bytes, type),
   clipboardImage: id => ipcRenderer.invoke('agent:clipboardImage', id),
   fileCard: (id, file) => ipcRenderer.invoke('project:card', id, file),
-  agentLaunch: (id, agent, mode) => ipcRenderer.invoke('agent:launch', id, agent, mode),
   routingSeats: (projectId, terminalId) => ipcRenderer.invoke('routing:seats', projectId, terminalId).then(r => r.ok ? r.value : Promise.reject(new Error(r.error))),
   refreshRouting: (projectId, terminalId, reason = 'manual') => ipcRenderer.invoke('routing:refresh', projectId, terminalId, reason).then(r => r.ok ? r.value : Promise.reject(new Error(r.error))),
   saveRouting: (scope, projectId, config, base) =>
@@ -201,7 +176,6 @@ contextBridge.exposeInMainWorld('agentrix', {
     ipcRenderer.invoke('routing:resolve', projectId, action, digest)
       .then(r => r.ok ? r.value : Promise.reject(new Error(r.error))),
   onRouting: callback => listen('routing:changed', () => callback()),
-  onTerminalConversation: callback => listen('terminal:conversation', callback),
   close: () => ipcRenderer.send('window:close'),
   quit: () => ipcRenderer.invoke('app:quit'),
 });

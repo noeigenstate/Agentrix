@@ -12,7 +12,6 @@ const { createTerminalEnvironment } = require('../electron/terminal-env.cjs');
 const { READING_NOTE: NOTE } = require('../electron/features/agents/reading-note.cjs');
 const { ZSH, findShell, prepareZshStartup, zshEnvironment, terminalLocale, loginShellPath, mergePath } = require('../electron/zsh-terminal.cjs');
 const { codexEvent, claudeEvent } = require('../integration/agent-event.cjs');
-const { terminalHooks } = require('../electron/features/terminal-events/hook-channel.cjs');
 
 const integrationDir = path.resolve(__dirname, '../integration');
 const helper = path.join(integrationDir, 'agent-event.cjs');
@@ -60,30 +59,6 @@ test('the login shell PATH comes first and keeps the folders only the current PA
 test('a socket path too long for macOS moves to /tmp', () => {
   assert.equal(socketAddress('pg-1', '/var/folders/x/T'), '/var/folders/x/T/pg-1.sock');
   assert.equal(socketAddress('pg-1', '/' + 'a'.repeat(120)), '/tmp/pg-1.sock');
-});
-
-test('Codex notify and Claude hook payloads become the events notify.ps1 and claude-hook.ps1 send', () => {
-  assert.equal(codexEvent(JSON.stringify({ type: 'approval-requested' }), 'p', 'k'), null);
-  assert.deepEqual(codexEvent(JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread', 'turn-id': 'turn', 'last-assistant-message': 'x' }), 'p', 'k'),
-    { v: 1, projectId: 'p', sessionKey: 'k', type: 'turn-complete', eventId: 'thread:turn', threadId: 'thread', turnId: 'turn' });
-  assert.match(codexEvent(JSON.stringify({ type: 'agent-turn-complete' }), 'p', 'k').eventId, /^[0-9A-F]{64}$/);
-  assert.equal(claudeEvent(JSON.stringify({ prompt: 'x' }), 'p', 'k', 'start'), null, 'no session id');
-  assert.equal(claudeEvent(JSON.stringify({ session_id: 's' }), 'p', 'k', 'other'), null);
-  // SessionStart (a start, /resume, /clear) reports the conversation file Claude writes from now on.
-  const session = claudeEvent(JSON.stringify({ session_id: 's2', transcript_path: '/t/s2.jsonl', source: 'clear' }), 'p', 'k', 'session');
-  assert.equal(session.v, 1);
-  assert.deepEqual([session.state, session.sessionId, session.transcriptPath, session.prompt], ['session', 's2', '/t/s2.jsonl', null]);
-  const working = claudeEvent(JSON.stringify({ session_id: 's', transcript_path: '/t/s.jsonl', prompt: '长'.repeat(3000) }), 'p', 'k', 'start');
-  assert.equal(working.state, 'working'); assert.equal(working.prompt.length, 2000); assert.equal(working.transcriptPath, '/t/s.jsonl');
-  assert.match(working.eventId, /^s:\d+$/);
-  const complete = claudeEvent(JSON.stringify({ session_id: 's', prompt: 'ignored' }), 'p', 'k', 'stop');
-  assert.equal(complete.state, 'complete'); assert.equal(complete.prompt, null);
-  for (const notification_type of ['permission_prompt', 'elicitation_dialog']) {
-    const notice = claudeEvent(JSON.stringify({ session_id: 's', notification_type, message: '长'.repeat(400) }), 'p', 'k', 'notify');
-    assert.equal(notice.state, 'attention'); assert.equal(notice.message, '长'.repeat(300)); assert.equal(notice.prompt, null);
-  }
-  for (const notification_type of ['idle_prompt', 'auth_success', 'other', undefined]) assert.equal(claudeEvent(JSON.stringify({ session_id: 's', notification_type }), 'p', 'k', 'notify'), null);
-  assert.equal(claudeEvent(JSON.stringify({ session_id: 's', notification_type: 'permission_prompt', message: 42 }), 'p', 'k', 'notify').message, '42');
 });
 
 // macOS, and Linux where zsh is installed.

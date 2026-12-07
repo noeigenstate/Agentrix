@@ -28,7 +28,7 @@ function fixture(t, options = {}) {
   return { directory, runtime, fake, create, events, wait, send };
 }
 
-test('credits exhausted, a final rate limit and an account spend limit each stop the affected request before more input, show their reason, and follow API-then-terminal; API-only stops with the reason', { timeout: 20000 * timeoutScale }, async t => {
+test('credits exhausted, a final rate limit and an account spend limit each stop the affected request before more input and show their reason', { timeout: 20000 * timeoutScale }, async t => {
   for (const [error, text, code, reason] of [
     ['billing_error', 'Credit balance is too low', 'credits_required', 'credits_exhausted'],
     ['rate_limit', 'Too many requests', 'rate_limited', 'rate_limited'],
@@ -46,7 +46,6 @@ test('credits exhausted, a final rate limit and an account spend limit each stop
     assert.equal(f.runtime.apiState('p').status, reason === 'rate_limited' ? 'ready' : reason, 'a rate limit is the session’s own; credits and account limits are the project’s');
     assert.doesNotMatch(result.payload.message, /Credit balance|Too many requests|enforced_spend/);
     assert.equal(f.events.filter(event => event.type === 'error' && event.payload.code === code).length, 1);
-    assert.equal(session.fallbackInput().safe, true);
     await assert.rejects(session.send({ clientMessageId: 'later', text: 'must not reach CLI' }), { code: reason });
     assert.equal(f.fake.inputs.length, 1);
   }
@@ -119,22 +118,20 @@ test('startup provider codes select their safe message independently of provider
   }
 });
 
-test('each provider limit is told in one whole sentence chosen by its code, naming the move to the terminal when API, then terminal applies', { timeout: 20000 * timeoutScale }, async t => {
+test('each provider limit is told in one whole sentence chosen by its code', { timeout: 20000 * timeoutScale }, async t => {
   const words = {
-    credits_required: ['控制台余额不足，请到 Claude Console 的 Billing 充值。', '控制台余额不足，请到 Claude Console 的 Billing 充值。本轮结束后将转到 Claude Code 终端。'],
-    rate_limited: ['API 请求达到速率限制，请稍后重试。', 'API 请求达到速率限制，本轮结束后将转到 Claude Code 终端。'],
-    spend_limit: ['Claude 账号或组织的 API 用量已达上限，请检查控制台的用量限制。', 'Claude 账号或组织的 API 用量已达上限，请检查控制台的用量限制。本轮结束后将转到 Claude Code 终端。'],
+    credits_required: '控制台余额不足，请到 Claude Console 的 Billing 充值。',
+    rate_limited: 'API 请求达到速率限制，请稍后重试。',
+    spend_limit: 'Claude 账号或组织的 API 用量已达上限，请检查控制台的用量限制。',
   };
   for (const [error, code] of [['billing_error', 'credits_required'], ['rate_limit', 'rate_limited'], ['spend_limit', 'spend_limit']]) {
-    for (const moving of [false, true]) {
-      const f = fixture(t, { auto: false }), session = f.create('gui', { quotaFallback: () => moving }); await session.start();
-      const consumed = f.wait(event => event.type === 'routing.updated'), told = f.wait(event => event.type === 'error');
-      await session.send({ clientMessageId: 'refused', text: 'offline input' }); await consumed;
-      f.fake.emit({ type: 'assistant', error, user_message_uuid: 'refused', message: { model: '<synthetic>', content: [{ type: 'text', text: 'provider words' }] } });
-      f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'refused', is_error: true, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
-      const notice = await told;
-      assert.deepEqual([notice.payload.code, notice.payload.message], [code, words[code][moving ? 1 : 0]], `${code}, moving=${moving}`);
-    }
+    const f = fixture(t, { auto: false }), session = f.create('gui'); await session.start();
+    const consumed = f.wait(event => event.type === 'routing.updated'), told = f.wait(event => event.type === 'error');
+    await session.send({ clientMessageId: 'refused', text: 'offline input' }); await consumed;
+    f.fake.emit({ type: 'assistant', error, user_message_uuid: 'refused', message: { model: '<synthetic>', content: [{ type: 'text', text: 'provider words' }] } });
+    f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'refused', is_error: true, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+    const notice = await told;
+    assert.deepEqual([notice.payload.code, notice.payload.message], [code, words[code]], code);
   }
 });
 

@@ -19,7 +19,6 @@ import { failureText } from './AgentCalls';
 import { agentOfModel } from './routing-seats.ts';
 import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
-import { WorkerTerminal } from './WorkerTerminal';
 import {
   type MemberWindowRequest, type Missing, type TaskState, LOG_START, STATE_WORDS, atLogEnd, clockOf, countWords, isAwaitingRow, isLiveRow, isLiveState,
   isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
@@ -155,7 +154,7 @@ function RunBody({ row, runId, read, view, state, now, pinned, name, talk, proje
       {progress && steps.length > 0 && <Stages progress={progress} />}
       {progress && <p className="member-window-counts">{countWords(progress.counts, t).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}
     </div>
-    <Log row={row} runId={runId} read={read} view={view} state={state} missing={missing} name={name} time={time} talk={talk} projectId={projectId} />
+    <Log row={row} read={read} view={view} state={state} missing={missing} name={name} time={time} talk={talk} projectId={projectId} />
   </>;
 }
 
@@ -189,10 +188,9 @@ const MARKS: Record<ReturnType<typeof stepMark>, ReactNode> = {
   say: null, done: <i className="member-window-dot is-plain" />,
 };
 
-// The steps under their stretch titles with the roles' talk of this run among them by time, the worker's terminal when it waits for the owner, and the
-// "N 个新步骤" button while scrolled up.
-function Log({ row, runId, read, view, state, missing, name, time, talk, projectId }: {
-  row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; missing: Missing | null; name: string; time: string | null;
+// The steps under their stretch titles with the roles' talk of this run among them by time, and the "N 个新步骤" button while scrolled up.
+function Log({ row, read, view, state, missing, name, time, talk, projectId }: {
+  row: CallRow | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; missing: Missing | null; name: string; time: string | null;
   talk: readonly TalkMessage[]; projectId: string;
 }) {
   const steps = view?.steps ?? [], log = useRef<HTMLDivElement>(null), seen = useRef<number | null>(null);
@@ -232,7 +230,6 @@ function Log({ row, runId, read, view, state, missing, name, time, talk, project
           ? <StepRow key={line.step.id} step={line.step} open={open.has(line.step.id)} onToggle={() => toggle(line.step.id)} />
           : <li key={`talk:${line.talk.key}`} className="member-window-talk"><RoomTalkMessage message={line.talk} projectId={projectId} /></li>)}</ul>
       </section>)}
-      {row && runId && isAwaitingRow(row) && <Waiting row={row} name={name} />}
     </div>
     {follow.unread > 0 && <button type="button" className="button small member-window-jump" onClick={toEnd}><ArrowDown size={16} />{t('{count} 个新步骤', { count: follow.unread })}</button>}
   </div>;
@@ -247,15 +244,4 @@ function StepRow({ step, open, onToggle }: { step: RunStep; open: boolean; onTog
     {more ? <button type="button" className={className} aria-expanded={open} onClick={onToggle}>{face}</button> : <div className={className}>{face}</div>}
     {more && open && <div className="member-window-detail">{step.detail && <code>{step.detail}</code>}{step.items.length > 0 && <p>{step.items.join(' · ')}</p>}</div>}
   </li>;
-}
-
-// The question waits in the worker's own terminal: answered here, keys going to that terminal only.
-function Waiting({ row, name }: { row: CallRow; name: string }) {
-  const [error, setError] = useState<string | null>(null), [gone, setGone] = useState(false);
-  return <div className="member-window-wait">
-    <p><HourglassMedium size={16} aria-hidden="true" />{t('它在等你确认。点进下面它的终端回答。')}</p>
-    {gone ? <p className="member-window-quiet">{t('它的终端现在打不开。')}</p>
-      : <div className="member-window-term"><WorkerTerminal terminalId={row.terminalId} callId={row.item.id} name={name} onError={setError} onUnavailable={() => setGone(true)} /></div>}
-    {error && <p className="member-window-error" role="alert">{error}</p>}
-  </div>;
 }

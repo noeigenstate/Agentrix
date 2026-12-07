@@ -28,98 +28,6 @@ function terminalWriter(agent, activity = 'idle') {
   return { session, calls, write: data => write('terminal', data), answer: data => write('terminal', data, true) };
 }
 
-test('answers to a CLI signing in reach it as typed but are never a prompt', () => {
-  for (const agent of ['claude', 'codex']) {
-    const { session, calls, answer, write } = terminalWriter(agent);
-    for (const data of ['code-from-the-browser', '\r', 'sk-secret', '\r', '\x1b']) answer(data);
-    assert.deepEqual(calls.forwarded, ['code-from-the-browser', '\r', 'sk-secret', '\r', '\x1b']);
-    assert.deepEqual(calls.prompts, []); assert.deepEqual(calls.completion, []);
-    assert.equal(session.codexActivity, 'idle'); assert.equal(calls.polls, 0);
-    // What the reader types next is not run together with the answer.
-    write('hello\r'); assert.deepEqual(calls.prompts, [['hello', false]]);
-  }
-});
-
-test('local commands are classified by the submitted prefix, with history retaining prompt behavior', () => {
-  for (const text of ['/model', '/status', '/custom-prompt', '/', '!ls', '!']) assert.equal(isLocalCommand(text), true, text);
-  for (const text of ['', 'fix /model handling', 'explain !ls', '#remember this']) assert.equal(isLocalCommand(text), false, text);
-});
-
-test('only submissions in active agent sessions request faster transcript pickup', () => {
-  for (const agent of ['codex', 'claude']) {
-    const { session, calls, write } = terminalWriter(agent);
-    for (const data of ['\x1b[I', '\x1b[1;1R', '\r', '\x1b[200~hello\nworld\x1b[201~']) write(data);
-    assert.equal(calls.polls, 0, 'typing and bracketed paste do not submit');
-    write('\r'); assert.equal(calls.polls, 1);
-    write('/model\r'); assert.equal(calls.polls, 2, 'commands may update the transcript too');
-    session.cliActive = false;
-    write('echo hello\r'); assert.equal(calls.polls, 2);
-    session.promptQueue.reset();
-  }
-});
-
-test('local submissions never queue prompts or change activity and completion for either agent', () => {
-  for (const agent of ['claude', 'codex']) for (const activity of ['idle', 'working']) {
-    const { session, calls, write } = terminalWriter(agent, activity);
-    for (const data of ['/model\r', '/status\r!ls\r', '  /model\r', '/custom-prompt\r']) write(data);
-    assert.equal(session.codexActivity, activity);
-    assert.equal(session.activityInputAt, 0);
-    assert.deepEqual(calls.prompts, []);
-    assert.deepEqual(calls.completion, []);
-    assert.equal(calls.state, 0);
-    assert.deepEqual(calls.forwarded, ['/model\r', '/status\r!ls\r', '  /model\r', '/custom-prompt\r']);
-  }
-});
-
-test('mixed submissions queue each real prompt and mark working even when commands come first or last', () => {
-  for (const activity of ['idle', 'working']) {
-    const { session, calls, write } = terminalWriter('claude', activity);
-    const data = '/model\rfix the button\r!ls\radd tests\r/status\r';
-    write(data);
-    assert.deepEqual(calls.prompts, [['fix the button', activity === 'working'], ['add tests', activity === 'working']]);
-    assert.deepEqual(session.promptQueue.list().map(item => item.text), ['fix the button', 'add tests']);
-    assert.equal(session.codexActivity, 'working');
-    assert.equal(session.activityInputAt, 1234);
-    assert.deepEqual(calls.completion, ['project']);
-    assert.equal(calls.state, 1);
-    assert.deepEqual(calls.forwarded, [data]);
-    session.promptQueue.reset();
-  }
-});
-
-test('typed text arms completion on submission; a line of unknown text (a menu choice, a recalled line) does not', () => {
-  const typed = terminalWriter('codex');
-  typed.write('fix the button\r');
-  assert.deepEqual(typed.calls.prompts, [['fix the button', false]]);
-  assert.equal(typed.session.codexActivity, 'working');
-  assert.deepEqual(typed.calls.completion, ['project']);
-  assert.equal(typed.calls.state, 1);
-  typed.session.promptQueue.reset();
-  // Codex's update prompt answered with the arrows, a /model picker, a line recalled from history: the agent's own
-  // records tell whether a round started.
-  for (const data of ['\x1b[B\r', '\x1b[A\r', '/model\r\x1b[A\r']) {
-    const { session, calls, write } = terminalWriter('codex');
-    write(data);
-    assert.deepEqual(calls.prompts, []);
-    assert.equal(session.codexActivity, 'idle');
-    assert.deepEqual(calls.completion, []);
-    assert.deepEqual(calls.forwarded, [data]);
-  }
-});
-
-test('Escape interrupts only a working Claude turn without a pending question', () => {
-  for (const agent of ['claude', 'codex']) for (const activity of ['working', 'complete']) for (const waiting of [false, true]) {
-    const { session, calls, write } = terminalWriter(agent, activity);
-    session.claudeSessionId = 'current'; session.needsInput = waiting ? { message: 'Approve' } : null;
-    write('\x1b');
-    if (agent === 'claude' && activity === 'working' && !waiting) {
-      assert.deepEqual(calls.interrupted, { threadId: 'current', turnId: null, state: 'interrupted', updatedAt: 1234 });
-      assert.equal(session.codexActivity, 'interrupted');
-    } else assert.equal(calls.interrupted, undefined);
-    assert.deepEqual(calls.completion, []); assert.deepEqual(calls.forwarded, ['\x1b']);
-  }
-});
-
 test('terminal protocol responses do not dirty an empty shell prompt', () => {
   for (const response of [
     '', '\x1b[1;1R', '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[0n',
@@ -135,49 +43,10 @@ test('real typing, paste, Enter and mixed user input are still treated as input'
   }
 });
 
-test('late startup events cannot overwrite prompt-ready or newer Codex events', () => {
-  const session = {};
-  assert.equal(acceptShellEvent(session, { type: 'shell-prompt', sequence: 2 }), true);
-  assert.equal(acceptShellEvent(session, { type: 'shell-ready', sequence: 1 }), false);
-  assert.equal(acceptShellEvent(session, { type: 'shell-prompt', sequence: 2 }), false);
-  assert.equal(acceptShellEvent(session, { type: 'agent-started', sequence: 3 }), true);
-  assert.equal(acceptShellEvent(session, { type: 'shell-prompt', sequence: 2 }), false);
-  assert.equal(acceptShellEvent(session, { type: 'agent-exited', sequence: 4 }), true);
-  assert.equal(acceptShellEvent(session, { type: 'shell-prompt', sequence: 5 }), true);
-  assert.equal(acceptShellEvent(session, { type: 'shell-ready' }), false);
-  assert.equal(acceptShellEvent({}, { type: 'shell-ready', sequence: 1 }), true);
-});
-
 test('a native host takes no shell report, whatever its sequence', () => {
   const host = { nativeStructured: true };
   for (const type of ['shell-ready', 'shell-prompt', 'agent-started', 'agent-exited']) assert.equal(acceptShellEvent(host, { type, sequence: 5 }), false, type);
   assert.equal(host.lastShellEventSequence, undefined);
-});
-
-test('completion is rearmed by submitted input, not typing, empty Enter or terminal reports', () => {
-  const tracker = new SubmissionTracker();
-  for (const input of ['', '\r', '   \r', '\x1b[I', '\x1b[O', '\x1b[8;24;80t', '\x1b[?1;2c', '\x1b[1;1R', '\x1b]10;rgb:ffff/ffff/ffff\x07', '\x1b[<0;14;9M', '\x1b[Mabc', '\x1bOP', '\r']) assert.equal(tracker.write(input), false, JSON.stringify(input));
-  assert.equal(tracker.write('继续'), false);
-  assert.equal(tracker.write('\x1b[D\x1b[C'), false);
-  assert.equal(tracker.write('\r'), true);
-  assert.equal(tracker.write('\r'), false);
-  assert.equal(tracker.write('draft\x15\r'), false, 'cleared input does not submit work');
-  assert.equal(tracker.write('修改\x7f\x7f\r'), false);
-  assert.equal(tracker.write('cancel\x03\r'), false);
-});
-
-test('split multiline paste and editing newlines wait for an explicit submission', () => {
-  const tracker = new SubmissionTracker();
-  for (const character of '\x1b[200~第一行\r\n第二行\x1b[201~') assert.equal(tracker.write(character), false);
-  assert.equal(tracker.write('\n'), false, 'Ctrl+J inserts a newline');
-  assert.equal(tracker.write('\x1b\r'), false, 'Alt+Enter inserts a newline');
-  assert.equal(tracker.write('\x1b[13;2u'), false, 'modified Enter does not submit');
-  assert.equal(tracker.write('\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_'), false, 'native Windows Shift+Enter does not rearm completion');
-  assert.equal(tracker.write('\x1b[13u'), true);
-  assert.equal(tracker.write('\r'), false);
-  assert.equal(tracker.write('\x1b['), false);
-  assert.equal(tracker.write('A'), false, 'history selection alone is not a submission');
-  assert.equal(tracker.write('\r'), true, 'submitting a recalled prompt is new input');
 });
 
 test('Command Prompt prompt markers report the directory, even when split across output chunks', () => {
@@ -399,10 +268,3 @@ test('a command restored at a prompt waits for that prompt\'s question and answe
   gate.dispose();
 });
 
-test('a lone Escape (interrupt or close) does not swallow the first key of the next command', () => {
-  const tracker = new SubmissionTracker();
-  tracker.write('\x1b');
-  assert.equal(tracker.write('/daemon'), false);
-  assert.equal(tracker.write('\r'), true);
-  assert.deepEqual(tracker.sent, ['/daemon']);
-});

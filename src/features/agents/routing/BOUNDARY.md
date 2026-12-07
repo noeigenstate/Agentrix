@@ -26,7 +26,6 @@ The team chart marks a role Agentrix no longer ships as 已下线, with the role
 
 - `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/capabilities.mjs` (registered providers, model ownership and capabilities)
 - `src/shared/agent-events.ts`, `src/shared/agent-label.ts`, `src/shared/i18n.ts`, `src/shared/types.ts` and `src/shared/Select.tsx` (provider IDs and short names, words, types and the shared dropdown)
-- `src/features/cli-screens/index.ts` and `src/features/terminal/terminal-screen.ts` (the running CLI's screen)
 - `src/features/native-session/native-bridge.ts` (remote model catalog)
 - `electron/features/routing/seat-rules.mjs` (shared seat validation and model rules)
 - `electron/features/routing/role-rules.mjs` (shared role validation, locks and ID generation)

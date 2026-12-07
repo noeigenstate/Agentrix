@@ -267,38 +267,6 @@ test('restarting native Claude, Codex and Antigravity panes waits for old close 
   assert.equal(f.project.unread, 0, 'history replay never triggers unread breathing glow');
 });
 
-test('restarting a Claude terminal conversation waits for the old PTY to exit and resumes the same conversation id', async t => {
-  const f = createHarness(t);
-  const convId = '44444444-4444-4444-8444-444444444444';
-  const oldSession = f.host.startTerminal(f.project.id, false);
-  oldSession.cliActive = true;
-  oldSession.status = 'codex';
-  oldSession.agent = 'claude';
-  oldSession.claudeSessionId = convId;
-  oldSession.agentCwd = f.project.path;
-  f.startedTerminals.length = 0;
-
-  const pending = f.restart(f.project.id);
-  for (let i = 0; i < 10 && !oldSession.terminal.killed; i++) await Promise.resolve();
-  assert.equal(oldSession.terminal.killed, true, 'old PTY receives kill');
-  assert.equal(f.startedTerminals.length, 0, 'new terminal waits for old PTY exit');
-
-  oldSession.terminal.emitExit(0);
-  assert.equal(await pending, true);
-  assert.equal(f.startedTerminals.length, 1);
-  const next = f.startedTerminals[0];
-  assert.equal(next.agentStarting, true);
-  assert.equal(next.plan.agent, 'claude');
-  assert.equal(next.plan.threadId, convId);
-  assert.equal(next.plan.command, `claude --resume ${convId}\r`);
-
-  next.session.ready = true;
-  next.session.claudeAvailable = true;
-  f.host.launchAfterPrompt(f.project, next.session);
-  assert.deepEqual(next.terminal.writes, [`claude --resume ${convId}\r`]);
-  assert.equal(f.project.completionArmed, false, 'manual restart never arms completion');
-});
-
 test('restarting an owner plain terminal keeps it a plain terminal and never launches an agent', async t => {
   const f = createHarness(t);
   const ownerId = f.store.addTerminal(f.project.id, { ownerShell: true });
@@ -390,85 +358,6 @@ test('a pane whose resume times out at startup comes back without a session, wit
   f.store.setRestore(ids.agy, { threadId: '99999999-9999-4999-8999-999999999999' });
   await f.router.start(ids.agy, { agent: 'agy', resume: true });
   assert.equal(f.publicState().projects[0].terminals.find(item => item.id === ids.agy).error, null, 'a start that works clears the sentence');
-});
-
-test('failed terminal-mode agent restart (missing CLI at prompt) leaves no empty terminal and reports the startup error', async t => {
-  const f = createHarness(t);
-  const convId = '88888888-8888-4888-8888-888888888888';
-  const oldSession = f.host.startTerminal(f.project.id, false);
-  oldSession.cliActive = true;
-  oldSession.status = 'codex';
-  oldSession.agent = 'claude';
-  oldSession.claudeSessionId = convId;
-  oldSession.terminal.kill = () => oldSession.terminal.emitExit(0);
-  f.startedTerminals.length = 0;
-
-  assert.equal(await f.restart(f.project.id), true);
-  assert.equal(f.startedTerminals.length, 1);
-  const next = f.startedTerminals[0];
-  next.session.ready = true;
-  next.session.claudeAvailable = false;
-  f.host.launchAfterPrompt(f.project, next.session);
-
-  assert.equal(f.sessions.has(f.project.id), false, 'empty shell was disposed on restart failure');
-  assert.equal(next.terminal.killed, true);
-  const pane = f.publicState().projects[0].terminals[0];
-  assert.equal(pane.status, 'stopped');
-  assert.equal(pane.sessionId, null);
-  assert.equal(pane.error, '没有找到 Claude Code，请在设置 › 编码助手中安装。');
-});
-
-test('terminal-mode restart falls back after the exit timeout when the old PTY hangs', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const f = createHarness(t);
-  const convId = '99999999-9999-4999-8999-999999999999';
-  const oldSession = f.host.startTerminal(f.project.id, false);
-  oldSession.cliActive = true;
-  oldSession.status = 'codex';
-  oldSession.agent = 'claude';
-  oldSession.claudeSessionId = convId;
-  let forgetDone = false;
-  const origForget = f.router.forget.bind(f.router);
-  f.host.nativeSessions = { ...f.router, forget: async id => { await origForget(id); forgetDone = true; } };
-  f.startedTerminals.length = 0;
-
-  const pending = f.restart(f.project.id);
-  for (let i = 0; i < 20 && !forgetDone; i++) await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(oldSession.terminal.killed, true);
-  assert.equal(f.startedTerminals.length, 0, 'still waiting before timeout elapses');
-
-  t.mock.timers.tick(5000);
-  assert.equal(await pending, true);
-  assert.equal(f.startedTerminals.length, 1);
-  assert.equal(f.startedTerminals[0].plan.command, `claude --resume ${convId}\r`);
-});
-
-test('failed terminal-mode restart when the CLI drops straight back to the shell prompt cleans up the empty shell', async t => {
-  const f = createHarness(t);
-  const convId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-  const oldSession = f.host.startTerminal(f.project.id, false);
-  oldSession.cliActive = true;
-  oldSession.status = 'codex';
-  oldSession.agent = 'claude';
-  oldSession.claudeSessionId = convId;
-  oldSession.terminal.kill = () => oldSession.terminal.emitExit(0);
-  f.startedTerminals.length = 0;
-
-  assert.equal(await f.restart(f.project.id), true);
-  const next = f.startedTerminals[0];
-  next.session.ready = true;
-  next.session.claudeAvailable = true;
-  f.host.launchAfterPrompt(f.project, next.session);
-  assert.equal(f.sessions.has(f.project.id), true);
-
-  // Command exits immediately back to shell prompt without ever starting the CLI (no activitySince).
-  next.session.ready = true;
-  next.session.cliActive = false;
-  f.host.launchAfterPrompt(f.project, next.session);
-
-  assert.equal(f.sessions.has(f.project.id), false, 'empty shell is removed after failed CLI start');
-  assert.equal(f.publicState().projects[0].terminals[0].error, '没有启动成功。');
 });
 
 test('closing a pane while waiting for old native session shutdown does not resurrect it', async t => {

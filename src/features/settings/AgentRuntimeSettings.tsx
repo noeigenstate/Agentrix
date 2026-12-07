@@ -1,21 +1,18 @@
-// 运行方式: how Claude and Codex run — Claude on the Anthropic API key in the app's own view, falling back to the terminal when the API's
-// quota is used up; Codex always on app-server, with nothing to choose. The key is write-only here: it is sent to the main process, the field is
+// 运行方式: how Claude and Codex run — Claude through the Agent SDK in the app's own view, on the saved Anthropic API key or, without one,
+// Claude Code's own sign-in; Codex always on app-server, with nothing to choose. The key is write-only here: it is sent to the main process, the field is
 // emptied, and only "saved or not" ever comes back.
 import { useEffect, useRef, useState } from 'react';
-import { ArrowCounterClockwise, CheckCircle, CircleNotch, Key, PlugsConnected, Robot, Info, ShieldCheck, TreeStructure, WarningCircle, XCircle } from '@phosphor-icons/react';
+import { ArrowCounterClockwise, CheckCircle, CircleNotch, Key, PlugsConnected, Info, ShieldCheck, TreeStructure, WarningCircle, XCircle } from '@phosphor-icons/react';
 import { t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
 import type { Settings } from '../../shared/types';
 import { isCodexPermissions } from '../../shared/codex-permissions.ts';
 import { AGY_PERMISSIONS, isAgyPermissions, type AgyPermissions } from '../../shared/agy-permissions.ts';
-import { type ClaudePath, type ConnectionTest, type NativeSettings, type NativeUsage, nativeBridge } from '../native-session/native-bridge.ts';
+import { type ConnectionTest, type NativeSettings, type NativeUsage, nativeBridge } from '../native-session/native-bridge.ts';
 import { usageChanged, useUsageRevision } from '../native-session/native-store.ts';
 import { clockWords, connectionLines } from '../native-session/native-words';
 import './agent-runtime-settings.css';
 
-const CLAUDE_PATHS = (): { value: ClaudePath; label: string }[] => [
-  { value: 'api-then-terminal', label: t('API，额度用完转终端（默认）') }, { value: 'api-only', label: t('只用 API') }, { value: 'terminal-only', label: t('只用终端（订阅）') },
-];
 // What a new native Codex session may do. 'full' is the default, and what anything else (a missing key, an old file) means.
 export type CodexPermissions = Settings['codexPermissions'];
 const CODEX_PERMISSIONS = (): { value: CodexPermissions; label: string; hint: string }[] => [
@@ -73,7 +70,7 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
     setBusy(true); setError(null);
     const result = await action().catch(failure);
     setBusy(false);
-    // Any accepted change (the key, the path) makes an earlier test result stale.
+    // Any accepted change of the key makes an earlier test result stale.
     if (result.ok) { setTest(null); done(); usageChanged(); } else setError(result.error);
   };
   // Only the owner's click runs it, and the key never comes back in the answer.
@@ -83,7 +80,6 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
     setTesting(false);
     if (result.ok) setTest(result.value); else setTestError(result.error);
   };
-  const change = (patch: Partial<NativeSettings>) => run(() => bridge.setSettings(patch), () => setSettings(current => current && { ...current, ...patch }));
   // Whether a reset is used when the limit is reached is only read when it happens: saving it is not a change of path, so no test result goes stale and nothing is reconciled.
   const setAutoReset = async (codexAutoReset: boolean) => {
     setBusy(true); setError(null);
@@ -101,8 +97,8 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
 
   const permissionOptions = CODEX_PERMISSIONS(), permission = codexPermissionOf(codexPermissions);
   return <>
-    <p className="agents-intro">{t('Claude 默认通过 Anthropic API 在应用自己的界面里运行；API 额度用完时，按下面的选择改用订阅登录的终端，对话接着上一次继续。')}</p>
-    <p className="settings-note"><Info size={15} /><span>{t('修改运行方式、保存或清除 API key，都会同时应用到正在运行的会话：空闲的立刻切换，工作中的等本轮结束，有后台任务的先问你。')}</span></p>
+    <p className="agents-intro">{t('Claude 在应用自己的界面里运行：保存了 API key 就用这个 key 按量计费，没有保存时使用 Claude Code 自己的登录（Pro/Max 套餐）。')}</p>
+    <p className="settings-note"><Info size={15} /><span>{t('保存或清除 API key 会同时应用到正在运行的会话：空闲的立刻切换，工作中的等本轮结束，有后台任务的先问你。')}</span></p>
     {waiting !== null && waiting > 0 && <p className="settings-note" role="status"><Info size={15} /><span>{t('有 {count} 个会话在等待切换', { count: waiting })}</span></p>}
     <p className="settings-note"><Info size={15} /><span>{t('派发的工作者看不到你的 API 密钥。')}</span></p>
     <p className="settings-note"><Info size={15} /><span>{t('你自己的 API 会话里运行的命令能读到密钥；这些命令产生的花费不计入 API 花费估算。')}</span></p>
@@ -124,8 +120,6 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
       </li>)}</ul>
       <small className="runtime-test-time">{t('检测于 {time}', { time: clockWords(test.checkedAt) })}</small>
     </div>}
-    <label className="setting-row"><span><Robot size={19} /><span><b>{t('Claude 的运行方式')}</b><small>{t('API：应用里的原生模式，按量计费；订阅：Claude Code 终端')}</small></span></span>
-      <Select label={t('Claude 的运行方式')} className="runtime-select" value={settings?.claudePath ?? 'api-then-terminal'} disabled={!settings || busy} options={CLAUDE_PATHS()} onChange={value => void change({ claudePath: value as ClaudePath })} /></label>
     <label className="setting-row"><span><ShieldCheck size={19} /><span><b>{t('Codex 权限')}</b><small>{t('只影响之后新建的原生 Codex 会话；正在运行的用 /permissions 切换；派发的工作者不受影响。')}</small></span></span>
       <Select label={t('Codex 权限')} className="runtime-select" value={permission} disabled={!onCodexPermissions} options={permissionOptions.map(({ value, label, hint }) => ({ value, label, description: hint }))} onChange={value => onCodexPermissions?.(codexPermissionOf(value))} /></label>
     <label className="setting-row"><span><ShieldCheck size={19} /><span><b>{t('Antigravity 权限')}</b><small>{t('下次新建或续接 Antigravity 会话时生效。')}</small></span></span>

@@ -4,16 +4,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn, execFileSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { run, openDispatchMemory } = require('../integration/dispatch.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { workerRefusal } = require('../electron/features/cli-adapters/workers.cjs');
+const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 
 async function until(predicate) {
   for (let n = 0; n < 600; n++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
   throw new Error('Synthetic scope fixture timed out');
 }
+const opened = file => until(() => fs.existsSync(file));
 function boardEvent(t, kind) {
   const watch = fs.watch;
   t.mock.method(fs, 'watch', (directory, listener) => {
@@ -31,7 +33,7 @@ function boardEvent(t, kind) {
     return handle;
   });
 }
-function fixture(t, extraFiles = {}) {
+async function fixture(t, extraFiles = {}) {
   const lifetime = resources(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-scope-'))), main = path.join(root, 'main'), linked = path.join(root, 'linked');
   fs.mkdirSync(main); fs.writeFileSync(path.join(main, '.gitignore'), '.dispatch/\n');
@@ -47,46 +49,56 @@ function fixture(t, extraFiles = {}) {
   git(['init', '-q']); git(['add', '-A']); git(['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-qm', 'Synthetic fixture']);
   git(['worktree', 'add', '-qb', 'synthetic-linked', linked]);
   const workers = [];
+  // Main's Claude SDK broker stand-in: a run makes its edits once its write gate opens and ends once it is released.
+  const control = createDispatchControl({ resolveRun: ({ runId, projectId, cwd, allow, readOnly }) => ({ runId, projectId, agent: 'claude', cwd, allow, readOnly }) });
+  const { address } = await control.listen();
+  lifetime.defer('close control', () => control.close());
+  const bootstrap = path.join(root, 'bootstrap.json');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, projectId: 'p', sessionKey: 'synthetic-session', controlCapability: 'synthetic-capability' }));
+  control.onRequest('claude-sdk.run', async (_run, payload, stream) => {
+    const worker = workers.find(item => payload.prompt.includes(item.sessionId));
+    worker.prompt = payload.prompt;
+    const emit = event => stream.emit({ providerSessionId: worker.sessionId, turnId: 'synthetic-turn', ...event });
+    emit({ type: 'turn.started', payload: { origin: 'user' } });
+    await opened(worker.writeGate);
+    for (const [target, content] of worker.writes) { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, content); }
+    fs.writeFileSync(worker.written, 'done');
+    await opened(worker.release);
+    emit({ type: 'turn.completed', payload: { status: 'completed' } });
+    return { status: 'completed' };
+  });
   lifetime.defer('finish scope helpers', async () => {
     for (const worker of workers) { fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done'); }
     await Promise.allSettled(workers.map(worker => worker.result));
   });
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   function start(name, allow, writes, cwd = linked, flags = [], permission = 'acceptEdits') {
-    const base = path.join(root, randomUUID()), brief = base + '.md', configFile = base + '.json';
-    const config = { sessionId: randomUUID(), writes: writes.map(([file, text]) => [path.join(cwd, file), text]),
-      writeGate: base + '.write', written: base + '.written', release: base + '.release' };
-    fs.writeFileSync(brief, 'Synthetic task'); fs.writeFileSync(configFile, JSON.stringify(config));
+    const base = path.join(root, randomUUID()), brief = base + '.md';
+    const worker = { sessionId: randomUUID(), writes: writes.map(([file, text]) => [path.join(cwd, file), text]),
+      writeGate: base + '.write', written: base + '.written', release: base + '.release', prompt: '' };
+    // The session id in the brief tells the broker stand-in which worker a run is.
+    fs.writeFileSync(brief, 'Synthetic task ' + worker.sessionId);
     fs.mkdirSync(path.join(cwd, '.dispatch'), { recursive: true });
-    let stdout = '', stdin = '', startEvent, end;
+    let stdout = '', startEvent, end;
     const started = Promise.withResolvers();
     const allowArgs = (Array.isArray(allow) ? allow : [allow]).flatMap(glob => ['--allow', glob]);
     const result = run(['claude', '--role', 'exec', '--title', name, '--model', 'synthetic-model', '--effort', 'high', '--permission', permission,
       '--cwd', cwd, '--brief', brief, '--out', path.join(cwd, '.dispatch', name + '.md'), ...allowArgs, ...flags], {
-      env: { PATH: '', DISPATCH_SCOPE_FIXTURE: configFile, AGENTRIX_DATA_DIR: path.join(root, 'profile') }, stdout: { write: text => { stdout += text; } },
+      env: { PATH: '', AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_DATA_DIR: path.join(root, 'profile') }, stdout: { write: text => { stdout += text; } },
       onEvent(event) {
         if (event.type === 'dispatch.started') { startEvent = event; started.resolve(event); }
         if (event.type === 'dispatch.ended') end = event;
       },
-      resolveExecutable: () => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server-scope.cjs')] }),
-      launch: (file, args, options) => {
-        const child = lifetime.child(spawn(file, args, options));
-        const endStdin = child.stdin.end.bind(child.stdin);
-        child.stdin.end = (chunk, ...rest) => {
-          if (chunk) stdin += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-          return endStdin(chunk, ...rest);
-        };
-        return child;
-      },
+      launch: () => assert.fail('a Claude role must not launch a CLI'),
     });
-    const worker = { ...config, result, started: started.promise, startEvent: () => startEvent, end: () => end, stdout: () => stdout, brief: () => stdin };
+    Object.assign(worker, { result, started: started.promise, startEvent: () => startEvent, end: () => end, stdout: () => stdout, brief: () => worker.prompt });
     workers.push(worker); return worker;
   }
   return { root, main, linked, start };
 }
 
 test('the end result reports branch-only and commit-only changes without moving either ref back', { timeout: 15000 }, async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const git = (...args) => execFileSync('git', args, { cwd: f.linked, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
   const state = () => ({ branch: git('symbolic-ref', '--short', 'HEAD'), commit: git('rev-parse', 'HEAD') });
   for (const [name, change] of [['branch', () => git('switch', '-c', 'synthetic-new')],
@@ -106,7 +118,7 @@ test('the end result reports branch-only and commit-only changes without moving 
 });
 
 test('Git ref changes are reported even when HEAD stays in place', { timeout: 15000 }, async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const git = (...args) => execFileSync('git', args, { cwd: f.linked, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
   const commit = git('rev-parse', 'HEAD'), before = { branch: 'synthetic-linked', commit };
   git('update-ref', 'refs/heads/deleted', commit);
@@ -127,7 +139,7 @@ test('Git ref changes are reported even when HEAD stays in place', { timeout: 15
 });
 
 test('read-only scope checks retain peer and owner edits with unknown authorship', { timeout: 15000 }, async t => {
-  const f = fixture(t), readOnly = f.start('reader', 'b/**', [], f.linked, [], 'dontAsk');
+  const f = await fixture(t), readOnly = f.start('reader', 'b/**', [], f.linked, [], 'dontAsk');
   await readOnly.started;
   const writable = f.start('writer', 'a/**', [['a/base.txt', 'Writable role draft']]);
   await writable.started;
@@ -145,7 +157,7 @@ test('read-only scope checks retain peer and owner edits with unknown authorship
 
 for (const aliasPeer of [false, true]) test('N1: disjoint workers sharing a linked worktree preserve each other even after the peer finishes'
   + (aliasPeer ? ' (Windows short-path canonicalization)' : ''), { timeout: 20000 }, async t => {
-  const f = fixture(t), x = f.start('x', 'a/**', [['a/base.txt', 'worker X edit'], ['a/new.txt', 'worker X new']]);
+  const f = await fixture(t), x = f.start('x', 'a/**', [['a/base.txt', 'worker X edit'], ['a/new.txt', 'worker X new']]);
   await until(() => x.stdout().includes('[dispatch] started'));
   let cwd = f.linked;
   if (aliasPeer) {
@@ -176,7 +188,7 @@ for (const aliasPeer of [false, true]) test('N1: disjoint workers sharing a link
 });
 
 test('overlapping workers keep in-scope skill edits and preserve peer changes', { timeout: 20000 }, async t => {
-  const f = fixture(t), x = f.start('x', 'a/**', [['a/base.txt', 'peer edit'], ['a/new.txt', 'peer new file']]);
+  const f = await fixture(t), x = f.start('x', 'a/**', [['a/base.txt', 'peer edit'], ['a/new.txt', 'peer new file']]);
   await until(() => x.stdout().includes('[dispatch] started'));
   const y = f.start('skill-worker', 'skills/**', [['skills/sample/SKILL.md', 'In-scope worker edit.']]);
   await until(() => y.stdout().includes('[dispatch] started'));
@@ -192,7 +204,7 @@ test('overlapping workers keep in-scope skill edits and preserve peer changes', 
 });
 
 for (const main of [false, true]) test(`N1: exclusive scope violations are quarantined only in a linked worktree (main=${main})`, { timeout: 15000 }, async t => {
-  const f = fixture(t), cwd = main ? f.main : f.linked;
+  const f = await fixture(t), cwd = main ? f.main : f.linked;
   if (!main) boardEvent(t, 'self'); // macOS also reports an event for the watched directory's own inode.
   const worker = f.start('exclusive', 'a/**',
     [['b/base.txt', 'worker violation'], ['b/new.txt', 'new worker violation'], ['skills/sample/SKILL.md', 'outside scope']], cwd);
@@ -220,7 +232,7 @@ for (const main of [false, true]) test(`N1: exclusive scope violations are quara
 });
 
 for (const kind of ['unknown', 'nameless', 'replaced']) test(`N1: ${kind} board evidence still prevents restoration`, async t => {
-  const f = fixture(t); boardEvent(t, kind);
+  const f = await fixture(t); boardEvent(t, kind);
   const worker = f.start('uncertain-event', 'a/**', [['b/base.txt', 'unattributed edit']]);
   fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
   assert.equal(await worker.result, 0);
@@ -230,7 +242,7 @@ for (const kind of ['unknown', 'nameless', 'replaced']) test(`N1: ${kind} board 
 });
 
 test('L4: an owner edit in an exclusive worktree is preserved before restoring the dirty start snapshot', async t => {
-  const f = fixture(t), file = path.join(f.linked, 'b/base.txt');
+  const f = await fixture(t), file = path.join(f.linked, 'b/base.txt');
   fs.writeFileSync(file, 'Owner draft before dispatch.');
   const worker = f.start('owner-edit', 'a/base.txt', [['b/base.txt', 'Worker violation.']], f.linked, ['--small']);
   fs.writeFileSync(worker.writeGate, 'go'); await until(() => fs.existsSync(worker.written));
@@ -243,7 +255,7 @@ test('L4: an owner edit in an exclusive worktree is preserved before restoring t
 });
 
 test('L4: backup failure leaves the current bytes live instead of overwriting them', async t => {
-  const f = fixture(t), file = path.join(f.linked, 'b/base.txt');
+  const f = await fixture(t), file = path.join(f.linked, 'b/base.txt');
   const worker = f.start('backup-failure', 'a/**', [['b/base.txt', 'Current owner bytes.']]);
   fs.writeFileSync(worker.writeGate, 'go'); await until(() => fs.existsSync(worker.written));
   // Use an actual filesystem collision: Windows may give one file both an 8.3 and a long
@@ -260,7 +272,7 @@ test('L4: backup failure leaves the current bytes live instead of overwriting th
 });
 
 test('N1: unavailable board history makes a linked worktree report-only', { timeout: 15000 }, async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   t.mock.method(fs, 'watch', () => { throw new Error('Synthetic watcher unavailable'); });
   const worker = f.start('uncertain', 'a/**', [['b/base.txt', 'uncertain author edit'], ['b/new.txt', 'uncertain author new']]);
   fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
@@ -281,7 +293,7 @@ const autoTestRepoFiles = {
 };
 
 test('auto-allowed direct tests pass runtime and post-run scope checks without widening BOUNDARY.md', { timeout: 20000 }, async t => {
-  const f = fixture(t, autoTestRepoFiles);
+  const f = await fixture(t, autoTestRepoFiles);
   const updatedTest = "const css = readCss('src/features/sample/widget.css'); // updated\n";
   const worker = f.start('auto-direct', 'src/features/sample/widget.css', [
     ['src/features/sample/widget.css', '.sample-widget { color: var(--info); }\n'],
@@ -323,7 +335,7 @@ test('auto-allowed direct tests pass runtime and post-run scope checks without w
 });
 
 test('--no-auto-tests disables automatic direct test expansion for runtime and post-run checks', { timeout: 20000 }, async t => {
-  const f = fixture(t, autoTestRepoFiles);
+  const f = await fixture(t, autoTestRepoFiles);
   const worker = f.start('no-auto', 'src/features/sample/widget.css', [
     ['tests/widget.test.cjs', 'unauthorized edit\n'],
   ], f.linked, ['--no-auto-tests']);
@@ -346,7 +358,7 @@ test('--no-auto-tests disables automatic direct test expansion for runtime and p
 });
 
 test('auto-allowed tests exclude tests owned by a running peer and report broad_scope skips', { timeout: 20000 }, async t => {
-  const f = fixture(t, autoTestRepoFiles);
+  const f = await fixture(t, autoTestRepoFiles);
   const peer = f.start('peer-test-owner', 'tests/widget.test.cjs', []);
   await peer.started;
   const worker = f.start('css-editor', 'src/features/sample/widget.css', []);

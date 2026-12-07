@@ -1,7 +1,6 @@
-const { registerAgentLaunch } = require('../electron/app/application-ipc.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), vm = require('node:vm');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { createSettings, validSettings } = require('../electron/features/native-session/settings.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
@@ -13,16 +12,16 @@ test('legacy codexView is ignored without rewriting preferences; later saves omi
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const old = JSON.stringify({ claudePath: 'api-only', codexView: 'terminal' }); fs.writeFileSync(file, old);
   const settings = createSettings(file);
-  assert.deepEqual(settings.get(), { claudePath: 'api-only', codexAutoReset: false });
+  assert.deepEqual(settings.get(), { codexAutoReset: false });
   assert.equal(fs.readFileSync(file, 'utf8'), old); assert.equal(fs.readdirSync(directory).length, 1, 'legacy preferences are not corrupt');
   assert.equal(validSettings({ codexView: 'terminal' }, true), false);
-  settings.set({ claudePath: 'api-only' }); assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file)), 'codexView'), false);
+  settings.set({ codexAutoReset: false }); assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file)), 'codexView'), false);
   const retiredOnly = JSON.stringify({ codexView: 'terminal' }); fs.writeFileSync(file, retiredOnly);
-  assert.deepEqual(createSettings(file).get(), { claudePath: 'api-then-terminal', codexAutoReset: false });
+  assert.deepEqual(createSettings(file).get(), { codexAutoReset: false });
   assert.equal(fs.readFileSync(file, 'utf8'), retiredOnly); assert.equal(fs.readdirSync(directory).length, 1);
 });
 
-test('startup restores a legacy local and SSH Codex using its thread while normal shells stay terminals', async () => {
+test('startup restores a saved local and SSH conversation natively using its thread while normal shells stay terminals', async () => {
   for (const kind of ['local', 'ssh']) for (const agent of ['codex', 'claude']) for (const active of [true, false]) {
     const calls = [], saved = { agent, codex: active, threadId: 'same-thread', cwd: '/synthetic/subfolder' };
     const context = { adapterOf, legacyRestoreAgent, fs: { statSync: () => ({ isDirectory: () => true }) },
@@ -30,39 +29,16 @@ test('startup restores a legacy local and SSH Codex using its thread while norma
       restorePlans: new Map([['t', {}]]), startupErrors: new Map(), broadcast() {}, startTerminal: id => calls.push(['terminal', id]),
       nativeSessions: { start: async (id, options) => calls.push(['app-server', id, options]) } };
     await createTerminalLifecycle(context).restoreTerminal('t');
-    if (agent === 'codex' && active) {
-      assert.equal(calls[0][0], 'app-server'); assert.equal(calls[0][2].resume, true); assert.equal(context.restorePlans.size, 0);
+    if (active) {
+      assert.equal(calls[0][0], 'app-server'); assert.equal(calls[0][2].agent, agent); assert.equal(calls[0][2].resume, true); assert.equal(context.restorePlans.size, 0);
     } else assert.equal(calls[0][0], 'terminal');
   }
   let shell = false;
   const context = { adapterOf, legacyRestoreAgent,
     store: { findTerminal: () => ({ project: { kind: 'local' }, record: { restore: { agent: 'claude', nativeTransport: 'claude-sdk' } } }) },
-    nativeSessions: null, startTerminal: () => { shell = true; }, restorePlans: new Map() };
-  createTerminalLifecycle(context).restoreTerminal('claude'); assert.equal(shell, true, 'an unavailable native composition keeps Claude terminal recovery');
-});
-
-test('the launcher sends every local and SSH Codex mode to app-server', async () => {
-  const handlers = new Map(), calls = [], saved = {};
-  let kind = 'local';
-  const context = { adapterOf: require('../electron/features/cli-adapters/registry.cjs').adapterOf, handle: (name, value) => handlers.set(name, value), findProject: () => ({ kind }), launchPlans: new Map(), restorePlans: new Map(),
-    nativeSessions: { start: async (id, options) => calls.push([id, options]), history: async () => ({ codex: { id: 'same-thread' } }) }, folderOf: () => '/synthetic', folderHistory: async () => ({ codex: { id: 'same-thread' } }),
-    store: { findTerminal: () => ({ record: { restore: saved } }), setRestore: (_id, value) => Object.assign(saved, value) }, broadcast() {}, startTerminal: () => assert.fail('no local Codex TUI') };
-  registerAgentLaunch(context, context.handle);
-  for (const mode of ['new', 'continue']) await handlers.get('agent:launch')('t', 'codex', mode);
-  assert.equal(calls.length, 2); assert.equal(calls[1][1].resume, true);
-  // Folder lookup and same-thread persistence belong to router.start (r13-history.test.cjs).
-  await assert.rejects(handlers.get('agent:launch')('t', 'codex', 'native'), /Unsupported agent session mode/);
-  kind = 'ssh'; await handlers.get('agent:launch')('t', 'codex', 'new');
-  assert.equal(calls.at(-1)[1].agent, 'codex');
-  delete saved.threadId; context.folderHistory = () => assert.fail('SSH must not read local history');
-  await handlers.get('agent:launch')('t', 'codex', 'continue');
-  assert.equal(calls.at(-1)[1].resume, true);
-  // Claude Code of an SSH project starts in its remote terminal and continues by its own record, never this computer's.
-  const started = []; context.startTerminal = (id, agent) => started.push([id, agent]);
-  await handlers.get('agent:launch')('t', 'claude', 'continue');
-  assert.deepEqual(started, [['t', true]]);
-  assert.deepEqual({ ...context.launchPlans.get('t') }, { agent: 'claude', command: 'claude --continue\r', threadId: null });
-  assert.equal(calls.length, 4, 'no native session starts for Claude Code on another computer');
+    nativeSessions: null, startTerminal: () => { shell = true; }, restorePlans: new Map(), t: text => text };
+  assert.throws(() => createTerminalLifecycle(context).restoreTerminal('claude'), /原生会话暂不可用|Agent SDK/);
+  assert.equal(shell, false, 'Claude has no terminal to fall back to');
 });
 
 for (const [code, words] of [['codex_cli_required', '未找到 Codex'], ['unsupported_codex_version', '版本过低'], ['rpc_timeout', '连接失败']]) {

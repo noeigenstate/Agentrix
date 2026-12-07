@@ -13,30 +13,6 @@ function folder(t) {
   return root;
 }
 
-test('local Claude transcript tracking follows a junction and refuses a link out of that config root', t => {
-  const { createClaudeActivity } = require('../electron/features/terminal-events/claude-activity.cjs');
-  const root = folder(t), config = path.join(root, 'config'), alias = path.join(root, 'alias'), outside = path.join(root, 'outside');
-  for (const name of [config, outside]) fs.mkdirSync(name);
-  fs.symlinkSync(config, alias, 'junction');
-  fs.symlinkSync(outside, path.join(config, 'escape'), 'junction');
-  const filename = path.join(config, 'session.jsonl');
-  fs.writeFileSync(filename, '');
-  fs.writeFileSync(path.join(outside, 'another.jsonl'), '');
-  const reading = [];
-  const activity = createClaudeActivity({ claudeConfigDir: () => alias, prepareReading: (...args) => reading.push(args.at(-1)),
-    callsOf: () => ({ setFolder() {}, bindBackground() {}, stopSubagents() {} }), TranscriptTail: class { constructor(file) { this.filename = file; } },
-    monitorActivity: () => ({ stop() {} }) });
-  const terminal = { terminalId: 't' };
-  activity.followClaude({ kind: 'local' }, terminal, { sessionId: 'session', transcriptPath: filename });
-  activity.followClaude({ kind: 'local' }, terminal, { sessionId: 'another', transcriptPath: path.join(config, 'escape', 'another.jsonl') });
-  assert.deepEqual(reading, [filename]);
-  assert.equal(terminal.claudeTranscript.filename, filename);
-  const early = path.join(config, 'future', 'early.jsonl');
-  activity.followClaude({ kind: 'local' }, terminal, { sessionId: 'early', transcriptPath: path.join(alias, 'future', 'early.jsonl') });
-  assert.deepEqual(reading, [filename, early]);
-  assert.equal(terminal.claudeTranscript.filename, early);
-});
-
 test('native input text is removed on final receipts and the pending queue is bounded', () => {
   const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
   const { PromptQueue } = require('../electron/prompt-queue.cjs');
@@ -90,40 +66,6 @@ test('SSH sends connected routing writes in order and an old acknowledgment cann
   await old;
   assert.deepEqual(changes, [false, true]);
   assert.deepEqual(remote.appliedRouting.roles, ['two']);
-});
-
-test('a mode-switch note and room summary survive a response that closes before its write finishes', async t => {
-  const { createHookServer } = require('../electron/features/terminal-events/hook-server.cjs');
-  const { createHookIngest } = require('../electron/features/terminal-events/hook-ingest.cjs');
-  let mode = 'Selected a different mode', pending = ['First role message'], requestHandler;
-  const ingest = createHookIngest({ keyOf: id => id === 't' ? 'key' : null, deliver() {},
-    noteOf() {
-      const claimed = pending.splice(0), previousMode = mode;
-      mode = null;
-      if (!claimed.length) return previousMode;
-      return { mode: previousMode, text: claimed.join('\n'), restore() { pending.unshift(...claimed); } };
-    } });
-  const socket = new EventEmitter();
-  Object.assign(socket, { listen(_port, _host, ready) { ready(); }, address: () => ({ port: 1 }), close: done => done(), closeAllConnections() {} });
-  const server = await createHookServer(ingest, { createServer: handler => { requestHandler = handler; return socket; } });
-  t.after(() => server.close());
-  const submit = () => {
-    const request = Object.assign(new EventEmitter(), { method: 'POST', url: '/h/t/UserPromptSubmit', headers: { 'x-agentrix-key': 'key' } });
-    const response = Object.assign(new EventEmitter(), { writeHead() {}, end(body) { this.result = JSON.parse(body); } });
-    requestHandler(request, response);
-    request.emit('end');
-    return response;
-  };
-  const first = submit();
-  assert.equal(first.result.hookSpecificOutput.additionalContext, 'Selected a different mode\n\nFirst role message');
-  assert.deepEqual(submit().result, {});
-  pending.push('Second role message');
-  first.emit('close');
-  const retry = submit();
-  assert.equal(retry.result.hookSpecificOutput.additionalContext, 'Selected a different mode\n\nFirst role message\nSecond role message');
-  retry.emit('finish');
-  retry.emit('close');
-  assert.deepEqual(submit().result, {});
 });
 
 test('lab preserves readable experiments when another experiment cannot be read', async t => {
@@ -201,32 +143,6 @@ test('concurrent Claude and Codex lookups with different PATHs each return the c
     const executable = result => result.file ?? result.terminal?.file;
     assert.deepEqual([executable(a), executable(b)], binaries);
   }
-});
-
-test('Windows hook routing includes relocated managed settings written with a UTF-8 BOM', () => {
-  const { terminalHooks } = require('../electron/features/claude-runtime/hooks.cjs');
-  const settings = 'D:\\Applications\\ClaudeCode\\managed-settings.json', searched = [];
-  const hooks = terminalHooks({ port: 4000, terminalId: 't', sessionKey: 'key', eventServer: { address: 'fixture' },
-    env: { ProgramFiles: 'D:\\Applications' }, cwd: 'D:\\project', shell: { posix: true, node: '/node', helper: '/hooks' }, platform: 'win32',
-    home: 'D:\\home', read(file) { searched.push(file); return file === settings ? '\uFEFF{"env":{"HTTPS_PROXY":"http://proxy.invalid"}}' : '{}'; } });
-  assert.ok(searched.includes(settings));
-  assert.equal(hooks.channel, 'command-async');
-  assert.deepEqual(hooks.channelReason.params, { variable: 'HTTPS_PROXY', source: 'managed' });
-});
-
-test('the generated Windows hook opens a script with literal dollar signs and backticks', { skip: process.platform !== 'win32' }, t => {
-  const { terminalHooks } = require('../electron/features/claude-runtime/hooks.cjs');
-  const { execFileSync } = require('node:child_process');
-  const root = folder(t), script = path.join(root, "Hook's $` path.ps1");
-  const powershellPath = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  fs.writeFileSync(script, 'param($PipeName, $ProjectId, $SessionKey, $Kind)\n[Console]::Write($Kind)');
-  const settings = terminalHooks({ terminalId: 't', sessionKey: 'key', eventServer: { name: 'fixture' }, env: {}, cwd: root,
-    shell: { posix: false, powershellPath, script }, home: root, read: () => '{}' }).settings.fallback;
-  const [hook] = JSON.parse(settings).hooks.SessionStart[0].hooks;
-  assert.equal(hook.shell, 'powershell');
-  const output = execFileSync(powershellPath, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(hook.command, 'utf16le').toString('base64')],
-    { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
-  assert.equal(output.trim(), 'session');
 });
 
 test('a Windows PowerShell PATH shim is probed with a process-local execution policy', async t => {

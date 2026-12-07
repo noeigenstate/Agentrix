@@ -7,8 +7,7 @@ export type { NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeS
 
 export type NativeAgent = AgentProvider;
 type SessionApi = Window['agentrix']['nativeSession'];
-export type ClaudePath = 'api-then-terminal' | 'api-only' | 'terminal-only';
-export type NativeSettings = { claudePath: ClaudePath; codexAutoReset: boolean };
+export type NativeSettings = { codexAutoReset: boolean };
 
 // One quota window (Codex's 5 hours or week, an API rate limit); a value the provider did not give is null, never 0.
 export type LimitWindow = { usedPercent: number | null; windowDurationMins: number | null; resetsAtMs: number | null };
@@ -22,8 +21,8 @@ export type LimitsPayload = {
 // What an agent is connected through right now (contract addendum 2): the API key, the subscription login, nothing running, or not known.
 export type ConnectionKind = 'api' | 'subscription' | 'none' | 'unknown';
 export type AgentConnection = { kind: ConnectionKind; source: string | null; observedAt: number | null; active?: boolean };
-export type NextPath = { path: 'api' | 'native' | 'terminal' | null; reason: string | null };
-export type AgentPathState = { path: 'api' | 'native' | 'terminal' | null; reason: string | null; next: NextPath; limits: LimitsPayload | null; connection?: AgentConnection | null };
+export type NextPath = { path: 'api' | 'native' | null; reason: string | null };
+export type AgentPathState = { path: 'api' | 'native' | null; reason: string | null; next: NextPath; limits: LimitsPayload | null; connection?: AgentConnection | null };
 
 // The answer to the owner's click on 测试连接 (contract addendum 2); it never carries the key.
 export type KeyCheck = ConnectionTest['key']['status'];

@@ -1,13 +1,10 @@
 """Agentrix's Linux worker: every terminal opened on the host, each a channel of it, over one SSH connection."""
 import base64
-import calendar
 import concurrent.futures
 import errno
-import glob
 import hashlib
 import hmac
 import json
-import math
 import os
 import re
 import shlex
@@ -21,10 +18,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
-from datetime import datetime
-from email.utils import parsedate_tz, mktime_tz
 from contextlib import contextmanager
 
 PAGE_BYTES = 256 * 1024
@@ -48,9 +41,6 @@ REFERENCE_STATE_LOCK = threading.Lock()
 REFERENCE_LEASE_SECONDS = 10 * 60
 REFERENCE_RETENTION_SECONDS = 30 * 24 * 60 * 60
 LAUNCH_NOTE_FILE = "launch-note.txt"
-FAST_SETTINGS_LOCK = threading.Lock()
-FAST_SETTINGS_PENDING = {}
-FAST_SETTINGS_ERROR = "Could not read or restore the Claude Code fast mode default."
 IMAGE_TYPES = {".png": "image/png", ".apng": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jpe": "image/jpeg", ".jfif": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".avif": "image/avif", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 # The form of a picture Codex generated, as electron/generated-image-path.cjs gives it.
 GENERATED_IMAGE = re.compile(r"/generated_images/[^/]+/[^/]+\.(?:png|jpe?g|webp)$", re.I)
@@ -60,24 +50,6 @@ GENERATED_BYTES = 16 * 1024 * 1024
 COPY_ERRORS = {errno.EACCES: "没有写入项目文件夹的权限。", errno.EPERM: "没有写入项目文件夹的权限。", errno.EROFS: "项目所在的磁盘是只读的。", errno.ENOSPC: "磁盘空间不足。"}
 VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg", ".ogg": "video/ogg", ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"}
 
-# Presence of a route override is enough to reject the official-account query. Values never leave the CLI host.
-CLAUDE_ROUTE_ENV = frozenset("""ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS ANTHROPIC_UNIX_SOCKET
-ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_FOUNDRY_AUTH_TOKEN ANTHROPIC_AWS_API_KEY CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
-CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_GATEWAY
-CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR CLAUDE_CODE_SESSION_ACCESS_TOKEN
-CLAUDE_CODE_SESSIONS_OAUTH_TOKEN CCR_OAUTH_TOKEN_FILE CLAUDE_CODE_PROFILE ANTHROPIC_PROFILE CLAUDE_CODE_CUSTOM_OAUTH_URL CLAUDE_CODE_OAUTH_CLIENT_ID""".split())
-
-def finite_number(value):
-    return type(value) in (int, float) and math.isfinite(value)
-
-def read_account_json(filename):
-    try:
-        with open(filename, "rb") as source: data = source.read(1024 * 1024 + 1)
-    except FileNotFoundError: return None
-    if len(data) > 1024 * 1024: raise ValueError("account-size")
-    value = json.loads(data)
-    if not isinstance(value, dict): raise ValueError("account-shape")
-    return value
 
 def write_guide_reference(filename, data):
     """Keep a path already named in a conversation bound to the same guide text."""
@@ -132,97 +104,6 @@ def prune_guide_state(state_dir, now=None):
                 if has_active_lease(entry.path, now): continue
                 shutil.rmtree(entry.path, onerror=remove_readonly)
             except OSError: pass
-
-def official_claude_route(route, cwd):
-    if not isinstance(route, dict) or route.get("overridden") is not False: return False
-    folders = [route.get("home"), route.get("configDir"), route.get("secureDir")]
-    if not all(value is None or isinstance(value, str) and os.path.isabs(value) and len(value) <= 4096 and "\0" not in value for value in folders): return False
-    if not route.get("home"): return False
-    config = route.get("configDir") or os.path.join(route["home"], ".claude")
-    files = [os.path.join(config, "settings.json")]
-    if cwd: files.extend(os.path.join(cwd, ".claude", name) for name in ("settings.json", "settings.local.json"))
-    for filename in files:
-        settings = read_account_json(filename)
-        if settings is None: continue
-        env = settings.get("env") or {}
-        if not isinstance(env, dict) or any(str(key).upper() in CLAUDE_ROUTE_ENV for key in env): return False
-        if any(settings.get(key) is not None for key in ("apiKeyHelper", "inferenceCredentialHelper")): return False
-        if settings.get("forceLoginMethod") not in (None, "claudeai"): return False
-    return True
-
-class NoAccountRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs): return None
-
-def account_retry_after(value, now):
-    try:
-        if not isinstance(value, str): return 0
-        value = value.strip()
-        if re.fullmatch(r"\d+(?:\.\d+)?", value): delay = float(value) * 1000
-        else:
-            date = parsedate_tz(value)
-            delay = mktime_tz(date) * 1000 - now if date else 0
-        return min(900000, max(0, delay)) if math.isfinite(delay) else 0
-    except Exception: return 0
-
-def query_claude_account(route, now, open_url=None):
-    """One GET with a freshly read credential. Only numeric limits and fixed status words escape, even on errors."""
-    try:
-        folder = route.get("secureDir") or route.get("configDir") or os.path.join(route["home"], ".claude")
-        stored = read_account_json(os.path.join(folder, ".credentials.json"))
-        oauth = stored.get("claudeAiOauth") if stored else None
-        if not isinstance(oauth, dict): return {"state": "skipped", "reason": "credentials"}
-        token = oauth.get("accessToken")
-        if not isinstance(token, str) or not token.strip() or "\r" in token or "\n" in token: return {"state": "skipped", "reason": "credentials"}
-        scopes = oauth.get("scopes")
-        if not isinstance(scopes, list) or not all(scope in scopes for scope in ("user:inference", "user:profile")): return {"state": "skipped", "reason": "scope"}
-        if not finite_number(oauth.get("expiresAt")) or oauth["expiresAt"] <= now: return {"state": "skipped", "reason": "expired"}
-        request = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
-            "Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-cli/2.1.312 (external, cli)",
-            "Content-Type": "application/json", "Accept": "application/json, text/plain, */*"}, method="GET")
-        opener = open_url or urllib.request.build_opener(NoAccountRedirect()).open
-        with opener(request, timeout=5) as response:
-            data = response.read(1024 * 1024 + 1)
-        if len(data) > 1024 * 1024: return {"state": "error", "reason": "response"}
-        body, limits = json.loads(data), []
-        if not isinstance(body, dict): return {"state": "error", "reason": "response"}
-        for key, minutes in (("five_hour", 300), ("seven_day", 10080)):
-            value = body.get(key)
-            if not isinstance(value, dict) or not finite_number(value.get("utilization")) or value["utilization"] < 0: continue
-            reset = record_time(value.get("resets_at")) if isinstance(value.get("resets_at"), str) else 0
-            limits.append({"minutes": minutes, "percent": value["utilization"], "resetsAt": reset or None})
-        return {"state": "ready", "account": {"limits": limits, "at": now, "source": "Claude"}} if limits else {"state": "error", "reason": "response"}
-    except urllib.error.HTTPError as error:
-        retry = error.headers.get("Retry-After", "") if error.headers else ""
-        try: error.close()
-        except Exception: pass
-        return {"state": "error", "reason": "http", "status": error.code,
-                "retryAfterMs": account_retry_after(retry, now) if error.code == 429 or error.code >= 500 else 0}
-    except (TimeoutError, socket.timeout): return {"state": "error", "reason": "timeout"}
-    except Exception: return {"state": "error", "reason": "query"}
-
-class RemoteClaudeAccounts:
-    def __init__(self, now=None, query=None):
-        self.now = now or (lambda: int(time.time() * 1000))
-        self.query = query or query_claude_account
-        self.lock, self.results = threading.Lock(), {}
-
-    def read(self, route, cwd):
-        try:
-            # Validate each project's live route before sharing any host-local numeric result.
-            if not official_claude_route(route, cwd): return {"state": "skipped", "reason": "route"}
-            key = tuple(route.get(name) for name in ("home", "configDir", "secureDir"))
-            with self.lock:
-                now = self.now()
-                cached = self.results.get(key)
-                if cached and now < cached[0]: return cached[1]
-                result = self.query(route, now)
-                transient = result.get("state") == "error" and (result.get("status") == 429 or result.get("status", 0) >= 500 or result.get("reason") in ("query", "timeout"))
-                failures = (cached[2] if cached else 0) + 1 if transient else 0
-                delay = max(min(900000, 60000 * 2 ** min(max(0, failures - 1), 4)), result.get("retryAfterMs", 0))
-                self.results[key] = (now + delay, result, failures)
-                if len(self.results) > 64: self.results.pop(next(iter(self.results)))
-                return result
-        except Exception: return {"state": "error", "reason": "query"}
 
 # The SSH bootstrap itself runs from stdin. Carry the wire reader in the existing notify script too.
 WIRE_SOURCE = r'''
@@ -292,9 +173,6 @@ def write_key_value(values, format=None, versions=(1,)):
     read_key_value(text, format, versions)
     return text
 
-def read_terminal_wire(value):
-    return read_wire_envelope(value, format="agentrix.terminal-wire")
-
 def write_shell_fields(format, **fields):
     return write_key_value(dict({"format": format, "version": "1"}, **fields), format)
 '''
@@ -303,459 +181,31 @@ exec(WIRE_SOURCE)
 def encode_seat_map(seats):
     return json.dumps({"format": "agentrix.seat-map", "version": 1, "seats": seats}, separators=(",", ":"))
 
-NOTIFY_SOURCE = 'CLAUDE_ROUTE_ENV = ' + repr(tuple(sorted(CLAUDE_ROUTE_ENV))) + '\n' + WIRE_SOURCE + r'''import hashlib,json,os,re,socket,stat,sys,time
-from functools import lru_cache
-@lru_cache(maxsize=1)
-def model_speed_tiers():
-    filename = os.path.join(os.path.dirname(os.path.abspath(__file__)), "terminal-wire.json")
-    with open(filename, encoding="utf-8") as source:
-        return read_terminal_wire(json.load(source))["value"].get("speedTiers", [])
-
-def seat_map(raw):
-    try:
-        size = len(raw.encode("utf-8"))
-        if not size or size > KEY_VALUE_LIMIT: return None
-        parsed = json.loads(raw)
-        if not isinstance(parsed, dict): return None
-        document = read_wire_envelope(parsed, format="agentrix.seat-map")
-        if document["legacy"] and size > SEAT_MAP_LIMIT: return None
-        data = parsed if document["legacy"] else parsed.get("seats")
-    except WireError: raise
-    except (UnicodeError, ValueError, RecursionError): return None
-    if not isinstance(data, dict): return None
-    for name, choice in data.items():
-        if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name) or not isinstance(choice, dict): return None
-        if not isinstance(choice.get("model"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@+/\[\]-]{0,159}", choice["model"]): return None
-        if not isinstance(choice.get("effort"), str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", choice["effort"]): return None
-        if "fast" in choice and type(choice["fast"]) is not bool:
-            try:
-                tier = next((tier for pattern, tier in model_speed_tiers() if re.match(pattern, choice["model"])), None)
-                if not isinstance(choice["fast"], str) or choice["fast"] != tier: return None
-            except (NameError, OSError, ValueError, TypeError, re.error): return None
-        if choice.get("agentModel") not in (None, "sonnet", "opus", "haiku", "fable"): return None
-    return data
-def live_seats():
-    filename = os.path.join(os.path.dirname(globals().get("__file__", "")), "dispatch.json.seats")
-    if os.path.isabs(filename):
-        try:
-            named = os.lstat(filename)
-            if not stat.S_ISREG(named.st_mode) or named.st_size > KEY_VALUE_LIMIT: return None
-            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-            descriptor = os.open(filename, flags)
-            with os.fdopen(descriptor, "rb", buffering=0) as source:
-                info = os.fstat(source.fileno())
-                if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == (named.st_dev, named.st_ino):
-                    return seat_map(source.read(KEY_VALUE_LIMIT + 1).decode("utf-8"))
-        except (OSError, UnicodeError): pass
-    return None
-def launch_route(words, layout, args):
-    first = args[0] if args else None
-    if layout is None:
-        if words.get("bareNative"): return "passthrough" if args else "native"
-        return "passthrough" if first in words["utilities"] else "native"
-    options = args[:args.index("--")] if "--" in args else args
-    if any(word.split("=", 1)[0] in layout["overrides"] for word in options):
-        return "refused"
-    if first in words["subcommands"] or any(word in words["versionHelp"] for word in options):
-        return "utility"
-    return "print" if any(word in words["print"] for word in options) else "conversation"
-
-def launch_words(layout):
-    fields = {key: os.environ.get("AGENTRIX_LAUNCH_" + key.upper()) for key in layout["flags"]}
-    note = fields["note"] or ""
-    error = os.environ.get("AGENTRIX_LAUNCH_ROLE_ERROR")
-    if error and error not in note: note = error + (" " + note if note else "")
-    if note: fields["note"] = note
-    role = os.environ.get("AGENTRIX_LAUNCH_ROLE")
-    words = ["format=agentrix.launch-words", "version=1"]
-    for field in layout["remoteOrder"]:
-        if field == "roleTools":
-            if role: words.append("arg=" + role)
-        elif fields[field]:
-            words.extend(["arg=" + layout["flags"][field], "arg=" + fields[field]])
-    return ("\0".join(words) + "\0").encode("utf-8")
-
-def terminal_launch(agent, action, *args):
-    # A terminal can run without Node. Interpret the same manifest and argv layout sent with the intercept module.
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "terminal-wire.json"), encoding="utf-8") as source:
-        wire = read_terminal_wire(json.load(source))["value"]
-    layout = wire.get(agent)
-    if action == "classify":
-        route = launch_route(wire["words"][agent], layout, args)
-        sys.stdout.buffer.write(write_shell_fields("agentrix.launch-route", route=route).encode("utf-8"))
-    else:
-        sys.stdout.buffer.write(launch_words(layout))
-
-if sys.argv[1:2] == ["login-path"]:
-    import subprocess
-    try:
-        command="printf '\\nAGENTRIX_LOGIN_PATH=%s\\n' \"$PATH\""
-        result=subprocess.run([sys.argv[2],"-lc",command],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5)
-        for line in reversed(result.stdout.splitlines()):
-            if line.startswith(b"AGENTRIX_LOGIN_PATH="):
-                sys.stdout.buffer.write(line.partition(b"=")[2])
-                sys.exit(0)
-    except (OSError,subprocess.TimeoutExpired): pass
-    sys.exit(1)
-
-if sys.argv[1:2] == ["terminal-launch"]:
-    try:
-        terminal_launch(*sys.argv[2:])
-    except WireError as error:
-        print(str(error), file=sys.stderr)
-        sys.exit(1)
-    sys.exit(0)
-
+# The owner shell's prompt report: whether it can run Codex and where it stands. Nothing else crosses this socket.
+NOTIFY_SOURCE = r'''import json,os,socket,sys,time
 try:
-    event_type=sys.argv[1]
-    # Keep the old event names on the socket during the 1.6.4 transition.
-    mode={"codex-started":"agent-started","codex-exited":"agent-exited"}.get(event_type,event_type)
+    if sys.argv[1:2] != ["shell-prompt"]: sys.exit(0)
     token_file=os.environ.get("AGENTRIX_EVENT_TOKEN_FILE")
     if token_file:
         with open(token_file,encoding="utf-8") as source_file: token=source_file.read()
     else: token=os.environ["AGENTRIX_TOKEN"]
-    event={"v":1,"type":event_type,"token":token,"cwd":os.getcwd(),
+    event={"v":1,"type":"shell-prompt","token":token,"cwd":os.getcwd(),"codexAvailable":len(sys.argv)>2 and sys.argv[2]=="1",
            "codexHome":os.environ.get("CODEX_HOME",os.path.expanduser("~/.codex")),"sentAt":int(time.time()*1000)}
-    if mode=="notify":
-        payload=json.loads(sys.argv[2])
-        if payload.get("type")!="agent-turn-complete": sys.exit(0)
-        identity=str(payload.get("thread-id",""))+":"+str(payload.get("turn-id",""))
-        if identity==":": sys.exit(0)
-        event.update(type="turn-complete",eventId=hashlib.sha256(identity.encode()).hexdigest(),threadId=payload.get("thread-id"),turnId=payload.get("turn-id"))
-    elif mode=="claude-seat":
-        if os.environ.get("AGENTRIX_SKIP_LIVE_SEATS") == "1": sys.exit(0)
-        raw=sys.stdin.read(4194305)
-        live=live_seats()
-        seats=live if live is not None else seat_map(os.environ.get("AGENTRIX_SEATS", ""))
-        if len(raw)>4194304 or not seats: sys.exit(0)
-        hook=json.loads(raw)
-        tool=hook.get("tool_input")
-        if hook.get("tool_name") not in ("Agent", "Task") or not isinstance(tool, dict): sys.exit(0)
-        prefix=re.match(r"^\[([a-z][a-z0-9-]{0,31})(?:/([a-z][a-z0-9-]{0,23}))?\]", str(tool.get("description", "")))
-        if not prefix: sys.exit(0)
-        seat,specialty=prefix.groups()
-        if seat=="developer" and specialty in seats: seat=specialty
-        choice=seats.get(seat, {})
-        model, effort=choice.get("model", ""), choice.get("effort")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@+/\[\]-]{0,159}", model): sys.exit(0)
-        alias=choice.get("agentModel", model)
-        claude=model.startswith(("claude-", "sonnet", "opus", "haiku", "fable"))
-        supported=claude and alias in ("sonnet","opus","haiku","fable") and effort in ("low","medium","high","xhigh","max") and tool.get("subagent_type")!="fork"
-        phase=hook.get("hook_event_name")
-        if phase=="PreToolUse":
-            if not supported:
-                provider = "Antigravity (agy)" if model.startswith(("agy:", "gemini-")) else "Codex"
-                problem = "Claude Agent cannot apply this seat's model and effort." if claude else "uses %s." % provider
-                note = "[" + seat + "] " + problem
-                reason = (note + ' Use start_role with seat="' + seat + '". '
-                          'If start_role is not loaded, use ToolSearch to load mcp__agentrix__start_role first. '
-                          'Do not retry with an Agent call that omits [seat].')
-                print(json.dumps({"systemMessage": note, "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}), flush=True)
-            elif tool.get("model")!=alias or tool.get("effort")!=effort:
-                updated=dict(tool, model=alias, effort=effort)
-                print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":updated}}))
-        elif phase!="PostToolUse": sys.exit(0)
-        tool_id=hook.get("tool_use_id", "")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", tool_id): sys.exit(0)
-        if phase=="PreToolUse":
-            event["expected"]={"model":model,"effort":effort,"fast":choice.get("fast", False)}
-            if not supported: alias, effort=None, None
-        if phase=="PostToolUse":
-            alias, effort=tool.get("model"), tool.get("effort")
-            if alias not in ("sonnet","opus","haiku","fable") or effort not in ("low","medium","high","xhigh","max"):
-                alias, effort=None, None
-        event.update(type="claude-seat-input",sessionId=hook.get("session_id"),toolUseId=tool_id,model=alias,effort=effort,phase="pre" if phase=="PreToolUse" else "post")
-    elif mode=="claude-hook":
-        states={"start":"working","stop":"complete","notify":"attention","session":"session"}
-        kind=sys.argv[2]
-        if kind not in states: sys.exit(0)
-        hook=json.load(sys.stdin)
-        if kind=="notify" and hook.get("notification_type") not in ("permission_prompt","elicitation_dialog","elicitation_url_dialog"): sys.exit(0)
-        identity=str(hook.get("session_id") or "")
-        if not identity: sys.exit(0)
-        event.update(type="agent-activity",agent="claude",state=states[kind],sessionId=identity,
-                     transcriptPath=str(hook.get("transcript_path") or ""),eventId=identity+":"+kind+":"+str(time.time_ns() if hasattr(time,"time_ns") else int(time.time()*1000000000)),
-                     message=str(hook.get("message") or "")[:300] if kind=="notify" else None,
-                     prompt=str(hook["prompt"])[:2000] if kind=="start" and hook.get("prompt") else None)
-        if kind=="start":
-            notes=[]
-            for name in ("mode-note.txt","prompt-note.txt"):
-                try:
-                    waiting=os.path.join(os.path.dirname(os.path.abspath(__file__)),name)
-                    taken=waiting+"."+str(os.getpid())
-                    os.rename(waiting,taken)
-                    with open(taken,encoding="utf-8") as source_file: note=source_file.read(16385)
-                    os.unlink(taken)
-                    if note.strip() and len(note)<=16384: notes.append(note)
-                except Exception: pass
-            if notes: print(json.dumps({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":" ".join(notes)}}))
-    elif mode=="shell-prompt":
-        event["codexAvailable"]=len(sys.argv)>2 and sys.argv[2]=="1"
-        event["claudeAvailable"]=len(sys.argv)>3 and sys.argv[3]=="1"
-    elif mode in ("agent-started","agent-exited"):
-        agent=sys.argv[3] if len(sys.argv)>3 else "codex"
-        if agent not in ("claude","codex","agy"): sys.exit(0)
-        event["agent"]=agent
-        if mode=="agent-exited": event["exitCode"]=int(sys.argv[2])
-        elif agent in ("codex","agy"):
-            event["args"] = json.loads(sys.argv[4]) if len(sys.argv)>4 else []
-            if not isinstance(event["args"], list) or len(event["args"])>64 or any(not isinstance(arg, str) or "\0" in arg for arg in event["args"]) or len(json.dumps(event["args"]))>32768: sys.exit(0)
-        elif len(sys.argv)>2 and sys.argv[2]: event["command"]=sys.argv[2][:24]
-    if event.get("agent")=="claude":
-        home=os.path.expanduser("~")
-        config_dir=os.environ.get("CLAUDE_CONFIG_DIR")
-        event["accountRoute"]={"home":home,"configDir":os.path.abspath(config_dir) if config_dir else None,
-            "secureDir":(os.environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR") or os.path.join(home,".claude")) if "CLAUDE_SECURESTORAGE_CONFIG_DIR" in os.environ else None,
-            "overridden":any(name.upper() in CLAUDE_ROUTE_ENV for name in os.environ)}
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
-        client.settimeout(5 if mode == "agent-started" else 2)
+        client.settimeout(2)
         client.connect(os.environ["AGENTRIX_SOCKET"])
         client.sendall((json.dumps(event)+"\n").encode())
-        if mode == "agent-started": client.recv(1)
-except WireError as error:
-    print(str(error), file=sys.stderr)
 except Exception: pass
 '''
 
+# The owner's own shell: every CLI typed there runs as it would in any other terminal, untracked.
 BASH_SOURCE = r'''if [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
 cd -- "$AGENTRIX_ROOT" || exit 1
-__pg_note=${AGENTRIX_READING_NOTE-}; unset AGENTRIX_READING_NOTE
-__pg_note_file=$AGENTRIX_READING_NOTE_FILE; unset AGENTRIX_READING_NOTE_FILE
-__pg_role_tools=${AGENTRIX_ROLE_TOOLS-}; unset AGENTRIX_ROLE_TOOLS
-__pg_role_error=${AGENTRIX_ROLE_ERROR-}; unset AGENTRIX_ROLE_ERROR
-__pg_role_node=${AGENTRIX_ROLE_NODE-}; unset AGENTRIX_ROLE_NODE
-__pg_role_intercept=${AGENTRIX_ROLE_INTERCEPT-}; unset AGENTRIX_ROLE_INTERCEPT
-__pg_login_path=${AGENTRIX_LOGIN_PATH-}; unset AGENTRIX_LOGIN_PATH
-__pg_reading_note() { if [ -r "$__pg_note_file" ]; then cat -- "$__pg_note_file"; else printf '%s' "$__pg_note"; fi; }
-unalias codex 2>/dev/null || true
-unalias claude 2>/dev/null || true
-unalias agy 2>/dev/null || true
-__pg_emit() { "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" "$@" >/dev/null 2>&1; }
-__pg_launch_error() {
-    printf 'Agentrix：%s（退出码 %s）。%s。\n' "$2" "$1" "$3" >&2
-}
-__pg_claude_setup_failed() {
-    __pg_emit agent-exited 1 "$1"
-    __pg_launch_error 1 '无法写入 Claude 设置' '请检查目录权限和可用磁盘空间'
-}
-# The first word given to an agent when it is a subcommand or an option (update, --version): Agentrix tells such a run
-# from a conversation by it. Anything else is not sent.
-__pg_command() { local pattern='^-{0,2}[A-Za-z][A-Za-z-]{0,23}$'; [[ ${1-} =~ $pattern ]] && printf '%s' "$1"; return 0; }
-__pg_read_wire() {
-    local expected=$1 text line key value format= version= seen=' '
-    local LC_ALL=C
-    # A successful bounded read means either a NUL delimiter or too many bytes.
-    if IFS= read -r -d '' -n 16385 text; then return 2; fi
-    text=${text#$'\xef\xbb\xbf'}
-    while IFS= read -r line; do
-        key=${line%%=*}
-        value=${line#*=}
-        [[ $line == *=* && $key =~ ^[a-z][a-z0-9_]*$ && $value != *$'\r'* && $seen != *" $key "* ]] || return 2
-        seen+="$key "
-        case $key in
-            format) format=$value;;
-            version) version=$value;;
-            route) [[ $expected != agentrix.launch-route ]] || route=$value;;
-            mode) [[ $expected != agentrix.session-mode ]] || session_mode=$value;;
-            model) [[ $expected != agentrix.lead-seat ]] || model=$value;;
-            effort) [[ $expected != agentrix.lead-seat ]] || effort=$value;;
-            fast) [[ $expected != agentrix.lead-seat ]] || seat_fast=$value;;
-            ultracode) [[ $expected != agentrix.lead-seat ]] || ultracode=$value;;
-            seats) [[ $expected != agentrix.lead-seat ]] || seat_map=$value;;
-        esac
-    done <<< "${text%$'\n'}"
-    [[ $format == "$expected" && $seen == *' version '* ]] || return 2
-    [[ $version == 1 ]] || return 3
-}
-__pg_load_launch_seat() {
-    local file=$1 seat_fast ultracode legacy_seats invalid=1
-    local model_pattern='^[A-Za-z0-9][]A-Za-z0-9_.:@+/[-]{0,159}$' effort_pattern='^[a-z][a-z0-9-]{0,31}$'
-    if [[ -e $file.env || -L $file.env ]]; then
-        invalid=2
-        [[ -f $file.env && -r $file.env ]] && __pg_read_wire agentrix.lead-seat < "$file.env" || return 2
-        [[ ( $ultracode == 0 || $ultracode == 1 ) && ( $seat_map == null || $seat_map == \{*\} ) ]] || return 2
-    else
-        [[ -r $file ]] || return 1
-        {
-            IFS= read -r model || return 1
-            IFS= read -r effort || return 1
-            IFS= read -r seat_fast || return 1
-            IFS= read -r seat_map || :
-            # Old files put the seat map on line 6, after two retired fields.
-            IFS= read -r ultracode || :
-            if IFS= read -r legacy_seats; then seat_map=$legacy_seats; ultracode=; fi
-        } < "$file"
-        if [[ $ultracode == ultracode ]]; then ultracode=1; else ultracode=0; fi
-    fi
-    [[ $model =~ $model_pattern && $effort =~ $effort_pattern && ( $seat_fast == 0 || $seat_fast == 1 ) ]] || return "$invalid"
-    fast=$seat_fast
-    ultra=$ultracode
-}
-__pg_load_mode() {
-    local file=$1
-    if [[ -e $file.env || -L $file.env ]]; then
-        [[ -f $file.env && -r $file.env ]] && __pg_read_wire agentrix.session-mode < "$file.env" || return 1
-        [[ $session_mode == native || $session_mode == conductor ]]
-    elif [[ -r $file ]]; then
-        session_mode=$(< "$file")
-        session_mode=${session_mode%$'\r'}
-        [[ $session_mode == native || $session_mode == conductor ]]
-    fi
-}
-# Both terminal entrypoints ask the same transported CLI definition.
-function agentrix_agent {
-    local agent=$1 label=$2; shift 2
-    local executable arguments route= reply code launch_path=$PATH
-    reply=$(__pg_launch_plan "$agent" classify "$@" 2>/dev/null) || {
-        code=$?
-        __pg_launch_error "$code" '无法判断启动方式' '请重开终端后重试'
-        return "$code"
-    }
-    __pg_read_wire agentrix.launch-route <<< "$reply" || {
-        code=$?
-        __pg_launch_error "$code" '启动方式的数据格式或版本不受支持' '请重开终端后重试'
-        return "$code"
-    }
-    case $route in
-        native)
-            arguments=$("$AGENTRIX_PYTHON" -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@") || return
-            __pg_emit agent-started '' "$agent" "$arguments"
-            printf '已请求在原生模式打开 %s。\n' "$label"
-            return 0;;
-        refused)
-            printf '%s\n' '模型由模型路由决定，请在模型路由中更改。' >&2
-            return 2;;
-        passthrough|utility|print|conversation) ;;
-        *)
-            __pg_launch_error 2 '启动方式的数据格式或版本不受支持' '请重开终端后重试'
-            return 2;;
-    esac
-    if ! executable=$(type -P "$agent") && [[ $route != passthrough ]]; then
-        if [[ -z $__pg_login_path ]]; then
-            __pg_login_path=$("$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" login-path "$BASH" 2>/dev/null) || __pg_login_path=
-        fi
-        if [[ -n $__pg_login_path ]] && executable=$(PATH=$__pg_login_path type -P "$agent"); then launch_path=$__pg_login_path; fi
-    fi
-    if [[ $route == passthrough ]]; then
-        if [ -z "$executable" ]; then printf '%s CLI was not found on this SSH host.\n' "$label"; return 127; fi
-        PATH=$launch_path "$executable" "$@"
-        return
-    fi
-    __pg_hook_agent "$agent" "$route" "$executable" "$@"
-}
-function codex { agentrix_agent codex Codex "$@"; }
-function claude { agentrix_agent claude 'Claude Code' "$@"; }
-function agy {
-    if (( $# )); then command agy "$@"; else agentrix_agent agy agy; fi
-}
-__pg_hook_agent() {
-    local agent=$1 route=$2 executable=$3; shift 3
-    local result settings
-    if [[ -z $executable ]]; then
-        __pg_launch_error 127 '在远端 PATH 中找不到 Claude Code' '请在 SSH 主机安装后重开终端'
-        return 127
-    fi
-    local model= effort= seat_map= fast=0 ultra=0 session_mode=native unusable=0
-    local lead_file=${AGENTRIX_CLAUDE_LEAD_FILE-}
-    if [[ $route != utility && -n $lead_file ]]; then
-        __pg_load_launch_seat "$lead_file" || {
-            if [[ $? == 2 ]]; then unusable=1; fi
-            model= effort= seat_map=
-        }
-        __pg_load_mode "${lead_file%.*}.mode" || { session_mode=native; unusable=1; }
-    fi
-    if [[ $unusable == 1 ]]; then
-        printf '%s\n' '座位文件版本不受支持' >&2
-        model= effort= seat_map= fast=0 ultra=0
-    fi
-    [[ ${seat_map-} == \{* ]] || seat_map=null
-    if [[ $route == conversation && $session_mode == conductor && -z $__pg_role_tools && -n $__pg_role_error ]]; then
-        __pg_launch_error 1 '无法加载远端角色工具' '请检查 SSH 主机的 Node.js 和 Git，再重开终端'
-        return 1
-    fi
-    __pg_emit agent-started "$(__pg_command "$@")" "$agent"
-    # Claude runs hooks with sh, so quote each argument for that shell, including paths with spaces.
-    settings=$("$AGENTRIX_PYTHON" - "$AGENTRIX_NOTIFY_FILE" "$fast" "$ultra" 2>/dev/null <<'PY'
-import json,shlex,sys
-command=" ".join(shlex.quote(word) for word in (sys.executable,sys.argv[1],"claude-hook"))
-hooks={name:[{"hooks":[{"type":"command","command":command+" "+kind}]}] for name,kind in
-       (("UserPromptSubmit","start"),("Stop","stop"),("Notification","notify"),("SessionStart","session"))}
-seat_command=" ".join(shlex.quote(word) for word in (sys.executable,sys.argv[1],"claude-seat"))
-for name in ("PreToolUse", "PostToolUse"):
-    hooks[name]=[{"matcher":"Agent|Task","hooks":[{"type":"command","command":seat_command,"timeout":5}]}]
-settings={"hooks":hooks}
-if sys.argv[2]=="1": settings["fastMode"]=True
-if sys.argv[3]=="1": settings["ultracode"]=True
-print(json.dumps(settings))
-PY
-    ) || { __pg_claude_setup_failed "$agent"; return 1; }
-    local role_tools= role_error= current_note=$(__pg_reading_note)
-    if [[ $route == conversation && $session_mode == conductor ]]; then
-        if [[ -n $__pg_role_tools ]]; then role_tools=$__pg_role_tools
-        else role_error=$__pg_role_error; fi
-    fi
-    local settings_file
-    settings_file=$(mktemp "${__pg_note_file%/*}/claude-settings.XXXXXX" 2>/dev/null) || { __pg_claude_setup_failed "$agent"; return 1; }
-    if ! printf '%s' "$settings" 2>/dev/null > "$settings_file"; then
-        rm -f -- "$settings_file"
-        __pg_claude_setup_failed "$agent"
-        return 1
-    fi
-    local allowed
-    local -a background=(-u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS)
-    allowed=$(cat "$AGENTRIX_CLAUDE_BACKGROUND_FILE" 2>/dev/null)
-    [[ $allowed == 1 ]] || background+=(CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1)
-    result=1
-    local -a launch_args=() launch_unsets=() launch_env=()
-    if __pg_read_launch_words < <(AGENTRIX_LAUNCH_MODEL="$model" AGENTRIX_LAUNCH_EFFORT="$effort" AGENTRIX_LAUNCH_NOTE="$current_note" \
-        AGENTRIX_LAUNCH_SETTINGS="$settings_file" AGENTRIX_LAUNCH_ROLE="$role_tools" AGENTRIX_LAUNCH_ROLE_ERROR="$role_error" \
-        __pg_launch_plan "$agent" words 2>/dev/null && printf '\000'); then
-        PATH=$launch_path command env ${launch_unsets[@]+"${launch_unsets[@]}"} "${background[@]}" ${launch_env[@]+"${launch_env[@]}"} AGENTRIX_SKIP_LIVE_SEATS="$unusable" \
-            AGENTRIX_SEATS="{\"format\":\"agentrix.seat-map\",\"version\":1,\"seats\":$seat_map}" \
-            "$executable" ${launch_args[@]+"${launch_args[@]}"} "$@"
-        result=$?
-    else
-        __pg_launch_error 1 '无法读取启动参数，数据格式不受支持或生成失败' '请重开终端后重试'
-    fi
-    rm -f -- "$settings_file"
-    __pg_emit agent-exited "$result" "$agent"
-    return "$result"
-}
-__pg_read_launch_words() {
-    local record key value format= version= format_seen=0 version_seen=0 completed=
-    while IFS= read -r -d '' record; do
-        [[ -z $completed ]] || return 1
-        # The wrapper appends this only when launch planning exits successfully.
-        if [[ -z $record ]]; then completed=1; continue; fi
-        [[ $record == *=* ]] || return 1
-        key=${record%%=*}
-        value=${record#*=}
-        case $key in
-            format) [[ $format_seen == 0 ]] || return 1; format=$value; format_seen=1;;
-            version) [[ $version_seen == 0 ]] || return 1; version=$value; version_seen=1;;
-            unset) [[ $value =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || return 1; launch_unsets+=(-u "$value");;
-            env) [[ $value =~ ^[a-zA-Z_][a-zA-Z0-9_]*= ]] || return 1; launch_env+=("$value");;
-            arg) launch_args+=("$value");;
-        esac
-    done
-    [[ -z $record && $format == agentrix.launch-words && $version == 1 && $completed == 1 ]]
-}
-__pg_launch_plan() {
-    local agent=$1 action=$2; shift 2
-    if [[ -n $__pg_role_node && -n $__pg_role_intercept ]]; then
-        # This wrapper reads the versioned fields; without the flag the planner answers an older wrapper's bare words.
-        AGENTRIX_LAUNCH_WIRE=1 "$__pg_role_node" "$__pg_role_intercept" --launch "$agent" "$action" remote "$@"
-        return
-    fi
-    "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" terminal-launch "$agent" "$action" "$@"
-}
-
+unset AGENTRIX_READING_NOTE AGENTRIX_READING_NOTE_FILE AGENTRIX_BOOTSTRAP AGENTRIX_REMOTE_ROLE_TOOLS AGENTRIX_SSH_HANDOFF_FILE AGENTRIX_SEATS
 __pg_prompt() {
-    local result=$? available=0 claude_available=0
+    local result=$? available=0
     if type -P codex >/dev/null; then available=1; fi
-    if type -P claude >/dev/null; then claude_available=1; fi
-    __pg_emit shell-prompt "$available" "$claude_available"
+    "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" shell-prompt "$available" >/dev/null 2>&1
     return "$result"
 }
 if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
@@ -767,7 +217,7 @@ fi
 # TUIs such as Codex. These bindings are private to this generated shell rc.
 bind -m emacs-standard '"\e[13;2u":"\C-v\C-j"' 2>/dev/null || true
 bind -m vi-insertion '"\e[13;2u":"\C-v\C-j"' 2>/dev/null || true
-printf '\033[36m  AGENTRIX / SSH\033[0m\n  Type codex, claude or agy to start, codex resume --last or claude --resume to continue.\n\n'
+printf '\033[36m  AGENTRIX / SSH\033[0m\n\n'
 '''
 
 class NotRegularFile(ValueError): pass
@@ -780,46 +230,6 @@ def open_regular(name, folder=None):
         os.close(descriptor)
         raise NotRegularFile("只能读取普通文件。")
     return os.fdopen(descriptor, "rb")
-
-
-def read_fast_settings(filename):
-    def reject_constant(_value):
-        raise ValueError(FAST_SETTINGS_ERROR)
-
-    limit = 1024 * 1024
-    try:
-        with open_regular(filename) as source: content = source.read(limit + 1)
-    except FileNotFoundError:
-        return None, {}
-    if len(content) > limit: raise ValueError(FAST_SETTINGS_ERROR)
-    data = json.loads(content.decode("utf-8-sig"), parse_constant=reject_constant)
-    if not isinstance(data, dict): raise ValueError(FAST_SETTINGS_ERROR)
-    return content, data
-
-
-def restore_fast_settings(filename, before, target):
-    original, saved = before
-    absent = object()
-    expected = True if target else absent
-    for _ in range(2):
-        content, current = read_fast_settings(filename)
-        if content is None or current.get("fastMode", absent) is not expected or saved.get("fastMode", absent) is expected: return
-        if "fastMode" in saved: current["fastMode"] = saved["fastMode"]
-        else: current.pop("fastMode", None)
-        unchanged = original is not None and json.dumps(current, sort_keys=True) == json.dumps(saved, sort_keys=True)
-        data = original if unchanged else (json.dumps(current, allow_nan=False, indent=2) + "\n").encode("utf-8")
-        descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-fast-", dir=os.path.dirname(filename))
-        try:
-            with os.fdopen(descriptor, "wb") as output:
-                os.fchmod(output.fileno(), 0o600)
-                output.write(data)
-            # A concurrent editor may have changed another key after the first read.
-            if read_fast_settings(filename)[0] == content:
-                os.replace(temporary, filename)
-                return
-        finally:
-            if os.path.exists(temporary): os.unlink(temporary)
-    raise ValueError(FAST_SETTINGS_ERROR)
 
 
 def file_digest(source):
@@ -867,580 +277,6 @@ def image_type(data):
     if data.startswith(b"\0\0\1\0"): return "image/x-icon"
     if data[4:8] == b"ftyp" and (b"avif" in data[8:] or b"avis" in data[8:]): return "image/avif"
     return None
-
-HISTORY_WINDOW = 8 * 1024 * 1024
-LIVE_READ_LIMIT = 4 * 1024 * 1024
-MODEL_NAME_LIMIT = 200
-
-def transcript_window(size):
-    offset = max(0, size - HISTORY_WINDOW)
-    return offset, offset > 0
-
-def json_records(filename, history_window=False):
-    """Skip oversized transcript messages; lifecycle events remain small."""
-    with open(filename, "rb") as source:
-        if history_window:
-            offset, skipping = transcript_window(os.fstat(source.fileno()).st_size)
-            source.seek(offset)
-            if skipping:
-                line = source.readline(1024 * 1024 + 1)
-                while line and not line.endswith(b"\n"): line = source.readline(1024 * 1024 + 1)
-        while True:
-            line = source.readline(1024 * 1024 + 1)
-            if not line: break
-            if len(line) > 1024 * 1024:
-                while line and not line.endswith(b"\n"): line = source.readline(1024 * 1024 + 1)
-                continue
-            try: yield json.loads(line)
-            except (ValueError, UnicodeError): continue
-
-def first_record(filename):
-    records = json_records(filename)
-    try: return next(records, {})
-    finally: records.close()
-
-def rollout_files(home, thread_id=None):
-    for folder, dirs, entries in os.walk(os.path.join(home, "sessions")):
-        dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(folder, name))]
-        for name in entries:
-            if not (name.startswith("rollout-") and name.endswith(".jsonl")): continue
-            if thread_id and thread_id.lower() not in name.lower(): continue
-            filename = os.path.join(folder, name)
-            try: yield os.stat(filename).st_mtime, filename
-            except OSError: pass
-
-def prompt_provenance(record):
-    # Who raised an input (a person, a timer or the CLI) and which queued send it delivers; the desktop hides internal inputs by them.
-    kept = {key: record[key] for key in ("isMeta", "is_meta", "isCompactSummary", "isVisibleInTranscriptOnly", "queueTranscriptOnly", "promptSource",
-                                         "turnOrigin", "humanTurn", "commandMode") if key in record}
-    kept.update({key: record[key] for key in ("source_uuid", "commandUuid", "delivery_id", "deliveryId") if isinstance(record.get(key), str)})
-    if isinstance(record.get("origin"), dict) and isinstance(record["origin"].get("kind"), str):
-        kept["origin"] = {"kind": record["origin"]["kind"]}
-    return kept
-
-
-def compact_claude_record(record):
-    """The messages, tool calls, results and settings the other computer needs, with the model route, context and token
-    usage kept for the activity pane. Pictures and outputs stay here."""
-    if not isinstance(record, dict) or record.get("isSidechain"): return None
-    if record.get("type") == "system" and record.get("subtype") == "stop_hook_summary":
-        return {key: record[key] for key in ("type", "subtype", "timestamp", "uuid") if key in record}
-    provenance = prompt_provenance(record)
-    # A message Claude queued while it worked, and when it took it up: the reading view marks the message as waiting.
-    if record.get("type") == "queue-operation":
-        kept = {**provenance, **{key: record.get(key) for key in ("type", "operation", "timestamp", "reason") if isinstance(record.get(key), str)}}
-        if isinstance(record.get("content"), str): kept["content"] = clip(record["content"])
-        elif isinstance(record.get("content"), list): kept["content"] = [{"type": "text", "text": clip(block["text"])} for block in record["content"] if isinstance(block, dict) and isinstance(block.get("text"), str)]
-        return kept
-    if record.get("type") == "attachment":
-        attachment = record.get("attachment") or {}
-        if not isinstance(attachment, dict): return None
-        kind = attachment.get("type")
-        if kind in ("ultra_effort_enter", "ultra_effort_exit"):
-            return {"type": "attachment", "uuid": record.get("uuid"), "timestamp": record.get("timestamp"), "attachment": {"type": kind}}
-        if kind != "queued_command" or attachment.get("commandMode") == "bash": return None
-        prompt = attachment.get("prompt")
-        if isinstance(prompt, list): prompt = [{"type": "text", "text": clip(block.get("text"))} for block in prompt if isinstance(block, dict) and block.get("type") == "text"]
-        return {**provenance, "type": "attachment", "uuid": record.get("uuid"), "timestamp": record.get("timestamp"),
-                "attachment": {**prompt_provenance(attachment), "type": "queued_command", "commandMode": attachment.get("commandMode"), "prompt": clip(prompt)}}
-    if record.get("type") not in ("user", "assistant"): return None
-    message = record.get("message") if isinstance(record.get("message"), dict) else {}
-    content = message.get("content")
-    if isinstance(content, str): parts = clip(content)
-    elif isinstance(content, list):
-        parts = []
-        for block in content:
-            if not isinstance(block, dict): continue
-            kind = block.get("type")
-            if kind == "text": parts.append({"type": "text", "text": clip(block.get("text"))})
-            elif kind == "tool_use":
-                arguments = block.get("input") if isinstance(block.get("input"), dict) else {}
-                parts.append({"type": "tool_use", "id": block.get("id"), "name": block.get("name"),
-                              "input": {key: clip(value, 600) for key, value in arguments.items() if isinstance(value, (str, int, float, bool))}})
-            elif kind == "tool_result": parts.append({"type": "tool_result", "tool_use_id": block.get("tool_use_id"), "is_error": bool(block.get("is_error")), "content": ""})
-    else: return None
-    kept = {**provenance, **{key: record.get(key) for key in ("type", "uuid", "parentUuid", "timestamp", "cwd", "sessionId", "effort", "perTurnEffort", "isApiErrorMessage") if key in record}}
-    kept["message"] = {"role": message.get("role"), "content": parts}
-    if "stop_reason" in message: kept["message"]["stop_reason"] = message["stop_reason"]
-    result = record.get("toolUseResult")
-    if isinstance(result, dict):
-        work = {key: result[key] for key in ("backgroundTaskId", "agentId", "isAsync", "status") if key in result}
-        # The model a launched sub-agent really runs: its row names it instead of the alias the call asked for.
-        if isinstance(result.get("resolvedModel"), str) and len(result["resolvedModel"]) <= MODEL_NAME_LIMIT: work["resolvedModel"] = result["resolvedModel"]
-        if isinstance(result.get("task"), dict): work["task"] = {key: result["task"][key] for key in ("task_id", "status") if key in result["task"]}
-        if work: kept["toolUseResult"] = work
-    if isinstance(message.get("model"), str): kept["message"]["model"] = message["model"]
-    if isinstance(message.get("id"), str): kept["message"]["id"] = message["id"]
-    usage = message.get("usage") or {}
-    if isinstance(usage, dict):
-        numbers = {key: usage[key] for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens") if type(usage.get(key)) is int}
-        if isinstance(usage.get("speed"), str): numbers["speed"] = usage["speed"]
-        if numbers: kept["message"]["usage"] = numbers
-    return kept
-
-def history_records(root, codex_home, claude_home, per_agent=4, budget=1200 * 1024):
-    """The folder's latest conversations with Codex and Claude Code, compacted, for the development memory kept on the
-    other computer (electron/features/agents/project-memory.cjs): the newest first, each from the end of its file."""
-    found, size = {"codex": [], "claude": []}, 0
-    rollouts = list(rollout_files(codex_home))
-    claude_folder = os.path.join(claude_home, "projects", re.sub(r"[^A-Za-z0-9]", "-", root))
-    transcripts = []
-    try:
-        for name in os.listdir(claude_folder):
-            if name.endswith(".jsonl"):
-                try: transcripts.append((os.stat(os.path.join(claude_folder, name)).st_mtime, os.path.join(claude_folder, name)))
-                except OSError: pass
-    except OSError: pass
-    def take(agent, filename, identity, compact):
-        nonlocal size
-        records = []
-        try:
-            for record in json_records(filename, history_window=True):
-                kept = compact(record)
-                if kept is None: continue
-                if agent == "codex" and kept.get("type") == "event_msg" and kept["payload"].get("type") == "token_count": continue
-                if kept.get("type") == "queue-operation": continue
-                records.append(kept)
-        except (OSError, ValueError): return
-        while records and size + len(json.dumps(records, ensure_ascii=True)) > budget: records = records[len(records) // 4 + 1:]
-        if records:
-            size += len(json.dumps(records, ensure_ascii=True))
-            found[agent].append({"id": identity, "records": records})
-    for _, filename in sorted(rollouts, reverse=True)[:3000]:
-        if len(found["codex"]) >= per_agent or size >= budget: break
-        try: first = first_record(filename)
-        except (OSError, ValueError): continue
-        meta = first.get("payload", {}) if first.get("type") == "session_meta" else {}
-        if meta.get("source", "cli") not in ("cli", "vscode") or os.path.realpath(meta.get("cwd", "")) != os.path.realpath(root): continue
-        take("codex", filename, meta.get("id", ""), compact_record)
-    for _, filename in sorted(transcripts, reverse=True)[:per_agent]:
-        if size >= budget: break
-        take("claude", filename, os.path.basename(filename)[:-6], compact_claude_record)
-    return found
-
-CONVERSATION_EVENTS = ("item_completed", "user_message", "agent_message", "task_started", "turn_started", "task_complete", "turn_completed", "turn_aborted", "turn_interrupted")
-TOOL_CALLS = ("custom_tool_call", "function_call", "local_shell_call")
-TOOL_OUTPUTS = ("custom_tool_call_output", "function_call_output", "local_shell_call_output")
-RECORD_TEXT_LIMIT, RECORDS_BUDGET = 64 * 1024, 1024 * 1024
-
-def record_time(text):
-    """A rollout timestamp ("2026-10-12T05:56:02.121Z") in milliseconds, 0 when unreadable. Python 3.6 has no
-    datetime.fromisoformat, so the UTC time is read field by field."""
-    match = re.match(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)?$", text or "")
-    if not match: return 0
-    try:
-        seconds = calendar.timegm(tuple(int(part) for part in match.groups()[:6]) + (0, 0, 0))
-        zone = match.group(8) or "Z"
-        if zone != "Z":
-            sign, hours, minutes = (1 if zone[0] == "+" else -1), int(zone[1:3]), int(zone[-2:])
-            seconds -= sign * (hours * 3600 + minutes * 60)
-        return int(seconds * 1000 + int((match.group(7) or "0")[:3].ljust(3, "0")))
-    except (ValueError, OverflowError): return 0
-
-def clip(value, limit=RECORD_TEXT_LIMIT):
-    return value[:limit] if isinstance(value, str) else value
-
-def completion_output(value):
-    """Keep task/session identities and terminal statuses, never command output or worker replies."""
-    texts = [value] if isinstance(value, str) else [part.get("text", "") for part in value or [] if isinstance(part, dict)]
-    kept = []
-    for text in texts:
-        for line in text.splitlines():
-            if re.fullmatch(r"Script running with cell ID [\w-]+|Process running with session ID \d+|Session ID: \d+|Process exited with code -?\d+", line):
-                kept.append(line)
-            try: item = json.loads(line)
-            except (ValueError, TypeError): continue
-            if not isinstance(item, dict): continue
-            fields = {key: item[key] for key in ("agent_id", "task_name", "session_id", "exit_code") if isinstance(item.get(key), (str, int))}
-            if isinstance(item.get("agents"), list):
-                fields["agents"] = []
-                for entry in item["agents"]:
-                    if not isinstance(entry, dict): continue
-                    status = entry.get("agent_status")
-                    if isinstance(status, dict): status = {key: True for key in status}
-                    fields["agents"].append({"agent_name": entry.get("agent_name"), "agent_status": status})
-            if isinstance(item.get("status"), dict):
-                fields["status"] = {key: {status: True for status in state if status in ("completed", "complete", "failed", "killed", "stopped", "errored", "shutdown", "idle", "not_found")} for key, state in item["status"].items() if isinstance(state, dict)}
-            if fields: kept.append(json.dumps(fields))
-    return "\n".join(kept)
-
-def compact_record(record):
-    """What the reading view and the activity pane on the other computer take from one rollout record, small: the
-    conversation's messages, the tools called and which call finished. The model route, context and token usage are
-    kept for the activity pane. Outputs, reasoning and instructions stay here."""
-    kind, payload, at = record.get("type"), record.get("payload") or {}, record.get("timestamp")
-    if kind == "session_meta":
-        kept = {"id": payload.get("id"), "cwd": payload.get("cwd"), "source": payload.get("source")}
-        if isinstance(payload.get("model_provider"), str): kept["model_provider"] = payload["model_provider"]
-        return {"type": kind, "timestamp": at, "payload": kept}
-    # A turn's model and effort, and the settings applied (fast mode is the "priority" tier), for the reading view.
-    if kind == "turn_context":
-        kept = {"cwd": payload.get("cwd")}
-        kept.update((key, payload.get(key)) for key in ("model", "effort") if isinstance(payload.get(key), str))
-        return {"type": kind, "timestamp": at, "payload": kept}
-    if kind == "event_msg" and payload.get("type") == "thread_settings_applied":
-        settings = payload.get("thread_settings") if isinstance(payload.get("thread_settings"), dict) else {}
-        return {"type": kind, "timestamp": at, "payload": {"type": "thread_settings_applied", "thread_settings": dict((key, settings.get(key)) for key in ("model", "reasoning_effort", "service_tier") if key in settings)}}
-    if kind == "event_msg" and payload.get("type") == "token_count":
-        info = payload.get("info")
-        kept = {"type": "token_count", "info": None}
-        if isinstance(info, dict):
-            context = {}
-            for key in ("total_token_usage", "last_token_usage"):
-                usage = info.get(key)
-                if isinstance(usage, dict):
-                    context[key] = {name: usage[name] for name in ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens") if type(usage.get(name)) is int}
-            if type(info.get("model_context_window")) is int: context["model_context_window"] = info["model_context_window"]
-            kept["info"] = context
-        limits = payload.get("rate_limits")
-        if isinstance(limits, dict):
-            windows = {}
-            for key in ("primary", "secondary"):
-                window = limits.get(key)
-                windows[key] = None
-                if isinstance(window, dict):
-                    windows[key] = {name: window[name] for name in ("used_percent", "window_minutes", "resets_at") if type(window.get(name)) in ((int, float) if name == "used_percent" else (int,))}
-            kept["rate_limits"] = windows
-        return {"type": kind, "timestamp": at, "payload": kept}
-    if kind == "event_msg" and payload.get("type") in CONVERSATION_EVENTS:
-        item = payload.get("item")
-        if payload.get("type") == "item_completed":
-            if not isinstance(item, dict) or item.get("type") not in ("UserMessage", "AgentMessage"): return None
-            content = [{"type": "text", "text": clip(part.get("text"))} for part in item.get("content") or [] if isinstance(part, dict) and isinstance(part.get("text"), str)]
-            return {"type": kind, "timestamp": at, "payload": {"type": "item_completed", "item": {"type": item.get("type"), "id": item.get("id"), "content": content}}}
-        return {"type": kind, "timestamp": at, "payload": {key: clip(value) for key, value in payload.items() if key in ("type", "turn_id", "message")}}
-    if kind == "response_item" and payload.get("type") == "agent_message":
-        content = payload.get("content")
-        body = content if isinstance(content, str) else "\n".join(part.get("text", "") for part in content or [] if isinstance(part, dict))
-        if not re.search(r"^Message Type: FINAL_ANSWER\s*$", body, re.M): return None
-        return {"type": kind, "timestamp": at, "payload": {"type": "agent_message", "author": payload.get("author"), "content": "\n".join(body.splitlines()[:3])}}
-    if kind == "response_item" and payload.get("type") in TOOL_OUTPUTS:
-        kept = {"type": payload.get("type"), "call_id": payload.get("call_id")}
-        work = completion_output(payload.get("output"))
-        if work: kept["output"] = work
-        return {"type": kind, "timestamp": at, "payload": kept}
-    if kind == "response_item" and payload.get("type") in TOOL_CALLS:
-        return {"type": kind, "timestamp": at, "payload": {key: clip(value) for key, value in payload.items() if key in ("type", "name", "call_id", "id", "input", "arguments", "action")}}
-    return None
-
-def take_batch(outbox, size, budget):
-    """Records from the front of an outbox while they fit a budget of which size is spent (at least one while nothing
-    is, so each answer moves on), and the size spent after them."""
-    batch = []
-    while outbox:
-        cost = len(json.dumps(outbox[0], ensure_ascii=True))
-        if size and size + cost > budget: break
-        batch.append(outbox.pop(0)); size += cost
-    return batch, size
-
-def take_records(reader):
-    """The records waiting, up to a budget per answer; the rest go with the next one."""
-    batch, _size = take_batch(reader.outbox, 0, RECORDS_BUDGET)
-    reset, reader.reset = reader.reset, False
-    result = {"records": batch, "reset": reset, "historyDone": bool(reader.filename) and not reader.history_pending and not reader.outbox}
-    if getattr(getattr(reader, "work_history", None), "uncertain", False): result["completionUncertain"] = True
-    return result
-
-def read_transcript(reader, source, size, receive, limit=LIVE_READ_LIMIT):
-    source.seek(reader.offset)
-    end = size if reader.history_pending else min(size, reader.offset + limit)
-    while reader.offset < end:
-        chunk = source.read(min(65536, end - reader.offset))
-        if not chunk: break
-        reader.offset += len(chunk)
-        reader.buffer += chunk
-        while b"\n" in reader.buffer:
-            line, reader.buffer = reader.buffer.split(b"\n", 1)
-            if not reader.skipping and len(line) <= 1024 * 1024:
-                # A line nested past the parser's depth is skipped like any line that cannot be read.
-                try: receive(json.loads(line))
-                except (ValueError, UnicodeError, TypeError, RecursionError): pass
-            reader.skipping = False
-        if len(reader.buffer) > 1024 * 1024: reader.buffer, reader.skipping = b"", True
-    if reader.offset >= size: reader.history_pending = False
-
-def follow_file(reader, source):
-    """The open file's size, after starting the reader over at its history window when the file was replaced or cut
-    short (True with it then)."""
-    info = os.fstat(source.fileno())
-    size, identity = info.st_size, (info.st_dev, info.st_ino)
-    replaced = reader.file_identity != identity or size < reader.file_size
-    if replaced:
-        reader.offset, reader.skipping = transcript_window(size)
-        reader.buffer, reader.outbox, reader.reset = b"", [], True
-    reader.file_identity, reader.file_size = identity, size
-    return size, replaced
-
-class CompletionHistory:
-    def __init__(self, end):
-        self.end, self.offset, self.buffer = end, 0, b""
-        self.done, self.skipping, self.uncertain = not end, False, False
-
-    def read(self, source, receive):
-        source.seek(self.offset)
-        limit = self.offset + LIVE_READ_LIMIT
-        while not self.done and self.offset < limit:
-            chunk = source.read(min(65536, limit - self.offset))
-            if not chunk: return False
-            self.offset += len(chunk); self.buffer += chunk
-            while b"\n" in self.buffer:
-                line, self.buffer = self.buffer.split(b"\n", 1)
-                if not self.skipping:
-                    try: receive(json.loads(line))
-                    except (ValueError, UnicodeError, TypeError): self.uncertain = True
-                self.skipping = False
-                if self.offset - len(self.buffer) > self.end:
-                    self.done = True; break
-            if len(self.buffer) > 16 * 1024 * 1024:
-                self.buffer, self.skipping, self.uncertain = b"", True, True
-        return self.done
-
-# The sub-agents of a followed Claude transcript whose token rate the other computer shows: how many at once, how much of
-# one file and of all of them each answer reads, and how much of their records one answer carries beside the
-# transcript's own budget.
-SUBAGENT_LIMIT = 16
-SUBAGENT_READ_LIMIT = 256 * 1024
-SUBAGENTS_READ_BUDGET = 1024 * 1024
-SUBAGENTS_BUDGET = 64 * 1024
-SUBAGENT_GONE_ERRORS = (errno.ENOENT, errno.ELOOP, errno.ENOTDIR)
-# A user message's words kept per text block: enough for every rule that tells a prompt from Claude's own messages
-# (electron/prompt-queue.cjs; tests/agent-calls-rate.test.cjs checks the margin), and the attachments that make one.
-PROMPT_MARK_LIMIT = 256
-PROMPT_ATTACHMENTS = ("image", "input_image", "file", "input_file")
-# A session or sub-agent id as Claude Code names its files: never a separator, a dot or an empty name.
-SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
-
-def compact_subagent_record(record):
-    """What a sub-agent's row takes from one of its records (electron/features/agents/token-rate.cjs and
-    agent-settings.cjs): its place in the conversation, a reply's identity, model, output tokens, effort and speed, the
-    tools called and the results that came back, and for any other user message its provenance and each text block's
-    first words, which tell a prompt. Nothing else of the work leaves here."""
-    if not isinstance(record, dict) or record.get("type") not in ("user", "assistant"): return None
-    message = record.get("message") if isinstance(record.get("message"), dict) else {}
-    content = message.get("content")
-    blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
-    if record["type"] == "assistant":
-        parts = [{"type": "tool_use", "id": block["id"]} for block in blocks if block.get("type") == "tool_use" and isinstance(block.get("id"), str)]
-    else:
-        parts = [{"type": "tool_result", "tool_use_id": block["tool_use_id"]} for block in blocks if block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str)]
-        if not parts and isinstance(content, str): parts = [{"type": "text", "text": content[:PROMPT_MARK_LIMIT]}]
-        elif not parts:
-            parts = [{"type": "text", "text": block["text"][:PROMPT_MARK_LIMIT]} if isinstance(block.get("text"), str) else {"type": block["type"]}
-                     for block in blocks if isinstance(block.get("text"), str) or block.get("type") in PROMPT_ATTACHMENTS]
-    kept = {**prompt_provenance(record), **{key: record[key] for key in ("type", "uuid", "parentUuid", "timestamp", "isSidechain") if key in record}}
-    kept.update((key, record[key]) for key in ("effort", "perTurnEffort") if isinstance(record.get(key), str) and len(record[key]) <= MODEL_NAME_LIMIT)
-    kept["message"] = {"content": parts}
-    if isinstance(message.get("id"), str): kept["message"]["id"] = message["id"]
-    if isinstance(message.get("model"), str) and len(message["model"]) <= MODEL_NAME_LIMIT: kept["message"]["model"] = message["model"]
-    usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
-    numbers = {"output_tokens": usage["output_tokens"]} if type(usage.get("output_tokens")) is int else {}
-    if usage.get("speed") in ("fast", "standard"): numbers["speed"] = usage["speed"]
-    if numbers: kept["message"]["usage"] = numbers
-    return kept
-
-def subagent_folder(transcript):
-    """A descriptor of <session>/subagents beside a transcript named <session>.jsonl: each folder is opened within the one
-    before it and never through a link, so the descent stays inside the transcript's own folder."""
-    session = os.path.basename(transcript)[:-len(".jsonl")]
-    if not transcript.endswith(".jsonl") or not SAFE_ID.fullmatch(session): raise ValueError("Not a Claude session transcript.")
-    descriptor = os.open(os.path.dirname(transcript), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for name in (session, "subagents"):
-            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = child
-    except BaseException:
-        os.close(descriptor)
-        raise
-    return descriptor
-
-class SubagentReader:
-    """One sub-agent's transcript, from where the last answer stopped, with the parent's bounded history window. It reads
-    on only once everything it read before has been sent, a bounded step at a time, so many sub-agents cannot flood the
-    connection."""
-    def __init__(self, name):
-        self.name = name
-        self.offset, self.buffer, self.skipping, self.history_pending = 0, b"", False, False
-        self.file_identity, self.file_size = None, 0
-        self.outbox, self.reset, self.partial = [], True, False
-        self.tool_use_id = None
-        self.metadata_pending, self.unreadable = True, False
-
-    def record(self, record):
-        kept = compact_subagent_record(record)
-        if kept is not None: self.outbox.append(kept)
-
-    def read(self, source, limit=SUBAGENT_READ_LIMIT):
-        """The bytes read: at most limit, and none while records read before wait to be sent."""
-        size, replaced = follow_file(self, source)
-        if replaced: self.partial, self.metadata_pending = self.skipping, True
-        if self.outbox: return 0
-        start = self.offset
-        try: read_transcript(self, source, size, self.record, min(limit, SUBAGENT_READ_LIMIT))
-        except Exception as error: self.unavailable(error)
-        return self.offset - start
-
-    def behind(self): return self.offset < self.file_size or bool(self.outbox)
-
-    def unavailable(self, error):
-        self.unreadable = True
-        if isinstance(error, NotRegularFile) or getattr(error, "errno", None) in SUBAGENT_GONE_ERRORS:
-            self.file_identity = None
-
-    def metadata(self, folder):
-        """Only the spawning tool's id leaves the host; metadata is optional, bounded and opened without following links."""
-        if self.tool_use_id is not None and not self.metadata_pending: return
-        try:
-            with open_regular(self.name[:-len(".jsonl")] + ".meta.json", folder) as source:
-                body = source.read(64 * 1024 + 1)
-            if len(body) > 64 * 1024:
-                self.tool_use_id = None
-                return
-            value = json.loads(body)
-            tool_use_id = value.get("toolUseId") if isinstance(value, dict) else None
-            self.tool_use_id = tool_use_id if isinstance(tool_use_id, str) and SAFE_ID.fullmatch(tool_use_id) else None
-            self.metadata_pending = False
-        except OSError as error:
-            if error.errno in SUBAGENT_GONE_ERRORS: self.tool_use_id = None
-        except (ValueError, TypeError, RecursionError): self.tool_use_id = None
-
-def take_subagents(order):
-    """The waiting records of the (id, reader) pairs in that order, up to one shared budget per answer. Each sub-agent
-    whose file was found says whether it started over, whether its file's start was left out and whether records are
-    still to come (behind); one whose file was never found is not mentioned."""
-    answer, size = {}, 0
-    for agent_id, reader in order:
-        if reader.file_identity is None: continue
-        batch, size = take_batch(reader.outbox, size, SUBAGENTS_BUDGET)
-        answer[agent_id] = {"records": batch, "reset": reader.reset,
-                            "partial": reader.partial or (reader.unreadable and not reader.reset), "behind": reader.unreadable or reader.behind()}
-        if reader.tool_use_id is not None: answer[agent_id]["toolUseId"] = reader.tool_use_id
-        reader.reset = False
-    return answer
-
-class ClaudeTranscriptReader:
-    """Follow the transcript named by Claude's hooks, with bounded history and the same response budget as Codex."""
-    def __init__(self, filename, since):
-        self.filename, self.since = filename, since
-        self.offset, self.buffer, self.skipping = 0, b"", False
-        self.file_identity, self.file_size, self.history_pending = None, 0, True
-        self.outbox, self.reset = [], True
-        self.subagents, self.subagent_turn = {}, 0
-
-    def record(self, record, work_only=False):
-        kept = compact_claude_record(record)
-        if kept is not None:
-            if work_only: kept["workOnly"] = True
-            self.outbox.append(kept)
-
-    def read(self):
-        try: source = open(self.filename, "rb")
-        except FileNotFoundError: return
-        with source:
-            size, replaced = follow_file(self, source)
-            if replaced: self.work_history, self.history_pending = CompletionHistory(self.offset), True
-            if not self.work_history.read(source, lambda record: self.record(record, True)): return
-            read_transcript(self, source, size, self.record)
-
-    def take(self): return take_records(self)
-
-    def read_subagents(self, ids):
-        """The records of the sub-agents asked for (ids the other computer took from this transcript's launch results),
-        read in this session's subagents folder; the ones no longer asked for are dropped. Each answer starts with the
-        next of them, so a busy one cannot take every answer's reading and budget."""
-        self.subagents = dict((agent_id, self.subagents.get(agent_id) or SubagentReader("agent-%s.jsonl" % agent_id)) for agent_id in ids)
-        order = list(self.subagents.items())
-        if not order: return {}
-        turn = self.subagent_turn % len(order)
-        self.subagent_turn += 1
-        order = order[turn:] + order[:turn]
-        for _agent_id, reader in order: reader.unreadable = False
-        try: folder = subagent_folder(self.filename)
-        except Exception as error:
-            for _agent_id, reader in order: reader.unavailable(error)
-            return take_subagents(order)
-        budget = SUBAGENTS_READ_BUDGET
-        try:
-            for _agent_id, reader in order:
-                # One file that cannot be read (gone, a link, a stale handle) leaves the others and the transcript be.
-                try:
-                    with open_regular(reader.name, folder) as source: budget -= reader.read(source, budget)
-                except Exception as error: reader.unavailable(error)
-                if reader.file_identity is not None: reader.metadata(folder)
-        finally: os.close(folder)
-        return take_subagents(order)
-
-class CodexActivityReader:
-    """Incrementally read the interactive parent's records: its lifecycle, and (compacted) what the reading view shows."""
-    def __init__(self, root, home, since, thread_id=None):
-        self.root, self.home, self.since = root, home, since
-        self.thread_id = thread_id
-        self.filename, self.snapshot = None, None
-        self.offset, self.buffer, self.skipping, self.next_discovery = 0, b"", False, 0
-        self.file_identity, self.file_size, self.history_pending = None, 0, True
-        # Records for the other computer, and whether its conversation starts over (a new file, or the file replaced).
-        self.outbox, self.reset = [], False
-
-    def take(self):
-        return take_records(self)
-
-    def discover(self):
-        if time.monotonic() < self.next_discovery: return
-        self.next_discovery = time.monotonic() + 2
-        candidates = []
-        for modified, filename in rollout_files(self.home, self.thread_id):
-            modified *= 1000
-            if self.thread_id or modified >= self.since - 2000: candidates.append((modified, filename))
-        for _, filename in sorted(candidates, reverse=True):
-            if filename == self.filename: return
-            try:
-                record = first_record(filename)
-                meta = record.get("payload", {})
-                if record.get("type") != "session_meta" or meta.get("source", "cli") not in ("cli", "vscode"): continue
-                if os.path.realpath(meta.get("cwd", "")) != os.path.realpath(self.root) or not re.fullmatch(r"[a-fA-F0-9-]{36}", meta.get("id", "")): continue
-                # The id the terminal title showed may be cut short (Codex caps its title): it is how the id begins.
-                if self.thread_id and not meta.get("id", "").lower().startswith(self.thread_id.lower()): continue
-                self.filename = filename
-                self.file_identity, self.history_pending = None, True
-                self.snapshot = {"threadId": meta["id"], "turnId": None, "state": "unknown", "updatedAt": 0}
-                self.outbox, self.reset = [], True
-                return
-            except (OSError, ValueError, TypeError): pass
-
-    def record(self, record, work_only=False):
-        compact = compact_record(record)
-        if compact is not None:
-            if work_only: compact["workOnly"] = True
-            self.outbox.append(compact)
-            if len(self.outbox) > 20000:
-                del self.outbox[:len(self.outbox) - 20000]
-                if getattr(self, "work_history", None): self.work_history.uncertain = True
-        if work_only or record.get("type") != "event_msg": return
-        item = record.get("payload", {})
-        kind, turn = item.get("type"), item.get("turn_id")
-        updated = record_time(record.get("timestamp"))
-        if kind in ("task_started", "turn_started") and isinstance(turn, str) and turn:
-            self.snapshot.update(turnId=turn, state="working", updatedAt=updated)
-        elif kind in ("task_complete", "turn_completed", "turn_aborted", "turn_interrupted"):
-            if not self.snapshot["turnId"] or turn and turn != self.snapshot["turnId"]: return
-            self.snapshot.update(state="complete" if kind in ("task_complete", "turn_completed") else "interrupted", updatedAt=updated)
-
-    def read(self):
-        if not self.filename or self.snapshot["state"] != "working": self.discover()
-        if not self.filename: return None
-        with open(self.filename, "rb") as source:
-            stat = os.fstat(source.fileno())
-            size, identity = stat.st_size, (stat.st_dev, stat.st_ino)
-            if self.file_identity != identity or size < self.file_size:
-                self.offset, self.skipping = transcript_window(size)
-                self.work_history = CompletionHistory(self.offset)
-                self.buffer, self.history_pending = b"", True
-                self.snapshot.update(turnId=None, state="unknown", updatedAt=0)
-                self.outbox, self.reset = [], True
-            self.file_identity, self.file_size = identity, size
-            if not self.work_history.read(source, lambda record: self.record(record, True)): return None
-            read_transcript(self, source, size, self.record)
-            return dict(self.snapshot) if self.offset >= size else None
 
 # Marked lines, because a login shell's startup files may print anything before them.
 TOOL_LOOKUP = r'''printf '\nAGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=%s\nAGENTRIX_AGY=%s\nAGENTRIX_NODE=%s\nAGENTRIX_PATH=%s\n' "$(type -P codex)" "$(type -P agy)" "$(type -P node)" "$PATH"'''
@@ -1644,11 +480,10 @@ def write_dispatch_ack(folder, ack, token):
 
 
 class Worker:
-    def __init__(self, emit, accounts=None):
+    def __init__(self, emit):
         self.emit = emit
         self.root = None
         self.temp = None
-        self.allow_background_tasks = False
         self.claude_lead = None
         self.guide = None
         self.dispatch_source = None
@@ -1662,36 +497,17 @@ class Worker:
         self.guide_state_dir = None
         self.guide_leases = {}
         self.reference_lease_next = 0
-        self.launch_note_ready = threading.Event()
-        self.launch_note_sequence = None
         self.master = None
         self.child = None
         self.stopping = False
         self.sequence = 0
         self.sequence_lock = threading.Lock()
         self.codex_home = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
-        self.claude_home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-        self.claude_route = None
-        self.claude_fast_home = None
-        self.claude_accounts = accounts or RemoteClaudeAccounts()
         self.uploads = {}
-        self.activity_reader = None
-        self.claude_reader = None
-        self.activity_lock = threading.Lock()
         self.codex_processes = {}
         self.native_processes = {"codex": self.codex_processes, "agy": {}}
         # Its channel opens in a thread of its own (main): a shutdown that arrives meanwhile waits for the shell.
         self.lock = threading.RLock()
-
-    def codex_status(self, since, thread_id=None):
-        if not isinstance(since, (int, float)) or since <= 0: raise ValueError("无效的会话时间。")
-        with self.activity_lock:
-            if thread_id is not None and not re.fullmatch(r"[a-fA-F0-9]{8}-[a-fA-F0-9-]{8,27}", thread_id): raise ValueError("无效的会话标识。")
-            if self.activity_reader is None or self.activity_reader.since != since or self.activity_reader.thread_id != thread_id:
-                self.activity_reader = CodexActivityReader(self.coding_root, self.codex_home, since, thread_id)
-            # The lifecycle snapshot (None while history is still being read), with the conversation's records.
-            snapshot = self.activity_reader.read()
-            return {"snapshot": snapshot, **self.activity_reader.take()}
 
     def codex_open(self, process_id):
         return self.native_open("codex", process_id)
@@ -1777,58 +593,7 @@ class Worker:
             child.wait(timeout=3)
         return {}
 
-    def claude_status(self, path, since, subagents=None):
-        if not isinstance(path, str) or not os.path.isabs(path) or len(path) > 4096 or "\0" in path: raise ValueError("Invalid Claude transcript path.")
-        if not isinstance(since, (int, float)) or since <= 0: raise ValueError("Invalid session time.")
-        projects = os.path.realpath(os.path.join(self.claude_home, "projects"))
-        filename = os.path.realpath(path)
-        if filename == projects or os.path.commonpath([projects, filename]) != projects: raise ValueError("Claude transcript lies outside the projects folder.")
-        # An id that could name anything but a file in the subagents folder is left out, not an error for the transcript.
-        ids = [agent_id for agent_id in subagents if isinstance(agent_id, str) and SAFE_ID.fullmatch(agent_id)][:SUBAGENT_LIMIT] if isinstance(subagents, list) else []
-        with self.activity_lock:
-            if self.claude_reader is None or self.claude_reader.filename != filename or self.claude_reader.since != since:
-                self.claude_reader = ClaudeTranscriptReader(filename, since)
-            self.claude_reader.read()
-            answer = self.claude_reader.take()
-            # A reset answer replaces the history those ids came from: the sub-agents asked for again start over.
-            if not ids or answer["reset"]: self.claude_reader.subagents = {}
-            else:
-                # The transcript's records are taken already and go with this answer whatever reading the sub-agents
-                # meets (a host without descriptor-relative opens, a stale handle): it costs only their records.
-                try: answer["subagents"] = self.claude_reader.read_subagents(ids)
-                except Exception: answer["subagents"] = {}
-            return answer
-
-    def claude_account(self):
-        route = self.claude_route
-        if self.stopping: return {"state": "skipped", "reason": "cancelled"}
-        result = self.claude_accounts.read(route, self.coding_root)
-        return result if not self.stopping and route is self.claude_route else {"state": "skipped", "reason": "cancelled"}
-
-    def claude_fast_settings(self, message):
-        token, confirmed, target = message.get("token"), message.get("confirmed"), message.get("target")
-        with FAST_SETTINGS_LOCK:
-            now = time.monotonic()
-            for key, (_, _, _, _, until) in list(FAST_SETTINGS_PENDING.items()):
-                if until <= now: del FAST_SETTINGS_PENDING[key]
-            if isinstance(token, str) and type(confirmed) is bool:
-                run = FAST_SETTINGS_PENDING.get(token)
-                if run is None or run[0] is not self: raise ValueError(FAST_SETTINGS_ERROR)
-                del FAST_SETTINGS_PENDING[token]
-                _, filename, before, target, _ = run
-                if confirmed: restore_fast_settings(filename, before, target)
-                return None
-            folder = self.claude_fast_home
-            if type(target) is not bool or not folder or self.stopping: raise ValueError(FAST_SETTINGS_ERROR)
-            filename = os.path.join(os.path.realpath(folder), "settings.json")
-            if any(run[1] == filename for run in FAST_SETTINGS_PENDING.values()): raise ValueError(FAST_SETTINGS_ERROR)
-            before, token = read_fast_settings(filename), os.urandom(16).hex()
-            FAST_SETTINGS_PENDING[token] = (self, filename, before, target, now + 90)
-            return token
-
     def initialize(self, config):
-        self.allow_background_tasks = config.get("allowBackgroundTasks") is True
-        self.claude_lead = config.get("claudeLead")
         self.root = os.path.realpath(os.path.expanduser(config["path"]))
         if not os.path.isdir(self.root): raise ValueError("远程项目目录不存在或不是文件夹。")
         self.coding_root = os.path.realpath(os.path.expanduser(config.get("codingPath") or self.root))
@@ -2373,37 +1138,8 @@ class Worker:
         except (ValueError, UnicodeError):
             return None
 
-    def update_launch_note(self, sequence, note, guide):
-        with self.lock, self.sequence_lock:
-            if type(sequence) is not int or sequence != self.launch_note_sequence: raise ValueError("Agent launch changed.")
-            try:
-                if self.stopping: raise ValueError("Remote terminal is closed.")
-                self.write_routing_file(LAUNCH_NOTE_FILE, self.startup_note(note, guide=guide))
-            finally: self.launch_note_ready.set()
-
-    def update_prompt_note(self, name, note):
-        # What the running Claude Code is told with the owner's next prompt; an empty note withdraws it.
-        if not self.temp: raise ValueError("No agent environment.")
-        if not isinstance(note, str) or not note.strip():
-            try: os.unlink(os.path.join(self.temp, name))
-            except FileNotFoundError: pass
-            return False
-        if len(note) > 16384: raise ValueError("Invalid prompt note.")
-        self.write_routing_file(name, note)
-        return True
-
-    def terminal_manifest(self):
-        modules = getattr(self, "dispatch_modules", None)
-        envelope = modules.get("shims/launchers.cjs", "") if isinstance(modules, dict) else ""
-        prefix = "const terminalWire = "
-        if envelope.startswith(prefix):
-            return read_terminal_wire(envelope.partition("\n")[0][len(prefix):-1])
-
     def agent_environment(self, reading_note, native=False):
-        document = self.terminal_manifest()
-        wire = document["value"] if document else {}
         self.temp = tempfile.mkdtemp(prefix="agentrix-")
-        self.write_background_choice()
         self.write_claude_lead(self.claude_lead)
         lead = self.claude_lead or {}
         seat_map = lead.get("launchSeatsMap", lead.get("seatsMap"))
@@ -2419,7 +1155,6 @@ class Worker:
         self.write_routing_file(LAUNCH_NOTE_FILE, reading_note)
         notify_file = os.path.join(self.temp, "notify.py")
         rc_file = os.path.join(self.temp, "bashrc")
-        if wire: self.write_routing_file("terminal-wire.json", json.dumps(wire))
         for filename, content in ((notify_file, NOTIFY_SOURCE), (rc_file, BASH_SOURCE)):
             with open(filename, "w", encoding="utf-8") as target: target.write(content)
             os.chmod(filename, 0o600)
@@ -2431,29 +1166,14 @@ class Worker:
         self.listener.settimeout(0.5)
         self.write_routing_file("event-token", self.token)
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor", AGENTRIX_ROOT=self.coding_root,
-            AGENTRIX_PYTHON=sys.executable, AGENTRIX_NOTIFY_FILE=notify_file, AGENTRIX_SOCKET=self.socket_path,
-            AGENTRIX_NOTIFY_COMMAND=json.dumps([sys.executable, notify_file, "notify"]))
+            AGENTRIX_PYTHON=sys.executable, AGENTRIX_NOTIFY_FILE=notify_file, AGENTRIX_SOCKET=self.socket_path)
         env.pop("AGENTRIX_TOKEN", None)
         env["AGENTRIX_EVENT_TOKEN_FILE"] = os.path.join(self.temp, "event-token")
-        if self.dispatch_login and self.dispatch_login.get("AGENTRIX_PATH"):
-            env["AGENTRIX_LOGIN_PATH"] = self.dispatch_login["AGENTRIX_PATH"]
-        env["AGENTRIX_CLAUDE_BACKGROUND_FILE"] = os.path.join(self.temp, "claude-background")
-        env["AGENTRIX_CLAUDE_LEAD_FILE"] = os.path.join(self.temp, "dispatch.json.lead")
         env["AGENTRIX_SEATS"] = encoded if native else "null"
         if self.dispatch_server:
             server_env = self.dispatch_server["env"]
             for key in ("AGENTRIX_BOOTSTRAP", "AGENTRIX_REMOTE_ROLE_TOOLS", "AGENTRIX_SSH_HANDOFF_FILE"):
                 if key in server_env: env[key] = server_env[key]
-            if not native and wire:
-                role = wire["claude"]["roleTools"]
-                server = dict(self.role_server("claude"))
-                server["type"] = role["type"]
-                env["AGENTRIX_ROLE_TOOLS"] = role["prefix"] + json.dumps({role["table"]: {role["name"]: server}}, separators=(",", ":"))
-                # A v0 launcher prints positional records. The Python fallback can read both manifest versions.
-                if not document["legacy"]:
-                    env["AGENTRIX_ROLE_NODE"] = server["command"]
-                    env["AGENTRIX_ROLE_INTERCEPT"] = os.path.join(os.path.dirname(server["args"][0]), "electron", "shims", "intercept.cjs")
-        elif self.dispatch_error and not native: env["AGENTRIX_ROLE_ERROR"] = self.dispatch_error
         # The note names where this terminal's handoff of earlier work is written on this computer (write_handoff).
         if reading_note: env["AGENTRIX_READING_NOTE"] = reading_note
         env["AGENTRIX_READING_NOTE_FILE"] = os.path.join(self.temp, LAUNCH_NOTE_FILE)
@@ -2502,15 +1222,6 @@ class Worker:
         while not self.dispatch_halt.wait(60):
             self.refresh_reference_leases()
             if self.dispatch_server: self.replay_dispatch()
-
-    def write_background_choice(self):
-        if self.temp:
-            filename = os.path.join(self.temp, "claude-background")
-            temporary = filename + ".tmp"
-            with open(temporary, "w", encoding="utf-8") as output:
-                output.write("1" if self.allow_background_tasks else "0")
-            os.chmod(temporary, 0o600)
-            os.replace(temporary, filename)
 
     def write_claude_lead(self, lead):
         text, lead_env = "", None
@@ -2603,38 +1314,16 @@ class Worker:
                     else:
                         if event.pop("token", None) != self.token: return
                         read_wire_envelope(event, channel="shell")
-                    # Remove next version. Older emitters can still be attached.
-                    for old, new in (("codex-started", "agent-started"), ("codex-exited", "agent-exited")):
-                        if event.get("type") == old: event["type"] = new
+                        # The owner shell reports only its prompt.
+                        if event.get("type") != "shell-prompt": return
                     with self.sequence_lock:
-                        route = event.pop("accountRoute", None)
-                        if not dispatch and event.get("agent") == "claude":
-                            # No credential values cross even the host-local socket. Never forward route paths to Agentrix.
-                            valid = isinstance(route, dict) and set(route) == {"home", "configDir", "secureDir", "overridden"} and type(route["overridden"]) is bool
-                            if valid and all(value is None or isinstance(value, str) and os.path.isabs(value) and len(value) <= 4096 and "\0" not in value
-                                             for value in (route["home"], route["configDir"], route["secureDir"])) and route["home"]:
-                                if self.claude_route != route: self.claude_route = route
-                                self.claude_home = route["configDir"] or os.path.join(route["home"], ".claude")
-                            else: self.claude_route = None
-                            if event.get("type") == "agent-started":
-                                # Use the environment that launched Claude, even if a later hook runs elsewhere.
-                                self.claude_fast_home = self.claude_home if self.claude_route else None
-                            elif event.get("type") == "agent-exited":
-                                self.claude_fast_home = None
                         codex_home = event.pop("codexHome", None)
-                        if event.get("type") in ("shell-prompt", "agent-started"):
+                        if event.get("type") == "shell-prompt":
                             if isinstance(codex_home, str) and os.path.isabs(codex_home): self.codex_home = codex_home
                             if isinstance(event.get("cwd"), str) and os.path.isabs(event["cwd"]): self.coding_root = event["cwd"]
                         self.sequence += 1
                         event.update(projectId=self.project_id, sessionKey=self.token, sequence=self.sequence)
-                        needs_note = event.get("type") == "agent-started" and event.get("agent") == "claude"
-                        if needs_note:
-                            self.launch_note_sequence = self.sequence
-                            self.launch_note_ready = ready = threading.Event()
                         self.emit({"type": "event", "event": event})
-                    if event.get("type") == "agent-started":
-                        if needs_note: ready.wait(4)
-                        client.sendall(b"\n")
                 except (OSError, ValueError): pass
         finally:
             slots.release()
@@ -2676,9 +1365,6 @@ class Worker:
             if self.stopping: return
             self.stopping = True
         self.dispatch_halt.set()
-        with FAST_SETTINGS_LOCK:
-            for token, run in list(FAST_SETTINGS_PENDING.items()):
-                if run[0] is self: del FAST_SETTINGS_PENDING[token]
         for agent, processes in self.native_processes.items():
             for process_id in list(processes): self.codex_close(process_id, agent)
         for identity in list(self.uploads): self.cancel_upload(identity)
@@ -2700,8 +1386,8 @@ class Channel:
     """One terminal of the host: a worker of its own (folder, shell, readers), whose messages carry the channel's name
     both ways, so every terminal opened on the host shares this process and its SSH connection
     (electron/remote-connection.cjs)."""
-    def __init__(self, name, write, accounts=None):
-        self.worker = Worker(lambda message: write(dict(message, channel=name)), accounts)
+    def __init__(self, name, write):
+        self.worker = Worker(lambda message: write(dict(message, channel=name)))
         self.requests = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self.typing = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
@@ -2730,17 +1416,7 @@ class Channel:
 
     def receive(self, message):
         op, worker = message.get("op"), self.worker
-        if op == "claude-background":
-            # Ordered on the channel reader, before a later input starts another Claude.
-            previous = worker.allow_background_tasks
-            try:
-                worker.allow_background_tasks = message.get("allow") is True
-                worker.write_background_choice()
-                worker.emit({"type": "response", "id": message.get("id"), "ok": True, "value": True})
-            except Exception:
-                worker.allow_background_tasks = previous
-                worker.emit({"type": "response", "id": message.get("id"), "ok": False, "error": "Could not update the Claude background setting."})
-        elif op == "claude-lead":
+        if op == "claude-lead":
             # Apply the complete seat before accepting later terminal input.
             try:
                 worker.write_claude_lead(message["claudeLead"])
@@ -2750,7 +1426,6 @@ class Channel:
         elif op == "resize": worker.resize(message["cols"], message["rows"])
         elif op == "input": self.typing.submit(worker.input, message["data"])
         elif op == "dispatch-ack": self.requests.submit(worker.ack_dispatch, message.get("ack"))
-        elif op == "prompt-note": self.dispatch(message)
         else: self.requests.submit(self.dispatch, message)
 
     def dispatch(self, message):
@@ -2775,19 +1450,7 @@ class Channel:
             elif op == "generated-copy": value = worker.generated_copy(message.get("path"), message.get("write") is True)
             elif op == "preview": value = worker.preview(message["path"], message.get("page", 0))
             elif op == "save-file": value = worker.save_file(message["path"], message.get("page", 0), message.get("revision"), message["data"])
-            elif op == "codex-status": value = worker.codex_status(message.get("since"), message.get("threadId"))
-            elif op == "claude-status": value = worker.claude_status(message.get("path"), message.get("since"), message.get("subagents"))
-            elif op == "claude-account": value = worker.claude_account()
-            elif op == "claude-fast-settings":
-                try: value = worker.claude_fast_settings(message)
-                except Exception: raise ValueError(FAST_SETTINGS_ERROR) from None
-            elif op == "history": value = history_records(worker.coding_root, worker.codex_home, os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
             elif op == "write-handoff": value = worker.write_handoff(message.get("text"))
-            elif op == "prompt-note":
-                if "mode" in message: worker.update_prompt_note("mode-note.txt", message["mode"])
-                if "note" in message: worker.update_prompt_note("prompt-note.txt", message["note"])
-                value = True
-            elif op == "launch-note": value = worker.update_launch_note(message.get("sequence"), message.get("note"), message.get("guide"))
             elif op == "create": value = worker.create(message.get("path", ""), message["name"], message["kind"], message.get("unique", False))
             elif op == "rename": value = worker.rename(message["path"], message["name"])
             elif op == "remove": value = worker.remove(message["path"])
@@ -2810,7 +1473,6 @@ class Channel:
 
 def serve(read_line, write, channels):
     """Runs the channels the lines read open ("open"), feed and close ("shutdown") until the input ends."""
-    accounts = RemoteClaudeAccounts()
     try:
         while True:
             line = read_line(MAX_OPEN_MESSAGE + 1)
@@ -2832,7 +1494,7 @@ def serve(read_line, write, channels):
                 channel = channels.get(name)
                 if op == "open":
                     if channel is None:
-                        channels[name] = channel = Channel(name, write, accounts)
+                        channels[name] = channel = Channel(name, write)
                         # Its folder and Git are read in a thread of its own, so other terminals' keys go on meanwhile.
                         threading.Thread(target=channel.open, args=(message,), daemon=True).start()
                 elif channel is None: continue

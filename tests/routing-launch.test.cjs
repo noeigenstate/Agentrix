@@ -1,4 +1,3 @@
-const { bootstrapScript, runPowerShellHook } = require('./helpers/powershell-hook.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -15,7 +14,6 @@ const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { startupNote } = require('../electron/features/agents/handoff.cjs');
 const { READING_NOTE } = require('../electron/features/agents/reading-note.cjs');
 const { updateBootstrapMode, updateBootstrapLead, updateDispatchSeats } = require('../electron/features/terminal-events/bootstrap-file.cjs');
-const { terminalHooks } = require('../electron/features/terminal-events/hook-channel.cjs');
 
 // A terminal's hooks as main writes them (hook-channel.cjs), for a wrapper run outside Agentrix.
 const hooksFor = shell => terminalHooks({ port: 4242, terminalId: 'project', sessionKey: 'key', eventServer: { name: 'absent', address: '/absent.sock' }, env: {},
@@ -148,52 +146,6 @@ test('a launch restores a changed read-only rendered guide at the same path', t 
   assert.equal(fs.statSync(original).mode & 0o222, 0);
 });
 
-test('switching a running local Claude from native to conductor gives the seats through the guide once', t => {
-  const f = fixture(t), terminal = localPresentation(t, f, true);
-  terminal.session.toldSeats = 'Seats from the previous conversation in this terminal.';
-  terminal.startSkillSession(f.project, terminal.session);
-  assert.match(terminal.writes[0], /in native mode/);
-  const roles = { architect: { model: 'haiku', effort: 'high' } };
-  assert.deepEqual(f.saveProject(roles), { ok: true });
-  terminal.refreshRoutingNotes();
-  terminal.refreshRoutingNotes();
-  const note = terminal.nextPromptNote(), guidePath = /read and follow (.*?); start roles/.exec(note)?.[1];
-  assert.match(note, /switched this conversation's mode.*in conductor mode/);
-  assert.doesNotMatch(note, /the owner changed model routing/);
-  assert.ok(guidePath);
-  assert.equal(fs.realpathSync.native(path.dirname(guidePath)), fs.realpathSync.native(f.store.renderedDir));
-  assert.match(fs.readFileSync(guidePath, 'utf8'), /^\| architect \|.*\| haiku /m);
-  assert.equal(terminal.nextPromptNote(), null);
-  for (const model of ['opus', 'haiku']) {
-    assert.deepEqual(f.saveProject({ architect: { ...roles.architect, model } }), { ok: true });
-    terminal.refreshRoutingNotes();
-    assert.match(terminal.nextPromptNote(), new RegExp(`the owner changed model routing.*\\(architect\\): ${model}`));
-    terminal.refreshRoutingNotes();
-    assert.equal(terminal.nextPromptNote(), null);
-  }
-});
-
-test('idle shells rewrite the startup note once per changed mode or routing and skip unchanged notes', t => {
-  const f = fixture(t), terminal = localPresentation(t, f, false);
-  terminal.refreshRoutingNotes();
-  assert.equal(terminal.writes.length, 1);
-  assert.match(terminal.writes[0], /in native mode/);
-  const roles = { architect: { model: 'haiku', effort: 'high' } };
-  for (const [index, model] of ['haiku', 'opus'].entries()) {
-    assert.deepEqual(f.saveProject({ architect: { ...roles.architect, model } }), { ok: true });
-    terminal.refreshRoutingNotes();
-    terminal.refreshRoutingNotes();
-    assert.equal(terminal.writes.length, index + 2);
-    const note = fs.readFileSync(terminal.session.skillNoteFile, 'utf8');
-    assert.equal(note, terminal.writes.at(-1));
-    assert.match(note, /in conductor mode/);
-    const guidePath = /read and follow (.*?\/routing\/rendered\/[a-f0-9]{32}\.md)\./.exec(note)?.[1];
-    assert.ok(guidePath);
-    assert.equal(fs.realpathSync.native(path.dirname(guidePath)), fs.realpathSync.native(f.store.renderedDir));
-    assert.match(fs.readFileSync(guidePath, 'utf8'), new RegExp(`^\\| architect \\|.*\\| ${model} `, 'm'));
-  }
-});
-
 test('a Codex resume can read the old guide after a restart, and cleanup only removes expired unused guides', t => {
   const f = fixture(t);
   assert.deepEqual(f.save(), { ok: true });
@@ -217,43 +169,6 @@ test('a Codex resume can read the old guide after a restart, and cleanup only re
   assert.equal(fs.existsSync(ended), false);
   assert.equal(fs.existsSync(live), true);
   assert.equal(fs.readFileSync(legacy, 'utf8'), 'old data');
-});
-
-test('a remote terminal launch sends only the launch note and its single guide', t => {
-  const f = fixture(t);
-  assert.deepEqual(f.save(), { ok: true });
-  const calls = [];
-  const s = { agent: 'claude', projectId: f.remote.id, terminal: { request: (...args) => { calls.push(args); return Promise.resolve(); } } };
-  const presentation = createSessionPresentation({ routing: f.store, randomUUID, path, startupNote, READING_NOTE, report: assert.fail });
-  presentation.startSkillSession(f.remote, s, 41);
-  t.after(() => presentation.endSkillSession(s));
-  assert.equal(calls.length, 1);
-  const [[op, { sequence, note, guide }]] = calls;
-  assert.deepEqual([op, sequence], ['launch-note', 41]);
-  assert.deepEqual(guide, remoteGuide(f.store.sessionSnapshot(f.remote.id, s.skillSessionId).guide));
-  assert.match(note, /\{AGENTRIX_ROUTING\}/);
-  assert.doesNotMatch(note, /\{AGENTRIX_(?:SKILLS|AGENTS)\}/);
-});
-
-test('Node and PowerShell SessionStart report the conversation for startup, resume, compact and clear without stdout context', async t => {
-  const seen = [];
-  const server = await createEventServer(event => seen.push(event));
-  t.after(() => server.close());
-  const helper = path.join(__dirname, '../integration/agent-event.cjs');
-  const proc = (source, platform) => ({ session_id: platform + '-' + source, source, hook_event_name: 'SessionStart', transcript_path: '/fixture/transcript.jsonl' });
-  const sources = ['startup', 'resume', 'compact', 'clear'];
-  for (const source of sources) {
-    const result = await hookProcess(process.execPath, [helper, 'claude-hook', server.address, 'fixture', 'fixture-key', 'session'], proc(source, 'node'));
-    assert.deepEqual(result, { code: 0, stdout: '', stderr: '' });
-    if (process.platform === 'win32') {
-      const ps = await runPowerShellHook('session', proc(source, 'powershell'), { pipeName: server.name });
-      assert.deepEqual(ps, { code: 0, stdout: '', stderr: '' });
-    }
-  }
-  await server.close();
-  assert.deepEqual(seen.filter(event => event.sessionId.startsWith('node-')).map(event => event.sessionSource), sources);
-  if (process.platform === 'win32') assert.deepEqual(seen.filter(event => event.sessionId.startsWith('powershell-')).map(event => event.sessionSource), sources);
-  assert.ok(seen.every(event => event.state === 'session' && event.transcriptPath === '/fixture/transcript.jsonl'));
 });
 
 test('Unix Claude wrapper keeps the startup note on the command line, and reports SessionStart; the shell never runs Codex', { skip: process.platform === 'win32' }, async t => {
@@ -297,86 +212,5 @@ fs.writeFileSync(path.join(process.env.CAPTURE_ROOT, agent + '.json'), JSON.stri
   assert.equal(fs.realpathSync.native(path.dirname(claude.args[1])), f.root);
   assert.ok(path.basename(claude.args[1]).startsWith(`${terminalSession}-claude-settings-`));
   assert.equal(fs.existsSync(claude.args[1]), false, 'settings file is removed after exit');
-});
-
-test('PowerShell Claude wrapper keeps the startup note and fallback before intact resume arguments', { skip: process.platform !== 'win32' }, async t => {
-  const terminalSession = '11111111-1111-4111-8111-111111111111';
-  const f = await fixture(t), noteFile = path.join(f.root, `${terminalSession}-skills.txt`), note = f.note('wrapper');
-  const bootstrap = path.join(f.root, 'terminal.json');
-  fs.writeFileSync(noteFile, note);
-  const command = path.join(f.root, 'claude.ps1');
-  fs.writeFileSync(command, "@{ args = @($args); settings = (Get-Content -LiteralPath $args[1] -Raw | ConvertFrom-Json) } | ConvertTo-Json -Depth 10 -Compress\n");
-  powershellSession(bootstrap);
-  const script = `
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-${bootstrapScript(bootstrap)}
-function global:Send-AgentrixEvent {}
-function global:Get-AgentrixCommand {}
-$global:AgentrixClaudeExecutable = $global:AgentrixClaudeCommand = '${command.replace(/'/g, "''")}'
-claude --resume fixture '继续'`;
-  const result = await powershellProbe(f.root, script, noteFile);
-  assert.equal(result.stderr, ''); assert.equal(result.code, 0);
-  const { args, settings } = JSON.parse(result.stdout);
-  assert.equal(args[0], '--settings'); assert.ok(settings.hooks.SessionStart);
-  assert.equal(fs.realpathSync.native(path.dirname(args[1])), f.root);
-  assert.match(path.basename(args[1]), new RegExp(`^${terminalSession}-claude-settings-[0-9a-f]{32}\\.json$`));
-  assert.equal(fs.existsSync(args[1]), false);
-  assert.equal(args[2], '--append-system-prompt');
-  assert.equal(args[3], note);
-  assert.match(args[3], /^You run inside Agentrix.*Before any task, read and follow .*\/routing\/rendered\//);
-  assert.doesNotMatch(args[3], /中文说明|Agentrix skill delivery:/);
-  assert.deepEqual(args.slice(4), ['--resume', 'fixture', '继续']);
-});
-
-test('two Claude launches in one PowerShell shell read the current startup note each time', { skip: process.platform !== 'win32' }, async t => {
-  const f = fixture(t), noteFile = path.join(f.root, 'current-note.txt'), bootstrap = path.join(f.root, 'terminal.json');
-  const command = path.join(f.root, 'claude.ps1');
-  fs.writeFileSync(command, "$args[([array]::IndexOf($args, '--append-system-prompt') + 1)]\n");
-  powershellSession(bootstrap);
-  fs.writeFileSync(noteFile, 'First note.');
-  const script = `
-$ProgressPreference = 'SilentlyContinue'
-${bootstrapScript(bootstrap)}
-function global:Send-AgentrixEvent {}
-function global:Get-AgentrixCommand {}
-$global:AgentrixClaudeExecutable = $global:AgentrixClaudeCommand = '${command.replace(/'/g, "''")}'
-$env:AGENTRIX_READING_NOTE = 'Stale note.'
-$first = claude
-[IO.File]::WriteAllText($env:AGENTRIX_READING_NOTE_FILE, 'Second note.')
-$second = claude
-@{ first = $first; second = $second } | ConvertTo-Json -Compress`;
-  const result = await powershellProbe(f.root, script, noteFile);
-  assert.equal(result.stderr, '');
-  assert.equal(result.code, 0);
-  assert.deepEqual(JSON.parse(result.stdout), { first: 'First note.', second: 'Second note.' });
-});
-
-test('PowerShell 5.1 fallback passes a settings file through a real fake claude.cmd with the startup note intact', { skip: process.platform !== 'win32' }, async t => {
-  const terminalSession = '11111111-1111-4111-8111-111111111111';
-  const f = await fixture(t), bin = path.join(f.root, 'shim with spaces'), noteFile = path.join(f.root, `${terminalSession}-skills.txt`); fs.mkdirSync(bin);
-  const note = f.note('cmd'), bootstrap = path.join(f.root, 'terminal.json');
-  fs.writeFileSync(noteFile, note);
-  const captureFile = path.join(f.root, 'argv.json'), fake = path.join(bin, 'capture.cjs'), command = path.join(bin, 'claude.cmd');
-  fs.writeFileSync(fake, `const fs = require('node:fs'), args = process.argv.slice(2);
-const settings = JSON.parse(fs.readFileSync(args[1], 'utf8'));
-fs.writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ args, settings }));`);
-  fs.writeFileSync(command, `@echo off\r\n"${process.execPath}" "${fake}" %*\r\n`);
-  powershellSession(bootstrap);
-  const quote = value => `'${value.replace(/'/g, "''")}'`;
-  const script = `$ProgressPreference = 'SilentlyContinue'\n${bootstrapScript(bootstrap)}\nfunction global:Send-AgentrixEvent {}\nfunction global:Get-AgentrixCommand {}
-$global:AgentrixClaudeExecutable = ${quote(command)}
-$global:AgentrixClaudeCommand = ${quote(command)}
-claude --resume fixture 'next task'`;
-  const result = await powershellProbe(f.root, script, noteFile);
-  assert.equal(result.stderr, ''); assert.equal(result.code, 0);
-  const { args, settings } = JSON.parse(fs.readFileSync(captureFile));
-  assert.equal(args[0], '--settings'); assert.equal(fs.realpathSync.native(path.dirname(args[1])), f.root);
-  assert.match(path.basename(args[1]), new RegExp(`^${terminalSession}-claude-settings-[0-9a-f]{32}\\.json$`));
-  assert.ok(settings.hooks.SessionStart[0].hooks[0].command.includes('fixture.ps1'));
-  assert.equal(args[2], '--append-system-prompt');
-  assert.equal(args[3], note);
-  assert.deepEqual(args.slice(4), ['--resume', 'fixture', 'next task']);
-  assert.equal(fs.existsSync(args[1]), false);
 });
 

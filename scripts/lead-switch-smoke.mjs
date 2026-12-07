@@ -81,8 +81,6 @@ async function startSource(page, projectId, paneId) {
       orchestrator: { model: 'claude-opus-5-5', effort: 'high' },
     } }, current.routing.digest ?? null);
     if (!saved.ok) throw new Error(JSON.stringify(saved));
-    const result = await window.agentrix.nativeSession.setSettings({ claudePath: 'terminal-only' });
-    if (!result.ok) throw new Error(result.error);
   }, { projectId, paneId });
   // The small card is the conversation: the owner's first message starts the orchestrator seat's CLI (Claude Code, saved above) and goes to it.
   const first = page.locator('.lead-start textarea');

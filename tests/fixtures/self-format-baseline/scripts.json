@@ -1,7 +1,6 @@
 {
   "scripts/ci-preflight.mjs :: positional-lines": 1,
   "scripts/module-boundaries.cjs :: heading-text": 2,
-  "scripts/reading-live.mjs :: positional-lines": 2,
   "scripts/routing-acceptance.mjs :: positional-lines": 1,
   "scripts/smoke.mjs :: whole-word": 2,
   "scripts/smoothness-probe.mjs :: positional-lines": 1,

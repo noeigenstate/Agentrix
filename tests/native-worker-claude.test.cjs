@@ -133,7 +133,7 @@ async function fixture(t, { late = false, lateStop = false, reopenFailure = fals
   claude.credentials.save('sk-ant-synthetic-worker-only-000000');
   lifetime.defer('close Claude runtime', () => claude.close());
   let api, target, sentLate = false;
-  registerClaudeWorker({ control, claude, settings: () => ({ claudePath: 'api-only', monthlyBudgetUsd: null }),
+  registerClaudeWorker({ control, claude,
     roleResultServer: (runId, folder) => roleResultServer(require.resolve('../integration/dispatch.cjs'), runId, folder),
     env: () => ({ PATH: '', NODE_ENV: 'test', BUILD_PROFILE: 'release-preview', SYNTHETIC_TOKEN: 'synthetic-private-env', SHORT_KEY: 'tiny' }) });
   const bootstrap = path.join(root, 'bootstrap.json'), brief = path.join(root, 'brief.md'), out = path.join(repo, '.dispatch/answer.md');

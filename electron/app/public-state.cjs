@@ -12,8 +12,7 @@ function briefAction(action) {
 }
 
 function terminalUsage(s, dispatchedOnly) {
-  const usage = s?.nativeStructured ? s.nativeUsage?.snapshot(s.calls?.snapshot()) || dispatchedOnly(s)
-    : s?.cliActive && s.usage ? s.usage.snapshot(s.usageHistory) : dispatchedOnly(s);
+  const usage = s?.nativeStructured && s.nativeUsage?.snapshot(s.calls?.snapshot()) || dispatchedOnly(s);
   return s?.calls?.usage(usage) || usage;
 }
 
@@ -28,22 +27,18 @@ function createPublicState(host) {
   function folderOf(id) { return host.store.findTerminal(id)?.record.restore?.cwd || findProject(id).path; }
   function publicState() {
     const { store, app, process = globalThis.process, windowZoom, macTitlebar,
-      getBranch, t, sessions, localShell, startupErrors, restorePlans, readingHistory, dispatchedOnly } = host;
+      getBranch, t, sessions, localShell, startupErrors, dispatchedOnly } = host;
     const decisions = ownerDecisionsOf(sessions);
     return {
       projects: store.projects.map(p => {
         const opened = terminalIds(p);
         const terminals = shownTerminalIds(p).map(id => {
-          const current = sessions.get(id), s = current?.switchPreviousHost || current;
-          const reading = !s?.nativeStructured && !s?.error && !startupErrors.has(id)
-          && (s?.cliActive || !s?.inputDirty && (restorePlans.has(id) || s?.agentStarting)) ? readingHistory.summary(id) : null;
+          const s = sessions.get(id);
           return { id, title: t('终端 {n}', { n: opened.indexOf(id) + 1 }),
           shell: s?.shellKind || (p.kind === 'ssh' ? 'bash' : localShell().kind), sessionId: s?.nativeStructured ? null : s?.sessionId || null,
           status: s?.status || 'stopped', cliActive: s?.cliActive || false, agent: s?.cliActive ? s.agent || 'codex' : null,
             ...(p.terminals?.find(item => item.id === id)?.ownerShell === true ? { ownerShell: true } : {}),
-            ...(reading ? { readingHistory: reading } : {}),
             agentStarting: !!s?.agentStarting && !s.cliActive && s.status !== 'exited' && !s.error,
-            agentStartedAt: s?.cliActive ? s.activitySince : null,
             nativeMode: s?.nativeMode || null, nativeRuntimeSessionId: s?.nativeRuntimeSessionId || null, nativePathReason: s?.nativePathReason || null, switchState: s?.switchState || null,
             // The model, effort and fast mode its records show, above the reading view's message box.
             agentSettings: s?.cliActive ? s.agentSettings || null : null,
@@ -54,7 +49,6 @@ function createPublicState(host) {
             codexActivity: s?.completionWork?.reading ? 'working' : s?.codexActivity || 'unknown',
             needsInput: s?.needsInput?.message || null, awaitingDecision: decisions?.get(id) ?? null, shellReady: !!s?.ready && !s?.inputDirty, codexAvailable: s?.codexAvailable ?? null,
             mainTurn: s?.cliActive ? s.completionWork?.mainTurn(s.activitySnapshot) || null : null,
-            cliState: s?.cliActive ? s.cliState || null : null,
             lastCompletedAt: s?.lastCompletedAt || null, error: s?.error || startupErrors.get(id) || null,
             // The step a working agent is on, for the card's one-line status; the full list is sent separately.
             action: s?.cliActive && s.codexActivity === 'working' ? briefAction(s.actions.current()) : null,
@@ -118,8 +112,8 @@ function createPublicState(host) {
   }
 
   function disposeProjectTerminals(project) {
-    const { readingHistory, restorePlans, disposeTerminal, startupErrors } = host;
-    for (const id of [project.id, ...(project.terminals || []).map(item => item.id)]) { readingHistory.close(id); restorePlans.delete(id); disposeTerminal(id); startupErrors.delete(id); }
+    const { restorePlans, disposeTerminal, startupErrors } = host;
+    for (const id of [project.id, ...(project.terminals || []).map(item => item.id)]) { restorePlans.delete(id); disposeTerminal(id); startupErrors.delete(id); }
   }
 
   return { findProject, folderOf, publicState, terminalIds, shownTerminalIds, reorderTerminals, disposeProjectTerminals };

@@ -18,12 +18,14 @@ function createCredentials({ file, safeStorage, platform = process.platform, onC
     },
   };
 }
-// Never mutate process.env. Remove alternative authentication and routing before selecting the key.
+// Never mutate process.env. With a saved key, remove alternative authentication and routing before selecting the key;
+// without one (key null) Claude Code keeps its own sign-in and routing, as it would in the owner's terminal.
+const AUTH = /^(ANTHROPIC_|CLAUDE_CODE_(OAUTH|USE_|API_KEY|AUTH|SESSION_ACCESS_TOKEN)|CLAUDE_(OAUTH|AUTH|API_KEY))/i;
 function apiEnvironment(env, key, owner = 'dispatch') {
   const clean = { ...env };
-  for (const name of Object.keys(clean)) if (/^(ANTHROPIC_|CLAUDE_CODE_(OAUTH|USE_|API_KEY|AUTH|SESSION_ACCESS_TOKEN)|CLAUDE_(OAUTH|AUTH|API_KEY)|AGENTRIX_(SESSION|CONTROL|CAPABILITY|EVENT))/i.test(name)
+  for (const name of Object.keys(clean)) if (key && AUTH.test(name) || /^AGENTRIX_(SESSION|CONTROL|CAPABILITY|EVENT)/i.test(name)
     || owner === 'dispatch' && /^AGENTRIX_BOOTSTRAP$/i.test(name)) delete clean[name];
-  clean.ANTHROPIC_API_KEY = key;
+  if (key) clean.ANTHROPIC_API_KEY = key;
   for (const name of Object.keys(clean)) if (name.toUpperCase() === 'CLAUDE_CODE_ENTRYPOINT') delete clean[name];
   clean.AGENTRIX_SDK_PARENT = '1';
   clean.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = owner === 'dispatch' ? '1' : '0';

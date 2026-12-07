@@ -9,8 +9,6 @@ const owner = { kind: 'owner' }, unconfirmed = { kind: 'unconfirmed_input' };
 const systemNotice = { kind: 'system', source: 'notice' };
 const provenanceOf = { ipc_send: 'owner_ipc', hook_user_prompt: 'owner_hook', native_event: 'runtime_event', transcript_backfill: 'transcript' };
 const order = (a, b) => (a.at ?? -1) - (b.at ?? -1) || a.seq - b.seq;
-const PAGE_CACHE_BYTES = 1024 * 1024;
-const PAGE_CACHE_ENTRIES = 120;
 
 function agentSpeaker(agent, seatId, seatName, model, role = 'lead', runId = null) {
   const verified = typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
@@ -111,42 +109,13 @@ function activeFor(room, live, saved, legacyAgent) {
   return last ?? null;
 }
 
-function createReadingPageCache(liveSession) {
-  const readingPages = new WeakMap();
-  function rememberReadingPage(id, scope, entries) {
-    const session = liveSession(id);
-    if (!session || session.nativeStructured || scope.agent !== session.agent) return;
-    const previous = readingPages.get(session);
-    const recent = new Map(previous?.key === scope.key ? previous.entries.map(entry => [entry.id, entry]) : []);
-    for (const entry of entries.slice(-PAGE_CACHE_ENTRIES)) recent.set(entry.id, entry);
-    const bounded = [];
-    let bytes = 0;
-    for (const entry of [...recent.values()].sort((a, b) => b.at - a.at)) {
-      if (entry.images?.some(src => src.length > PAGE_CACHE_BYTES)) continue;
-      const size = Buffer.byteLength(JSON.stringify(entry));
-      if (size + bytes > PAGE_CACHE_BYTES || bounded.length >= PAGE_CACHE_ENTRIES) break;
-      bytes += size;
-      bounded.push(entry);
-    }
-    readingPages.set(session, { ...scope, entries: bounded.reverse() });
-  }
-  return {
-    rememberReadingPage,
-    readingEntries(session, spec) {
-      const page = readingPages.get(session);
-      return page?.threadId === spec.providerSessionId && page.agent === spec.agent ? page.entries : [];
-    },
-  };
-}
-
 function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }) }) {
   const journal = createRoomSegments(userData, report), cursors = new Map();
-  const liveSession = id => { const live = getSession(id); return live?.switchPreviousHost || live; };
   function historyScope(projectId, terminalId) {
     const found = findTerminal(terminalId);
     if (found?.project?.id !== projectId) throw new Error('项目或窗格已关闭。');
     const room = journal.room(projectId, terminalId);
-    return { project: found.project, room, active: activeFor(room, liveSession(terminalId), found.record?.restore, legacyAgent) };
+    return { project: found.project, room, active: activeFor(room, getSession(terminalId), found.record?.restore, legacyAgent) };
   }
   async function timelinePage(project, terminalId, segment, snapshot, before, limit) {
     const matches = snapshot.filter(item => item.match && Number.isSafeInteger(item.at)).map(item => ({
@@ -209,13 +178,13 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     return { activeSegment: active ? publicSegment(active) : null, activeEntries, segments: groups, nextCursor, timelineAvailable };
   }
   return {
-    history, pendingDirectory: require('node:path').join(userData, 'room-pending'), flush: journal.flush, ...createReadingPageCache(liveSession),
+    history, pendingDirectory: require('node:path').join(userData, 'room-pending'), flush: journal.flush,
     forgetTerminal(terminalId) {
       for (const [id, entry] of cursors) if (entry.room?.terminalId === terminalId) cursors.delete(id);
       journal.forgetTerminal(terminalId);
     },
     context(projectId, terminalId) {
-      const { active, project, room } = historyScope(projectId, terminalId), session = liveSession(terminalId);
+      const { active, project, room } = historyScope(projectId, terminalId), session = getSession(terminalId);
       const segmentIds = room.segments.slice(room.segments.findLastIndex(segment => segment.reason === 'new-conversation') + 1).map(segment => segment.id);
       if (active && !segmentIds.includes(active.id)) segmentIds.push(active.id);
       return { project, session, terminalId, segmentId: active?.id, segmentIds, cwd: active?.cwd ?? session?.agentCwd ?? project.path,

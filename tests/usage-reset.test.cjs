@@ -1,14 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ConversationLog, claudeConversation, codexConversation } = require('../electron/conversation.cjs');
-const { ActionLog, claudePrompt, claudeRecord } = require('../electron/agent-actions.cjs');
 const { PromptQueue, promptText, promptSummary } = require('../electron/prompt-queue.cjs');
 const { CompletionWork } = require('../electron/completion-work.cjs');
-const { CodexActivityReader } = require('../electron/codex-activity.cjs');
-const { roundsOf } = require('../electron/features/agents/project-memory.cjs');
-const { promptTitle } = require('../electron/claude-sessions.cjs');
 const { blocks, conversationTurns } = require('../src/features/reading/useVisibleTail.ts');
-const { createPendingPrompts, addPendingPrompt, reconcilePendingPrompts, pendingPromptCards } = require('../src/features/reading/pending-prompts.ts');
 const fixture = require('./fixtures/claude-usage-reset.json');
 
 const reset = fixture.records[0].content, base = Date.parse(fixture.records[0].timestamp);
@@ -30,82 +25,6 @@ function harness(t) {
   const feed = record => { claudeConversation(log, record); work.record(record, 'claude'); };
   return { activity, work, log, feed };
 }
-
-test('sanitised real reset records create no user, queue, task or memory prompt', t => {
-  const h = harness(t), actions = new ActionLog();
-  h.activity.start('Initial request.', base - 1000, 'initial');
-  const before = h.activity.list();
-  for (const record of fixture.records) { h.feed(record); claudeRecord(actions, record); }
-  assert.deepEqual(h.log.list.map(entry => entry.role), ['assistant']);
-  assert.deepEqual(h.log.queue, []);
-  assert.deepEqual(pendingPromptCards([], h.log.list).prompts, []);
-  assert.deepEqual(h.activity.list(), before);
-  assert.equal(h.activity.task.text, 'Initial request.');
-  assert.deepEqual(roundsOf(h.log.list, 'claude', 'anonymous'), []);
-  assert.equal(claudePrompt(fixture.records[2]), false);
-  assert.equal(promptTitle(fixture.records[2]), '');
-  assert.equal(promptTitle(user(reset, 100, 'unmarked-reset')), '');
-});
-
-test('the unmarked reset text has one semantic classification for local, history, activity and completion', t => {
-  const h = harness(t), log = new ConversationLog();
-  h.activity.start('Real request.', base - 1000, 'real');
-  h.work.record({ type: 'assistant', uuid: 'end', timestamp: stamp(-500), message: { content: [], stop_reason: 'end_turn' } }, 'claude');
-  const before = { turn: h.work.turn, reviewAt: h.work.reviewAt, tasks: h.work.tasks.size, notices: h.work.notifications.size };
-  for (const record of [queued('enqueue', reset, 0), queued('remove', reset, 50), user(reset, 100, 'unmarked'),
-    { type: 'attachment', uuid: 'attachment', timestamp: stamp(150), attachment: { type: 'queued_command', prompt: reset } }]) h.feed(record);
-  assert.equal(promptText(reset), null);
-  assert.equal(promptSummary(reset), '');
-  assert.deepEqual(h.log.list, []);
-  assert.deepEqual({ turn: h.work.turn, reviewAt: h.work.reviewAt, tasks: h.work.tasks.size, notices: h.work.notifications.size }, before);
-  h.activity.submit(reset, true); h.activity.start(reset, base + 200, 'synthetic');
-  assert.equal(h.activity.list().length, 1);
-  const reader = new CodexActivityReader('<home>/project');
-  reader.snapshot = { state: 'complete', updatedAt: base - 500, prompt: 'Real request.' };
-  const record = { type: 'event_msg', timestamp: stamp(100), payload: { type: 'user_message', message: reset } };
-  codexConversation(log, record); reader.record(record);
-  assert.deepEqual(log.list, []);
-  assert.equal(reader.snapshot.prompt, 'Real request.');
-  assert.equal(reader.snapshot.state, 'complete');
-});
-
-// Synthetic additions, deliberately separate from the evidence-derived fixture.
-test('a genuine queued follow-up beside the injection stays queued until its own receipt and round', t => {
-  const h = harness(t), text = 'Real follow-up.';
-  let state = addPendingPrompt(createPendingPrompts('anonymous'), 'echo', text, base - 10);
-  h.activity.start('Initial request.', base - 1000, 'initial');
-  h.activity.submit(text, true, base - 10);
-  h.feed(queued('enqueue', text, -5));
-  for (const record of fixture.records.slice(0, 3)) h.feed(record);
-  h.activity.finish(base + 80);
-  state = reconcilePendingPrompts(state, 'anonymous', h.log.list, base + 25000);
-  assert.deepEqual(pending(h.log).map(entry => entry.text), [text]);
-  let cards = pendingPromptCards(state.prompts, h.log.list);
-  assert.deepEqual(cards.prompts.map(entry => [entry.text, entry.sending]), [[text, false]]);
-  assert.equal(cards.queuedIds.has('echo'), true, 'accepted entries remain excluded from the resend candidates');
-  h.feed(user(text, 200, 'real-follow-up'));
-  state = reconcilePendingPrompts(state, 'anonymous', h.log.list, base + 25001);
-  cards = pendingPromptCards(state.prompts, h.log.list);
-  assert.deepEqual(cards.prompts, []);
-  assert.deepEqual(h.activity.list().map(entry => entry.state), ['working']);
-  h.activity.finish(base + 150);
-  assert.equal(h.activity.list().length, 1, 'an older stop cannot complete the later prompt');
-  h.activity.finish(base + 300);
-  assert.deepEqual(h.activity.list(), []);
-});
-
-test('a named handoff acknowledges the echo without any dequeue or same-content user record', t => {
-  const h = harness(t), text = 'Accepted work.';
-  let state = addPendingPrompt(createPendingPrompts('anonymous'), 'echo', text, base);
-  h.activity.submit(text, true, base);
-  h.feed(queued('enqueue', text, 10));
-  h.feed(queued('remove', text, 200, { reason: 'absorbed_mid_turn' }));
-  state = reconcilePendingPrompts(state, 'anonymous', h.log.list, base + 25000);
-  assert.deepEqual(pendingPromptCards(state.prompts, h.log.list).prompts, [], 'a proven handoff must never leave a resendable echo');
-  assert.deepEqual(h.activity.list().map(entry => entry.state), ['working']);
-  h.activity.finish(base + 150); assert.equal(h.activity.list().length, 1);
-  h.activity.finish(base + 300); assert.deepEqual(h.activity.list(), []);
-});
 
 test('a late same-content receipt after a named handoff consumes no second queued send', t => {
   const h = harness(t), text = 'Repeated work.';
@@ -176,22 +95,6 @@ test('review: a queueOnly receipt can later publish its full entry without consu
   assert.equal(h.log.queue.length, 1);
   assert.deepEqual(h.log.list.filter(entry => !entry.queued).map(entry => entry.id), ['a:before-uptake:0', firstId]);
   assert.deepEqual(h.activity.list().map(entry => entry.state), ['working', 'queued']);
-});
-
-test('review: a backdated queued-command receipt clears one echo using its confirmed watermark', t => {
-  const h = harness(t), text = 'Real neutral message';
-  let state = addPendingPrompt(createPendingPrompts('anonymous'), 'first', text, base + 1000);
-  h.feed(queued('enqueue', text, 1010));
-  const receipt = { type: 'attachment', uuid: 'backdated', timestamp: stamp(0), attachment: { type: 'queued_command', prompt: text } };
-  h.feed(receipt);
-  state = reconcilePendingPrompts(state, 'anonymous', h.log.list, base + 1500);
-  assert.deepEqual(state.prompts, []);
-  state = addPendingPrompt(state, 'later', text, base + 2000);
-  h.feed(queued('enqueue', text, 2010)); h.feed(receipt);
-  state = reconcilePendingPrompts(state, 'anonymous', h.log.list, base + 30000);
-  const cards = pendingPromptCards(state.prompts, h.log.list);
-  assert.deepEqual(cards.prompts.map(entry => entry.id), ['later']);
-  assert.equal(cards.queuedIds.has('later'), true);
 });
 
 test('review: named handoff watermark survives backdated queueOnly and full receipts and an older stop', t => {
@@ -268,19 +171,3 @@ test('late old boundaries and a delayed first prompt cannot retire later accepte
   assert.deepEqual(pending(h.log), [], 'explicit provenance retires its exact queue occurrence');
 });
 
-test('queue-only prefix replay acknowledges receipts without replaying completed user entries', t => {
-  for (const namedRemoval of [true, false]) {
-    const h = harness(t), text = 'Historical queued work.';
-    const feed = record => claudeConversation(h.log, record, undefined, { queueOnly: true });
-    let state = addPendingPrompt(createPendingPrompts('anonymous'), 'echo', text, base - 1100);
-    feed(queued('enqueue', text, -1000));
-    if (namedRemoval) feed(queued('remove', text, -900));
-    feed(user(text, -800, 'historical'));
-    state = reconcilePendingPrompts(state, 'anonymous', h.log.list, base + 30000);
-    assert.deepEqual(pendingPromptCards(state.prompts, h.log.list).prompts, []);
-    assert.deepEqual(h.log.list.filter(entry => !entry.queued), []);
-    assert.deepEqual(h.log.queue, []);
-    assert.deepEqual(h.activity.list(), [], 'prefix handoffs cannot leave a permanent confirmed activity item');
-    assert.equal(h.activity.task, null, 'historical receipts do not replay task lifecycle');
-  }
-});

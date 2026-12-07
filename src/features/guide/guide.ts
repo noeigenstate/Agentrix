@@ -3,6 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "套餐直接用", text: "没有保存 API key 时，Claude 在 Agentrix 应用界面里直接用 Claude Code 自己的登录（Pro/Max 套餐）运行。", highlight: true },
+  { title: "不再转终端", text: "Claude 只在 Agentrix 应用界面里运行，额度用完或出错时不再转到终端，而是直接说明原因。", highlight: true },
+  { title: "终端原样", text: "在你自己的终端里输入 claude、codex 或 agy，会原样运行对应的命令行，不再被转进 Agentrix 应用界面。", highlight: true },
+  { title: "终端打开项目", text: "在终端输入 agentrix，会把当前目录作为项目在 Agentrix 中打开；也可以写 agentrix 加文件夹路径。", highlight: true },
+  { title: "角色统一运行", text: "Claude 角色和整理记忆都通过 Agentrix 运行，不再另外启动命令行；远程（SSH）项目暂时不能派 Claude 角色。", highlight: true },
   { title: "柔和的界面", text: "界面换成柔和有层次的样式：面板轻轻浮起，字号和粗细分出主次，标签和按钮用浅底色代替边框。", highlight: true },
   { title: "交回不挡字", text: "角色交回的内容送进总指挥的终端后会自己提交，不再留在输入框里挡住你要发的话。", highlight: true },
   { title: "Codex 余额可用", text: "Codex 套餐额度用完但账户还有余额时，角色照常在线干活，不再被标成额度用完或离线。", highlight: true },

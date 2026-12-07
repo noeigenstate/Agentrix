@@ -3,7 +3,7 @@ import type { FastMode } from './types';
 export type AgentProvider = 'claude' | 'codex' | 'agy';
 export type NativeTransport = 'claude-sdk' | 'codex-app-server' | 'agy-acp';
 export type SessionState = 'starting' | 'idle' | 'running' | 'waiting' | 'stopping' | 'stopped' | 'disconnected' | 'failed';
-export type SwitchPath = 'api' | 'native' | 'terminal';
+export type SwitchPath = 'api' | 'native';
 export type SwitchState = {
   changeId: number; revision?: number; current: SwitchPath; target: SwitchPath;
   phase: 'stable' | 'waiting-turn' | 'awaiting-choice' | 'waiting-background' | 'preparing' | 'switching' | 'rolling-back';
@@ -71,7 +71,7 @@ export type AgentEventPayloads = {
     observed: RoutingValues;
     reason: string | null;
   };
-  'path.changed': { previous: 'api' | 'terminal' | 'subscription' | null; selected: 'api' | 'terminal' | 'subscription'; reason: string | null };
+  'path.changed': { previous: 'api' | 'subscription' | null; selected: 'api' | 'subscription'; reason: string | null };
   'error': { code: string; message: string; retryable: boolean; willRetry: boolean; stage: string };
 };
 export type AgentEventType = keyof AgentEventPayloads;
@@ -82,7 +82,7 @@ export type AgentEvent = { [K in AgentEventType]: {
   runId: string | null; turnId: string | null; itemId: string | null;
   receivedAtMs: number; occurredAtMs: number | null; replay: boolean; type: K; payload: AgentEventPayloads[K];
 } }[AgentEventType];
-export type NativeSettings = { claudePath: 'api-then-terminal' | 'api-only' | 'terminal-only'; codexAutoReset: boolean };
+export type NativeSettings = { codexAutoReset: boolean };
 export type NativeAnswer = { decision: 'allow' | 'deny' } | { answers: Record<string, string | string[]> }
   | { switch: { changeId: number; requestId: string; action: 'wait' | 'now' | 'retry' } } | { handoff: NativeHandoff };
 // A snapshot may hold only the session's tail: hasEarlier says older events are archived, and historyCursor asks for the page before the tail.
@@ -91,5 +91,5 @@ export type NativeSnapshot = { runtimeSessionId: string; lastSequence: number; e
 // One page of a session's events from before what the window already holds, oldest first; its own cursor asks for the page before it.
 export type NativeHistoryPageRequest = { cursor: string; limit?: number };
 export type NativeHistoryPage = { runtimeSessionId: string; events: AgentEvent[]; historyCursor: string | null; hasEarlier: boolean };
-export type AgentPathState = { path: 'api' | 'native' | 'terminal' | null; reason: string | null; limits: LimitsPayload | null };
+export type AgentPathState = { path: 'api' | 'native' | null; reason: string | null; limits: LimitsPayload | null };
 export type NativeUsage = { month: string; todayUsdMicros: number | null; monthUsdMicros: number | null; estimated: true; agents: Record<AgentProvider, AgentPathState>; switches: { waiting: number } };

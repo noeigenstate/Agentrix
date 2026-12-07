@@ -13,8 +13,6 @@ const conductorMode = remote => 'Agentrix runs this session in conductor mode: f
   + 'Read needsDecision from role_result. Decide each listed question and continue or restart the role with your decision. '
   + 'Ask the owner only about irreversible or outward-facing actions '
   + '(such as publishing, sending or deleting) or product decisions they have not delegated. Ask once with options and a recommendation. '
-  + (remote ? 'SSH roles have no interactive menu for answer_role. '
-    : 'When a role waits on a question or plan menu, decide and answer with answer_role, following the same rules for asking the owner. ')
   + 'Claude roles can run commands and tests. They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
   + 'Ask implementation roles for simple functional checks only. Assign comprehensive testing separately to a testing role. '
   + 'For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved.';

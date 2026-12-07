@@ -4,10 +4,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { createRoleTools, serve, TOOLS } = require('../integration/role-tools.cjs');
 const { argumentsOf, run, dispatchEvent, detachedRuns } = require('../integration/dispatch.cjs');
+const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
+const { answeringBroker } = require('./fixtures/claude-broker.cjs');
 
 // A bootstrap with a mode file and live seats, as main writes them beside a session's bootstrap.
 function session(t, mode, seats = { developer: { model: 'gpt-6.2-sol', effort: 'high', fast: true }, reviewer: { model: 'opus', effort: 'high' } }) {
@@ -473,20 +474,22 @@ test('a read-only Claude reviewer runs with dontAsk as a review', async t => {
   assert.deepEqual(args.slice(args.indexOf('--permission'), args.indexOf('--permission') + 2), ['--permission', 'dontAsk']);
 });
 
-test('a Claude role reports the effort passed to its fake CLI when the CLI leaves it out', async t => {
+test('a Claude role reports the effort passed to the SDK broker when the run leaves it out', async t => {
   const { env, folder } = session(t, 'conductor', { reviewer: { model: 'sonnet', effort: 'medium' } });
+  const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session'
+    ? { runId: auth.runId, projectId: 'p', agent: 'claude', cwd: folder, allow: [], readOnly: true } : null });
+  const { address } = await control.listen();
+  t.after(() => control.close());
+  // The run reports its model and fast mode but not its effort.
+  control.onRequest('claude-sdk.run', (run, payload, stream) => {
+    assert.equal(payload.effort, 'medium');
+    stream.emit({ type: 'routing.updated', payload: { observed: { model: 'claude-sonnet-5-5', fast: false } } });
+    return answeringBroker('Reviewed')(run, payload, stream);
+  });
+  fs.writeFileSync(env.AGENTRIX_BOOTSTRAP, JSON.stringify({ controlAddress: address, projectId: 'p', sessionKey: 'synthetic-session', controlCapability: 'synthetic-capability' }));
   const { tools } = createRoleTools({ env, cwd: folder, engine: (args, { onEvent }) => run(args.filter(arg => arg !== '--detach'), {
-    env: { AGENTRIX_SEATS: fs.readFileSync(env.AGENTRIX_BOOTSTRAP + '.seats', 'utf8') }, onEvent,
-    resolveExecutable: (_agent, argv) => ({ file: 'fake-claude', args: argv }),
-    launch: (_file, argv) => {
-      assert.deepEqual(argv.slice(argv.indexOf('--effort'), argv.indexOf('--effort') + 2), ['--effort', 'medium']);
-      const child = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-      queueMicrotask(() => {
-        child.stdout.end(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'claude-sonnet-5-5', fast_mode_state: 'off' }) + '\n');
-        child.stderr.end(); child.exitCode = 0; child.emit('exit', 0, null); child.emit('close', 0, null);
-      });
-      return child;
-    },
+    env: { ...env, AGENTRIX_SEATS: fs.readFileSync(env.AGENTRIX_BOOTSTRAP + '.seats', 'utf8') }, onEvent,
+    launch: () => assert.fail('a Claude role must not launch a CLI'),
   }) });
   const started = await tools.start_role({ seat: 'reviewer', title: 'Review', brief: 'Read the diff', readOnly: true });
   assert.match(started.started, /model claude-sonnet-5-5 effort medium fast off · routing ok ·/);
@@ -505,7 +508,6 @@ test('local and SSH launches keep the configured Codex seat and use the project 
     const started = await tools.start_role({ seat: 'developer', title: 'Review', brief: 'Read the diff', readOnly: true });
     assert.equal(started.id, 'run-1');
     assert.equal(fake.calls.length, 1);
-    if (remote) await assert.rejects(tools.answer_role({ id: 'run-1' }), /SSH roles have no interactive menu/);
   }
 });
 

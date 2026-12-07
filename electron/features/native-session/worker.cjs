@@ -1,7 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { text, validImages } = require('./validate.cjs');
-const { choosePath } = require('./routing.cjs');
 const { createEventStream } = require('./events.cjs');
 const { validModel, EFFORT } = require('../routing/seat-rules.mjs');
 const { READ_ONLY_MODE } = require('../claude-runtime/decide.cjs');
@@ -46,37 +45,24 @@ function workerEnvironment(env) {
     !/^AGENTRIX_(?:BOOTSTRAP|CONTROL|CAPABILITY|.*SESSION_KEY)|^CLAUDE_CODE_ENTRYPOINT$/i.test(name)));
 }
 
-// terminals: main's worker terminals (worker-terminals/BOUNDARY.md); a local terminal lead's worker runs in one of them.
-function registerClaudeWorker({ control, claude, settings, terminals = null, context = () => '', env = () => process.env, roleResultServer }) {
+function registerClaudeWorker({ control, claude, context = () => '', env = () => process.env, roleResultServer }) {
   return control.onRequest('claude-sdk.run', async (run, payload, stream) => {
     checkWorkerRequest(payload, CLAUDE_CHECKS);
-    const runtimeSessionId = randomUUID();
     const runtimeEnv = workerEnvironment(env(run));
-    const spec = { agent: 'claude', owner: 'dispatch', runtimeSessionId, terminalId: run.runId, projectId: run.projectId, runId: run.runId,
+    const spec = { agent: 'claude', owner: 'dispatch', runtimeSessionId: randomUUID(), terminalId: run.runId, projectId: run.projectId, runId: run.runId,
       cwd: run.cwd, worktree: run.worktree || run.cwd, allow: run.allow, readOnly: run.readOnly, commands: payload.commands,
       model: payload.model, effort: payload.effort, fast: payload.fast, context: context(run), env: runtimeEnv,
       providerSessionId: payload.resume || null, permission: run.readOnly ? READ_ONLY_MODE : 'acceptEdits' };
-    const pathEvent = reason => createEventStream(spec, event => stream.emit(event)).publish('path.changed', { previous: null, selected: 'terminal', reason });
-    // Only a local terminal lead's worker is billed like its terminal; an SSH one keeps the CLI path.
-    const terminal = run.leadMode === 'terminal' && run.local === true && terminals;
-    if (run.leadMode === 'terminal' && !terminal) { pathEvent('terminal lead (subscription)'); return; }
     if (payload.roleResultFolder) spec.roleServer = roleResultServer?.(run.runId, payload.roleResultFolder);
-    let claudePath = null;
-    if (!terminal) {
-      await claude.refreshAvailability?.();
-      claudePath = run.leadMode === 'native' ? 'api-only' : settings().claudePath;
-      const apiState = claude.apiState(run.projectId, null, 'dispatch');
-      const selection = choosePath({ agent: 'claude', claudePath, apiState });
-      if (selection.path === 'terminal') { pathEvent(selection.reason); return; }
-      if (!selection.path) throw new Error(apiState.reason || 'Claude API 路径当前不可用。');
-      // Descendant helpers may remove only authentication supplied by this SDK parent.
-      runtimeEnv.AGENTRIX_SDK_PARENT = '1';
-    }
-    const create = onEvent => terminal ? terminal.create(run, spec, createEventStream(spec, onEvent)) : claude.create(spec, onEvent);
-    const startupFallback = error => terminal && error.beforeInput === true ? error.code || error.message
-      : claudePath === 'api-then-terminal' && (error.code === 'native_cli_required' || error.beforeInput === true)
-        ? error.beforeInput ? error.message : error.code : null;
-    return driveWorker({ spec, payload, stream, create, startupFallback, pathEvent });
+    await claude.refreshAvailability?.();
+    const apiState = claude.apiState(run.projectId, null, 'dispatch');
+    if (apiState.status !== 'ready') throw new Error(apiState.reason || 'Claude 当前不可用。');
+    // Descendant helpers may remove only authentication supplied by this SDK parent.
+    runtimeEnv.AGENTRIX_SDK_PARENT = '1';
+    // How this role is billed: the saved API key when there is one, else Claude Code's own sign-in.
+    const selected = claude.credentials?.status?.().saved ? 'api' : 'subscription';
+    createEventStream(spec, event => stream.emit(event)).publish('path.changed', { previous: null, selected, reason: null });
+    return driveWorker({ spec, payload, stream, create: onEvent => claude.create(spec, onEvent) });
   });
 }
 
@@ -118,20 +104,13 @@ function deniedTurnMessage({ action, reason }) {
   return `Agentrix denied this operation: ${action} (${reason}). Skip this operation, continue the task, and call finish_role with your result.`;
 }
 
-async function driveWorker({ spec, payload, stream, create, startupFallback, pathEvent, approval }) {
+async function driveWorker({ spec, payload, stream, create, approval }) {
   let finish, finishRequested = false, done = false, state = 'starting', outcome = 'failed';
   let runtime, closing, cancelled, refusal, continued = false;
   const close = () => runtime && (closing ??= Promise.resolve().then(() => runtime.close()));
   const cancelStatus = () => cancelled === 'stop' ? 'interrupted' : 'failed';
-  const identityFailure = [];
-  // The fallback decision is made only while the task is being handed over; later startup errors are the run's own.
-  let deciding = !!startupFallback;
   const completed = new Promise(resolve => { finish = resolve; });
   const onEvent = event => {
-    // Do not end the helper before the safe startup fallback decision reaches it; what follows a held error keeps its order.
-    if (deciding && (event.type === 'error' && event.payload.stage === 'startup' || identityFailure.length)) {
-      identityFailure.push(event); return;
-    }
     if (event.type === 'turn.started') { done = false; finishRequested = false; refusal = null; }
     if (event.type === 'turn.completed') { done = true; outcome = event.payload.status; }
     // Control can be delivered synchronously while emit handles turn.completed.
@@ -196,8 +175,6 @@ async function driveWorker({ spec, payload, stream, create, startupFallback, pat
       await runtime[payload.resume ? 'resume' : 'start'](spec);
       if (cancelled) return await completed;
       const receipt = await runtime.send({ clientMessageId: randomUUID(), text: payload.prompt, images: payload.images });
-      deciding = false;
-      for (const event of identityFailure.splice(0)) onEvent(event);
       if (receipt?.status === 'rejected') {
         if (payload.images?.length) throw new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。');
         if (approval) finish({ status: 'failed' });
@@ -205,9 +182,6 @@ async function driveWorker({ spec, payload, stream, create, startupFallback, pat
     }
     catch (error) {
       if (cancelled) return await completed;
-      const fallback = startupFallback?.(error);
-      if (fallback) { pathEvent(fallback); return; }
-      for (const event of identityFailure) stream.emit(event);
       throw error;
     }
     return await completed;

@@ -1,11 +1,9 @@
-const { canLead } = require('../features/cli-adapters/capabilities.mjs');
-const { annotateConversationEntry } = require('../features/agents/owner-mention.mjs');
-const { ownerDecisionsOf, notifyOwnerWaiting } = require('./owner-decisions.cjs');
+const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { restartPane } = require('./terminal-lifecycle.cjs');
 
 function registerApplicationIpc(host) {
   const { createIpcAdapter, ipcMain, devUrl, t, report, nativeSessions, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
-    workerTerminals, registerAgentsIpc, agents, shell, sessions, findProject, dashboard, readingHistory, listAgentCommands, interventions,
+    registerAgentsIpc, agents, shell, sessions, findProject, dashboard, interventions,
     registerSshIpc, getSSHInfo, sshAuth, startTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
     allowEditorClose, liveTerminalCount, registerFilesIpc, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
     send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc, registerWindowIpc, requestQuit } = host;
@@ -30,24 +28,13 @@ function registerApplicationIpc(host) {
   if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);
   registerTitlebarState(host, listen);
   registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence, claudeFastRefusal: () => store.claudeFastMode?.reason });
-  workerTerminals.register({ handle, listen, getWebContents: () => host.window?.webContents, report });
   registerAgentsIpc({ handle, agents, openExternal: url => shell.openExternal(url), getSession: id => sessions.get(id), findProject,
-    routingOwned: projectId => routing.routingOwned(projectId),
     gradeDelivery: (grade, project, session) => {
       dashboard.grade(grade, project, session);
       host.recordGrade?.(grade, project, session);
     },
-    readingPage: async (id, request) => {
-      const page = await readingHistory.page(id, request.key, request.cursor), summary = readingHistory.summary(id);
-      const mapEntry = summary?.key === page.key && summary.agent === 'claude' && host.roleNoticeSender
-        ? entry => annotateConversationEntry(host.roleNoticeSender(summary.threadId, entry))
-        : annotateConversationEntry;
-      const entries = page.entries.map(mapEntry);
-      if (summary?.key === page.key) host.rooms?.rememberReadingPage(id, summary, entries);
-      return { ...page, entries };
-    },
     // The legacy reply IPC remains inert; no planner relay requests are emitted.
-    listAgentCommands, interventions, relayResult() {}, t });
+    interventions, relayResult() {} });
   registerCallFile(host, handle);
   registerSshIpc({ handle, getSSHInfo, sshAuth, addSSH: input => store.addSSH(input), hasSession: id => sessions.has(id), getSession: id => sessions.get(id),
     startTerminal, setStartupError: (id, message) => startupErrors.set(id, message), broadcast });
@@ -63,9 +50,8 @@ function registerApplicationIpc(host) {
   registerVoiceIpc({ handle, voiceManager });
   registerEditorIpc({ handle, listen });
   registerReadingIpc(host, handle);
-  registerAgentLaunch(host, handle);
   registerNativeIpc({ handle });
-  host.terminalInput = registerAppTerminal(host, { handle, listen });
+  registerAppTerminal(host, { handle, listen });
   registerClipboardIpc({ handle, clipboardWrites, clipboard });
   registerWindowIpc({ handle, listen, getWindow: () => host.window, requestQuit });
 }
@@ -96,8 +82,8 @@ function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, s
 function registerAppWorkspace(host, handle) {
   const { registerWorkspaceIpc, publicState, dialog, t, store, projectImageAuto, fs, getEditorFile, allowEditorClose,
     confirmTerminalClose, disposeProjectTerminals, findProject, previewResources,
-    forgetBranch, broadcast, reorderTerminals, projectImageCandidates, updateStoreSettings, restorePlans, voiceManager } = host;
-  registerWorkspaceIpc({ handle, publicState, dialog, getWindow: () => host.window, t, addProject: (folder, name) => {
+    forgetBranch, broadcast, reorderTerminals, projectImageCandidates, updateStoreSettings, restorePlans, voiceManager, takeLaunchProject } = host;
+  registerWorkspaceIpc({ handle, publicState, dialog, getWindow: () => host.window, t, takeLaunchProject, addProject: (folder, name) => {
     const added = store.add(folder, name); projectImageAuto.enqueue(added.project); return added;
   }, getRecentProjects: () => store.recentProjects(), getRecentSSH: () => store.recentSSH(),
     forgetRecentSSH: (host, folder) => store.forgetSSH(host, folder), clearSSHHistory: () => store.clearSSHHistory(), existsSync: fs.existsSync,
@@ -116,7 +102,7 @@ function registerAppWorkspace(host, handle) {
 
 function registerReadingIpc(host, handle) {
   const { fileCard, findProject, folderOf, remoteImage, remoteFor, registerImageIpc, app, sessions, clipboard,
-    nativeImage, isGeneratedImage, documentText, previewResources, showWindow, send } = host;
+    nativeImage, isGeneratedImage, documentText, previewResources } = host;
   // A new project's card offers Claude Code and Codex, fresh or continuing this folder's latest conversation.
   handle('project:card', (id, file) => fileCard(findProject(id), file, folderOf(id)));
   const remoteProjectImage = (id, file) => remoteImage(remoteFor(id), file);
@@ -125,12 +111,6 @@ function registerReadingIpc(host, handle) {
   // A Markdown file an agent wrote outside the project (its memory, a note in a temporary folder), whole, for its popup:
   // only Markdown, read where the project is (this computer, or the SSH computer through its worker).
   handle('agent:document', (id, file) => documentText(previewResources, findProject(id), file));
-  // A decision waits on the reader (a permission, a question, a sign-in): with the window in the background, a short
-  // notice names the project and what kind of thing it is, never the command or the answers; a click opens the
-  // decisions. The window itself shows it on the home page and the count beside its tab.
-  handle('decision:notify', (id, title, kind) => notifyOwnerWaiting(host, findProject(id), {
-    title, kind, onClick: () => { showWindow(); send('decision:show'); },
-  }));
 }
 
 function registerImageSave(host, handle, remoteProjectImage) {
@@ -149,69 +129,16 @@ function registerImageSave(host, handle, remoteProjectImage) {
   });
 }
 
-function registerAgentLaunch(host, handle) {
-  const { findProject, folderOf, store, launchPlans, restorePlans, adapterOf, launchCommand, broadcast } = host;
-  handle('agent:history', id => {
-    if (findProject(id).kind !== 'ssh') return host.folderHistory(folderOf(id));
-    // A launcher mount is not permission to connect or prompt for an SSH password.
-    const saved = store.findTerminal(id).record.restore;
-    return { claude: null, codex: saved?.threadId ? { id: saved.threadId } : null };
-  });
-  handle('agent:launch', async (id, agent, mode) => {
-    const project = findProject(id), adapter = adapterOf(agent);
-    if (!canLead(adapter?.manifest)) throw new Error('无效的助手。');
-    if (!['new', 'continue'].includes(mode)) throw new Error('Unsupported agent session mode');
-    if (adapter.terminal?.redirect === 'native') {
-      const { nativeSessions } = host;
-      if (!nativeSessions) throw new Error(adapter.nativePolicy.restoreWithoutNative);
-      launchPlans.delete(id); restorePlans.delete(id);
-      // start resolves the saved thread, or queries folder history, only after this click.
-      await nativeSessions.start(id, { agent, resume: mode === 'continue' }); broadcast(); return true;
-    }
-    // Claude Code on another computer keeps its own conversations: it is asked to continue, never searched for here.
-    const history = mode === 'continue' && project.kind !== 'ssh' ? (await host.folderHistory(folderOf(id)))[agent] : null;
-    const command = project.kind === 'ssh' && mode === 'continue' && adapter.terminal?.resumeLine ? adapter.terminal.resumeLine() : launchCommand(agent, history);
-    const existing = host.sessions?.get(id);
-    if (existing && existing.status !== 'exited') return false;
-    launchPlans.set(id, { agent, command, threadId: history?.id || null });
-    try { host.startTerminal(id, true); }
-    catch (error) { launchPlans.delete(id); throw error; }
-    broadcast(); return true;
-  });
-}
-
-function observeOwnerTerminalWrites(listen, sessions, now = Date.now, rememberTerminalInput) {
-  return (channel, callback) => listen(channel, channel !== 'terminal:write' ? callback : (id, data, answer) => {
-    const s = sessions.get(id), previous = s?.submissions?.sent, mixed = s?.memoryMixedInput;
-    const result = callback(id, data, answer);
-    const sent = s?.submissions?.sent;
-    if (s && !s.submissions?.hasText) s.memoryMixedInput = false;
-    if (!s?.cliActive || s.nativeStructured || answer === true || !sent?.length || previous === sent || mixed) return result;
-    ownerDecisionsOf(sessions)?.clear(id);
-    const at = now();
-    s.memoryOwnerSubmissions = (s.memoryOwnerSubmissions ?? []).filter(item => item.at >= at - 30000);
-    for (const text of sent) if (text && text.length < 4000) {
-      const submission = { text, at };
-      s.memoryOwnerSubmissions.push(submission);
-      rememberTerminalInput?.(s, submission);
-    }
-    s.memoryOwnerSubmissions = s.memoryOwnerSubmissions.slice(-64);
-    return result;
-  });
-}
-
 // The roles at work under a pane, counted by its run board: what a project restart or an update restart would end.
 function rolesAt({ sessions, AgentCalls }, pane) {
-  const s = sessions.get(pane), calls = s?.calls || s?.switchPreviousHost?.calls || AgentCalls.forTerminal(sessions, pane);
+  const calls = sessions.get(pane)?.calls || AgentCalls.forTerminal(sessions, pane);
   return calls?.openDispatch().count ?? 0;
 }
 
-// Whether a pane's assistant is answering: a native conversation's own state, otherwise the activity its card shows as working.
+// Whether a pane's native conversation is answering.
 function answering({ sessions, nativeSessions }, pane) {
-  const current = sessions.get(pane), s = current?.switchPreviousHost || current;
-  if (!s?.cliActive || s.status === 'exited') return false;
-  if (s.nativeStructured) return ['running', 'waiting'].includes(nativeSessions?.snapshot(pane)?.state);
-  return !!s.completionWork?.reading || s.codexActivity === 'working';
+  const s = sessions.get(pane);
+  return !!s?.nativeStructured && s.cliActive && s.status !== 'exited' && ['running', 'waiting'].includes(nativeSessions?.snapshot(pane)?.state);
 }
 
 // What restarting the whole app would interrupt, by project: the roles at work and the assistants answering.
@@ -237,28 +164,15 @@ async function confirmProjectRestart(host, id, panes) {
 }
 
 function registerAppTerminal(host, { handle, listen }) {
-  const { registerTerminalIpc, findProject, sessions, nativeSpecs, startTerminal, claudeConfigDir, writeFileAtomic,
-    store, fs, handoffFile, confirmTerminalClose, restorePlans, disposeTerminal, startupErrors, broadcast, scheduleState, applyActivity, pollAfterSubmission, send } = host;
-  const terminal = registerTerminalIpc({ handle, listen: observeOwnerTerminalWrites(listen, sessions, host.now, host.rememberTerminalInput), findProject,
-    getSession: id => { const host = sessions.get(id); return host?.switchPreviousHost || host; },
+  const { registerTerminalIpc, findProject, sessions, nativeSpecs, startTerminal, store, fs, handoffFile, confirmTerminalClose, restorePlans,
+    disposeTerminal, startupErrors, broadcast, scheduleState, send } = host;
+  return registerTerminalIpc({ handle, listen, findProject, getSession: id => sessions.get(id),
     hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal,
-    fastSettings: { claudeConfigDir, writeFileAtomic, onQuit: fn => host.app?.once('will-quit', fn),
-      report: error => { console.error('Fast settings:', error.message); host.report?.(error); } },
     addTerminal: (id, options) => store.addTerminal(id, options), removeTerminal: id => { store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {}); },
     confirmTerminalClose, confirmProjectRestart: (id, panes) => confirmProjectRestart(host, id, panes), forgetRestorePlan: id => restorePlans.delete(id),
-    disposeTerminal, restartPane: id => restartPane(host, id), clearStartupError: id => startupErrors.delete(id), broadcast, getProjectById: id => store.projects.find(p => p.id === id),
-    acknowledgeProject: id => store.acknowledge(id), expectCompletion: id => store.expectCompletion(id), scheduleState, applyActivity, pollAfterSubmission, send,
+    disposeTerminal, restartPane: id => restartPane(host, id), clearStartupError: id => startupErrors.delete(id), broadcast, scheduleState, send,
     getActiveTerminal: () => host.activeTerminal, setActiveTerminal: value => { host.activeTerminal = value; }, setActiveFileTree: value => { host.activeFileTree = value; } });
-  return { ...terminal, write(id, data, answer) {
-    const s = sessions.get(id);
-    const result = terminal.write(id, data, answer);
-    if (s) {
-      s.memoryMixedInput = s.submissions?.hasText === true;
-      s.memoryOwnerSubmissions = [];
-    }
-    return result;
-  } };
 }
 
-module.exports = { registerApplicationIpc, registerCallFile, registerTitlebarState, registerImageSave, registerAgentLaunch,
-  registerAppTerminal, registerAppWorkspace, removeProject, observeOwnerTerminalWrites, runningWork };
+module.exports = { registerApplicationIpc, registerCallFile, registerTitlebarState, registerImageSave,
+  registerAppTerminal, registerAppWorkspace, removeProject, runningWork };

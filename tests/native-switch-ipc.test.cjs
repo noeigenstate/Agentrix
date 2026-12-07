@@ -39,20 +39,3 @@ async function fixture(t, delayedReceipt = false) {
     draft: { version, text, images: [], undelivered: [] } } });
   return { bridge, router, choice, offer, release, releaseReceipt, preparing: () => preparing };
 }
-test('the actual preload/IPC bridge accepts a terminal-id switch answer with change/request identity', async t => {
-  const f = await fixture(t); assert.equal(f.router.switchState('t').phase, 'preparing');
-  const old = await f.bridge.answer('t', 't', f.choice.requestId, { switch: { changeId: f.choice.changeId, requestId: f.choice.requestId, action: 'now' } });
-  assert.equal(old.value.accepted, false);
-});
-test('the actual preload/IPC handoff accepts a higher version during preparation and commits that latest text', async t => {
-  const f = await fixture(t, true);
-  const pendingReceipt = f.offer(1, 'Earlier draft');
-  await until(f.preparing);
-  const second = await f.offer(2, 'Text typed before the first receipt returned'); assert.equal(second.ok, true); assert.equal(second.value.accepted, true); assert.equal(second.value.version, 2);
-  f.releaseReceipt();
-  const first = await pendingReceipt; assert.equal(first.ok, true); assert.equal(first.value.version, 1);
-  const old = await f.offer(1, 'Earlier draft'); assert.equal(old.value.accepted, false);
-  f.release(); await until(() => f.router.switchState('t').phase === 'stable');
-  assert.equal(f.router.snapshot('t').handoff.draft.version, 2);
-  assert.equal(f.router.snapshot('t').handoff.draft.text, 'Text typed before the first receipt returned');
-});

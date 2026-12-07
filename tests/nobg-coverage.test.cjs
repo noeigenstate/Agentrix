@@ -47,43 +47,6 @@ test('main registration applies the current background choice to each SDK worker
   assert.equal(source[variable], 'inherited');
 });
 
-test('open terminals read a refreshed bootstrap at every Claude start in both directions', async t => {
-  const folder = temporary(t), file = path.join(folder, 'session.json');
-  writeBootstrap({ file, eventServer: { name: 'fixture', address: 'fixture' }, sessionKey: 'fixture', claudeBackgroundTasks: false });
-  const source = { AGENTRIX_BOOTSTRAP: file, PATH: '', [variable]: 'old', claude_code_disable_background_tasks: 'old' };
-  for (const allow of [false, true, false]) {
-    await updateBootstrapBackground(file, allow);
-    const env = { ...source }, words = shimWords(env, { depth: 0 });
-    for (let i = 0; i < words.length; i++) {
-      if (words[i] === '-u') delete env[words[++i]];
-      else { const split = words[i].indexOf('='); env[words[i].slice(0, split)] = words[i].slice(split + 1); }
-    }
-    assert.equal(env[variable], allow ? undefined : '1');
-    assert.equal(env.claude_code_disable_background_tasks, undefined);
-    assert.equal(JSON.parse(fs.readFileSync(file)).sessionKey, 'fixture');
-  }
-  removeBootstrap(file);
-});
-
-test('bootstrap refresh retries busy renames and leaves fresh launch policy after exhaustion', async t => {
-  const folder = temporary(t), file = path.join(folder, 'session.json'), delays = [];
-  writeBootstrap({ file, eventServer: { name: 'fixture', address: 'fixture' }, claudeBackgroundTasks: false });
-  let attempts = 0;
-  await updateBootstrapBackground(file, true, { rename: (from, to) => {
-    if (++attempts < 4) throw Object.assign(new Error('busy'), { code: ['EPERM', 'EACCES', 'EBUSY'][attempts - 1] });
-    fs.renameSync(from, to);
-  }, delay: async ms => { delays.push(ms); } });
-  assert.deepEqual(delays, [25, 50, 100]);
-  await assert.rejects(updateBootstrapBackground(file, false, { rename: (from, to) => {
-    if (to === file) throw Object.assign(new Error('busy'), { code: 'EPERM' });
-    fs.renameSync(from, to);
-  },
-    delay: async () => {} }), /busy/);
-  assert.equal(JSON.parse(fs.readFileSync(file)).claudeBackgroundTasks, true, 'bootstrap remains old after the locked rename');
-  const words = shimWords({ AGENTRIX_BOOTSTRAP: file, PATH: '' }, { depth: 0 });
-  assert.ok(words.includes(variable + '=1'), 'next launch re-reads the latest policy despite the old bootstrap');
-});
-
 test('background policy readers see the old whole file through retries and concurrent updates publish in order', async t => {
   const folder = temporary(t), file = path.join(folder, 'session.json'), policy = file + '.background.json';
   writeBootstrap({ file, eventServer: { name: 'fixture', address: 'fixture' }, sessionKey: 'fixture' });
@@ -121,19 +84,6 @@ test('a new lead is present in the versioned sidecar before the legacy file chan
   assert.equal(observed[1].legacy.split('\n')[0], 'sonnet');
 });
 
-test('Settings changes refresh existing local and SSH terminal launch policy', () => {
-  const settings = { theme: 'dark', uiZoom: 100, language: 'en', shortcuts: [], claudeBackgroundTasks: false };
-  const refreshed = [], remote = { setBackgroundTasks: allow => { refreshed.push(['ssh', allow]); return Promise.resolve(); } };
-  const context = { store: { settings, updateSettings: patch => Object.assign(settings, patch) },
-    sessions: new Map([['local', { bootstrapFile: 'fixture' }], ['ssh', { terminal: remote }]]),
-    updateBootstrapBackground: (file, allow) => refreshed.push([file, allow]), RemoteConnection: Object,
-    process: { platform: 'win32' }, report: error => { throw error; } };
-  Object.assign(context, createWindowHost(context));
-  context.updateStoreSettings({ claudeBackgroundTasks: true });
-  context.updateStoreSettings({ claudeBackgroundTasks: false });
-  assert.deepEqual(refreshed, [['fixture', true], ['ssh', true], ['fixture', false], ['ssh', false]]);
-});
-
 test('a failed bootstrap refresh is reported without unused session flags', async () => {
   const settings = { theme: 'dark', uiZoom: 100, language: 'en', shortcuts: [], claudeBackgroundTasks: false };
   const session = { bootstrapFile: 'fixture' }, reports = [], failure = new Error('synthetic lock');
@@ -146,19 +96,6 @@ test('a failed bootstrap refresh is reported without unused session flags', asyn
   assert.equal(Object.hasOwn(session, 'backgroundPolicyPending'), false);
   assert.equal(Object.hasOwn(session, 'backgroundPolicyUpdate'), false);
   assert.deepEqual(reports, [failure]);
-});
-
-test('terminal worker environments override the saved parent choice', t => {
-  const folder = temporary(t);
-  const { workerEnvironment } = moduleWith('electron/features/worker-terminals/worker-terminals.cjs', {},
-    'module.exports.workerEnvironment = workerEnvironment;');
-  const parent = Object.freeze({ PATH: '', [variable]: 'old', claude_code_disable_background_tasks: 'old' });
-  for (const allow of [false, true, false]) {
-    const env = workerEnvironment(parent, { shims: path.join(root, 'integration/shims'), runId: 'fixture', sessionKey: 'fixture',
-      claudeEnvFile: path.join(folder, 'hook.sh'), allowBackgroundTasks: allow });
-    assert.equal(env[variable], allow ? undefined : '1');
-    assert.equal(env.claude_code_disable_background_tasks, undefined);
-  }
 });
 
 test('native context advertises background fork only when the launch allows it', t => {

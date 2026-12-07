@@ -32,11 +32,10 @@ switch returns drafts to the owner and sends no owner message. An SSH save updat
 - `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/capabilities.mjs` (model ownership and lead eligibility)
 - `electron/atomic-write.cjs` (model catalog persistence)
 - `electron/shared/front-matter.cjs` (guide metadata)
-- `electron/codex-activity.cjs` (project routing file monitoring)
 - `src/shared/agent-events.ts` (provider type in the seat declarations)
 
 ## Invariants
-- Confirmed settings reach running hooks with launch settings as fallback. Local CLI switches wait for idle and SSH uses the new CLI next time — test: `tests/seat-auto.test.cjs` › "a running terminal and SDK query read new seats and fall back on malformed or missing data"; test: `tests/routing-store.test.cjs` › "worker and lead seats go live in the running conversation"; test: `tests/cross-cli-main-wiring.test.cjs` › "an SSH routing save publishes the new-seat notice for a future session"
+- Confirmed settings reach the running conversation. Local CLI switches wait for idle — test: `tests/routing-store.test.cjs` › "worker and lead seats go live in the running conversation"
 - Routing digests cover ignored content and canonicalize line endings and key order. Trust survives upgrade, default memory service settings compact away, and external changes (including `services.memory`) await the owner with per-model risk flags — test: `tests/project-routing.test.cjs` › "canonical digests include ignored content and ignore LF, CRLF, and key order"; test: `tests/routing-store.test.cjs` › "an unchanged beta routing file keeps its trust across migration and restart"; test: `tests/memory-seat-routing.test.cjs` › "external routing changes to services.memory enter review with per-model risk flags"
 - Model probes read the catalog without starting a turn and clean up on failure or deadline — test: `tests/model-catalog.test.cjs` › "one-shot Codex probe pages without creating a thread and closes its injected process"
 - Conductor guides preserve the template, project and SSH model tables. SSH carries one rendered file free of local paths — test: `tests/routing-guide.test.cjs` › "routing renderer matches the model and launch cells for template, project and SSH"; test: `tests/routing-launch.test.cjs` › "native launch has only its mode sentence and a conductor reads one rendered guide with its adopted weights"

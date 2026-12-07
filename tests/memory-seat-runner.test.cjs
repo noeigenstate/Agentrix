@@ -91,7 +91,7 @@ function makeRunner(overrides = {}) {
   const runner = createServiceRunner({
     now: clock.now,
     routing: { memorySeat: () => ({ enabled, isDefault: true, chain }) },
-    getSettings: () => ({ claudePath: 'api-then-terminal' }),
+    claudeBillingPath: () => 'api',
     getAccountState: agent => (agent === 'claude' ? { hasApiKey: true, loggedIn: true } : { loggedIn: true, billingPath: 'subscription' }),
     agyBackgroundDir,
     providers,
@@ -418,7 +418,7 @@ test('cooldown ladders escalate 5 -> 15 -> 30 min, quota honors reset capped at 
   assert.deepEqual(ESCALATING_COOLDOWN_MS, [5 * MINUTE, 15 * MINUTE, 30 * MINUTE]);
 });
 
-test('agy uses isolated background dir and denies permissions; Claude follows claudePath setting and reports billingPath truthfully', async () => {
+test('agy uses isolated background dir and denies permissions; Claude is billed by the saved key and reports billingPath truthfully', async () => {
   const agySeen = [];
   const agy = createFakeRuntimeProvider({
     text: 'agy memory',
@@ -439,7 +439,7 @@ test('agy uses isolated background dir and denies permissions; Claude follows cl
   assert.equal(agySeen[0].decidePermission({ operation: 'command' }), 'service_read_only_denied');
   assert.deepEqual(agy.calls[0].answers, [{ requestId: 'req-1', decision: { decision: 'deny' } }]);
 
-  // Claude with api-only, terminal-only, and api-then-terminal (no API key -> subscription)
+  // Claude's billing follows the saved key: with one the API, without one Claude Code's own sign-in.
   const claudeSeen = [];
   const claudeProvider = async ({ spec }) => {
     claudeSeen.push(spec);
@@ -447,44 +447,31 @@ test('agy uses isolated background dir and denies permissions; Claude follows cl
   };
   const claudeChain = [{ agent: 'claude', model: 'claude-opus-5-5', effort: 'medium', fast: false }];
 
-  // terminal-only -> subscription with --no-session-persistence and --tools ""
+  // No saved key -> subscription, still with no tools and no saved session.
   const { runner: subRunner } = makeRunner({
     chain: claudeChain,
-    getSettings: () => ({ claudePath: 'terminal-only' }),
-    getAccountState: () => ({ hasApiKey: true, loggedIn: true }),
+    claudeBillingPath: () => 'subscription',
+    getAccountState: () => ({ loggedIn: true }),
     providers: { claude: claudeProvider },
   });
   const subRes = await subRunner.runMemoryCall({ projectId: 'p1', prompt: 'run claude sub' });
   assert.equal(subRes.ok, true);
   assert.equal(subRes.receipt.actual.billingPath, 'subscription');
+  assert.equal(claudeSeen[0].billingPath, 'subscription');
   assert.equal(claudeSeen[0].persistSession, false);
-  assert.equal(claudeSeen[0].noSessionPersistence, true);
   assert.deepEqual(claudeSeen[0].tools, []);
-  assert.ok(claudeSeen[0].cliArgs.includes('--no-session-persistence'));
-  assert.ok(claudeSeen[0].cliArgs.includes('--tools'));
 
-  // api-only without key -> skipped as not_logged_in (never uses subscription!)
-  const { runner: apiOnlyRunner } = makeRunner({
+  // A saved key that is refused -> skipped as not_logged_in; it never moves to the subscription.
+  const { runner: apiRunner } = makeRunner({
     chain: claudeChain,
-    getSettings: () => ({ claudePath: 'api-only' }),
-    getAccountState: () => ({ hasApiKey: false, loggedIn: true }),
+    claudeBillingPath: () => 'api',
+    getAccountState: () => ({ hasApiKey: true, apiKeyValid: false, loggedIn: true }),
     providers: { claude: claudeProvider },
   });
-  const apiOnlyRes = await apiOnlyRunner.runMemoryCall({ projectId: 'p1', prompt: 'run claude api' });
-  assert.equal(apiOnlyRes.ok, false);
-  assert.equal(apiOnlyRes.skipped, true);
-  assert.equal(apiOnlyRes.receipt.attempts[0].reason, 'not_logged_in');
-
-  // api-then-terminal without key -> falls back to subscription and records billingPath='subscription'
-  const { runner: hybridRunner } = makeRunner({
-    chain: claudeChain,
-    getSettings: () => ({ claudePath: 'api-then-terminal' }),
-    getAccountState: () => ({ hasApiKey: false, loggedIn: true }),
-    providers: { claude: claudeProvider },
-  });
-  const hybridRes = await hybridRunner.runMemoryCall({ projectId: 'p1', prompt: 'run claude hybrid' });
-  assert.equal(hybridRes.ok, true);
-  assert.equal(hybridRes.receipt.actual.billingPath, 'subscription');
+  const apiRes = await apiRunner.runMemoryCall({ projectId: 'p1', prompt: 'run claude api' });
+  assert.equal(apiRes.ok, false);
+  assert.equal(apiRes.skipped, true);
+  assert.equal(apiRes.receipt.attempts[0].reason, 'not_logged_in');
 });
 
 test('timeout and external AbortSignal cancel promptly and close the runtime session', async () => {
@@ -562,8 +549,8 @@ test('headless helper derives dual billing, quota groups, aliases and transport 
     projectId: 'p1', cwd: os.tmpdir(), systemPrompt: 'Brief', billingPath: 'api', runtimeSessionId: 'r3',
   }, {});
   assert.equal(claudeSpec.billingPath, 'api');
-  assert.ok(claudeSpec.cliArgs.includes('--bare'));
-  assert.ok(claudeSpec.cliArgs.includes('--no-session-persistence'));
+  assert.equal(claudeSpec.persistSession, false);
+  assert.equal(claudeSpec.cliArgs, undefined);
 });
 test('member presence uses local facts, shared cooldown recovery and an active run wins', async () => {
   const agent = 'codex', model = 'gpt-5.6', now = 1_700_000_000_000;

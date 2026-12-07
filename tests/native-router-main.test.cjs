@@ -116,27 +116,6 @@ test('late native shutdown events cannot recreate a disposed host session', () =
   assert.equal(main.sessions.size, 0);
 });
 
-test('M5 failed native initialization keeps terminal starts and safe settings available', async () => {
-  const handlers = new Map(), starts = [], plans = new Map();
-  const { adapterOf, support } = require('../electron/features/cli-adapters/registry.cjs');
-  const context = { adapterOf, support, randomUUID: () => 'fallback-runtime', launchPlans: plans, readNativeConnections: async () => ({}),
-    claudeRuntime: null, readNativeSubscriptionLimits: () => ({}),
-    findProject: id => { assert.equal(id, 't'); return { kind: 'local' }; },
-    store: { findTerminal: () => ({ record: { restore: { agent: 'claude', threadId: '11111111-1111-4111-8111-111111111111' } } }) },
-    launchCommand: (agent, history) => ({ agent, history }), startTerminal: (...args) => starts.push(args), broadcast() {} };
-  vm.createContext(context);
-  createNativeHost(context).registerUnavailableNative((name, handler) => handlers.set(name, handler));
-  assert.equal(handlers.get('native:settings-get')().claudePath, 'terminal-only');
-  assert.equal((await handlers.get('native:usage')()).agents.codex.path, null);
-  assert.throws(() => handlers.get('native:start')('t', { agent: 'codex' }), /^Error: Codex 原生模式连接失败，请重试。$/);
-  assert.equal(starts.length, 0, 'Codex has no terminal start to fall back to');
-  assert.equal(handlers.get('native:start')('t', { agent: 'claude', resume: true }).runtimeSessionId, 'fallback-runtime');
-  assert.equal(plans.get('t').threadId, '11111111-1111-4111-8111-111111111111');
-  assert.equal(starts.length, 1);
-  assert.throws(() => handlers.get('native:start')('t', { agent: 'claude', cwd: '/renderer-injected' }));
-  assert.throws(() => handlers.get('native:send')(), /原生会话暂不可用/);
-});
-
 // The router's readHistory runs in main's module scope: here it sees only what that scope really declares (findProject, folderOf),
 // so a name that lives inside another function fails as it would in the app.
 function historyReader({ project, spec, restore = {} }) {

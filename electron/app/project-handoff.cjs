@@ -6,9 +6,8 @@ const { writeFileAtomic } = require('../atomic-write.cjs');
 const { ensureHandoff, handoffText, writeHandoff, boundedContext, CONTEXT_LIMIT,
   buildHandoffText, SWITCH_LIMIT } = require('../features/agents/handoff.cjs');
 const { leadRunSnapshot, readLeadRoles } = require('../features/agents/lead-runs.cjs');
-const { remember, roundsOf, forAgents } = require('../features/agents/project-memory.cjs');
+const { remember, forAgents } = require('../features/agents/project-memory.cjs');
 const { scrubSkills } = require('../features/agents/skill-privacy.cjs');
-const { ConversationLog, claudeConversation, codexConversation } = require('../conversation.cjs');
 const { createMemoryInputRecovery } = require('./memory-input-recovery.cjs');
 const { repositoryState } = require('./lead-switch-handoff.cjs');
 
@@ -114,14 +113,12 @@ function leadRounds(stored, observed) {
   return { rounds: [...pairs.values()].sort((a, b) => b.at - a.at), roundTotal: total };
 }
 
-function createProjectHandoff({ app, getStore, sessions, memory, report, flushTerminal, readRoleReceipt, execGit, roleNoticeSender,
+function createProjectHandoff({ app, getStore, sessions, memory, report, readRoleReceipt, execGit, getRoleNoticeSender = () => undefined,
   leadReadMs = LEAD_READ_MS, catchUpTimeoutMs = CATCH_UP_TIMEOUT_MS, onCatchUpRefreshed }) {
   const handoffFile = terminalId => path.join(app.getPath('userData'), 'handoff', `${terminalId}.md`);
   const leadFolder = () => path.join(app.getPath('userData'), 'handoff', 'lead-switch');
   const memoryDir = () => path.join(app.getPath('userData'), 'memory');
   const folderName = (project, cwd) => project.kind === 'ssh' ? `ssh://${project.ssh?.host}${cwd}` : cwd;
-  const sessionCwd = (project, s) => s.nativeSpec?.cwd || s.agentCwd || getStore().findTerminal(s.terminalId)?.record.restore?.cwd || project.path;
-  const memoryFolder = (project, s) => folderName(project, sessionCwd(project, s));
   const pending = new Map(), catchUpPending = new Map();
   const lastReply = new WeakMap(), inputWrites = new WeakMap(), recentTurns = new WeakMap();
   let recoverInput;
@@ -169,7 +166,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, flushTe
     ensureHandoff(file, true);
     const current = () => pending.get(file)?.task === task;
     const task = Promise.resolve().then(() => writeHandoff(file, cwd, {
-      ...options, memoryDir: memoryDir(), readContext: data => readContext(project, cwd, data), roleNoticeSender,
+      ...options, memoryDir: memoryDir(), readContext: data => readContext(project, cwd, data), roleNoticeSender: getRoleNoticeSender(),
       current,
     })).finally(() => { if (current()) pending.delete(file); });
     pending.set(file, { cwd, task });
@@ -190,7 +187,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, flushTe
 
   function recordMemoryRound(project, cwd, { entries, change, legacy, completed, inputLookup }) {
     const folder = folderName(project, cwd);
-    const active = sessions?.get(entries[0]?.metadata?.terminalId), host = active?.switchPreviousHost || active;
+    const host = sessions?.get(entries[0]?.metadata?.terminalId);
     if (project.kind !== 'ssh') observeLeadTurns(recentTurns, host, entries);
     if (inputLookup && memory) {
       recoverInput ||= createMemoryInputRecovery(app.getPath('userData'));
@@ -216,7 +213,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, flushTe
 
   function switchSource(session) {
     const { terminalId } = session.spec;
-    const active = sessions.get(terminalId), host = active?.switchPreviousHost || active;
+    const host = sessions.get(terminalId);
     const project = getStore().findTerminal(terminalId)?.project;
     return host && project && project.kind !== 'ssh' ? { host, project } : null;
   }
@@ -229,10 +226,6 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, flushTe
     // Read saved rounds before optional project context can occupy the worker. The poll below can add newer pairs.
     const stored = read(() => memory?.openProjectMemory(project, 'lead-handoff',
       { terminalId, agent, providerSessionId, replyId: lastReply.get(host) }, cwd, folderName(project, cwd)));
-    if (!host.nativeStructured) await read(async () => {
-      await host.activityMonitor?.poll();
-      if (current()) flushTerminal?.(project, host);
-    });
     if (!current()) return null;
     const revision = ownerActivityRevision(session, host);
     const writes = inputWrites.get(host);
@@ -304,25 +297,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, flushTe
     if (changed.length) console.log(`Agentrix scrubbed personal data from ${changed.length} skill file(s) in ${project.name}.`);
     return changed;
   }
-  // Over SSH the conversations lie on that computer: its worker sends the folder's latest ones (compacted), which join
-  // the memory kept here, and the handoff made from the memory is written back there for the CLI that starts, at the
-  // path its startup note names (integration/remote-worker.py).
-  async function sshHandoff(project, s) {
-    if (!s.terminal?.request) return;
-    const cwd = sessionCwd(project, s), folder = folderName(project, cwd);
-    const history = await s.terminal.request('history', {}).catch(() => null), rounds = [];
-    for (const [agent, read] of [['codex', codexConversation], ['claude', claudeConversation]]) {
-      for (const session of Array.isArray(history?.[agent]) ? history[agent] : []) {
-        const log = new ConversationLog(() => {}, 2000, { pictures: false });
-        for (const record of Array.isArray(session.records) ? session.records : []) { try { read(log, record, cwd); } catch { } }
-        rounds.push(...roundsOf(log.list, agent, String(session.id || '')));
-      }
-    }
-    await remember(memoryDir(), folder, rounds);
-    const current = () => sessions.get(s.terminalId) === s;
-    if (current()) await refreshHandoff(project, s.terminalId, cwd, s.terminal, current);
-  }
-  return { handoffFile, memoryDir, memoryFolder, scrubProjectSkills, sshHandoff, writeHandoff: writeProjectHandoff, refreshHandoff, recordMemoryRound,
+  return { handoffFile, scrubProjectSkills, refreshHandoff, recordMemoryRound,
     prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, sweepLeadHandoffs };
 }
 

@@ -27,7 +27,7 @@ async function startNativeWithWarnings({ store, start, recover, onFailure, repor
   catch (error) {
     report(error);
     onFailure();
-    store.warnings.push('原生会话暂不可用，已保留终端模式。');
+    store.warnings.push('原生会话暂不可用，请重启 Agentrix。');
   }
   store.warnings.push(...recover());
 }
@@ -35,8 +35,8 @@ async function startNativeWithWarnings({ store, start, recover, onFailure, repor
 function quitSteps(host) {
   const { app, report, disposeDispatchInbox, dashboardWindow, labWindow,
     attentionTimer, voiceManager, fileOperations, routing, nativeSessions, claudeRuntime, updateManager, projectAccounts,
-    codexAccounts, claudeAccounts, disposeClaudeAccounts, usageRolloverTimer, stateTimer, sessions, disposeTerminal,
-    workerTerminals, sshAuth, eventServer, hookServer, dispatchControl, tray, cleanupAskpass, runtimeDir, fs, path, dashboard } = host;
+    codexAccounts, claudeAccounts, stateTimer, sessions, disposeTerminal,
+    sshAuth, eventServer, dispatchControl, tray, cleanupAskpass, runtimeDir, fs, path, dashboard } = host;
   const drains = [];
   const run = operation => {
     try {
@@ -48,7 +48,6 @@ function quitSteps(host) {
       }
     } catch (error) { report(error); }
   };
-  run(host.checkpointTerminalRoles ?? (() => {}));
   run(disposeDispatchInbox);
   run(() => host.ciWatch?.dispose());
   run(() => dashboardWindow?.dispose());
@@ -64,16 +63,12 @@ function quitSteps(host) {
   run(() => projectAccounts.close());
   run(() => codexAccounts.dispose());
   run(() => claudeAccounts.dispose());
-  run(disposeClaudeAccounts);
-  clearTimeout(usageRolloverTimer);
   clearTimeout(stateTimer);
   for (const id of sessions.keys()) run(() => disposeTerminal(id, { preserveNative: !!nativeSessions }));
   run(() => host.flushRestore?.());
   if (host.flushRooms) run(() => nativeDrain ? nativeDrain.then(host.flushRooms) : host.flushRooms());
-  run(() => workerTerminals.closeAll());
   run(() => sshAuth?.close());
   run(() => eventServer?.close());
-  run(() => hookServer?.close());
   run(() => dispatchControl?.close());
   run(() => tray?.destroy());
   run(cleanupAskpass);
@@ -118,18 +113,4 @@ function registerQuit(host) {
   });
 }
 
-function startEventServer({ createEventServer, workerTerminals, onEvent }) {
-  return createEventServer(event => workerTerminals.event(event) || onEvent(event));
-}
-
-function startHookServer({ createHookServer, createHookIngest, workerTerminals, sessions, claudeHook, takeModeNote }) {
-  return createHookServer(createHookIngest({ keyOf: id => workerTerminals.keyOf(id) ?? sessions.get(id)?.hooks?.key,
-    deliver: event => workerTerminals.hook(event) || claudeHook(event), noteOf: takeModeNote })).catch(() => null);
-}
-
-function workerParent(sessions, run) {
-  const s = sessions.get(run.projectId);
-  return s?.usageEnv && s.agent === 'claude' && !s.nativeStructured ? { env: s.usageEnv, sessionKey: s.sessionKey, bootstrapFile: s.bootstrapFile } : null;
-}
-
-module.exports = { registerQuit, cleanStaleRuntimeFolders, startNativeWithWarnings, startEventServer, startHookServer, workerParent };
+module.exports = { registerQuit, cleanStaleRuntimeFolders, startNativeWithWarnings };

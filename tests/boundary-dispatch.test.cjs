@@ -69,11 +69,6 @@ test('the carried intercept runtime includes the nine launchers in a CJS envelop
   assert.equal(fs.readFileSync(path.join(install, 'shims/intercept.cjs'), 'utf8'), carried['shims/intercept.cjs']);
   const packaged = require(path.join(install, 'shims/intercept.cjs'));
   assert.equal(packaged.runtimeFiles()['shims/launchers.cjs'], carried['shims/launchers.cjs']);
-  assert.equal(readKeyValue(packaged.terminalLaunch({}, 'codex', 'classify', '', ['login']), { format: 'agentrix.launch-route' }).route, 'passthrough');
-  assert.equal(readKeyValue(packaged.terminalLaunch({}, 'agy', 'classify', 'native', []), { format: 'agentrix.launch-route' }).route, 'native');
-  assert.equal(readKeyValue(packaged.terminalLaunch({}, 'agy', 'classify', 'native', ['acp']), { format: 'agentrix.launch-route' }).route, 'passthrough');
-  const transferred = require(path.join(install, 'electron/shims/intercept.cjs'));
-  assert.equal(readKeyValue(transferred.terminalLaunch({}, 'claude', 'classify', 'remote', ['-p', 'prompt']), { format: 'agentrix.launch-route' }).route, 'print');
   // The start-up hooks are installed beside them, dotfiles included; they are not carried to SSH hosts.
   const hooks = require('../integration/shims/intercept.cjs').hookFiles();
   assert.ok(Object.keys(hooks).includes('hooks/zsh/.zshenv'));
@@ -185,7 +180,7 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
     read('electron/features/agents/owner-mention.mjs').replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;'));
   assert.ok(count <= limit('DISPATCH_MODULE_COUNT') * 0.75, `${count} runtime modules leave under 25% of DISPATCH_MODULE_COUNT`);
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
-  assert.ok(count === 62, `SSH carries ${count} runtime modules; expected 62`);
+  assert.ok(count === 61, `SSH carries ${count} runtime modules; expected 61`);
   assert.equal(carried['features/team/run-liveness.cjs'], read('electron/features/team/run-liveness.cjs'));
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');

@@ -9,11 +9,10 @@ const { elements } = require('./helpers/renderer-fixtures.cjs');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { appView } = require('./helpers/app-view.cjs');
 const { explorerView } = require('./helpers/explorer-view.cjs');
-const { quotaView } = require('./helpers/quota-view.cjs');
 const { identifiers, sourceNodes } = require('./helpers/source-structure.cjs');
 
 const splitControls = ['openSplit', 'toggleSplit'];
-const terminalWrites = ['writeTerminal', 'writeApproval', 'answerTerminal', 'resizeTerminal', 'startTerminal', 'closeTerminal', 'restartTerminal', 'sendToAgent'];
+const terminalWrites = ['writeTerminal', 'resizeTerminal', 'startTerminal', 'closeTerminal', 'restartTerminal'];
 const filesIn = folder => fs.readdirSync(path.join(__dirname, '..', folder), { recursive: true })
   .map(name => path.posix.join(folder, name.replaceAll('\\', '/')))
   .filter(name => name.endsWith('.ts') || name.endsWith('.tsx'));
@@ -22,34 +21,13 @@ const bridgeMembers = (file, receiver) => sourceNodes(file, node => member(node,
 
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 
-// The pane only observes. Owner-authorized automatic resets are admitted by a
-// separate main-process action, never by rendering a quota bar.
-test('the pane never acts on its own: one /usage after the countdown, read-only account calls, no completion or editor controls', t => {
-  const view = quotaView(t);
-  view.render();
-  assert.deepEqual(view.commands, []);
-  view.row().props.onClick();
-  view.render();
-  for (let seconds = 0; seconds < 9; seconds++) view.tick();
-  assert.deepEqual(view.commands, []);
-  view.countdown().props.onCancel();
-  view.render();
-  view.tick();
-  assert.deepEqual(view.sends, []);
-  view.row().props.onClick();
-  view.render();
-  for (let seconds = 0; seconds < 10; seconds++) view.tick();
-  assert.deepEqual(view.commands.map(event => [event.type, event.detail, event.cancelable]), [
-    ['agentrix:command', { terminalId: 'terminal', text: '/usage' }, true],
-  ]);
-  assert.deepEqual(view.sends, [['terminal', 'session', 'codex', '/usage']]);
-  for (const name of ['ActivityPane', 'ResetQuota', 'ResetCountdown']) {
-    const file = 'src/features/agents/' + name + '.tsx';
-    assert.deepEqual(identifiers(file, ['openInEditor', 'markComplete', 'agentrix', 'ipcRenderer']), []);
-    const forbidden = ['vs code', 'vscode', 'code.cmd', 'mark-complete', '完成项目', '标记完成'];
-    const labels = sourceNodes(file, node => ts.isStringLiteralLike(node) || ts.isJsxText(node)).map(node => node.text.toLowerCase());
-    assert.ok(labels.every(label => forbidden.every(word => !label.includes(word))), file);
-  }
+// The pane only observes: no bridge of its own, no completion or editor controls.
+test('the pane never acts on its own: no completion or editor controls', () => {
+  const file = 'src/features/agents/ActivityPane.tsx';
+  assert.deepEqual(identifiers(file, ['openInEditor', 'markComplete', 'agentrix', 'ipcRenderer']), []);
+  const forbidden = ['vs code', 'vscode', 'code.cmd', 'mark-complete', '完成项目', '标记完成'];
+  const labels = sourceNodes(file, node => ts.isStringLiteralLike(node) || ts.isJsxText(node)).map(node => node.text.toLowerCase());
+  assert.ok(labels.every(label => forbidden.every(word => !label.includes(word))), file);
 });
 
 test('account modules read usage without changing credentials, and only the owner action can consume a reset', () => {
@@ -96,14 +74,10 @@ test('a background view opens only on the owner’s click on its row, a called m
   assert.deepEqual(opens.filter(node => !inside(node, clicked)).map(node => node.getText()), []);
 
   const files = ['subagent-splits.ts', 'BackgroundPane.tsx', 'SubagentChip.tsx'].map(name => 'src/features/agents/' + name);
-  for (const file of files) assert.deepEqual(identifiers(file, [...terminalWrites, 'readClipboard', 'workerTerminalKeys', 'copy', 'interveneAgent', 'stopAgent']), []);
+  for (const file of files) assert.deepEqual(identifiers(file, [...terminalWrites, 'readClipboard', 'copy', 'interveneAgent', 'stopAgent']), []);
   assert.deepEqual(files.flatMap(file => sourceNodes(file, node => ts.isPropertyAccessExpression(node)
     && member(node.expression, 'window') && node.expression.name.text === 'agentrix').map(node => node.name.text)), [], 'no bridge call');
 
-  const worker = 'src/features/agents/WorkerTerminal.tsx';
-  assert.deepEqual([...new Set(bridgeMembers(worker, 'bridge'))].sort(),
-    ['attachWorkerTerminal', 'copy', 'detachWorkerTerminal', 'onWorkerTerminalData', 'resizeWorkerTerminal', 'workerTerminalKeys']);
-  assert.deepEqual(identifiers(worker, [...terminalWrites, 'readClipboard', 'interveneAgent', 'stopAgent', 'paste']), []);
   for (const file of files) {
     const fields = sourceNodes(file, node => (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ['textarea', 'input'].includes(node.tagName.text));
     assert.deepEqual([fields.map(node => node.tagName.text), identifiers(file, ['contentEditable'])], [[], []], `${file} takes no typing`);
@@ -120,7 +94,6 @@ test('the API usage card only reads the main process, and the parent relay can n
   const ApiUsage = () => null;
   const view = hookHarness('src/features/agents/ActivityPane.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: text => text }, './cli-names': { cliNames: () => 'Claude Code、Antigravity 或 Codex' },
-    './terminal-screen.ts': { useScreenValue: (_id, _session, select) => select(null), cliStateFor: () => ({ working: false }) },
     './ApiUsage': { ApiUsage }, './RoutingKeyCard': { RoutingKeyCard: () => null }, './SeatsHost': {},
   });
   const terminal = { id: 'terminal', cliActive: true, agent: 'codex' };

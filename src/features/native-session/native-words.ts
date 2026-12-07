@@ -131,7 +131,7 @@ const CUT_OFF_WORDS: Record<string, string> = {
 export const cutOffWords = (reason: string | null | undefined, name: string) =>
   (reason && CUT_OFF_WORDS[reason] ? t(CUT_OFF_WORDS[reason], { name }) : reasonWords(reason) ?? t('和 {name} 的连接意外断开了。', { name }));
 
-export const routeWord = (route: string | null | undefined) => (route === 'api' ? 'API' : route === 'terminal' ? t('终端') : route === 'native' ? t('原生模式') : route === 'subscription' ? t('订阅') : t('未知'));
+export const routeWord = (route: string | null | undefined) => (route === 'api' ? 'API' : route === 'native' ? t('原生模式') : route === 'subscription' ? t('订阅') : t('未知'));
 
 export const isCrossCliSwitch = (state: SwitchState | null | undefined): state is SwitchState & { fromAgent: NativeAgent; toAgent: NativeAgent } =>
   !!state?.fromAgent && !!state.toAgent && state.fromAgent !== state.toAgent;
@@ -362,7 +362,7 @@ export function connectionLines(test: ConnectionTest): TestLine[] {
     + (cli.via ? ` · ${t('来自 {via}', { via: viaWords(cli.via) })}` : '')
     : unverified ? t('检查失败') : cli.status === 'missing' ? cli.incomplete ? t('安装不完整') : t('未找到')
       : version ? t('版本 {version} 过低（需要 ≥ {required}）', { version, required }) : t('版本过低（需要 ≥ {required}）', { required });
-  const pathText = test.path === 'api' ? 'API' : test.path === 'terminal' ? t('终端（订阅）') : t('未知');
+  const pathText = test.path === 'api' ? 'API' : t('未知');
   return [
     { id: 'key', tone: keyTone, label: t('密钥'), text: (KEY_WORDS[key.status] ? t(KEY_WORDS[key.status]) : t('检查出错')) + latency, hint: keyHint, title: sentence(key.detail) },
     { id: 'models', tone: models?.length ? 'ok' : 'warn', label: t('可用模型'), text: modelText, hint: modelHint, title: models?.join('\n') || null },

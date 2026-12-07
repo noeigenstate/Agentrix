@@ -263,11 +263,10 @@ test('the pane says 需要你决定 where its waiting states are, and only while
   const grid = rendererLoader({ '@phosphor-icons/react': icons, './i18n': { t: text => text },
     './native-store.ts': { useNativeEntries: () => new Map([['t1', {}]]), useNativeValue: select => select(new Map([['t1', {}]])), nativeShown: () => true, ensureNativeSession() {} },
     './NativeSessionView': { NativeSessionView: props => { given.push(props.decision); return null; } }, './NativePathNote': { NativePathNote: () => null },
-    './reading-mode': { useRawTerminals: () => [], syncReading() {}, readingShown: () => false }, './ReadingView': { ReadingView: () => null },
     './TerminalPane': { TerminalPane: () => null }, './LeadStart': { LeadStart: () => null }, './BackgroundPane': { BackgroundPane: () => null },
     './subagent-splits.ts': { closeSplit() {}, isBackgroundCall: () => false, splitsOf: () => [], useSplits: () => [] }, './useProjectReorder': { TERMINAL_SPLITS: 'splits', useReorder: () => ({}) },
-    './draft-handoff.ts': { useHandoff: () => ({}) }, './folder-trust.ts': { FolderTrust: () => null }, './NativeToast': { NativeToast: () => null },
-    './active-terminal': { useActiveTerminal: () => null, setActiveTerminal() {} }, './VoiceButton': { VoiceButton: () => null }, './lead-sync': { LeadSync: () => null } }, relative);
+    './draft-handoff.ts': { useHandoff: () => ({}) }, './NativeToast': { NativeToast: () => null },
+    './active-terminal': { useActiveTerminal: () => null, setActiveTerminal() {} }, './VoiceButton': { VoiceButton: () => null } }, relative);
   const { ProjectTerminals } = grid('src/features/terminal/ProjectTerminals.tsx');
   const native = { id: 't1', title: 't1', sessionId: null, status: 'codex', cliActive: true, agent: 'codex', nativeMode: 'codex-native', prompts: [], awaitingDecision: waiting };
   renderToStaticMarkup(React.createElement(ProjectTerminals, { project: { id: 'p', name: 'P', kind: 'local', path: '/p', terminals: [native] }, activeId: 't1', fontSize: 14, setActiveId() {}, onExpand() {}, focused: true, onError() {}, onOpenLink() {} }));

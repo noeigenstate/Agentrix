@@ -47,7 +47,7 @@ test('F4 trusted startup errors keep the settings filename and remedy without ke
   const f = fixture(t); fs.writeFileSync(f.file, keyConfig);
   let failure; try { routeSettings(f.spec); } catch (error) { failure = startupFailure(error); }
   assert.equal(failure?.beforeInput, true); assert.match(failure.message, /settings\.local\.json/);
-  assert.match(failure.message, /env\.ANTHROPIC_API_KEY/); assert.match(failure.message, /终端/);
+  assert.match(failure.message, /env\.ANTHROPIC_API_KEY/); assert.doesNotMatch(failure.message, /终端/);
   assert.doesNotMatch(failure.message, /sk-ant-offline-project-override/);
 });
 test('F5 future proxy and Node TLS changes are pinned while absent CA search variables stay absent', t => {

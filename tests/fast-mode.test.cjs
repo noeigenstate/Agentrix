@@ -1,8 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { fastTiers, fastValue, fastWord, isFast } = require('../src/shared/fast-mode.ts');
-const { leadSteps } = require('../src/features/terminal/lead-steps.ts');
-
 // The seat's fast setting is off, fast or ultrafast; only a model row with ultrafast: true offers the third.
 const words = text => ({ 快速: 'Fast', 极速: 'Ultrafast', 普通: 'Standard' })[text] ?? text;
 
@@ -24,13 +22,4 @@ test('every choice a seat shows is one main keeps as chosen, under the one share
     const shown = fastTiers(row);
     assert.deepEqual([false, true, 'ultrafast'].filter(tier => resolveSeatFast(tier, row) === tier), shown, JSON.stringify(row));
   }
-});
-
-test('a terminal lead on an ultrafast seat asks for fast on, never off', () => {
-  const seat = { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' };
-  const running = fast => ({ model: 'gpt-6.2-sol', effort: 'high', fast, ultracode: false });
-  assert.deepEqual(leadSteps(seat, running(true)), [], 'fast already on matches');
-  assert.deepEqual(leadSteps(seat, running('ultrafast')), []);
-  assert.deepEqual(leadSteps(seat, running(false)), [{ kind: 'fast', target: true, model: 'gpt-6.2-sol' }]);
-  assert.deepEqual(leadSteps({ ...seat, fast: false }, running('ultrafast')), [{ kind: 'fast', target: false, model: 'gpt-6.2-sol' }]);
 });

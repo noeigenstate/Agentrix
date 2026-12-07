@@ -8,7 +8,7 @@ const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { once } = require('node:events');
 const { createProjectHandoff } = require('../electron/app/project-handoff.cjs');
 const { createSessionPresentation } = require('../electron/app/session-presentation.cjs');
-const { createTerminalLifecycle, isolateStagedRestore } = require('../electron/app/terminal-lifecycle.cjs');
+const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
 const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
 const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
@@ -16,7 +16,6 @@ const { createRouter } = require('../electron/features/native-session/router.cjs
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
-const { createClaudeActivity } = require('../electron/features/terminal-events/claude-activity.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
@@ -29,15 +28,13 @@ const { createRoleTools } = require('../integration/role-tools.cjs');
 const { started, running, ended } = require('./helpers/dispatch-events.cjs');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { writeFileAtomic } = require('../electron/atomic-write.cjs');
-const { ConversationLog, claudeConversation } = require('../electron/conversation.cjs');
-const { ActionLog, TranscriptTail } = require('../electron/agent-actions.cjs');
+const { ConversationLog } = require('../electron/conversation.cjs');
+const { ActionLog } = require('../electron/agent-actions.cjs');
 const { PromptQueue, promptText } = require('../electron/prompt-queue.cjs');
 const { CompletionWork } = require('../electron/completion-work.cjs');
 const { createTerminalEnvironment } = require('../electron/terminal-env.cjs');
 const { timeoutScale } = require('../scripts/wait.mjs');
-const { ApprovalGuard, approvalStamp } = require('../electron/features/terminal/approval-guard.cjs');
-const { acceptShellEvent, InputGate, SubmissionTracker } = require('../electron/terminal-input.cjs');
-const { TerminalTitleTracker } = require('../electron/terminal-title.cjs');
+const { acceptShellEvent, InputGate } = require('../electron/terminal-input.cjs');
 
 const CODEX = { model: 'gpt-6.2-sol', effort: 'high' };
 const AGY = { model: 'gemini-3.1-pro', effort: 'high' };
@@ -145,7 +142,7 @@ function setupHost(f, project, root, runtimeDir, memory) {
     expectCompletion(_id, expected = true) { if (expected) f.completionArms++; },
     complete() { f.completionCalls++; return false; } };
   const host = {
-    sessions, nativeSpecs, store: isolateStagedRestore(store, sessions), runtimeDir, fs, path, randomUUID, applyActivity() {}, scheduleState() {}, report: assert.fail,
+    sessions, nativeSpecs, store, runtimeDir, fs, path, randomUUID, applyActivity() {}, scheduleState() {}, report: assert.fail,
     findProject: () => project, adapterOf, agents: { getState: () => ({ claude: { installed: true }, codex: { installed: true }, agy: { installed: true } }) },
     eventServer: { name: 'fixture', address: 'fixture' }, integrationDir: path.resolve(__dirname, '../integration'),
     createTerminalEnvironment, withoutAppImage: env => env, startupNote, READING_NOTE: 'Reading view.',
@@ -154,7 +151,7 @@ function setupHost(f, project, root, runtimeDir, memory) {
     readingHistory: { close() {} }, bindDispatchInbox() {}, disposeDispatchInbox() {}, stopUsageAccount() {},
     nativeSubagent() {}, endSkillSession() {}, CompletionWork, ConversationLog, ActionLog, PromptQueue, AgentCalls: { forTerminal: () => null },
     promptText,
-    ApprovalGuard, approvalStamp, acceptShellEvent, InputGate, SubmissionTracker, TerminalTitleTracker,
+    acceptShellEvent, InputGate,
     process: { platform: 'win32', env: {} }, powershellPath: 'fake-powershell', accountEnvironment: () => ({}),
     terminalHooks: () => null, claudeLocator: { peek: () => null }, codexLocator: { peek: () => null },
     launchPlans: new Map(), restorePlans: new Map(), startupErrors: new Map(), captureBranch() {}, broadcast() {},
@@ -190,7 +187,7 @@ function roomReader(f, host, memory) {
     findTerminal: id => host.store.findTerminal(id), getSession: id => host.sessions.get(id), report: assert.fail });
 }
 
-async function fixture(t, { kind = 'local', conductor = true, claudePath = 'api-only', terminalSource = false, initialSeat, restore } = {}) {
+async function fixture(t, { kind = 'local', conductor = true, initialSeat, restore } = {}) {
   const parent = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(parent, { recursive: true });
   const root = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'cross-cli-main-')));
@@ -203,7 +200,7 @@ async function fixture(t, { kind = 'local', conductor = true, claudePath = 'api-
     assert.equal(path.resolve(location.gitRoot), fs.realpathSync(project.path));
     assert.equal(path.resolve(location.dir), path.join(project.path, '.git', 'agentrix'));
   }
-  const f = { runtimes: [], events: [], completionArms: 0, completionCalls: 0, terminalSource, restored: !!restore, project, root, runtimeDir, memoryErrors: [] };
+  const f = { runtimes: [], events: [], completionArms: 0, completionCalls: 0, restored: !!restore, project, root, runtimeDir, memoryErrors: [] };
   const memory = createMainMemory({ userData: root, report: reason => f.memoryErrors.push(reason) });
   const host = setupHost(f, project, root, runtimeDir, memory);
   const provider = fakeProvider(f), presentation = createSessionPresentation(host), reconciles = [];
@@ -224,14 +221,14 @@ async function fixture(t, { kind = 'local', conductor = true, claudePath = 'api-
     assert.equal(path.dirname(root), fs.realpathSync(parent));
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
-  save(initialSeat ?? (terminalSource ? CLAUDE : CODEX), conductor);
+  save(initialSeat ?? CODEX, conductor);
   router = createRouter({ ...host.nativeRouterOptions(root, provider, provider, { agy: provider }), claude: provider,
     activateNative: (...args) => f.beforeActivateNative ? f.beforeActivateNative(...args).then(() => host.activateNative(...args)) : host.activateNative(...args),
-    settings: { get: () => ({ claudePath }) } });
+    settings: { get: () => ({}) } });
   host.nativeSessions = { ...router, reconcileLead(id, terminals) { reconciles.push(id); return router.reconcileLead(id, terminals); } };
   if (restore) host.store.setRestore('pane', restore);
   const { runtimeSessionId } = restore ? await host.restoreTerminal('pane') :
-    terminalSource ? setupTerminalSource(f, host, project, root) : await router.start('pane', { agent: 'codex' });
+    await router.start('pane', { agent: 'codex' });
   const settle = async () => {
     await Promise.resolve();
     await router.settled();
@@ -250,46 +247,6 @@ async function fixture(t, { kind = 'local', conductor = true, claudePath = 'api-
       return db.prepare('SELECT kind, speaker_kind, body FROM timeline ORDER BY seq').all();
     },
   });
-}
-
-function setupTerminalSource(f, host, project, root) {
-  const provider = randomUUID(), transcript = path.join(root, `${provider}.jsonl`);
-  const calls = { setFolder() {}, bindBackground() {}, backgroundRecord() {}, stopSubagents() {} };
-  Object.assign(host, { claudeConversation, TranscriptTail, claudeConfigDir: () => root, prepareReading() {}, callsOf: () => calls,
-    readEvery: () => 1000, usageHistory() {}, describeActions() {}, claudeRecord() {}, noteSettings() {}, refreshClaudeAccounts() {},
-    summarizeTask: () => '', isLocalAgentCommand: () => false, publishAction() {}, publishConversation() {}, notifyCompletion: assert.fail,
-    setTimeout: () => ({ unref() {} }), monitorActivity: (read, apply) => ({ async poll() {
-      const snapshot = await read(); if (snapshot) apply(snapshot); return snapshot;
-    }, stop() {} }),
-  });
-  const activity = createClaudeActivity(host);
-  Object.assign(host, activity);
-  host.startTerminal('pane');
-  const source = f.oldTerminal = host.sessions.get('pane'), at = Date.now() - 100;
-  Object.assign(source, { agent: 'claude', status: 'codex', cliActive: true, activitySince: at - 100,
-    cliState: { state: 'idle', sessionId: source.sessionId, updatedAt: at }, memoryOwnerSubmissions: [{ text: OWNER, at }] });
-  host.routing.launch(project, false, source.sessionId, { agent: source.agent, started: true });
-  const append = (type, uuid, text, time) => fs.appendFileSync(transcript, JSON.stringify({ type, uuid, sessionId: provider, timestamp: new Date(time).toISOString(),
-    message: { content: [{ type: 'text', text }], ...(type === 'assistant' && { model: CLAUDE.model, stop_reason: 'end_turn' }) },
-  }) + '\n', { mode: 0o600 });
-  append('user', 'last-owner', OWNER, at);
-  append('assistant', 'last-answer', 'Fixture terminal reply just before the switch.', at + 1);
-  host.followClaude(project, source, { sessionId: provider, transcriptPath: transcript });
-  source.completionWork.reading = false;
-  const submit = (prompt, id, reply, timestamp) => {
-    host.claudeActivity(project, source, { state: 'working', hookEvent: 'UserPromptSubmit', prompt, promptId: id,
-      sessionId: provider, transcriptPath: transcript, eventId: provider + ':' + id, sentAt: timestamp });
-    append('user', id, prompt, timestamp);
-    append('assistant', id + '-answer', reply, timestamp + 1);
-    return source.activityMonitor.poll();
-  };
-  source.terminal.write = () => assert.fail('Switching must not type into the source terminal.');
-  f.submitTerminalOwner = async prompt => {
-    const timestamp = Date.now();
-    source.memoryOwnerSubmissions.push({ text: prompt, at: timestamp });
-    await submit(prompt, 'quoted-handoff', 'The owner quoted an example.', timestamp);
-  };
-  return {};
 }
 
 async function startRole(f, title = 'Build a fixture') {
@@ -419,17 +376,6 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.ok(page.segments[0].entries.some(entry => entry.blocks.some(block => block.kind === 'tool-group')));
   });
 
-  test('room history preserves already loaded terminal pages when leaving the terminal', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    const image = 'data:image/png;base64,b2xkZXI=';
-    const scope = { agent: 'claude', threadId: f.oldTerminal.claudeSessionId, key: 'loaded' };
-    f.host.rooms.rememberReadingPage('pane', scope, [{ id: 'earlier-picture', role: 'user', at: Date.now() - 2000, text: 'An earlier image', images: [image] }]);
-    await f.switchToAgy();
-    const page = await f.host.rooms.history('project', 'pane');
-    assert.ok(page.segments[0].entries.some(entry => entry.speaker.kind === 'unconfirmed_input'
-      && entry.blocks.some(block => block.kind === 'images' && block.items[0]?.src === image)));
-  });
-
   test('room history is empty before a switch and checks the project and pane binding', limits, async t => {
     const f = await fixture(t);
     const page = await f.host.rooms.history('project', 'pane');
@@ -512,18 +458,6 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.match(text, /Late owner instruction for this pane\.[\s\S]*Late old lead reply for this pane\./);
     assert.doesNotMatch(text, /Private instruction/);
   });
-  test('an owner turn completed in the old terminal during prewarm is included before switching', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    f.stage = { agent: 'agy', started: Promise.withResolvers(), ready: Promise.withResolvers() };
-    const switching = f.switchToAgy();
-    await f.stage.started.promise;
-    const text = 'Keep the latest terminal instruction before switching.';
-    await f.submitTerminalOwner(text);
-    f.stage.ready.resolve();
-    await switching;
-    assert.ok(f.getHandoff().includes('> ' + text), f.getHandoff() + JSON.stringify(f.rows()));
-    assert.match(f.getHandoff(), /> The owner quoted an example\./);
-  });
 
   test('the handoff lists each unavailable project memory section and where to recover it', limits, async t => {
     const f = await fixture(t);
@@ -575,28 +509,6 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.match(handoff, /> Original work is in the record\./);
     assert.match(handoff, /Omitted: Earlier conversation \(the record read timed out\)/);
     delayed.resolve({ available: false });
-  });
-
-  test('stored rounds from before a restore and newly observed turns survive when project context holds up later reads', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    const observed = 'A new reply is already visible in this restored terminal.';
-    await f.submitTerminalOwner(observed);
-    const open = f.memory.openProjectMemory;
-    let contextRequested = false;
-    f.memory.openProjectMemory = (project, op, ...args) => {
-      if (op === 'handoff' && args[0]?.leadSwitch) {
-        contextRequested = true;
-        return Promise.resolve({ available: false });
-      }
-      if (op !== 'lead-handoff') return open(project, op, ...args);
-      if (contextRequested) return Promise.resolve({ timedOut: true });
-      return Promise.resolve({ available: true, replySaved: false, roundTotal: 1, rounds: [{ turnId: 'before-restore',
-        at: 1, owners: ['A saved owner message from before the restore.'], replies: ['A saved reply from before the restore.'] }] });
-    };
-    await f.switchToAgy();
-    const text = f.getHandoff();
-    assert.match(text, /> A new reply is already visible[\s\S]*> The owner quoted an example\.[\s\S]*> A saved owner message[\s\S]*> A saved reply/);
-    assert.equal(text.split(observed).length, 2);
   });
 
   test('source limits and the file budget account for omitted earlier rounds, tasks and issues', limits, async t => {
@@ -664,16 +576,6 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.deepEqual(f.rows().filter(row => row.body === text && row.kind !== 'legacy_round').map(row => row.speaker_kind), ['owner']);
   });
 
-  test('an owner quoting the handoff request keeps the owner identity in a Claude terminal', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    const text = quotedPrompt;
-    await f.submitTerminalOwner(text);
-    await f.memory.openProjectMemory(f.project, 'handoff', {});
-    assert.ok(f.oldTerminal.conversation.list.some(row => row.role === 'user' && row.original === text));
-    assert.deepEqual(f.rows().filter(row => row.body === text).map(row => row.speaker_kind), ['owner']);
-    assert.equal(f.completionArms, 1);
-  });
-
   test('handoff redacts credentials and keeps useful contact, path and host text', limits, async t => {
     const f = await fixture(t);
     await f.router.send('pane', f.runtimeSessionId, { clientMessageId: randomUUID(), text: 'Save the fixture reply' }, 'owner');
@@ -724,26 +626,6 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(text.split(role.id).length, 2);
     assert.ok(Buffer.byteLength(text) <= 32 * 1024);
     assert.deepEqual(f.runtimes.flatMap(record => record.sent), []);
-    assert.equal(f.completionArms, 0);
-  });
-
-  test('a role ending during terminal warmup updates the handoff without writing to the new PTY', limits, async t => {
-    const f = await fixture(t, { claudePath: 'terminal-only' }), role = await startRole(f);
-    const old = f.active(), started = Promise.withResolvers(), launch = f.host.startTerminal;
-    f.host.startTerminal = (...args) => { launch(...args); started.resolve(f.active()); };
-    f.save(CLAUDE);
-    const switching = f.settle(), staged = await started.promise;
-    f.finishRole(role.id);
-    old.calls.calls.get(role.id).done = true;
-    await f.host.roleEnded(old, f.project, { id: role.id, reason: 'exit', exitCode: 0 });
-    const file = staged.switchLaunch.handoffFile;
-    staged.terminal.write = () => assert.fail('A terminal takes the role result through its handoff file.');
-    Object.assign(staged, { agent: 'claude', cliActive: true, claudeSessionId: randomUUID(),
-      cliState: { state: 'idle', sessionId: staged.sessionId } });
-    await switching;
-    assert.equal(f.active(), staged);
-    assert.equal(f.router.switchState('pane').outcome, 'switched');
-    assert.ok(fs.readFileSync(file, 'utf8').includes(`${role.id} | developer | Build a fixture | ended, result not read yet`));
     assert.equal(f.completionArms, 0);
   });
 
@@ -849,49 +731,6 @@ if (process.argv[2] === 'lead-role-peer') {
     } finally { exited.resolve(); }
   });
 
-  test('opening a former Claude terminal waits for the PTY exit and saves Claude as its provider', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    const old = f.oldTerminal, provider = old.claudeSessionId, cwd = old.agentCwd || f.project.path;
-    let onExit, killed = false;
-    old.terminal.onExit = callback => {
-      onExit = callback;
-      return { dispose() { onExit = null; } };
-    };
-    old.terminal.kill = () => { killed = true; };
-    await f.switchToAgy();
-    assert.equal(killed, true);
-    const changeId = f.router.switchState('pane').changeId;
-    const opening = f.router.openPrevious('pane', changeId);
-    await Promise.resolve();
-    assert.equal(f.project.terminals?.length ?? 0, 0);
-    assert.equal(typeof onExit, 'function');
-    onExit({ exitCode: 0 });
-    const id = await opening;
-    assert.equal(f.runtimes.at(-1).provider, provider);
-    const reloaded = new WorkspaceStore(f.workspace.filename, { report: assert.fail });
-    assert.deepEqual(reloaded.findTerminal(id).record.restore, {
-      terminal: true, codex: true, agent: 'claude', cwd, threadId: provider, nativeTransport: 'claude-sdk',
-    });
-  });
-
-  test('recreating the terminal bootstrap keeps its scoped roles when the new native lead takes over', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    const old = f.active();
-    old.leadScope = randomUUID();
-    const bootstrap = JSON.parse(fs.readFileSync(old.bootstrapFile, 'utf8'));
-    fs.writeFileSync(old.bootstrapFile, JSON.stringify({ ...bootstrap, leadScope: old.leadScope }));
-    const role = await startRole(f);
-    f.stage = { agent: 'agy', started: Promise.withResolvers(), ready: Promise.withResolvers() };
-    const switching = f.switchToAgy();
-    await f.stage.started.promise;
-    fs.unlinkSync(old.bootstrapFile);
-    f.stage.ready.resolve();
-    await switching;
-    const active = f.active();
-    assert.equal(JSON.parse(fs.readFileSync(active.bootstrapFile, 'utf8')).leadScope, old.leadScope);
-    assert.ok((await f.roleTools(active.bootstrapFile).roles_status({})).roles.some(run => run.id === role.id));
-  });
-
   test('starting a new conversation in the same pane does not inherit the previous roles', limits, async t => {
     const f = await fixture(t), role = await startRole(f);
     await f.router.newConversation('pane', f.runtimeSessionId);
@@ -907,20 +746,6 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.ok(fs.existsSync(file));
     f.host.disposeTerminal('pane');
     assert.equal(fs.existsSync(file), false);
-  });
-
-  test('an SSH routing save publishes the new-seat notice for a future session', limits, async t => {
-    const f = await fixture(t, { kind: 'ssh' });
-    await f.switchToAgy();
-    assert.deepEqual(f.reconciles, []);
-    assert.equal(f.active().agent, 'codex');
-    assert.equal(f.source.sent.length, 0);
-    assert.match(f.host.routing.routingChange(f.project.id, f.active().sessionId, 'old table', 'codex').note, /takes effect in a new session/);
-    const routingChange = f.host.routing.routingChange.bind(f.host.routing), calls = [];
-    f.host.routing.routingChange = (...args) => { calls.push(args); return routingChange(...args); };
-    const remote = { request(_channel, { note }) { assert.match(note, /takes effect in a new session/); return Promise.resolve(); } };
-    f.host.tellRemoteRouting({ ...f.active(), nativeStructured: false, agent: 'claude', toldSeats: 'old table' }, f.project, remote, false);
-    assert.equal(calls[0]?.[3], 'claude');
   });
 
   test('turning conductor mode off cancels the pending cross-CLI switch', limits, async t => {
@@ -945,81 +770,4 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.deepEqual(f.source.sent, []);
   });
 
-  test('a Claude terminal polls and saves the last owner round in the program handoff', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    await f.switchToAgy();
-    assert.equal(f.active().agent, 'agy', JSON.stringify(f.router.switchState('pane')));
-    assert.match(f.getHandoff(), /Owner message ends here\.[\s\S]*Fixture terminal reply just before the switch\./);
-    assert.deepEqual(f.rows().filter(row => row.kind === 'system_notice'), []);
-    assert.equal(f.completionArms, 0);
-  });
-  test('a failed login check changes the routing note a Claude terminal receives on its next prompt', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    f.targetFailure = 'agy_auth_required';
-    await f.switchToAgy();
-    assert.equal(f.router.switchState('pane')?.cause, 'agy_auth_required');
-    assert.equal(f.active(), f.oldTerminal);
-    assert.match(f.host.takeModeNote('pane'), /stays on its current CLI/);
-  });
-
-  test('saving the same project routing after signing in retries a failed switch', limits, async t => {
-    const f = await fixture(t, { terminalSource: true });
-    f.targetFailure = 'agy_auth_required';
-    await f.switchToAgy();
-    assert.equal(f.router.switchState('pane')?.outcome, 'failed');
-    delete f.targetFailure;
-    f.host.routing.publish();
-    await f.settle();
-    assert.equal(f.router.switchState('pane')?.outcome, 'failed', 'catalog refreshes never retry a failed move');
-    await f.switchToAgy();
-    assert.equal(f.active().agent, 'agy');
-  });
-
-  test('a Claude CLI exit during PTY warmup leaves the native bootstrap and restart choice intact', limits, async t => {
-    const f = await fixture(t, { claudePath: 'terminal-only' }), old = f.active();
-    const boot = fs.readFileSync(old.bootstrapFile, 'utf8'), restore = f.host.store.findTerminal().record.restore;
-    const warming = Promise.withResolvers(), retrying = Promise.withResolvers(), startTerminal = f.host.startTerminal;
-    f.host.startTerminal = (...args) => {
-      startTerminal(...args);
-      const staged = f.active();
-      Object.assign(staged, { agent: 'claude', cliActive: true });
-      if (stagedFirst) retrying.resolve(staged);
-      else warming.resolve(staged);
-    };
-    let stagedFirst;
-    f.save(CLAUDE);
-    const staged = stagedFirst = await warming.promise;
-    assert.notEqual(staged.bootstrapFile, old.bootstrapFile);
-    assert.equal(fs.readFileSync(old.bootstrapFile, 'utf8'), boot);
-    const pending = f.host.store.findTerminal().record.restore;
-    assert.deepEqual(pending, { ...restore, pendingLeadSwitch: { fromAgent: 'codex', toAgent: 'claude' } });
-    f.host.store.setRestore('pane', { agent: 'claude', threadId: randomUUID() });
-    assert.equal(f.host.store.findTerminal().record.restore, pending);
-    f.host.onEvent({ projectId: 'pane', sessionKey: staged.sessionKey, sequence: 1, type: 'agent-exited', agent: 'claude', exitCode: 2 });
-    const retry = await retrying.promise;
-    assert.equal(fs.existsSync(staged.bootstrapFile), false);
-    f.host.onEvent({ projectId: 'pane', sessionKey: retry.sessionKey, sequence: 1, type: 'agent-exited', agent: 'claude', exitCode: 2 });
-    await f.settle();
-    assert.equal(f.router.switchState('pane')?.cause, 'switch_target_exited');
-    assert.equal(f.active(), old);
-    assert.equal(f.source.closed, false);
-    assert.deepEqual(f.host.store.findTerminal().record.restore, restore);
-    assert.equal(fs.readFileSync(old.bootstrapFile, 'utf8'), boot);
-    assert.equal(fs.existsSync(retry.bootstrapFile), false);
-  });
-
-  test('canceling a switch during terminal warmup clears the saved pending switch', limits, async t => {
-    const f = await fixture(t, { claudePath: 'terminal-only' }), old = f.active();
-    const warming = Promise.withResolvers(), startTerminal = f.host.startTerminal;
-    f.host.startTerminal = (...args) => { startTerminal(...args); warming.resolve(f.active()); };
-    f.save(CLAUDE);
-    const staged = await warming.promise;
-    assert.notEqual(staged, old);
-    assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch.toAgent, 'claude');
-    f.save(CODEX);
-    await f.settle();
-    assert.equal(f.active(), old);
-    assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch, undefined);
-    assert.equal(fs.existsSync(staged.bootstrapFile), false);
-  });
 }

@@ -128,15 +128,12 @@ Agentrix decides how each role runs and is billed; billing follows the run mode 
 | Codex | Claude | Claude's run mode in Settings | API or subscription |
 
 - **Codex always runs in native mode.**
-- **A Claude lead's Claude roles follow the lead's run mode and never cross:** a native-mode lead's roles are billed to
-  the API and never fall back to the subscription; a terminal-mode lead's roles run on the subscription.
-- **A Claude role of a terminal-mode lead** never appears in the grid and never arms a completion notification.
-  Permission requests are denied automatically; the role continues and reports refused actions in `role_result.needsApproval`.
-  You answer question and plan menus with `answer_role` unless the owner presses a key in the role's terminal first.
+- **Claude roles run through Agentrix's Claude Agent SDK:** billed to the saved API key, or to Claude Code's own
+  sign-in when no key is saved. They cannot run in SSH projects.
 
 ### Calling roles
 
-Seven tools call the team; they are yours alone, and a role cannot call them.
+Six tools call the team; they are yours alone, and a role cannot call them.
 
 | Tool | What it does |
 | --- | --- |
@@ -144,7 +141,6 @@ Seven tools call the team; they are yours alone, and a role cannot call them.
 | `start_role` | Starts a role in the background and returns its run id after launch is confirmed. Give `seat` (from the team table, or `developer/<specialty>`), a one-line `title` and the `brief`. The seat forces read-only access when its definition requires it. Give a writable role the editable file globs in `allow`; for a role with full project writes, `**` allows every project file. Use `cwd` for an existing worktree. |
 | `roles_status` | Shows running roles and recent endings, with counts for older and omitted endings. Locally, repeated calls with the same status return `advice` to end the turn. |
 | `wait_roles` | Shows the selected roles on an ending, lost receipt, owner wait, or timeout. `ids` defaults to all running roles. Locally, `seconds` defaults to 0 and the wait is capped at 15 seconds. On SSH, it defaults to 240 and allows up to 540. |
-| `answer_role` | Answers a question or plan menu using the menu id from `wait_roles` or `roles_status` and a listed option. It cannot answer permission requests. |
 | `role_result` | Reads the final answer by run id, including for older runs. |
 | `stop_role` | Stops a running role. |
 
@@ -180,8 +176,7 @@ Seven tools call the team; they are yours alone, and a role cannot call them.
   `OUT OF SCOPE` means it changed files outside `allow`: have them reverted and the work redone, or split the task.
 - Start roles through `start_role`. On local projects, conductor mode refuses shell delegation through `codex exec`
   and `claude -p`. On SSH, the role tools run on the remote host with Node.js 20.3 or later and Git 2.11 or later.
-  Reopen an SSH conversation opened in native mode after enabling conductor mode. SSH roles have no interactive menu
-  for `answer_role`.
+  Reopen an SSH conversation opened in native mode after enabling conductor mode.
 
 ### Tools you may use
 

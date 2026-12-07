@@ -8,7 +8,6 @@ import { setActiveTerminal, useActiveTerminal } from '../terminal/active-termina
 import { ActivityPane } from '../agents/ActivityPane';
 import { SubagentChip } from '../agents/SubagentChip';
 import { BackgroundBadge } from '../agents/BackgroundBadge';
-import { validCliState } from '../agents/agent-screen-state.ts';
 import { routingRoleName } from '../../shared/routing-command.ts';
 import { brandIconOf } from '../agents/AgentBrandIcon.ts';
 import { toggleDictation, useVoice } from '../voice/voice-input';
@@ -29,13 +28,8 @@ import { relativeTime, relativeTimeChange } from '../../shared/time';
 type CallItem = AgentCall['items'][number];
 export type WorkingBy = { by: 'lead' } | { by: 'roles'; items: CallItem[] } | { by: 'background' };
 const ROLE_AT_WORK: ReadonlySet<string> = new Set(['starting', 'preparing', 'running', 'reviewing']);
-function leadWorking(terminal: ProjectTerminal) {
-  if (!terminal.cliActive) return false;
-  // The host's signal decides, as it does for the Agent tab's Orchestrator row; without one, the Orchestrator's own round as main published it.
-  const signal = validCliState(terminal);
-  if (signal && !signal.screenIdle) return signal.state !== 'idle';
-  return (terminal.mainTurn?.state ?? terminal.codexActivity) === 'working';
-}
+// The Orchestrator's own round as main published it.
+const leadWorking = (terminal: ProjectTerminal) => terminal.cliActive && (terminal.mainTurn?.state ?? terminal.codexActivity) === 'working';
 export function workingBy(terminals: readonly ProjectTerminal[]): WorkingBy {
   if (terminals.some(leadWorking)) return { by: 'lead' };
   const items = terminals.flatMap(terminal => (terminal.agentUsage?.calls ?? []).flatMap(call => call.items.filter(item => !item.hidden && ROLE_AT_WORK.has(item.state))));

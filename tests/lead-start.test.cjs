@@ -15,8 +15,8 @@ const routingOf = (model, conductor = true) => ({ conductor, lead: 'orchestrator
 const installed = (patch = {}) => ({ npm: true, installing: null, error: '', message: '', claude: { installed: true }, codex: { installed: true }, agy: { installed: true }, ...patch });
 
 function leadStart(calls, {
-  routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, history = {}, native = true, startError = null, resumed = null, historyError = null,
-  next = { path: 'terminal', reason: 'set_terminal' }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
+  routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, native = true, startError = null, resumed = null,
+  next = { path: 'subscription', reason: null }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
   hooks = {},
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
@@ -38,8 +38,6 @@ function leadStart(calls, {
       routingSeats: async () => routing, onRouting: () => () => {},
       getState: async () => { readAt = changes; return success({ projects: [{ id: 'p', terminals }] }); },
       addTerminal: async (...args) => { calls.push(['add', ...args]); return success('new'); },
-      agentHistory: async () => historyError ? { ok: false, error: historyError } : success(history),
-      agentLaunch: async (...args) => { calls.push(['launch', ...args]); return success(true); },
       // Main's own receipt for a started terminal carries no value.
       startTerminal: async id => { calls.push(['terminal', id]); return success(undefined); },
       nativeSession: native ? bridge : undefined,
@@ -136,11 +134,11 @@ test('an empty box sends nothing, and the send button sends the words as Enter d
 });
 
 test('a small card’s first message waits for the split it starts in', async () => {
-  const calls = [], view = leadStart(calls, { armed: false, native: false, split: true, terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }] });
+  const calls = [], view = leadStart(calls, { armed: false, split: true, terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }] });
   try {
     await view.run();
-    view.type('hello'); view.press(); await view.waitFor(() => calls.some(([kind]) => kind === 'launch'));
-    assert.deepEqual(calls, [['add', 'p', false], ['launch', 'new', 'claude', 'new']]);
+    view.type('hello'); view.press(); await view.waitFor(() => calls.some(([kind]) => kind === 'refresh'));
+    assert.deepEqual(calls, [['add', 'p', false], ['resume', 'new', { agent: 'claude' }], ['refresh', 'new']]);
     assert.deepEqual([first.heldFirstMessage('new')?.text, first.heldFirstMessage('t1')], ['hello', null]);
   } finally { view.done(); }
 });
@@ -246,17 +244,16 @@ test('a seat CLI that is not installed is said in the pane with the settings but
   }
 });
 
-test('an incomplete install and an Antigravity too old to run say so; an old Claude Code still starts', async () => {
+test('an incomplete install and a CLI too old to run natively say so, and nothing starts', async () => {
   const cases = [
     [routingOf('opus'), installed({ claude: { installed: true, incomplete: true } }), /Claude Code 的安装不完整，请在智能体设置里查看。/],
     [routingOf('agy:gemini-4-neon'), installed({ agy: { installed: true, reason: 'too_old' } }), /Antigravity 版本过低，请在智能体设置里升级。/],
+    [routingOf('opus'), installed({ claude: { installed: true, reason: 'too_old' } }), /Claude Code 版本过低，请在智能体设置里升级。/],
   ];
   for (const [routing, agents, words] of cases) {
     const calls = [], view = leadStart(calls, { routing, agents });
     try { await view.run(); assert.deepEqual(calls, []); assert.match(view.text(), words); assert.ok(view.button('打开智能体设置')); } finally { view.done(); }
   }
-  const calls = [], old = leadStart(calls, { agents: installed({ claude: { installed: true, reason: 'too_old' } }) });
-  try { await old.started(); assert.deepEqual(calls[0], ['resume', 't1', { agent: 'claude' }]); } finally { old.done(); }
 });
 
 test('Antigravity continues through main’s resume, and starts a new conversation only on main’s empty answer', async () => {
@@ -279,23 +276,6 @@ test('a history that could not be read is told with 重试 and never starts a ne
     view.button('重试').props.onClick(); await view.waitFor(() => calls.filter(([kind]) => kind === 'refresh').length === 2);
     assert.deepEqual(calls.map(([kind]) => kind), ['resume', 'refresh', 'resume', 'refresh'], 'the retry asks main again; nothing new starts');
   } finally { view.done(); }
-  const terminal = [], plain = leadStart(terminal, { native: false, historyError: reason });
-  try {
-    await plain.waitFor(text => text.includes(reason));
-    assert.deepEqual(terminal, [], 'without the native path a failed history read launches no new conversation either');
-    assert.ok(plain.button('重试'));
-  } finally { plain.done(); }
-});
-
-test('API only without a saved key starts nothing and says where to save one', async () => {
-  const calls = [], view = leadStart(calls, { next: { path: null, reason: 'no_key' } });
-  try {
-    await view.waitFor(text => text.includes('只用 API 运行，但还没有保存 API key'));
-    assert.deepEqual(calls, []);
-    assert.match(view.text(), /只用 API 运行，但还没有保存 API key/);
-    view.button('打开智能体设置').props.onClick();
-    assert.deepEqual(calls, [['event', 'agentrix:open-settings', { section: 'runtime' }]]);
-  } finally { view.done(); }
 });
 
 test('a start main refuses is told once, in the pane and in main’s words, and can be tried again', async () => {
@@ -311,17 +291,16 @@ test('a start main refuses is told once, in the pane and in main’s words, and 
   } finally { view.done(); }
 });
 
-test('without the native path the seat CLI starts in the terminal; a pane over a running shell gets its own split, and a second split starts fresh', async () => {
-  const history = { claude: { id: 'previous', at: 1 } };
+test('a pane over a running shell gets its own split, and a second session of the same CLI starts fresh', async () => {
   const runs = [
-    [{}, [['launch', 't1', 'claude', 'continue']]],
-    [{ split: true, terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }] }, [['add', 'p', false], ['launch', 'new', 'claude', 'continue']]],
-    [{ split: true, terminals: [{ id: 't1', sessionId: null, status: 'stopped', ownerShell: true }] }, [['add', 'p', false], ['launch', 'new', 'claude', 'continue']]],
-    [{ terminals: [{ id: 't0', sessionId: 's0', status: 'codex', agent: 'claude', cliActive: true }, { id: 't1', sessionId: null, status: 'stopped' }] }, [['launch', 't1', 'claude', 'new']]],
+    [{}, [['resume', 't1', { agent: 'claude' }], ['refresh', 't1']]],
+    [{ split: true, terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }] }, [['add', 'p', false], ['resume', 'new', { agent: 'claude' }], ['refresh', 'new']]],
+    [{ split: true, terminals: [{ id: 't1', sessionId: null, status: 'stopped', ownerShell: true }] }, [['add', 'p', false], ['resume', 'new', { agent: 'claude' }], ['refresh', 'new']]],
+    [{ terminals: [{ id: 't0', sessionId: 's0', status: 'codex', agent: 'claude', cliActive: true }, { id: 't1', sessionId: null, status: 'stopped' }] }, [['start', 't1', { agent: 'claude' }], ['refresh', 't1']]],
   ];
   for (const [options, expected] of runs) {
-    const calls = [], view = leadStart(calls, { native: false, history, ...options });
-    try { await view.waitFor(() => calls.some(([kind]) => kind === 'launch')); assert.deepEqual(calls, expected); } finally { view.done(); }
+    const calls = [], view = leadStart(calls, options);
+    try { await view.waitFor(() => calls.some(([kind]) => kind === 'refresh')); assert.deepEqual(calls, expected); } finally { view.done(); }
   }
 });
 

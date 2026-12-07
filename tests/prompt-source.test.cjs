@@ -6,7 +6,6 @@ const vm = require('node:vm');
 const { PromptQueue, promptText, promptSummary } = require('../electron/prompt-queue.cjs');
 const { ActionLog, claudeRecord, claudePrompt, codexRecord } = require('../electron/agent-actions.cjs');
 const { ConversationLog, claudeConversation, codexConversation } = require('../electron/conversation.cjs');
-const { CodexActivityReader } = require('../electron/codex-activity.cjs');
 const { isLocalAgentCommand } = require('../electron/agent-commands.cjs');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { SubmissionTracker } = require('../electron/terminal-input.cjs');
@@ -111,35 +110,6 @@ test('SDK owner input remains a human prompt after switching to terminal history
   assert.equal(promptText('Unknown SDK source', { turnOrigin: 'sdk' }), null);
 });
 
-test('both agents ignore every injected kind before it can start a prompt or replace the task', () => {
-  for (const [content, extra = {}] of injected) {
-    const actions = new ActionLog(), conversation = new ConversationLog(), queue = new PromptQueue();
-    queue.start('Fix the synthetic button.', 1000, 'real'); queue.submit('Then update the tests.', true, 1100);
-    const before = queue.list();
-    claudeRecord(actions, { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'call', name: 'Read', input: { file_path: 'sample.txt' } }] } });
-    const record = claude(content, 2000, extra);
-    assert.equal(claudePrompt(record), false);
-    claudeRecord(actions, record); claudeConversation(conversation, record);
-    assert.deepEqual(actions.list.map(item => item.id), ['call'], 'injection cannot reset the current round');
-    assert.deepEqual(conversation.list, []);
-    assert.equal(promptText(content, extra), null);
-    if (typeof content === 'string' && !Object.keys(extra).length) {
-      queue.start(content, 2000, 'injected'); queue.submit(content, true, 2000);
-      assert.deepEqual(queue.list(), before, 'injection cannot consume a pending prompt');
-    }
-    const reader = new CodexActivityReader('/synthetic');
-    reader.snapshot = { prompt: 'Fix the synthetic button.', state: 'working', turnId: 'turn', updatedAt: 1000 };
-    for (const modern of [true, false]) {
-      if (!modern && typeof content !== 'string') continue;
-      const record = codex(content, 2000, extra, modern);
-      codexConversation(conversation, record); reader.record(record);
-      assert.deepEqual(conversation.list, []);
-      assert.equal(reader.snapshot.prompt, 'Fix the synthetic button.');
-      assert.equal(reader.snapshot.state, 'working'); assert.equal(reader.snapshot.updatedAt, 1000);
-    }
-  }
-});
-
 test('Claude queued notifications and hand-backs never consume a human queue item, including anonymous dequeues', () => {
   const log = new ConversationLog();
   const feed = (operation, content, at) => claudeConversation(log, { type: 'queue-operation', operation, content, timestamp: stamp(at) });
@@ -187,32 +157,6 @@ const ranCommand = (name, args) => `<command-name>/${name}</command-name>\n     
 const commandRound = (at, name, args, output) => [claude(CAVEAT, at, { uuid: `caveat-${at}`, isMeta: true }), claude(ranCommand(name, args), at, { uuid: `command-${at}` }),
   claude(`<local-command-stdout>${output}</local-command-stdout>`, at, { uuid: `stdout-${at}` })];
 const scheduledCheck = (text, at) => claude(text, at, { uuid: `scheduled-${at}`, isMeta: true, promptSource: 'system', turnOrigin: 'scheduled', wakeupSource: 'schedule_wakeup' });
-
-test('a slash command Claude Code recorded is published as its command line, never as its record tags', () => {
-  const h = activityHarness('claude'), { s, project, context } = h;
-  Object.assign(context, { terminalIds: () => [s.terminalId], shownTerminalIds: () => [s.terminalId], getBranch: () => '', localShell: () => ({ kind: 'powershell' }),
-    t: text => text, briefAction: value => value, startupErrors: new Map(), restorePlans: new Map(), readingHistory: { summary: () => null },
-    process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'synthetic' } }, app: { getVersion: () => '0.0.0' } });
-  const card = () => createPublicState(context).publicState().projects[0].terminals[0];
-  const tags = /<\/?(?:command-|local-command-)/;
-  // The model setting Agentrix synced, then the scheduled self-check that ran the round: it has no owner prompt.
-  for (const record of [...commandRound(2000, 'effort', 'high', 'Set effort level to high (this session only)'), scheduledCheck('Synthetic scheduled self-check.', 2100),
-    { type: 'assistant', uuid: 'a-2200', timestamp: stamp(2200), message: { content: [{ type: 'text', text: 'Checked.' }] } }]) claudeConversation(s.conversation, record);
-  s.promptQueue.finish(2300);
-  assert.equal(card().taskTitle, '/effort high', 'the round names the command as typed');
-  assert.equal(card().task, '/effort');
-  for (const [index, [name, args, line]] of [['model', 'claude-fable-5-2', '/model claude-fable-5-2'], ['fast', '', '/fast'], ['compact', '', '/compact']].entries()) {
-    const at = 2400 + index * 100;
-    for (const record of commandRound(at, name, args, 'Synthetic local output.')) claudeConversation(s.conversation, record);
-    s.promptQueue.finish(at + 50);
-    assert.equal(card().taskTitle, line); assert.doesNotMatch(JSON.stringify(card()), tags);
-  }
-  // A command the model runs (a custom one) is listed while it works; its hover is the command, not the record.
-  claudeConversation(s.conversation, claude(ranCommand('synthetic-review', 'the parser'), 3000, { uuid: 'command-3000' }));
-  assert.deepEqual(card().prompts.map(item => [item.text, item.summary, item.state]), [['/synthetic-review the parser', '/synthetic-review', 'working']]);
-  assert.equal(card().taskTitle, '/synthetic-review the parser');
-  assert.doesNotMatch(JSON.stringify(card()), tags);
-});
 
 test('request summaries drop tagged pastes, code, markup, attachments and paths, then stop at the first sentence or line', () => {
   const cases = [
@@ -330,174 +274,6 @@ test('a Claude reply with several text blocks supplies its whole delivery', () =
   ] } });
   q.finish(2000); assert.equal(q.task.summary, 'Synthetic fix.');
   assert.equal(q.task.title, '【交付】\n问题：Synthetic fix.\nAdditional checks passed.');
-});
-
-test('real main-process conversation callbacks ignore injections without rearming acknowledged completion', () => {
-  for (const mode of ['claude', 'codex', 'codex-native']) {
-    const h = activityHarness(mode), { s, project, context } = h, { agent } = s;
-    const threadId = agent === 'claude' ? 'session' : 'thread';
-    const feed = agent === 'claude' ? record => claudeConversation(s.conversation, record) : record => codexConversation(s.conversation, record);
-    if (agent === 'claude') context.claudeActivity(project, s, { state: 'working', sessionId: 'session', eventId: 'session:input', prompt: 'Human request.' });
-    feed(agent === 'claude' ? claude('Human request.') : codex('Human request.'));
-    assert.equal(h.arms(), 1);
-    const reply = '【交付】\n问题：Synthetic completion.\n验证：Synthetic checks passed.';
-    feed(agent === 'claude' ? { type: 'assistant', timestamp: stamp(2400), uuid: 'reply', message: { content: [{ type: 'text', text: reply }] } }
-      : { type: 'event_msg', timestamp: stamp(2400), payload: { type: 'item_completed', item: { type: 'AgentMessage', id: 'reply', content: [{ type: 'text', text: reply }] } } });
-    context.applyActivity(project, s, { state: 'complete', threadId, turnId: 'turn', updatedAt: 2500 });
-    if (mode === 'codex') s.promptQueue.finish(2500);
-    assert.equal(h.alerts(), 1); assert.equal(project.completionArmed, false);
-    h.store.acknowledge(project.id);
-    for (const [content, extra = {}] of injected) feed(agent === 'claude' ? claude(content, 3000, extra) : codex(content, 3000, extra));
-    assert.equal(h.arms(), 1); assert.equal(project.completionArmed, false); assert.deepEqual(s.promptQueue.list(), []);
-    assert.equal(s.promptQueue.task.summary, 'Synthetic completion.'); assert.equal(s.promptQueue.task.title, reply);
-    context.applyActivity(project, s, { state: 'complete', threadId, turnId: 'background', updatedAt: 3500, prompt: injected[1][0] });
-    assert.equal(h.alerts(), 1); assert.equal(s.promptQueue.task.summary, 'Synthetic completion.');
-    feed(agent === 'claude' ? claude('<command-name>/model</command-name>', 4000) : codex('/model', 4000));
-    assert.equal(s.promptQueue.task.summary, '/model'); assert.deepEqual(s.promptQueue.list(), []);
-    assert.equal(h.arms(), 1); assert.equal(project.completionArmed, false, 'local slash commands cannot arm a model round');
-  }
-});
-
-test('Claude queue receipts and withdrawals update activity without arming completion from history or callbacks', () => {
-  const h = activityHarness('claude'), { s, project, context } = h;
-  context.claudeActivity(project, s, { state: 'working', sessionId: 'session', eventId: 'session:input', prompt: 'Initial work.' });
-  claudeConversation(s.conversation, claude('Initial work.', 2000));
-  s.promptQueue.submit('Next work.', true, 2100);
-  const queue = (operation, at) => claudeConversation(s.conversation, { type: 'queue-operation', operation, timestamp: stamp(at), content: 'Next work.' });
-  s.promptQueue.submit('Historical work.', true, 2100);
-  claudeConversation(s.conversation, { type: 'queue-operation', operation: 'enqueue', timestamp: stamp(1100), content: 'Historical work.' });
-  claudeConversation(s.conversation, { type: 'queue-operation', operation: 'popAll', timestamp: stamp(1200), content: 'Historical work.' });
-  assert.ok(s.promptQueue.list().some(item => item.text === 'Historical work.'));
-  s.promptQueue.cancel('Historical work.', 2150);
-  queue('enqueue', 2200); queue('popAll', 2300);
-  assert.deepEqual(s.promptQueue.list().map(item => item.text), ['Initial work.']);
-  assert.equal(h.arms(), 1);
-  context.applyActivity(project, s, { state: 'complete', threadId: 'session', turnId: 'turn', updatedAt: 2500 });
-  h.store.acknowledge(project.id);
-  queue('enqueue', 2600); claudeConversation(s.conversation, claude('Next work.', 2700));
-  assert.equal(s.conversation.list.filter(entry => entry.queued && !entry.cancelled).length, 0);
-  context.applyActivity(project, s, { state: 'complete', threadId: 'session', turnId: 'background', updatedAt: 3000 });
-  assert.equal(h.arms(), 1); assert.equal(h.alerts(), 1); assert.equal(project.unread, 0);
-});
-
-test('main keeps the short lastTask and long card task across bare follow-ups in terminal and Codex native sessions', () => {
-  const requests = [
-    ['把设置对话框右上角的关闭按钮删掉，并且更新所有相关的测试脚本和文档说明', '把设置对话框右上角的关闭按钮删掉，并且更新所有相关的测试…'],
-    ['refactor the voice input so that it works in every terminal and every split view we have', 'refactor the voice input so that it works in every terminal and…'],
-  ];
-  for (const mode of ['codex', 'claude', 'codex-native']) for (const [request, spoken] of requests) {
-    const h = activityHarness(mode), { s, project, context } = h;
-    const cardSummary = promptSummary(request);
-    const prompt = (text, at) => {
-      h.now(at);
-
-        (s.agent === 'claude' ? claudeConversation : codexConversation)(s.conversation, s.agent === 'claude' ? claude(text, at) : codex(text, at));
-        context.applyActivity(project, s, { state: 'working', threadId: 'thread', updatedAt: at, prompt: text });
-    };
-    prompt(request, 2000);
-    assert.equal(s.lastTask, spoken);
-    assert.equal(s.lastTaskTitle, request); assert.equal(s.lastTaskSummary, cardSummary); assert.equal(s.promptQueue.task.summary, cardSummary);
-    s.promptQueue.finish(2100);
-    for (const [index, continuation] of ['继续', 'continue', 'OK'].entries()) {
-      prompt(continuation, 2200 + index * 200);
-      assert.equal(s.lastTask, spoken); assert.equal(s.lastTaskTitle, request);
-      assert.equal(s.promptQueue.task.summary, cardSummary); assert.equal(s.promptQueue.task.title, request);
-      s.promptQueue.finish(2300 + index * 200);
-    }
-    Object.assign(context, { terminalIds: () => [s.terminalId], shownTerminalIds: () => [s.terminalId], getBranch: () => '', localShell: () => ({ kind: 'powershell' }),
-      t: text => text, briefAction: value => value, windowZoom: null, macTitlebar: null,
-      startupErrors: new Map(), restorePlans: new Map(), readingHistory: { summary: () => null },
-      process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'synthetic' } }, app: { getVersion: () => '0.0.0' } });
-    context.publicState = createPublicState(context).publicState;
-    const card = () => context.publicState().projects[0].terminals[0];
-    assert.equal(card().task, cardSummary); assert.equal(card().taskTitle, request);
-    s.promptQueue.reset();
-    assert.equal(card().task, cardSummary, 'the snapshot fallback also uses the longer card sentence');
-    assert.equal(card().taskTitle, request);
-  }
-});
-
-test('native input and Claude hooks retain explicit machine provenance before creating tasks or arming completion', () => {
-  const reset = require('./fixtures/claude-usage-reset.json').records[0].content;
-  for (const mode of ['claude']) {
-    const h = activityHarness(mode), { s, project, context } = h;
-    for (const [text, flags] of [[reset, {}], ['Neutral automatic continuation.', { isMeta: true }], ['Neutral automatic continuation.', { origin: { kind: 'auto-continuation' }, promptSource: 'system' }]]) {
-      context.claudeActivity(project, s, { state: 'working', sessionId: 'session', eventId: `session:machine-${text.length}`, prompt: text, ...flags });
-    }
-    assert.deepEqual(s.conversation.list, []);
-    assert.deepEqual(s.promptQueue.list(), []);
-    assert.equal(s.lastTask, undefined); assert.equal(s.lastTaskTitle, undefined);
-    assert.equal(h.arms(), 0); assert.equal(h.alerts(), 0);
-  }
-});
-
-test('completion-smoke records defer the alert across queued work, batched reads, early notify and a late received prompt', async t => {
-  const { monitorActivity } = require('../electron/codex-activity.cjs');
-  for (const order of ['incremental', 'batched', 'late-prompt']) for (const notifyFirst of [false, true]) {
-    const h = activityHarness(), { s, project, store, context } = h;
-    const pending = [], errors = [];
-    class BufferedReader extends CodexActivityReader {
-      constructor(...args) {
-        super(...args);
-        this.snapshot = { threadId: 'parent', turnId: null, state: 'unknown', updatedAt: 0 };
-      }
-      async read() {
-        try { for (const record of pending.splice(0)) this.record(record); } catch (error) { errors.push(error); throw error; }
-        return { ...this.snapshot };
-      }
-    }
-    Object.assign(context, { codexConversation, codexRecord, describeActions() {}, noteSettings() {},
-      monitorActivity, CodexActivityReader: BufferedReader, readEvery: () => 1000, prepareReading() {} });
-    createShellEvents(context).watchCodexActivity(project, s, { cwd: project.path });
-    const poll = async () => { await s.activityMonitor.poll(); assert.deepEqual(errors, []); };
-    t.after(() => s.activityMonitor.stop());
-    const event = (type, turn, at) => ({ type: 'event_msg', timestamp: stamp(at), payload: { type, turn_id: turn } });
-    const notify = threadId => context.onEvent({ type: 'turn-complete', projectId: s.terminalId, sessionKey: s.sessionKey, threadId });
-    notify('child'); await poll();
-    assert.equal(project.unread, 0);
-    h.write('first instruction\r');
-    pending.push({ type: 'session_meta', payload: { id: 'parent', cwd: project.path, source: 'cli' } }, event('task_started', 'first', 2100), codex('first instruction', 2100, {}, false));
-    if (order !== 'batched') await poll();
-    notify('child'); await poll();
-    assert.equal(project.unread, 0); assert.equal(s.codexActivity, 'working');
-    pending.push({ type: 'response_item', timestamp: stamp(2150), payload: { type: 'custom_tool_call', call_id: 'call-1', name: 'exec', input: 'text(await tools.exec_command({cmd:"npm test"}))' } },
-      { type: 'response_item', timestamp: stamp(2160), payload: { type: 'custom_tool_call_output', call_id: 'call-1', output: [] } },
-      { type: 'response_item', timestamp: stamp(2170), payload: { type: 'custom_tool_call', call_id: 'call-2', name: 'exec', input: 'text(await tools.exec_command({cmd:"apply_patch\\n*** Begin Patch\\n*** Update File: src/login.ts\\n*** End Patch"}))' } });
-    if (order === 'incremental') await poll();
-    h.now(2200); h.write('给登录页加上验证码。然后跑一下测试\r');
-    pending.push({ type: 'turn_context', timestamp: stamp(2210), payload: { cwd: project.path, model: 'gpt-6.1-sol', effort: 'high' } },
-      { type: 'event_msg', timestamp: stamp(2220), payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 320000, cached_input_tokens: 290000, output_tokens: 4200, total_tokens: 324200 }, model_context_window: 828400 } } },
-      { type: 'event_msg', timestamp: stamp(2250), payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 400000, cached_input_tokens: 360000, output_tokens: 5000, total_tokens: 405000 }, model_context_window: 828400 } } });
-    const received = codex('给登录页加上验证码。然后跑一下测试', 2300, {}, false);
-    if (order !== 'late-prompt') pending.push(received);
-    if (order === 'incremental') {
-      await poll();
-      assert.deepEqual(s.promptQueue.list().map(item => item.state), ['working', 'working']);
-      assert.equal(s.activityPromptAt, 2300);
-    }
-    h.now(2400); h.write('稍后补上文档\r');
-    assert.equal(project.completionArmed, true);
-    pending.push(event('task_complete', 'first', 2500));
-    if (notifyFirst) { notify('parent'); await poll(); } else { await poll(); notify('parent'); await poll(); }
-    assert.equal(project.unread, 0, `${order}, notifyFirst=${notifyFirst}`);
-    assert.equal(h.alerts(), 0); assert.equal(s.codexActivity, 'working'); assert.equal(project.completionArmed, true);
-    assert.equal(s.lastCompletedAt, undefined); assert.deepEqual(project.seenEvents, []);
-    assert.equal(s.activityPromptAt, order === 'incremental' ? 2300 : 2100);
-    if (order === 'late-prompt') { pending.push(received); await poll(); }
-    assert.deepEqual(s.promptQueue.list().map(item => item.text), ['稍后补上文档']);
-    const watermark = s.activityPromptAt, arms = h.arms();
-    pending.push(received, codex('/model', 2600, {}, false), codex(injected[0][0], 2700, {}, false));
-    await poll(); notify('parent'); notify('child'); await poll();
-    assert.equal(s.activityPromptAt, watermark); assert.equal(h.arms(), arms);
-    assert.equal(project.unread, 0); assert.equal(h.alerts(), 0);
-    h.now(3000);
-    pending.push(event('task_started', 'second', 3000), codex('稍后补上文档', 3100, {}, false), event('task_complete', 'second', 3500));
-    await poll();
-    assert.equal(s.codexActivity, 'complete'); assert.equal(project.unread, 1); assert.equal(h.alerts(), 1);
-    assert.deepEqual(project.seenEvents, ['parent:second']);
-    store.acknowledge(project.id); notify('parent'); await poll();
-    assert.equal(project.unread, 0); assert.equal(h.alerts(), 1);
-  }
 });
 
 test('the reading view leaves out only a scheduled self-check turn whose answer reports no change', () => {

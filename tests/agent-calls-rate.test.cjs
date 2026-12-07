@@ -123,19 +123,6 @@ function activityHost(names) {
   return context;
 }
 
-test('a transcript bound before the meter exists keeps its sub-agents folder through startUsage', t => {
-  // Synthetic absolute paths on every platform; nothing is read from them.
-  const home = path.resolve('/synthetic-claude'), file = path.join(home, 'projects', 'project', 'session.jsonl');
-  const s = { terminalId: 't', agent: 'claude', cliActive: true, recordRun() {} }, project = { id: 'p', kind: 'local', path: path.resolve('/synthetic-project') };
-  const context = activityHost({ sessions: new Map([['t', s]]), claudeConfigDir: () => home });
-  context.followClaude(project, s, { sessionId: 'session', transcriptPath: file });
-  const folder = path.join(home, 'projects', 'project', 'session', 'subagents');
-  assert.equal(s.calls?.folder, folder, 'the hook binds the folder although no meter exists yet');
-  context.startUsage(project, s, { cwd: project.path });
-  t.after(() => s.calls.dispose());
-  assert.equal(s.usage.calls, s.calls); assert.equal(s.calls.folder, folder);
-});
-
 // The id and the result as Claude Code 2.1.3xx's Agent tool reports a background launch, with placeholder values.
 const REMOTE_ID = 'a0123456789abcdef';
 const launched = id => result(id, { status: 'async_launched', isAsync: true, agentId: REMOTE_ID, description: 'Exact remote', resolvedModel: 'claude-opus-5-5', prompt: 'Placeholder prompt.', outputFile: '/tmp/placeholder.output' });
@@ -207,39 +194,6 @@ test('over SSH no sub-agent is asked for while the history of main is read', t =
   assert.deepEqual(calls.remoteSubagents(), []);
   calls.history(false);
   assert.deepEqual(calls.remoteSubagents(), [REMOTE_ID]);
-});
-
-test('the host keeps enough words of a user message for every rule that tells a prompt from a message Claude writes itself', () => {
-  // The rules and the limit live in two languages; this reads both.
-  const queue = syncFs.readFileSync(path.join(__dirname, '../electron/prompt-queue.cjs'), 'utf8'), worker = syncFs.readFileSync(path.join(__dirname, '../integration/remote-worker.py'), 'utf8');
-  const limit = Number(/^PROMPT_MARK_LIMIT = (\d+)\s*$/m.exec(worker)[1]), reset = /const USAGE_RESET = '([^']+)'/.exec(queue)[1];
-  assert.ok(queue.includes('clean(text) === USAGE_RESET'), 'the longest rule compares the whole cleaned message');
-  assert.ok(limit >= reset.length + 32, `PROMPT_MARK_LIMIT ${limit} keeps the ${reset.length}-character usage-reset message with room for spacing`);
-});
-
-test('over SSH the poll asks for the running sub-agents and counts their records before a completion in the same answer', async t => {
-  // Timestamps after the calls' own start, so the completion is a live one that is recorded.
-  const shift = Date.now() + 60000 - Date.parse(at(0)), later = record => ({ ...record, timestamp: new Date(Date.parse(record.timestamp) + shift).toISOString() });
-  const finished = [], requests = [], answers = [];
-  const s = { terminalId: 't', agent: 'claude', cliActive: true, recordRun: (_call, event) => finished.push(event),
-    conversation: { beginHistory() {}, endHistory() {}, reset() {} }, actions: { reset() {} },
-    // A copy made here: what main builds belongs to the script context.
-    terminal: { request: async (op, args) => { requests.push([op, JSON.parse(JSON.stringify(args))]); return answers.shift(); } } };
-  const project = { id: 'p', kind: 'ssh', path: '/srv/project' }, file = '/srv/claude/projects/-srv-project/session.jsonl';
-  const context = activityHost({ sessions: new Map([['t', s]]), claudeConfigDir: () => assert.fail('SSH reads no local folder'),
-    noteSettings: (session, _agent, record) => session.usage?.apply(record), claudeConversation() {}, describeActions() {}, claudeRecord: () => [] });
-  context.startUsage(project, s, { cwd: project.path }); t.after(() => s.calls.dispose());
-  context.followClaude(project, s, { sessionId: 'session', transcriptPath: file, sentAt: 900 });
-  answers.push({ records: [use('toolu_launch', 'Agent', { model: 'opus', run_in_background: true }), launched('toolu_launch')].map(later), reset: true, historyDone: true });
-  await s.activityMonitor.poll();
-  assert.deepEqual(requests[0], ['claude-status', { path: file, since: 900 }], 'nothing is asked for before a sub-agent is named');
-  const compact = await jsonFixture('claude-subagent-ssh.compact.jsonl');
-  answers.push({ records: [later(notice('toolu_launch'))], reset: false, historyDone: true, subagents: { [REMOTE_ID]: { records: compact.map(later), reset: true, partial: false, behind: false } } });
-  await s.activityMonitor.poll();
-  assert.deepEqual(requests[1][1].subagents, [REMOTE_ID]);
-  assert.equal(finished.length, 1);
-  const { model, outputTokens, activeMs } = finished[0];
-  assert.deepEqual({ model, outputTokens, activeMs }, { model: 'claude-opus-5-5', outputTokens: 75, activeMs: 5000 });
 });
 
 test('child truncation, file rotation, partial lines and agentId rebinding reset only that worker', async t => {

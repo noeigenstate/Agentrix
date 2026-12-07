@@ -9,11 +9,6 @@ const DISPATCH_EVENTS = ['dispatch-declared', 'dispatch-notice', 'dispatch-start
   'dispatch-receipt', 'dispatch-input', 'room-message'];
 const ROLE_NOTICE_TIMEOUT = 30000;
 
-function askStep(at, endedAt = null) {
-  return { id: `ask:${at}`, at, endedAt, act: 'ask', phase: 'ask', status: endedAt === null ? 'running' : 'done',
-    count: 1, area: null, phrase: null, check: null, items: [], said: null, detail: null };
-}
-
 // Main's intake for the dispatch-* events a session's event pipe carries, and the Codex account reports dispatched
 // workers send. `deps` is the app shell (main.cjs), read on every call so its late values are current; these
 // functions are among its members and reach each other through it too.
@@ -22,10 +17,7 @@ function createDispatchIntake(deps) {
   // payload; it outlives the worker. SSH workers' accounts belong to their host's channel. Only this module writes it.
   const dispatchAccounts = new Map();
   const inboxes = new Map();
-  const waitSequences = new WeakMap();
   const completionHolds = new WeakMap();
-  const openAsks = new WeakMap();
-  const lastAskAt = new WeakMap();
 
   function recordRunSteps(project, call, steps) {
     if (project.kind === 'ssh' || !call?.key || !Array.isArray(steps) || !steps.length) return false;
@@ -41,31 +33,6 @@ function createDispatchIntake(deps) {
       else publish(result);
     } catch {}
     return true;
-  }
-
-  function observeAskStep(project, call, at = (deps.now ?? Date.now)()) {
-    if (!call?.dispatch || project.kind === 'ssh') return;
-    const waiting = call.awaiting === 'owner' && !call.done, open = openAsks.get(call) || null;
-    if (waiting && !open) {
-      const startAt = Math.max(at, (lastAskAt.get(call) ?? -1) + 1);
-      const step = askStep(startAt, null);
-      lastAskAt.set(call, startAt);
-      openAsks.set(call, step);
-      recordRunSteps(project, call, [step]);
-    } else if (!waiting && open) {
-      openAsks.delete(call);
-      recordRunSteps(project, call, [{ ...open, status: 'done', endedAt: Math.max(at, open.at) }]);
-    }
-  }
-
-  function observeRoleWait(s, project, call) {
-    if (!call || call.roomOwner || !deps.roleWaiting) return;
-    const previous = waitSequences.get(call), ownerWait = call.awaiting === 'owner';
-    if (ownerWait === (previous?.ownerWait ?? false)) return;
-    const ownerWaitSequence = (previous?.ownerWaitSequence ?? 0) + Number(ownerWait);
-    const event = { id: call.key, ownerWait, ownerWaitSequence };
-    waitSequences.set(call, event);
-    void deps.roleWaiting(s, project, event);
   }
 
   function holdRoleCompletion(s, project, calls) {
@@ -97,7 +64,6 @@ function createDispatchIntake(deps) {
   // Main binds this before launch, rebinds it on a terminal restart, and disposes it only when that terminal is removed.
   // A signed wake can also establish it. The periodic sweep does not depend on a surviving helper or wake.
   function bindDispatchInbox(s, project) {
-    s = s.switchPreviousHost || s;
     let entry = inboxes.get(s.terminalId);
     if (!entry) {
       entry = { session: s, project, key: s.sessionKey };
@@ -196,10 +162,7 @@ function createDispatchIntake(deps) {
     const ownerRun = call?.roomOwner ?? (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)
       && deps.roomHost?.isOwnerRun(event.id, s));
     const ending = event.type === 'dispatch-end', notifyLead = ending && (!ownerRun || event.needsDecision || event.filesChangedCount > 0);
-    const switchState = notifyLead && deps.nativeSessions?.switchState?.(s.terminalId);
-    const nativeDelivery = s.nativeStructured || switchState?.fromAgent && switchState.phase !== 'stable';
-    const canHold = nativeDelivery ? deps.roleEnded : deps.holdTerminalRoleCompletion;
-    const release = notifyLead && canHold && call && !call.done && !call.reviewed ? holdRoleCompletion(s, project, calls) : undefined;
+    const release = notifyLead && deps.roleEnded && call && !call.done && !call.reviewed ? holdRoleCompletion(s, project, calls) : undefined;
     const accepted = acceptDispatch(s, { ...event, roomOwner: ownerRun === true }, calls, undefined, admissionKey);
     if (!accepted) release?.(false);
     if (accepted) {
@@ -211,17 +174,9 @@ function createDispatchIntake(deps) {
         if (event.agent === 'claude') rememberClaudeSource(event.sessionId, 'dispatch');
         try { deps.store?.queueRolePermissionsNotice?.(s.terminalId); } catch (error) { deps.report(error); }
       }
-      if (notifyLead) {
-        if (release && !nativeDelivery) deps.holdTerminalRoleCompletion(s, project, event.id, release);
-        deps.roleEnded?.(s, project, event, nativeDelivery ? release : undefined);
-      }
-      if (!ownerRun && event.type === 'dispatch-start' || notifyLead) {
-        void deps.pollTerminalRoles?.(s, project);
-      }
+      if (notifyLead) deps.roleEnded?.(s, project, event, release);
       if (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)) {
         const updated = calls.byId(`dispatch:${event.id}`);
-        if (!ending) observeRoleWait(s, project, updated);
-        observeAskStep(project, updated, ending ? (event.endedAt || (deps.now ?? Date.now)()) : (deps.now ?? Date.now)());
         if (ending && event.mentionsOwner === true) {
           ownerDecisionsOf(deps.sessions)?.observe(project, s.terminalId, {
             key: `role:handback:${event.id}`, at: event.endedAt || Date.now(), excerpt: event.ownerMentionExcerpt ?? '',
@@ -239,8 +194,7 @@ function createDispatchIntake(deps) {
     if (project.kind === 'ssh' || payload.observedAtMs < (dispatchAccounts.get(project.id)?.observedAtMs ?? -Infinity)) return false;
     dispatchAccounts.set(project.id, payload); return true;
   }
-  // A planner in a terminal has no Codex session, so a dispatched worker's report is the pane's Codex reading — but only
-  // where the project has none of its own: no running Codex session, and no account the project's read named, unless the
+  // A dispatched worker's report is the pane's Codex reading — but only where the project has none of its own: no running Codex session, and no account the project's read named, unless the
   // report names that same account. Another account's report never displaces the project's. Old reports read as stale.
   function dispatchReading(projectId, account, staleAfterMs) {
     const { liveHost } = deps;
@@ -251,10 +205,9 @@ function createDispatchIntake(deps) {
   }
   function clearDispatchAccount(projectId) { dispatchAccounts.delete(projectId); }
 
-  // The called models belong to the terminal session, so workers dispatched from a plain shell, or before the agent
-  // restarts, stay visible; the agent's usage meter shares them while it runs.
+  // The called models belong to the pane, so workers dispatched before the lead restarts stay visible; the lead's usage
+  // shares them while it runs.
   function callsOf(s, project) {
-    if (s.switchPreviousHost) return callsOf(s.switchPreviousHost, project);
     const { AgentCalls, sessions, scheduleState, send, os, claudeConfigDir, sameDirectory, fs: files = fs } = deps;
     const id = s.terminalId;
     const calls = s.calls || AgentCalls.forTerminal(sessions, id, () => {
@@ -262,13 +215,11 @@ function createDispatchIntake(deps) {
       return new AgentCalls({ terminalId: id, changed: () => scheduleState(), finished: s.recordRun, local: project.kind !== 'ssh', facts: deps.runFacts,
         readDispatchReceipt: (call, alive) => deps.readRoleReceipt?.(call.cwd, call.key, alive === false ? current()?.bootstrapFile : undefined),
         awaitingChanged: call => {
-          const session = current(), active = session?.switchPreviousHost || session;
+          const active = current();
           if (!active) return;
-          observeRoleWait(active, project, call);
-          observeAskStep(project, call);
           void deps.roomHost?.observe(project, active, call, { readReceipt: () => deps.readRoleReceipt?.(call.cwd, call.key) })?.catch(deps.report);
         },
-        roles: () => (current()?.remoteConnection || current()?.terminal)?.appliedRouting?.roles ?? deps.routing?.sessionRoles?.(project.id) ?? null,
+        roles: () => current()?.remoteConnection?.appliedRouting?.roles ?? deps.routing?.sessionRoles?.(project.id) ?? null,
         dispatchAlive: async call => {
           if (project.kind === 'ssh') return null;
           const location = await deps.loadTeamLocator().locateTeam(project.path, { details: true });
@@ -292,7 +243,7 @@ function createDispatchIntake(deps) {
             if (stored?.state === 'ended') event = { ...event, reason: stored.reason, exitCode: stored.exitCode,
               detail: stored.detail, stoppedBy: stored.stoppedBy, endedAt: Date.parse(stored.endedAt) };
           }
-          const session = current(), active = session?.switchPreviousHost || session;
+          const active = current();
           if (!active || active.calls !== calls) return calls.dispatch(event);
           return applyDispatchEvent(active, project, { ...event, projectId: active.terminalId, sessionKey: active.sessionKey }, active.sessionKey);
         },
@@ -302,7 +253,7 @@ function createDispatchIntake(deps) {
     });
     if (s.nativeStructured && calls.setFolder === AgentCalls.prototype.setFolder) {
       const setFolder = calls.setFolder.bind(calls);
-      // Keep this guard when the native tracker returns to a terminal host, including trackers retained from an earlier terminal.
+      // A native lead reports its folder on every turn; the same folder must not reset the tracker.
       calls.setFolder = folder => { if (!sameDirectory(folder, calls.folder)) setFolder(folder); };
     }
     return s.calls = calls;
@@ -311,7 +262,7 @@ function createDispatchIntake(deps) {
   // binding is the terminal session together with its CLI conversation, so a replaced conversation is never written to.
   function resolveIntervention(terminalId, callId) {
     const { sessions, store } = deps;
-    const session = sessions.get(terminalId), s = session?.switchPreviousHost || session;
+    const s = sessions.get(terminalId);
     const project = store.findTerminal(terminalId)?.project, call = s?.calls?.byId(callId);
     if (!s?.sessionId || !project || !call) return null;
     return { terminalId, callId, parentSessionId: `${s.plannerSessionId || s.sessionId}:${s.claudeSessionId || s.rootThreadId || s.reportedThreadId || ''}`,
@@ -329,7 +280,7 @@ function createDispatchIntake(deps) {
     }
     for (const [terminalId, session] of deps.sessions) {
       if (deps.store.findTerminal(terminalId)?.project.id !== projectId) continue;
-      const calls = (session.switchPreviousHost || session).calls;
+      const calls = session.calls;
       if (calls?.waitStuckRole(id)) return;
     }
     throw new Error('这次运行已变化，请重新打开。');

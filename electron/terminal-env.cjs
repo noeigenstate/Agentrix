@@ -1,8 +1,10 @@
+const path = require('node:path');
 const { withoutShims } = require('./shared/agentrix-shims.cjs');
-const { claudeBackgroundEnvironment } = require('./shared/claude-background.cjs');
 
-// allowBackgroundTasks: the Settings switch (shared/claude-background.cjs); off, Claude Code runs without background tasks.
-function createTerminalEnvironment(source, bootstrapFile, { allowBackgroundTasks = false } = {}) {
+// The environment of a pane's shell, and the base of a native session's: the owner's own, with colours on and the session's
+// bootstrap file named. `commands` (the installed app's `agentrix` command folder) goes last on PATH, so `agentrix` works
+// in a pane even before the shell has read the PATH the installer saved, and never hides one of the owner's own commands.
+function createTerminalEnvironment(source, bootstrapFile, { commands = null } = {}) {
   // Agentrix started inside a planner (a worker's GUI check, beta beside stable): its terminals start as the owner's.
   const env = withoutShims(source);
   // A terminal window can be launched from a non-interactive host (including
@@ -16,8 +18,12 @@ function createTerminalEnvironment(source, bootstrapFile, { allowBackgroundTasks
       delete env[key];
     }
   }
+  const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') || 'PATH';
+  if (commands && !(env[pathKey] || '').split(path.delimiter).includes(commands)) {
+    env[pathKey] = env[pathKey] ? `${env[pathKey]}${path.delimiter}${commands}` : commands;
+  }
   return {
-    ...claudeBackgroundEnvironment(env, allowBackgroundTasks),
+    ...env,
     AGENTRIX_BOOTSTRAP: bootstrapFile,
     TERM: 'xterm-256color',
     COLORTERM: 'truecolor',

@@ -82,12 +82,20 @@ async function roleMcp(server, calls) {
   return replies;
 }
 
+// A Claude role runs on main's Agent SDK broker; this stand-in for the control channel plays that broker. `work` gets the
+// role's result server, a callback that reports the model late, and `record`, which turns a Claude Code user record into
+// the broker's user-message event. The Virtual Lab (labMeter) still runs Claude Code itself, so it keeps a fake CLI.
 async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], readOnly = false, seat, delayedModel = false, onEvent, ...overrides } = {}) {
   const events = [], timing = [];
-  const session = randomUUID();
+  const session = randomUUID(), helper = require.resolve('../integration/dispatch.cjs');
   let workerError, modelPrompt;
-  const exitCode = await run(assignment(f, extras, allow, readOnly, seat), {
-    env: f.env, onEvent: event => { events.push(event); onEvent?.(event); }, onMemoryTiming: item => timing.push(item), ...overrides,
+  const answer = async (server, record) => {
+    try { return await work?.(server, () => record({ type: 'assistant', session_id: session, message: { model: 'claude-sonnet-5-5' } }), record) ?? 0; }
+    catch (error) { workerError = error; return 1; }
+  };
+  const options = { env: f.env, onEvent: event => { events.push(event); onEvent?.(event); }, onMemoryTiming: item => timing.push(item), ...overrides };
+  let exitCode;
+  if (overrides.labMeter) exitCode = await run(assignment(f, extras, allow, readOnly, seat), { ...options,
     resolveExecutable: (_agent, args) => ({ file: 'fixture-claude', args }),
     launch: (_file, args) => {
       const child = Object.assign(new EventEmitter(), {
@@ -98,20 +106,51 @@ async function dispatchFixture(f, extras, work, { allow = ['src/protected.js'], 
       const chunks = [];
       child.stdin.on('data', chunk => chunks.push(chunk));
       queueMicrotask(async () => {
-        let code = 0;
-        try {
-          const record = value => child.stdout.write(JSON.stringify(value) + '\n');
-          record({ type: 'system', subtype: 'init', session_id: session, ...(!delayedModel && { model: 'claude-sonnet-5-5' }) });
-          code = await work?.(server, () => record({ type: 'assistant', session_id: session, message: { model: 'claude-sonnet-5-5' } }), record) ?? 0;
-        } catch (error) { workerError = error; }
+        const record = value => child.stdout.write(JSON.stringify(value) + '\n');
+        record({ type: 'system', subtype: 'init', session_id: session, ...(!delayedModel && { model: 'claude-sonnet-5-5' }) });
+        const code = await answer(server, record);
         modelPrompt = Buffer.concat(chunks).toString('utf8');
         child.stdout.end(JSON.stringify({ type: 'result', session_id: session, result: 'Legacy answer' }) + '\n');
-        child.stderr.end(); child.exitCode = workerError ? 1 : code;
+        child.stderr.end(); child.exitCode = code;
         child.emit('exit', child.exitCode, null); child.emit('close', child.exitCode, null);
       });
       return child;
     },
   });
+  else {
+    const bootstrap = path.join(f.root, 'bootstrap.json');
+    fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: 'fixture', projectId: 'fixture', sessionKey: 'fixture', controlCapability: 'fixture' }));
+    const dispatch = loadWithStubs(helper, (name, load) => path.basename(name) !== 'dispatch-control.cjs' ? load(name) : {
+      connectDispatchControl: async ({ onEvent: deliver, runId }) => {
+        const push = (type, payload = {}, extra = {}) => deliver({ type, payload, providerSessionId: session, turnId: 'turn', ...extra });
+        const delivered = [];
+        const record = value => {
+          if (value.type === 'assistant') push('routing.updated', { observed: { model: value.message.model } });
+          if (value.type === 'user') push('item.upsert', { kind: 'user-message', content: { clientMessageId: value.uuid } }, { itemId: value.uuid });
+        };
+        return { close() {}, async request(method, payload = {}) {
+          if (method === 'control.finish') return { status: 'completed' };
+          if (method === 'control.deliver') { delivered.push(payload.messageId); return 'queued'; }
+          assert.equal(method, 'claude-sdk.run');
+          modelPrompt = payload.prompt;
+          push('path.changed', { selected: 'api' });
+          push('turn.started', {});
+          if (!delayedModel) push('routing.updated', { observed: { model: 'claude-sonnet-5-5' } });
+          const code = await answer(roleResultServer(helper, runId, payload.roleResultFolder), record);
+          for (const messageId of delivered) {
+            push('input.receipt', { clientMessageId: messageId, status: 'delivered' });
+            push('item.upsert', { kind: 'user-message', content: { clientMessageId: messageId } }, { itemId: messageId });
+            push('input.receipt', { clientMessageId: messageId, status: 'consumed' });
+          }
+          push('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'Legacy answer' } });
+          push('turn.completed', { status: code ? 'failed' : 'completed' });
+          return { status: code ? 'failed' : 'completed' };
+        } };
+      },
+    });
+    exitCode = await dispatch.run(assignment(f, extras, allow, readOnly, seat), { ...options, env: { ...f.env, AGENTRIX_BOOTSTRAP: bootstrap },
+      resolveExecutable: () => assert.fail('a Claude role needs no CLI') });
+  }
   if (workerError) throw workerError;
   return { exitCode, events, timing, modelPrompt, session };
 }
@@ -769,24 +808,15 @@ test('after Git initialization the desktop and a dispatched role continue using 
   } finally { await mainMemory.flush(); }
 });
 
-test('SSH role MCP reports unavailable memory and still saves the old result', async t => {
+test('a Claude role in an SSH project is refused with one sentence before any model or memory work', async t => {
   const f = fixture(t);
   f.env.AGENTRIX_REMOTE_ROLE_TOOLS = '1';
-  const handoff = path.join(f.root, 'handoff.md');
-  fs.writeFileSync(handoff, 'A prior decision from the desktop.\n');
-  f.env.AGENTRIX_SSH_HANDOFF_FILE = handoff;
-  const delivery = await dispatchFixture(f, [], async server => {
-    const [missing, finish] = await roleMcp(server, [
-      { name: 'my_task', args: {} },
-      { name: 'finish_role', args: { answer: 'SSH role result' } },
-    ]);
-    assert.deepEqual(JSON.parse(missing.result.content[0].text), { available: false, reason: 'ssh_memory_on_desktop' });
-    assert.deepEqual(JSON.parse(finish.result.content[0].text), { saved: true, calls: 1 });
-  }, { openMemory: () => assert.fail('An SSH dispatch opened SQLite') });
-  assert.equal(delivery.exitCode, 0);
-  assert.match(delivery.modelPrompt, /# Project background \(from desktop handoff\)\n\nA prior decision from the desktop\./);
-  assert.equal(fs.readFileSync(f.out, 'utf8'), 'SSH role result');
-  assert.equal(fs.existsSync(path.join(projectTeam(f.cwd).directory, 'memory.db')), false);
+  const delivery = await dispatchFixture(f, [], () => assert.fail('An SSH Claude role was started'),
+    { openMemory: () => assert.fail('An SSH dispatch opened SQLite') });
+  assert.equal(delivery.exitCode, 1);
+  assert.equal(delivery.modelPrompt, undefined);
+  assert.match(delivery.events.find(event => event.type === 'dispatch.start-failed').message,
+    /^This role cannot run in an SSH project: its model runs only through Agentrix on this computer\.$/);
 });
 
 test('diff counts compare preexisting dirty bytes and retain unknown line counts for binary files', t => {

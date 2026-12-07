@@ -28,17 +28,14 @@ function loadUI(name, overrides = {}) {
     if (key === 'Select') return { Select: () => null };
     if (key === 'native-words.ts') return { reasonWords: reason => reason };
     if (key === 'active-terminal') return { useActiveTerminal: () => null, setActiveTerminal() {} };
-    if (key === 'reading-mode') return { useRawTerminals: () => [], syncReading() {}, readingShown: item => !!item.sessionId && item.cliActive };
     if (key === 'NativeSessionView') return { NativeSessionView: () => null };
     if (key === 'NativePathNote') return { NativePathNote: () => null };
     if (key === 'NativeToast') return { NativeToast: ({ text }) => React.createElement('span', { role: 'status' }, text) };
     if (key === 'native-store.ts') return { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} };
-    if (key === 'ReadingView') return { ReadingView: () => null };
     if (key === 'VoiceButton') return { VoiceButton: () => null };
     if (key === 'useProjectReorder') return { useReorder: () => ({}) };
     if (key === 'BackgroundPane') return { BackgroundPane: () => null };
     if (key === 'subagent-splits.ts') return { closeSplit() {}, splitsOf: () => [], useSplits: () => [] };
-    if (key === 'lead-sync') return { LeadSync: () => null };
     if (key === 'TerminalPane') return { TerminalPane: ({ id }) => React.createElement('div', { 'data-pane': id }) };
     return original(name);
   };
@@ -383,22 +380,6 @@ test('the card’s error bar leaves out the reason a session-less pane’s conve
   assert.equal(bar('对话打不开。', {}), false, 'the pane’s conversation says it');
   assert.equal(bar('对话打不开。', { ownerShell: true }), true, 'the owner’s own terminal has no conversation to say it');
   assert.equal(bar('另一句话', {}), true);
-});
-
-test('a conversation pane always reads, the owner’s own terminal always shows its terminal, and there is no switch between them', () => {
-  const { readingShown } = require('../src/features/reading/reading-mode.ts');
-  const seen = [];
-  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
-    'reading-mode': { useRawTerminals: () => [], syncReading() {}, readingShown },
-    ReadingView: { ReadingView: props => { seen.push(props.terminal.id); return null; } }, LeadStart: { LeadStart: () => null },
-  });
-  const agent = terminal('agent', { cliActive: true, agent: 'claude' }), own = terminal('own', { cliActive: true, agent: 'claude', ownerShell: true });
-  const html = renderToStaticMarkup(React.createElement(ProjectTerminals, { project: { id: 'p', name: 'Project', kind: 'local', path: '/work/p', terminals: [agent, own] },
-    activeId: 'own', fontSize: 14, setActiveId() {}, onExpand() {}, focused: true }));
-  assert.deepEqual(seen, ['agent'], 'only the conversation pane mounts a reading view');
-  assert.match(html, /data-terminal-id="own"[^]*?data-reading="false"/, 'the owner’s terminal shows its terminal while claude runs in it');
-  assert.equal(readingShown({ ...own, ownerShell: true, readingHistory: { key: 'k', agent: 'claude', threadId: 't' } }, []), false, 'not even with a checked history');
-  assert.equal(fs.existsSync(path.join(__dirname, '../src/features/reading/ModeSwitch.tsx')), false, 'the title bar switch is gone');
 });
 
 test('splits have no title or status bars: a corner cluster (grip, restart, close), a restart over a stopped body, and the grip is what reorders them', () => {

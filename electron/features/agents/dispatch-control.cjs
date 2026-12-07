@@ -19,7 +19,7 @@ const validId = value => typeof value === 'string' && /^[\w-]{1,160}$/.test(valu
 const status = value => ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(value);
 const registrationCodes = new Set(['dispatch.session_mismatch', 'dispatch.control_unbound', 'dispatch.unknown_run',
   'dispatch.project_mismatch', 'dispatch.duplicate_run', 'dispatch.remote_project', 'dispatch.conductor_off']);
-const leadModes = new Set(['native', 'terminal', 'codex', 'native-independent']);
+const leadModes = new Set(['native', 'codex', 'native-independent']);
 function makeReceiptRoom(receipts, limit) {
   if (receipts.size < limit) return true;
   const oldest = [...receipts].find(([, entry]) => entry.settled);
@@ -124,19 +124,6 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
         if (!verified || verified.runId !== value.runId || verified.projectId !== value.projectId || !path.isAbsolute(verified.cwd || '') || !Array.isArray(verified.allow)) return refuse(value.runId, 'dispatch.control_unbound', verified?.leadMode);
         // A worker may tighten its admitted mode (for example --permission plan), never loosen main's binding.
         const run = { ...verified, readOnly: !!verified.readOnly || value.readOnly === true };
-        if (value.answerOnly === true) {
-          // The target must be a hidden terminal worker of this pane; the caller's own mode is not checked, so a lead
-          // switched to another CLI still answers the roles its predecessor started.
-          const target = clients.get(run.runId);
-          if (!run.local || !workerOf(run.agent)?.terminalAnswers || target?.run.projectId !== run.projectId
-              || target.run.leadMode !== 'terminal' || target.run.agent !== run.agent || !target.control) {
-            return refuse(run.runId, 'dispatch.control_unbound', run.leadMode);
-          }
-          client = { run, answerTarget: target };
-          socket.setTimeout(2000);
-          send({ type: 'registered', runId: run.runId });
-          return;
-        }
         if (clients.has(run.runId)) return refuse(run.runId, 'dispatch.duplicate_run', run.leadMode);
         client = { run, send, pending: new Map(), control: null, requests: new Map(), delivered: new Map(), brokerRequested: false, supportsFinish: value.finishProtocol === 1 };
         clients.set(run.runId, client); socket.setTimeout(0);
@@ -151,16 +138,6 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
         }
         const service = typeof ciWatch === 'function' ? ciWatch() : ciWatch;
         const result = await leadRequest(service, client.lead, { method: value.method, payload: value.payload ?? {} }).catch(() => ({ available: false, reason: 'ci_watch_failed' }));
-        send({ type: 'result', requestId: value.requestId, ok: true, value: result });
-        return;
-      }
-      if (client.answerTarget) {
-        const target = client.answerTarget;
-        if (value.type !== 'request' || value.method !== 'role.answer' || !validId(value.requestId) || client.answered) return socket.destroy();
-        client.answered = true;
-        const result = clients.get(client.run.runId) === target && target.control
-          ? await target.control({ type: 'answer-role', wait: value.payload?.wait, choice: value.payload?.choice })
-          : { status: 'rejected', reason: 'not_waiting' };
         send({ type: 'result', requestId: value.requestId, ok: true, value: result });
         return;
       }
@@ -221,7 +198,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
     }
     send = frames(socket, value => { void handle(value).catch(() => socket.destroy()); }, () => {
       sockets.delete(socket);
-      if (!client || client.answerTarget || client.lead) return;
+      if (!client || client.lead) return;
       if (clients.get(client.run.runId) === client) clients.delete(client.run.runId);
       for (const [messageId, task] of client.pending) { clearTimeout(task.timer); task.resolve({ messageId, status: 'unknown' }); }
       // A's provider owns disconnect cleanup; application exit keeps today's worker policy.
@@ -274,7 +251,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
   };
 }
 
-function connectDispatchControl({ address, runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly = false, answerOnly, leadControl,
+function connectDispatchControl({ address, runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly = false, leadControl,
   onControl = async () => 'queued', onEvent = () => {}, timeout = 2000 }) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(address), pending = new Map();
@@ -326,13 +303,13 @@ function connectDispatchControl({ address, runId, projectId, sessionKey, capabil
     };
     socket.once('connect', () => {
       connected = true;
-      try { send({ type: 'register', runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly, answerOnly, leadControl, finishProtocol: 1 }); } catch { socket.destroy(); }
+      try { send({ type: 'register', runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly, leadControl, finishProtocol: 1 }); } catch { socket.destroy(); }
     });
   });
 }
 
-// One request on a short control connection with the pane's credentials from its bootstrap file: role.answer for an
-// answerOnly registration, ci.watch or ci.cancel for a leadControl one.
+// One request on a short control connection with the pane's credentials from its bootstrap file: ci.watch or ci.cancel
+// for a leadControl registration.
 async function requestControl(bootstrap, registration, method, payload) {
   if (!bootstrap || fs.statSync(bootstrap).size > 256 * 1024) throw new Error('Role control is unavailable.');
   const { controlAddress: address, projectId, sessionKey, controlCapability: capability } = JSON.parse(fs.readFileSync(bootstrap, 'utf8').replace(/^﻿/, ''));

@@ -69,7 +69,7 @@ test('custom and enabled specialty seats supply dispatch defaults while the orig
 test('Claude fast constructs one JSON settings argv element and aliases follow future releases', () => {
   const options = argumentsOf(['claude', '--role', 'exec', '--title', 'Synthetic', '--model', 'opus', '--effort', 'adaptive', '--fast',
     '--permission', 'plan', '--cwd', __dirname, '--brief', 'synthetic.md', '--out', 'synthetic.out']);
-  const command = commandOf(options);
+  const command = commandOf(options, true);
   assert.deepEqual(command.slice(command.indexOf('--settings'), command.indexOf('--settings') + 2), ['--settings', '{"fastMode":true}']);
   const verdict = require('../electron/features/cli-adapters/workers.cjs').workerOf('claude').routingVerdict;
   for (const alias of ['opus', 'sonnet', 'haiku']) {
@@ -132,6 +132,7 @@ async function savedFrames(bootstrap, runId) {
   return Promise.all(names.map(async name => JSON.parse(await fs.readFile(path.join(folder, name), 'utf8'))));
 }
 
+// Claude Code runs only in the Virtual Lab now, so the Lab's meter receives what the pipe would carry.
 test('a dispatched CLI inherits shim depth and signed identity while its declaration keeps intercepted', async t => {
   const syncFs = require('node:fs');
   const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
@@ -148,9 +149,11 @@ test('a dispatched CLI inherits shim depth and signed identity while its declara
     return local(name);
   });
   let reports = '';
+  const events = [];
   const code = await loaded.run(['claude', '--role', 'exec', '--title', 'Synthetic intercepted worker', '--model', 'claude-sonnet-5-5',
     '--effort', 'high', '--permission', 'plan', '--cwd', folder, '--brief', brief, '--out', out, '--seat', 'developer/backend'], {
     source: 'intercepted', env: { PATH: '', AGENTRIX_BOOTSTRAP: bootstrap }, stdout: { write: value => { reports += value; } },
+    labMeter: async event => { events.push(event); return true; },
     resolveExecutable: () => ({ file: 'synthetic-cli', args: [] }),
     launch: (_file, _argv, options) => {
       launchedEnv = options.env;
@@ -163,7 +166,6 @@ test('a dispatched CLI inherits shim depth and signed identity while its declara
     },
   });
   assert.equal(code, 0, reports);
-  const events = await savedFrames(bootstrap);
   const declaration = events.find(event => event.type === 'dispatch-declared');
   assert.equal(declaration.source, 'intercepted');
   const start = events.find(event => event.type === 'dispatch-start');
@@ -182,7 +184,7 @@ test('a dispatched CLI inherits shim depth and signed identity while its declara
   let resolvedFile;
   assert.equal(await loaded.run(['claude', '--role', 'exec', '--title', 'Resolved CLI', '--model', 'claude-sonnet-5-5', '--effort', 'high',
     '--permission', 'plan', '--cwd', folder, '--brief', brief, '--out', out], {
-    env: { PATH: path.resolve(__dirname, '../integration/shims') }, stdout: { write: () => {} },
+    env: { PATH: path.resolve(__dirname, '../integration/shims') }, stdout: { write: () => {} }, labMeter: async () => true,
     launch: (file, _argv, _options) => {
       resolvedFile = file;
       const child = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
@@ -203,9 +205,11 @@ const codex = [
   { record: { type: 'turn.completed', usage: { output_tokens: 150, reasoning_output_tokens: 30 } } },
 ];
 
+// Claude Code itself runs only inside the Virtual Lab (a Claude role elsewhere runs on main's Agent SDK broker), so a Claude
+// fixture runs the helper the way the Lab does unless a test says otherwise.
 async function fixture(t, lines = codex, { agent = 'codex', role = '执行', declaredModel, bootstrap = true, exitCode = 0, holdStderr = false,
   hold, timeout = 30000, detached = false, extra = [], setup, isolated = false, environment = () => ({}), thread, version,
-  captureWakes = false, lab = false, readOnly = !extra.includes('--allow'), fast = true } = {}) {
+  captureWakes = false, lab = agent === 'claude', readOnly = !extra.includes('--allow'), fast = true } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-dispatch-')));
   const directory = isolated ? path.join(root, 'worker') : root;
   if (isolated) {
@@ -274,7 +278,8 @@ run(process.argv.slice(2), {startTimeout:${timeout},
     await fs.rm(profile, { recursive: true, force: true });
   });
   const waitForStart = () => Promise.race([started.promise, finished.then(result => { throw new Error('Worker exited before start: ' + result.stdout); })]);
-  return { child, finished, events, visibility, directory, out, capture, args, stdout: () => stdout, releaseOn, waitForStart };
+  return { child, finished, events, visibility, directory, out, capture, args, stdout: () => stdout, releaseOn, waitForStart,
+    labMeter: async event => { receive(event); return true; } };
 }
 
 async function until(predicate, timeout = 5000) {
@@ -291,7 +296,7 @@ test('helper constructs exact Codex/Claude argv and rejects incomplete or ambigu
   assert.deepEqual(commandOf(options), ['app-server', '--listen', 'stdio://']);
   const shells = process.platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
   const git = shells.flatMap(shell => [`${shell}(git commit *)`, `${shell}(git push *)`, `${shell}(git reset *--hard*)`]);
-  assert.deepEqual(commandOf(argumentsOf(['claude', ...base, '--permission', 'acceptEdits'])),
+  assert.deepEqual(commandOf(argumentsOf(['claude', ...base, '--permission', 'acceptEdits']), true),
     ['-p', '--model', 'test-model', '--effort', 'high', '--permission-mode', 'acceptEdits', '--allowedTools', ['Read', 'Glob', 'Grep', 'LS', ...shells].join(','),
       '--disallowedTools', ['EnterPlanMode', 'Agent', 'Task', ...git].join(','), '--output-format', 'stream-json', '--verbose']);
   for (const seat of ['designer', 'developer/frontend', 'a' + '1'.repeat(31) + '/b' + '2'.repeat(23)]) {
@@ -856,6 +861,7 @@ test('detached Codex and Claude expose engine timing and decisions through the r
       '--model', model, '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, ...policy] });
     assert.equal(await runDetached(store.file(id), {
       env: { CODEX_HOME: cwd }, resolveExecutable: (_agent, args) => ({ file: 'synthetic-cli', args }),
+      ...(agent === 'claude' && { labMeter: async () => true }),
       launch: (_file, args) => {
         const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, remote: true,
           stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
@@ -922,8 +928,10 @@ test('a role’s finish_role checks reach its signed end event as counts by resu
   store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: ['claude', '--role', '执行', '--title', 'Checks fixture',
     '--model', 'claude-sonnet-5-5', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--permission', 'acceptEdits'] });
   const ran = ['pass', 'pass', 'fail', 'skipped'].map(result => ({ command: 'node --test', result, note: '' }));
+  const frames = [];
   assert.equal(await runDetached(store.file(id), {
     env: { AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: (_agent, args) => ({ file: 'synthetic-cli', args }),
+    labMeter: async frame => { frames.push(frame); return true; },
     launch: (_file, args) => {
       const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
       child.kill = () => { child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0); };
@@ -937,8 +945,6 @@ test('a role’s finish_role checks reach its signed end event as counts by resu
       return child;
     },
   }), 0);
-  const directory = path.join(dispatchDirectory(bootstrap), id);
-  const frames = await Promise.all((await fs.readdir(directory)).map(async name => JSON.parse(await fs.readFile(path.join(directory, name), 'utf8'))));
   const end = frames.find(frame => frame.type === 'dispatch-end');
   assert.ok(validDispatch(end));
   assert.deepEqual(end.checks, { passed: 2, failed: 1, skipped: 1 });
@@ -960,8 +966,10 @@ test('a clean exit without finish_role ends as no-result with the role’s scrub
     const id = randomUUID(), roleArtifacts = await createRoleArtifacts(cwd), out = path.join(roleArtifacts.folder, 'answer.md');
     store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: ['claude', '--role', '执行', '--title', 'Handback fixture',
       '--model', 'claude-sonnet-5-5', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--permission', 'acceptEdits'] });
+    const frames = [];
     assert.equal(await runDetached(store.file(id), {
       env: { AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: (_agent, args) => ({ file: 'synthetic-cli', args }),
+      labMeter: async frame => { frames.push(frame); return true; },
       launch: (_file, args) => {
         const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
         child.kill = () => { child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0); };
@@ -977,8 +985,6 @@ test('a clean exit without finish_role ends as no-result with the role’s scrub
         return child;
       },
     }), 0);
-    const directory = path.join(dispatchDirectory(bootstrap), id);
-    const frames = await Promise.all((await fs.readdir(directory)).map(async name => JSON.parse(await fs.readFile(path.join(directory, name), 'utf8'))));
     const end = frames.find(frame => frame.type === 'dispatch-end'), { ended, endedLine } = store.read(id);
     assert.ok(validDispatch(end));
     assert.equal(end.reason, handBack ? 'exit' : 'no-result');
@@ -1021,8 +1027,10 @@ test('a failed Windows tree stop reports killed and retains artifacts without wo
     const id = randomUUID(), roleArtifacts = await createRoleArtifacts(cwd), out = path.join(roleArtifacts.folder, 'answer.md');
     store.create({ id, cwd, out, roleArtifacts, createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Stop fixture',
       '--model', 'claude-sonnet-5-5', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--permission', 'plan'] });
+    const frames = [];
     const code = await runDetached(store.file(id), {
       env: { AGENTRIX_BOOTSTRAP: bootstrap }, resolveExecutable: () => ({ file: 'synthetic-cli', args: [] }),
+      labMeter: async frame => { frames.push(frame); return true; },
       stdout: { write: line => { if (line.startsWith('[dispatch] started ')) process.emit('SIGTERM'); } },
       launchTreeStop: () => {
         const killer = new EventEmitter();
@@ -1042,8 +1050,6 @@ test('a failed Windows tree stop reports killed and retains artifacts without wo
     assert.equal(code, 143);
     const receipt = store.read(id);
     assert.match(receipt.endedLine, /reason killed · tree stop failed: Synthetic access denied/);
-    const directory = path.join(dispatchDirectory(bootstrap), id);
-    const frames = await Promise.all((await fs.readdir(directory)).map(async name => JSON.parse(await fs.readFile(path.join(directory, name), 'utf8'))));
     const end = frames.find(frame => frame.type === 'dispatch-end');
     assert.ok(validDispatch(end));
     assert.equal(end.reason, 'killed');
@@ -1097,6 +1103,7 @@ test('exit or timeout emits the unconfirmed pair before still-open stdout closes
     const running = run(f.args, { env: { CODEX_HOME: path.join(f.directory, 'codex'), AGENTRIX_BOOTSTRAP: path.join(f.directory, 'bootstrap.json') },
       // A stand-in Claude Code: the injected launch below is what runs, whatever this machine has installed.
       stdout: { write() {} }, startTimeout: cause === 'timeout' ? 20 : 30000, locate: async () => null, locateClaude: async () => 'stand-in-claude',
+      labMeter: f.labMeter,
       onEvent: event => { if (event.type === 'dispatch.start-failed') openAtFailure.push(!child.stdout.destroyed); },
       launch: () => {
         if (cause === 'exit') queueMicrotask(() => { child.exitCode = 0; child.emit('exit', 0); });
@@ -1145,7 +1152,7 @@ test('without bootstrap or with a stalled pipe the worker still runs and finishe
 
 test('unreadable bootstrap fields warn once while the worker still finishes', async t => {
   for (const contents of ['{}', 'x'.repeat(256 * 1024 + 1)]) {
-    const f = await fixture(t, claude.map(record => ({ record })), { agent: 'claude', bootstrap: false, hold: 0,
+    const f = await fixture(t, codex, { bootstrap: false, hold: 0,
       environment: async folder => {
         const file = path.join(folder, 'invalid-bootstrap.json');
         await fs.writeFile(file, contents);
@@ -1162,7 +1169,7 @@ test('unreadable bootstrap fields warn once while the worker still finishes', as
 });
 
 test('a failed final scope read after worker confirmation still publishes its routing and error end', async t => {
-  const f = await fixture(t, claude.map(record => ({ record })), { agent: 'claude', hold: 0 });
+  const f = await fixture(t, codex, { hold: 0 });
   assert.equal((await f.finished).code, 0);
   let reads = 0;
   const { run } = loadWithStubs(helper, (name, load) => {
@@ -1174,8 +1181,8 @@ test('a failed final scope read after worker confirmation still publishes its ro
     } };
   });
   const events = [], bootstrap = path.join(f.directory, 'bootstrap.json');
-  const code = await run(f.args, { locateClaude: async () => null,
-    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap,
+  const code = await run(f.args, {
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap, CODEX_HOME: path.join(f.directory, 'codex'),
       DISPATCH_FIXTURE: path.join(f.directory, 'fixture.json'), DISPATCH_CAPTURE: f.capture },
     resolveExecutable: (_, args) => ({ file: process.execPath, args: [worker, ...args] }),
     onEvent: event => events.push(event),
@@ -1353,7 +1360,7 @@ test('N5: resumed roles preserve their allow list and read-only assignment', () 
   assert.equal(argumentsOf(['codex', ...base, '--resume', session, '--allow', 'src/**']).resume, session);
   assert.throws(() => argumentsOf(['codex', ...base, '--resume', 'bad id']), /session id/);
   const claude = argumentsOf(['claude', ...base, '--permission', 'plan', '--resume', session]);
-  assert.deepEqual(commandOf(claude).slice(0, 3), ['-p', '--resume', session]);
+  assert.deepEqual(commandOf(claude, true).slice(0, 3), ['-p', '--resume', session]);
 });
 
 test('the worker reads the ledger, the boundaries of the modules it may change, its allowed paths and how to hand back', async t => {
@@ -1696,9 +1703,8 @@ test('stop control reason records stoppedBy on dispatch-end and dispatch.ended w
 });
 
 test('dispatch-start and dispatch.started include taskId when known and omit it otherwise', async t => {
-  const admitted = await fixture(t, claude.map(record => ({ record })), {
-    agent: 'claude', hold: 0, extra: ['--events', 'jsonl'],
-  });
+  // Project memory admits the task, and only a role outside the Lab opens it: Claude Code runs only in the Lab, so Codex.
+  const admitted = await fixture(t, codex, { hold: 0, extra: ['--events', 'jsonl'] });
   const admittedResult = await admitted.finished;
   assert.equal(admittedResult.code, 0, admittedResult.stdout);
   const admittedSigned = admitted.events.find(event => event.type === 'dispatch-start');

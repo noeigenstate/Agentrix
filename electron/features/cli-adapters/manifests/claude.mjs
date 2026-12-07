@@ -1,7 +1,5 @@
 import { UNSUPPORTED } from '../capabilities.mjs';
 
-// The repository has captured picker rows from 2.1.331. Keep the screen range pinned until more releases are checked.
-const liveScreen = { via: 'screen', verified: ['2.1.317', '2.1.331'] };
 const subcommands = ['update', 'upgrade', 'install', 'migrate-installer', 'doctor', 'mcp', 'config', 'plugin', 'setup-token', 'login', 'logout', 'auth'];
 const harmless = ['--version', '-v', '--help', '-h'];
 const versionHelp = [...harmless, '-V'];
@@ -27,14 +25,14 @@ export default Object.freeze({
     utilities: [...subcommands, ...versionHelp, ...print], harmless, print, subcommands, versionHelp,
     welcome: ['/init', '/help', '/status', '/review'],
   },
+  // Agentrix runs Claude only through the Agent SDK, on this computer.
   supports: {
-    screenReading: { via: 'screen', verified: ['2.1.293', '2.1.331'] },
-    terminal: { via: 'arg' }, native: { via: 'api' }, resume: { via: 'arg' }, roleTools: { via: 'arg' },
-    startupNote: { via: 'arg' }, messageNote: { via: 'hook' },
-    liveModel: liveScreen, liveEffort: liveScreen, fast: liveScreen, ultracode: liveScreen,
-    permissionChoice: { unsupported: UNSUPPORTED.permissionChoice }, approvals: { via: 'screen' },
-    transcript: { via: 'hook' }, accountLimits: { via: 'api' }, tokenRate: { via: 'api' }, subagents: { via: 'hook' },
-    readOnlyRole: { via: 'arg' }, writableRole: { via: 'arg' },
-    'ssh.terminal': { via: 'arg' }, 'ssh.native': { unsupported: UNSUPPORTED['ssh.native'] },
+    screenReading: { unsupported: UNSUPPORTED.screenReading }, terminal: { unsupported: UNSUPPORTED.terminal },
+    native: { via: 'api' }, resume: { via: 'api' }, roleTools: { via: 'api' }, startupNote: { via: 'api' }, messageNote: { via: 'api' },
+    liveModel: { via: 'api' }, liveEffort: { via: 'api' }, fast: { via: 'api' }, ultracode: { via: 'api' },
+    permissionChoice: { unsupported: UNSUPPORTED.permissionChoice }, approvals: { via: 'api' },
+    transcript: { via: 'api' }, accountLimits: { via: 'api' }, tokenRate: { via: 'api' }, subagents: { via: 'api' },
+    readOnlyRole: { via: 'api' }, writableRole: { via: 'api' },
+    'ssh.terminal': { unsupported: UNSUPPORTED['ssh.terminal'] }, 'ssh.native': { unsupported: UNSUPPORTED['ssh.native'] },
   },
 });

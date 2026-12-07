@@ -70,11 +70,14 @@ test('file approval checks every path against the working tree and allowed patte
   assert.equal(edit(['linked/escape.txt'], { allow: ['**'] }), 'outside_worktree');
 });
 
-test('a Claude print role with a result server uses a strict tool allowlist', () => {
+test('a Claude role runs on the SDK broker; the Lab’s print role with a result server uses a strict tool allowlist', () => {
   const { workerOf } = require('../electron/features/cli-adapters/workers.cjs');
   const worker = workerOf('claude'), server = { command: 'node', args: ['dispatch.cjs', 'mcp-role'] };
   assert.deepEqual(worker.resultServer(server), { mcpServers: { agentrix_role: server } });
-  const args = worker.command({ model: 'opus', effort: 'high', permission: 'dontAsk', roleConfig: 'result-mcp.json' });
+  const options = { model: 'opus', effort: 'high', permission: 'dontAsk', roleConfig: 'result-mcp.json' };
+  assert.equal(worker.command(options), 'broker');
+  assert.equal(worker.leadMode(false), 'native');
+  const args = worker.labCommand(options);
   const value = flag => args[args.indexOf(flag) + 1];
   assert.equal(value('--mcp-config'), 'result-mcp.json');
   assert.ok(args.includes('--strict-mcp-config'));
@@ -239,24 +242,6 @@ test('Antigravity owns Gemini IDs and uses its prefix for models another CLI wou
   }
 });
 
-test('Antigravity enables native owner and role capabilities and takes all model choices from ACP', () => {
-  const { manifest, terminal } = adapterOf('agy');
-  assert.partialDeepStrictEqual(manifest, {
-    label: 'Antigravity', shortLabel: 'agy', models: { fallback: null, fastDefault: false, aliases: [] },
-  });
-  assert.equal(manifest.install.npm, undefined);
-  assert.ok(manifest.install.page.startsWith('https://antigravity.google/'));
-  assert.match('1.5.18', manifest.install.versionPattern);
-  assert.equal(terminal.redirect, 'native');
-  for (const key of ['native', 'resume', 'liveModel', 'liveEffort', 'transcript', 'roleTools', 'startupNote', 'messageNote', 'approvals', 'readOnlyRole', 'writableRole']) {
-    assert.deepEqual(support(manifest, key), { ok: true, via: 'api' });
-  }
-  assert.deepEqual(support(manifest, 'ssh.native'), { ok: true, via: 'api' });
-  for (const key of ['terminal', 'ssh.terminal', 'fast', 'ultracode', 'permissionChoice']) {
-    assert.deepEqual(support(manifest, key), { ok: false, reason: UNSUPPORTED[key] });
-  }
-});
-
 test('Antigravity gets its policy, model probe and install state from the ACP adapter', async () => {
   const runtime = require('../electron/features/agy-acp/adapter.cjs');
   const { native, nativePolicy, modelProbe, settingsInstall } = adapterOf('agy');
@@ -336,13 +321,29 @@ test('Antigravity sends role tools and notes in ACP shapes', () => {
   assert.deepEqual(notes.message('Please continue.'), { send: 'Please continue.' });
 });
 
+test('Antigravity enables native owner and role capabilities and takes all model choices from ACP', () => {
+  const { manifest } = adapterOf('agy');
+  assert.partialDeepStrictEqual(manifest, {
+    label: 'Antigravity', shortLabel: 'agy', models: { fallback: null, fastDefault: false, aliases: [] },
+  });
+  assert.equal(manifest.install.npm, undefined);
+  assert.ok(manifest.install.page.startsWith('https://antigravity.google/'));
+  assert.match('1.5.18', manifest.install.versionPattern);
+  for (const key of ['native', 'resume', 'liveModel', 'liveEffort', 'transcript', 'roleTools', 'startupNote', 'messageNote', 'approvals', 'readOnlyRole', 'writableRole']) {
+    assert.deepEqual(support(manifest, key), { ok: true, via: 'api' });
+  }
+  assert.deepEqual(support(manifest, 'ssh.native'), { ok: true, via: 'api' });
+  for (const key of ['terminal', 'ssh.terminal', 'fast', 'ultracode', 'permissionChoice']) {
+    assert.deepEqual(support(manifest, key), { ok: false, reason: UNSUPPORTED[key] });
+  }
+});
+
 test('support reports the implementation channel or an explicit unsupported reason', () => {
   const { manifest: claude } = adapterOf('claude'), { manifest: codex } = adapterOf('codex');
-  assert.deepEqual(support(claude, 'terminal'), { ok: true, via: 'arg' });
-  assert.deepEqual(support(claude, 'messageNote'), { ok: true, via: 'hook' });
+  assert.deepEqual(support(claude, 'messageNote'), { ok: true, via: 'api' });
   assert.deepEqual(support(codex, 'ssh.native', '0.166.0'), { ok: true, via: 'api' });
   assert.deepEqual(support(claude, 'ssh.native'), { ok: false, reason: UNSUPPORTED['ssh.native'] });
-  assert.deepEqual(support(codex, 'terminal'), { ok: false, reason: UNSUPPORTED.terminal });
+  for (const manifest of [claude, codex]) assert.deepEqual(support(manifest, 'terminal'), { ok: false, reason: UNSUPPORTED.terminal });
   assert.deepEqual(support({ supports: { native: true } }, 'native'), { ok: true });
   assert.deepEqual(support({ supports: {} }, 'resume'), { ok: false, reason: UNSUPPORTED.resume });
 });
@@ -351,11 +352,6 @@ test('support refuses versions older than the verified range and flags newer one
   const { manifest: claude } = adapterOf('claude');
   const screen = { ok: true, via: 'screen' };
   const unverified = { ok: false, reason: UNVERIFIED_VERSION, params: { cli: claude.label } };
-  for (const key of ['liveModel', 'liveEffort', 'fast', 'ultracode']) {
-    for (const version of [undefined, '2.1.317', '2.1.331', '2.1.331+build.1']) assert.deepEqual(support(claude, key, version), screen);
-    assert.deepEqual(support(claude, key, '2.1.332'), { ...screen, unverified: true });
-    for (const version of ['2.1.316', '2.1.331-beta.1', 'invalid']) assert.deepEqual(support(claude, key, version), unverified);
-  }
   const fixture = { ...claude, supports: { liveModel: { via: 'screen', verified: ['2.1.9', '2.1.11'] } } };
   for (const version of ['2.1.9', '2.1.10', '2.1.11']) assert.deepEqual(support(fixture, 'liveModel', version), screen);
   assert.deepEqual(support(fixture, 'liveModel', '2.1.8'), unverified);
@@ -363,13 +359,8 @@ test('support refuses versions older than the verified range and flags newer one
   assert.deepEqual(support(claude, 'native', '2.1.332'), { ok: true, via: 'api' });
 });
 
-test('terminal hooks and local transcript records come from the registered CLI', () => {
+test('local transcript records come from the registered CLI', () => {
   const claude = adapterOf('claude'), codex = adapterOf('codex');
-  const hooks = claude.events.hooks;
-  assert.equal(codex.events?.hooks, undefined);
-  assert.equal(hooks.signal('Notification', { notification_type: 'idle_prompt' }).activity, null);
-  assert.equal(hooks.signal('StopFailure', {}).activity.state, 'failed');
-  assert.equal(hooks.signal('SubagentStart', { agent_id: 'child' }).subagent.agentId, 'child');
 
   const usage = { output_tokens: 8 };
   const reply = claude.transcript.record({ type: 'assistant', message: { model: 'opus', usage, stop_reason: 'end_turn' } });

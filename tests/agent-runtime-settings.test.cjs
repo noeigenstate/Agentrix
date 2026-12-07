@@ -12,13 +12,13 @@ const { identifiers, sourceNodes } = require('./helpers/source-structure.cjs');
 const { CODEX_VIA_WORDS } = require('../src/features/agents/codex-via-words.ts');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 
-// The 运行方式 settings page: the API key (write-only), Claude's path, Codex's view, against a fake main process.
+// The 运行方式 settings page: the API key (write-only), what Claude uses without one, Codex's permissions, against a fake main process.
 // No real key, SDK or account is involved; the "key" below is a made-up string.
 const SECRET = 'sk-ant-made-up-for-this-test';
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match);
 const elements = node => Array.isArray(node) ? node.flatMap(elements) : React.isValidElement(node) ? [node, ...elements(node.props.children)] : [];
 const settle = async () => { for (let round = 0; round < 6; round++) await new Promise(resolve => setImmediate(resolve)); };
-const defaults = { claudePath: 'api-then-terminal' };
+const defaults = { codexAutoReset: false };
 // The words of a connection test have their own tests (native-session-ui.test.cjs); here a result carries the lines it should show.
 const wordsStub = { clockWords: () => '09:00', connectionLines: test => test.lines };
 
@@ -51,17 +51,16 @@ const fake = (patch = {}) => {
     keyClear: async () => { calls.push(['clear']); state.saved = false; return { ok: true, value: { saved: false } }; }, ...patch };
 };
 
-test('the page shows the saved settings, whether a key is saved, and the three Claude paths and two Codex views', async () => {
+test('the page shows whether a key is saved and that Claude uses its own sign-in without one', async () => {
   const bridge = fake(); bridge.state.saved = true;
   const view = page(bridge);
   try {
     view.render(); await settle();
     assert.equal(view.status(), '已保存');
-    assert.equal(view.select('Claude 的运行方式').props.value, 'api-then-terminal');
-    assert.deepEqual(view.select('Claude 的运行方式').props.options.map(option => option.value), ['api-then-terminal', 'api-only', 'terminal-only']);
-    assert.match(view.select('Claude 的运行方式').props.options[0].label, /默认/, 'API, then the terminal when the quota is used up, is the default');
+    assert.match(view.html(), /没有保存时使用 Claude Code 自己的登录（Pro\/Max 套餐）/);
+    assert.equal(view.select('Claude 的运行方式'), undefined, 'Claude runs one way: there is nothing to choose');
     assert.doesNotMatch(view.html(), /Codex 的界面/, 'Codex has only app-server, so there is nothing to choose');
-    assert.equal(view.select('Claude 的运行方式').props.className, 'runtime-select', 'its trigger is wide enough for “（默认）”');
+    assert.equal(view.select('Codex 权限').props.className, 'runtime-select', 'its trigger is wide enough for “（默认）”');
     const css = readCss('src/features/settings/agent-runtime-settings.css');
     assertRule(css, '.setting-row .select-trigger.runtime-select', { width: '300px', 'max-width': '48%' });
     assert.equal(view.secret().props.value, '', 'the saved key is never shown, only that it is saved');
@@ -102,27 +101,12 @@ test('a refused key shows the reason and the page keeps its state; Enter in the 
   } finally { view.done(); }
 });
 
-test('Claude’s path and Codex’s view are changed one at a time; a refused change leaves the page as it was and says why', async () => {
-  const bridge = fake(), view = page(bridge);
-  try {
-    view.render(); await settle();
-    view.select('Claude 的运行方式').props.onChange('api-only'); await settle();
-    assert.deepEqual(bridge.calls, [['set', { claudePath: 'api-only' }]]);
-    assert.equal(view.select('Claude 的运行方式').props.value, 'api-only');
-    bridge.setSettings = async () => ({ ok: false, error: 'disk full' });
-    view.select('Claude 的运行方式').props.onChange('terminal-only'); await settle();
-    assert.equal(view.select('Claude 的运行方式').props.value, 'api-only'); assert.equal(view.alert(), 'disk full');
-  } finally { view.done(); }
-});
-
-test('the page has no budget field: nothing there takes a dollar amount, and a change sends only what it changed', async () => {
+test('the page has no budget field: nothing there takes a dollar amount', async () => {
   const bridge = fake(), view = page(bridge);
   try {
     view.render(); await settle();
     assert.equal(view.tree().filter(node => node.type === 'input' && node.props.inputMode === 'decimal').length, 0, 'no amount field');
     assert.doesNotMatch(view.html(), /预算|budget/i);
-    view.select('Claude 的运行方式').props.onChange('api-only'); await settle();
-    assert.deepEqual(bridge.calls, [['set', { claudePath: 'api-only' }]]);
   } finally { view.done(); }
 });
 
@@ -202,8 +186,8 @@ for (const [billing, path, expectedText, expectedHint, tone] of [
   } finally { view.done(); wordsHarness.dispose(); }
 });
 
-test('a test that cannot finish says why, and a result goes stale when the key or the path changes', async () => {
-  const answers = [{ ok: false, error: 'bridge closed' }, answer(LINES), answer(LINES), answer(LINES)];
+test('a test that cannot finish says why, and a result goes stale when the key changes', async () => {
+  const answers = [{ ok: false, error: 'bridge closed' }, answer(LINES)];
   const bridge = fake({ testConnection: async () => answers.shift() ?? Promise.reject(new Error('boom')) }); bridge.state.saved = true;
   const view = page(bridge);
   try {
@@ -212,10 +196,6 @@ test('a test that cannot finish says why, and a result goes stale when the key o
     assert.equal(view.alert(), '测试没有完成：bridge closed'); assert.ok(!view.html().includes('检测于'));
     view.button('测试连接').props.onClick(); await settle();
     assert.ok(view.html().includes('检测于 09:00')); assert.equal(view.alert(), undefined);
-    view.select('Claude 的运行方式').props.onChange('api-only'); await settle();
-    assert.ok(!view.html().includes('检测于'), 'another path, another answer: the old one is gone');
-    view.button('测试连接').props.onClick(); await settle();
-    assert.ok(view.html().includes('检测于 09:00'));
     view.button('清除').props.onClick(); await settle();
     assert.ok(!view.html().includes('检测于'), 'a cleared key leaves no result'); assert.equal(view.button('测试连接').props.disabled, true);
   } finally { view.done(); }
@@ -296,7 +276,7 @@ test('the page’s spacing values are on the scale and its buttons keep a 32px h
   assertRule(css, '.runtime-key .text-button', { 'min-height': '32px' });
 });
 
-test('every accepted change (key saved, key cleared, a setting) makes the usage card read again; a refused one does not', async () => {
+test('every accepted change of the key (saved, cleared) makes the usage card read again; a refused one does not', async () => {
   const bridge = fake(), view = page(bridge);
   try {
     view.render(); await settle();
@@ -304,18 +284,15 @@ test('every accepted change (key saved, key cleared, a setting) makes the usage 
     assert.equal(view.usage.length, 1, 'a saved key');
     view.button('清除').props.onClick(); await settle();
     assert.equal(view.usage.length, 2, 'a cleared key');
-    view.select('Claude 的运行方式').props.onChange('api-only'); await settle();
-    assert.equal(view.usage.length, 3, 'Claude’s path');
   } finally { view.done(); }
   const refused = { ok: false, error: 'refused' };
-  const bad = fake({ keySave: async () => refused, keyClear: async () => refused, setSettings: async () => refused });
+  const bad = fake({ keySave: async () => refused, keyClear: async () => refused });
   bad.state.saved = true;
   const again = page(bad);
   try {
     again.render(); await settle();
     again.secret().props.onChange({ target: { value: SECRET } }); again.button('保存').props.onClick(); await settle();
     again.button('清除').props.onClick(); await settle();
-    again.select('Claude 的运行方式').props.onChange('api-only'); await settle();
     assert.deepEqual(again.usage, [], 'nothing was accepted, so nothing to read again');
   } finally { again.done(); }
 });

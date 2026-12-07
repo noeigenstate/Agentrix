@@ -31,10 +31,11 @@ function card(t) {
 const item = (id, patch = {}) => ({ id, state: 'running', role: '执行', title: id, startedAt: 1, endedAt: null, viewable: true, hidden: false, expected: null, ...patch });
 const usage = (items = [], background = []) => ({ provider: 'Anthropic', context: null, round: null, total: null, limits: [], background,
   calls: [{ agent: 'Claude Code', provider: 'Anthropic', model: 'opus', effort: null, fast: null, preparing: 0, running: 0, reviewing: 0, tasks: [], items }] });
+// The lead's own round as main publishes it: idle is a finished round, and a question to the owner (waiting) is asked inside a working one.
 const terminal = (id, { lead, mainTurn = 'complete', items, background } = {}) => ({
-  id, sessionId: `s-${id}`, status: 'running', cliActive: true, agent: 'claude', codexActivity: 'working', agentStartedAt: 1, prompts: [],
-  cliState: lead ? { sessionId: `s-${id}`, revision: 1, updatedAt: 10, state: lead } : null,
-  mainTurn: { state: mainTurn, updatedAt: 5, background: null }, agentUsage: usage(items, background),
+  id, sessionId: `s-${id}`, status: 'running', cliActive: true, agent: 'claude', codexActivity: 'working', prompts: [],
+  needsInput: lead === 'waiting' ? '允许运行命令？' : null,
+  mainTurn: { state: lead ? (lead === 'idle' ? 'complete' : 'working') : mainTurn, updatedAt: 5, background: null }, agentUsage: usage(items, background),
 });
 const working = terminals => ({ id: 'p', name: 'p', kind: 'local', status: 'codex', cliActive: true, agent: 'claude', codexActivity: 'working', lastCompletedAt: null, terminals });
 const runningTask = { id: 'b1', command: 'npm run dev', terminalId: 't1', startedAt: 1, state: 'running' };
@@ -48,7 +49,7 @@ test('the Orchestrator still in its own round keeps 正在处理 and its brand, 
   const waitingDialog = read(working([terminal('t1', { lead: 'waiting', items: [item('a', { seatName: '开发' })] })]));
   assert.equal(waitingDialog.text, '正在处理', 'a dialog in its round is still the Orchestrator’s');
   const noSignal = read(working([terminal('t1', { mainTurn: 'working', items: [item('a', { seatName: '开发' })] })]));
-  assert.equal(noSignal.text, '正在处理', 'without a host signal its published main round decides');
+  assert.equal(noSignal.text, '正在处理', 'its published main round decides');
 });
 
 test('with the Orchestrator idle, one working role is named by its seat and several are counted, with a neutral mark', t => {

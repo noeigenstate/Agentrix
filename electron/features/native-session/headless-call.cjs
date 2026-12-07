@@ -6,7 +6,6 @@ const { READ_ONLY_MODE } = require('../claude-runtime/decide.cjs');
 
 const UNREPORTED_MODEL = 'unreported';
 const DEFAULT_TIMEOUT_MS = 120_000;
-const BILLING_PROVIDER_SUFFIX = Object.freeze({ api: 'Api', subscription: 'Subscription' });
 
 const hasDualBilling = agent => adapterOf(agent)?.manifest?.usage?.apiSpend === true;
 
@@ -159,29 +158,13 @@ const SPEC_BY_TRANSPORT = Object.freeze({
       decidePermission: () => 'service_read_only_denied',
     };
   },
-  'claude-sdk': ({ base, candidate, billingPath }) => {
-    const local = (() => { try { return localModel(candidate.model); } catch { return candidate.model; } })();
-    const cliArgs = [
-      '-p',
-      ...(billingPath === 'api' ? ['--bare'] : []),
-      '--no-session-persistence', '--tools', '',
-      '--strict-mcp-config', '--disable-slash-commands',
-      '--permission-mode', 'plan', '--permission-prompts', 'none',
-      '--output-format', 'json', '--model', local,
-      ...(candidate.effort && candidate.effort !== 'default' ? ['--effort', candidate.effort] : []),
-      ...(base.context ? ['--system-prompt', base.context] : []),
-    ];
-    return {
-      ...base,
-      billingPath: billingPath || 'unknown',
-      persistSession: false,
-      noSessionPersistence: true,
-      disallowedTools: ['*'],
-      permission: READ_ONLY_MODE,
-      mcpServers: null,
-      cliArgs,
-    };
-  },
+  'claude-sdk': ({ base, billingPath }) => ({
+    ...base,
+    billingPath: billingPath || 'unknown',
+    persistSession: false,
+    permission: READ_ONLY_MODE,
+    mcpServers: null,
+  }),
 });
 
 function buildProviderSpec(request, deps) {
@@ -468,18 +451,11 @@ async function runDirectProvider(runner, { spec, prompt, systemPrompt, timeoutMs
   }
 }
 
-function selectProvider(providers, agent, billingPath) {
-  if (!providers) return null;
-  const suffix = hasDualBilling(agent) ? BILLING_PROVIDER_SUFFIX[billingPath] : null;
-  if (suffix && providers[`${agent}${suffix}`]) return providers[`${agent}${suffix}`];
-  return providers[agent] || null;
-}
-
 function createHeadlessCaller(deps = {}) {
   const { providers = {}, now = Date.now, timers = globalThis } = deps;
   async function call({ candidate, projectId, cwd, prompt, systemPrompt = '', billingPath = 'unknown', timeoutMs = DEFAULT_TIMEOUT_MS, signal }) {
     const startedAt = now();
-    const provider = selectProvider(providers, candidate.agent, billingPath);
+    const provider = providers[candidate.agent] || null;
     if (!provider) {
       return { ok: false, reason: 'launch_failed', detail: `provider_missing:${candidate.agent}`, resetsAtMs: null, durationMs: 0 };
     }

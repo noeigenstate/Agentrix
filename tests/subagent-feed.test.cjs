@@ -500,18 +500,18 @@ test('transcript rotation and truncation reset only that feed; an in-flight old 
   assert.deepEqual(f.calls.snapshot(), []);
 });
 
-test('agents IPC drops terminal:subagent-feed and keeps the shared sender guard on remaining handlers', async () => {
+test('agents IPC drops the terminal conversation channels and keeps the shared sender guard on remaining handlers', async () => {
   const handlers = new Map(), webContents = { mainFrame: { url: 'agentrix://app/index.html' } }, window = { webContents };
   const { handle } = createIpcAdapter({ ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) }, getWindow: () => window, t: value => value });
   registerAgentsIpc({
     handle,
-    getSession: () => ({ conversation: { snapshot: () => [] } }),
+    agents: { getState: () => ({}) },
     findProject: () => ({ id: 'project', kind: 'local' }),
   });
   assert.equal(handlers.has('terminal:subagent-feed'), false);
-  assert.equal(handlers.has('terminal:conversation'), true);
-  assert.equal((await handlers.get('terminal:conversation')({ sender: webContents, senderFrame: webContents.mainFrame }, 'one')).ok, true);
-  await assert.rejects(handlers.get('terminal:conversation')({ sender: {}, senderFrame: webContents.mainFrame }, 'one'), /Rejected IPC sender/);
+  assert.equal(handlers.has('terminal:conversation'), false);
+  assert.equal((await handlers.get('agents:status')({ sender: webContents, senderFrame: webContents.mainFrame })).ok, true);
+  await assert.rejects(handlers.get('agents:status')({ sender: {}, senderFrame: webContents.mainFrame }), /Rejected IPC sender/);
 });
 
 test('preload drops subagentFeed bridges, exposes runView and onRunSteps, and keeps no host native-answer or managed bridges', async () => {

@@ -43,7 +43,7 @@
 }
 /* A menu is the popup colour (#303030), the same step as the workbench's hover, so inside the workbench a menu's items hover to the selected step.
    Menus drawn on the page body (the explorer's, the terminal's, dropdowns) are outside the layout and keep the standard hover. */
-.workspace-layout:not(:has(> .home-layer)) :is(.dropdown, .editor-find, .reading-commands, .reading-terminal-popup) { --bg-hover: var(--bg-selected); }
+.workspace-layout:not(:has(> .home-layer)) :is(.dropdown, .editor-find, .reading-commands) { --bg-hover: var(--bg-selected); }
 
 /* 白底黑字: the light theme (id "light" in src/shared/themes.ts).
    The owner's greys, a light canvas under white panels (L*): card and menu 100 (white panels carry the content), app 97.9 (the canvas behind the cards: #f8f9fb), titlebar 97.3, sidebar #f7f8fa, input #fafafb (a field is told by its border, not its fill), hover and the user's message #f3f5f7, selected 93 (#e9ebef).
@@ -73,7 +73,7 @@
 /* On a selected row text-3 is the main text colour: #69717d is 4.1:1 on the selected fill. Redefining the token on the row carries it to every descendant.
    A disabled Select option has no fill and keeps text-3 (4.9:1 on the menu), so it still reads differently from the enabled selected one. */
 :root[data-theme="light"] :is(
-  .inbox-row[aria-selected="true"], .tree-row.file-selected, .select-menu li[aria-selected="true"]:not([aria-disabled="true"]),
+  .tree-row.file-selected, .select-menu li[aria-selected="true"]:not([aria-disabled="true"]),
   .settings-nav button[aria-current="page"], .sticky tr[data-expanded="true"]
 ) { --text-3: var(--text-1); }
 
@@ -83,9 +83,6 @@
   --bg-app: #f8f9fb; --bg-sidebar: #f7f8fa; --bg-aside: #fafafb; --bg-aside-well: #f3f4f6; --bg-card: #ffffff; --bg-input: #fafafb; --bg-control: #ffffff; --bg-hover: #f3f5f7; --bg-selected: #e9ebef; --divider: #ecedf0;
 }
 
-/* --bg-app is the canvas, and a surface that carries content is a white panel on it: inside a decision card (its evidence well) --bg-app is the card colour,
-   so it keeps its white. A focused project's panel does the same in both themes (workbench.css). */
-:root[data-theme="light"] .home-layer .decision-card { --bg-app: var(--bg-card); }
 
 /* The grid card under the pointer lifts with the one soft shadow of the light theme. Not while dragged, during the focus motion, or in focus mode; the completion glow is an inset shadow on a child and sits inside it. */
 :root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel:hover:not(.focus-motion-panel, .drag-source) { box-shadow: 0 4px 12px rgb(0 0 0 / .05); }
@@ -93,12 +90,12 @@
 /* The main canvas is #f8f9fb and carries no grey slab: a card (grid project, decision detail) is white and set off by a 1px border, and the grey operation area on it is the
    input (#fafafb, bordered by #e4e7eb). The input colour is a field's and nothing else: a quiet well (a code block, a tag, a goal, a file card, a theme option) takes the hover grey #f3f5f7,
    which is also the user's message and a tool group in every layout (--flow-card), with the selected grey for the chips inside them. A hovered well steps to the selected grey. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel, :root[data-theme="light"] .home-layer .decision-card { box-sizing: border-box; border: 1px solid var(--border); }
+:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel { box-sizing: border-box; border: 1px solid var(--border); }
 :root[data-theme="light"] :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-hover); --flow-inset: var(--bg-selected); }
 :root[data-theme="light"] .reading-tools-head:hover { background: var(--bg-selected); }
-:root[data-theme="light"] :is(.markdown-body blockquote, .markdown-body pre, .markdown-body th, .git-diff-note, .editor-message, .workspace-warning, .home-notice) { background: var(--bg-hover); }
+:root[data-theme="light"] :is(.markdown-body blockquote, .markdown-body pre, .markdown-body th, .git-diff-note, .editor-message, .workspace-warning) { background: var(--bg-hover); }
 /* The wells that paint --bg-input take the hover grey here by redefining the token for themselves, so their own hover, picked and answered states keep working. */
-:root[data-theme="light"] :is(.inbox-tag, .decision-kind, .decision-mode, .decision-option, .review-goal, .review-checks li, .review-unverified, .review-file-status, .review-last-note, .review-delivery-part, .file-card-name,
+:root[data-theme="light"] :is(.decision-option, .file-card-name,
   .reading-jump.icon-button, .reading-unseen, .reading-markdown :not(pre) > code, .reading-markdown th, .reading-question-tab, .reading-question-review > div, .reading-generating-bar,
   .voice-halo.is-near, .voice-overlay-keys kbd, .theme-option, .panel-name small, .panel-error, .explorer-tab-count, .git-hunk-bar, .markdown-body :not(pre) > code) { --bg-input: var(--bg-hover); }
 :root[data-theme="light"] :is(.decision-option, .file-card-name, .theme-option, .reading-jump.icon-button):hover { --bg-hover: var(--bg-selected); }
@@ -107,7 +104,6 @@
    (the dark theme's white at .3 would be invisible on white). Same selector as the rule in workspace.css, behind the theme attribute. */
 :root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel.has-unread:not(.focus-motion-panel, .drag-source) .panel-signal { box-shadow: inset 0 0 48px 8px rgb(from var(--text-1) r g b / 0.22); }
 
-:root[data-theme="light"] .inbox-row[aria-selected="true"] small { color: var(--text-1); }
 /* The box on the decision page (the owner's values): its border #cbd5e1 (soft, against the white box), the brand blue #5686c4 for its focused border and its send button once there is
    text (3.75:1 on white and for a white icon on it), the 0 4px 18px shadow. Dark keeps the token border, no shadow, and the same blue, which is 4.1:1 on the card. */
 .home-layer { --compose-border: var(--border); --compose-shadow: none; --compose-accent: #5686c4; --compose-accent-hover: #4a77b4; --compose-accent-press: #3f6aa3; }

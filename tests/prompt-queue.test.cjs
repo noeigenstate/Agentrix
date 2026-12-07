@@ -189,19 +189,6 @@ test('a historical withdrawal cannot cancel a newer identical waiting send', () 
   q.cancel('same', 5100); assert.deepEqual(view(q), []);
 });
 
-test('the terminal keeps the text of a submitted line', () => {
-  const tracker = new SubmissionTracker();
-  tracker.write('加个按钮x'); tracker.write('\x7f');
-  assert.equal(tracker.write('\r'), true);
-  assert.deepEqual(tracker.sent, ['加个按钮']);
-  tracker.write('\x1b[200~第一行\r\n第二行\x1b[201~');
-  tracker.write('\r');
-  assert.deepEqual(tracker.sent, ['第一行\n\n第二行']);
-  tracker.write('\x1b[A'); tracker.write('\r');
-  assert.deepEqual(tracker.sent, [''], 'a line from history has unknown text');
-  tracker.write('abc\x15'); assert.equal(tracker.write('\r'), false);
-});
-
 test('shell commands are described in a few translated words', () => {
   const cases = {
     'npm test': '运行测试', 'cd app && pnpm run build': '构建项目', 'npx tsc --noEmit': '检查类型', 'git status --short': '查看 Git 状态',

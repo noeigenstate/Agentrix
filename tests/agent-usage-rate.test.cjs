@@ -5,7 +5,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { UsageMeter } = require('../electron/features/agents/agent-usage.cjs');
 const { TokenRates, emptyRate } = require('../electron/features/agents/token-rate.cjs');
-const { CodexActivityReader } = require('../electron/codex-activity.cjs');
 const { TranscriptTail } = require('../electron/agent-actions.cjs');
 const { HISTORY_WINDOW } = require('../electron/transcript-window.cjs');
 
@@ -172,40 +171,3 @@ test('bounded Claude causal bookkeeping retains completed history after old tool
   assert.ok(meter.replies.size <= 256);
 });
 
-test('the main Codex incremental reader ignores a newer exec rollout in the same cwd', async t => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-main-rate-'));
-  t.after(() => fs.rm(home, { recursive: true, force: true }));
-  await fs.mkdir(path.join(home, 'sessions'));
-  for (const exec of [false, true]) {
-    const records = await fixture('codex-token-rate.jsonl'); records[0].payload.cwd = home;
-    if (exec) { records[0].payload.source = 'exec'; records[0].payload.id = '22222222-2222-4222-8222-222222222222'; }
-    await fs.writeFile(path.join(home, 'sessions', `rollout-${records[0].payload.id}.jsonl`), records.map(record => JSON.stringify(record) + '\n').join(''));
-  }
-  const meter = new UsageMeter('codex'); t.after(() => meter.reset());
-  const reader = new CodexActivityReader(home, home, 0, { onRecord: record => meter.apply(record), onReset: partial => { meter.rates.partial = partial; } });
-  await reader.read();
-  assert.equal(reader.snapshot.threadId, '11111111-1111-4111-8111-111111111111');
-  assert.equal(meter.snapshot().model, 'gpt-6.1-sol');
-  assert.deepEqual(meter.snapshot().rate, rate(260, 9000, 3, 27));
-});
-
-for (const agent of ['claude', 'codex']) test(`${agent} main history marks a bounded tail partial and clears it on truncation`, async t => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-partial-rate-'));
-  t.after(() => fs.rm(home, { recursive: true, force: true }));
-  await fs.mkdir(path.join(home, 'sessions'));
-  const records = await fixture(`${agent}-token-rate.jsonl`), meter = new UsageMeter(agent);
-  t.after(() => meter.reset());
-  const id = agent === 'codex' ? records[0].payload.id : 'placeholder';
-  const filename = path.join(home, 'sessions', `rollout-${id}.jsonl`);
-  if (agent === 'codex') records[0].payload.cwd = home;
-  const header = agent === 'codex' ? JSON.stringify(records.shift()) + '\n' : '';
-  const body = values => values.map(record => JSON.stringify(record) + '\n').join('');
-  await fs.writeFile(filename, header + 'x'.repeat(HISTORY_WINDOW + 1) + '\n' + body(records));
-  const options = { onHistory: ready => { if (!ready) meter.reset(); }, onReset: partial => { meter.rates.partial = partial; } };
-  const reader = agent === 'claude' ? new TranscriptTail(filename, options) : new CodexActivityReader(home, home, 0, { ...options, onRecord: record => meter.apply(record) });
-  const read = () => agent === 'claude' ? reader.read(record => meter.apply(record)) : reader.read();
-  await read();
-  assert.deepEqual(meter.snapshot().rate, agent === 'claude' ? rate(420, 10000, 3, 24, true) : rate(260, 9000, 3, 27, true));
-  await fs.writeFile(filename, header + body(records.slice(0, 3))); await read();
-  assert.deepEqual(meter.snapshot().rate, emptyRate(false));
-});

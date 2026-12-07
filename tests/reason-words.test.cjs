@@ -6,8 +6,8 @@ const path = require('node:path');
 const { reason, isReason, codesOf } = require('../electron/shared/reason.cjs');
 
 const root = path.join(__dirname, '..');
-const NAMESPACES = ['claude', 'dispatch', 'term', 'codex'];
-const WORDS = { claude: 'claudeWords', dispatch: 'dispatchWords', term: 'termWords', codex: 'codexWords' };
+const NAMESPACES = ['claude', 'dispatch', 'codex'];
+const WORDS = { claude: 'claudeWords', dispatch: 'dispatchWords', codex: 'codexWords' };
 const wordsOf = ns => require(`../src/shared/reason-words/${ns}.ts`)[WORDS[ns]];
 const tableOf = ns => require(`../electron/shared/reasons/${ns}.cjs`).codes;
 const placeholders = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
@@ -56,21 +56,21 @@ function scan(folder) {
 }
 
 test('the sentence scan sees a Chinese literal in a reason call or detail, and nothing else', () => {
-  assert.equal(literalsInReasons("reason('term.interrupted', { source: 'main', detail: '被中断', params: { a: (1) } })").length, 1);
+  assert.equal(literalsInReasons("reason('codex.failed', { source: 'main', detail: '被中断', params: { a: (1) } })").length, 1);
   assert.equal(literalsInReasons("const r = { detail: '被中断' };").length, 1);
-  assert.equal(literalsInReasons("reason('term.interrupted', { source: 'main', params: { name: 'a)b' } }); label('中文');").length, 0);
+  assert.equal(literalsInReasons("reason('codex.failed', { source: 'main', params: { name: 'a)b' } }); label('中文');").length, 0);
 });
 
 test('reason() builds a Reason from a known code and refuses anything else', () => {
   const built = reason('codex.account_read_failed', { source: 'main', stage: 'rpc', observedAt: 7 });
   assert.deepEqual(built, { code: 'codex.account_read_failed', source: 'main', stage: 'rpc', observedAt: 7 });
   assert.ok(isReason(built));
-  for (const params of [{ variable: 'ALL_PROXY', source: 'settings' }, { variable: 7, source: false }, { variable: null }, {}]) assert.ok(isReason(reason('term.hooks_command_proxy', { source: 'main', params })), JSON.stringify(params));
-  assert.equal(codesOf('term').includes('term.hooks_command_proxy'), true);
+  for (const params of [{ option: '--json', equivalent: 'status' }, { option: 7, equivalent: false }, { option: null }, {}]) assert.ok(isReason(reason('dispatch.intercept_unsupported', { source: 'main', params })), JSON.stringify(params));
+  assert.equal(codesOf('dispatch').includes('dispatch.intercept_unsupported'), true);
   for (const [code, fields] of [
-    ['term.not_a_code', { source: 'main' }], ['nothing', { source: 'main' }], ['term.constructor', { source: 'main' }], [7, { source: 'main' }],
-    ['term.menu_open', {}], ['term.menu_open', { source: 'main', params: { list: ['a'] } }], ['term.menu_open', { source: 'main', params: { nested: { a: 1 } } }],
-    ['term.menu_open', { source: 'main', stage: 'rpc' }], ['codex.account_read_failed', { source: 'main', stage: 'later' }],
+    ['codex.not_a_code', { source: 'main' }], ['nothing', { source: 'main' }], ['codex.constructor', { source: 'main' }], [7, { source: 'main' }],
+    ['codex.incomplete', {}], ['codex.incomplete', { source: 'main', params: { list: ['a'] } }], ['codex.incomplete', { source: 'main', params: { nested: { a: 1 } } }],
+    ['codex.incomplete', { source: 'main', stage: 'rpc' }], ['codex.account_read_failed', { source: 'main', stage: 'later' }],
   ]) assert.throws(() => reason(code, fields), /Invalid reason/, `${code} ${JSON.stringify(fields)}`);
   assert.throws(() => codesOf('budget'), /Unknown reason namespace/);
   assert.equal(isReason({ ...built, code: 'claude.budget_spent' }), false);

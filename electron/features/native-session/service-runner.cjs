@@ -302,14 +302,7 @@ async function preflightCandidate(ctx, candidate, projectId) {
   const catalog = await safeRead(ctx.deps.getModelCatalog, candidate.agent, { projectId });
   const catalogIssue = checkCatalog(catalog, candidate.model);
   if (catalogIssue) return { ok: false, ...catalogIssue };
-  if (!hasDualBilling(candidate.agent)) return evaluatePath(ctx, candidate, projectId, 'unknown');
-  const mode = ctx.readSettings().claudePath || 'api-then-terminal';
-  if (mode === 'api-only') return evaluatePath(ctx, candidate, projectId, 'api');
-  if (mode === 'terminal-only') return evaluatePath(ctx, candidate, projectId, 'subscription');
-  const apiCheck = await evaluatePath(ctx, candidate, projectId, 'api');
-  if (apiCheck.ok) return apiCheck;
-  const subCheck = await evaluatePath(ctx, candidate, projectId, 'subscription');
-  return subCheck.ok ? subCheck : apiCheck;
+  return evaluatePath(ctx, candidate, projectId, hasDualBilling(candidate.agent) ? ctx.claudeBillingPath() : 'unknown');
 }
 
 // The model that answered: the one the provider reported, else the one requested, which the caller already checked the
@@ -400,7 +393,8 @@ function createServiceRunner(deps = {}) {
     readMemorySeat: projectId => (
       typeof deps.getMemorySeat === 'function' ? deps.getMemorySeat(projectId) : deps.routing?.memorySeat?.(projectId)
     ),
-    readSettings: () => (typeof deps.getSettings === 'function' ? deps.getSettings() : deps.settings) || {},
+    // Claude's billing follows the saved API key: with one it is the API, without one Claude Code's own sign-in.
+    claudeBillingPath: () => deps.claudeBillingPath?.() ?? 'api',
   };
   return {
     runMemoryCall: request => executeMemoryCall(ctx, request),

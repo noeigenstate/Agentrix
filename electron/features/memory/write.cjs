@@ -207,14 +207,6 @@ function confirmRun(db, context, runId, evidence) {
     JSON.stringify(patch), { kind: 'system', seat: run.seat, model: patch.observed_model ?? run.observed_model });
 }
 
-function updateRunWait(db, context, runId, waiting) {
-  const run = hadRecord(db, 'runs', runId);
-  if (run.ended_at != null) fail('run_ended', 'This role already handed back its result');
-  const task = hadRecord(db, 'tasks', run.task_id);
-  const next = waiting == null ? (task.status === 'waiting' ? (run.confirmed_at == null ? 'queued' : 'running') : null) : 'waiting';
-  runTaskEvent(db, context, run, 'owner_wait', next, waiting == null ? null : text(waiting, 'Waiting message'));
-}
-
 function updateMyTask(db, context, binding, input) {
   const bound = shape(binding), row = shape(input), run = getRow(db, 'runs', bound.run_id);
   if (!run || run.task_id !== bound.task_id || (run.seat || null) !== (bound.seat || null) || run.ended_at != null) {
@@ -1449,7 +1441,7 @@ function appendRunSteps(db, runId, steps, removed = []) {
 
 const { prepareRemember, remember } = require('./keyed.cjs');
 const operations = {
-  planTask: plan, createRun, confirmRun, updateRunWait, updateMyTask, transitionTask, saveRunHandback, finalizeRun, recordChange, linkCommit, recordChecks,
+  planTask: plan, createRun, confirmRun, updateMyTask, transitionTask, saveRunHandback, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
   remember,
   run_fact: (db, _payload, fact) => {

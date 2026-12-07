@@ -210,8 +210,7 @@ test('grades use only agent conversation ids and keep unknown identities null', 
   for (const [session, expected] of [
     [{ agent: 'codex', rootThreadId: 'root', reportedThreadId: 'reported' }, 'root'],
     [{ agent: 'codex', reportedThreadId: 'reported' }, 'reported'], [{ agent: 'codex' }, null],
-    [{ agent: 'claude', claudeSessionId: 'conversation', claudeResumeId: 'resumed' }, 'conversation'],
-    [{ agent: 'claude', claudeResumeId: 'resumed' }, 'resumed'], [{ agent: 'claude' }, null], [{ agent: 'other' }, null],
+    [{ agent: 'claude', claudeSessionId: 'conversation' }, 'conversation'], [{ agent: 'claude' }, null], [{ agent: 'other' }, null],
   ]) {
     records.grade(grade, project, { ...base, ...session });
     assert.equal((await records.read('grades')).at(-1).sessionId, expected);

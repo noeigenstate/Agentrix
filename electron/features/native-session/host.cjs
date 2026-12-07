@@ -1,7 +1,6 @@
 const path = require('node:path');
 const { remoteGuide, modelRow } = require('../routing/store.cjs');
-const { canLead, support } = require('../cli-adapters/capabilities.mjs');
-const { adapters, adapterOf } = require('../cli-adapters/registry.cjs');
+const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
 const { isLeadRun, isLeadRunRead, roleEndText, roleWaitText } = require('../agents/lead-runs.cjs');
@@ -31,7 +30,7 @@ function settleRoleInput(pending, { type, payload }) {
 }
 
 // A system notice (a CI watch result) has no role run behind it: it waits out a switch or an unanswered handoff and
-// is sent on the owner's next turn or once the switch settles, or typed into a Claude Code terminal lead.
+// is sent on the owner's next turn or once the switch settles.
 const noticeKeyOf = ({ event, waiting, system }) => system ? { id: system.key, kind: 'system' }
   : waiting ? { id: event.id, kind: 'waiting', sequence: event.ownerWaitSequence } : { id: event.id, kind: 'finished' };
 const noticeText = ({ event, waiting, system }, result) => system ? system.text : waiting ? roleWaitText(event) : roleEndText(event, result);
@@ -72,7 +71,6 @@ function createRoleDelivery(deps) {
     if (deps.hasRoleNotice?.(id, key)) return release?.(true);
     const change = switching(id);
     if (change) return hold(change.fromAgent);
-    if (system && !s.nativeStructured) return deps.enqueueTerminalNotice?.(s, project, system);
     if (!s.nativeStructured || !s.nativeRuntimeSessionId) {
       release?.(true);
       if (s.bootstrapFile) hold(true);
@@ -168,13 +166,12 @@ function createRoleDelivery(deps) {
   };
 }
 
-// The owner switched a running session's mode. A native session hears it as its next message; Claude Code in a terminal
-// with the owner's next prompt (hook-response.cjs), and a switch back before that prompt leaves nothing to tell.
+// The owner switched a running session's mode. A native session hears it as its next message.
 function tellMode(deps, trackInput, s, project) {
+  if (!s.nativeStructured) return;
   const text = deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent);
-  const delivery = deps.adapterOf(s.agent)?.notes.message(text, { native: s.nativeStructured });
+  const delivery = deps.adapterOf(s.agent)?.notes.message(text);
   if (!delivery) return;
-  if (!s.nativeStructured) { s.modeNote = delivery.hook && !s.modeNote ? text : null; return; }
   if (s.nativeRuntimeSessionId) {
     const clientMessageId = deps.randomUUID();
     trackInput?.(s, clientMessageId);
@@ -182,35 +179,19 @@ function tellMode(deps, trackInput, s, project) {
   }
 }
 
-function tellRemoteRouting(deps, trackInput, s, project, remote, modeChanged) {
-  if (!s.cliActive) return;
-  if (s.nativeStructured) { if (modeChanged) tellMode(deps, trackInput, s, project); return; }
-  if (!deps.adapterOf(s.agent)?.notes.message(null).hook) return;
-  const change = deps.routing.routingChange(project.id, s.skillSessionId || s.sessionId, s.toldSeats, s.agent);
-  const mode = modeChanged ? deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent) : null;
-  if (!mode && !change) return;
-  if (change) s.toldSeats = change.table;
-  // The remote prompt hook hands over the mode and routing together with the owner's next prompt.
-  remote.request('prompt-note', { ...(mode && { mode }), ...(change && { note: change.note }) }).catch(deps.report);
-}
-
-// The note a terminal's next prompt carries, handed over once.
-function takeModeNote(deps, terminalId) {
-  const s = deps.sessions.get(terminalId);
-  const note = [s?.modeNote, s?.routingNote?.()].filter(Boolean).join(' ') || null;
-  if (s) { s.modeNote = null; s.routingNote = null; }
-  return note;
+function tellRemoteRouting(deps, trackInput, s, project, modeChanged) {
+  if (s.cliActive && s.nativeStructured && modeChanged) tellMode(deps, trackInput, s, project);
 }
 
 function nativeSubagent(deps, spec, signal, { runtimeSessionId, providerSessionId, folder }) {
-  const current = deps.sessions.get(spec.terminalId), s = current?.switchPreviousHost || current, project = deps.store.findTerminal(spec.terminalId)?.project;
+  const s = deps.sessions.get(spec.terminalId), project = deps.store.findTerminal(spec.terminalId)?.project;
   if (deps.quitting || !project || deps.nativeSpecs.get(spec.terminalId) !== spec || !s?.nativeStructured || !s.cliActive
     || s.agent !== 'claude' || s.nativeRuntimeSessionId !== runtimeSessionId || s.claudeSessionId !== providerSessionId
     || signal.terminalId !== spec.terminalId) return;
   const calls = deps.callsOf(s, project);
   if (folder) calls.setFolder(folder);
   if (signal.kind === 'seat') calls.observeSeatInput(signal);
-  // An untyped SDK hook may belong to Claude's own helper. Use the same hold as terminal hooks.
+  // An untyped SDK hook may belong to Claude's own helper.
   else calls.subagent(signal, !signal.agentType);
   deps.scheduleState();
 }
@@ -301,51 +282,28 @@ function createCodexProvider(deps, createCodexRuntime) {
 function wireNativeSessions(deps, directory, codex, codexFactory, providers) {
   deps.nativeSessions = deps.createNativeSessions(nativeRouterOptions(deps, directory, codex, codexFactory, providers));
   deps.memorySeat?.observeClaudeRuntime?.(deps.claudeRuntime);
-  deps.registerClaudeWorker({ control: deps.dispatchControl, claude: deps.claudeRuntime, settings: deps.nativeSessions.getSettings, terminals: deps.workerTerminals,
+  deps.registerClaudeWorker({ control: deps.dispatchControl, claude: deps.claudeRuntime,
     roleResultServer: deps.roleResultServer,
     env: () => deps.claudeBackgroundEnvironment(deps.withoutAppImage((deps.process ?? process).env), deps.store.settings?.claudeBackgroundTasks) });
 }
 
+// Without the native runtime no conversation can start; each request says so.
 function registerUnavailableNative(deps, handle) {
-  const settings = { claudePath: 'terminal-only', codexAutoReset: false };
-  function start(id, options) {
-    const adapter = deps.adapterOf(options?.agent);
-    if (!options || typeof options !== 'object' || Object.keys(options).some(key => !['agent', 'resume'].includes(key)) ||
-      !canLead(adapter?.manifest) || options.resume !== undefined && typeof options.resume !== 'boolean') throw new Error('无效的原生会话请求。');
-    const project = deps.findProject(id), saved = deps.store.findTerminal(id).record.restore;
-    if (!deps.support(adapter.manifest, 'terminal').ok) throw new Error(adapter.nativePolicy.restoreWithoutNative);
-    if (project.kind === 'ssh') throw new Error('SSH 原生会话暂不可用，请重试。');
-    const history = options.resume && saved?.agent === options.agent && /^[a-f\d-]{36}$/i.test(saved.threadId || '') ? { id: saved.threadId } : null;
-    deps.launchPlans.set(id, { agent: options.agent, command: deps.launchCommand(options.agent, history), threadId: history?.id || null });
-    deps.startTerminal(id, true); deps.broadcast();
-    return { runtimeSessionId: deps.randomUUID() };
-  }
-  handle('native:start', start);
-  handle('native:resume', (id, options) => start(id, { ...options, resume: true }));
-  handle('native:settings-get', () => ({ ...settings }));
+  const unavailable = () => { throw new Error('原生会话暂不可用，请重启 Agentrix。'); };
+  handle('native:settings-get', () => ({ codexAutoReset: false }));
   handle('native:snapshot', id => { deps.findProject(id); return null; });
   handle('native:usage', async projectId => {
-    // Codex is the project's reading, where a dispatched worker's report counts. Nothing reads a project's Claude account
-    // without the native runtime, so Claude keeps the global reading.
     const connections = await deps.readNativeConnections(projectId);
-    const globalLimits = deps.readNativeSubscriptionLimits(), projectLimits = deps.readNativeSubscriptionLimits(projectId);
+    const limits = deps.readNativeSubscriptionLimits(projectId);
     const summary = deps.claudeRuntime?.usage.summary() || { month: new Date().toISOString().slice(0, 7),
       todayUsdMicros: null, monthUsdMicros: null, estimated: true, apiRecords: false };
-    const now = Date.now();
-    const agents = Object.fromEntries(adapters().map(({ manifest }) => {
-      const { id } = manifest, path = support(manifest, 'terminal').ok ? 'terminal' : null;
-      const reason = 'native_unavailable', limits = expireQuotaWindows((path ? globalLimits : projectLimits)[id], now) ?? null;
-      return [id, { path, reason, next: { path, reason }, limits, connection: connections[id] }];
-    }));
+    const now = Date.now(), reason = 'native_unavailable';
+    const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) =>
+      [id, { path: null, reason, next: { path: null, reason }, limits: expireQuotaWindows(limits[id], now) ?? null, connection: connections[id] }]));
     return { ...summary, switches: { waiting: 0 }, agents };
   });
-  for (const name of ['send', 'interrupt', 'stop', 'answer', 'commands', 'history', 'history-page', 'remote-models', 'settings-set', 'key-save', 'key-clear', 'key-status']) {
-    handle(`native:${name}`, () => { throw new Error('原生会话暂不可用，已保留终端模式。'); });
-  }
-  handle('native:test-connection', (...args) => {
-    if (args.length > 1 || args[0] !== undefined && (typeof args[0] !== 'string' || !/^[\w:.-]{1,160}$/.test(args[0]))) throw new Error('无效的原生会话请求。');
-    throw new Error('原生会话暂不可用，已保留终端模式。');
-  });
+  for (const name of ['start', 'resume', 'send', 'interrupt', 'stop', 'answer', 'commands', 'history', 'history-page', 'remote-models', 'settings-set',
+    'key-save', 'key-clear', 'key-status', 'test-connection']) handle(`native:${name}`, unavailable);
 }
 
 async function launchRemote(deps, spec, { signal, readOnly = false, purpose }) {
@@ -355,8 +313,6 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose }) {
   const launch = readOnly ? null : deps.routing.launch(project, true, spec.skillSessionId || spec.sessionId, { agent, started: true });
   const routing = readOnly ? null : deps.routing.seatsInfo(project.id);
   const remote = new deps.RemoteConnection({ ...project, id: spec.terminalId }, { integrationDir: deps.integrationDir, auth: deps.sshAuth,
-    allowBackgroundTasks: deps.store.settings?.claudeBackgroundTasks,
-    claudeLead: readOnly ? null : { conductor: routing?.conductor === true, seatsMap: deps.routing.dispatchSeats(project.id) ?? {}, launchSeatsMap: launch?.agentSeats ?? {} },
     sessionKey: spec.sessionKey, onEvent: deps.onEvent, codingPath: spec.cwd, askpassPath: deps.prepareAskpass(), native: true,
     ...(processOptions && { nativeAgent: agent }),
     guide: remoteGuide(launch?.guide), readingNote: readOnly ? '' : deps.startupNote(deps.READING_NOTE, '{AGENTRIX_HANDOFF}',
@@ -404,18 +360,10 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     rooms: deps.rooms, roomError: deps.report, claimRoomNote: (...args) => deps.roomHost?.claimNote(...args),
     onOwnerReply: (id, info) => ownerDecisionsOf(deps.sessions)?.clear(id, { forget: info?.forget === true }),
     roomRoles: (spec, host) => deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId ?? host?.skillSessionId ?? spec.sessionId)?.roles ?? [],
+    // A lead's notice journal is keyed by its provider session; typed notice batches read as Agentrix's own words.
     roomNoticeSender: deps.roleNoticeSender
-      ? (spec, entry) => (deps.adapterOf ?? adapterOf)(spec.agent)?.terminal?.hookSession && spec.providerSessionId
-        ? deps.roleNoticeSender(spec.providerSessionId, entry) : entry
+      ? (spec, entry) => spec.providerSessionId ? deps.roleNoticeSender(spec.providerSessionId, entry) : entry
       : null,
-    roomTerminal: id => {
-      const host = deps.sessions.get(id), found = deps.store.findTerminal(id);
-      if (!found || !host?.cliActive || host.nativeStructured || host.switchPreviousHost || !host.agent) return null;
-      const providerSessionId = host.claudeSessionId || host.cliProviderId;
-      if (!providerSessionId) return null;
-      return { identity: host, spec: { owner: 'gui', projectId: found.project.id, terminalId: id, agent: host.agent, providerSessionId,
-        runtimeSessionId: host.nativeRuntimeSessionId || host.sessionId, cwd: host.agentCwd || found.project.path, sessionId: host.sessionId } };
-    },
     settleLeadSwitch: id => deps.flushRoleEnds?.(id),
     savePendingLeadSwitch: (id, pendingLeadSwitch) => {
       if (!deps.quitting && (pendingLeadSwitch || deps.store.findTerminal?.(id)?.record.restore?.pendingLeadSwitch)) {
@@ -534,13 +482,11 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       if (projectId && !project) throw new Error('项目已关闭。');
       return project || null;
     },
-    terminalSessions: deps.localSwitchSessions, observeTerminal: deps.observeSwitchTerminal, prepareTerminal: deps.prepareSwitchTerminal,
-    retireTerminal: deps.retireTerminal, activateNative: deps.activateNative,
+    activateNative: deps.activateNative,
     settleStart: (spec, reason) => settleNativeStart(deps, spec, reason),
     emit: event => deps.send('native:event', event), changed: (id, event) => {
       if (!event) { deps.scheduleState(); return; }
       if (!event.replay) deps.memorySeat?.observeNativeEvent?.(event);
-      const staged = deps.sessions.get(id), source = staged?.switchPreviousHost;
       const observeDecision = () => {
         if (event.replay) return;
         const decisions = ownerDecisionsOf(deps.sessions);
@@ -552,7 +498,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         if (event.type === 'item.upsert' && ['agent-message', 'plan'].includes(event.payload?.kind)
           && event.payload.status === 'completed' && event.payload.content?.mentionsOwner === true) {
           const project = deps.store?.findTerminal?.(id)?.project;
-          const live = deps.sessions.get(id), session = live?.switchPreviousHost || live;
+          const session = deps.sessions.get(id);
           decisions.observe(project, id, {
             key: `native:${event.runtimeSessionId}:${event.itemId}`, at: event.occurredAtMs ?? event.receivedAtMs,
             text: event.payload.content.text,
@@ -560,21 +506,14 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
           });
         }
       };
-      if (!source || source.nativeRuntimeSessionId !== event.runtimeSessionId) {
-        deps.structuredEvent(id, event);
-        const current = deps.sessions.get(id);
-        if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId && event.providerSessionId) {
-          deps.bindRoleDelivery?.(current, deps.store.findTerminal(id)?.project, event.providerSessionId);
-        }
-        observeDecision();
-        // The renderer needs the replacement binding now. Ordinary workspace updates are batched.
-        if (event.type === 'switch.updated' && event.payload.fromAgent && ['switched', 'restored'].includes(event.payload.outcome)) deps.broadcast();
-        return;
+      deps.structuredEvent(id, event);
+      const current = deps.sessions.get(id);
+      if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId && event.providerSessionId) {
+        deps.bindRoleDelivery?.(current, deps.store.findTerminal(id)?.project, event.providerSessionId);
       }
-      // Terminal startup owns the shell slot. A native source keeps receiving its own turn events until commit.
-      deps.sessions.set(id, source);
-      try { deps.structuredEvent(id, event); observeDecision(); }
-      finally { if (deps.sessions.get(id) === source) deps.sessions.set(id, staged); }
+      observeDecision();
+      // The renderer needs the replacement binding now. Ordinary workspace updates are batched.
+      if (event.type === 'switch.updated' && event.payload.fromAgent && ['switched', 'restored'].includes(event.payload.outcome)) deps.broadcast();
     },
     saveSession(id, saved) {
       deps.store.setRestore(id, { terminal: true, codex: true, agent: saved.agent, threadId: saved.providerSessionId,
@@ -588,18 +527,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const saved = deps.store.findTerminal(id)?.record.restore;
       if (threadId && saved?.threadId === threadId && (saved.agent || deps.legacyRestoreAgent) === agent) deps.store.setRestore(id, { threadId: null, interrupted: false });
     },
-    saveInterrupted: (id, interrupted) => { if (!deps.quitting) deps.store.setRestore(id, { interrupted }, { nativeSource: true }); },
-    terminal: async (spec, reason) => {
-      const current = deps.sessions.get(spec.terminalId);
-      if (current?.nativeStructured) deps.disposeTerminal(spec.terminalId, { preserveNative: true, preserveCalls: true });
-      deps.nativeSpecs.delete(spec.terminalId);
-      if (spec.bootstrapFile) deps.removeBootstrap(spec.bootstrapFile);
-      const history = spec.providerSessionId ? { id: spec.providerSessionId } : null;
-      deps.launchPlans.set(spec.terminalId, { agent: spec.agent, command: deps.launchCommand(spec.agent, history), threadId: history?.id || null });
-      deps.store.setRestore(spec.terminalId, { nativeTransport: null });
-      deps.startTerminal(spec.terminalId, true);
-      const s = deps.sessions.get(spec.terminalId); if (s) { s.nativePathReason = reason; s.nativeRuntimeSessionId = spec.runtimeSessionId; }
-    } };
+    saveInterrupted: (id, interrupted) => { if (!deps.quitting) deps.store.setRestore(id, { interrupted }); } };
 }
 
 function createNativeHost(deps) {
@@ -614,13 +542,12 @@ function createNativeHost(deps) {
     ...roles,
     tellMode: tellMode.bind(null, deps, trackSystemInput),
     tellRemoteRouting: tellRemoteRouting.bind(null, deps, trackSystemInput),
-    takeModeNote: takeModeNote.bind(null, deps),
     nativeSubagent: nativeSubagent.bind(null, deps),
   };
 }
 
 // A start that failed leaves the pane with no session and with its reason, so the pane is the conversation and its message box again;
-// a start that worked clears an earlier reason. A host that belongs to another session (a terminal fallback) is left alone.
+// a start that worked clears an earlier reason. A host that belongs to another session is left alone.
 function settleNativeStart(deps, spec, reason) {
   const id = spec.terminalId, s = deps.sessions.get(id);
   if (reason === null) { deps.startupErrors?.delete(id); return; }

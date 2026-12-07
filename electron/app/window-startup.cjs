@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { minWidth, minHeight } = require('../window-zoom.json');
 const electronDir = path.join(__dirname, '..');
@@ -50,4 +51,16 @@ function loadMainWindow(host) {
   return window.loadURL(devUrl || 'agentrix://app/index.html');
 }
 
-module.exports = { createMainWindow, openMainWindow, loadMainWindow };
+// The folder Agentrix was asked to open from a command line (`agentrix` in a terminal, or a second launch): the first
+// argument after the program (and, unpackaged, after the app path) that is an existing directory, resolved against the
+// directory the launch came from. Flags (Chromium's included) are never a folder.
+function launchFolder(argv, cwd = process.cwd(), { packaged = true } = {}) {
+  for (const arg of argv.slice(packaged ? 1 : 2)) {
+    if (typeof arg !== 'string' || !arg || arg.startsWith('-')) continue;
+    const folder = path.resolve(cwd, arg);
+    try { if (fs.statSync(folder).isDirectory()) return folder; } catch { }
+  }
+  return null;
+}
+
+module.exports = { createMainWindow, openMainWindow, loadMainWindow, launchFolder };

@@ -1,39 +1,26 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { CheckCircle, Circle, WarningCircle } from '@phosphor-icons/react';
-import type { CliState, ProjectTerminal, SeatsInfo } from '../../shared/types';
+import type { ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { modelLabel, modelName } from '../../shared/model-name';
 import { useNow, wakeAt } from '../../shared/useNow';
-import { readScreen, subscribeScreen, cliStateFor, nextCliState } from '../terminal/terminal-screen.ts';
-import { screenAgent, screenLabel, screenOf } from '../cli-screens/index.ts';
+import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { useNativeEntry } from '../native-session/native-store.ts';
 import { actionText } from './action-text';
 import { CALL_STATES, ModelHead, TaskList, taskRow } from './AgentCalls';
 import { resetTime } from './Metric';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
-import { leadRoutingFailure, leadRoutingPending, leadRoutingScope, pendingRoutingWords, routedLead, routingNotice, subscribeLeadRouting } from '../../shared/lead-routing-notices.ts';
+import { routedLead } from '../../shared/lead-routing-notices.ts';
+import { leadState } from './lead-state.ts';
+
+const agentLabel = (agent: ProjectTerminal['agent']) => adapterOf(agent ?? 'codex')?.manifest.label ?? agent ?? 'codex';
 // A terminal's last worked prompt supplies its finished row when the Agent tab reopens.
 const workedPrompts = new Map<string, { session: string | null; summary: string; text: string }>();
 export function useMainTurn(terminal: ProjectTerminal | undefined) {
-  const id = terminal?.cliActive ? terminal.id : undefined;
-  const sessionId = terminal?.sessionId;
-  const [screen, setScreen] = useState(() => ({ id, frame: id ? readScreen(id) : null }));
-  useEffect(() => {
-    if (!id) return;
-    setScreen({ id, frame: readScreen(id) });
-    return subscribeScreen(id, frame => setScreen({ id, frame }));
-  }, [id, sessionId]);
-  const latestSignal = useRef<CliState | null>(null);
   if (!terminal?.cliActive) return null;
-  const frame = screen.id === id ? screen.frame : readScreen(terminal.id);
-  const signal = latestSignal.current = nextCliState(latestSignal.current, terminal);
-  const cli = cliStateFor(screenAgent(terminal.agent), frame, terminal, signal);
-  const hasState = !!signal || !!frame && (cli.input || cli.waiting || cli.working);
-  const freshReady = screenOf(terminal.agent)?.facts && signal?.state === 'idle' && signal.phase === 'ready' && signal.turn === 0
-    && (!terminal.mainTurn || terminal.mainTurn.state === 'unknown');
-  const activity = cli.waiting ? 'waiting' : cli.working ? 'working' : freshReady ? 'ready' : hasState
-    ? terminal.mainTurn?.state === 'interrupted' || terminal.mainTurn?.state === 'unknown' ? terminal.mainTurn.state : 'complete' : terminal.mainTurn?.state ?? terminal.codexActivity;
-  const prompts = (terminal.prompts || []).filter(prompt => !hasState || prompt.state !== 'working' || cli.working || cli.waiting), working = prompts.find(prompt => prompt.state === 'working');
+  const cli = leadState(terminal);
+  const activity = cli.waiting ? 'waiting' : cli.working ? 'working' : terminal.mainTurn?.state ?? terminal.codexActivity;
+  const prompts = terminal.prompts || [], working = prompts.find(prompt => prompt.state === 'working');
   const source = terminal.mainTurn?.background, background = activity === 'working' ? source : null;
   const summary = source ? t('处理后台结果：{summary}', { summary: source.summary }) + (source.count > 1 ? t(' 等 {count} 项', { count: source.count }) : '') : '';
   const current = source ? { session: terminal.sessionId, summary, text: source.text }
@@ -72,25 +59,17 @@ function sameModel(chosen: string, actual: string) {
 }
 
 function LeadModelNotice({ terminal, seats, actual }: { terminal: ProjectTerminal; seats: SeatsInfo | null; actual: string | null }) {
-  const agent = terminal.agent ?? screenAgent(null), scope = screenOf(agent)?.picker ? leadRoutingScope(terminal) : '';
-  const failureSnapshot = () => leadRoutingFailure(scope), pendingSnapshot = () => leadRoutingPending(scope);
-  const failure = useSyncExternalStore(subscribeLeadRouting, failureSnapshot, failureSnapshot);
-  const waiting = useSyncExternalStore(subscribeLeadRouting, pendingSnapshot, pendingSnapshot);
+  const agent = terminal.agent ?? 'codex';
   const { seat, moved } = routedLead(seats, agent), chosen = seat?.model;
   const pendingModel = chosen && actual && !sameModel(chosen, actual) ? modelLabel(seats?.catalog ?? [], chosen) : null;
-  const currentFailure = failure && failure.targetModel === chosen ? failure.notice : null;
-  const deferred = !moved && waiting && !currentFailure && seats?.conductor !== false;
   const change = terminal.switchState;
   const switching = change && change.phase !== 'stable' && change.fromAgent === agent && change.toAgent === moved?.agent;
   let words;
   if (moved && (switching || seats?.routing?.remote)) {
-    const target = [screenLabel(moved.agent), moved.seat && modelLabel(seats?.catalog ?? [], moved.seat.model)].filter(Boolean).join(' · ');
+    const target = [agentLabel(moved.agent), moved.seat && modelLabel(seats?.catalog ?? [], moved.seat.model)].filter(Boolean).join(' · ');
     words = seats?.routing?.remote ? t('总指挥已改为 {target}，新开会话时生效', { target }) : t('总指挥已改为 {target}，空闲后切换', { target });
-  } else if (currentFailure) words = !currentFailure.unavailable && pendingModel
-    ? t('未能切换到 {model}，可在终端里用 /model 手动切换。', { model: pendingModel }) : routingNotice(currentFailure, t);
-  else if (deferred) words = pendingRoutingWords(waiting, t);
-  else if (pendingModel && terminal.nativeMode !== 'agy-acp') words = t('正在切换到 {model}', { model: pendingModel });
-  return words ? <li className={`activity-call-note${deferred ? ' activity-routing-wait' : ''}`} role="status"><span /><p>{words}</p><span /></li> : null;
+  } else if (pendingModel && terminal.nativeMode !== 'agy-acp') words = t('正在切换到 {model}', { model: pendingModel });
+  return words ? <li className="activity-call-note" role="status"><span /><p>{words}</p><span /></li> : null;
 }
 
 export function MainModelGroup({ terminal }: { terminal: ProjectTerminal | undefined }) {
@@ -101,7 +80,7 @@ export function MainModelGroup({ terminal }: { terminal: ProjectTerminal | undef
 
 export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType<typeof useMainTurn>>; seats?: SeatsInfo | null }) {
   const { terminal, cli, activity, prompts, working, background, summary, ended } = turn;
-  const usage = terminal.agentUsage, settings = terminal.agentSettings, agent = screenLabel(terminal.agent ?? screenAgent(null));
+  const usage = terminal.agentUsage, settings = terminal.agentSettings, agent = agentLabel(terminal.agent);
   const actual = usage?.model || null, configured = settings?.model || null, model = actual ?? configured, name = model ? modelName(model) : agent;
   const title = [[agent, usage?.provider, model && name].filter(Boolean).join(' / '),
     actual && configured && actual !== configured && t('设置为 {configured}，实际回复来自 {actual}', { configured: modelName(configured), actual: name })].filter(Boolean).join('\n');

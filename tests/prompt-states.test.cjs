@@ -14,10 +14,6 @@ const src = path.join(__dirname, '..', 'src');
 const english = (key, values = {}) => (en[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
 const stubs = {
   [path.join(src, 'shared/i18n.ts')]: { t: english, currentLanguage: () => 'en' },
-  [path.join(src, 'features/terminal/terminal-screen.ts')]: {
-    readScreen: () => null, subscribeScreen: () => () => {}, nextCliState: (_, terminal) => terminal.cliState ?? null,
-    cliStateFor: (_agent, _frame, terminal) => ({ input: false, waiting: false, working: terminal.codexActivity === 'working' }),
-  },
   [path.join(src, 'features/native-session/native-store.ts')]: { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined },
   // The reading view's parts are not under test; native-entries.ts takes only splitQuote from them.
   [path.join(src, 'features/reading/feed-parts.ts')]: { splitQuote: text => ({ quote: '', rest: text }) },

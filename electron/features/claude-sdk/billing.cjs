@@ -19,7 +19,7 @@ async function probeBillingIdentity({ key, spec, loadSdk, resolveExecutable, tim
     query = openQuery(sdk, prompt, { ...queryOptions(spec, { key, executable, abort,
       policy: createPolicy(spec), canUseTool: async () => ({ behavior: 'deny', message: 'Connection tests do not execute tools.' }) }), stderr: stderr.push });
     // The queue is never populated: initialize is a control request, not an inference turn.
-    return { status: 'ok', source: await readBillingIdentity(query, { signal: abort.signal, timeoutMs }) };
+    return { status: 'ok', source: await readBillingIdentity(query, { signal: abort.signal, timeoutMs, key }) };
   } catch (error) {
     // The executable check's own sentence (too old, or found but not verified).
     if (error?.code === 'native_cli_required') return unknown({ text: error.message, values: {} });

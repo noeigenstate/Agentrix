@@ -12,54 +12,6 @@ const { encodeClaudeCwd } = require('../electron/claude-sessions.cjs');
 
 const line = value => JSON.stringify(value) + '\n';
 
-test('a fresh terminal can read the handoff named in its startup note before and after an empty memory lookup', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-empty-handoff-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const cwd = path.join(root, 'project');
-  await fs.mkdir(cwd);
-  const host = createProjectHandoff({ app: { getPath: () => root }, memory: {
-    async openProjectMemory() { return { available: true, empty: true }; },
-  } });
-  const file = host.handoffFile('terminal');
-  const note = startupNote('Reading view note.', file);
-  const placeholder = 'No earlier work is included in this handoff.';
-  const pending = host.writeHandoff(file, cwd);
-  try {
-    assert.ok(note.includes(file.replace(/\\/g, '/')));
-    assert.equal(readFileSync(file, 'utf8').trim(), placeholder);
-  } finally { await pending; }
-  assert.equal((await fs.readFile(file, 'utf8')).trim(), placeholder);
-
-  await fs.writeFile(file, '# Work from another folder\n');
-  assert.equal(await host.writeHandoff(file, cwd), false);
-  assert.equal((await fs.readFile(file, 'utf8')).trim(), placeholder);
-});
-
-test('a slow old folder cannot delay or overwrite the handoff for the terminal’s new folder', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-switch-handoff-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const old = path.join(root, 'old'), next = path.join(root, 'next'), oldRead = Promise.withResolvers(), newRead = Promise.withResolvers();
-  const host = createProjectHandoff({ app: { getPath: () => root }, memory: {
-    openProjectMemory: (project, _op, _data, cwd) => cwd === old ? oldRead.promise : newRead.promise,
-  } });
-  const file = host.handoffFile('terminal');
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, '# Old folder notes');
-  const stale = host.writeHandoff(file, old), current = host.writeHandoff(file, next);
-  try {
-    assert.equal(readFileSync(file, 'utf8').trim(), 'No earlier work is included in this handoff.');
-    newRead.resolve({ empty: false, markdown: '# New folder notes' });
-    assert.equal(await current, true);
-    oldRead.resolve({ empty: false, markdown: '# Late old notes' });
-    await stale;
-    assert.equal((await fs.readFile(file, 'utf8')).trim(), '# New folder notes');
-  } finally {
-    oldRead.resolve({ empty: true, available: true });
-    newRead.resolve({ empty: true, available: true });
-    await Promise.allSettled([stale, current]);
-  }
-});
-
 test('a stalled database read leaves a usable handoff and releases native startup', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-handoff-timeout-')), entered = Promise.withResolvers();
   t.after(() => fs.rm(root, { recursive: true, force: true }));

@@ -7,7 +7,6 @@ const { fork } = require('node:child_process');
 const { createHmac, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const { createRoleTools } = require('../integration/role-tools.cjs');
-const { createDispatchControl, connectDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { started, running, ended, stopped } = require('./helpers/dispatch-events.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 
@@ -24,17 +23,14 @@ function makePeer(bootstrap, root, clock, ssh) {
   const engine = async (args, { onEvent, onTiming, roleArtifacts }) => {
     if (args.includes('--detach')) {
       const id = randomUUID(), out = args[args.indexOf('--out') + 1];
-      const menu = args.includes('Menu') ? { id: randomUUID(), kind: 'question', title: 'Choose an option',
-        options: [{ number: 1, label: 'Continue' }], answerable: true } : undefined;
-      write(receipt(root, id), { id, out, artifacts: roleArtifacts, startedAt: Date.now(),
-        ...(menu && { menu, ownerWait: 'waiting for a choice', ownerWaitSequence: 1 }) });
+      write(receipt(root, id), { id, out, artifacts: roleArtifacts, startedAt: Date.now() });
       onEvent(started(id, 'claude'));
       return;
     }
     // Run ids come before the first flag (stop carries `--reason` ahead of `--cwd`).
     const ids = args.slice(1, args.findIndex((arg, i) => i > 0 && arg.startsWith('--')));
     let statuses = ids.map(id => read(receipt(root, id)));
-    if (args[0] === 'wait' && Number(args.at(-1)) > 1 && statuses.every(run => !run.endedAt && !run.ownerWait)) {
+    if (args[0] === 'wait' && Number(args.at(-1)) > 1 && statuses.every(run => !run.endedAt)) {
       const waiting = Promise.withResolvers();
       resumeWait = waiting.resolve;
       process.send({ waiting: true });
@@ -136,34 +132,6 @@ function resign(file, sessionKey, edit) {
   write(file, { ...body, mac: createHmac('sha256', sessionKey).update(JSON.stringify(body)).digest('hex') });
 }
 
-async function hiddenMenu(t, fx) {
-  let registration;
-  const control = createDispatchControl({ resolveRun: request => {
-    const { address, ...expected } = registration;
-    assert.deepEqual(request, expected);
-    return { ...request, local: true, leadMode: 'terminal' };
-  } });
-  const { address } = await control.listen();
-  t.after(() => control.close());
-  const pane = fx.pane({ controlAddress: address });
-  async function attach(id) {
-    registration = { address, runId: id, projectId: pane.projectId, sessionKey: pane.sessionKey, capability: pane.controlCapability,
-      agent: 'claude', cwd: fx.projectPath, allow: ['src/**'], readOnly: false };
-    const ready = Promise.withResolvers(), finish = Promise.withResolvers(), answers = [];
-    control.onRequest('terminal.run', async (_run, _payload, stream) => {
-      stream.onControl(answer => { answers.push(answer); return { status: 'delivered' }; });
-      ready.resolve();
-      await finish.promise;
-    });
-    const worker = await connectDispatchControl(registration);
-    t.after(() => { finish.resolve(); worker.close(); });
-    void worker.request('terminal.run', {}).catch(() => {});
-    await ready.promise;
-    return answers;
-  }
-  return { pane, attach };
-}
-
 if (process.argv[2] === 'peer') makePeer(...process.argv.slice(3));
 else {
   test('a live helper reloads the restored conversation endpoint and its end reaches the replacement inbox', async t => {
@@ -225,19 +193,15 @@ else {
     bindRoleConversation(other.bootstrap, 'codex', thread);
     await assert.rejects(createRoleTools({ env: { AGENTRIX_BOOTSTRAP: other.bootstrap }, cwd: fx.projectPath, engine: assert.fail }).tools.role_result({ id }), /No role run/);
   });
-  test('a replacement process can status, wait, read, answer and stop the old lead’s independent roles', { timeout }, async t => {
-    const fx = setup(t), hidden = await hiddenMenu(t, fx), first = await fx.peer(hidden.pane);
+  test('a replacement process can status, wait, read and stop the old lead’s independent roles', { timeout }, async t => {
+    const fx = setup(t), pane = fx.pane(), first = await fx.peer(pane);
     const { id } = await first.call('start_role', assignment('Build'));
-    const menuRun = await first.call('start_role', assignment('Menu'));
-    const answers = await hidden.attach(menuRun.id);
+    const other = await first.call('start_role', assignment('Other'));
     await first.close();
 
-    const second = await fx.peer(hidden.pane);
+    const second = await fx.peer(pane);
     const { roles } = await second.call('roles_status');
-    assert.deepEqual(roles.map(run => run.id).sort(), [id, menuRun.id].sort());
-    const { menu } = roles.find(run => run.id === menuRun.id);
-    assert.equal((await second.call('answer_role', { id: menuRun.id, wait: menu.id, choice: 1 })).status, 'delivered');
-    assert.deepEqual(answers, [{ type: 'answer-role', wait: menu.id, choice: 1 }]);
+    assert.deepEqual(roles.map(run => run.id).sort(), [id, other.id].sort());
 
     const waiting = once(second.child, 'message'), result = second.call('wait_roles', { ids: [id], seconds: 60 });
     assert.deepEqual((await waiting)[0], { waiting: true });
@@ -245,14 +209,14 @@ else {
     second.child.send({ release: 'fresh' });
     assert.equal((await result)[0].state, 'ended');
     assert.equal((await second.call('role_result', { id })).answer, 'Answer from the detached role');
-    assert.equal((await second.call('stop_role', { id: menuRun.id })).reason, 'killed');
-    assert.equal(read(receipt(fx.root, menuRun.id)).stopReason, 'lead', 'the stop call carries the lead as its reason');
+    assert.equal((await second.call('stop_role', { id: other.id })).reason, 'killed');
+    assert.equal(read(receipt(fx.root, other.id)).stopReason, 'lead', 'the stop call carries the lead as its reason');
     await second.close();
 
     fs.unlinkSync(receipt(fx.root, id));
-    const third = await fx.peer(hidden.pane);
+    const third = await fx.peer(pane);
     assert.equal((await third.call('role_result', { id })).answer, 'Answer from the detached role');
-    if (process.platform !== 'win32') assert.equal(fs.statSync(hidden.pane.file).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(pane.file).mode & 0o777, 0o600);
   });
 
   test('another pane and a fresh bootstrap session on the same pane cannot take over a role', { timeout }, async t => {
