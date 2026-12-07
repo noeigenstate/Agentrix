@@ -565,7 +565,7 @@ test('called models show four ordered role and title rows with state icons and w
 test("Claude's usage keeps plan limits without token rows, a source line, reset controls or text", () => {
   const now = Date.now();
   for (const language of ['zh', 'en']) {
-    for (const [source, percent] of [['Claude Code', 6], ['CodePulse', 100], ['Claude', 12]]) {
+    for (const [source, percent] of [['Claude Code', 6], ['Claude', 100], ['Claude', 12]]) {
       const html = agentSection(usageMarkup(language, { agentUsage: {
         limits: [{ minutes: 300, percent, resetsAt: now + 3600000 }, { minutes: 10080, percent: 84, resetsAt: now + 86400000 }],
         limitsAt: now, limitsFrom: source,

@@ -128,9 +128,9 @@ test('Claude compares displayed limits and source even with equal or missing tim
   assert.equal(meter.account(account(null, 13)), true);
   assert.equal(meter.account(account(2000)), true);
   assert.equal(meter.account(account(2000, 15)), true);
-  assert.equal(meter.account(account(2000, 15, 'CodePulse')), true);
-  assert.equal(meter.account(account(2000, 15, 'CodePulse', 6000)), true);
-  assert.equal(meter.account(account(2000, 15, 'CodePulse', 6000)), false);
+  assert.equal(meter.account(account(2000, 15, 'Claude')), true);
+  assert.equal(meter.account(account(2000, 15, 'Claude', 6000)), true);
+  assert.equal(meter.account(account(2000, 15, 'Claude', 6000)), false);
   assert.equal(meter.account(account(1000, 80)), false);
   assert.equal(meter.account(account(null, 80)), false);
   assert.equal(meter.snapshot().limitsAt, 2000);
@@ -288,30 +288,27 @@ test("Claude's plan limits come from what Claude Code last fetched for its own /
   assert.equal(new UsageMeter('codex').account(account), false, "Codex's limits come from its own records");
 });
 
-test("Claude's limits come from the fresher of Claude Code's own cache and CodePulse's status line record", async t => {
-  const { claudeAccount, codePulseLimits } = require('../electron/features/agents/agent-usage.cjs');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-usage-pulse-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const state = path.join(root, '.claude.json'), pulse = path.join(root, 'claude-quota.json');
+test("Claude's limits come from the later of Claude Code's own cache and Agentrix's own read, and never from another program's files", async t => {
+  const { claudeAccount } = require('../electron/features/agents/agent-usage.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-usage-cache-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const state = path.join(root, '.claude.json');
   const own = at => ({ cachedUsageUtilization: { fetchedAtMs: at, utilization: { five_hour: { utilization: 9, resets_at: '2026-10-16T11:20:00Z' }, seven_day: { utilization: 84, resets_at: '2026-10-19T14:00:00Z' } } } });
-  const quota = at => ({ updatedAt: at, rate_limits: { five_hour: { used_percent: 12, resets_at: 1792149600 }, seven_day: { used_percent: 85, resets_at: 1792418400 } }, source: 'statusline' });
-  assert.deepEqual(codePulseLimits(quota(2000)), { limits: [{ minutes: 300, percent: 12, resetsAt: 1792149600000 }, { minutes: 10080, percent: 85, resetsAt: 1792418400000 }], at: 2000, source: 'CodePulse' });
-  assert.equal(codePulseLimits({ rate_limits: {} }), null);
-  fs.writeFileSync(state, JSON.stringify(own(1000))); fs.writeFileSync(pulse, JSON.stringify(quota(2000)));
-  const fresher = await claudeAccount(state, pulse);
-  assert.deepEqual(fresher, codePulseLimits(quota(2000)));
+  const direct = at => ({ at, source: 'Claude', limits: [{ minutes: 300, percent: 12, resetsAt: 1792149600000 }] });
+  fs.writeFileSync(state, JSON.stringify(own(1000)));
+  assert.equal((await claudeAccount(state, direct(2000))).source, 'Claude', 'the later direct read wins');
   fs.writeFileSync(state, JSON.stringify(own(3000)));
-  assert.deepEqual([(await claudeAccount(state, pulse)).source, (await claudeAccount(state, pulse)).limits[0].percent], ['Claude Code', 9]);
-  assert.equal((await claudeAccount(state, null)).source, 'Claude Code', 'without CodePulse');
-  assert.deepEqual(await claudeAccount(path.join(root, 'none.json'), pulse), codePulseLimits(quota(2000)), 'without a Claude Code cache');
-  assert.equal(await claudeAccount(path.join(root, 'none.json'), path.join(root, 'none-either.json')), null);
+  assert.deepEqual([(await claudeAccount(state, direct(2000))).source, (await claudeAccount(state, direct(2000))).limits[0].percent], ['Claude Code', 9]);
+  assert.equal((await claudeAccount(state)).source, 'Claude Code', 'without a direct read');
+  assert.deepEqual(await claudeAccount(path.join(root, 'none.json'), direct(2000)), direct(2000), 'without a Claude Code cache');
+  assert.equal(await claudeAccount(path.join(root, 'none.json')), null);
 });
 
-test('Claude account watchers use the same effective cache paths and exclude CodePulse for a custom config home', t => {
+test("Claude account watchers follow only Claude Code's own cache, in its effective config home", t => {
   const { claudeAccountFiles } = require('../electron/features/agents/agent-usage.cjs');
   const previous = process.env.CLAUDE_CONFIG_DIR;
   t.after(() => { if (previous == null) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous; });
   delete process.env.CLAUDE_CONFIG_DIR;
-  assert.deepEqual(claudeAccountFiles(), [path.join(os.homedir(), '.claude.json'), path.join(os.homedir(), '.codepulse', 'claude-quota.json')]);
+  assert.deepEqual(claudeAccountFiles(), [path.join(os.homedir(), '.claude.json')]);
   process.env.CLAUDE_CONFIG_DIR = path.join(os.tmpdir(), 'isolated-claude-home');
   assert.deepEqual(claudeAccountFiles(), [path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json')]);
 });

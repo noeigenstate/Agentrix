@@ -642,6 +642,18 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return result?.state === 'ended' ? { ...result, outcome: roleOutcome(result) } : result?.state === 'running' ? result : null;
     } finally { memory.close?.(); }
   }
+  function recordResultRead(id, { found, source, empty }) {
+    if (ssh || !cwd || typeof id !== 'string' || !id.trim()) return;
+    let memory;
+    try {
+      memory = openMemory(cwd, { env, readOnly: false, waitForLock: false, existing: true });
+      if (memory?.reason === 'memory_db_missing') return;
+      memory?.writer?.run_fact?.({
+        type: 'role-result-read', id, callId: randomUUID(), found: Boolean(found), source, empty: Boolean(empty), at: now(),
+      });
+    } catch { /* Recording a read observation must never break role_result. */ }
+    finally { memory?.close?.(); }
+  }
   let lastRoleCwd;
   let lastRoleStatus;
   let nextSweep = 0, sweeping = false;
@@ -880,12 +892,19 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return { id, wait, status: result.status };
     },
     async role_result({ id }) {
+      const isEmptyAnswer = value => typeof value !== 'string' || !value.trim();
+      const resultFileSource = value => ['finish-role', 'final-text', 'legacy-heading'].includes(value?.source) ? value.source : 'finish-role';
       if (localLead) await loadRuns();
       const resultRegistry = registry;
       if (!runs.has(id)) {
         if (ssh) throw new Error('Restart recovery for role results is only available for local projects.');
-        const result = storedResult(id);
-        if (result) return result;
+        const stored = storedResult(id);
+        if (stored) {
+          const hasResult = stored.state === 'ended' || !isEmptyAnswer(stored.answer);
+          recordResultRead(id, { found: hasResult, source: hasResult ? 'memory' : 'running', empty: isEmptyAnswer(stored.answer) });
+          return stored;
+        }
+        recordResultRead(id, { found: false, source: 'not-found', empty: true });
       }
       const run = own(id);
       await refresh([run], 1);
@@ -898,19 +917,27 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         await stampRoleArtifacts(run.artifacts, 'read');
         await resultRegistry?.save([run]);
         const answerFile = answer?.trim() ? { answer, answerSource: 'answer-file' } : null;
-        return { ...status, ...(result ? { ...roleResultFields(result), ...answerFile } : { answer }) };
+        const payload = { ...status, ...(result ? { ...roleResultFields(result), ...answerFile } : { answer }) };
+        const source = !result || answerFile ? 'answer-file' : resultFileSource(result);
+        recordResultRead(id, { found: true, source, empty: isEmptyAnswer(payload.answer) });
+        return payload;
       }
       if (run.end) {
         const stored = storedResult(id);
-        if (stored?.state === 'ended') return stored;
+        if (stored?.state === 'ended') {
+          recordResultRead(id, { found: true, source: 'memory', empty: isEmptyAnswer(stored.answer) });
+          return stored;
+        }
         const elapsed = now() - (run.endedAt ?? run.observedEndAt);
         const missing = !fs.existsSync(run.artifacts.folder);
         const days = run.cleanupDays !== undefined ? run.cleanupDays : elapsed >= ORPHAN_RETENTION ? 30 : elapsed >= RETENTION ? 7 : null;
         if (run.cleanupDays !== undefined || missing && (days || run.answerRead)) {
           const notice = days ? `Answer removed by cleanup after ${days} days.` : 'Answer removed by cleanup to make room for newer role folders.';
+          recordResultRead(id, { found: false, source: 'cleanup-removed', empty: true });
           return { ...status, answer: notice, answerRemoved: true };
         }
       }
+      recordResultRead(id, { found: false, source: run.lost ? 'lost' : run.end ? 'missing' : 'running', empty: true });
       return { ...status, answer };
     },
     async stop_role({ id }) {

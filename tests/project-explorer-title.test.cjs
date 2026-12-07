@@ -5,8 +5,9 @@ const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { explorerView } = require('./helpers/explorer-view.cjs');
 
 const noop = () => {};
-const text = node => elements(node.props.children).length ? elements(node.props.children).map(text).join('')
-  : [].concat(node.props.children ?? []).filter(part => typeof part !== 'object').join('');
+// The words of a node in order, its own strings and numbers and its children's words.
+const text = node => [].concat(node.props.children ?? []).flat(Infinity)
+  .map(part => part && typeof part === 'object' ? text(part) : typeof part === 'string' || typeof part === 'number' ? String(part) : '').join('');
 const ssh = { id: 'r', name: 'Remote', path: '/srv/app', kind: 'ssh', ssh: { host: '<host>', configFile: null } };
 
 test('the title is one "Project: name" line with a folder button, and a local project opens in the file manager', async t => {
@@ -14,7 +15,11 @@ test('the title is one "Project: name" line with a folder button, and a local pr
   const revealed = [];
   window.agentrix.revealProject = async id => { revealed.push(id); return { ok: true, value: { kind: 'external' } }; };
   const header = render({}).find(node => node.props.className === 'explorer-title');
-  assert.equal(elements(header.props.children).find(node => node.type === 'h2').props.children.join(''), 'Project: Fixture');
+  const title = elements(header.props.children).find(node => node.type === 'h2');
+  assert.equal(text(title), 'Project: Fixture');
+  const parts = elements(title.props.children);
+  assert.deepEqual(parts.map(node => [node.props.className, text(node)]), [['explorer-title-label', 'Project:'], ['explorer-title-name', 'Fixture']],
+    'the label and the name are two pieces: the label grey and regular, the name strong');
   assert.equal(header.props.title, 'Fixture\n/project');
   const inside = elements(header.props.children);
   assert.equal(inside.some(node => node.props.className === 'explorer-path'), false);

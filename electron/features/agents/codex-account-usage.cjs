@@ -4,7 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawn, execFile } = require('node:child_process');
 const { createHmac, randomBytes, randomUUID } = require('node:crypto');
-const { retainAccount } = require('./usage-observation.cjs');
+const { retainAccount, parseCreditsSnapshot, hasAvailableCredits, RATE_LIMIT_REACHED_TYPES } = require('./usage-observation.cjs');
 
 // Codex 0.163's generated GetAccountRateLimitsResponse/Params contract. This is an
 // owned stdio clients, never the person's PTY. Polls only read; the separate
@@ -38,6 +38,26 @@ const accountKey = randomBytes(32).toString('hex');
 const accountScopeId = (account, key = accountKey) => createHmac('sha256', Buffer.from(key, 'hex'))
   .update(JSON.stringify([account?.type, account?.id, account?.accountId, account?.email])).digest('hex');
 
+function extractCodexCreditFields(result) {
+  const buckets = [result?.rateLimitsByLimitId?.codex, result?.rateLimits, ...Object.values(result?.rateLimitsByLimitId || {})]
+    .filter(value => value && typeof value === 'object');
+  const firstWith = key => buckets.find(bucket => Object.hasOwn(bucket, key));
+  const out = {};
+  const creditBucket = firstWith('credits');
+  if (creditBucket) {
+    const parsed = parseCreditsSnapshot(creditBucket.credits);
+    if (parsed !== undefined) out.credits = parsed;
+  }
+  const spendBucket = firstWith('spendControlReached');
+  if (spendBucket) out.spendControlReached = typeof spendBucket.spendControlReached === 'boolean' ? spendBucket.spendControlReached : null;
+  const reachedBucket = firstWith('rateLimitReachedType');
+  if (reachedBucket) {
+    const type = reachedBucket.rateLimitReachedType;
+    out.rateLimitReachedType = type === null ? null : RATE_LIMIT_REACHED_TYPES.has(type) ? type : null;
+  }
+  return out;
+}
+
 function accountResult(result, at = Date.now()) {
   const left = result?.rateLimitResetCredits?.availableCount;
   // JSON's integer representation must be safe before crossing Electron IPC.
@@ -47,7 +67,8 @@ function accountResult(result, at = Date.now()) {
     .filter(value => value && Number.isFinite(value.usedPercent))
     .map(value => ({ minutes: value.windowDurationMins ?? null, percent: value.usedPercent,
       resetsAt: Number.isFinite(value.resetsAt) ? value.resetsAt * 1000 : null }));
-  const evidence = { atLimit: usageAtLimit(result), ordinaryUsageAllowed: typeof result?.ordinaryUsageAllowed === 'boolean' ? result.ordinaryUsageAllowed : null };
+  const creditFields = extractCodexCreditFields(result);
+  const evidence = { atLimit: usageAtLimit(result), ordinaryUsageAllowed: typeof result?.ordinaryUsageAllowed === 'boolean' ? result.ordinaryUsageAllowed : null, ...creditFields };
   if (left == null) return { ...unavailable('unsupported'), ...(limits.length ? { limits, at, source: 'Codex' } : {}), ...evidence };
   return { resets: { left, total: null }, limits, at, source: 'Codex', resetQuery: { state: 'ready', at }, ...evidence };
 }
@@ -564,8 +585,14 @@ class CodexAccountUsage {
       if (abort.signal.aborted) return null;
       const buckets = Object.values(limits.limitsById || {}), first = buckets[0] || {};
       return accountResult({ rateLimitResetCredits: limits.resetCredits,
-        rateLimits: Object.fromEntries(['primary', 'secondary'].map(name => [name, first[name] ? {
-          ...first[name], resetsAt: first[name].resetsAtMs == null ? null : first[name].resetsAtMs / 1000 } : null])) }, limits.observedAtMs);
+        ordinaryUsageAllowed: limits.ordinaryUsageAllowed ?? null,
+        rateLimits: {
+          ...Object.fromEntries(['primary', 'secondary'].map(name => [name, first[name] ? {
+            ...first[name], resetsAt: first[name].resetsAtMs == null ? null : first[name].resetsAtMs / 1000 } : null])),
+          ...(limits.credits !== undefined && { credits: limits.credits }),
+          ...(limits.spendControlReached !== undefined && { spendControlReached: limits.spendControlReached }),
+          ...(limits.rateLimitReachedType !== undefined && { rateLimitReachedType: limits.rateLimitReachedType }),
+        } }, limits.observedAtMs);
     }).catch(() => ({ resets: null, resetQuery: { state: 'error', reason: 'query' } })).then(value => {
       if (entry.generation !== generation) return;
       entry.pending = false;
@@ -593,4 +620,8 @@ class CodexAccountUsage {
   }
 }
 
-module.exports = { CodexAccountUsage, readCodexAccount, accountScopeId, accountKey, consumeCodexResetCredit, usageAtLimit, resetCreditMessage, accountResult, usageScope, configScope, accountConfigScope, scopePathKey };
+module.exports = {
+  CodexAccountUsage, readCodexAccount, accountScopeId, accountKey, consumeCodexResetCredit, usageAtLimit,
+  resetCreditMessage, accountResult, usageScope, configScope, accountConfigScope, scopePathKey,
+  extractCodexCreditFields, parseCreditsSnapshot, hasAvailableCredits,
+};

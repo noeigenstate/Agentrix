@@ -3,6 +3,12 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "柔和的界面", text: "界面换成柔和有层次的样式：面板轻轻浮起，字号和粗细分出主次，标签和按钮用浅底色代替边框。", highlight: true },
+  { title: "交回不挡字", text: "角色交回的内容送进总指挥的终端后会自己提交，不再留在输入框里挡住你要发的话。", highlight: true },
+  { title: "Codex 余额可用", text: "Codex 套餐额度用完但账户还有余额时，角色照常在线干活，不再被标成额度用完或离线。", highlight: true },
+  { title: "只读角色能联网", text: "只看不改的 GPT 角色现在可以联网查资料。", highlight: true },
+  { title: "总指挥不乱换", text: "路由里设好的总指挥模型启动不了时会直接告诉你，不再悄悄换成别的模型。", highlight: true },
+  { title: "额度自己读", text: "Claude 的额度只用 Agentrix 自己读到的数，不再读其他软件留下的文件，装没装那些软件都一样。", highlight: true },
   { title: "角色随叫随到", text: "离线的角色被 @ 时会留言等它上线并可撤回；直接叫起来的角色按自己的权限干活，别人正在改文件时自动排队；角色可以叫醒空闲的同事问问题；不开指挥模式也能 @ 角色。", highlight: true },
   { title: "结果不丢", text: "应用重启后仍能读到角色的结果，还在干活的角色会继续交回，被打断的会写明“应用重启时中断”；角色交回的原文直接送到总指挥的对话里。", highlight: true },
   { title: "汇报更干脆", text: "角色的汇报改成一句结论加几条要点，群聊里不再有层层缩进的圆点；通过和失败的数量数字在前，长汇报默认收起，截图显示成缩略图。", highlight: true },

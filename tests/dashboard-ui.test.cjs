@@ -397,7 +397,7 @@ test('the dashboard stylesheet keeps the product scale and takes every colour fr
   assertRule(css, ':is(.swatch, .seg).untested', { border: '1px solid var(--text-3)' }, 'untested is hollow');
   assert.match(css.rule(':is(.swatch, .seg).unfinished').background, /^repeating-linear-gradient\(135deg, var\(--text-3\)/, 'unfinished is hatched');
   assertRule(css, 'details.data summary', { height: '32px' }, 'the data-table toggle is a 32px control');
-  assertRule(readCss('src/shared/styles/styles.css'), '.button', { height: '32px' });
+  assertRule(readCss('src/shared/styles/styles.css'), '.button', { height: 'var(--h-control)' });
 });
 
 test('the model colours hold 3:1 on the dark card, and on white the three that do not are always paired with a mark and a name', () => {

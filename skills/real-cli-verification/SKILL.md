@@ -1,6 +1,6 @@
 ---
 name: real-cli-verification
-description: Use when a change depends on how the real Claude Code or Codex CLI behaves (SDK or app-server messages, hooks, resume, permissions, settings, transcripts), or when reviewing such a change. A fake CLI only proves what we assumed, so check the behaviour against the installed CLI with a fake key, a throwaway profile and a local stub.
+description: Use when a change depends on how the real Claude Code or Codex CLI behaves (SDK or app-server messages, hooks, resume, permissions, settings, transcripts), or when reviewing such a change. A fake CLI only proves what we assumed, so check the behaviour against the installed CLI with a fake key, a throwaway profile and a local stub. Also use it to walk the role features (dispatch, @ a role, queueing, waking a colleague, offline, restart, pictures) through real models in an isolated window.
 ---
 
 # Verify against the real CLI
@@ -36,6 +36,18 @@ The hook client the smokes and probes use is `tests/helpers/claude-hook-client.c
 
 ## GUI checks
 Name the suites you want. Never ask anyone to run every GUI smoke: `session`, `workspace`, `editor-terminals`, `clipboard`, `composer` and `gpu-terminal` write the system clipboard and run only on GitHub Actions. Run GUI checks one at a time, with nothing else loading the machine. Unit tests stay green while these break, so run them after any change to launching or restoring a session.
+
+## Role features with real models
+The steps above run offline with a stub. To see the role features work with real models in a real window, use the walk-through script. It spends real usage, so run it on purpose, never as part of a suite.
+
+- Run `node scripts/real-roles-check.mjs [s1 … s9] [--report <folder>] [--notes <verdicts.json>]`. With no scene ids it runs all nine. The result list is `<folder>/index.html` beside `results.json`, with a window screenshot, the records read back and the project database rows for each step.
+- The script builds the current working tree and starts one Agentrix instance under the GUI lock (`scripts/gui-lock.mjs`). The instance gets its own new `AGENTRIX_DATA_DIR` and a new small Git repository in the system temporary folder. It never touches the owner's running Agentrix.
+- The CLIs use the logins already on this computer. The instance inherits the real `HOME`, but without the `AGENTRIX_*` and `CLAUDE_CODE_*` variables or the Agentrix command shims of the session that started it. Nothing changes a CLI's own settings.
+- The team comes from `tests/fixtures/real-roles/routing.json`, filled with the cheapest listed Codex and Claude models. It has two writers that can change every file, one writer limited to assigned files, one read-only role, and one role whose model does not exist, to show it offline.
+- The window opens with the project folded. The routing is written and accepted first, and only then is the project expanded: expanding starts the lead seat's CLI, and before the routing exists that is Claude Code, which stops at its folder-trust prompt in a new temporary folder.
+- Each scene sends one one-line task once. A failure is recorded and never retried.
+- Automatic checks read the app's structured records: delivery receipts, run records and room blocks. They also read the window text. Answers in a model's own words, such as whether it saw the picture, are judged by a person who reads them. Put that judgment in a notes file (`{ "s8": { "verdict": "通过", "note": "<why>" } }`) and rebuild the list without running anything again: `node scripts/real-roles-check.mjs --rebuild --report <folder> --notes <verdicts.json>`.
+- Never run it with a clipboard suite or another GUI check. Never type into, close or restart the owner's own Agentrix.
 
 ## What it cannot prove
 A stub says nothing about the real service accepting a request, or about real long sessions. Say so in the report, and have those checked on a real account.

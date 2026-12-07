@@ -122,13 +122,38 @@ function defaultDbPath(cwd = process.cwd()) {
   return path.join(gitDir, 'agentrix', 'memory.db');
 }
 
+function stepError(step, error) {
+  if (error?.collabMetricsStep) return error;
+  const detail = error?.message || String(error);
+  const wrapped = new Error(`[collab-metrics] step ${step} failed: ${detail}`, { cause: error });
+  wrapped.collabMetricsStep = step;
+  if (error?.code !== undefined) wrapped.code = error.code;
+  if (error?.errcode !== undefined) wrapped.errcode = error.errcode;
+  return wrapped;
+}
+
+function runStep(step, fn) {
+  try {
+    return fn();
+  } catch (error) {
+    throw stepError(step, error);
+  }
+}
+
 function openReadOnlyDb(dbPath) {
   if (!dbPath || !fs.existsSync(dbPath)) {
-    throw new Error(`Memory database not found: ${dbPath}`);
+    throw stepError('open_db', new Error(`Memory database not found: ${dbPath}`));
   }
-  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
-  db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;');
-  return Object.assign(db, { available: true, dbPath, readOnly: true });
+  let db;
+  try {
+    db = runStep('open_db', () => new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 }));
+    // Keep SQLite temp B-trees and sorts in memory so read-only sandboxes never fail creating disk temp files.
+    runStep('configure_db', () => db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;'));
+    return Object.assign(db, { available: true, dbPath, readOnly: true });
+  } catch (error) {
+    try { db?.close(); } catch {}
+    throw error;
+  }
 }
 
 function hasTable(db, name) {
@@ -2250,9 +2275,69 @@ function computeExtractionIntegrity(db, fromMs, toMs, lowSampleThreshold) {
 
 function computeExtractionQuality(db, fromMs, toMs, windowRuns, lowSampleThreshold) {
   return {
-    post_switch_repeat_owner_ask: computePostSwitchRepeatOwnerAsk(db, fromMs, toMs, lowSampleThreshold),
-    owner_requirement_violation_rate: computeOwnerRequirementViolationRate(db, fromMs, toMs, windowRuns, lowSampleThreshold),
-    extraction_integrity: computeExtractionIntegrity(db, fromMs, toMs, lowSampleThreshold),
+    post_switch_repeat_owner_ask: runStep('extraction.post_switch_repeat_owner_ask', () => computePostSwitchRepeatOwnerAsk(db, fromMs, toMs, lowSampleThreshold)),
+    owner_requirement_violation_rate: runStep('extraction.owner_requirement_violation_rate', () => computeOwnerRequirementViolationRate(db, fromMs, toMs, windowRuns, lowSampleThreshold)),
+    extraction_integrity: runStep('extraction.integrity', () => computeExtractionIntegrity(db, fromMs, toMs, lowSampleThreshold)),
+  };
+}
+
+function computeRoleResultReads(db, fromMs, toMs, lowSampleThreshold) {
+  if (!hasTable(db, 'run_facts')) {
+    return {
+      available: false,
+      note: 'run_facts table does not exist yet.',
+      total_reads: 0, found_count: 0, not_found_count: 0, not_found_rate: null,
+      empty_count: 0, found_empty_count: 0, empty_or_not_found_count: 0,
+      empty_rate: null, found_empty_rate: null, empty_or_not_found_rate: null,
+      non_empty_count: 0, distinct_runs: 0, by_source: {}, low_sample: true,
+    };
+  }
+  const rows = db.prepare(`
+    SELECT run_id, occurred_at, fact_json FROM run_facts
+    WHERE type = 'role-result-read' AND occurred_at BETWEEN ? AND ?
+    ORDER BY occurred_at ASC, rowid ASC
+  `).all(fromMs, toMs);
+  let foundCount = 0;
+  let notFoundCount = 0;
+  let emptyCount = 0;
+  let foundEmptyCount = 0;
+  let emptyOrNotFoundCount = 0;
+  let nonEmptyCount = 0;
+  const runIds = new Set();
+  const bySource = {};
+  for (const row of rows) {
+    const fact = parseJson(row.fact_json, null);
+    if (!fact || typeof fact !== 'object') continue;
+    runIds.add(row.run_id);
+    const found = fact.found === true;
+    const empty = fact.empty === true;
+    const source = typeof fact.source === 'string' && fact.source.trim() ? fact.source.trim() : 'unknown';
+    bySource[source] = (bySource[source] || 0) + 1;
+    if (found) foundCount++;
+    else notFoundCount++;
+    if (empty) emptyCount++;
+    if (found && empty) foundEmptyCount++;
+    if (!found || empty) emptyOrNotFoundCount++;
+    if (found && !empty) nonEmptyCount++;
+  }
+  const total = foundCount + notFoundCount;
+  return {
+    available: true,
+    note: null,
+    total_reads: total,
+    found_count: foundCount,
+    not_found_count: notFoundCount,
+    not_found_rate: roundRate(notFoundCount, total),
+    empty_count: emptyCount,
+    found_empty_count: foundEmptyCount,
+    empty_or_not_found_count: emptyOrNotFoundCount,
+    empty_rate: roundRate(emptyCount, total),
+    found_empty_rate: roundRate(foundEmptyCount, foundCount),
+    empty_or_not_found_rate: roundRate(emptyOrNotFoundCount, total),
+    non_empty_count: nonEmptyCount,
+    distinct_runs: runIds.size,
+    by_source: bySource,
+    low_sample: total < lowSampleThreshold,
   };
 }
 
@@ -2432,6 +2517,11 @@ function collectDataGaps(db, windowRuns, extras = {}) {
   if (extras.extractionQuality?.extraction_integrity && !extras.extractionQuality.extraction_integrity.available) {
     gaps.push('extraction_tables_absent: memory_extractions and consolidation_runs do not exist yet');
   }
+  if (extras.roleResultReads && !extras.roleResultReads.available) {
+    gaps.push('role_result_reads_table_absent: run_facts table does not exist yet');
+  } else if (windowRuns.length > 0 && extras.roleResultReads?.total_reads === 0) {
+    gaps.push('role_result_reads_empty: no role-result-read facts recorded in this window');
+  }
   gaps.push('unverified_mixes_exclusions: finish_role.verification.unverified mixes rule-excluded checks (GUI/CI) with leftovers for other roles');
   gaps.push('checks_missing_phase_flag: checks lacks pre-fix/negative-control vs post-fix flag, so TDD pre-fix failures appear as failed checks');
   gaps.push('ci_github_missing_metadata: checks(source=ci_github) has NULL ci_job_name and no workflow-event/release-tag field');
@@ -2460,24 +2550,25 @@ function computeMetrics(db, { fromMs, toMs, lowSampleThreshold = DEFAULT_LOW_SAM
   const pathChecker = makePathChecker(resolvedRoot);
   const label = folderLabel ?? (resolvedRoot ? path.basename(resolvedRoot) : 'project');
 
-  const allRuns = loadRuns(db, fromMs, toMs);
+  const allRuns = runStep('load_runs', () => loadRuns(db, fromMs, toMs));
   const windowRuns = allRuns.filter(r => r.anchor >= fromMs && r.anchor <= toMs);
-  const { matches: reworkMatches, triggeredBy } = detectReworkDispatches(allRuns, fromMs, toMs);
-  const { waitingBySeat, waitingByModel, noise } = computeNoise(db, fromMs, toMs);
-  const invCtx = loadInvalidityContext(db, toMs);
+  const { matches: reworkMatches, triggeredBy } = runStep('detect_rework', () => detectReworkDispatches(allRuns, fromMs, toMs));
+  const { waitingBySeat, waitingByModel, noise } = runStep('compute_noise', () => computeNoise(db, fromMs, toMs));
+  const invCtx = runStep('load_invalidity_context', () => loadInvalidityContext(db, toMs));
 
   const overall = summarizeGroup(
     windowRuns, reworkMatches, triggeredBy, noise.waiting_without_active_run.in_window, lowSampleThreshold,
   );
   const by_seat = groupByKey(windowRuns, r => r.seat, reworkMatches, triggeredBy, waitingBySeat, lowSampleThreshold);
   const by_model = groupByKey(windowRuns, r => r.model, reworkMatches, triggeredBy, waitingByModel, lowSampleThreshold);
-  const ci_releases = computeCiReleaseCycles(db, fromMs, toMs, lowSampleThreshold);
-  const handoff_quality = computeHandoffQuality(db, toMs, invCtx, pathChecker, lowSampleThreshold, label);
-  const brief_quality = computeBriefQuality(db, fromMs, toMs, invCtx, pathChecker, lowSampleThreshold);
-  const search_quality = computeSearchQuality(db, fromMs, toMs, invCtx, pathChecker, lowSampleThreshold);
-  const repeat_rework = computeRepeatRework(db, allRuns, windowRuns, reworkMatches, lowSampleThreshold);
-  const consolidation_health = computeConsolidationHealth(db);
-  const extraction_quality = computeExtractionQuality(db, fromMs, toMs, windowRuns, lowSampleThreshold);
+  const ci_releases = runStep('compute_ci_releases', () => computeCiReleaseCycles(db, fromMs, toMs, lowSampleThreshold));
+  const handoff_quality = runStep('compute_handoff_quality', () => computeHandoffQuality(db, toMs, invCtx, pathChecker, lowSampleThreshold, label));
+  const brief_quality = runStep('compute_brief_quality', () => computeBriefQuality(db, fromMs, toMs, invCtx, pathChecker, lowSampleThreshold));
+  const search_quality = runStep('compute_search_quality', () => computeSearchQuality(db, fromMs, toMs, invCtx, pathChecker, lowSampleThreshold));
+  const repeat_rework = runStep('compute_repeat_rework', () => computeRepeatRework(db, allRuns, windowRuns, reworkMatches, lowSampleThreshold));
+  const consolidation_health = runStep('compute_consolidation_health', () => computeConsolidationHealth(db));
+  const extraction_quality = runStep('compute_extraction_quality', () => computeExtractionQuality(db, fromMs, toMs, windowRuns, lowSampleThreshold));
+  const role_result_reads = runStep('compute_role_result_reads', () => computeRoleResultReads(db, fromMs, toMs, lowSampleThreshold));
 
   const allReworkExamples = windowRuns
     .filter(r => reworkMatches.has(r.id))
@@ -2518,13 +2609,15 @@ function computeMetrics(db, { fromMs, toMs, lowSampleThreshold = DEFAULT_LOW_SAM
     repeat_rework,
     consolidation_health,
     extraction_quality,
+    role_result_reads,
     rework_examples,
-    data_gaps: collectDataGaps(db, windowRuns, {
+    data_gaps: runStep('collect_data_gaps', () => collectDataGaps(db, windowRuns, {
       pathCheckerEnabled: pathChecker.enabled,
       repeatRework: repeat_rework,
       consolidationHealth: consolidation_health,
       extractionQuality: extraction_quality,
-    }),
+      roleResultReads: role_result_reads,
+    })),
   };
 }
 
@@ -2675,6 +2768,24 @@ function formatMemoryQualityTables(report) {
     else lines.push(`- digests=${ch.digests_active}/${ch.digests_total}, active_annotations=${ch.annotations_active_total}, lag_rows=${ch.lag_rows}`);
   }
   lines.push(...formatExtractionQualityLines(report.extraction_quality));
+  const rrr = report.role_result_reads;
+  if (rrr) {
+    lines.push('', '### Role Result Reads');
+    if (!rrr.available) {
+      lines.push(`- unavailable: ${rrr.note}`);
+    } else {
+      const sources = Object.entries(rrr.by_source).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([k, v]) => `${k}=${v}`).join(', ');
+      lines.push(
+        `- Calls: total=${rrr.total_reads}${rrr.low_sample ? '*' : ''} (runs=${rrr.distinct_runs}),`
+          + ` non_empty=${rrr.non_empty_count}, found_empty=${rrr.found_empty_count}, not_found=${rrr.not_found_count},`
+          + ` empty_or_not_found=${rrr.empty_or_not_found_count} (${fmtPct(rrr.empty_or_not_found_rate, rrr.total_reads, rrr.low_sample)}),`
+          + ` empty_rate=${fmtPct(rrr.empty_rate, rrr.total_reads, rrr.low_sample)},`
+          + ` not_found_rate=${fmtPct(rrr.not_found_rate, rrr.total_reads, rrr.low_sample)}`,
+      );
+      if (sources) lines.push(`- By source: ${sources}`);
+    }
+  }
   return lines;
 }
 
@@ -2763,7 +2874,7 @@ function parseArgs(argv, nowMs = Date.now()) {
 }
 
 function main(argv = process.argv.slice(2)) {
-  const opts = parseArgs(argv);
+  const opts = runStep('parse_args', () => parseArgs(argv));
   if (opts.help) {
     process.stdout.write(
       'Usage: node scripts/collab-metrics.cjs --from <ms|ISO> --to <ms|ISO>'
@@ -2772,26 +2883,31 @@ function main(argv = process.argv.slice(2)) {
     );
     return 0;
   }
-  const db = openReadOnlyDb(opts.dbPath || defaultDbPath());
+  const dbPath = opts.dbPath || runStep('resolve_db_path', () => defaultDbPath());
+  const db = openReadOnlyDb(dbPath);
   try {
     if (opts.sampleExtractions) {
-      const sample = sampleExtractions(db, {
+      const sample = runStep('sample_extractions', () => sampleExtractions(db, {
         count: opts.sampleExtractions,
         fromMs: opts.fromMs ?? null,
         toMs: opts.toMs ?? null,
-      });
+      }));
       const json = JSON.stringify(sample, null, 2);
-      if (opts.jsonOut) fs.writeFileSync(opts.jsonOut, json + '\n', 'utf8');
-      process.stdout.write((opts.format === 'json' ? json : formatSampleExtractionsMarkdown(sample)) + '\n');
+      runStep('write_output', () => {
+        if (opts.jsonOut) fs.writeFileSync(opts.jsonOut, json + '\n', 'utf8');
+        process.stdout.write((opts.format === 'json' ? json : formatSampleExtractionsMarkdown(sample)) + '\n');
+      });
       return 0;
     }
     const repoRoot = opts.repoRoot !== undefined ? opts.repoRoot : (opts.dbPath ? undefined : process.cwd());
     const report = computeMetrics(db, { ...opts, repoRoot });
     const json = JSON.stringify(report, null, 2);
-    if (opts.jsonOut) fs.writeFileSync(opts.jsonOut, json + '\n', 'utf8');
-    if (opts.format === 'json') process.stdout.write(json + '\n');
-    else if (opts.format === 'table') process.stdout.write(formatTable(report) + '\n');
-    else process.stdout.write(formatTable(report) + '\n\n' + json + '\n');
+    runStep('write_output', () => {
+      if (opts.jsonOut) fs.writeFileSync(opts.jsonOut, json + '\n', 'utf8');
+      if (opts.format === 'json') process.stdout.write(json + '\n');
+      else if (opts.format === 'table') process.stdout.write(formatTable(report) + '\n');
+      else process.stdout.write(formatTable(report) + '\n\n' + json + '\n');
+    });
     return 0;
   } finally {
     db.close();
@@ -2821,6 +2937,7 @@ module.exports = {
   computeOwnerRequirementViolationRate,
   computePostSwitchRepeatOwnerAsk,
   computeRepeatRework,
+  computeRoleResultReads,
   computeSearchQuality,
   defaultDbPath,
   detectReworkDispatches,

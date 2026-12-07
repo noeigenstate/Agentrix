@@ -18,37 +18,40 @@ const spaced = (list, label) => {
   return off;
 };
 
+// The scale's names (src/shared/styles/typography.css): body 14, interface 13, meta 12; regular 400, strong 600.
+const SIZE = size => `calc(var(--fs-${size}) * var(--reading-text))`, REGULAR = 'var(--fw-regular)', STRONG = 'var(--fw-strong)';
+
 test('every text size of the cards is 14, 13 or 12 and every weight 400 or 600', () => {
   const sizes = [], weights = [];
   for (const { selector, property: name, value } of card) {
     if (name === 'font-size') sizes.push([selector, value]);
     if (name === 'font' && value !== 'inherit') {
-      const [, weight, size] = /^(\d+) calc\((\d+(?:\.\d+)?)px/.exec(value) ?? [];
-      sizes.push([selector, `calc(${size}px`]);
+      const [, weight, size] = /^(var\(--fw-[a-z]+\)) (calc\(var\(--fs-[a-z]+\) \* var\(--reading-text\)\))/.exec(value) ?? [];
+      sizes.push([selector, size]);
       weights.push([selector, weight]);
     }
     if (name === 'font-weight') weights.push([selector, value]);
   }
   for (const [selector, value] of sizes) {
     if (value === 'inherit') continue;
-    assert.match(value, /^calc\((14|13|12)px \* var\(--reading-text\)\)$|^calc\((14|13|12)px$/, `${selector}: ${value}`);
+    assert.match(value, /^calc\(var\(--fs-(body|ui|meta)\) \* var\(--reading-text\)\)$/, `${selector}: ${value}`);
   }
-  for (const [selector, value] of weights) assert.ok(['400', '600'].includes(value), `${selector}: weight ${value}`);
+  for (const [selector, value] of weights) assert.ok([REGULAR, STRONG].includes(value), `${selector}: weight ${value}`);
 });
 
 test('one title level per card: 14px at 600; the body is 13px; details, hints and head actions are 12px', () => {
   for (const selector of ['.reading-choice-head strong', '.reading-question-title']) {
-    assert.equal(last(card, selector, 'font-size'), 'calc(14px * var(--reading-text))', selector);
-    assert.equal(last(card, selector, 'font-weight'), '600', selector);
+    assert.equal(last(card, selector, 'font-size'), SIZE('body'), selector);
+    assert.equal(last(card, selector, 'font-weight'), STRONG, selector);
   }
-  assert.equal(last(card, '.reading-choice', 'font-size'), 'calc(13px * var(--reading-text))', 'the card speaks in the body size');
-  assert.equal(last(card, '.reading-choice-label b', 'font-weight'), '400', 'option titles are told by fill and number, not weight');
+  assert.equal(last(card, '.reading-choice', 'font-size'), SIZE('ui'), 'the card speaks in the body size');
+  assert.equal(last(card, '.reading-choice-label b', 'font-weight'), REGULAR, 'option titles are told by fill and number, not weight');
   assert.equal(last(card, '.reading-question-review dd', 'font-weight'), undefined, 'review answers keep the body weight');
   assert.equal(last(card, '.reading-question-warning', 'font-weight'), undefined, 'the warning keeps the body weight beside its icon');
   for (const selector of ['.reading-choice-label small', '.reading-choice-hint', '.reading-question-review dt', '.reading-question-tab', '.reading-choice-head button', '.reading-question-head .text-button', '.reading-choice-option kbd'])
-    assert.equal(last(card, selector, 'font-size'), 'calc(12px * var(--reading-text))', selector);
-  assert.match(last(card, '.reading-choice-context', 'font'), /^400 calc\(12px /);
-  for (const selector of ['.reading-choice-number', '.reading-question-mark']) assert.match(last(card, selector, 'font'), /^600 calc\(12px /, selector);
+    assert.equal(last(card, selector, 'font-size'), SIZE('meta'), selector);
+  assert.ok(last(card, '.reading-choice-context', 'font').startsWith(`${REGULAR} ${SIZE('meta')}`));
+  for (const selector of ['.reading-choice-number', '.reading-question-mark']) assert.ok(last(card, selector, 'font').startsWith(`${STRONG} ${SIZE('meta')}`), selector);
 });
 
 test('the reading composer textarea is one 32px line: 4px padding around a 24px line, never shorter', () => {
@@ -66,8 +69,8 @@ test('the file cards and the pictures beside them keep their spacing on the scal
     ...spaced(flow.filter(item => /file-cards/.test(item.selector)), 'reading-flow.css'),
     ...spaced(css.filter(item => /^\.reading-(generated|generating|composer|commands?(?!-run)|attachments)/.test(item.selector)), 'reading.css'),
   ], []);
-  assert.match(last(files, '.file-card-name', 'font'), /^600 calc\(12px /);
-  assert.match(last(files, '.file-card-empty', 'font-size'), /calc\(12px /);
+  assert.ok(last(files, '.file-card-name', 'font').startsWith(`${STRONG} ${SIZE('meta')}`));
+  assert.equal(last(files, '.file-card-empty', 'font-size'), SIZE('meta'));
 });
 
 // The tokens of a theme, by block: the dark base on :root, the light overrides under :root[data-theme="light"]; a var() resolves through the same set.

@@ -1,11 +1,24 @@
 /* The one token set of the app, named by role. New UI uses these and nothing else; a grey is never picked from a scale.
    Surfaces: app (canvas), titlebar, sidebar, aside (the activity pane), card, input, menu (dropdowns, popovers, toasts), hover, selected. Lines: border (cards, controls), border-hover,
    divider (between regions, hairlines). Text: 1 primary, 2 secondary, 3 tertiary, disabled. Buttons: the primary button, its text and the one ring for keyboard focus.
-   Colour is for meaning only, on icons and indicators and never on a pill or a card: running, success, needs approval, failed and usage, and the Claude Code and Codex marks. Everything else is grey; there is no accent.
-   Radii: 0 for layout regions, 16 project cards, menus and dialogs, 12 the message containers (your bubble, tool groups, code and error wells, file cards), the composer box and dropdown triggers, 8 buttons, pickers, rows and small wells, the pill only for tags. */
+   Colour is for meaning: running, success, needs approval, failed and usage on icons, status dots and the soft tags (.soft-tag: the colour over a 14% tint of itself), and the
+   Claude Code and Codex marks.
+   One blue accent (--accent-fill, --accent-text) marks mentions, links and the send button. Everything else is grey.
+   Direction B (soft and layered): the workbench's sidebar and conversation are two raised panels (--radius-panel, --lift, --lift-edge) on the canvas, and the wells inside them are --soft.
+   The scale, one set for every view (type is in typography.css):
+     radius  --radius-control 10 (buttons, tabs, rows, quotes, thumbnails) · --radius-panel 16 (panels, cards, bubbles, the composer, menus, dialogs) · --radius-pill (tags, avatars)
+     space   --space-1 4 · --space-2 8 · --space-3 12 · --space-4 16 · --space-6 24 · --space-8 32
+     height  --h-tag 22 · --h-control 32 (buttons, tabs, icon buttons) · --h-input 48 (the composer box)
+     avatar  --avatar 32, its gap to the text beside it --avatar-gap 16 */
 :root {
+  --radius-control: 10px; --radius-panel: 16px; --radius-pill: 999px;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-6: 24px; --space-8: 32px;
+  --h-tag: 22px; --h-control: 32px; --h-input: 48px; --avatar: 32px; --avatar-gap: 16px;
+  /* A soft tag's fill: its tone mixed into nothing at this share. */
+  --tag-mix: 14%;
   color-scheme: dark;
-  --bg-app: #181818; --bg-titlebar: #1c1c1c; --bg-sidebar: #232323; --bg-aside: var(--bg-sidebar); --bg-aside-well: var(--bg-input); --bg-card: #262626; --bg-input: #2d2d2d; --bg-control: var(--bg-input); --bg-menu: #303030;
+  --bg-app: #181818; --bg-titlebar: var(--bg-app); --bg-sidebar: #232323; --bg-aside: var(--bg-sidebar); --bg-aside-well: var(--bg-input); --bg-card: #262626; --bg-input: #2d2d2d;
+  --bg-control: var(--bg-input); --bg-menu: #303030;
   --bg-hover: #343434; --bg-selected: #383838;
   --border: #424242; --border-hover: #595959; --divider: #333333;
   --text-1: #f2f2f2; --text-2: #b5b5b5; --text-3: #999999; --text-disabled: #777777;
@@ -16,6 +29,10 @@
   --agent-claude: #d97757; --agent-claude-text: var(--agent-claude); --agent-codex: #34d5a5; --brand-coral: #ef7681;
   /* The short bar at the left of a selected list row. */
   --select-bar: #b5b5b5;
+  /* The one blue: a fill under white (the send button, 4.1:1 on the card) and its text tone (mentions, links, 展开). */
+  --accent-fill: #5686c4; --accent-text: #8fb4dc;
+  /* A raised panel's shadow and edge (in dark the shadow alone does not part a panel from the canvas, so a hairline does), and the soft well inside a panel. */
+  --lift: 0 1px 2px rgb(0 0 0 / .3), 0 4px 12px rgb(0 0 0 / .2); --lift-edge: var(--divider); --soft: #2a2a2a;
 }
 
 /* The workbench (the project grid and a project in focus) is staged darker, on the layout that holds it so the title bar, the decision page, Settings and dialogs keep the set above:
@@ -35,7 +52,7 @@
    Every token keeps its role. Colour is still only on icons and indicators; the five semantic colours are the dark theme's hues, darkened to 4.5:1 or more on every surface. */
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-app: #f8f9fb; --bg-titlebar: #f7f7f8; --bg-sidebar: #f7f8fa; --bg-card: #ffffff; --bg-input: #fafafb; --bg-control: #ffffff; --bg-menu: #ffffff;
+  --bg-app: #f8f9fb; --bg-titlebar: var(--bg-app); --bg-sidebar: #f7f8fa; --bg-card: #ffffff; --bg-input: #fafafb; --bg-control: #ffffff; --bg-menu: #ffffff;
   --bg-hover: #f3f5f7; --bg-selected: #e9ebef; --border: #e4e7eb; --border-hover: #a8b7c9; --divider: #ecedf0;
   --text-1: #24272d; --text-2: #5a626e; --text-3: #69717d; --text-disabled: #9aa1ab;
   --button-primary: #24272d; --button-primary-text: #ffffff; --focus-ring: #3c4043;
@@ -45,6 +62,8 @@
   --agent-codex: #0d8f6a; --select-bar: #4a4f57; --brand-coral: #cc3f52;
   /* Claude's orange as text (a reading view's list numerals): #b04e2a is 5.3:1 on white and 5.0:1 on the canvas, where #d97757 is 3.1:1; dots and rings are marks and keep it. In dark, #d97757 is 4.8:1 or more. */
   --agent-claude-text: #b04e2a;
+  /* The blue as text is #3f6aa3 (5.6:1 on white); the panel shadow is barely there (4%) and white panels need no edge on the canvas. */
+  --accent-text: #3f6aa3; --lift: 0 1px 2px rgb(20 30 50 / .04), 0 4px 12px rgb(20 30 50 / .04); --lift-edge: transparent; --soft: #f5f6f8;
   /* --bg-aside and --bg-aside-well follow --bg-sidebar and --bg-input outside the workbench, as in the dark theme; --agent-claude stays #d97757 (the brand colour). */
   /* File and folder icon tones (file-icons.css): content colour, 3:1 or more on the sidebar and on a selected row. */
   --fi-slate: #6b7f9e; --fi-blue: #427ed3; --fi-green: #258f59; --fi-yellow: #9e7900;
@@ -64,9 +83,9 @@
   --bg-app: #f8f9fb; --bg-sidebar: #f7f8fa; --bg-aside: #fafafb; --bg-aside-well: #f3f4f6; --bg-card: #ffffff; --bg-input: #fafafb; --bg-control: #ffffff; --bg-hover: #f3f5f7; --bg-selected: #e9ebef; --divider: #ecedf0;
 }
 
-/* --bg-app is the canvas, and a surface that carries content is a white panel on it: inside a focused project (the reading view, terminal area, editor, previews, code) and inside a decision card
-   (its evidence well), --bg-app is the card colour, so those keep their white. */
-:root[data-theme="light"] :is(.focus-mode .project-panel, .home-layer .decision-card) { --bg-app: var(--bg-card); }
+/* --bg-app is the canvas, and a surface that carries content is a white panel on it: inside a decision card (its evidence well) --bg-app is the card colour,
+   so it keeps its white. A focused project's panel does the same in both themes (workbench.css). */
+:root[data-theme="light"] .home-layer .decision-card { --bg-app: var(--bg-card); }
 
 /* The grid card under the pointer lifts with the one soft shadow of the light theme. Not while dragged, during the focus motion, or in focus mode; the completion glow is an inset shadow on a child and sits inside it. */
 :root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel:hover:not(.focus-motion-panel, .drag-source) { box-shadow: 0 4px 12px rgb(0 0 0 / .05); }

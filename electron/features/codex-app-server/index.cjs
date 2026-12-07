@@ -291,10 +291,15 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           effective, observed: { model: null, effort: null, fast: null }, reason: downgraded ? 'fast_unsupported' : null,
         });
       }
+      // Read-only dispatched roles must not edit files, but still need network access for external checks.
+      // thread/start's SandboxMode only takes "read-only" (networkAccess: false), so each turn passes the v2 SandboxPolicy.
+      const turnSandboxPolicy = () => spec.owner === 'dispatch' && spec.readOnly ? { type: 'readOnly', networkAccess: true } : null;
       async function sendTurn(params) {
         const requested = tierOfFast(spec.fast);
+        const sandboxPolicy = turnSandboxPolicy();
         const { result, serviceTier } = await requestWithServiceTier(value => rpc.request('turn/start', value), {
           ...params, model: spec.model ?? null, effort: spec.effort ?? null, serviceTier: requested,
+          ...(sandboxPolicy && { sandboxPolicy }),
         });
         if (serviceTier !== requested && tierOfFast(spec.fast) === requested) {
           threadResponse = { ...threadResponse, serviceTier };

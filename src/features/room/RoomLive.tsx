@@ -6,7 +6,7 @@
 // role's own message, and one quiet line when a role woke an idle colleague to ask it. A small card shows only the newest item in progress
 // (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
-import { Robot } from '@phosphor-icons/react';
+import { Bell, Robot } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { RoomAgentSpeaker } from '../../shared/room-types';
 import type { Phase } from '../../shared/types';
@@ -145,18 +145,21 @@ function RunEntry({ item, projectId, onError }: { item: RunItem } & Omit<Props, 
       {dispatch && <RunLine item={item} dispatch={dispatch} projectId={projectId} />}
       {item.question && <Question item={item} name={name} projectId={projectId} onError={onError} />}
     </TimelineStep>
-      : <TimelineStep {...step} status={head} state={dispatch?.state === 'failed' ? 'failed' : null}>
+      : <TimelineStep {...step} status={head} state={dispatch?.state === 'failed' ? 'failed' : null} look={item.handback ? 'report' : undefined}>
         {item.handback ? <RoomReport item={item} name={name} words={withoutLeadMark(item.handback.block.summary, lead)} projectId={projectId} onError={onError} />
           : <>{words && <p className="room-run-said">{t(words)}</p>}<Facts item={item} /></>}
       </TimelineStep>}
   </>;
 }
 
-// A role woke an idle colleague to ask it something: one quiet line of who asked whom, its 查看 opening the asked role's run, where the talk is.
+// A role woke an idle colleague to ask it something: one quiet line of who asked whom, its small bell in the avatars' column, its 查看 opening the
+// asked role's run, where the talk is.
 function WakeNote({ item, projectId }: { item: WakeItem; projectId: string }) {
   const team = useTeam(projectId), names = { from: nameOf(team, item.from.seatId, item.from), to: nameOf(team, item.to.seatId, item.to) };
-  return <p className="reading-status reading-routing-notice room-wake" role="note">{t('{from}叫醒了{to}来回答问题', names)}
-    {item.to.runId && <> <button type="button" className="text-button" onClick={openMember(projectId, { seat: item.to.seatId, runId: item.to.runId })}>{t('查看')}</button></>}</p>;
+  return <div className="room-wake-row"><span className="room-wake-mark" aria-hidden="true"><Bell size={14} /></span>
+    <p className="room-wake" role="note">{t('{from}叫醒了{to}来回答问题', names)}
+      {item.to.runId && <> <button type="button" className="room-wake-open" onClick={openMember(projectId, { seat: item.to.seatId, runId: item.to.runId })}>{t('查看')}</button></>}</p>
+  </div>;
 }
 
 // Main's receipts by seat as the bubbles say them, each role by the team's name.

@@ -96,8 +96,10 @@ test('a message main marked shows its @主人 paragraph set apart with the @ mar
     assert.equal((plain.match(/class="reading-markdown"/g) || []).length, 1);
   }
   // The warning colour of the other waiting states, from the theme tokens, so both themes draw it.
-  assertRule(readCss('src/features/reading/owner-ask.css'), '.reading-owner-ask', { 'border-radius': '8px', background: 'rgb(from var(--warning) r g b / .1)', 'box-shadow': 'inset 3px 0 0 var(--warning)' });
-  assertRule(readCss('src/features/reading/room-mentions.css'), '.reading-room-mark', { color: 'var(--running)', 'font-weight': '500' }, 'the owner’s @ of members keeps its look');
+  assertRule(readCss('src/features/reading/owner-ask.css'), '.reading-owner-ask', {
+    'border-radius': 'var(--radius-control)', background: 'rgb(from var(--warning) r g b / .1)', 'box-shadow': 'inset 3px 0 0 var(--warning)' });
+  assertRule(readCss('src/features/reading/room-mentions.css'), '.reading-room-mark', { color: 'var(--accent-text)', 'font-weight': 'var(--fw-regular)' },
+    'the owner’s @ of members is the one blue of mentions');
 });
 
 test('the terminal conversation, the native session and the room all carry main’s mark to the paragraph', () => {

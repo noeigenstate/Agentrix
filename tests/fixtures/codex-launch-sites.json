@@ -672,8 +672,8 @@
     "id": "electron/features/terminal/ipc.cjs:6f6cb011c8493d7a7e324bee"
   },
   {
-    "text": "s.terminal.write(`\\x1b[200~${text}\\x1b[201~\\r`)",
-    "id": "electron/features/terminal-events/role-notices.cjs:6ddb97ec7db675718ec81340"
+    "text": "s.terminal.write(data)",
+    "id": "electron/features/terminal-events/role-notices.cjs:9efc2e3192464134595fa3ad"
   },
   {
     "text": "adapter.terminal.launch(event.args === undefined && !event.command ? [] : event.args, routingOwned)",

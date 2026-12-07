@@ -9,8 +9,8 @@ export type StuckReason = 'silent' | 'not_ending' | 'start_failed';
 export type MemberStuck = { since: number; reason: StuckReason; runId: string };
 export type OfflineReason = 'no_model' | 'not_installed' | 'cli_too_old' | 'not_logged_in' | 'model_unavailable' | 'quota_exhausted'
   | 'launch_cooldown' | 'no_lead' | 'ssh';
-// resetsAt: when a used-up allowance comes back.
-export type MemberPresence = { state: 'online' | 'offline'; reason?: OfflineReason; resetsAt?: number };
+// resetsAt: when a used-up allowance comes back; usingCredits: included quota is exhausted and pay-as-you-go credits cover requests.
+export type MemberPresence = { state: 'online' | 'offline'; reason?: OfflineReason; resetsAt?: number; usingCredits?: boolean };
 export type MemberMark = 'awaiting' | 'stuck' | 'working' | 'offline' | 'online';
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 

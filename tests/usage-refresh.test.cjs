@@ -35,7 +35,7 @@ function runtime(overrides = {}) {
     UsageMeter, promptText, sessions, process, path, Date, setTimeout, clearTimeout, setInterval, clearInterval, callsOf: () => null, dispatchedOnly: () => null,
     fs: watcherFs().fs, quitting: false, scheduleState() {},
     store: { projects: [{ id: 'local', kind: 'local' }, { id: 'remote', kind: 'ssh' }], settings: {}, expectCompletion: () => assert.fail('background usage must not rearm completion'), setRestore() {} },
-    claudeAccountFiles: () => [path.join(os.tmpdir(), 'usage-cache', '.claude.json'), path.join(os.tmpdir(), 'usage-cache', '.codepulse', 'claude-quota.json')],
+    claudeAccountFiles: () => [path.join(os.tmpdir(), 'usage-cache', '.claude.json')],
     claudeAccount: async () => account(), agentSettings: previous => previous,
     ClaudeAccountUsage, readClaudeAccount: async () => ({ state: 'skipped', reason: 'fixture' }),
     electronNet: { fetch: () => assert.fail('unexpected Chromium fetch') },
@@ -114,29 +114,32 @@ test('an open Codex rollout pushes new and out-of-order limit records without an
   assert.equal(shown().limitsAt, Date.parse(records[3].timestamp));
 });
 
-test('Claude watches cache/statusline fixtures promptly and retains a slower fallback for missed events', async t => {
+test("Claude watches its own cache promptly and retains a slower fallback for missed events", async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1793176219000 });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-claude-'));
-  const own = path.join(root, '.claude.json'), pulse = path.join(root, 'claude-quota.json');
+  const own = path.join(root, '.claude.json');
   fs.copyFileSync(path.join(fixtures, 'claude.json'), own);
   const s = session('one'); let publishes = 0;
   const watched = watcherFs();
-  const api = runtime({ sessions: new Map([['one', s]]), claudeAccountFiles: () => [own, pulse],
-    fs: watched.fs, claudeAccount: () => claudeAccount(own, pulse), scheduleState: () => ++publishes });
+  const api = runtime({ sessions: new Map([['one', s]]), claudeAccountFiles: () => [own],
+    fs: watched.fs, claudeAccount: () => claudeAccount(own), scheduleState: () => ++publishes });
   t.after(() => { api.close(); fs.rmSync(root, { recursive: true, force: true }); });
   await api.refreshClaudeAccounts();
-  assert.equal(s.usage.snapshot().limitsFrom, 'Claude Code');
-  fs.copyFileSync(path.join(fixtures, 'codepulse.json'), pulse);
+  assert.deepEqual([s.usage.snapshot().limitsFrom, s.usage.snapshot().limits[0].percent], ['Claude Code', 5]);
+  const newer = JSON.parse(fs.readFileSync(own, 'utf8'));
+  newer.cachedUsageUtilization.fetchedAtMs = 1793176218563;
+  newer.cachedUsageUtilization.utilization.five_hour.utilization = 33;
+  fs.writeFileSync(own, JSON.stringify(newer));
   t.mock.timers.tick(2000);
-  assert.equal(api.resources().claudeAccountPending, null, 'idle accounts do not reread the full files every two seconds');
-  watched.watchers[0].callback('rename', path.basename(pulse));
+  assert.equal(api.resources().claudeAccountPending, null, 'idle accounts do not reread the full file every two seconds');
+  watched.watchers[0].callback('rename', path.basename(own));
   t.mock.timers.tick(25);
   await api.resources().claudeAccountPending;
   const shown = api.publicState().projects[0].terminals[0].agentUsage;
-  assert.deepEqual([...shown.limits].map(limit => limit.percent), [33, 22]);
-  assert.equal(shown.limitsFrom, 'CodePulse'); assert.equal(shown.limitsAt, 1793176218563);
+  assert.deepEqual([...shown.limits].map(limit => limit.percent), [33, 15]);
+  assert.equal(shown.limitsFrom, 'Claude Code'); assert.equal(shown.limitsAt, 1793176218563);
   assert.equal(publishes, 2);
-  fs.unlinkSync(pulse); // A transient replacement must not let the older Claude cache win.
+  fs.unlinkSync(own); // A transient replacement must not clear the shown limits.
   t.mock.timers.tick(27975); await api.resources().claudeAccountPending;
   assert.equal(s.usage.snapshot().limitsAt, shown.limitsAt); assert.equal(publishes, 2);
 });
@@ -214,7 +217,7 @@ test('the real Claude poller uses Chromium fetch, publishes sanitized limits wit
   const fakeToken = 'fake-wiring-token-never-publish';
   let requests = 0, publishes = 0, signal, release;
   const api = runtime({ sessions, scheduleState: () => ++publishes,
-    claudeAccount: async (_file, _pulse, direct) => selectClaudeAccount(null, account(1000010, 3), direct),
+    claudeAccount: async (_file, direct) => selectClaudeAccount(account(1000010, 3), direct),
     readClaudeAccount: options => {
       assert.equal(options.routes.length, 1);
       assert.equal(typeof options.fetch, 'function', 'production must inject Chromium fetch before any request is possible');
@@ -261,12 +264,12 @@ test('the real Claude poller uses Chromium fetch, publishes sanitized limits wit
 
 test('a slow pre-query fallback read compares against the current direct observation when it finally publishes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000000 });
-  const s = session('one'), pulse = { ...account(1100000, 2), source: 'CodePulse' };
-  s.usage.account(pulse);
+  const s = session('one'), cache = account(900000, 2);
+  s.usage.account(cache);
   let release, first = true;
   const api = runtime({ sessions: new Map([['one', s]]),
-    claudeAccount: async (_file, _pulse, direct) => {
-      if (!first) return selectClaudeAccount(null, pulse, direct);
+    claudeAccount: async (_file, direct) => {
+      if (!first) return selectClaudeAccount(cache, direct);
       first = false; assert.equal(direct, null);
       return new Promise(resolve => { release = resolve; });
     },
@@ -276,7 +279,7 @@ test('a slow pre-query fallback read compares against the current direct observa
   const pending = api.refreshClaudeAccounts(); await flush();
   t.mock.timers.tick(250); await flush();
   assert.equal(api.claudeAccounts.account.source, 'Claude');
-  release(pulse); await pending;
+  release(cache); await pending;
   assert.deepEqual([s.usage.limitsAt, s.usage.limitsFrom, s.usage.limits[0].percent], [1000250, 'Claude', 24]);
 });
 
@@ -288,16 +291,15 @@ test('shared Claude folder watchers coalesce atomic-replace bursts and release w
   const api = runtime({ sessions, fs: watched.fs, claudeAccount: async () => account(++reads * 1000) });
   t.after(() => api.close());
   await api.refreshClaudeAccounts();
-  assert.equal(watched.watchers.length, 2);
+  assert.equal(watched.watchers.length, 1);
   assert.ok(watched.watchers.every(watcher => watcher.options.persistent === false && watcher.unreffed));
-  const [own, pulse] = watched.watchers;
-  own.callback('rename', '.claude.json'); own.callback('change', Buffer.from('.claude.json'));
-  pulse.callback('rename', 'quota.tmp'); pulse.callback('rename', 'claude-quota.json');
+  const [own] = watched.watchers;
+  own.callback('rename', '.claude.json.tmp'); own.callback('rename', '.claude.json'); own.callback('change', Buffer.from('.claude.json'));
   t.mock.timers.tick(24); await flush(); assert.equal(reads, 1);
   t.mock.timers.tick(1); await flush(); assert.equal(reads, 2);
-  assert.equal(watched.watchers.length, 2, 'cards share the same watchers');
+  assert.equal(watched.watchers.length, 1, 'cards share the same watcher');
   assert.deepEqual(['one', 'two', 'three'].map(id => sessions.get(id).usage.limitsAt), [2000, 2000, 2000]);
-  pulse.callback('rename', 'claude-quota.json'); pulse.callback('change', 'claude-quota.json');
+  own.callback('rename', '.claude.json'); own.callback('change', '.claude.json');
   t.mock.timers.tick(25); await flush(); assert.equal(reads, 3, 'a replacement does not detach the watcher');
   for (const id of ['one', 'two']) { api.stopUsageAccount(sessions.get(id)); sessions.get(id).cliActive = false; }
   assert.ok(watched.watchers.every(watcher => !watcher.closed));
@@ -311,17 +313,20 @@ test('shared Claude folder watchers coalesce atomic-replace bursts and release w
   t.mock.timers.tick(60000); await flush(); assert.equal(reads, 3);
 });
 
-test('a missing CodePulse folder is followed from its parent and watcher errors recover on the fallback', async t => {
+test('a missing Claude config folder is followed from its parent and watcher errors recover on the fallback', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 100000 });
   let exists = false, reads = 0;
-  const watched = watcherFs(folder => !folder.endsWith('.codepulse') || exists);
-  const api = runtime({ fs: watched.fs, claudeAccount: async () => { ++reads; return account(); } });
+  const home = path.join(os.tmpdir(), 'usage-cache', 'claude-home');
+  const watched = watcherFs(folder => folder !== home || exists);
+  const api = runtime({ fs: watched.fs, claudeAccountFiles: () => [path.join(home, '.claude.json')], claudeAccount: async () => { ++reads; return account(); } });
   t.after(() => api.close());
   await api.refreshClaudeAccounts(); assert.equal(watched.watchers.length, 1);
-  exists = true; watched.watchers[0].callback('rename', '.codepulse');
+  assert.equal(watched.watchers[0].folder, path.dirname(home));
+  exists = true; watched.watchers[0].callback('rename', 'claude-home');
   t.mock.timers.tick(25); await flush(); assert.equal(watched.watchers.length, 2);
-  const pulse = watched.watchers[1]; pulse.error(new Error('watch unavailable'));
-  assert.equal(pulse.closed, true);
+  assert.equal(watched.watchers[0].closed, true, 'the parent watcher is released once the folder exists');
+  const folder = watched.watchers[1]; folder.error(new Error('watch unavailable'));
+  assert.equal(folder.closed, true);
   t.mock.timers.tick(29975); await flush();
   assert.equal(reads, 3); assert.equal(watched.watchers.length, 3);
 });

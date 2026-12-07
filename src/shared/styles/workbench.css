@@ -1,0 +1,8 @@
+/* The focused project's frame in direction B (soft and layered): the sidebar (files.css) and the project are two raised panels on the canvas, 8px apart and
+   8px in from the window's sides and bottom, each the card colour with the radius of a panel, the one soft lift and (dark only) a hairline edge. The title
+   bar above is the canvas itself. The project's panel clips what it holds (the conversation, the activity pane, a file view) to its round corners. */
+.focus-mode .workspace-layout { gap: var(--space-2); padding: 0 var(--space-2) var(--space-2); }
+.focus-mode .main-workspace { overflow: hidden; border: 1px solid var(--lift-edge); border-radius: var(--radius-panel); background: var(--bg-card); box-shadow: var(--lift); }
+/* Inside the project's panel the canvas colour is the panel's, in both themes, so every surface that paints it (the conversation, the terminal, the file
+   views, code) sits flush on the white (or dark card) panel. */
+.focus-mode .main-workspace { --bg-app: var(--bg-card); }

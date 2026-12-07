@@ -7,7 +7,7 @@ let options, outcome;
 before(async () => { ({ options, outcome } = await import('../scripts/ui-acceptance.mjs')); });
 
 test('a release can inspect all changed views or a named subset in order', () => {
-  assert.deepEqual(options([]).names, ['mentions', 'directory', 'member-window', 'stuck', 'memory', 'results', 'routing', 'picture-mention', 'receipts', 'native-notice', 'wake', 'narrow-report']);
+  assert.deepEqual(options([]).names, ['mentions', 'directory', 'member-window', 'stuck', 'memory', 'results', 'routing', 'picture-mention', 'receipts', 'native-notice', 'wake', 'narrow-report', 'other-windows']);
   const exe = 'packaged app';
   assert.deepEqual(options(['--executable', exe, 'stuck', 'mentions', 'stuck']), { executable: exe, names: ['stuck', 'mentions'] });
   assert.throws(() => options(['toString']), /未知界面/);

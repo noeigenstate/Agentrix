@@ -1,0 +1,35 @@
+{
+  "format": "agentrix-routing",
+  "version": 1,
+  "conductor": true,
+  "roles": {
+    "orchestrator": { "model": "{codex}", "effort": "low" },
+    "developer": {
+      "enabled": true, "model": "{codex}", "effort": "low",
+      "definition": { "access": "all", "description": "开发：按主人或总指挥交代的一句话小任务改项目文件或回答问题，做完用一句话交回。" }
+    },
+    "backend": {
+      "enabled": true, "model": "{codex}", "effort": "low",
+      "definition": { "access": "all", "description": "后端：按交代的一句话小任务改项目文件，做完用一句话交回。" }
+    },
+    "frontend": {
+      "enabled": true, "model": "{claude}", "effort": "low",
+      "definition": { "access": "scoped", "description": "前端：只改派活时指定的文件；没有指定范围时只读回答。做完用一句话交回。" }
+    },
+    "product": {
+      "enabled": true, "model": "{claude}", "effort": "low",
+      "definition": { "access": "read", "description": "产品：只读回答同事和主人的问题，一句话说完。" }
+    },
+    "reviewer": {
+      "enabled": true, "model": "gpt-0-offline", "effort": "low",
+      "definition": { "access": "read", "description": "审查：故意配了一个不存在的模型，用来检查离线时的显示。" }
+    },
+    "architect": { "enabled": false },
+    "designer": { "enabled": false },
+    "qa": { "enabled": false },
+    "devops": { "enabled": false },
+    "security": { "enabled": false },
+    "researcher": { "enabled": false },
+    "performance": { "enabled": false }
+  }
+}

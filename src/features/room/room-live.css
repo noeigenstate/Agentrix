@@ -8,14 +8,14 @@
 .room-run-said { margin: 0; color: var(--text-1); }
 
 /* A role at work: a dot, "正在处理 任务标题 · 跑检查" and its clock, borderless; a click opens the member window on the run. */
-.room-run-line { align-self: flex-start; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: calc(100% + 8px); min-height: 28px; margin-left: -8px;
-  padding: 0 8px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: calc(13px * var(--reading-text, 1)); color: var(--text-2);
+.room-run-line { align-self: flex-start; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: calc(100% + 8px); min-height: var(--h-control); margin-left: -8px;
+  padding: 0 8px; border: 0; border-radius: var(--radius-control); background: transparent; font: inherit; font-size: calc(var(--fs-ui) * var(--reading-text, 1)); color: var(--text-2);
   text-align: left; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
 .room-run-line:hover { background: var(--bg-hover); color: var(--text-1); }
 .room-run-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--running); }
 .room-run-dot.is-waiting { background: var(--warning); }
 .room-run-what { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.room-run-state { font-weight: 600; color: var(--text-1); }
+.room-run-state { font-weight: var(--fw-strong); color: var(--text-1); }
 .room-run-clock { flex: none; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .room-dot { flex: none; margin: 0 4px; font-style: normal; color: var(--text-3); }
 
@@ -25,26 +25,34 @@
 :is(.room-run-line, .room-who):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 /* A question waits in the role's own words: a tinted rule at its side, never a dialog. */
-.room-question { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-left: 3px solid var(--warning); border-radius: 0 8px 8px 0;
-  background: var(--bg-hover); color: var(--text-1); }
+.room-question { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-left: 3px solid var(--warning);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0; background: var(--soft); color: var(--text-1); }
 .room-question.is-lead { border-left-color: var(--border-hover); }
 .room-question-body { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
-.room-question-wait { font-size: 12px; color: var(--text-3); }
+.room-question-wait { font-size: calc(var(--fs-meta) * var(--reading-text, 1)); color: var(--text-3); }
 
 /* A role's report is laid out in room-report.css; a run that ended with nothing handed back says how long it took in one quiet line. */
-.room-handback-facts { margin: 0; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
-/* The checks: passed in the success text colour, failed (shown only when there are any) in the danger colour, both themes' own values. */
-.room-checks-passed { color: var(--success-text); }
-.room-checks-failed { color: var(--danger); }
+.room-handback-facts { margin: 0; font-size: calc(var(--fs-meta) * var(--reading-text, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
+/* A role woke an idle colleague: its bell in the avatars' column, the line a soft pill on the name's edge in the quiet grey, 查看 a small chip in it. */
+.room-wake-row { display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); align-items: center; min-width: 0; }
+.room-wake-mark { display: grid; place-items: center; color: var(--text-3); }
+.room-wake { justify-self: start; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; min-height: var(--h-control);
+  margin: 0 0 0 max(0px, calc(var(--reading-inset) - var(--step-lead)));
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); border-radius: var(--radius-panel); background: var(--soft);
+  font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text, 1))/var(--lh-ui) var(--font-ui); color: var(--text-2); overflow-wrap: anywhere; }
+.room-wake-open { height: 24px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-pill); background: var(--bg-card);
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text, 1))/24px var(--font-ui); color: var(--accent-text); cursor: pointer; }
+.room-wake-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.room-wake-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 /* A role's words open the message menu (引用 / 复制) from the keyboard as a reply does, with the standard focus ring. */
 .room-question-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .room-said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Main's receipt on the room's copy of the owner's message reads as the sent bubble's: small and neutral, whatever it says (waiting, queued, withdrawn). */
-.room-said > small[role=status] { font-size: calc(11px * var(--reading-text)); color: var(--text-3); }
+.room-said > small[role=status] { font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); }
 /* Markdown in a question stays as compact as a short reply: small headings, tight paragraphs and lists, nothing wider than the card. */
 .room-question-body .reading-markdown :is(p, ul, ol, pre, blockquote, table) { margin: 4px 0; }
-.room-question-body .reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 6px 0 2px; font-size: calc(13.5px * var(--reading-text, 1)); }
+.room-question-body .reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 6px 0 2px; font-size: inherit; font-weight: var(--fw-strong); }
 .room-question-body .reading-markdown li { margin: 1px 0; }
 .room-question-body .reading-markdown pre { max-width: 100%; overflow-x: auto; }
 .room-question-body .reading-markdown > :first-child { margin-top: 0; }

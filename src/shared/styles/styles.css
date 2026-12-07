@@ -21,17 +21,16 @@ input { color: var(--text-1); }
 h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .app-shell { display: flex; flex-direction: column; height: 100%; background: var(--bg-app); }
 .workspace-layout { position: relative; display: flex; flex: 1; min-height: 0; }
-/* One hairline under the title bar, drawn on the page so the bar and its top-right corner keep their exact geometry. */
-.workspace-layout::before { content: ''; position: absolute; z-index: 6; top: 0; left: 0; right: 0; height: 1px; background: var(--divider); pointer-events: none; }
 .main-workspace { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-app); }
 .main-workspace[inert] { visibility: hidden; }
 
-/* The title bar (40px) is one full-width bar in the title bar colour, the same in the decision page and the workbench; only the current
-   tab is filled, the group has no fill and the brand mark is an outline. */
+/* The title bar (40px) is one full-width bar on the canvas itself (--bg-titlebar is the canvas), the same in the decision page and the workbench, with no line under it:
+   the panels below are what stand out. Only the current tab is a raised white chip (the panel's lift); the group has no fill. */
 .titlebar { height: 40px; flex: 0 0 40px; display: flex; align-items: center; justify-content: space-between; overflow: hidden; background: var(--bg-titlebar); user-select: none; -webkit-app-region: drag; }
 /* The logo and title are the app menu's button, filled on hover and while the menu is open. Its 8px margin and padding keep the logo where the bar's
    16px padding put it (86px beside macOS's window buttons), and the nav's margin is 8px less, so neither moves. */
-.titlebar-brand { flex-shrink: 0; display: flex; align-items: center; gap: 9px; height: 28px; margin-left: 8px; padding: 0 8px; border: 0; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: var(--text-1); background: none; }
+.titlebar-brand { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); height: 28px; margin-left: 8px; padding: 0 8px; border: 0; border-radius: var(--radius-control);
+  font-size: var(--fs-ui); font-weight: var(--fw-strong); color: var(--text-1); background: none; }
 .titlebar-brand:is(:hover, [aria-expanded="true"]) { background: var(--bg-hover); }
 .brand-mark { display: grid; grid-template-columns: repeat(2, 6px); gap: 2px; }
 /* The app icon's four squares: three in the nav's grey, the fourth its coral (deepened in light to 4.45:1 on the title bar). */
@@ -45,30 +44,33 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .window-actions .icon-button { width: 42px; height: 100%; border-radius: 0; color: var(--text-1); }
 .window-actions .icon-button:hover { background: var(--bg-hover); }
 .window-actions .window-close:hover { background: #bd3d49; color: var(--text-1); }
-.home-nav { display: flex; align-items: center; gap: 4px; margin-left: 10px; padding: 2px; -webkit-app-region: no-drag; }
-.home-nav button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 0; border-radius: 8px; font: 600 13px var(--font-ui); color: var(--text-2); background: none; }
+.home-nav { display: flex; align-items: center; gap: var(--space-1); margin-left: 8px; padding: 0; -webkit-app-region: no-drag; }
+.home-nav button { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
+  font: var(--fw-regular) var(--fs-ui) var(--font-ui); color: var(--text-2); background: none; }
 .home-nav button:hover { color: var(--text-1); background: var(--bg-hover); }
-.home-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
-.home-nav-count { min-width: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 17px; text-align: center; color: var(--button-primary-text); background: var(--button-primary); }
+.home-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-card); box-shadow: var(--lift); }
+.home-nav-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); font-size: 11px; font-weight: var(--fw-strong); line-height: 17px; text-align: center;
+  color: var(--button-primary-text); background: var(--button-primary); }
 .home-nav :is(button):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* Full screen (Windows and Linux): the title bar slides up out of the way; touching the top edge, tabbing into the bar or an open app menu (drawn on the page body) brings it back over the content.
    Only keyboard focus counts: the focus a click leaves on a button would keep the bar down after the pointer has gone. */
 .app-shell.titlebar-auto .titlebar { position: fixed; top: 0; left: 0; right: 0; z-index: 300; transform: translateY(-100%); }
 .app-shell.titlebar-auto .titlebar-reveal { position: fixed; top: 0; left: 0; right: 0; height: 4px; z-index: 299; }
 .app-shell.titlebar-auto:has(.titlebar-reveal:hover, .titlebar:hover, .titlebar :focus-visible, .titlebar-brand[aria-expanded="true"]) .titlebar { transform: none; }
-/* macOS full screen has no title bar unless the search box is in use, so there is no divider under one either. */
-.app-shell.titlebar-bare .workspace-layout::before { display: none; }
 /* macOS draws its own window buttons at the left of the title bar, so the page's buttons go and the room for them is kept whenever the bar shows (windowed, or full screen while searching). */
 :root[data-platform="darwin"] .window-actions { display: none; }
-/* The window buttons end at x=68 (electron/main.cjs trafficLightPosition); 82 + the nav's 2px padding puts the first button 16px after them, the space between the items (4px gap + 12px padding each side). */
-:root[data-platform="darwin"] .home-nav { margin-left: 82px; }
+/* The window buttons end at x=68 (electron/main.cjs trafficLightPosition); 84 puts the first tab 16px after them, the space between the items (4px gap + 12px padding each side). */
+:root[data-platform="darwin"] .home-nav { margin-left: 84px; }
 :root[data-platform="darwin"] .titlebar-tools { margin-right: 14px; }
 
-/* Buttons: the primary action is the one solid light block, the rest the control fill (white in the light theme) with a border; 32px high, radius 8, 14px text. A toggle that is on takes the primary text colour and the selected fill. */
-.icon-button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); }
+/* Buttons: the primary action is the one solid light block, the rest the control fill (white in the light theme) with a border; a control's height and radius
+   (--h-control, --radius-control), 14px text. A toggle that is on takes the primary text colour and the selected fill. */
+.icon-button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: var(--h-control); height: var(--h-control); padding: 0; border: 0;
+  border-radius: var(--radius-control); background: transparent; color: var(--text-2); }
 .icon-button:hover { color: var(--text-1); background: var(--bg-hover); }
 .icon-button.is-active { color: var(--text-1); background: var(--bg-selected); }
-.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 32px; padding: 0 16px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; color: var(--text-1); background: var(--bg-control); }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: var(--h-control); padding: 0 16px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; color: var(--text-1); background: var(--bg-control); }
 .button:hover:not(:disabled) { background: var(--bg-hover); }
 .button.primary { border-color: var(--button-primary); color: var(--button-primary-text); background: var(--button-primary); }
 /* The primary button's hover steps up to the primary text colour. */
@@ -83,6 +85,11 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .search-input:focus-within { border-color: var(--focus-ring); }
 .search-input input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; font-size: 12px; color: var(--text-1); }
 .search-input input::placeholder { color: var(--text-2); }
+/* A soft tag: a state word in its colour on a 14% tint of that colour (--tag-mix), 22 high and round. The tone is --tone (a grey by default);
+   a tone too light as text on its own tint names a darker --tone-text (success takes --success-text). */
+.soft-tag { --tone: var(--text-2); display: inline-flex; flex: none; align-items: center; gap: var(--space-1); height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--h-tag); white-space: nowrap; color: var(--tone-text, var(--tone));
+  background: color-mix(in srgb, var(--tone) var(--tag-mix), transparent); }
 kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; font: 600 11px var(--font-ui); color: var(--text-3); white-space: nowrap; }
 .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 1.5px; color: var(--text-2); }
 

@@ -1,4 +1,5 @@
 const { canonicalModelId } = require('../cli-adapters/registry.mjs');
+const { hasAvailableCredits } = require('../agents/agent-usage.cjs');
 const { createStateReaders, createCooldownObserver, withMemberPresence } = require('./service-availability.cjs');
 const {
   UNREPORTED_MODEL,
@@ -157,6 +158,25 @@ function checkCatalog(catalog, model) {
   return found ? null : { reason: 'model_unavailable', detail: 'not_in_catalog' };
 }
 
+function findExhaustedWindow(quota, { agent, model, now }) {
+  const byId = quota?.limitsById;
+  if (!byId || typeof byId !== 'object') return null;
+  const group = quotaGroupFor(agent, model);
+  const groups = group && Object.hasOwn(byId, group) ? [byId[group]] : Object.values(byId);
+  let earliest = null;
+  for (const bucket of groups) {
+    for (const slot of [bucket?.primary, bucket?.secondary]) {
+      if (!slot || !Number.isFinite(slot.usedPercent) || slot.usedPercent < 100) continue;
+      const reset = normalizeTimestampMs(slot.resetsAtMs ?? slot.resetsAt);
+      if (reset !== null && reset <= now) continue;
+      if (!earliest || reset !== null && (earliest.resetsAt === null || reset < earliest.resetsAt)) {
+        earliest = { detail: 'quota_window_exhausted', resetsAt: reset };
+      }
+    }
+  }
+  return earliest;
+}
+
 function isQuotaExhausted(quota, { agent, model, now }) {
   if (!quota || typeof quota !== 'object') return null;
   if (quota.exhausted === true) {
@@ -165,22 +185,26 @@ function isQuotaExhausted(quota, { agent, model, now }) {
     return null;
   }
   if (quota.exhausted === false) return null;
-  if (quota.ordinaryUsageAllowed === false || LIMIT_NOTICE_CODES.has(quota.notice?.code)) {
+  const explicitlyRefused = LIMIT_NOTICE_CODES.has(quota.notice?.code)
+    || quota.providerStatus === 'rejected' && quota.notice?.code !== 'rate_limited';
+  if (explicitlyRefused) {
     const reset = normalizeTimestampMs(quota.notice?.resetsAtMs ?? quota.notice?.resetsAt);
     if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: quota.notice?.code || 'quota_exhausted', resetsAt: reset };
   }
-  const byId = quota.limitsById;
-  if (!byId || typeof byId !== 'object') return null;
-  const group = quotaGroupFor(agent, model);
-  const groups = group && Object.hasOwn(byId, group) ? [byId[group]] : Object.values(byId);
-  for (const bucket of groups) {
-    for (const slot of [bucket?.primary, bucket?.secondary]) {
-      if (!slot || !Number.isFinite(slot.usedPercent) || slot.usedPercent < 100) continue;
-      const reset = normalizeTimestampMs(slot.resetsAtMs ?? slot.resetsAt);
-      if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: 'quota_window_exhausted', resetsAt: reset };
-    }
-  }
+  const exhaustedWindow = findExhaustedWindow(quota, { agent, model, now });
+  if (quota.ordinaryUsageAllowed !== false && !exhaustedWindow) return null;
+  // Included plan allowance is exhausted, but pay-as-you-go credits are available and unblocked.
+  if (hasAvailableCredits(quota)) return null;
+  if (exhaustedWindow) return { reason: 'quota_exhausted', ...exhaustedWindow };
+  const reset = normalizeTimestampMs(quota.notice?.resetsAtMs ?? quota.notice?.resetsAt);
+  if (reset === null || reset > now) return { reason: 'quota_exhausted', detail: quota.notice?.code || 'quota_exhausted', resetsAt: reset };
   return null;
+}
+
+function isUsingCredits(quota, { agent, model, now }) {
+  if (!quota || typeof quota !== 'object' || quota.exhausted === true) return false;
+  if (LIMIT_NOTICE_CODES.has(quota.notice?.code) || quota.providerStatus === 'rejected') return false;
+  return (quota.ordinaryUsageAllowed === false || !!findExhaustedWindow(quota, { agent, model, now })) && hasAvailableCredits(quota);
 }
 
 function checkAuthForPath(agent, account, billingPath) {
@@ -218,14 +242,17 @@ function readPresence(ctx, { projectId, agent, model, billingPath = 'unknown', r
   if (catalog) return offline(catalog.reason);
   const auth = checkAuthForPath(agent, deps.getAccountState?.(agent, spec), billingPath);
   if (auth) return offline(auth.reason);
-  const quota = isQuotaExhausted(deps.getQuotaState?.(agent, spec), { agent, model, now: now() });
+  const quotaState = deps.getQuotaState?.(agent, spec);
+  const at = now();
+  const quota = isQuotaExhausted(quotaState, { agent, model, now: at });
   if (quota) return offline(quota.reason, quota.resetsAt);
   const cooled = cooldowns.activeFor(agent, model, billingPath, true);
   if (cooled) {
     const reason = ['not_installed', 'not_logged_in', 'model_unavailable', 'quota_exhausted'].includes(cooled.reason) ? cooled.reason : 'launch_cooldown';
     return offline(reason, cooled.until);
   }
-  return noLead ? offline('no_lead') : online;
+  if (noLead) return offline('no_lead');
+  return isUsingCredits(quotaState, { agent, model, now: at }) ? { state: 'online', usingCredits: true } : online;
 }
 
 function emptyUsage(durationMs) {
@@ -399,4 +426,7 @@ module.exports = {
   createStateReaders,
   createCooldownObserver: options => createCooldownObserver({ ...options, isQuotaExhausted }),
   withMemberPresence,
+  isQuotaExhausted,
+  isUsingCredits,
+  hasAvailableCredits,
 };

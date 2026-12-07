@@ -6,6 +6,7 @@ import './shared/styles/styles.css';
 import './features/workspace/workspace.css';
 import './features/files/files.css';
 import './features/settings/settings.css';
+import './shared/styles/workbench.css';
 import './shared/styles/typography.css';
 import './shared/platform';
 

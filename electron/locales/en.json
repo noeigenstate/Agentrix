@@ -4509,5 +4509,17 @@
   "结果不丢": "Results survive a restart",
   "应用重启后仍能读到角色的结果，还在干活的角色会继续交回，被打断的会写明“应用重启时中断”；角色交回的原文直接送到总指挥的对话里。": "Role results can still be read after Agentrix restarts. Roles that are still working hand back as usual, interrupted ones say so, and a role's report goes straight into the conductor's conversation.",
   "汇报更干脆": "Shorter reports",
-  "角色的汇报改成一句结论加几条要点，群聊里不再有层层缩进的圆点；通过和失败的数量数字在前，长汇报默认收起，截图显示成缩略图。": "A role reports one conclusion and a few points, shown without nested bullets. Counts read number first, long reports fold, and screenshots appear as thumbnails."
+  "角色的汇报改成一句结论加几条要点，群聊里不再有层层缩进的圆点；通过和失败的数量数字在前，长汇报默认收起，截图显示成缩略图。": "A role reports one conclusion and a few points, shown without nested bullets. Counts read number first, long reports fold, and screenshots appear as thumbnails.",
+  "柔和的界面": "Softer look",
+  "界面换成柔和有层次的样式：面板轻轻浮起，字号和粗细分出主次，标签和按钮用浅底色代替边框。": "The interface takes a soft, layered style: panels lift gently, type size and weight set what comes first, and tags and buttons use light fills instead of borders.",
+  "交回不挡字": "Handbacks stay out of your way",
+  "角色交回的内容送进总指挥的终端后会自己提交，不再留在输入框里挡住你要发的话。": "A role's handback typed into the conductor's terminal now submits by itself instead of staying in the input and blocking your message.",
+  "Codex 余额可用": "Codex credits count",
+  "Codex 套餐额度用完但账户还有余额时，角色照常在线干活，不再被标成额度用完或离线。": "When the Codex plan limit is used up but the account still has credits, its roles stay online and keep working instead of showing as out of quota or offline.",
+  "只读角色能联网": "Read-only roles go online",
+  "只看不改的 GPT 角色现在可以联网查资料。": "Read-only GPT roles can now look things up on the web.",
+  "总指挥不乱换": "The conductor stays as set",
+  "路由里设好的总指挥模型启动不了时会直接告诉你，不再悄悄换成别的模型。": "When the conductor model set in routing cannot start, Agentrix tells you instead of quietly switching to another model.",
+  "额度自己读": "Quota read first-hand",
+  "Claude 的额度只用 Agentrix 自己读到的数，不再读其他软件留下的文件，装没装那些软件都一样。": "Claude's quota comes only from Agentrix's own reading, never from files other programs leave behind, so it is the same whether or not such programs are installed."
 }

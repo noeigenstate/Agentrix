@@ -1,25 +1,34 @@
-/* The explorer beside a focused project, and the file views (editor, Markdown, code, pictures). The explorer is a band
-   (the sidebar colour, radius 0); the editor and the viewers sit on the app colour. Selection is a fill; the active tab's bar is the secondary text colour. */
-.focus-sidebar { position: relative; display: flex; flex-direction: column; flex: 0 0 284px; width: 284px; min-height: 0; border-right: 1px solid var(--divider); background: var(--bg-sidebar); }
+/* The explorer beside a focused project, and the file views (editor, Markdown, code, pictures). The explorer is a raised panel on the canvas (direction B:
+   the card colour, the panel radius, the one soft lift and, in dark only, a hairline edge); the workbench sets the 8px between it and the project's panel.
+   Inside it the sidebar colour is the panel's, so every surface that paints it (the Agent tab's sticky foot, the status dots' rings) sits flush on the panel.
+   It clips nothing: it holds the stuck dialog and the member window, and its own rows are inset from its corners. The editor and the viewers sit on the app
+   colour. Selection is a fill; the active tab's bar is the secondary text colour. */
+.focus-sidebar { --bg-sidebar: var(--bg-card); position: relative; display: flex; flex-direction: column; flex: 0 0 284px; width: 284px; min-height: 0;
+  border: 1px solid var(--lift-edge); border-radius: var(--radius-panel); background: var(--bg-sidebar); box-shadow: var(--lift); }
 @media (max-width: 1100px) { .focus-sidebar { width: 248px; flex-basis: 248px; } }
 .explorer-content { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-/* The sidebar's first line: "Project: name" (cut with an ellipsis; the full name and place are the tooltip) and the folder button.
-   Its 8px margin and 8px left padding match the tab row's margin and tab padding, so the card and the pills, and their words, start on one line. */
-.explorer-title { display: flex; align-items: center; gap: 4px; min-width: 0; margin: 8px; padding: 4px 4px 4px 8px; border-radius: 8px; background: var(--bg-card); }
-.explorer-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--text-1); }
-.explorer-folder { flex-shrink: 0; width: 28px; height: 28px; }
-/* Three tabs and the file actions share a row; where they do not fit (a narrow bar with counts) the actions wrap under the tabs. */
-.explorer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; margin: 0 8px 8px; }
-.explorer-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.explorer-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font-size: 12px; font-weight: 600; }
-.explorer-tabs button:hover { color: var(--text-1); background: var(--bg-hover); }
-.explorer-tabs button[aria-pressed="true"] { color: var(--text-1); background: var(--bg-selected); }
-.explorer-tab-count { min-width: 18px; padding: 0 5px; border-radius: 999px; font: 400 11px/16px var(--font-mono); font-variant-numeric: tabular-nums; background: var(--bg-input); }
-.explorer-tab-background { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; font: 400 12px/16px var(--font-ui); color: var(--text-1); }
+/* The sidebar's first line, "Project: name" and the folder button: no well of its own, one 32px control line 12px under the panel's top, its words on the member
+   list's group line. The label is grey and regular, the name strong in the main ink; the line is cut with an ellipsis, the full name and place
+   are the tooltip. */
+.explorer-title { display: flex; align-items: center; gap: var(--space-1); min-width: 0; height: var(--h-control); margin: var(--space-3) var(--space-2) 0; padding: 0 0 0 var(--space-2); }
+.explorer-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-ui); font-weight: var(--fw-regular);
+  line-height: var(--lh-ui); color: var(--text-1); }
+.explorer-title-label { color: var(--text-3); }
+.explorer-title-name { font-weight: var(--fw-strong); }
+.explorer-folder { flex-shrink: 0; width: var(--h-control); height: var(--h-control); border-radius: var(--radius-control); }
+/* Three tabs and the file actions share a row; where they do not fit (a narrow bar with counts) the actions wrap under the tabs.
+   Agent / 文件 / Git: 32px controls in the regular UI size, the open one on the hover grey; the counts are plain meta-grey numbers. */
+.explorer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1); min-width: 0; margin: var(--space-2); }
+.explorer-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
+.explorer-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-3); border: 0;
+  border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
+.explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); background: var(--bg-hover); }
+.explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
+.explorer-tab-background { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 0 0 var(--space-1); color: var(--text-2); }
 .explorer-tab-background > svg { color: var(--running); }
 /* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them. A touch screen has no hover, so they stay shown. */
 .explorer-tools { display: flex; flex-shrink: 0; gap: 2px; opacity: 0; }
-.explorer-tools .icon-button { width: 28px; }
+.explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }
 .explorer-more { position: relative; }
 .explorer-more-menu { width: 224px; }
 .explorer-content:has(.explorer-title:hover, .explorer-bar:hover) .explorer-tools,
@@ -28,7 +37,8 @@
 /* The Agent tab: the models the current terminal called, under the tabs; the list scrolls inside (the same 16px side padding as the activity pane). */
 .explorer-agent { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 4px 16px 16px; }
 .file-tree { min-height: 0; flex: 1; overflow: auto; padding: 4px 8px 20px; user-select: none; }
-.tree-row { display: flex; gap: 6px; align-items: center; width: 100%; height: 28px; padding: 0 12px 0 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-1); font-size: 13px; text-align: left; }
+.tree-row { display: flex; gap: 6px; align-items: center; width: 100%; height: 28px; padding: 0 12px 0 0; border: 0; border-radius: var(--radius-control); background: transparent;
+  color: var(--text-1); font-size: 13px; text-align: left; }
 .tree-row:hover { background: var(--bg-hover); }
 .tree-row:focus-visible { outline-offset: -2px; }
 .tree-row.file-selected { background: var(--bg-selected); }
@@ -56,7 +66,8 @@
 .tree-filename { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tree-placeholder { font-size: 11px; line-height: 28px; color: var(--text-3); }
 .tree-error { margin: 4px 8px; font-size: 11px; line-height: 1.6; color: var(--danger); overflow-wrap: anywhere; }
-.tree-load-more { display: block; margin-top: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); color: var(--text-1); font-size: 11px; }
+.tree-load-more { display: block; margin-top: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1);
+  font-size: 11px; }
 /* Indent guides: each open folder draws a hairline under its chevron, down through its children. Rows indent 8 + 14 x depth px. */
 .tree-children { background: linear-gradient(var(--divider), var(--divider)) no-repeat; background-size: 1px 100%; background-position: -9px 0; }
 .file-tree > .tree-node > .tree-children > .tree-node > .tree-children { background-position: 14px 0; }

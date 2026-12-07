@@ -53,8 +53,8 @@ function Card({ avatar, status, unread, name, count = 0, temporary, indicator, p
       <span className="team-member-avatar" aria-hidden="true">{avatar}{mark}</span>
       <span className="team-member-line">
         <b className="team-member-name">{name}</b>
-        {count > 1 && <span className="team-member-count">×{count}</span>}
-        {temporary && <span className="team-member-tag">{t('临时')}</span>}
+        {count > 1 && <span className="team-member-count soft-tag">×{count}</span>}
+        {temporary && <span className="team-member-tag soft-tag">{t('临时')}</span>}
         <span className="team-member-indicator">{indicator}</span>
       </span>
       <span className="team-member-preview">{preview}</span>
@@ -65,7 +65,7 @@ function Card({ avatar, status, unread, name, count = 0, temporary, indicator, p
 }
 
 function indicatorOf(kind: ReturnType<typeof memberIndicator>, now: number) {
-  if (kind.kind === 'awaiting') return <span className="team-member-badge">{t('等你确认')}</span>;
+  if (kind.kind === 'awaiting') return <span className="team-member-badge soft-tag">{t('等你确认')}</span>;
   if (kind.kind === 'elapsed') return <time>{elapsedClock(kind.at!)}</time>;
   return kind.kind === 'time' ? <time>{relativeTime(kind.at, now)}</time> : null;
 }
@@ -75,9 +75,9 @@ function memberAvatar(member: Member, info: SeatsInfo | null) {
   const call = (leadingRow(member) ?? member.finished)?.call;
   const seatModelId = (info?.current ?? info?.effective)?.[member.seat]?.model;
   const family = call ? agentIdForLabel(call.agent) : seatModelId ? modelRow(info?.catalog ?? [], seatModelId)?.family ?? agentOfModel(seatModelId) : undefined;
-  if (family) { const Mark = brandIconOf(family); return <Mark size={20} />; }
+  if (family) { const Mark = brandIconOf(family); return <Mark size={16} />; }
   const Mark = member.temporary ? Robot : roleIconOf(member.seat);
-  return <Mark size={20} />;
+  return <Mark size={16} />;
 }
 
 function memberPreview(member: Member, info: SeatsInfo | null, now: number) {
@@ -157,7 +157,7 @@ function LeadCard({ terminal, now, onOpen, seat, act }: {
   const title = [t('总指挥'), [name, settings?.effort, settings?.fast != null && fastWord(settings.fast, t, t('普通')), settings?.ultracode && 'Ultracode', usage?.provider]
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t('点击回到项目群聊')].filter(Boolean).join('\n');
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
-  return <Card avatar={<Mark size={20} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
+  return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
     label={[t('总指挥'), t(STATUS_WORDS[status]), preview].join('，')} onOpen={onOpen}
     onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && <MentionButton member={seat} act={act} />} />;
 }

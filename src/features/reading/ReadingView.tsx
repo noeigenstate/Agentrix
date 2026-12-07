@@ -1239,7 +1239,8 @@ export function ReadingView({ projectId, terminal, remote = false, autoFocus, ac
     : parsedScreen.choice?.kind === 'permission' ? 'term.waiting_permission'
     : hasChoice && !cliDialogShown(kind, visibleScreen?.rows ?? [], parsedScreen) ? 'term.reported_waiting'
     : hasChoice ? 'term.menu_open' : terminalPopup !== null ? 'term.popup_open'
-    : leftoverShown || cliInputDraft(kind, visibleScreen?.rows ?? [], parsedScreen) ? 'term.input_has_draft' : 'term.cli_not_ready';
+    // A notice Agentrix typed into the lead is no draft of the owner's: it is sent by itself, and the message goes after it.
+    : leftoverShown || !signal?.noticeSending && cliInputDraft(kind, visibleScreen?.rows ?? [], parsedScreen) ? 'term.input_has_draft' : 'term.cli_not_ready';
   const rows = visibleScreen?.rows ?? [];
   const noticeText = cliNoticeText(agent, { live, unsupported: !!parsedScreen.unsupported,
     signingIn: live && !inputShown && !hasChoice && !!signInScreen(kind, rows, visibleScreen?.agentVersion, visibleScreen?.columns),

@@ -5,7 +5,7 @@
    text and the tool pills start --reading-inset in from the rail). A request is never scrolled inside: it grows in the conversation. */
 .native-tail { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin-left: var(--reading-inset); }
 .native-tail .native-request { max-height: none; overflow: visible; }
-.native-tail .api-billing { align-self: flex-start; min-height: 32px; padding: 0; }
+.native-tail .api-billing { align-self: flex-start; min-height: var(--h-control); padding: 0; }
 
 /* A request waiting on you: the command or diff in question, kept short. */
 .native-preview { max-height: 160px; }
@@ -16,11 +16,13 @@
 .native-error { margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); }
 
 /* A finished session: what ended it and the way to start another. */
-.native-ended { display: flex; align-items: center; gap: 12px; flex: none; margin: 4px var(--reading-edge-right) 0 var(--reading-edge-left); font-size: calc(12px * var(--reading-text)); color: var(--text-2); }
+.native-ended { display: flex; align-items: center; gap: 12px; flex: none; margin: 4px var(--reading-edge-right) 0 var(--reading-edge-left); font-size: calc(var(--fs-meta) * var(--reading-text));
+  color: var(--text-2); }
 .native-ended > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* The notice over a card whose Claude session went to the terminal. */
-.native-path-note { position: absolute; z-index: 3; top: 8px; right: 12px; display: flex; flex-direction: column; max-width: calc(100% - 24px); border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); color: var(--text-1); font-size: 12px; }
+.native-path-note { position: absolute; z-index: 3; top: 8px; right: 12px; display: flex; flex-direction: column; max-width: calc(100% - 24px); border: 1px solid var(--border);
+  border-radius: var(--radius-panel); background: var(--bg-card); color: var(--text-1); font-size: var(--fs-meta); }
 /* Split controls occupy the top 34px; keep the notice and its dismiss button below them. */
 .has-terminals .native-path-note { top: 40px; }
 .native-path-summary { display: flex; align-items: center; gap: 8px; padding-left: 12px; }
@@ -28,16 +30,17 @@
 .native-path-note.is-switch-complete { border-color: transparent; box-shadow: none; }
 .native-path-note.is-switch-complete .native-path-summary { color: var(--text-2); }
 .native-path-note.is-switch-complete .text-button { flex: none; }
-.native-path-note .icon-button { flex: none; width: 32px; height: 32px; border-radius: 50%; }
+.native-path-note .icon-button { flex: none; width: var(--h-control); height: var(--h-control); border-radius: 50%; }
 .native-unsent { min-width: 0; padding: 8px 12px; border-top: 1px solid var(--divider); }
-.native-unsent summary { cursor: pointer; min-height: 32px; }
-.native-unsent textarea { display: block; width: 100%; min-height: 64px; max-height: 160px; margin-bottom: 8px; resize: vertical; background: var(--bg-input); color: var(--text-1); border: 1px solid var(--border); border-radius: 8px; font: 400 14px/24px var(--font-ui); }
+.native-unsent summary { cursor: pointer; min-height: var(--h-control); }
+.native-unsent textarea { display: block; width: 100%; min-height: 64px; max-height: 160px; margin-bottom: 8px; resize: vertical; background: var(--bg-input); color: var(--text-1);
+  border: 1px solid var(--border); border-radius: var(--radius-control); font: var(--fw-regular) var(--fs-body)/24px var(--font-ui); }
 .native-path-note > [role="alert"] { margin: 8px 12px; }
 
 /* A run-mode change on its way to the session: one line at the end of the timeline, or in the path note over a terminal card; the question about background
    tasks is a request card, flattened to a section of the note. */
 .native-switch { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
-.native-tail .native-switch { font-size: calc(12px * var(--reading-text)); }
+.native-tail .native-switch { font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .native-path-note .native-switch { flex: 1; padding: 8px 12px 8px 0; white-space: normal; overflow-wrap: anywhere; color: var(--text-1); }
 .native-path-note .button { flex: none; }
 .native-path-note .native-switch-question { margin: 0; border: 0; border-top: 1px solid var(--divider); border-radius: 0 0 12px 12px; box-shadow: none; }

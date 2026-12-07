@@ -28,12 +28,17 @@ export type UsagePayload = TokenCounts & { contextWindow: number | null; costUsd
 export type TurnCompletion = { status: 'completed' | 'failed' | 'interrupted' | 'unknown'; error: string | null;
   terminalReason?: string | null; message?: string | null; durationMs?: number | null; apiDurationMs?: number | null;
   costUsdMicros?: number | null; costEstimated?: boolean | null; tokens?: TokenCounts | null };
+export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null };
 export type LimitsPayload = {
   scopeId: string; billingRoute: 'api' | 'subscription' | 'unknown'; observedAtMs: number | null;
   state: 'ready' | 'stale' | 'loading' | 'unavailable' | 'error';
   limitsById: Record<string, { primary?: { usedPercent: number | null; windowDurationMins: number | null; resetsAtMs: number | null } | null; secondary?: { usedPercent: number | null; windowDurationMins: number | null; resetsAtMs: number | null } | null }>;
   resetCredits: { availableCount: number | null } | null;
   ordinaryUsageAllowed: boolean | null; source: string;
+  credits?: QuotaCredits | null;
+  spendControlReached?: boolean | null;
+  rateLimitReachedType?: string | null;
+  usingCredits?: boolean;
   providerStatus?: 'allowed' | 'allowed_warning' | 'rejected';
   notice?: { code: 'credits_required' | 'rate_limited' | 'spend_limit'; message: string; resetsAtMs: number | null; action?: 'check-console'; url?: string } | null;
 };

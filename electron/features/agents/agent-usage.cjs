@@ -55,7 +55,7 @@ class UsageMeter {
     }
     // A cache read started before a GET can finish afterward. Keep the current
     // direct observation as its comparison point, even when a newer cache wins.
-    if (freshClaudeUsage(this.claudeDirect, now)) account = selectClaudeAccount(account?.source === 'Claude Code' ? account : null, null, this.claudeDirect, now);
+    if (freshClaudeUsage(this.claudeDirect, now)) account = selectClaudeAccount(account?.source === 'Claude Code' ? account : null, this.claudeDirect, now);
     return !!account && this.observeLimits(account.limits, account.at, account.source);
   }
   // Sanitized official Codex account read. Null/unavailable never means zero.
@@ -69,9 +69,7 @@ class UsageMeter {
     if (!Array.isArray(limits) || !limits.length) return false;
     at = Number.isFinite(at) ? at : null;
     // An undated cache or replay cannot prove it is newer than a dated observation.
-    const observed = this.limitsFrom === 'CodePulse' && freshClaudeUsage(this.claudeDirect) &&
-      ['Claude', 'Claude Code'].includes(source) && at != null && at >= this.claudeDirect.at;
-    if (!observed && this.limitsAt != null && (at == null || at < this.limitsAt)) return false;
+    if (this.limitsAt != null && (at == null || at < this.limitsAt)) return false;
     if (at === this.limitsAt && source === (this.limitsFrom ?? null) && limits.length === this.limits.length &&
       limits.every((value, i) => value.minutes === this.limits[i].minutes && value.percent === this.limits[i].percent && value.resetsAt === this.limits[i].resetsAt)) return false;
     this.limits = limits; this.limitsAt = at; this.limitsFrom = source;
@@ -218,32 +216,20 @@ function claudeAccountFrom(state) {
   const limits = [window(usage.five_hour, 300), window(usage.seven_day, 10080)].filter(Boolean);
   return { limits, at: Number.isFinite(cached?.fetchedAtMs) ? cached.fetchedAtMs : null, source: 'Claude Code' };
 }
-// CodePulse's updatedAt dates a status-line write, not the underlying usage observation.
-// It watches the Claude Code of the usual config folder: a Claude given its own CLAUDE_CONFIG_DIR is another setup.
-const codePulseFile = () => process.env.CLAUDE_CONFIG_DIR ? null : path.join(os.homedir(), '.codepulse', 'claude-quota.json');
-const claudeAccountFiles = () => [claudeState(), codePulseFile()].filter(Boolean);
-function codePulseLimits(quota) {
-  const limits = quota?.rate_limits;
-  if (!limits || typeof limits !== 'object' || !Number.isFinite(quota.updatedAt)) return null;
-  const window = (value, minutes) => value && Number.isFinite(value.used_percent)
-    ? { minutes, percent: value.used_percent, resetsAt: Number.isFinite(value.resets_at) ? value.resets_at * 1000 : null } : null;
-  const list = [window(limits.five_hour, 300), window(limits.seven_day, 10080)].filter(Boolean);
-  return list.length ? { limits: list, at: quota.updatedAt, source: 'CodePulse' } : null;
-}
+const claudeAccountFiles = () => [claudeState()];
 function freshClaudeUsage(account, now = Date.now()) {
   return account?.source === 'Claude' && Number.isFinite(account.at) && account.at <= now && now - account.at < DIRECT_USAGE_FRESH_MS;
 }
-function selectClaudeAccount(own, pulse, direct, now = Date.now()) {
-  // Redrawing a stale status line must not displace a recent GET. Claude's own
-  // fetchedAtMs really is an observation, so a newer one can still win.
+function selectClaudeAccount(own, direct, now = Date.now()) {
+  // A recent GET stands unless Claude Code's own cache observed the quota later; past that, the later observation wins.
   if (freshClaudeUsage(direct, now)) return own?.limits?.length && own.at > direct.at ? own : direct;
-  return [own, pulse, direct].filter(account => account?.limits?.length).reduce((latest, account) =>
+  return [own, direct].filter(account => account?.limits?.length).reduce((latest, account) =>
     !latest || (account.at ?? 0) > (latest.at ?? 0) ? account : latest, null);
 }
-async function claudeAccount(file = claudeState(), pulse = codePulseFile(), direct = null) {
-  const read = async name => { try { return name ? JSON.parse(await fs.readFile(name, 'utf8')) : null; } catch { return null; } };
-  const [state, quota] = await Promise.all([read(file), read(pulse)]);
-  return selectClaudeAccount(claudeAccountFrom(state), codePulseLimits(quota), direct);
+async function claudeAccount(file = claudeState(), direct = null) {
+  let state = null;
+  try { state = JSON.parse(await fs.readFile(file, 'utf8')); } catch { /* no cache yet */ }
+  return selectClaudeAccount(claudeAccountFrom(state), direct);
 }
 
 async function readClaudeAccountCache(env = process.env) {
@@ -272,5 +258,5 @@ async function readClaudeAccountCache(env = process.env) {
   } finally { await handle?.close(); }
 }
 
-module.exports = { UsageMeter, claudeWindow, claudeProvider, claudeProviderName, codexProvider, codexProviderName, claudeAccount, claudeAccountFrom, claudeAccountFiles, codePulseLimits, selectClaudeAccount, readClaudeAccountCache,
+module.exports = { UsageMeter, claudeWindow, claudeProvider, claudeProviderName, codexProvider, codexProviderName, claudeAccount, claudeAccountFrom, claudeAccountFiles, selectClaudeAccount, readClaudeAccountCache,
   ...require('./usage-observation.cjs') };

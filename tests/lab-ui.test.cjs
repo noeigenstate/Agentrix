@@ -706,7 +706,7 @@ test('the lab stylesheet keeps the product scale and takes every colour from the
   assert.deepEqual(literal, [], 'colours come from the theme tokens; only --lab-arm-* are literal');
   assertRule(sheet, '.lab', { '--lab-arm-orchestrated': '#009e73', '--lab-arm-opus': '#e69f00', '--lab-arm-sol': '#56b4e9', '--lab-arm-sonnet': '#cc79a7' });
   assertRule(sheet, ':root[data-theme="light"] .lab', { '--lab-arm-orchestrated': '#008a64', '--lab-arm-opus': '#b97800', '--lab-arm-sol': '#1f86c4', '--lab-arm-sonnet': '#b45c8c' });
-  assertRule(readCss('src/shared/styles/styles.css'), '.button', { height: '32px' });
+  assertRule(readCss('src/shared/styles/styles.css'), '.button', { height: 'var(--h-control)' });
   assertRule(sheet, '.figure', { 'font-size': '48px' }, 'ring figures use the hero size');
   assertRule(sheet, 'details.data summary', { height: '32px' });
 });

@@ -1279,18 +1279,27 @@ function revokeRule(db, context, proof, ruleId, reason) {
   });
 }
 
-const runFactTypes = Object.freeze(['dispatch-input', 'control-receipt', 'intervention', 'stop', 'withdrawn']);
+const runFactTypes = Object.freeze(['dispatch-input', 'control-receipt', 'intervention', 'stop', 'withdrawn', 'role-result-read']);
+const roleResultReadSources = Object.freeze([
+  'finish-role', 'final-text', 'legacy-heading', 'answer-file', 'memory',
+  'running', 'missing', 'lost', 'cleanup-removed', 'not-found',
+]);
 const receiptStatuses = ['queued', 'delivered', 'consumed', 'rejected', 'unknown'];
 const factText = value => typeof value === 'string' && !!value.trim();
 
 function runFactId(fact) {
-  const { type, id, sessionId, entryId, inputId, origin, ownerMessageIds, messageId, status, reason, at } = fact;
+  const { type, id, sessionId, entryId, inputId, origin, ownerMessageIds, messageId, callId, found, source, empty, status, reason, at } = fact;
   if (!runFactTypes.includes(type) || !factText(id)) return null;
   if (!(type === 'withdrawn' && at === undefined) && (!Number.isSafeInteger(at) || at < 0)) return null;
   if (type === 'dispatch-input') {
     if (![sessionId, entryId, origin].every(factText) || inputId !== null && !factText(inputId)
       || !Array.isArray(ownerMessageIds) || !Array.from(ownerMessageIds).every(factText)) return null;
     return ['in', id, sessionId, entryId].join(':');
+  }
+  if (type === 'role-result-read') {
+    if (!factText(callId) || typeof found !== 'boolean' || typeof empty !== 'boolean' || !roleResultReadSources.includes(source)) return null;
+    if ('answer' in fact || 'answer_text' in fact || 'text' in fact || 'body' in fact) return null;
+    return ['rr', id, callId].join(':');
   }
   if (!factText(messageId)) return null;
   if (type === 'control-receipt') {
@@ -1309,7 +1318,8 @@ function runFactRow(fact) {
     if (bytes(fact_json) > 64 * 1024) return null;
     return {
       id, run_id: fact.id, provider_session_id: factText(fact.sessionId) ? fact.sessionId : null, type: fact.type,
-      message_id: fact.type === 'dispatch-input' ? null : fact.messageId, occurred_at: fact.at ?? null, fact_json,
+      message_id: fact.type === 'dispatch-input' ? null : fact.type === 'role-result-read' ? fact.callId : fact.messageId,
+      occurred_at: fact.at ?? null, fact_json,
     };
   } catch { return null; }
 }

@@ -1365,6 +1365,19 @@ test('the outbox says why it waits', async t => {
     assert.equal(outboxReason(h), sentence);
     assert.ok(elements(h.tree()).some(node => node.type === 'button' && node.props.children === en['取回']));
   });
+  await t.test('a role notice Agentrix is sending is no draft of the owner’s, and the message goes once it is sent', async t => {
+    const h = workingComposerHarness(t, 'claude');
+    h.view.rows = ['Settings', 'Esc to close']; h.render(); h.render(); await h.tick(600);
+    h.edit('waiting message'); h.press('Enter'); await h.tick(0);
+    h.props.terminal.cliState = { sessionId: 'session', revision: 5, state: 'working', updatedAt: Date.now(), noticeSending: true };
+    h.popup()?.props.onClose(); delete h.view.rows; h.view.draft = '[Pasted text #1 +16 lines]'; h.render(); h.render();
+    assert.equal(outboxReason(h), 'Agentrix has not sent this message because it cannot yet confirm a safe terminal input.');
+    assert.deepEqual(h.pasted, [], 'nothing is pasted over the notice');
+    // Main sends the notice by itself; its draft leaves the input and the owner's message goes alone.
+    h.props.terminal.cliState = { sessionId: 'session', revision: 6, state: 'working', updatedAt: Date.now() };
+    h.view.draft = ''; h.render(); h.render(); await h.tick(0);
+    assert.deepEqual(h.pasted.map(paste => paste.text), ['waiting message']);
+  });
   await t.test('queued_behind_turn', async t => {
     const h = workingComposerHarness(t, 'claude');
     h.edit('queued message'); h.press('Enter'); await h.tick(0); await h.tick(400); await h.tick(700);
@@ -3196,7 +3209,7 @@ test('a generated picture shows its prompt as a two-line summary and a toggle ap
   assert.equal(toggle().props['aria-expanded'], true);
   toggle().props.onClick();
   assert.equal(toggle(), undefined);
-  assertRule(css, '.reading-generated figcaption', { '-webkit-line-clamp': '2', 'font-size': 'calc(12px * var(--reading-text))', 'line-height': '1.5', color: 'var(--text-3)' });
+  assertRule(css, '.reading-generated figcaption', { '-webkit-line-clamp': '2', 'font-size': 'calc(var(--fs-meta) * var(--reading-text))', 'line-height': '1.5', color: 'var(--text-3)' });
   assertRule(css, '.reading-generated figcaption.is-expanded', { display: 'block', overflow: 'visible', 'white-space': 'pre-wrap' });
   assert.equal(en['展开提示词'], 'Show prompt'); assert.equal(en['收起'], 'Collapse');
 });
@@ -3534,9 +3547,10 @@ test('the quote is "<who>: <words>" with no heading line, shows a message’s pi
   assert.match(mixed, /Me: <\/b>which colour\?[\s\S]*Main model: <\/b>check this change/);
   assert.equal(quote([ask('e', '  ')]), '', 'nothing to quote, no quote');
   const css = readCss('src/features/reading/reading-quote.css');
-  assertRule(css, '.reply-quote', { 'border-left': '2px solid var(--border)', 'font-size': 'calc(12px * var(--reading-text))', color: 'var(--text-2)' }, 'the look a sent message’s quote has');
-  assertRule(css, '.reply-quote.is-system', { 'border-left-style': 'dashed' });
-  assertRule(css, '.reply-quote-thumb', { width: '48px', height: '48px', 'border-radius': '8px' });
+  assertRule(css, '.reply-quote', { background: 'var(--soft)', 'border-radius': 'var(--radius-control)', 'font-size': 'calc(var(--fs-ui) * var(--reading-text))', color: 'var(--text-2)' },
+    'a soft well hugging the quieter words');
+  assertRule(css, '.reply-quote.is-system', { outline: '1px dashed var(--border)' });
+  assertRule(css, '.reply-quote-thumb', { width: '48px', height: '48px', 'border-radius': 'var(--radius-control)' });
   assertRule(css, '.reply-quote-text > span', { '-webkit-line-clamp': '2' });
   for (const words of ['我', '：', '中途补充', '{count} 张图片', 'Agentrix 通知', '跳到原消息', '图片未保留', '开始 {time}', '开始 · 进行中']) {
     assert.ok(words in en, `${words} has an English translation`);
@@ -3578,7 +3592,11 @@ test('the reading view keeps two vertical lines: the avatars and the reply text 
   assertRule(flow, '.reading-step-body > .reading-status', { 'margin-left': 'calc(var(--reading-inset) - var(--step-lead))' });
   assertRule(css, '.reading-composer', { margin: '4px var(--reading-edge-right) 16px var(--reading-edge-left)' });
   assertRule(css, '.reading-attachments', { display: 'flex', 'align-items': 'center', gap: '8px', margin: '0 var(--reading-edge-right) 8px var(--reading-edge-left)' });
-  assertRule(card, '.result-sub, .result-evidence, .result-actions', { 'box-sizing': 'border-box', 'padding-left': 'var(--turn-pad)', 'padding-right': 'var(--reading-inset)' });
+  assertRule(css, '.reading-view', { '--reading-edge-left': 'calc(var(--reading-pad-left) + var(--reading-gutter) + var(--reading-inset))',
+    '--reading-edge-right': 'calc(var(--reading-pad-right) + var(--reading-gutter))' }, 'the composer ends on the column\'s right edge, where your messages and the report cards end');
+  assertRule(card, '.result-sub, .result-evidence, .result-actions', { 'box-sizing': 'border-box', 'padding-left': 'var(--turn-pad)' });
+  assert.equal(card.rule('.result-sub, .result-evidence, .result-actions')['padding-right'], undefined, 'the result rows end on the column\'s right edge too');
+  assertRule(card, '.result-failure', { margin: '0 0 0 var(--turn-pad)' });
   assertRule(css, '.reading-content', { gap: '16px' }, 'rounds are told apart by space');
   assertRule(css, '.reading-step.is-user:not(:first-child)', { 'margin-top': '16px' });
 });

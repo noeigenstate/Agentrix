@@ -1,5 +1,5 @@
 /* The agents page's release lines (AgentsSettings.tsx): the check row above the list and each CLI's update feedback. */
-.agents-updates { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 0; font-size: 12px; line-height: 20px; color: var(--text-2); }
+.agents-updates { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 0; font-size: var(--fs-meta); line-height: 20px; color: var(--text-2); }
 .agents-updates > span { flex: 1; min-width: 0; }
 .agents-updates > .button { flex: none; }
 .agent-setting .agent-update-error { white-space: pre-wrap; color: var(--text-1); }

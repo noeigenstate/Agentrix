@@ -660,3 +660,71 @@ test('memory_search and memory_get accept extraction kind, preserve extractions 
   assert.equal(pagedObj.encoding, 'json');
   assert.ok(pagedObj.next_byte_offset > 0);
 });
+
+test('role_result records structured role-result-read facts for every call without storing answer text', async t => {
+  const { root, cwd, env, close } = fixture(t);
+  const memory = openDispatchMemory(cwd, { env });
+  close.push(memory.close);
+  let clock = 1_700_000_000_000;
+  const nextTime = () => { clock += 1000; return clock; };
+  const activeRuns = new Map();
+  const engine = async (args, { onEvent, onTiming, roleArtifacts }) => {
+    if (args[0] === 'wait') {
+      for (const id of args.slice(1, args.indexOf('--cwd'))) {
+        const entry = activeRuns.get(id);
+        if (!entry?.ended) continue;
+        onTiming({ id, startedAt: clock - 500, endedAt: clock });
+        onEvent({ type: 'dispatch.ended', id, reason: 'exit', result: { source: 'finish-role' }, refused: { count: 0 } });
+      }
+      return 0;
+    }
+    const id = randomUUID();
+    const out = args[args.indexOf('--out') + 1];
+    activeRuns.set(id, { id, out, folder: roleArtifacts.folder, ended: false });
+    onEvent(started(id, 'claude', { model: 'claude-sonnet-5-5', effort: 'high', fast: false }));
+    return 0;
+  };
+  const lead = createRoleTools({ cwd, env, tempRoot: root, engine, now: nextTime });
+  const { id } = await lead.tools.start_role({ seat: 'developer', title: 'Read test', brief: 'Verify result reads', allow: ['a.js'] });
+  const runInfo = activeRuns.get(id);
+
+  // 1) Still running -> found: false, source: 'running', empty: true
+  const runningRes = await lead.tools.role_result({ id });
+  assert.equal(runningRes.answer, null);
+
+  // 2) Ended with empty answer.md -> found: true, source: 'answer-file', empty: true
+  runInfo.ended = true;
+  fs.writeFileSync(runInfo.out, '   \n', { mode: 0o600 });
+  const emptyRes = await lead.tools.role_result({ id });
+  assert.equal(emptyRes.answer.trim(), '');
+
+  // 3) Non-empty finish_role JSON -> found: true, source: 'finish-role', empty: false (answer text omitted from fact)
+  fs.writeFileSync(path.join(runInfo.folder, 'result.json'), JSON.stringify({
+    format: 'agentrix.role-result', version: 1, runId: id, source: 'finish-role', calls: 1, at: clock,
+    answer: 'SECRET_ANSWER_BODY_NEVER_LOGGED', findings: [], needsDecision: [], needsApproval: [], verification: { ran: [], unverified: [] },
+  }), { mode: 0o600 });
+  const fullRes = await lead.tools.role_result({ id });
+  assert.equal(fullRes.answer, 'SECRET_ANSWER_BODY_NEVER_LOGGED');
+
+  // 4) Unknown run ID -> found: false, source: 'not-found', empty: true, still rejects
+  const missingId = randomUUID();
+  await assert.rejects(lead.tools.role_result({ id: missingId }), /No role run/);
+
+  const verify = openDispatchMemory(cwd, { env, readOnly: true });
+  close.push(verify.close);
+  const rows = verify.db.prepare("SELECT run_id, type, fact_json FROM run_facts WHERE type='role-result-read' ORDER BY occurred_at ASC, rowid ASC").all();
+  assert.equal(rows.length, 4);
+  const facts = rows.map(row => JSON.parse(row.fact_json));
+  assert.deepEqual(facts.map(({ id: runId, found, source, empty }) => ({ runId, found, source, empty })), [
+    { runId: id, found: false, source: 'running', empty: true },
+    { runId: id, found: true, source: 'answer-file', empty: true },
+    { runId: id, found: true, source: 'finish-role', empty: false },
+    { runId: missingId, found: false, source: 'not-found', empty: true },
+  ]);
+  for (const row of rows) {
+    assert.equal(row.fact_json.includes('SECRET_ANSWER_BODY_NEVER_LOGGED'), false);
+    const parsed = JSON.parse(row.fact_json);
+    assert.equal('answer' in parsed, false);
+    assert.ok(Number.isSafeInteger(parsed.at));
+  }
+});

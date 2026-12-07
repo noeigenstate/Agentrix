@@ -177,9 +177,9 @@ test('real main assembly reports terminal-only Claude subscription usage without
   value = await usage();
   assert.equal(value.agents.claude.limits.limitsById.subscription.primary.usedPercent, 30);
   assert.equal(value.agents.codex.limits.limitsById.subscription.primary.usedPercent, 12);
-  terminal.usage = { agent: 'claude', limits: [{ minutes: 300, percent: 33, resetsAt: reset }], limitsAt: at, limitsFrom: 'CodePulse' };
+  terminal.usage = { agent: 'claude', limits: [{ minutes: 300, percent: 33, resetsAt: reset }], limitsAt: at, limitsFrom: 'Claude Code' };
   value = await usage();
-  assert.equal(value.agents.claude.limits.source, 'CodePulse'); assert.equal(value.agents.claude.limits.limitsById.subscription.primary.usedPercent, 33);
+  assert.equal(value.agents.claude.limits.source, 'Claude Code'); assert.equal(value.agents.claude.limits.limitsById.subscription.primary.usedPercent, 33);
   context.sessions.clear();
   value = await usage('p');
   assert.equal(focusedReads, 1);

@@ -27,7 +27,7 @@ function createSwitchHost(deps) {
     }
     return result;
   }
-  function observeSwitchTerminal(session) {
+  function observeSwitchTerminal(session, target) {
     const s = session.identity;
     const work = s.completionWork;
     const tasks = new Set([...(work?.tasks?.values() || [])].map(task => task.id));
@@ -37,16 +37,22 @@ function createSwitchHost(deps) {
     // whereas unreadable history, a resumed thread or a failed reader must still remain unknown.
     const empty = s.agent === 'claude' && s.claudeSessionSource === 'startup' && s.claudeTranscript?.missing === true
       && !s.claudeResumeId && !session.spec?.hasHistory && !s.activityInputAt;
+    // A terminal stuck before its first provider session (e.g. a CLI's folder-trust prompt) has no conversation
+    // or running turn to lose when routing moves the lead to another CLI.
+    const unstartedCrossLead = !!target?.agent && target.agent !== s.agent && !providerOf(s)
+      && !session.spec?.hasHistory && !s.activityInputAt && !s.activityConfirmedInputAt && !tasks.size
+      && s.cliState?.state !== 'working';
     const cli = s.cliState;
-    const idle = cli?.sessionId === s.sessionId && cli.state === 'idle';
+    const idle = unstartedCrossLead || cli?.sessionId === s.sessionId && cli.state === 'idle';
     const state = s.status === 'exited' || !s.cliActive ? 'stopped' : idle ? 'idle' : 'working';
     return { state,
-      pending: !!s.needsInput || !!s.nativeInputRequests?.size || s.promptQueue?.list().some(item => item.state === 'queued'),
+      pending: !unstartedCrossLead && (!!s.needsInput || !!s.nativeInputRequests?.size || s.promptQueue?.list().some(item => item.state === 'queued')),
       draftBlocked: !!s.submissions?.hasText,
       submitted: s.submissions?.sent?.some(text => text && !deps.isLocalAgentCommand?.(s.agent, text)) === true,
       confirmedInputAt: s.activityConfirmedInputAt || 0,
       providerSessionId: providerOf(s),
-      background: !work || work.uncertain || work.reading && !empty ? { known: false, count: null } : { known: true, count: tasks.size } };
+      background: unstartedCrossLead ? { known: true, count: 0 }
+        : !work || work.uncertain || work.reading && !empty ? { known: false, count: null } : { known: true, count: tasks.size } };
   }
   function retainAgentState(target, source) {
     const { sessions, findProject, applyActivity, scheduleState } = deps;

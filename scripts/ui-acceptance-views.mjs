@@ -10,16 +10,27 @@ const cardFor = (page, name) => page.locator('.team-member-main').filter({ has: 
 const markFor = status => status === 'idle' || status === 'unread' ? 'online' : status;
 const colorFor = { online: '--success', working: '--running', awaiting: '--warning', stuck: '--danger' };
 
-async function colorCheck(target, name, token, property = 'backgroundColor') {
-  const { actual, expected } = await target.evaluate((el, [token, prop]) => {
+// pseudo: the colour of the element's ::before (a dot drawn before its words) in place of its own.
+async function colorCheck(target, name, token, property = 'backgroundColor', pseudo = null) {
+  const { actual, expected } = await target.evaluate((el, [token, prop, pseudo]) => {
     const canvas = document.createElement('canvas').getContext('2d');
     // Normalize CSS tokens and computed rgb() without changing the rendered tree.
     const normalized = value => { canvas.fillStyle = value; return canvas.fillStyle; };
-    const style = getComputedStyle(el);
-    return { actual: normalized(style[prop]), expected: normalized(style.getPropertyValue(token).trim()) };
-  }, [token, property]);
+    const style = getComputedStyle(el, pseudo);
+    return { actual: normalized(style[prop]), expected: normalized(getComputedStyle(el).getPropertyValue(token).trim()) };
+  }, [token, property, pseudo]);
   return check(name, actual === expected, actual + ' / ' + expected);
 }
+
+// A soft tag (layout B): its words in their colour on a light tint of it, never a bare line of coloured words.
+const tinted = (target, name) => target.evaluate(el => {
+  const fill = getComputedStyle(el).backgroundColor;
+  return fill !== 'rgba(0, 0, 0, 0)' && fill !== 'transparent';
+}).then(pass => check(name, pass));
+
+// Words that never arrived (layout B): the quiet grey, with the warning colour only on the dot before them.
+const quietWarning = target => Promise.all([colorCheck(target, '未送达的话为灰字', '--text-2', 'color'),
+  colorCheck(target, '未送达前的点为警示色', '--warning', 'backgroundColor', '::before')]);
 
 async function mentions({ page, shot }) {
   const box = page.locator('.reading-composer textarea');
@@ -113,25 +124,70 @@ async function memory({ page, shot }) {
   await head.click();
 }
 
+// A report card's type (layout B): a point's own bold words are the shared semibold, never heavier than the conclusion, and the conclusion is the
+// only text at the card's largest size.
+async function reportType(item) {
+  const type = await item.evaluate(el => {
+    const lead = el.querySelector('.room-report-lead'), card = el.querySelector('.reading-step.is-report > .reading-step-body'), style = node => getComputedStyle(node);
+    const bold = [...el.querySelectorAll('.room-report-points > .room-report-unit:not([hidden]) :is(strong, b)')].map(node => +style(node).fontWeight);
+    const size = parseFloat(style(lead).fontSize);
+    const larger = [...card.querySelectorAll('*')].filter(node => !lead.contains(node) && node.checkVisibility() && node.textContent.trim()
+      && parseFloat(style(node).fontSize) >= size).map(node => node.className || node.tagName);
+    return { bold, lead: +style(lead).fontWeight, strong: +style(el).getPropertyValue('--fw-strong'), larger };
+  });
+  return [check('要点小标题是共用半粗、不比结论重', type.bold.length > 0 && type.bold.every(weight => weight === type.strong && weight <= type.lead), type.bold.join(',')),
+    check('卡片里只有结论是最大字号', type.larger.length === 0, type.larger.join('、'))];
+}
+
+// The workbench's frame (layout B): the composer ends where your message and the report card end, the conversation is the raised panel's colour (not the
+// canvas), and the sidebar's first line is a grey regular "Project:" before the project's name in the strong weight and the main ink.
+async function workbenchFrame(page) {
+  const frame = await page.evaluate(() => {
+    const box = selector => document.querySelector(selector)?.getBoundingClientRect(), style = selector => getComputedStyle(document.querySelector(selector));
+    const token = name => getComputedStyle(document.querySelector('.focus-sidebar')).getPropertyValue(name).trim();
+    const paint = value => { const canvas = document.createElement('canvas').getContext('2d'); canvas.fillStyle = value; return canvas.fillStyle; };
+    const label = style('.explorer-title-label'), name = style('.explorer-title-name');
+    return { composer: box('.reading-composer')?.right, card: box('.reading-step.is-report > .reading-step-body')?.right, bubble: box('.reading-user')?.right,
+      view: paint(style('.reading-view').backgroundColor), panel: paint(style('.main-workspace').backgroundColor), canvas: paint(style('.app-shell').backgroundColor),
+      label: [paint(label.color), +label.fontWeight], name: [paint(name.color), +name.fontWeight], ink: [paint(token('--text-3')), paint(token('--text-1'))] };
+  });
+  const { composer, card, bubble } = frame;
+  return [check('输入框右边缘与汇报卡片、你的消息对齐', Math.abs(composer - card) < 1 && Math.abs(composer - bubble) < 1, [composer, card, bubble].map(Math.round).join(' / ')),
+    check('对话区是浮起面板的颜色', frame.view === frame.panel && frame.view !== frame.canvas, `${frame.view} / ${frame.panel} / ${frame.canvas}`),
+    check('“Project:” 灰色常规，项目名深色半粗', frame.label[0] === frame.ink[0] && frame.label[1] === 400 && frame.name[0] === frame.ink[1] && frame.name[1] === 600,
+      JSON.stringify([frame.label, frame.name]))];
+}
+
 // A role's report as plain type (layout B): its counts, its long words folded and opened, the decision it leaves, and its picture as a thumbnail.
 async function results({ page, shot }) {
+  // The member list arrives a moment after the reload; the whole-window shots show it.
+  await page.locator('.team-member-main').first().waitFor();
   const group = page.locator('.room-checks'), passed = '.room-checks-passed', failed = '.room-checks-failed';
   await group.scrollIntoViewIfNeeded();
+  const opening = page.locator('[data-room-entry="run:report"] .room-report-lead');
   await shot('counts', group, [label('通过数', passed), label('失败数', failed)], [
-    check('通过和失败次数', (await group.innerText()).trim() === '3 通过、1 失败'),
+    check('通过和失败次数', (await group.locator('.soft-tag').allInnerTexts()).join('|') === '3 通过|1 失败', await group.innerText()),
     await colorCheck(group.locator(passed), '通过为绿色', '--success-text', 'color'), await colorCheck(group.locator(failed), '失败为红色', '--danger', 'color'),
+    await tinted(group.locator(passed), '通过是浅底小标签'), await tinted(group.locator(failed), '失败是浅底小标签'),
+    check('数字小于结论', await group.locator(passed).evaluate(el => parseFloat(getComputedStyle(el).fontSize)) < await opening.evaluate(el => parseFloat(getComputedStyle(el).fontSize))),
+    check('标签在结论旁边', Math.abs(await group.evaluate(el => el.getBoundingClientRect().top) - await opening.evaluate(el => el.getBoundingClientRect().top)) < 8),
   ]);
   const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report'), more = body.locator('.room-report-more');
   const points = body.locator('.room-report-points > .room-report-unit'), visible = () => points.evaluateAll(all => all.filter(el => !el.hidden).length);
   await body.scrollIntoViewIfNeeded();
   const lead = body.locator('.room-report-lead');
   await shot('long-folded', body, [label('结论', '.room-report-lead'), label('第一条', '.room-report-points > .room-report-unit:first-child'), button('展开全文', '.room-report-more')], [
-    check('结论加大加粗', await lead.evaluate(el => +getComputedStyle(el).fontWeight >= 700 && parseFloat(getComputedStyle(el).fontSize) >= 16)),
+    check('结论加大半粗', await lead.evaluate(el => +getComputedStyle(el).fontWeight === 600 && parseFloat(getComputedStyle(el).fontSize) === 18)),
+    check('汇报在浅底卡片里', await item.locator('.reading-step.is-report > .reading-step-body').evaluate(el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)')),
+    check('汇报每一行对齐名字', await item.evaluate(el => { const left = el.querySelector('.room-who').getBoundingClientRect().left;
+      return [...el.querySelectorAll('.room-report-lead, .room-report-points > .room-report-unit:not([hidden]), .room-report-more')]
+        .every(node => Math.abs(node.getBoundingClientRect().left - left) < 1); })),
     check('只显示结论和前三条', await visible() === 3, String(await visible())),
     check('展开按钮写明还有几条', (await more.innerText()).trim() === `展开全文 · 还有 ${report.folded} 条` && await more.getAttribute('aria-expanded') === 'false'),
     check('列表没有圆点和缩进', await points.first().evaluate(el => { const list = el.querySelector('ul'), li = el.querySelector('li');
       return !!list && getComputedStyle(li).listStyleType === 'none' && parseFloat(getComputedStyle(list).paddingLeft) === 0; })),
     check('名字旁的灰字', /^· 用时 \S+ · 2 个文件改动$/.test((await item.locator('.room-report-meta').innerText()).trim()), await item.locator('.room-report-meta').innerText()),
+    ...await reportType(item), ...await workbenchFrame(page),
   ]);
   await more.focus();
   await page.keyboard.press('Enter');
@@ -147,7 +203,7 @@ async function results({ page, shot }) {
   await decide.scrollIntoViewIfNeeded();
   await shot('decision', decide, [label('待决定标签', '.room-report-decide-label'), label('待决定的事', '.room-report-decide-text')], [
     check('待决定的事和其余件数', (await decide.innerText()).replace(/\s+/g, '') === `待总指挥决定另有${report.decisions - 1}件${report.decision}`, await decide.innerText()),
-    await colorCheck(labelBox, '标签为警示色', '--warning', 'color'),
+    await colorCheck(labelBox, '标签为警示色', '--warning', 'color'), await tinted(labelBox, '待决定是浅底小标签'),
     check('标签和内容在同一行开始', await labelBox.evaluate(el => el.getBoundingClientRect().bottom) > await words.evaluate(el => el.getBoundingClientRect().top)),
     check('收起后又只显示前三条', await visible() === 3, String(await visible())),
   ]);
@@ -250,7 +306,7 @@ async function pictureMention({ app, page, shot }) {
   const reason = lost.locator('.reading-undelivered small');
   await shot('undelivered', lost, [field('图片', '.reading-user-image img'), label('收件人', '.reading-room-mark'), label('未送达原因', '.reading-undelivered small')],
     [failed, kept(await composerHolds(page, words)), check('显示主进程给的原因', (await reason.innerText()).trim() === '未送达：' + refusals.failed, await reason.innerText()),
-      await colorCheck(reason, '未送达为警示色', '--warning', 'color')]);
+      ...await quietWarning(reason)]);
 
   const taken = await sendAs(null), bubble = page.locator('.reading-room-sent:not(.is-undelivered)');
   await bubble.locator('small[role=status]').filter({ hasText: '已送达' }).waitFor();
@@ -302,7 +358,7 @@ async function receiptsView({ app, page, shot }) {
     } else extra.push(check('没有等上线的角色时没有撤回', await item.locator('.reading-receipt-actions').count() === 0));
     if (sent.failed) {
       fields.push(label('未送达原因', '.reading-undelivered small'));
-      extra.push(check('未送达及原因', (await failed.innerText()).trim() === sent.failed, await failed.innerText()), await colorCheck(failed, '未送达为警示色', '--warning', 'color'));
+      extra.push(check('未送达及原因', (await failed.innerText()).trim() === sent.failed, await failed.innerText()), ...await quietWarning(failed));
     } else extra.push(check('全部送达时没有警示', await failed.count() === 0));
     await shot(sent.id, item, fields, extra);
   }
@@ -316,7 +372,13 @@ async function wakeView({ page, shot }) {
   await wheelIntoView(page, line);
   const said = (await line.innerText()).replace(/\s+/g, ' ').trim(), expected = `${wake.from[1]}叫醒了${wake.to[1]}来回答问题 查看`;
   const row = await shot('line', line, [label('叫醒说明', ''), button('查看', 'button')], [check('写明谁叫醒了谁', said === expected, said),
-    await colorCheck(line, '说明为灰色的安静一行', '--text-2', 'color'), check('不写问题原文', !said.includes(wake.question))]);
+    await colorCheck(line, '说明为灰色的安静一行', '--text-2', 'color'), check('不写问题原文', !said.includes(wake.question)),
+    check('铃铛在头像那一列、说明在名字那一列', await page.evaluate(id => {
+      const row = document.querySelector(`[data-room-entry="wake:${id}"]`), node = document.querySelector('.reading-step.is-agent .reading-node');
+      const name = document.querySelector('.reading-step.is-agent:not(.is-report) .reading-step-label'), box = el => el.getBoundingClientRect();
+      const mark = box(row.querySelector('.room-wake-mark')), line = box(row.querySelector('.room-wake'));
+      return Math.abs(mark.left + mark.width / 2 - (box(node).left + box(node).width / 2)) < 1 && Math.abs(line.left - box(name).left) < 1;
+    }, wake.askId))]);
   await view.click();
   const head = page.locator('.member-window-head');
   const opened = await head.getByText(wake.to[1], { exact: true }).waitFor().then(() => true, () => false);
@@ -340,7 +402,7 @@ async function narrowReport({ page, shot }) {
   await body.locator('.file-card.is-thumb img').waitFor({ timeout: 10000 });
   await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .file-card.is-thumb img')?.complete);
   await wheelIntoView(page, body.locator('.room-report-lead'));
-  const fields = [label('通过和失败', '.room-report-score'), label('结论', '.room-report-lead'), label('待决定', '.room-report-decide'), button('展开全文', '.room-report-more')];
+  const fields = [label('通过和失败', '.room-checks'), label('结论', '.room-report-lead'), label('待决定', '.room-report-decide'), button('展开全文', '.room-report-more')];
   const fitted = async () => { const out = await sideways(item); return check('没有内容横向超出 ' + narrow.width + ' 宽', !out.length, out.join('、')); };
   const head = await item.evaluate(el => { const name = el.querySelector('.room-who').getBoundingClientRect(), meta = el.querySelector('.room-report-meta');
     return { line: !meta || Math.abs(meta.getBoundingClientRect().top - name.top) < name.height, width: el.getBoundingClientRect().width }; });
@@ -390,5 +452,35 @@ async function nativeNoticeShots(page, app, shot, emit, projectId, terminalId) {
   await toast.getByRole('button').click();
 }
 
+// The other windows the shared sizes reach (layout B): the overview grid and a small card, Settings, a file's preview and the team and model dialog, each
+// looked at for what a shared size can break (nothing runs out sideways, the main words whole). A click inside a small card's conversation leaves the
+// grid as it is: only the header, the waiting action and the expand button open a project.
+async function otherWindows({ page, shot }) {
+  const fits = async (name, locator) => { const out = await sideways(locator); return check(name + '没有内容横向超出', !out.length, [...new Set(out)].join('、')); };
+  await page.locator('.home-nav button[aria-label="返回总览"]').click();
+  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  const card = page.locator('.project-panel').first(), talk = card.locator('.reading-scroll');
+  const talking = await talk.count() > 0;
+  if (talking) await talk.click({ position: { x: 24, y: 24 } });
+  await shot('overview', card, [label('项目名', '.panel-name')], [await fits('总览小卡片', card),
+    check('在小卡片对话里点击不展开项目', talking && await page.locator('.focus-mode').count() === 0, talking ? '' : '小卡片里没有对话')]);
+  await page.locator('.titlebar-brand').click();
+  await page.getByRole('menuitem', { name: /^设置/ }).click();
+  const settings = page.locator('.settings-dialog.settings-paned');
+  await shot('settings', settings, [label('设置标题', '.settings-brand h2'), label('分类', '.settings-nav')], [await fits('设置', settings)]);
+  await page.keyboard.press('Escape');
+  await settings.waitFor({ state: 'hidden' });
+  await page.locator('.home-nav button', { hasText: '工作台' }).click();
+  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await page.locator('.explorer-tabs button[aria-label="资源管理器"]').click();
+  await page.locator('.tree-row', { hasText: report.page }).click();
+  const preview = page.locator('.file-preview');
+  await shot('file-preview', preview, [label('文件路径', '.file-preview-toolbar > span')], [await fits('文件预览', preview)]);
+  await page.locator('.explorer-tabs button[aria-label="Agent"]').click();
+  await page.locator('.team-config').click();
+  const team = page.locator('.seats-dialog');
+  await shot('team', team, [], [await fits('团队与模型', team)]);
+}
+
 export const views = { mentions, directory, 'member-window': memberWindow, stuck, memory, results, routing, 'picture-mention': pictureMention, receipts: receiptsView,
-  'native-notice': nativeNoticeView, wake: wakeView, 'narrow-report': narrowReport };
+  'native-notice': nativeNoticeView, wake: wakeView, 'narrow-report': narrowReport, 'other-windows': otherWindows };

@@ -6,8 +6,10 @@ import { ClaudeLogo, speakerIconOf } from '../agents/AgentBrandIcon.ts';
 // Named heads always show their time; child items show it when the minute changes.
 export const stepTime = (at: number | null | undefined) => at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 
-export function TimelineStep({ at, kind, mark, who, detail, status, showTime = true, state, agent, latest = true, children }: {
+export function TimelineStep({ at, kind, mark, who, detail, status, showTime = true, state, agent, latest = true, look, children }: {
   at: number | null | undefined; kind: 'user' | 'agent'; mark: ReactNode;
+  // look: what the step's body is drawn as, when it is not a plain message (a role's report: a light card).
+  look?: 'report';
   // detail: the speaker's model beside its role, quieter and the first to give way on a narrow card (its full words on hover).
   // status: the latest round's state, in place of the time (it says its own).
   who?: string; detail?: string | null; status?: ReactNode; showTime?: boolean;
@@ -18,7 +20,7 @@ export function TimelineStep({ at, kind, mark, who, detail, status, showTime = t
 }) {
   const time = who || showTime ? stepTime(at) : '';
   const stamp = status ?? (time ? <time dateTime={at ? new Date(at).toISOString() : undefined}>{time}</time> : null);
-  return <div className={`reading-step is-${kind}${agent ? ` is-${agent}` : ''}${state ? ` is-${state}` : ''}${latest ? ' is-latest' : ''}`}>
+  return <div className={`reading-step is-${kind}${agent ? ` is-${agent}` : ''}${state ? ` is-${state}` : ''}${latest ? ' is-latest' : ''}${look ? ` is-${look}` : ''}`}>
     <span className="reading-node" aria-hidden="true">{mark}</span>
     <div className="reading-step-body">
       {(who || stamp) && <div className="reading-step-head">{who && <b className="reading-step-label">{who}</b>}

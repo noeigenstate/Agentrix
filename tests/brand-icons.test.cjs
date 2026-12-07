@@ -172,8 +172,9 @@ test('Codex inherits its own ink, and a running node is a heavier ring with no a
   const css = readCss('src/features/reading/reading-flow.css');
   assert.deepEqual(css.declarations.filter(({ selector, property }) => selector.includes('.agent-brand-codex') && property === 'fill'), []);
   assert.match(renderToStaticMarkup(React.createElement(CodexLogo)), /fill="currentColor"/);
-  // Both official marks use the same box in the reading node.
-  assertRule(css, '.reading-node > :is(.agent-brand-codex, .agent-brand-claude)', { width: '26px', height: '26px' });
+  // Both official marks use the same box in the reading node: half the 32px avatar disc they stand on.
+  assertRule(css, '.reading-node > :is(.agent-brand-codex, .agent-brand-claude)', { width: '16px', height: '16px' });
+  assertRule(css, '.reading-step:is(.is-claude, .is-codex) .reading-node', { background: 'var(--bg-hover)' });
   assertRule(css, '.reading-node > .user-avatar', { width: '100%', height: '100%' });
   assert.deepEqual(css.blocks.filter(({ selector }) => /reading-spark|spark-bloom/.test(selector)), []);
   assert.deepEqual(css.declarations.filter(({ selector, property }) => selector.includes('agent-brand-') && ['animation', 'transform'].includes(property)), []);

@@ -6,7 +6,7 @@ const { canMatchOwner, editsFiles, inputFields, inputLookup, inputReceiptId, int
   mergeInputReceipt, noChangeReply, takeOwnerSubmission, transcriptSource } = require('./memory-input.cjs');
 const { AgentCalls } = require('../agents/agent-calls.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
-const { createTerminalRoleNotices } = require('./role-notices.cjs');
+const { createTerminalRoleNotices, noticeState } = require('./role-notices.cjs');
 
 // The session machine's signal for each state claudeActivity takes.
 const SIGNALS = { working: 'start', complete: 'stop', attention: 'attention', progress: 'progress', session: 'session' };
@@ -520,7 +520,7 @@ function createClaudeActivity(deps) {
     s.cliState = { sessionId: s.sessionId, revision: s.cliStateRevision,
       updatedAt: Math.max(before?.sessionId === s.sessionId ? before.updatedAt : 0, Math.min(observedAt, Date.now())),
       state, ...(message ? { message } : {}), ...(hooksOf(s) ? cliFields(meta.machine, state, backgroundOf(s)) : {}),
-      ...(s.roleNoticeHeld ? { noticeHeld: s.roleNoticeHeld } : {}) };
+      ...noticeState(s) };
     s.observeNativeSwitch?.();
     broadcast();
     return true;

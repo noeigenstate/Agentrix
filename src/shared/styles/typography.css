@@ -2,7 +2,16 @@
    terminal, each with a Chinese fallback. Body text is weight 400. The fonts of Windows 10 have no weight in between:
    600 falls to bold for Microsoft YaHei and Consolas, which clogs small Chinese strokes, and 500 makes
    Segoe UI semibold while Chinese stays regular, so a line mixes two weights. Labels and emphasis stay 600, headings 700. */
+/* The type scale, four sizes and two weights, each size with its own line height:
+     --fs-meta 12/16     times, status lines, counts, tags, group names, meta
+     --fs-ui 13/20       sidebar names, buttons, navigation, tabs, quotes, attachments
+     --fs-body 14/22     message text, report points, the composer, names in the conversation
+     --fs-verdict 18/24  the one-line conclusion of a report
+   --fw-regular 400 for everything; --fw-strong 600 only for names and conclusions. */
 :root {
+  --fs-meta: 12px; --fs-ui: 13px; --fs-body: 14px; --fs-verdict: 18px;
+  --lh-meta: 16px; --lh-ui: 20px; --lh-body: 22px; --lh-verdict: 24px;
+  --fw-regular: 400; --fw-strong: 600;
   --font-ui: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', sans-serif;
   --font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace;
   font-family: var(--font-ui);

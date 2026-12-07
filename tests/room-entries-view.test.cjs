@@ -176,7 +176,9 @@ test('the role’s line, question and own message stay under its name; a run tha
   assert.match(back, new RegExp('<div class="reading-step-head"><button type="button" class="reading-step-label room-who" title="查看过程">后端</button>'
     + `<span class="reading-step-model"[^>]*>[^<]*</span>${toLead}<time [^>]*>22:04</time><span class="room-report-meta"[^>]*>· 用时 3:00 · 3 个文件改动</span></div>`),
   'its name is a button in the head, then its model, the lead’s mark, its time and the report’s quiet facts');
-  assert.match(back.split('room-who')[1], /5 通过<\/span>、<span class="room-checks-failed">1 失败.*已完成按钮。/s, 'the counts before the words');
+  assert.match(back.split('room-who')[1],
+    /<div class="room-report-top"><div class="room-report-lead">.*已完成按钮。.*<\/div><span class="room-checks">.*5 通过<\/span><span class="soft-tag room-checks-failed">1 失败/s,
+    'the counts beside the opening, after its words');
   assert.doesNotMatch(back, /room-run-line|room-dispatch|已交回|可写/, 'a run that ended is no line and no state button');
   for (const [state, said] of [['failed', '执行失败。'], ['done', '已完成。']]) {
     const ended = drawRun(live.liveItems([dispatch('run-b', 'backend', state, 1, { speaker: sent, endedAt: at(2) })])[0]);
@@ -203,23 +205,28 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   const back = live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, long)]);
   const draw = () => html(React.createElement(view.RoomLiveItem, { item: back[0], projectId: 'p', terminalId: 't', onError() {} }));
   const card = draw();
-  assert.match(card, new RegExp('<p class="room-report-score"><span class="room-checks"><span class="room-checks-passed">5 通过</span>、'
-    + '<span class="room-checks-failed">1 失败</span></span></p>'), 'the counts first, each number before its word; the passed green, the failed red');
+  assert.match(card, new RegExp('<div class="room-report-top"><div class="room-report-lead">.*</div><span class="room-checks"><span class="soft-tag room-checks-passed">5 通过</span>'
+    + '<span class="soft-tag room-checks-failed">1 失败</span></span></div>'),
+    'the counts as soft tags beside the opening, each number before its word; the passed green, the failed red');
+  assert.match(card, /<div class="reading-step is-agent is-codex is-latest is-report">/, 'the report is drawn as a card');
   assert.match(card, /<span class="room-report-meta"[^>]*>· 3 个文件改动<\/span>/, 'the files changed are a quiet fact beside the name');
   const clean = handback('run-f', 'frontend', 6);
   clean.blocks[0].checks = { passed: 5, failed: 0 };
   const passed = drawRun(live.liveItems([dispatch('run-f', 'frontend', 'done'), clean])[0]);
-  assert.match(passed, /<span class="room-checks"><span class="room-checks-passed">5 通过<\/span><\/span>/, 'with no failed check only the green passed count');
+  assert.match(passed, /<span class="room-checks"><span class="soft-tag room-checks-passed">5 通过<\/span><\/span>/, 'with no failed check only the green passed count');
   assert.doesNotMatch(passed, /0 失败|room-checks-failed/, 'no "0 失败"');
-  const css = readCss('src/features/room/room-live.css');
-  assertRule(css, '.room-checks-passed', { color: 'var(--success-text)' });
-  assertRule(css, '.room-checks-failed', { color: 'var(--danger)' });
+  const css = readCss('src/features/room/room-report.css');
+  assertRule(css, '.room-checks-passed', { '--tone': 'var(--success)', '--tone-text': 'var(--success-text)' });
+  assertRule(css, '.room-checks-failed', { '--tone': 'var(--danger)' });
+  assertRule(css, '.room-report-lead', { 'font-size': 'calc(var(--fs-verdict) * var(--reading-text, 1))', 'font-weight': 'var(--fw-strong)' });
+  assertRule(css, '.reading-step.is-report > .reading-step-body', { background: 'var(--soft)', 'border-radius': 'var(--radius-panel)' });
+  assertRule(css, '.reading-step.is-report > .reading-step-body > .reading-step-head', { 'padding-left': '0' }, 'the head and the report share one left edge');
   const point = n => `<div class="room-report-unit is-item"( hidden="")?><div class="md">- 第 ${n} 条</div></div>`;
   const shown = text => Array.from({ length: 8 }, (_, index) => { const found = new RegExp(point(index + 1)).exec(text);
     return found ? found[1] === undefined : 'missing'; });
   assert.match(card, /<div class="room-report-lead"><div class="room-report-unit is-text"><div class="md">按钮做完了。<\/div><\/div><\/div>/, 'the opening sentence leads');
   assert.deepEqual(shown(card), [true, true, true, false, false, false, false, false], 'the first three points shown, the rest folded');
-  assert.match(card, /<button type="button" class="room-report-more" aria-expanded="false">展开全文 · 还有 5 条<\/button>/);
+  assert.match(card, /<button type="button" class="room-report-more" aria-expanded="false">展开全文 · 还有 5 条<svg data-icon="CaretDown"><\/svg><\/button>/);
   assert.ok(card.includes('- 第 8 条'), 'a folded point is kept whole, only hidden: the words are never cut');
   assert.doesNotMatch(card, /打开分屏/, 'no split to open');
   assert.equal((card.match(/<button /g) ?? []).length, 2, 'the role’s name opens the member window; the other button opens the whole report');
@@ -228,7 +235,7 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   try {
     const open = draw();
     assert.deepEqual(shown(open), Array(8).fill(true), 'opened, every point is shown');
-    assert.match(open, /<button type="button" class="room-report-more" aria-expanded="true">收起<\/button>/, 'and it closes again');
+    assert.match(open, /<button type="button" class="room-report-more" aria-expanded="true">收起<svg data-icon="CaretUp"><\/svg><\/button>/, 'and it closes again');
     assert.deepEqual(shown(draw()), Array(8).fill(true), 'drawn again (scrolled away and back), it stays open');
   } finally { opened.setReportOpen('p\u0000run:run-f', false); }
   assert.deepEqual(shown(draw()), shown(card), 'closed, it folds as before');
@@ -241,17 +248,21 @@ test('the decision a report leaves stands apart under its opening, with main’s
   const asked = { ...question('run-f', 'frontend', 6, 'lead'), blocks: [{ kind: 'role-question', runId: 'run-f', text: '报错提示放哪里？', awaiting: 'lead' }] };
   const draw = entries => drawRun(live.liveItems([dispatch('run-f', 'frontend', 'done'), ...entries])[0]);
   const card = draw([decided, asked]);
-  assert.match(card, new RegExp('<div class="room-report-lead">.*</div><div class="room-report-decide" role="note"><span class="room-report-decide-label">待总指挥决定'
-    + '<span class="room-report-decide-more">另有 1 件</span></span><div class="room-report-decide-text"><div class="md">报错提示放哪里？</div></div></div>'
-    + '<div class="room-report-points">', 's'), 'between the opening and the points; the count of the others rides with the label, never alone on a line');
+  assert.match(card, new RegExp('<div class="room-report-lead">.*</div><div class="room-report-decide" role="note"><span class="room-report-decide-head">'
+    + '<span class="soft-tag room-report-decide-label">待总指挥决定</span><span class="room-report-decide-more">另有 1 件</span></span>'
+    + '<div class="room-report-decide-text"><div class="md">报错提示放哪里？</div></div></div><div class="room-report-points">', 's'),
+  'between the opening and the points; the count of the others holds with the label, never alone on a line');
   assert.doesNotMatch(card, /room-question-body|等总指挥回答/, 'said in the report, not as a second question');
   const bare = draw([decided]);
-  assert.match(bare, /<div class="room-report-decide" role="note"><span class="room-report-decide-label">2 件事待总指挥决定<\/span><\/div>/, 'without the words, the count');
+  assert.match(bare,
+    /<div class="room-report-decide" role="note"><span class="room-report-decide-head"><span class="soft-tag room-report-decide-label">2 件事待总指挥决定<\/span><\/span><\/div>/,
+    'without the words, the count');
   const earlier = { ...asked, id: 's:room:question:run-f:early', at: at(3) };
   assert.doesNotMatch(draw([decided, earlier]), /报错提示放哪里/, 'a question asked while it worked is not taken for the decision');
   const css = readCss('src/features/room/room-report.css');
   assertRule(css, '.room-report-decide', { display: 'flex', 'flex-wrap': 'wrap' });
-  assertRule(css, '.room-report-decide-label', { flex: 'none' });
+  assertRule(css, '.room-report-decide-head', { flex: 'none' });
+  assertRule(css, '.room-report-decide-label', { '--tone': 'var(--warning)' }, 'a tinted label, not a line of coloured words');
 });
 
 test('a handback and a question are laid out as Markdown, never as one plain paragraph; a report is its own words piece by piece, a short one whole', () => {
@@ -261,11 +272,13 @@ test('a handback and a question are laid out as Markdown, never as one plain par
   const back = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, summary)])[0]);
   const unit = (kind, text) => `<div class="room-report-unit is-${kind}">${md(text)}</div>`;
   assert.ok(back.includes('<div data-reading-entry="run:run-f:handback" class="room-report-body">'
-    + `<div class="room-report-lead">${unit('heading', '## 前端改动摘要')}</div><div class="room-report-points">`
+    + `<div class="room-report-top"><div class="room-report-lead">${unit('heading', '## 前端改动摘要')}</div><span class="room-checks">`
+    + '<span class="soft-tag room-checks-passed">5 通过</span><span class="soft-tag room-checks-failed">1 失败</span></span></div>'
+    + '<div class="room-report-points">'
     + `${unit('item', '- 改了 `<section>`')}${unit('item', '- 第二条')}${unit('item', '- 第三条')}</div></div>`), 'each piece goes to Markdown as written, none folded');
   assert.doesNotMatch(back, /<p[^>]*>## 前端改动摘要|room-report-more/, 'no raw heading in a paragraph and nothing to open');
   const short = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '**已完成**')])[0]);
-  assert.ok(short.includes(`<div class="room-report-lead">${unit('text', '**已完成**')}</div></div>`), 'a short summary is its opening alone');
+  assert.ok(short.includes(`<div class="room-report-lead">${unit('text', '**已完成**')}</div><span class="room-checks">`), 'a short summary is its opening alone');
   const asked = { ...question('run-f', 'frontend', 3), blocks: [{ kind: 'role-question', runId: 'run-f', text: ask, awaiting: 'owner' }] };
   const card = draw(live.liveItems([dispatch('run-f', 'frontend', 'waiting'), asked])[0]);
   assert.ok(card.includes(`<div data-reading-entry="run:run-f:question" class="room-question-body">${md(ask)}</div>`), 'the question goes to Markdown');
@@ -274,8 +287,9 @@ test('a handback and a question are laid out as Markdown, never as one plain par
   const css = readCss('src/features/room/room-report.css');
   assertRule(css, '.room-report-unit ul', { 'list-style': 'none' });
   assertRule(css, '.room-report-unit :is(ul, ol)', { 'padding-left': '0' });
-  assert.ok(css.blocks.every(block => block.selectors.every(name => name.startsWith('.room-report') || name.startsWith('.room-checks'))),
+  assert.ok(css.blocks.every(block => block.selectors.every(name => /^\.(room-report|room-checks|reading-step\.is-report)/.test(name))),
     'every rule is scoped to the report');
+  assert.equal(css.rule('.room-report-unit li:has(> :is(ul, ol))::first-line'), undefined, 'no point is a bold line');
 });
 
 test('a handback opens with the lead’s @ mark by the team’s name, never twice when its words already open with it', () => {
@@ -326,7 +340,8 @@ test('a handback that calls the owner stacks its pieces in one column at full wi
   assert.ok(pieces.every(open => /^<div class="room-report-unit is-(item|text)"( hidden="")?>$/.test(open)), 'and nothing else shares its rows');
   const ask = column.split('<div class="room-report-unit').find(piece => piece.includes('reading-owner-ask'));
   assert.ok(ask && !ask.startsWith(' is-text" hidden'), 'the @主人 paragraph is set apart and shown though it comes after the fold');
-  assert.match(card, /<button type="button" class="room-report-more" aria-expanded="false">[^<]*\b3\b[^<]*<\/button>/, 'the points after the first three fold, the @主人 piece not among them');
+  assert.match(card, /<button type="button" class="room-report-more" aria-expanded="false">[^<]*\b3\b[^<]*<svg[^>]*><\/svg><\/button>/,
+    'the points after the first three fold, the @主人 piece not among them');
   const css = readCss('src/features/room/room-report.css');
   assertRule(css, '.room-report-points', { display: 'flex', 'flex-direction': 'column' });
 });
@@ -530,7 +545,13 @@ test('a role waking an idle colleague leaves one quiet line of who asked whom, b
   assert.deepEqual(kinds(items), [['wake', 'wake:w1']], 'only the woken colleague is said, and none of the question');
   assert.deepEqual([items[0].from, items[0].to, items[0].at], [fe, be, at(4)]);
   const line = html(React.createElement(view.RoomLiveItem, { item: items[0], projectId: 'p', terminalId: 't', onError() {} }));
-  assert.match(line, /<div class="room-live is-wake" data-room-entry="wake:w1"><p class="reading-status reading-routing-notice room-wake" role="note">前端叫醒了后端来回答问题 <button type="button" class="text-button">查看<\/button><\/p><\/div>/);
+  assert.match(line, new RegExp('<div class="room-live is-wake" data-room-entry="wake:w1"><div class="room-wake-row">'
+    + '<span class="room-wake-mark" aria-hidden="true"><svg data-icon="Bell"></svg></span>'
+    + '<p class="room-wake" role="note">前端叫醒了后端来回答问题 <button type="button" class="room-wake-open">查看</button></p></div></div>'),
+    'the bell stands in the avatars’ column, the line beside it');
+  const css = readCss('src/features/room/room-live.css');
+  assertRule(css, '.room-wake-row', { display: 'grid', 'grid-template-columns': 'var(--step-node) minmax(0, 1fr)', 'column-gap': 'var(--step-gap)' });
+  assertRule(css, '.room-wake', { color: 'var(--text-2)', margin: '0 0 0 max(0px, calc(var(--reading-inset) - var(--step-lead)))' }, 'quiet grey words on the names’ edge');
   assert.doesNotMatch(line, /接口叫什么/, 'the question stays in the member windows');
   assert.ok(readCss('src/features/room/room-live.css').blocks.some(block => block.selectors.some(name => name.includes(':not(.is-current)'))),
     'a small card hides it like every item not in progress');

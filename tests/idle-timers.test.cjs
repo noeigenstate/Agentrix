@@ -424,7 +424,7 @@ function roleNoticeFixture(t) {
 }
 
 const finishedReceipt = { settled: true, ended: { reason: 'exit', exitCode: 0 } };
-const unwrapPrompt = data => data.slice('\x1b[200~'.length, -'\x1b[201~\r'.length);
+const unwrapPrompt = data => data.slice('\x1b[200~'.length, -'\x1b[201~'.length);
 
 test('terminal role watch keeps zero 1s timers while idle, starts on new role or notice, and stops when settled', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });

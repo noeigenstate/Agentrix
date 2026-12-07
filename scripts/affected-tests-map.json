@@ -222,6 +222,13 @@
       "electron/features/agents/lead-runs/BOUNDARY.md",
       "integration/BOUNDARY.md"
     ],
+    "tests/codex-credits-availability.test.cjs": [
+      "electron/features/agents/BOUNDARY.md",
+      "electron/features/codex-app-server/BOUNDARY.md",
+      "electron/features/native-session/BOUNDARY.md",
+      "electron/features/routing/BOUNDARY.md",
+      "electron/features/terminal/BOUNDARY.md"
+    ],
     "tests/cross-cli-lead-switch.test.cjs": [
       "electron/features/native-session/BOUNDARY.md",
       "electron/features/terminal/BOUNDARY.md",
@@ -640,7 +647,7 @@
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "9ac873488cf720e82522eeca90c81b482ad4c9f8b940e08c6568cf7599877b12"
+      "digest": "c8db80138a87be484318a438d6dc16df8f0db0d3ad574dad8304323bb7fe9895"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
@@ -648,7 +655,7 @@
         "electron/features/memory/keyed-schema.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "0b02266750e16068e2c0893f7053184f2de04dd21b011d0743e2875959843217"
+      "digest": "14343e5574b8ea924267bbb6ff303ccd58ccc8508f35608d7f9e1fefe15e5e09"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [

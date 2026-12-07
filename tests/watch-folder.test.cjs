@@ -136,19 +136,19 @@ test('account watchers fall back to original directories when native resolution 
 
 test('account watchers resolve the nearest existing parent and move ownership when the child appears', () => {
   const directory = path.join(os.tmpdir(), 'ACCOUN~1'), canonical = path.join(os.tmpdir(), 'Account folder');
-  const pulse = path.join(directory, '.codepulse'); let exists = false, queued = 0;
-  const watched = watcherFs(folder => folder === directory ? canonical : path.join(canonical, '.codepulse'), folder => folder !== pulse || exists);
-  const runtime = accountWatcher(watched.fs, () => [path.join(pulse, 'claude-quota.json')], () => ++queued);
+  const home = path.join(directory, 'claude-home'); let exists = false, queued = 0;
+  const watched = watcherFs(folder => folder === directory ? canonical : path.join(canonical, 'claude-home'), folder => folder !== home || exists);
+  const runtime = accountWatcher(watched.fs, () => [path.join(home, '.claude.json')], () => ++queued);
   runtime.watch();
   assert.equal(watched.watchers[0].directory, canonical);
   assert.deepEqual([...runtime.watchers.keys()], [directory]);
-  watched.watchers[0].callback('rename', '.codepulse'); assert.equal(queued, 1);
+  watched.watchers[0].callback('rename', 'claude-home'); assert.equal(queued, 1);
   exists = true; runtime.watch();
   assert.equal(watched.watchers[0].closed, true);
-  assert.equal(watched.watchers[1].directory, path.join(canonical, '.codepulse'));
-  assert.deepEqual([...runtime.watchers.keys()], [pulse]);
-  watched.watchers[0].callback('rename', '.codepulse'); assert.equal(queued, 1);
-  watched.watchers[1].callback('rename', 'claude-quota.json'); assert.equal(queued, 2);
+  assert.equal(watched.watchers[1].directory, path.join(canonical, 'claude-home'));
+  assert.deepEqual([...runtime.watchers.keys()], [home]);
+  watched.watchers[0].callback('rename', 'claude-home'); assert.equal(queued, 1);
+  watched.watchers[1].callback('rename', '.claude.json'); assert.equal(queued, 2);
   watched.watchers[1].error(new Error('done'));
 });
 

@@ -1,14 +1,15 @@
 .reading-pending.is-sending { opacity: .75; }
-.reading-pending > small { font-size: calc(11px * var(--reading-text)); color: var(--text-3); }
+.reading-pending > small { font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); }
 
 /* Pictures sent with a message, as small thumbnails under its text. */
-.reading-user-note { display: block; margin-top: 6px; font-size: calc(11px * var(--reading-text)); color: var(--text-3); }
+.reading-user-note { display: block; margin-top: 6px; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); }
 .reading-user-images { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .reading-user-image { position: relative; display: block; }
-.reading-user-image-zoom { display: block; padding: 0; overflow: hidden; border: 1px solid var(--divider); border-radius: 8px; background: var(--bg-app); cursor: zoom-in; }
+.reading-user-image-zoom { display: block; padding: 0; overflow: hidden; border: 1px solid var(--divider); border-radius: var(--radius-control); background: var(--bg-app); cursor: zoom-in; }
 .reading-user-image-zoom:disabled { display: grid; place-items: center; width: 64px; height: 40px; color: var(--text-3); cursor: default; }
 .reading-user-image .reading-user-image-zoom.is-unavailable { width: 160px; height: 100px; cursor: default; opacity: 1; }
-.reading-image-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px; color: var(--text-2); font: 400 calc(12px * var(--reading-text)) var(--font-ui); white-space: normal; }
+.reading-image-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px; color: var(--text-2);
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text)) var(--font-ui); white-space: normal; }
 .reading-user-images button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .reading-user-images img { display: block; max-width: 220px; max-height: 140px; object-fit: cover; }
 .reading-user-images button:hover { border-color: var(--border-hover); }
@@ -17,18 +18,23 @@
 .reading-user-images .reading-user-image-remove { position: absolute; top: -4px; right: -4px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; color: var(--text-1); background: var(--bg-selected); cursor: pointer; }
 .reading-user-images .reading-user-image-remove:hover { background: var(--bg-hover); }
 
-/* A message main keeps for an offline member: its 撤回 under the quiet receipt, in the receipt's own neutral colours. */
-.reading-receipt-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
+/* A message main keeps for an offline member: its 撤回 under the quiet receipt, as small chips on the bubble (the card's white, the blue words). */
+.reading-receipt-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-1); }
+:is(.reading-receipt-actions, .reading-undelivered) > .text-button { flex: none; height: 24px; padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--bg-card);
+  font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 24px; color: var(--accent-text); }
+:is(.reading-receipt-actions, .reading-undelivered) > .text-button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
 
-/* A message the agent never took: marked in the warning colour, with what can be done about it. */
+/* A message the agent never took: a warning edge on the bubble and a warning dot (its words say it without the colour) before what main said, then what
+   can be done about it; the words stay in the quiet grey. */
 .reading-pending.is-undelivered { box-shadow: inset 0 0 0 1px var(--warning); }
-.reading-undelivered { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
-.reading-undelivered small { flex: 1; font-size: calc(11.5px * var(--reading-text)); font-weight: 600; color: var(--warning); }
+.reading-undelivered { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-1); }
+.reading-undelivered small { flex: 1 1 12em; min-width: 0; font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--text-2); }
+.reading-undelivered small::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 var(--space-2) 1px 0; border-radius: 50%; background: var(--warning); }
 
 /* A long message folds to three lines; its button sits under the text, in the text's column. */
 .reading-user > p.is-folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .reading-user > .reading-user-rendered { overflow-wrap: anywhere; color: var(--flow-ink); }
 .reading-user > .reading-user-rendered.is-folded { max-height: calc(4.5em * var(--reading-text)); overflow: hidden; }
 /* A model's brief is long and headed: its headings stay at the reply's body size so the bubble keeps one focus. */
-.reading-user-rendered .reading-markdown :is(h1, h2, h3, h4, h5, h6) { font-size: calc(14px * var(--reading-text)); }
-.reading-user-more { align-self: flex-start; margin-top: 4px; font-size: calc(12px * var(--reading-text)); color: var(--text-2); }
+.reading-user-rendered .reading-markdown :is(h1, h2, h3, h4, h5, h6) { font-size: calc(var(--fs-body) * var(--reading-text)); }
+.reading-user-more { align-self: flex-start; margin-top: var(--space-1); font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--accent-text); }

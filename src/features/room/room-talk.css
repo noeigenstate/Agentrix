@@ -1,15 +1,15 @@
 /* The roles' talk in a member window (RoomTalk.tsx): an ordinary chat message, the speaker's name and time over its words, "@对方" hanging before them as a
    message's @ is marked (.reading-room-mark). Markdown stays as compact as a short reply and never wider than the window. */
-.room-talk-message { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 8px; border-radius: 8px; color: var(--text-1); }
+.room-talk-message { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 8px; border-radius: var(--radius-control); color: var(--text-1); }
 .room-talk-message-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.room-talk-message-head b { min-width: 0; overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
-.room-talk-message-head time { flex: none; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.room-talk-message-head b { min-width: 0; overflow: hidden; font-weight: var(--fw-strong); white-space: nowrap; text-overflow: ellipsis; }
+.room-talk-message-head time { flex: none; color: var(--text-3); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
 .room-talk-message-body { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .room-talk-message-body > .reading-room-to { flex: none; }
 .room-talk-message-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .room-talk-message-words > .reading-plain { margin: 0; }
 .room-talk-message .reading-markdown :is(p, ul, ol, pre, blockquote, table) { margin: 4px 0; }
-.room-talk-message .reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 6px 0 2px; font-size: 13.5px; }
+.room-talk-message .reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 6px 0 2px; font-size: var(--fs-body); }
 .room-talk-message .reading-markdown li { margin: 1px 0; }
 .room-talk-message .reading-markdown pre { max-width: 100%; overflow-x: auto; }
 .room-talk-message .reading-markdown > :first-child { margin-top: 0; }

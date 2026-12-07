@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const { ClaudeAccountUsage, readClaudeAccount, claudeUsageResult, POLL_INTERVAL } = require('../electron/features/agents/claude-account-usage.cjs');
-const { UsageMeter, selectClaudeAccount, claudeAccountFrom, codePulseLimits } = require('../electron/features/agents/agent-usage.cjs');
+const { UsageMeter, selectClaudeAccount, claudeAccountFrom } = require('../electron/features/agents/agent-usage.cjs');
 
 const home = path.join(__dirname, '../.test-output/claude-account-usage-20261028/fake-home');
 const token = 'fake-oauth-must-never-escape';
@@ -496,51 +496,23 @@ test('stopping aborts in-flight requests; late results and reactivation never pu
   service.dispose(); assert.equal(h.time.timers.size, 0);
 });
 
-test('fresh direct observations outrank stale CodePulse writes, newer Claude cache observations win, and fallback resumes after two intervals', t => {
+test('a fresh direct read outranks an older Claude cache, a newer cache observation wins, and a failed poll keeps the last reading', t => {
   const at = 1000000;
   t.mock.timers.enable({ apis: ['Date'], now: at });
   const direct = claudeUsageResult(usage(24), at);
   const own = stamp => claudeAccountFrom({ cachedUsageUtilization: { fetchedAtMs: stamp, utilization: usage(16) } });
-  const pulse = stamp => codePulseLimits({ updatedAt: stamp, rate_limits: {
-    five_hour: { used_percent: 3, resets_at: Date.parse('2026-10-28T12:00:00Z') / 1000 },
-  } });
   const meter = new UsageMeter('claude');
-  meter.account(pulse(at + 10000));
-  assert.equal(meter.account(selectClaudeAccount(own(at - 1), pulse(at + 10000), direct)), true,
-    'write timestamps cannot block a fresh GET in the meter either');
+  assert.equal(meter.account(selectClaudeAccount(own(at - 1), direct)), true);
   assert.deepEqual([meter.limitsAt, meter.limitsFrom, meter.limits[0].percent], [at, 'Claude', 24]);
-  assert.equal(selectClaudeAccount(own(at - 1), pulse(at + 100000), direct, at + 119999), direct);
-  assert.equal(selectClaudeAccount(own(at + 1), pulse(at + 100000), direct, at + 1000).source, 'Claude Code');
-  meter.account(own(at + 1));
+  assert.equal(selectClaudeAccount(own(at - 1), direct, at + 119999), direct);
+  assert.equal(selectClaudeAccount(own(at + 1), direct, at + 1000).source, 'Claude Code');
+  assert.equal(meter.account(own(at + 1)), true);
   assert.equal(meter.account(direct), false, 'a real newer cache observation remains newer');
-  const fallback = selectClaudeAccount(own(at - 1), pulse(at + 100000), direct, at + 120000);
-  assert.equal(fallback.source, 'CodePulse');
-  t.mock.timers.tick(120000);
-  assert.equal(meter.account(fallback), true);
-  assert.equal(selectClaudeAccount(own(at - 1), pulse(at - 1), direct, at + 120000), direct,
+  assert.equal(selectClaudeAccount(own(at - 1), direct, at + 120000), direct,
     'a failed poll does not erase the last dated observation or fabricate zero');
-  assert.equal(selectClaudeAccount(null, pulse(at - 1), null, at).source, 'CodePulse');
-  assert.equal(selectClaudeAccount(own(at), null, null, at).source, 'Claude Code');
-  assert.equal(selectClaudeAccount(claudeAccountFrom({ cachedUsageUtilization: { fetchedAtMs: at + 1, utilization: {} } }), null, direct, at), direct);
-  assert.equal(selectClaudeAccount(null, null, null, at), null);
-});
-
-test('a newer Claude cache observation displaces a larger CodePulse write timestamp when the selector carries a fresh direct comparison', t => {
-  const at = 1000000;
-  t.mock.timers.enable({ apis: ['Date'], now: at + 1000 });
-  const direct = claudeUsageResult(usage(24), at);
-  const own = claudeAccountFrom({ cachedUsageUtilization: { fetchedAtMs: at + 1, utilization: usage(25) } });
-  const pulse = codePulseLimits({ updatedAt: at + 100000, rate_limits: { five_hour: { used_percent: 2 } } });
-  const meter = new UsageMeter('claude'); meter.account(pulse);
-  const selected = selectClaudeAccount(own, pulse, direct);
-  assert.equal(selected, own);
-  assert.equal(meter.account(selected, direct), true);
-  assert.deepEqual([meter.limitsAt, meter.limitsFrom, meter.limits[0].percent], [at + 1, 'Claude Code', 25]);
-  assert.equal(meter.account(pulse), false, 'a late async fallback cannot replace a true observation while the direct comparison is fresh');
-  assert.equal(meter.account(claudeAccountFrom({ cachedUsageUtilization: { fetchedAtMs: at - 1, utilization: usage(1) } })), false);
-  t.mock.timers.tick(119000);
-  assert.equal(meter.account(pulse), true, 'CodePulse resumes as a fallback after two query intervals');
-  assert.equal(meter.limitsAt, at + 100000);
+  assert.equal(selectClaudeAccount(own(at), null, at).source, 'Claude Code');
+  assert.equal(selectClaudeAccount(claudeAccountFrom({ cachedUsageUtilization: { fetchedAtMs: at + 1, utilization: {} } }), direct, at), direct);
+  assert.equal(selectClaudeAccount(null, null, at), null);
 });
 
 test('a fresh direct observation rejects late async fallback reads without changing Codex monotonic observation dates', t => {
@@ -548,7 +520,7 @@ test('a fresh direct observation rejects late async fallback reads without chang
   t.mock.timers.enable({ apis: ['Date'], now: at });
   const meter = new UsageMeter('claude'), direct = claudeUsageResult(usage(24), at);
   meter.account(direct);
-  const stale = codePulseLimits({ updatedAt: at + 100000, rate_limits: { five_hour: { used_percent: 1 } } });
+  const stale = claudeAccountFrom({ cachedUsageUtilization: { fetchedAtMs: at - 1, utilization: usage(1) } });
   assert.equal(meter.account(stale), false);
   assert.equal(meter.account(null, direct), false);
   assert.deepEqual([meter.limitsAt, meter.limitsFrom, meter.limits[0].percent], [at, 'Claude', 24]);

@@ -308,7 +308,7 @@ function createUsageHost(host) {
     claudeAccountTimer.unref?.();
     if (claudeAccountPending) { claudeAccountQueued = true; return claudeAccountPending; }
     const generation = claudeAccountGeneration;
-    const pending = claudeAccountPending = Promise.resolve().then(() => claudeAccount(undefined, undefined, claudeAccounts.account)).then(account => {
+    const pending = claudeAccountPending = Promise.resolve().then(() => claudeAccount(undefined, claudeAccounts.account)).then(account => {
       if (generation !== claudeAccountGeneration) return;
       let changed = false;
       for (const s of localClaudeMeters()) if (s.usage.account(account, claudeAccounts.account)) {
@@ -365,7 +365,7 @@ function watchClaudeAccountFolders({ fs, path, claudeAccountFiles, queueClaudeAc
   for (const file of claudeAccountFiles()) {
     try {
       let folder = path.dirname(file);
-      // CodePulse's folder may not exist yet. Its nearest existing parent tells us when it is created.
+      // Claude's config folder may not exist yet. Its nearest existing parent tells us when it is created.
       while (!fs.existsSync(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder);
       if (!folders.has(folder)) folders.set(folder, new Set());
       folders.get(folder).add(path.relative(folder, file).split(path.sep)[0]);

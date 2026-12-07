@@ -4,7 +4,7 @@ Stores project tasks, runs, changes, checks, bugs, conversations and owner-confi
 Evidence stays in append-only rows and the current task, run and bug rows summarize it.
 Rule confirmation requires `{ kind: 'owner', evidence: 'ipc:memory:rule-confirm:<nonce>' }`.
 The first writable open that needs `run_facts` adds the append-only table and its indexes to the v5 schema in place.
-It keeps input origins, control receipts, interventions, stops and withdrawals outside the user timeline and search.
+It keeps input origins, control receipts, interventions, stops, withdrawals and `role-result-read` observations (metadata only, never answer text) outside the user timeline and search.
 A provider-session query includes every dispatch using the same worker conversation, including later dispatches that resume it.
 A future schema is unavailable to readers. Writers can use the durable queue in that case.
 Both text backup generations store the extra table in the checksummed `runFacts` header field.

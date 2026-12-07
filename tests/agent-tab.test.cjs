@@ -162,7 +162,7 @@ test('the directory leads with the Orchestrator and sorts every member by what n
   assert.doesNotMatch(html, /项目群聊<\/b>|team-room/, 'no group-chat row anywhere');
   assert.ok(html.includes('团队成员 (6)'), 'the Orchestrator and the five enabled members; the disabled role and the temporary one are not counted');
   assert.deepEqual(names(html), ['总指挥', '前端', '设计师', '产品', '后端', '测试', '旧角色']);
-  assert.match(html, /旧角色<\/b><span class="team-member-tag">临时</, 'a call outside the team is a temporary member at the end');
+  assert.match(html, /旧角色<\/b><span class="team-member-tag soft-tag">临时</, 'a call outside the team is a temporary member at the end');
 
   const { directoryMembers } = source('features/agents/team-directory.ts');
   const row = (seat, item = {}) => ({ terminalId: 't1', number: 1, call: modelCall('claude-sonnet-5-5', []), item: task(`dispatch:${seat}`, seat, item) });
@@ -184,7 +184,7 @@ test('a card shows avatar, name, one indicator and one line, with speed and sett
   for (const card of cards) {
     assert.deepEqual(React.Children.toArray(card.props.children).map(child => child.props.className), ['team-member-avatar', 'team-member-line', 'team-member-preview']);
   }
-  assert.match(html, /前端<\/b><span class="team-member-indicator"><span class="team-member-badge">等你确认<\/span>/, 'waiting for the owner: the badge');
+  assert.match(html, /前端<\/b><span class="team-member-indicator"><span class="team-member-badge soft-tag">等你确认<\/span>/, 'waiting for the owner: the badge');
   assert.match(html, /产品<\/b><span class="team-member-indicator"><\/span><\/span><span class="team-member-preview">待命 · Sonnet 5\.5</, 'idle: its seat model');
   assert.match(html, /后端<\/b><span class="team-member-indicator"><time>2 分钟前<\/time>/, 'a past reply: when it came');
   assert.match(html, /设计师<\/b><span class="team-member-indicator"><time>[\d:]+<\/time><\/span><\/span><span class="team-member-preview">绘制成员目录</);
@@ -234,7 +234,7 @@ test('parallel work counts on its card, and unread marks stay in the window', as
   const splits = source('features/agents/subagent-splits.ts');
   const calls = workCalls([task('dispatch:d2', 'designer', { awaiting: 'owner', title: '核对键盘操作' })]);
   const view = await directory(t, 'unread', calls);
-  assert.match(view.html(), /设计师<\/b><span class="team-member-count">×2<\/span>/, 'two calls of one role: ×2');
+  assert.match(view.html(), /设计师<\/b><span class="team-member-count soft-tag">×2<\/span>/, 'two calls of one role: ×2');
   events.length = 0;
   view.button('设计师').props.onClick({ currentTarget: 'card' });
   assert.deepEqual(windows(), [{ projectId: 'unread', seat: 'designer', trigger: 'card' }], 'the window lists the two; the card unfolds nothing');
@@ -297,7 +297,7 @@ test('the cards show no time when main gives none or gives 0, and a real time wh
   lead.mainTurn = { state: 'complete', updatedAt: Date.now() - 2 * 86_400_000, background: null };
   assert.match(leadTime(view.html()), /^<time>\d{4}\/\d{1,2}\/\d{1,2}<\/time>$/, 'long ago: its date');
   const asking = await directory(t, 'no-start', [modelCall('claude-sonnet-5-5', [task('dispatch:ask', 'backend', { awaiting: 'owner', startedAt: null, title: '选一个' })])]);
-  assert.match(asking.html(), /后端<\/b><span class="team-member-indicator"><span class="team-member-badge">等你确认/, 'a question whose start main does not know shows its badge, no time');
+  assert.match(asking.html(), /后端<\/b><span class="team-member-indicator"><span class="team-member-badge soft-tag">等你确认/, 'a question whose start main does not know shows its badge, no time');
 });
 
 // The owner's screen: three front-end calls, the newest just handed out and listed last by main (its model not reported yet), and a back-end
@@ -319,7 +319,7 @@ test('a member card speaks for its most pressing call, says 未确认 only after
   ];
   subscribed.length = 0;
   const view = await directory(t, 'real-state', calls);
-  const card = name => view.html().match(new RegExp(`${name}</b>(?:<span class="team-member-count">×\\d+</span>)?<span class="team-member-indicator">(.*?)</span></span><span class="team-member-preview">([^<]*)<`)).slice(1);
+  const card = name => view.html().match(new RegExp(`${name}</b>(?:<span class="team-member-count soft-tag">×\\d+</span>)?<span class="team-member-indicator">(.*?)</span></span><span class="team-member-preview">([^<]*)<`)).slice(1);
   assert.ok(subscribed.includes(subscribeClock), 'something runs: the directory follows the clock');
   assert.deepEqual(card('前端'), ['<time>0:30</time>', '新的任务'], 'the newest running call and its own time, not the starting one listed last nor the oldest start');
   assert.deepEqual(card('后端'), ['<time>0:05</time>', '正在启动 · 修复记录保存'], 'a start in its first seconds is not called unconfirmed');
@@ -329,7 +329,7 @@ test('a member card speaks for its most pressing call, says 未确认 only after
   assert.equal(card('后端')[1], '启动中 · 未确认 · 修复记录保存', 'once main says the start went unconfirmed, the card says so');
   calls[0].items.push(task('dispatch:f4', 'frontend', { state: 'reviewing', startedAt: at - 9_000, endedAt: at, title: '修复菜单',
     failure: { reason: 'unconfirmed', exitCode: null, detail: '角色进程在启动确认前意外退出。' } }));
-  assert.match(view.html(), /team-member is-failed[^]*?前端<\/b><span class="team-member-count">×4<\/span>/, 'a failure beside parallel work marks the card failed');
+  assert.match(view.html(), /team-member is-failed[^]*?前端<\/b><span class="team-member-count soft-tag">×4<\/span>/, 'a failure beside parallel work marks the card failed');
   assert.equal(card('前端')[1], '未能启动 · 角色进程在启动确认前意外退出。 · 修复菜单', 'the failure and its reason come first');
 });
 

@@ -587,16 +587,18 @@ CREATE INDEX idx_checks_state_failed ON checks(code_fingerprint, recorded_at DES
   migrateSearchProjections(db);
 }];
 
-const RUN_FACTS = `
-CREATE TABLE IF NOT EXISTS run_facts (
+const RUN_FACT_CHECK = "type IN ('dispatch-input','control-receipt','intervention','stop','withdrawn','role-result-read')";
+const runFactsTable = (name = 'run_facts') => `
+CREATE TABLE IF NOT EXISTS ${name} (
   id TEXT PRIMARY KEY NOT NULL,
   run_id TEXT NOT NULL,
   provider_session_id TEXT,
-  type TEXT NOT NULL CHECK(type IN ('dispatch-input','control-receipt','intervention','stop','withdrawn')),
+  type TEXT NOT NULL CHECK(${RUN_FACT_CHECK}),
   message_id TEXT,
   occurred_at INTEGER,
   fact_json TEXT NOT NULL
-);
+);`;
+const RUN_FACTS_INDEXES_AND_TRIGGERS = `
 CREATE INDEX IF NOT EXISTS idx_run_facts_run ON run_facts(run_id, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_run_facts_session ON run_facts(provider_session_id, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_run_facts_message ON run_facts(message_id, occurred_at);
@@ -605,6 +607,7 @@ CREATE TRIGGER IF NOT EXISTS protect_run_facts_UPDATE BEFORE UPDATE ON run_facts
 CREATE TRIGGER IF NOT EXISTS protect_run_facts_DELETE BEFORE DELETE ON run_facts
   BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;
 `;
+const RUN_FACTS = runFactsTable('run_facts') + RUN_FACTS_INDEXES_AND_TRIGGERS;
 
 // A role's steps are a rewritable view of its run, not evidence: rows are updated and merged in place and stay out of
 // the text backups. run_steps_since marks when this database began keeping them, so older runs read as not kept.
@@ -1209,7 +1212,7 @@ function openMemoryDb(dbPath, {
     if (verify === true) quickCheck(db);
     else if (typeof verify === 'function') verify(db, fileIdentity);
     Object.assign(db, { available: true, dbPath, dir: path.dirname(dbPath), readOnly, backupDir, spoolDir, fileIdentity, db });
-    if (!readOnly && !hasRunFacts(db)) runInTx(db, () => db.exec(RUN_FACTS));
+    if (!readOnly) ensureRunFactsSchema(db);
     if (!readOnly && !hasRunDelivery(db)) runInTx(db, () => { if (!hasRunDelivery(db)) installRunDelivery(db); });
     if (!readOnly) ensureRunStepSchema(db);
     if (!readOnly && !hasConsolidation(db)) runInTx(db, () => db.exec(CONSOLIDATION_SCHEMA));
@@ -1240,6 +1243,25 @@ function isUnavailable(db) {
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 const hasRunFacts = db => hasTable(db, 'run_facts');
+const hasRoleResultReadFact = db => {
+  const row = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='run_facts'").get();
+  return Boolean(row?.sql?.includes("'role-result-read'"));
+};
+function ensureRunFactsSchema(db) {
+  if (hasRunFacts(db) && hasRoleResultReadFact(db)) return;
+  runInTx(db, () => {
+    if (!hasRunFacts(db)) { db.exec(RUN_FACTS); return; }
+    if (hasRoleResultReadFact(db)) return;
+    db.exec(`
+      ${runFactsTable('run_facts_next')}
+      INSERT INTO run_facts_next(id, run_id, provider_session_id, type, message_id, occurred_at, fact_json)
+        SELECT id, run_id, provider_session_id, type, message_id, occurred_at, fact_json FROM run_facts ORDER BY rowid;
+      DROP TABLE run_facts;
+      ALTER TABLE run_facts_next RENAME TO run_facts;
+      ${RUN_FACTS_INDEXES_AND_TRIGGERS}
+    `);
+  });
+}
 const hasRunDelivery = db => !!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='helper_pid'").get();
 function installRunDelivery(db) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='lead_id'").get()) db.exec(`ALTER TABLE runs ADD COLUMN lead_id TEXT CHECK (lead_id IS NULL OR length(lead_id)=64);

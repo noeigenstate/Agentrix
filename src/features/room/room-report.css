@@ -1,45 +1,57 @@
-/* A role's report as plain type, no box (layout B): the counts large, the opening sentence larger and bold, the decision between two thin rules, the
-   points one under another told apart by bold lead-ins and spacing, never by bullets or indents. Only this block's type changes: the conversation's
-   own Markdown elsewhere is untouched. Every colour is a theme token, so both themes hold. */
-.room-report { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+/* A role's report in a light card under its avatar (layout B, soft and layered): the head and every line of the report start on one left edge, the card's
+   inner edge. The opening sentence is a size larger and semibold with the check counts beside it as soft tags, the decision sits on a lighter row with a
+   tinted label, the points stand one under another with no bullets, no indents and no bold lines. Only this block's type changes: the conversation's
+   own Markdown elsewhere is untouched. Sizes and weights are the shared scale (typography.css), every colour a theme token, so both themes hold. */
+.reading-step.is-report > .reading-step-body { gap: var(--space-1); margin-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-panel); background: var(--soft); }
+.reading-step.is-report > .reading-step-body > .reading-step-head { padding-left: 0; }
+.room-report { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
 .room-report > * { max-width: 100%; }
-.room-report-score { margin: 0; font-size: calc(22px * var(--reading-text, 1)); line-height: 1.3; font-weight: 700; font-variant-numeric: tabular-nums; }
 .room-report-body { align-self: stretch; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .room-report-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.room-report-lead { font-size: calc(16px * var(--reading-text, 1)); line-height: 1.4; font-weight: 700; }
-.room-report-lead :is(h1, h2, h3, h4, h5, h6) { margin: 0; font-size: inherit; font-weight: inherit; }
-.room-report-points { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+/* The opening sentence and the counts on one row, the counts wrapping under it on a narrow card. */
+.room-report-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.room-report-lead { flex: 0 1 auto; min-width: 0; font-size: calc(var(--fs-verdict) * var(--reading-text, 1)); line-height: var(--lh-verdict); font-weight: var(--fw-strong); }
+.room-report-lead :is(h1, h2, h3, h4, h5, h6) { margin: 0; padding: 0; border: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
+.room-report-lead .reading-markdown strong { font-weight: inherit; }
+.room-checks { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); font-variant-numeric: tabular-nums; }
+.room-checks-passed { --tone: var(--success); --tone-text: var(--success-text); }
+.room-checks-failed { --tone: var(--danger); }
+.room-report-points { display: flex; flex-direction: column; gap: 0; margin-top: var(--space-2); }
 .room-report-points > [hidden] { display: none; }
 
-/* Inside a piece: no bullets and no indent at any depth; a list item that holds a list reads its own first line in bold, as a small heading. */
-.room-report-unit :is(p, ul, ol, pre, blockquote, table) { margin: 4px 0; }
+/* Inside a piece: no bullets and no indent at any depth, and nothing bolder than the scale's one strong weight. */
+.room-report-unit :is(p, ul, ol, pre, blockquote, table) { margin: var(--space-1) 0; }
 .room-report-unit .reading-markdown > :first-child, .room-report-unit .reading-owner-parts > :first-child { margin-top: 0; }
 .room-report-unit .reading-markdown > :last-child, .room-report-unit .reading-owner-parts > :last-child { margin-bottom: 0; }
 .room-report-unit :is(ul, ol) { padding-left: 0; }
 .room-report-unit ul { list-style: none; }
 .room-report-unit ol { list-style-position: inside; }
 .room-report-unit li { margin: 0; }
-.room-report-unit li + li { margin-top: 4px; }
-.room-report-unit li:has(> :is(ul, ol))::first-line { font-weight: 700; }
-.room-report-unit :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 2px; font-size: calc(13.5px * var(--reading-text, 1)); font-weight: 700; }
+.room-report-unit li + li { margin-top: var(--space-1); }
+.room-report-unit :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 2px; padding: 0; border: 0; font-size: inherit; font-weight: var(--fw-strong); line-height: inherit; }
+.room-report-unit :is(strong, b) { font-weight: var(--fw-strong); }
 .room-report-unit pre { max-width: 100%; overflow-x: auto; }
 /* A path in the words reads as its file's short name, its full path on hover; the modifier click shows it, as everywhere in the conversation. */
-.room-report .reading-path-short { font-weight: 600; }
+.room-report .reading-path-short { font-weight: var(--fw-strong); }
 
-/* The decision stands apart between two thin rules, its label in the waiting colour with a dot, so it reads without the colour too. */
-.room-report-decide { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 10px; padding: 8px 0;
-  border-block: 1px solid var(--divider); }
-.room-report-decide-label { display: inline-flex; flex: none; align-items: center; gap: 6px; font-size: calc(12px * var(--reading-text, 1)); font-weight: 700;
-  color: var(--warning); }
-.room-report-decide-label::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--warning); }
-.room-report-decide-text { flex: 1 1 12em; min-width: 0; font-weight: 600; }
+/* The decision on a lighter row of its own: a tinted label (its words say it without the colour), the count of the others, then the question. */
+.room-report-decide { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-3); padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control); background: var(--bg-card); }
+.room-report-decide-head { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); }
+.room-report-decide-label { --tone: var(--warning); }
+.room-report-decide-more { font-size: calc(var(--fs-meta) * var(--reading-text, 1)); color: var(--text-3); white-space: nowrap; }
+.room-report-decide-more::before { content: "·"; margin-right: var(--space-1); }
+.room-report-decide-text { flex: 1 1 12em; min-width: 0; }
 .room-report-decide-text .reading-markdown > * { margin: 0; }
-.room-report-decide-more { font-weight: 400; color: var(--text-3); }
-.room-report-decide-more::before { content: "·"; margin-right: 6px; }
 
-.room-report-more { padding: 0; border: 0; background: none; font: 600 calc(13px * var(--reading-text, 1)) var(--font-ui); color: var(--text-2); cursor: pointer; }
-.room-report-more:hover { color: var(--text-1); text-decoration: underline; text-underline-offset: 3px; }
+.room-report-more { display: inline-flex; align-items: center; gap: var(--space-1); margin-top: var(--space-1); padding: 0; border: 0; background: none;
+  font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text, 1))/var(--lh-ui) var(--font-ui); color: var(--accent-text); cursor: pointer; }
+.room-report-more:hover { text-decoration: underline; text-underline-offset: 3px; }
 .room-report-more:focus-visible { border-radius: 4px; outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.room-report-more > svg { flex: none; }
+/* The pictures and pages it names, on the card: thumbnails and short names sit on the card's own white. */
+.room-report > .file-cards.is-compact { margin-top: var(--space-2); }
 /* The head's quiet facts: how long the run took and the files it changed, small and grey, the first to give way on a narrow card. */
 .room-report-meta { flex: 0 1000 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  font: 400 calc(12px * var(--reading-text, 1))/1.4 var(--font-ui); color: var(--text-3); font-variant-numeric: tabular-nums; }
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text, 1))/var(--lh-meta) var(--font-ui); color: var(--text-3); font-variant-numeric: tabular-nums; }

@@ -889,3 +889,79 @@ test('extraction_integrity and sampleExtractions handle absent tables and evalua
   assert.ok(md.includes('## Role / Project Extractions (2)'));
   assert.ok(md.includes('## Pre-filter Dropped Entries (2)'));
 });
+
+test('openReadOnlyDb sets temp_store=MEMORY and errors report the failing step', t => {
+  const { db, dbPath } = createFixtureDb(t);
+  db.close();
+  withReadOnly(dbPath, ro => {
+    // PRAGMA temp_store = MEMORY reports 2, preventing SQLITE_CANTOPEN temp file failures in read-only sandboxes.
+    assert.equal(ro.prepare('PRAGMA temp_store').get().temp_store, 2);
+  });
+
+  assert.throws(
+    () => metrics.openReadOnlyDb(path.join(path.dirname(dbPath), 'missing.db')),
+    err => err.collabMetricsStep === 'open_db' && /step open_db failed/.test(err.message),
+  );
+
+  // Trigger a query failure inside a specific compute step and verify the step name is reported.
+  const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-collab-step-'));
+  t.after(() => fs.rmSync(brokenDir, { recursive: true, force: true }));
+  const brokenPath = path.join(brokenDir, 'memory.db');
+  const broken = new DatabaseSync(brokenPath);
+  broken.exec('CREATE TABLE tasks (id TEXT PRIMARY KEY);');
+  broken.close();
+  withReadOnly(brokenPath, ro => {
+    assert.throws(
+      () => metrics.computeMetrics(ro, { fromMs: 1000, toMs: 2000 }),
+      err => err.collabMetricsStep === 'load_runs' && /step load_runs failed/.test(err.message),
+    );
+  });
+});
+
+test('role_result_reads aggregates structured run_facts and handles absent table safely', t => {
+  const t0 = 1_700_000_000_000;
+  const { db: bareDb, dbPath: barePath } = createFixtureDb(t);
+  bareDb.close();
+  const bareReport = withReadOnly(barePath, ro => metrics.computeMetrics(ro, { fromMs: t0, toMs: t0 + 10_000 }));
+  assert.equal(bareReport.role_result_reads.available, false);
+  assert.equal(bareReport.role_result_reads.total_reads, 0);
+  assert.ok(bareReport.data_gaps.some(g => g.startsWith('role_result_reads_table_absent:')));
+
+  const { db, dbPath, repoRoot } = createFullMemoryFixture(t);
+  const insertFact = db.prepare(`
+    INSERT INTO run_facts(id, run_id, provider_session_id, type, message_id, occurred_at, fact_json)
+    VALUES (?, ?, NULL, 'role-result-read', ?, ?, ?)
+  `);
+  const samples = [
+    { callId: 'c1', id: 'r1', found: true, source: 'finish-role', empty: false, at: t0 + 1000 },
+    { callId: 'c2', id: 'r1', found: true, source: 'answer-file', empty: true, at: t0 + 2000 },
+    { callId: 'c3', id: 'r2', found: false, source: 'not-found', empty: true, at: t0 + 3000 },
+    { callId: 'c4', id: 'r3', found: true, source: 'memory', empty: false, at: t0 + 4000 },
+    { callId: 'c5', id: 'r4', found: false, source: 'missing', empty: true, at: t0 + 5000 },
+    // Outside window: must be excluded
+    { callId: 'c6', id: 'r5', found: false, source: 'not-found', empty: true, at: t0 - 5000 },
+  ];
+  for (const f of samples) {
+    insertFact.run(`rr:${f.id}:${f.callId}`, f.id, f.callId, f.at, JSON.stringify({ type: 'role-result-read', ...f }));
+  }
+  db.close();
+
+  const report = withReadOnly(dbPath, ro => metrics.computeMetrics(ro, { fromMs: t0, toMs: t0 + 10_000, repoRoot }));
+  const rrr = report.role_result_reads;
+  assert.equal(rrr.available, true);
+  assert.equal(rrr.total_reads, 5);
+  assert.equal(rrr.found_count, 3);
+  assert.equal(rrr.not_found_count, 2);
+  assert.equal(rrr.not_found_rate, 0.4);
+  assert.equal(rrr.empty_count, 3);
+  assert.equal(rrr.found_empty_count, 1);
+  assert.equal(rrr.empty_or_not_found_count, 3);
+  assert.equal(rrr.empty_or_not_found_rate, 0.6);
+  assert.equal(rrr.non_empty_count, 2);
+  assert.equal(rrr.distinct_runs, 4);
+  assert.deepEqual(rrr.by_source, { 'finish-role': 1, 'answer-file': 1, 'not-found': 1, memory: 1, missing: 1 });
+  assert.equal(rrr.low_sample, true);
+  const table = metrics.formatTable(report);
+  assert.ok(table.includes('### Role Result Reads'));
+  assert.ok(table.includes('non_empty=2, found_empty=1, not_found=2, empty_or_not_found=3'));
+});

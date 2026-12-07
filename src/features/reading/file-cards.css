@@ -1,6 +1,7 @@
 /* Cards for the documents, pages and videos a group of steps wrote: a row of small windows on the page. */
 .file-cards { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 8px 0 12px; }
-.file-card { display: flex; flex-direction: column; width: 240px; border: 1px solid var(--divider); border-radius: 12px; overflow: hidden; background: var(--bg-app); contain: layout paint; }
+.file-card { display: flex; flex-direction: column; width: 240px; border: 1px solid var(--divider); border-radius: var(--radius-panel); overflow: hidden; background: var(--bg-app);
+  contain: layout paint; }
 .file-card.is-video { width: 267px; }
 /* An image keeps its own shape, as large as a reader needs to see it; the frame waits at the usual size until it loads. */
 .file-card.is-image { width: auto; min-width: 160px; max-width: min(460px, 100%); }
@@ -15,19 +16,22 @@
 /* A Markdown file laid out at half its size: the first screen of the document, faded at the bottom. */
 .file-card-doc { width: 200%; transform: scale(.5); transform-origin: top left; padding: 16px 24px; text-align: left; pointer-events: none;
   -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
-.file-card-empty { display: grid; place-items: center; gap: 8px; height: 100%; font-size: calc(12px * var(--reading-text)); color: var(--text-2); }
-.file-card-name { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 0; background: var(--bg-input); color: var(--text-1); font: 600 calc(12px * var(--reading-text)) var(--font-ui); text-align: left; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-card-empty { display: grid; place-items: center; gap: 8px; height: 100%; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); }
+.file-card-name { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 0; background: var(--bg-input); color: var(--text-1);
+  font: var(--fw-strong) calc(var(--fs-meta) * var(--reading-text)) var(--font-ui); text-align: left; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .file-card-name:hover { background: var(--bg-hover); }
 .file-card-name svg { flex: none; color: var(--text-2); }
-.file-cards-more { align-self: center; font-size: calc(12px * var(--reading-text)); }
-/* Compact (a role's report): a picture is a small thumbnail that opens larger, any other file one line of its short name; they wrap as a row. */
-.file-cards.is-compact { align-items: center; gap: 8px 12px; margin: 4px 0 0; }
-.file-cards.is-compact .file-card.is-thumb { width: 96px; min-width: 0; max-width: 96px; border-color: var(--border); border-radius: 8px; }
-.file-cards.is-compact .file-card.is-thumb:hover { border-color: var(--border-hover); }
-.file-cards.is-compact .file-card.is-thumb .file-card-view { width: 100%; height: 60px; min-height: 0; max-height: none; }
+.file-cards-more { align-self: center; font-size: calc(var(--fs-meta) * var(--reading-text)); }
+/* Compact (a role's report, on its light card): a picture is a small rounded thumbnail that opens larger, any other file one chip of its short name on the
+   card's white; they wrap as a row and line up on their bottoms. */
+.file-cards.is-compact { align-items: flex-end; gap: var(--space-2); margin: var(--space-1) 0 0; }
+.file-cards.is-compact .file-card.is-thumb { width: 96px; min-width: 0; max-width: 96px; border: 0; border-radius: var(--radius-control); }
+.file-cards.is-compact .file-card.is-thumb:hover { box-shadow: 0 0 0 1px var(--border-hover); }
+.file-cards.is-compact .file-card.is-thumb .file-card-view { width: 100%; height: 56px; min-height: 0; max-height: none; }
 .file-cards.is-compact .file-card.is-thumb .file-card-view img { width: 100%; height: 100%; max-height: none; object-fit: cover; object-position: top; margin: 0; }
 .file-cards.is-compact .file-card.is-thumb .file-card-empty { width: auto; min-height: 0; }
-.file-cards.is-compact .file-card.is-link { width: auto; max-width: 100%; border: 0; border-radius: 0; background: none; }
-.file-cards.is-compact .file-card.is-link .file-card-name { padding: 2px 0; background: none; font-size: calc(13px * var(--reading-text)); }
-.file-cards.is-compact .file-card.is-link .file-card-name:hover { background: none; text-decoration: underline; text-underline-offset: 3px; }
-.file-cards.is-compact .file-card.is-link .file-card-name:focus-visible { border-radius: 4px; outline-offset: 2px; }
+.file-cards.is-compact .file-card.is-link { width: auto; max-width: 100%; border: 0; border-radius: var(--radius-control); background: none; }
+.file-cards.is-compact .file-card.is-link .file-card-name { height: var(--h-control); padding: 0 var(--space-3); border-radius: var(--radius-control); background: var(--bg-card);
+  font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/var(--lh-ui) var(--font-ui); }
+.file-cards.is-compact .file-card.is-link .file-card-name:hover { background: var(--bg-hover); }
+.file-cards.is-compact .file-card.is-link .file-card-name:focus-visible { outline-offset: 2px; }

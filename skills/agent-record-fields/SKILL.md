@@ -71,7 +71,9 @@ fixed at the bottom; retain real context/quota meters and existing content/acces
   - `cachedUsageUtilization.utilization`: `five_hour` / `seven_day` with `utilization` (percent) and `resets_at`
     (ISO), from its last `/usage`.
   - `cachedUsageUtilization.fetchedAtMs`: when the limits were fetched. The usage card keeps their source and update
-    time; use CodePulse's status line record when it is newer than Claude Code's cache.
+    time. Agentrix's own read of the provider every minute is the main source; this cache only fills in when it is
+    newer. Never read files another program writes (such as a status-line tool's quota cache): Agentrix must work the
+    same whether or not such a tool is installed.
 
 ## The three places to change
 

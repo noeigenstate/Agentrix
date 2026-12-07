@@ -81,7 +81,9 @@ export type CliState = { sessionId: string; revision: number; updatedAt: number;
   // Claude terminals, from main: its lifecycle, turn count, background work and the dialogs open.
   phase?: 'starting' | 'ready' | 'working' | 'exited'; turn?: number; background?: boolean; open?: { permission?: true; question?: true; menu?: true };
   // A role or CI notice held back from this Claude Code lead for over two minutes, since when and why.
-  noticeHeld?: { since: number; reason: string } };
+  noticeHeld?: { since: number; reason: string };
+  // A role or CI notice Agentrix typed into this lead is on its way in: a draft in its input now is that notice, sent by itself.
+  noticeSending?: true };
 // What the renderer reads off a Claude terminal's screen, as booleans only; main drops a sessionId that is not the live PTY's.
 export type ScreenFacts = { sessionId: string; revision: number; inputPresent: boolean; busy: boolean; dialog: boolean; menu: boolean; queueShown: boolean; draft: boolean };
 export type ComposerFacts = { sessionId: string; composerBlocked: boolean };

@@ -172,7 +172,8 @@ test('checksum command substitutes only the validated package version and reject
 test('per-step environments preserve system variables and isolate profiles, CLI homes, short TEMP and GitHub context', async () => {
   const { localPlan, stepEnvironment } = await helpers;
   const steps = localPlan(await workflow());
-  const base = Object.freeze({ SystemDrive: 'C:', Path: 'tools', temp: 'old temp', Tmp: 'old tmp', ci: 'false', CODEX_HOME: 'real-login', AGENTRIX_DATA_DIR: 'real-profile', AGENTRIX_TEST_HOME: '1', AGENTRIX_TEST_ZOOM: 'auto' });
+  const base = Object.freeze({ SystemDrive: 'C:', Path: 'tools', temp: 'old temp', Tmp: 'old tmp', ci: 'false', CODEX_HOME: 'real-login', AGENTRIX_DATA_DIR: 'real-profile', AGENTRIX_TEST_HOME: '1', AGENTRIX_TEST_ZOOM: 'auto',
+    AGENTRIX_BOOTSTRAP: 'real-app', agentrix_seats: 'real-seats' });
   const locations = {
     root: 'C:\\source', temp: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\PF123456',
     profile: 'C:\\scratch\\s0001\\profile', codex: 'C:\\scratch\\s0001\\codex', claude: 'C:\\scratch\\s0001\\claude',
@@ -195,7 +196,7 @@ test('per-step environments preserve system variables and isolate profiles, CLI 
   assert.equal(gui.GITHUB_WORKSPACE, locations.root);
   assert.equal(gui.GITHUB_OUTPUT, locations.output);
   assert.equal(gui.GITHUB_STEP_SUMMARY, locations.summary);
-  for (const key of ['temp', 'Tmp', 'ci', 'AGENTRIX_TEST_HOME', 'AGENTRIX_TEST_ZOOM']) assert.equal(Object.hasOwn(gui, key), false);
+  for (const key of ['temp', 'Tmp', 'ci', 'AGENTRIX_TEST_HOME', 'AGENTRIX_TEST_ZOOM', 'AGENTRIX_BOOTSTRAP', 'agentrix_seats']) assert.equal(Object.hasOwn(gui, key), false, key);
   const unit = stepEnvironment(base, steps.find(step => step.kind === 'unit'), { ...locations, profile: 'C:\\scratch\\s0002\\profile', codex: 'C:\\scratch\\s0002\\codex' }, sha);
   assert.equal(unit.AGENTRIX_TEST_HOME, '1');
   assert.equal(unit.AGENTRIX_TEST_ZOOM, 'auto');

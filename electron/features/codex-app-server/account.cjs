@@ -1,4 +1,4 @@
-const { accountScopeId } = require('../agents/codex-account-usage.cjs');
+const { accountScopeId, extractCodexCreditFields, hasAvailableCredits } = require('../agents/codex-account-usage.cjs');
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const time = value => count(value) !== null && Number.isSafeInteger(value * 1000) ? value * 1000 : null;
 
@@ -7,7 +7,11 @@ function restrictedLimits(previous, code, scopeId, now) {
     .filter(window => window?.usedPercent >= 100 && window.resetsAtMs >= now).map(window => window.resetsAtMs).sort((a, b) => a - b)[0] ?? null;
   const line = code === 'credits_required' ? 'Codex 额度不足，需要补充额度后继续。' : code === 'spend_limit' ? 'Codex 用量已达上限。' : 'Codex 请求受到限流。';
   return { scopeId, billingRoute: previous?.billingRoute || 'unknown', observedAtMs: now, state: 'unavailable', limitsById: previous?.limitsById || {},
-    resetCredits: previous?.resetCredits || null, ordinaryUsageAllowed: false, source: 'codex-app-server', providerStatus: 'rejected',
+    resetCredits: previous?.resetCredits || null, ordinaryUsageAllowed: false,
+    ...(previous?.credits !== undefined && { credits: previous.credits }),
+    ...(previous?.spendControlReached !== undefined && { spendControlReached: previous.spendControlReached }),
+    ...(previous?.rateLimitReachedType !== undefined && { rateLimitReachedType: previous.rateLimitReachedType }),
+    source: 'codex-app-server', providerStatus: 'rejected',
     notice: { code, resetsAtMs: reset, message: line } };
 }
 
@@ -32,10 +36,27 @@ function mergeLimits(previous, update, scopeId, now = Date.now()) {
     : previous?.resetCredits ?? null;
   const ordinaryUsageAllowed = 'ordinaryUsageAllowed' in update
     ? (typeof update.ordinaryUsageAllowed === 'boolean' ? update.ordinaryUsageAllowed : null) : previous?.ordinaryUsageAllowed ?? null;
+  const extracted = extractCodexCreditFields(update);
+  const credits = Object.hasOwn(extracted, 'credits') ? extracted.credits : previous?.credits;
+  // Codex protocol: null spendControlReached in a rolling update means unavailable, not recovery.
+  const spendControlReached = typeof extracted.spendControlReached === 'boolean' ? extracted.spendControlReached : previous?.spendControlReached;
+  const rateLimitReachedType = ordinaryUsageAllowed === true ? null
+    : Object.hasOwn(extracted, 'rateLimitReachedType') && (extracted.rateLimitReachedType !== null || 'ordinaryUsageAllowed' in update)
+      ? extracted.rateLimitReachedType : previous?.rateLimitReachedType;
   // Quota snapshots describe windows and controls. Only a turn result can establish a request refusal.
   const notice = ordinaryUsageAllowed === true ? null : previous?.notice ?? null;
+  const creditState = { credits, spendControlReached, rateLimitReachedType };
+  const creditsAvailable = hasAvailableCredits(creditState);
+  const windowExhausted = Object.values(buckets).some(bucket => [bucket?.primary, bucket?.secondary]
+    .some(window => Number.isFinite(window?.usedPercent) && window.usedPercent >= 100 && (window.resetsAtMs == null || window.resetsAtMs > now)));
+  const blockedByOrdinary = ordinaryUsageAllowed === false && !creditsAvailable;
+  const usingCredits = !notice && (ordinaryUsageAllowed === false || windowExhausted) && creditsAvailable;
   return { scopeId, billingRoute: previous?.billingRoute || 'unknown', observedAtMs: now,
-    state: ordinaryUsageAllowed === false || notice ? 'unavailable' : 'ready', limitsById: buckets, resetCredits, ordinaryUsageAllowed,
+    state: blockedByOrdinary || notice ? 'unavailable' : 'ready', limitsById: buckets, resetCredits, ordinaryUsageAllowed,
+    ...(credits !== undefined && { credits }),
+    ...(spendControlReached !== undefined && { spendControlReached }),
+    ...(rateLimitReachedType !== undefined && { rateLimitReachedType }),
+    ...(usingCredits && { usingCredits: true }),
     source: 'codex-app-server', ...(notice ? { notice, providerStatus: 'rejected' } : { notice: null }) };
 }
 

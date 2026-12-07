@@ -18,13 +18,14 @@ const http = require('node:http');
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-role-notices-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const project = { id: 'project', kind: 'local', path: directory }, inputs = [], roles = [], receipts = new Map();
+  const project = { id: 'project', kind: 'local', path: directory }, inputs = [], enters = [], roles = [], receipts = new Map();
   let now = 10000, conductor = true, phase = 'stable', broadcasts = 0;
   const screen = { sessionId: 'pty', inputPresent: true };
   const s = { terminalId: 'pane', sessionId: 'pty', cliProviderId: 'thread', cliActive: true, agent: 'claude', status: 'running',
     roleNoticeScreen: screen, cliState: { sessionId: 'pty', state: 'idle', phase: 'ready' },
     claudeTranscript: {}, roleNoticeTranscriptRead: true, activityMonitor: { async poll() {} }, promptQueue: { list: () => [] },
-    terminal: { write: data => inputs.push(data) } };
+    // A batch is typed as one paste; the Enter that sends it goes by itself (enters).
+    terminal: { write: data => (data === '\r' ? enters : inputs).push(data) } };
   const sessions = new Map([[s.terminalId, s]]);
   const create = extra => createTerminalRoleNotices({ sessions, now: () => now, directory, broadcast: () => { broadcasts++; },
     routing: { seatsInfo: () => ({ conductor }) }, nativeSessions: { switchState: () => ({ phase }) },
@@ -32,7 +33,7 @@ function fixture(t) {
   const add = receipt => { const id = randomUUID(); roles.push({ id, cwd: directory }); receipts.set(id, receipt); return id; };
   const advance = () => { now += 1000; };
   const frame = () => { s.roleNoticeScreen = { ...screen }; advance(); };
-  return { s, project, directory, inputs, roles, receipts, add, create, advance, frame, now: () => now, conductor: value => { conductor = value; },
+  return { s, project, directory, inputs, enters, roles, receipts, add, create, advance, frame, now: () => now, conductor: value => { conductor = value; },
     phase: value => { phase = value; }, broadcasts: () => broadcasts };
 }
 // A Claude Code lead in a turn: its working line and queue hint on screen, owner messages waiting in its queue.
@@ -44,7 +45,10 @@ const busy = f => {
 };
 
 const finished = { settled: true, ended: { reason: 'exit', exitCode: 0 } };
-const prompt = data => data.slice('\x1b[200~'.length, -'\x1b[201~\r'.length);
+const prompt = data => {
+  assert.ok(data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~'), 'a batch is one paste, its Enter apart');
+  return data.slice('\x1b[200~'.length, -'\x1b[201~'.length);
+};
 // What Claude Code records for a long paste: the typed text inside its paste block.
 const pasted = text => `\n\n<pasted_content id="9f5e">\n${text}\n</pasted_content id="9f5e">\n`;
 const TAG = /^\[Agentrix notice [\da-f-]{36}\] /;
@@ -65,6 +69,68 @@ test('the terminal delivers a short handback intact and truncates a long handbac
     await delivery.pollTerminalRoles(f.s, f.project);
     assert.equal(f.inputs.length, 1);
   }
+});
+
+// The screen Claude Code draws, as the renderer reports it: each change a newer revision.
+const draw = (f, facts) => { f.s.roleNoticeScreen = { ...f.s.roleNoticeScreen, ...facts, revision: (f.s.roleNoticeScreen.revision ?? 0) + 1 }; };
+// A multi-line handback naming a file: Claude Code reads such a paste in its own time and loses an Enter sent with it.
+const handback = { seat: 'backend', needsApproval: [], needsDecision: [],
+  answer: '**修好了。**\n\n' + '结论说明。'.repeat(100) + '\n\nC:\\fixture\\report\\setup-error.png' };
+
+test('a multi-line batch goes as one paste, and its own Enter only once Claude Code drew it in the input', async t => {
+  const f = fixture(t), id = f.add(finished), delivery = f.create({ readLeadHandback: async () => handback });
+  const poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  draw(f, {}); await poll();
+  assert.equal(f.inputs.length, 1);
+  const text = prompt(f.inputs[0]);
+  assert.ok(text.includes(handback.answer), 'the whole handback, its line breaks kept');
+  assert.deepEqual(f.enters, [], 'no Enter travels with the paste');
+  assert.equal(f.s.cliState.noticeSending, true, 'the panes know the draft that comes is the notice');
+  f.advance(); await poll();
+  assert.deepEqual(f.enters, [], 'no Enter before Claude Code shows the paste');
+  draw(f, { dialog: true, draft: true }); f.advance(); await poll();
+  assert.deepEqual(f.enters, [], 'never an Enter into a dialog');
+  draw(f, { dialog: false }); f.advance(); await poll();
+  assert.deepEqual(f.enters, ['\r'], 'Enter by itself once the batch is the draft');
+  f.advance(); await poll();
+  assert.equal(f.enters.length, 1, 'one Enter while its receipt is on its way');
+  assert.ok(delivery.terminalRolePrompt(f.s, 'thread', pasted(text), f.now(), 'hook', 'prompt'));
+  assert.ok(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }));
+  assert.equal(f.s.cliState.noticeSending, undefined, 'received: the input is the owner’s again');
+});
+
+test('a batch the owner typed into is not sent for them, and the notice is not counted delivered', async t => {
+  const f = fixture(t), id = f.add(finished), delivery = f.create({ readLeadHandback: async () => handback });
+  const poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  draw(f, {}); await poll();
+  f.advance(); f.s.roleNoticeKeyAt = f.now(); f.advance();
+  draw(f, { draft: true }); await poll();
+  assert.deepEqual(f.enters, [], 'the draft holds the owner’s words now');
+  assert.equal(f.s.cliState.noticeSending, undefined, 'and the panes treat it as theirs');
+  for (let i = 0; i < 60; i++) { f.advance(); await poll(); }
+  assert.deepEqual(f.enters, []); assert.equal(f.inputs.length, 1, 'nothing is typed over it');
+  assert.equal(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }), false);
+});
+
+test('an Enter without a receipt is no delivery: the batch is sent again, never typed twice into one input', async t => {
+  const f = fixture(t), id = f.add(finished), delivery = f.create({ readLeadHandback: async () => handback });
+  const poll = () => delivery.pollTerminalRoles(f.s, f.project);
+  draw(f, {}); await poll();
+  draw(f, { draft: true }); f.advance(); await poll();
+  assert.equal(f.enters.length, 1);
+  for (let i = 0; i < 29; i++) { f.advance(); await poll(); }
+  assert.equal(delivery.hasRoleNotice(f.s.terminalId, { id, kind: 'finished' }), false, 'an Enter is not a receipt');
+  assert.equal(f.enters.length, 1);
+  f.advance(); await poll();
+  assert.equal(f.enters.length, 2, 'still in the input a receipt’s wait later: Enter again');
+  assert.equal(f.inputs.length, 1, 'never a second copy into the input that holds it');
+  // Claude Code took the Enter but no receipt came: the input is clear, and the usual retry types the batch anew, once.
+  draw(f, { draft: false });
+  for (let i = 0; i < 30; i++) { f.advance(); await poll(); }
+  assert.equal(f.inputs.length, 2);
+  assert.notEqual(prompt(f.inputs[1]), prompt(f.inputs[0]), 'a new batch with its own tag');
+  f.advance(); await poll();
+  assert.equal(f.inputs.length, 2);
 });
 
 test('reading old owner messages in a fresh profile needs no terminal role notice directory', t => {

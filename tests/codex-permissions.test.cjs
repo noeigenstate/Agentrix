@@ -177,6 +177,28 @@ test('dispatched and read-only sessions keep their own sandbox and approvals wha
   }
 });
 
+test('read-only Codex dispatch passes readOnly sandboxPolicy with networkAccess enabled on every turn', async t => {
+  for (const kind of ['local', 'ssh']) for (const resume of [false, true]) {
+    const { session, server } = runtime(t, { kind, spec: { owner: 'dispatch', readOnly: true, providerSessionId: resume ? 'owner-thread' : null } });
+    await session[resume ? 'resume' : 'start']();
+    const [threadReq] = server.threadRequests(resume ? 'thread/resume' : 'thread/start');
+    assert.deepEqual(policyOf(threadReq.params), { sandbox: 'read-only', approvalPolicy: 'never', approvalsReviewer: 'user' });
+    await session.send({ clientMessageId: 'turn-1', text: 'Check network' });
+    const turnReq = server.wire.find(row => row.method === 'turn/start' && row.params?.threadId);
+    assert.deepEqual(turnReq.params.sandboxPolicy, { type: 'readOnly', networkAccess: true });
+    await session.close();
+  }
+  // Writable dispatch and GUI sessions keep thread-level sandbox without overriding turn sandboxPolicy.
+  for (const spec of [{ owner: 'dispatch', readOnly: false }, { owner: 'gui', permissions: 'full' }, { owner: 'gui', readOnly: true }]) {
+    const { session, server } = runtime(t, { spec });
+    await session.start();
+    await session.send({ clientMessageId: 'turn-1', text: 'Hello' });
+    const turnReq = server.wire.find(row => row.method === 'turn/start' && row.params?.threadId);
+    assert.equal(Object.hasOwn(turnReq.params, 'sandboxPolicy'), false, JSON.stringify(spec));
+    await session.close();
+  }
+});
+
 test('local and SSH dispatch start and resume without a sandbox setup or cwd probe', async t => {
   for (const platform of ['win32', 'linux']) for (const kind of ['local', 'ssh']) {
     for (const readOnly of [false, true]) for (const resume of [false, true]) {

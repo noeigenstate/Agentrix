@@ -25,6 +25,10 @@ const percent = value => value === null || Number.isFinite(value) && value >= 0 
 // An observation time: never later than a minute past this clock.
 const observed = value => number(value) && value <= Date.now() + 60000;
 const NOTICES = ['credits_required', 'spend_limit', 'rate_limited'];
+const RATE_LIMIT_REACHED_TYPES = new Set([
+  'rate_limit_reached', 'workspace_owner_credits_depleted', 'workspace_member_credits_depleted',
+  'workspace_owner_usage_limit_reached', 'workspace_member_usage_limit_reached',
+]);
 // How a run can end. 'no-result' is a clean exit without the role's handback (finish_role), a failure.
 const END_REASONS = Object.freeze(['exit', 'no-result', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission', 'restart-interrupted']);
 // What became of a role's work, from how its run ended, so the lead can tell without a second call. Only a clean exit
@@ -85,6 +89,18 @@ function quotaWindow(value) {
 }
 const validNotice = notice => notice == null
   || object(notice) && NOTICES.includes(notice.code) && optionalCount(notice.resetsAtMs) && line(notice.message, 200);
+function quotaCredits(value) {
+  if (value === null) return null;
+  if (!object(value) || typeof value.hasCredits !== 'boolean' && typeof value.unlimited !== 'boolean') return undefined;
+  let balance = null;
+  if (value.balance !== null && value.balance !== undefined) {
+    if (typeof value.balance !== 'string' || value.balance.length > 64) return undefined;
+    const trimmed = value.balance.trim();
+    if (!trimmed || !Number.isFinite(Number(trimmed))) return undefined;
+    balance = trimmed;
+  }
+  return { hasCredits: value.hasCredits === true, unlimited: value.unlimited === true, balance };
+}
 function quota(value) {
   if (!object(value) || !['ready', 'unavailable'].includes(value.state) || !observed(value.observedAtMs) || !object(value.limitsById)) return undefined;
   const buckets = Object.entries(value.limitsById), limitsById = {};
@@ -98,12 +114,19 @@ function quota(value) {
       limitsById[id][name] = parsed;
     }
   }
-  const { resetCredits: credits, notice, ordinaryUsageAllowed, providerStatus } = value;
-  if (!(credits === null || object(credits) && optionalCount(credits.availableCount))) return undefined;
+  const { resetCredits: resets, credits: rawCredits, spendControlReached, rateLimitReachedType, notice, ordinaryUsageAllowed, providerStatus } = value;
+  if (!(resets === null || object(resets) && optionalCount(resets.availableCount))) return undefined;
+  const credits = rawCredits === undefined ? undefined : quotaCredits(rawCredits);
+  if (rawCredits !== undefined && credits === undefined) return undefined;
+  if (!(spendControlReached === undefined || spendControlReached === null || typeof spendControlReached === 'boolean')) return undefined;
+  if (!(rateLimitReachedType === undefined || rateLimitReachedType === null || RATE_LIMIT_REACHED_TYPES.has(rateLimitReachedType))) return undefined;
   if (!(ordinaryUsageAllowed === null || typeof ordinaryUsageAllowed === 'boolean')) return undefined;
   if (!(providerStatus === undefined || providerStatus === 'rejected') || !validNotice(notice)) return undefined;
   return { state: value.state, observedAtMs: value.observedAtMs, limitsById, ordinaryUsageAllowed,
-    resetCredits: credits && { availableCount: credits.availableCount ?? null },
+    resetCredits: resets && { availableCount: resets.availableCount ?? null },
+    ...(credits !== undefined ? { credits } : {}),
+    ...(spendControlReached !== undefined ? { spendControlReached } : {}),
+    ...(rateLimitReachedType !== undefined ? { rateLimitReachedType } : {}),
     ...(providerStatus ? { providerStatus } : {}),
     ...(notice ? { notice: { code: notice.code, resetsAtMs: notice.resetsAtMs ?? null, message: notice.message } } : {}) };
 }

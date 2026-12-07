@@ -1,42 +1,42 @@
 /* The Agent tab's member directory (TeamDirectory.tsx): the members scrolling above, the folds and 团队与模型 fixed at the bottom. Fits the 284px bar and the 248px narrow one: names and lines cut with an ellipsis, never wrap. */
 .team-directory { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: -4px -8px -16px; }
 .team-directory-members { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 8px; }
-.team-directory-members h3 { margin: 10px 8px 4px; color: var(--text-2); font-size: 12px; font-weight: 600; line-height: 16px; }
+/* The group name sits 16px under the tabs (their 8px margin and this one), in the meta size and the tertiary grey. */
+.team-directory-members h3 { margin: var(--space-2) var(--space-2) var(--space-1); color: var(--text-3); font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--lh-meta); }
 .team-directory-list, .team-fold-rows { list-style: none; margin: 0; padding: 0; }
 
-/* A card: 36px avatar over two lines (name 14px, preview 13px), at least 52px high. */
+/* A card: the 32px round avatar beside two lines (name 13/20, line 12/16), 48px high; the row is a control (radius 10), and a hovered one lifts its avatar to the panel's colour. */
 .team-member { position: relative; }
-.team-member-main { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 10px; align-items: center; width: 100%; min-height: 52px;
-  padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--text-1); text-align: left; }
+.team-member-main { display: grid; grid-template-columns: var(--avatar) minmax(0, 1fr); column-gap: var(--space-3); align-items: center; width: 100%; min-height: 48px;
+  padding: 6px var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-1); text-align: left; }
 .team-member-main:hover { background: var(--bg-hover); }
+.team-member-main:hover .team-member-avatar { background: var(--bg-card); }
 .team-member-main:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .team-member-avatar { position: relative; grid-row: 1 / span 2; display: flex; align-items: center; justify-content: center;
-  width: 36px; height: 36px; border: 1px solid var(--divider); border-radius: 50%; background: var(--bg-card); color: var(--text-2); }
+  width: var(--avatar); height: var(--avatar); border-radius: var(--radius-pill); background: var(--bg-hover); color: var(--text-2); }
 /* One status mark per card, the same as the member window and the @ list (src/shared/member-state.ts): green online, blue working, amber waiting
    for the owner, red stuck or failed; offline fades the avatar and puts a grey clock where the dot was. */
-.team-member-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border: 2px solid var(--bg-sidebar); border-radius: 50%; background: var(--success); }
+.team-member-dot { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border: 2px solid var(--bg-sidebar); border-radius: 50%; background: var(--success); }
 .team-member.is-working .team-member-dot { background: var(--running); }
 .team-member.is-awaiting .team-member-dot { background: var(--warning); }
 .team-member:is(.is-failed, .is-stuck) .team-member-dot { background: var(--danger); }
 .team-member-clock { position: absolute; right: -3px; bottom: -3px; padding: 1px; border-radius: 50%; background: var(--bg-sidebar); color: var(--text-2); }
 .team-member.is-offline .team-member-avatar > svg:not(.team-member-clock) { opacity: .45; }
-.team-member-line { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 20px; }
-.team-member-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; }
-.team-member-count, .team-member-tag { flex: none; padding: 0 5px; border-radius: 8px; font-size: 11px; line-height: 16px; color: var(--text-2); }
-.team-member-count { background: var(--bg-selected); font-weight: 600; }
-.team-member-tag { border: 1px solid var(--divider); }
-.team-member-indicator { flex: none; margin-left: auto; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
-.team-member-badge { padding: 0 6px; border: 1px solid var(--warning); border-radius: 8px; color: var(--warning); font-weight: 600; }
-.team-member-preview { grid-column: 2; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font-size: 13px; line-height: 18px; }
-/* A fresh reply the owner has not opened: no second dot; its time and line read in the strong text colour (a failure's line stays red). */
-.team-member.is-unread :is(.team-member-indicator, .team-member-preview) { color: var(--text-1); font-weight: 600; }
-.team-member:is(.is-failed, .is-stuck) .team-member-preview { color: var(--danger); }
-/* A stuck member's line is its reason alone, which the owner acts on: it wraps instead of being cut. */
+.team-member-line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: var(--lh-ui); line-height: var(--lh-ui); }
+.team-member-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-ui); font-weight: var(--fw-strong); }
+/* ×N and 临时 are grey soft tags and 等你确认 an amber one (.soft-tag, styles.css); the time is meta grey. The dot and the words carry the state, never a whole line in colour. */
+.team-member-count { font-variant-numeric: tabular-nums; }
+.team-member-indicator { flex: none; display: inline-flex; margin-left: auto; color: var(--text-3); font-size: var(--fs-meta); line-height: var(--lh-meta); font-variant-numeric: tabular-nums; }
+.team-member-badge { --tone: var(--warning); }
+.team-member-preview { grid-column: 2; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+/* A fresh reply the owner has not opened: no second dot; its time and line read in the strong text colour. */
+.team-member.is-unread :is(.team-member-indicator, .team-member-preview) { color: var(--text-1); font-weight: var(--fw-strong); }
+/* A stuck member's line is its reason alone, which the owner acts on: it wraps instead of being cut (its red dot says it is stuck). */
 .team-member.is-stuck .team-member-preview { white-space: normal; }
 
 /* The stuck dialog (StuckDialog.tsx), on the shared dialog card: what it is stuck on, then 再等等 left and the two ends right. */
 .settings-dialog.stuck-dialog { width: min(440px, calc(100vw - 32px)); }
-.stuck-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 16px 0 0; font-size: 13px; line-height: 20px; }
+.stuck-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 16px 0 0; font-size: var(--fs-ui); line-height: var(--lh-ui); }
 .stuck-facts dt { color: var(--text-2); }
 .stuck-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .stuck-facts dd.is-bad { color: var(--danger); }
@@ -45,7 +45,7 @@
 .stuck-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 
 /* The @ button floats over the indicator while the card is hovered or focused, and stay in the tab order. */
-.team-member-actions { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; border-radius: 8px; background: var(--bg-hover); opacity: 0; }
+.team-member-actions { position: absolute; top: 6px; right: var(--space-2); display: flex; gap: 2px; border-radius: var(--radius-control); background: var(--bg-hover); opacity: 0; }
 .team-member-actions:empty { display: none; }
 .team-member-actions .icon-button { width: 24px; height: 24px; }
 .team-member:is(:hover, :focus-within) .team-member-actions { opacity: 1; }
@@ -53,24 +53,25 @@
 @media (hover: none) { .team-member-actions { opacity: 1; } }
 
 /* The 15-second notice of a worker that has not confirmed it started, under its card. */
-.team-member-notice { margin: 0 8px 4px 54px; }
+.team-member-notice { margin: 0 var(--space-2) var(--space-1) calc(var(--space-2) + var(--avatar) + var(--space-3)); }
 
-/* The bottom: the folds (their open lists scroll inside) and 团队与模型. */
-.team-directory-foot { flex: none; display: flex; flex-direction: column; max-height: 50%; padding: 4px 0 8px; border-top: 1px solid var(--divider); }
+/* The bottom: the folds (their open lists scroll inside) and 团队与模型, under a line across the whole panel; 团队与模型 alone is a 44px band. */
+.team-directory-foot { flex: none; display: flex; flex-direction: column; max-height: 50%; margin: 0 calc(-1 * var(--space-2)); padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--divider); }
 .team-fold { display: flex; flex-direction: column; min-height: 0; }
 .team-fold-rows { overflow-y: auto; padding: 0 4px 4px; }
-.team-fold-head, .team-config { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 8px; border: 0; border-radius: 8px;
-  background: transparent; color: var(--text-1); font-size: 13px; text-align: left; }
+.team-fold-head, .team-config { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 36px; padding: 0 var(--space-2); border: 0;
+  border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); text-align: left; }
 .team-fold-head span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .team-fold-head[aria-expanded="true"] svg { transform: rotate(90deg); }
-.team-fold-head:hover, .team-config:hover { background: var(--bg-hover); }
+.team-fold-head:hover, .team-config:hover { color: var(--text-1); background: var(--bg-hover); }
 .team-config { flex: none; margin-top: auto; }
 .team-config-dot { width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--warning); }
 
 /* Without a team (AgentCalls.tsx's foot): 团队与模型 held at the bottom of the Agent tab, with the unsettled routing file's reason above it. */
 .agent-team-foot { position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column; gap: 2px; margin: auto -8px 0;
   padding: 4px 0 0; border-top: 1px solid var(--divider); background: var(--bg-sidebar); }
-.team-config-hint { margin: 0 8px; color: var(--text-2); font-size: 12px; line-height: 16px; }
+.team-config-hint { margin: 0 8px; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 
 /* The card's right-click menu, where the pointer or the card is. */
 .team-menu { position: fixed; top: auto; right: auto; width: max-content; min-width: 182px; }

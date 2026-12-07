@@ -2,6 +2,41 @@
 // no evidence that a previously observed login or allowance disappeared.
 const dated = value => Number.isFinite(value);
 const known = value => value && ['api', 'subscription', 'none'].includes(value.kind) && (value.kind !== 'none' || dated(value.observedAt));
+const CREDITS_DEPLETED_TYPES = new Set(['workspace_owner_credits_depleted', 'workspace_member_credits_depleted']);
+const RATE_LIMIT_REACHED_TYPES = new Set([
+  'rate_limit_reached',
+  'workspace_owner_credits_depleted',
+  'workspace_member_credits_depleted',
+  'workspace_owner_usage_limit_reached',
+  'workspace_member_usage_limit_reached',
+]);
+
+function parseCreditsSnapshot(raw) {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  if (typeof raw.hasCredits !== 'boolean' && typeof raw.unlimited !== 'boolean') return undefined;
+  let balance = null;
+  if (raw.balance !== null && raw.balance !== undefined) {
+    if (typeof raw.balance !== 'string' || raw.balance.length > 64) return undefined;
+    const trimmed = raw.balance.trim();
+    if (!trimmed || !Number.isFinite(Number(trimmed))) return undefined;
+    balance = trimmed;
+  }
+  return { hasCredits: raw.hasCredits === true, unlimited: raw.unlimited === true, balance };
+}
+
+function hasAvailableCredits(quota) {
+  if (!quota || typeof quota !== 'object') return false;
+  if (quota.spendControlReached === true || CREDITS_DEPLETED_TYPES.has(quota.rateLimitReachedType)) return false;
+  const credits = quota.credits;
+  if (!credits || typeof credits !== 'object') return false;
+  if (credits.unlimited === true) return true;
+  if (credits.hasCredits !== true) return false;
+  if (credits.balance == null) return true;
+  const amount = Number(credits.balance);
+  return Number.isFinite(amount) && amount > 0;
+}
+
 function accountChanged(previous, next) {
   return !!previous && !!next && (dated(next.observedAt) && next.scopeId && previous.scopeId && next.scopeId !== previous.scopeId
     || known(next) && next.kind !== previous.kind && previous.kind !== 'unknown');
@@ -25,13 +60,22 @@ function retainAccount(previous, next) {
   if (changed) {
     const minimumAt = connection.observedAt;
     return { ...next, connection, minimumAt,
-      ...(dated(next.at) && next.at >= minimumAt ? {} : { limits: undefined, resets: undefined, at: undefined }) };
+      ...(dated(next.at) && next.at >= minimumAt ? {} : { limits: undefined, resets: undefined, at: undefined,
+        credits: undefined, ordinaryUsageAllowed: undefined, spendControlReached: undefined, rateLimitReachedType: undefined }) };
   }
   const newer = (!dated(previous.at) || dated(next.at) && next.at >= previous.at)
     && (!dated(previous.minimumAt) || dated(next.at) && next.at >= previous.minimumAt);
   const limits = newer && next.limits?.length ? next.limits : previous.limits;
   const resets = newer && Number.isSafeInteger(next.resets?.left) ? next.resets : previous.resets;
+  const credits = newer && next.credits !== undefined ? next.credits : previous.credits;
+  const ordinaryUsageAllowed = newer && typeof next.ordinaryUsageAllowed === 'boolean' ? next.ordinaryUsageAllowed : previous.ordinaryUsageAllowed;
+  const spendControlReached = newer && typeof next.spendControlReached === 'boolean' ? next.spendControlReached : previous.spendControlReached;
+  const rateLimitReachedType = newer && next.rateLimitReachedType !== undefined ? next.rateLimitReachedType : previous.rateLimitReachedType;
   return { ...previous, ...next, connection, limits, resets,
+    ...(credits !== undefined && { credits }),
+    ...(ordinaryUsageAllowed !== undefined && { ordinaryUsageAllowed }),
+    ...(spendControlReached !== undefined && { spendControlReached }),
+    ...(rateLimitReachedType !== undefined && { rateLimitReachedType }),
     at: newer && (next.limits?.length || Number.isSafeInteger(next.resets?.left)) ? next.at : previous.at,
     source: newer && next.limits?.length ? next.source : previous.source };
 }
@@ -39,7 +83,8 @@ const measuredWindow = window => dated(window?.usedPercent);
 const quotaMeasured = limits => Object.values(limits.limitsById || {}).some(bucket => measuredWindow(bucket?.primary) || measuredWindow(bucket?.secondary))
   || Number.isSafeInteger(limits.resetCredits?.availableCount);
 // Whether a payload says anything of the quota. One that does not is a failed read, a placeholder or an account-change signal.
-const quotaRead = limits => quotaMeasured(limits) || limits.providerStatus != null || limits.notice != null || typeof limits.ordinaryUsageAllowed === 'boolean';
+const quotaRead = limits => quotaMeasured(limits) || limits.providerStatus != null || limits.notice != null
+  || typeof limits.ordinaryUsageAllowed === 'boolean' || limits.credits != null;
 // accountScopeId: the account a payload was read for, when its reader could name it (subscriptionLimits).
 function retainLimits(previous, next) {
   if (!previous || !next) return next || previous;
@@ -64,7 +109,14 @@ function retainLimits(previous, next) {
       held[name] = { ...bucket[name], windowDurationMins: bucket[name].windowDurationMins ?? held[name]?.windowDurationMins ?? null };
     }
   }
+  const credits = next.credits !== undefined ? next.credits : previous.credits;
+  const spendControlReached = typeof next.spendControlReached === 'boolean' ? next.spendControlReached : previous.spendControlReached;
+  const rateLimitReachedType = next.rateLimitReachedType !== undefined ? next.rateLimitReachedType : previous.rateLimitReachedType;
   return { ...next, limitsById, observedAtMs: quotaMeasured(next) ? next.observedAtMs : previous.observedAtMs,
-    resetCredits: Number.isSafeInteger(next.resetCredits?.availableCount) ? next.resetCredits : previous.resetCredits };
+    resetCredits: Number.isSafeInteger(next.resetCredits?.availableCount) ? next.resetCredits : previous.resetCredits,
+    ...(credits !== undefined && { credits }),
+    ...(spendControlReached !== undefined && { spendControlReached }),
+    ...(rateLimitReachedType !== undefined && { rateLimitReachedType }) };
 }
-module.exports = { accountChanged, retainConnection, retainAccount, retainLimits, quotaRead };
+module.exports = { accountChanged, retainConnection, retainAccount, retainLimits, quotaRead,
+  parseCreditsSnapshot, hasAvailableCredits, CREDITS_DEPLETED_TYPES, RATE_LIMIT_REACHED_TYPES };

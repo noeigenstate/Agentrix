@@ -182,7 +182,8 @@ function leadConfiguration(map, lead, installed, models, remote = false) {
   const ids = adapters().filter(({ manifest }) => canLead(manifest)).map(({ manifest }) => manifest.id);
   const leads = Object.fromEntries(ids.map(id => [id, leadOptions(map, id, installed, models, lead, remote)]));
   const preferred = Object.hasOwn(map, lead) ? agentOfModel(map[lead].model) : null;
-  return { leads, leadAgent: preferred && leads[preferred] ? preferred : ids.find(id => leads[id]) ?? null };
+  // Never silently substitute another CLI when routing explicitly configured a lead whose CLI is unavailable.
+  return { leads, leadAgent: preferred ? (leads[preferred] ? preferred : null) : ids.find(id => leads[id]) ?? null };
 }
 
 function seatIssues(map, models, remote = false) {

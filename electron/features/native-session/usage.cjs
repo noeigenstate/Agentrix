@@ -1,6 +1,7 @@
 const { decide, nameOf } = require('../claude-runtime/decide.cjs');
 const { cliFact } = require('../claude-runtime/resolver.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
+const { hasAvailableCredits } = require('../agents/agent-usage.cjs');
 
 // What a new session takes, in the usage panel's words: only the CLI check given here counts (an SSH project gives none,
 // and this computer's CLI is not its), and a path the settings chose says so (set_terminal, set_api).
@@ -34,12 +35,25 @@ function subscriptionLimits(account, scopeId, staleAfterMs, now = Date.now()) {
   const readable = !signedOut && (windows.length > 0 || Number.isSafeInteger(left) && left >= 0);
   const state = readable ? observedAtMs !== null && now - observedAtMs > staleAfterMs ? 'stale' : 'ready'
     : ['loading', 'error', 'unavailable'].includes(account.resetQuery?.state) ? account.resetQuery.state : 'unavailable';
+  const ordinaryUsageAllowed = !signedOut && typeof account.ordinaryUsageAllowed === 'boolean' ? account.ordinaryUsageAllowed : null;
+  const credits = !signedOut && account.credits !== undefined ? account.credits : undefined;
+  const spendControlReached = !signedOut && account.spendControlReached !== undefined ? account.spendControlReached : undefined;
+  const rateLimitReachedType = !signedOut && account.rateLimitReachedType !== undefined ? account.rateLimitReachedType : undefined;
+  const windowExhausted = Object.values(bucket).some(window => Number.isFinite(window?.usedPercent) && window.usedPercent >= 100
+    && (window.resetsAtMs == null || window.resetsAtMs > now));
+  const usingCredits = !signedOut && (ordinaryUsageAllowed === false || windowExhausted)
+    && hasAvailableCredits({ credits, spendControlReached, rateLimitReachedType });
   // accountScopeId names the account these numbers were read for, so they are never kept for or merged into another's.
   const result = { scopeId: connection?.scopeId ? `${scopeId}:${connection.scopeId}` : scopeId, accountScopeId: connection?.scopeId || null,
     billingRoute: 'subscription', observedAtMs, state,
     limitsById: windows.length ? { subscription: bucket } : {},
     resetCredits: !signedOut && Number.isSafeInteger(left) && left >= 0 ? { availableCount: left } : null,
-    ordinaryUsageAllowed: null, source: account.source || scopeId };
+    ordinaryUsageAllowed,
+    ...(credits !== undefined && { credits }),
+    ...(spendControlReached !== undefined && { spendControlReached }),
+    ...(rateLimitReachedType !== undefined && { rateLimitReachedType }),
+    ...(usingCredits && { usingCredits: true }),
+    source: account.source || scopeId };
   // Host-only evidence: the facade can compare a cache/account observation with
   // an older terminal-login placeholder. This metadata never crosses IPC.
   return Object.defineProperty(result, 'accountConnection', { value: connection });

@@ -1,9 +1,18 @@
 /* The reading view: the agent's conversation laid out as a document over the terminal it belongs to. */
 /* The reading view's text is this share of the size each rule names (font sizes here and in the other reading styles). */
 :root { --reading-text: 1; }
-.conversation-feed { --reading-em: calc(13px * var(--reading-text)); --reading-max: 960px; --reading-inset: calc(var(--step-node) + 16px); display: flex; flex-direction: column; gap: var(--step-space); min-width: 0; font: 400 calc(13px * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); }
-.reading-view { --reading-em: calc(13px * var(--reading-text)); --reading-left: calc(24px + var(--reading-em)); --reading-right: calc(24px + var(--reading-em)); --reading-gutter: 6px; --reading-inset: calc(var(--step-node) + 16px); --reading-max: 960px; --reading-pad-left: max(var(--reading-left), calc((100% - var(--reading-gutter) - var(--reading-max)) / 2)); --reading-pad-right: max(var(--reading-right), calc((100% - var(--reading-gutter) - var(--reading-max)) / 2));
-  --reading-edge-left: calc(var(--reading-pad-left) + var(--reading-inset)); --reading-edge-right: calc(var(--reading-pad-right) + var(--reading-gutter) + var(--reading-inset)); position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; min-height: 0; background: var(--bg-card); }
+.conversation-feed { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-max: 960px; --reading-inset: calc(var(--step-node) + 16px); display: flex; flex-direction: column;
+  gap: var(--step-space); min-width: 0; font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); }
+/* The scroll keeps a scrollbar's width (--reading-gutter, the app's 6px bar) free on both sides, so the centred column and the message box under it share
+   one centre and one pair of edges whether or not the conversation scrolls. What stands under the column (the composer, its quote, notices, attachments)
+   starts on the reply text's edge (the avatars' column plus --reading-inset) and ends on the column's own right edge, where your messages and the
+   report cards end, so the three share one right line. */
+.reading-view { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-left: calc(24px + var(--reading-em)); --reading-right: calc(24px + var(--reading-em)); --reading-gutter: 6px;
+  --reading-inset: calc(var(--step-node) + 16px); --reading-max: 960px; --reading-pad-left: max(var(--reading-left), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
+  --reading-pad-right: max(var(--reading-right), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
+  --reading-edge-left: calc(var(--reading-pad-left) + var(--reading-gutter) + var(--reading-inset));
+  --reading-edge-right: calc(var(--reading-pad-right) + var(--reading-gutter)); position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
+  min-height: 0; background: var(--bg-card); }
 .focus-mode .reading-view { background: var(--bg-app); }
 /* Reserve the reading surface from the shell's first frame, before the agent's startup event arrives. */
 .terminal-split-body[data-reading="true"] { background: var(--bg-card); }
@@ -14,25 +23,32 @@
    size for fitting, and the reading popup moves xterm out of this host, so the popup's terminal draws. */
 .terminal-split-body[data-reading="true"] > .terminal-host .xterm-screen { display: none; }
 .reading-scroll-area { position: relative; flex: 1; min-height: 0; display: flex; }
-.reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 14px var(--reading-pad-right) 8px var(--reading-pad-left); display: flex; flex-direction: column; font: 400 calc(13px * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none; outline: none; }
+.reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 14px var(--reading-pad-right) 8px var(--reading-pad-left); display: flex;
+  flex-direction: column; font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none;
+  outline: none; }
 .reading-content { flex: 1 0 auto; min-width: 0; display: flex; flex-direction: column; }
-.reading-earlier.text-button { align-self: center; flex: none; font-size: calc(12px * var(--reading-text)); }
+.reading-earlier.text-button { align-self: center; flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-latest { position: absolute; right: 18px; bottom: 12px; display: flex; align-items: center; gap: 8px; }
-.reading-jump.icon-button { width: 36px; height: 36px; border-radius: 50%; color: var(--text-1); background: var(--bg-input); }
-.reading-jump.icon-button:hover { background: var(--bg-hover); }
-.reading-unseen { padding: 4px 9px; border-radius: 999px; font: 400 calc(11px * var(--reading-text))/1.5 var(--font-ui); color: var(--text-1); background: var(--bg-input); }
+/* Back to the newest message: a round raised button on the panel (the card colour, the panels' one soft shadow and edge). */
+.reading-jump.icon-button { width: 36px; height: 36px; border: 1px solid var(--lift-edge); border-radius: var(--radius-pill); color: var(--text-2); background: var(--bg-card);
+  box-shadow: var(--lift); }
+.reading-jump.icon-button:hover { color: var(--text-1); background: var(--bg-hover); }
+.reading-unseen { padding: 4px 9px; border-radius: var(--radius-pill); font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.5 var(--font-ui); color: var(--text-1);
+  background: var(--bg-input); }
 .reading-welcome { margin: auto; width: min(100%, 460px); padding: 14px 0; color: var(--text-2); }
-.reading-welcome h2 { margin: 0 0 5px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 9px; color: var(--text-1); font-size: calc(20px * var(--reading-text)); line-height: 1.4; }
-.reading-welcome h2 small { font: 400 calc(12px * var(--reading-text)) var(--font-mono); color: var(--text-3); }
+.reading-welcome h2 { margin: 0 0 5px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 9px; color: var(--text-1); font-size: calc(var(--fs-verdict) * var(--reading-text));
+  line-height: 1.4; }
+.reading-welcome h2 small { font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); color: var(--text-3); }
 .reading-welcome p { margin: 3px 0; }
-.reading-welcome-starting { display: flex; align-items: center; gap: 7px; font-size: calc(12px * var(--reading-text)); color: var(--text-2); }
-.reading-welcome-directory { display: block; margin-top: 5px; font: 400 calc(11.5px * var(--reading-text))/1.6 var(--font-mono); overflow-wrap: anywhere; color: var(--text-3); }
-.reading-welcome h3 { margin: 22px 0 6px; font-size: calc(12px * var(--reading-text)); font-weight: 500; color: var(--text-2); }
+.reading-welcome-starting { display: flex; align-items: center; gap: 7px; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); }
+.reading-welcome-directory { display: block; margin-top: 5px; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); overflow-wrap: anywhere; color: var(--text-3); }
+.reading-welcome h3 { margin: 22px 0 6px; font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--text-2); }
 .reading-welcome-commands { display: flex; flex-direction: column; gap: 2px; }
-.reading-welcome-commands button { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; width: 100%; padding: 7px 9px; border: 0; border-radius: 8px; background: transparent; text-align: left; color: var(--text-2); }
+.reading-welcome-commands button { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; width: 100%; padding: 7px 9px; border: 0; border-radius: var(--radius-control);
+  background: transparent; text-align: left; color: var(--text-2); }
 .reading-welcome-commands button:hover:not(:disabled) { background: var(--bg-hover); }
-.reading-welcome-commands code { font: 500 calc(12px * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); }
-.reading-welcome-commands span { font-size: calc(12px * var(--reading-text)); overflow-wrap: anywhere; }
+.reading-welcome-commands code { font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); }
+.reading-welcome-commands span { font-size: calc(var(--fs-meta) * var(--reading-text)); overflow-wrap: anywhere; }
 
 /* List bullets and numbers are the one colour left in the text (the owner's exception): the usage teal, and Claude's own orange in a Claude Code project, so the list tells the agent at a glance. */
 :is(.reading-view, .conversation-feed)[data-agent="claude"] { --list-marker: var(--agent-claude); --list-number: var(--agent-claude-text); }
@@ -47,17 +63,19 @@
 .reading-math-display > .katex-display { width: max-content; min-width: 100%; margin: 0; }
 .reading-markdown > :first-child { margin-top: 0; }.reading-markdown > :last-child { margin-bottom: 0; }
 .reading-markdown p { margin: 6px 0; }
-.reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 14px 0 6px; padding: 2px 0 2px 10px; border-left: 2px solid var(--border); font-size: calc(14px * var(--reading-text)); font-weight: 700; line-height: 1.5; color: var(--text-1); }
-.reading-markdown h1 { font-size: calc(15.5px * var(--reading-text)); }.reading-markdown h2 { font-size: calc(14.5px * var(--reading-text)); }
+.reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 14px 0 6px; padding: 2px 0 2px 10px; border-left: 2px solid var(--border); font-size: calc(var(--fs-body) * var(--reading-text));
+  font-weight: var(--fw-strong); line-height: 1.5; color: var(--text-1); }
+.reading-markdown h1 { font-size: calc(var(--fs-body) * var(--reading-text)); }.reading-markdown h2 { font-size: calc(var(--fs-body) * var(--reading-text)); }
 .reading-markdown ul, .reading-markdown ol { margin: 6px 0; padding-left: 22px; }
 .reading-markdown li { margin: 3px 0; }
 .reading-markdown ul > li { list-style: none; position: relative; }
 .reading-markdown ul > li::before { content: ''; position: absolute; left: -15px; top: .72em; width: 7px; height: 7px; border-radius: 50%; background: var(--list-marker, var(--usage)); }
 .reading-markdown ul ul > li::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--list-marker, var(--usage)); }
-.reading-markdown ol > li::marker { color: var(--list-number, var(--usage)); font-weight: 600; }
-.reading-markdown :not(pre) > code { padding: 1px 6px; border-radius: 8px; background: var(--bg-input); color: var(--text-1); font: 500 .88em var(--font-mono); white-space: break-spaces; }
-.reading-markdown strong { color: var(--text-1); font-weight: 700; }
-.reading-markdown a { color: var(--text-1); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.reading-markdown ol > li::marker { color: var(--list-number, var(--usage)); font-weight: var(--fw-strong); }
+.reading-markdown :not(pre) > code { padding: 1px 6px; border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: var(--fw-regular) .88em var(--font-mono);
+  white-space: break-spaces; }
+.reading-markdown strong { color: var(--text-1); font-weight: var(--fw-strong); }
+.reading-markdown a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 /* A link's focus ring is the app's own and shows for the keyboard only (the browser's default is an orange ring). */
 .reading-markdown a:focus { outline: none; }
 .reading-markdown a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
@@ -71,11 +89,13 @@
    A column is at least its longest word and four characters wide (a Chinese label column was one character a line on a narrow card), long cells
    still wrap, and a table wider than the reply scrolls sideways. */
 .reading-markdown :is(th, td) { min-width: 4em; padding: 4px 8px; border: 1px solid var(--border); overflow-wrap: break-word; }.reading-markdown th { background: var(--bg-input); text-align: left; }
-.reading-code { margin: 8px 0; border: 1px solid var(--divider); border-radius: 12px; background: var(--bg-app); overflow: hidden; }
-.reading-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 12px; font-size: calc(11px * var(--reading-text)); color: var(--text-2); background: var(--bg-input); }
-.reading-code-bar button { padding: 2px 9px; border: 0; border-radius: 8px; background: var(--bg-hover); color: var(--text-1); font-size: calc(11px * var(--reading-text)); }
+.reading-code { margin: 8px 0; border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--bg-app); overflow: hidden; }
+.reading-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 12px; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2);
+  background: var(--bg-input); }
+.reading-code-bar button { padding: 2px 9px; border: 0; border-radius: var(--radius-control); background: var(--bg-hover); color: var(--text-1);
+  font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-code-bar button:hover { background: var(--bg-selected); }
-.reading-code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); }
+.reading-code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); }
 .reading-code pre code { font: inherit; background: none; box-shadow: none; padding: 0; color: inherit; }
 /* A Markdown block laid out, its source behind the toggle beside the copy button. */
 .reading-code-bar [data-code-source] { margin: 0 6px 0 auto; }
@@ -88,11 +108,11 @@
 /* Tool calls: one line that unfolds, so the answers stay in view. */
 
 /* The agent's state, as the last line of the conversation: its mark in the agent's own colour, a wait for you in the warning colour. */
-.reading-status { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 6px; font-size: calc(13px * var(--reading-text)); line-height: 1.5; color: var(--text-2); min-width: 0; }
+.reading-status { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 6px; font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: 1.5; color: var(--text-2); min-width: 0; }
 .reading-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-status > .text-button { flex: none; }
 .reading-status.is-waiting { color: var(--warning); }
-.reading-status > small { flex: none; font-size: calc(12px * var(--reading-text)); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.reading-status > small { flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .reading-status-mark { flex: none; width: 14px; font-style: normal; text-align: center; }
 /* Claude's mark changes shape as its CLI's spinner does (· ✢ ✳ ✶ ✻ ✽ and back): a turning ✻ looks the same every 60°
    and, small and over Remote Desktop, seems not to move. With motion off it stays ✻. Codex's dot pulses. */
@@ -105,90 +125,109 @@
 }
 @keyframes reading-mark-pulse { 50% { opacity: .3; } }
 /* The message box at the foot. */
-.reading-composer { position: relative; display: flex; align-items: flex-end; gap: 8px; margin: 0 12px 12px; padding: 8px 8px 8px 16px; min-height: 48px; border-radius: 12px; background: var(--bg-input); border: 1px solid var(--border); outline: none; }
+/* The message box at the foot: 48px high, round as a panel, the card colour on a hairline with the panels' soft shadow; the blue send button. */
+.reading-composer { position: relative; display: flex; align-items: flex-end; gap: var(--space-1); margin: 0 12px 12px; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  min-height: var(--h-input);
+  border-radius: var(--radius-panel); background: var(--bg-card); border: 1px solid var(--divider); box-shadow: var(--lift); outline: none; }
 .reading-commands.dropdown { position: absolute; top: auto; bottom: calc(100% + 4px); left: 0; right: 0; width: auto; z-index: 3; padding: 4px; max-height: 266px; overflow-y: auto; transform-origin: bottom center; }
 /* Slash commands listed in the page, between the conversation and the message box. */
-.reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: 12px; background: var(--bg-menu); border: 1px solid var(--border); }
-.reading-command { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 8px; color: var(--text-1); font-size: calc(12px * var(--reading-text)); cursor: pointer; }
+.reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: var(--radius-panel); background: var(--bg-menu);
+  border: 1px solid var(--border); }
+.reading-command { display: flex; align-items: center; gap: 8px; height: var(--h-control); padding: 0 8px; border-radius: var(--radius-control); color: var(--text-1);
+  font-size: calc(var(--fs-meta) * var(--reading-text));
+  cursor: pointer; }
 .reading-command[aria-disabled="true"] { opacity: 0.58; cursor: default; }
 .reading-command:hover { background: var(--bg-hover); }
 .reading-command[aria-selected="true"] { background: var(--bg-selected); }
-.reading-command code { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 calc(12px * var(--reading-text)) var(--font-mono); color: var(--text-1); }
+.reading-command code { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); color: var(--text-1); }
 .reading-command > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
-.reading-command small { flex: none; padding: 2px 4px; border-radius: 999px; background: var(--bg-selected); color: var(--text-1); font-size: calc(11px * var(--reading-text)); }
-.reading-composer:focus-within { border-color: var(--focus-ring); }
-.reading-composer textarea { flex: 1; min-width: 0; max-height: 140px; field-sizing: content; resize: none; border: 0; outline: 0; padding: 4px 0; min-height: 32px; background: transparent; color: var(--text-1); font: 400 calc(14px * var(--reading-text))/calc(24px * var(--reading-text)) var(--font-ui); }
+.reading-command small { flex: none; padding: 2px 4px; border-radius: var(--radius-pill); background: var(--bg-selected); color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text)); }
+/* Typing in the box: its edge in the one blue (4.1:1 on the card), as the decision page's box. */
+.reading-composer:focus-within { border-color: var(--accent-fill); }
+.reading-composer textarea { flex: 1; min-width: 0; max-height: 140px; field-sizing: content; resize: none; border: 0; outline: 0; padding: 4px 0; min-height: 32px; background: transparent;
+  color: var(--text-1); font: var(--fw-regular) calc(var(--fs-body) * var(--reading-text))/calc(24px * var(--reading-text)) var(--font-ui); }
 /* One line at any width, so the empty box keeps its height; Chromium gives a textarea placeholder no ellipsis, so ReadingView swaps in a shorter hint that fits (useFittingHint). */
 .reading-composer textarea::placeholder { color: var(--text-2); white-space: nowrap; overflow: hidden; }
-.reading-attachments { display: flex; align-items: center; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); font-size: calc(12px * var(--reading-text)); color: var(--text-2); }
-.reading-composer .icon-button { flex: none; width: 32px; height: 32px; border-radius: 8px; }
-.reading-send:not(:disabled) { color: var(--button-primary-text); background: var(--button-primary); }
+.reading-attachments { display: flex; align-items: center; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); font-size: calc(var(--fs-meta) * var(--reading-text));
+  color: var(--text-2); }
+.reading-composer .icon-button { flex: none; width: var(--h-control); height: var(--h-control); border-radius: var(--radius-control); }
+.reading-composer .reading-send, .reading-composer .reading-send:hover:not(:disabled) { color: #ffffff; background: var(--accent-fill); }
+.reading-composer .reading-send:disabled { opacity: .5; }
 .has-splits .reading-view { --reading-left: calc(20px + var(--reading-em)); --reading-right: calc(20px + var(--reading-em)); }
-.focus-mode .reading-view { --reading-em: calc(14px * var(--reading-text)); }
+.focus-mode .reading-view { --reading-em: calc(var(--fs-body) * var(--reading-text)); }
 .has-splits .reading-scroll { padding-top: 10px; padding-bottom: 6px; }
 .reading-composer textarea:focus-visible { outline: none; box-shadow: none; }
 .reading-composer textarea:disabled { cursor: not-allowed; }
 /* A locked composer reads as locked: no input fill and the quiet divider as its edge, the send button already off; a draft kept in it stays in the secondary text colour, readable. */
-.reading-composer:has(textarea:disabled) { background: transparent; border-color: var(--divider); }
+.reading-composer:has(textarea:disabled) { background: transparent; border-color: var(--divider); box-shadow: none; }
 .reading-composer textarea:disabled { color: var(--text-2); }
 
 /* Native CLI prompts remain above the input until the CLI dismisses them. */
 .reading-choice-host { flex: 0 1 auto; min-height: 0; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); overflow: auto; }
-.reading-choice { --choice-accent: var(--warning); padding: 12px; border-radius: 12px; background: var(--bg-card); border: 1px solid var(--border); box-shadow: inset 2px 0 0 var(--choice-accent); max-height: min(45vh, 380px); overflow: auto; color: var(--text-1); font-size: calc(13px * var(--reading-text)); }
+.reading-choice { --choice-accent: var(--warning); padding: 12px; border-radius: var(--radius-panel); background: var(--bg-card); border: 1px solid var(--border);
+  box-shadow: inset 2px 0 0 var(--choice-accent);
+  max-height: min(45vh, 380px); overflow: auto; color: var(--text-1); font-size: calc(var(--fs-ui) * var(--reading-text)); }
 .reading-choice:focus-visible { outline: 1px solid var(--choice-accent); outline-offset: -1px; }
 .reading-choice-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.reading-choice-head strong { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--choice-accent); font-size: calc(14px * var(--reading-text)); font-weight: 600; }
-.reading-choice-who { flex: none; color: var(--text-3); font-size: calc(12px * var(--reading-text)); }
-.reading-choice-head button { display: flex; flex: none; align-items: center; font-size: calc(12px * var(--reading-text)); }
+.reading-choice-head strong { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--choice-accent); font-size: calc(var(--fs-body) * var(--reading-text)); font-weight: var(--fw-strong); }
+.reading-choice-who { flex: none; color: var(--text-3); font-size: calc(var(--fs-meta) * var(--reading-text)); }
+.reading-choice-head button { display: flex; flex: none; align-items: center; font-size: calc(var(--fs-meta) * var(--reading-text)); }
 /* The text actions of a card (open the terminal, cancel, chat about it) keep their look on a 32px hit area; the head's keep their text on the card's edge. */
-:is(.reading-choice-head, .reading-question-head, .reading-question-actions) .text-button { justify-content: center; gap: 4px; min-width: 32px; min-height: 32px; padding: 0 8px; }
+:is(.reading-choice-head, .reading-question-head, .reading-question-actions) .text-button { justify-content: center; gap: 4px; min-width: 32px; min-height: var(--h-control); padding: 0 8px; }
 :is(.reading-choice-head, .reading-question-head) .text-button { margin-right: -8px; }
-.reading-choice-context { margin: 0 0 8px; padding: 8px; max-height: 9.6em; overflow: auto; background: var(--bg-app); border-radius: 8px; font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.reading-choice-context { margin: 0 0 8px; padding: 8px; max-height: 9.6em; overflow: auto; background: var(--bg-app); border-radius: var(--radius-control);
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
 .reading-choice-options { display: flex; flex-direction: column; gap: 4px; }
-.reading-choice-option { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-1); text-align: left; }
+.reading-choice-option { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 8px; border: 0; border-radius: var(--radius-control); background: transparent;
+  color: var(--text-1); text-align: left; }
 .reading-choice-option.is-cli-selected { box-shadow: inset 2px 0 0 var(--choice-accent); }
 .reading-choice-option:hover:not(:disabled) { background: var(--bg-hover); }
 .reading-choice-option[data-highlighted="true"] { background: var(--bg-selected); }
 /* A disabled option (a permission card's, which only sends the reader to the terminal, or one waiting for its keys) keeps its theme text: fading it made the numbers unreadable. */
 .reading-choice-option:disabled { opacity: 1; cursor: default; }
-.reading-choice-number { flex: none; color: var(--choice-accent); font: 600 calc(12px * var(--reading-text)) var(--font-mono); }
+.reading-choice-number { flex: none; color: var(--choice-accent); font: var(--fw-strong) calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); }
 .reading-choice-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.reading-choice-label b { font-weight: 400; }
-.reading-choice-label small { display: block; margin-top: 2px; font-size: calc(12px * var(--reading-text)); color: var(--text-2); }
+.reading-choice-label b { font-weight: var(--fw-regular); }
+.reading-choice-label small { display: block; margin-top: 2px; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); }
 .reading-choice-option[data-highlighted="true"] .reading-choice-label small { color: var(--text-1); }
-.reading-choice-option kbd { flex: none; padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; font-size: calc(12px * var(--reading-text)); }
+.reading-choice-option kbd { flex: none; padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-choice-option svg { flex: none; align-self: center; color: var(--choice-accent); }
-.reading-choice-hint { display: block; margin: 8px 0; font-size: calc(12px * var(--reading-text)); color: var(--text-3); white-space: pre-wrap; }
+.reading-choice-hint { display: block; margin: 8px 0; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); white-space: pre-wrap; }
 /* A question with options (ReadingQuestion): its progress, the question as a title, options with a number or a tick,
    an own-answer or notes field, then Submit and Chat about this. */
 .reading-choice.is-question { padding: 12px 16px; }
-.reading-question-head { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-bottom: 8px; }
+.reading-question-head { display: flex; align-items: center; gap: 8px; min-height: var(--h-control); margin-bottom: 8px; }
 .reading-question-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.reading-question-tab { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--bg-input); color: var(--text-2); font-size: calc(12px * var(--reading-text)); line-height: 16px; white-space: nowrap; }
+.reading-question-tab { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--bg-input); color: var(--text-2);
+  font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 16px; white-space: nowrap; }
 .reading-question-tab.is-answered { color: var(--text-1); background: var(--bg-selected); }
 .reading-question-spacer { flex: 1; }
-.reading-question-switch.icon-button { width: 32px; height: 32px; border-radius: 8px; }
-.reading-question-head .text-button { display: inline-flex; align-items: center; font-size: calc(12px * var(--reading-text)); }
-.reading-question-title { display: block; margin: 2px 0 12px; font-size: calc(14px * var(--reading-text)); font-weight: 600; line-height: 1.45; color: var(--text-1); overflow-wrap: anywhere; }
+.reading-question-switch.icon-button { width: 32px; height: var(--h-control); border-radius: var(--radius-control); }
+.reading-question-head .text-button { display: inline-flex; align-items: center; font-size: calc(var(--fs-meta) * var(--reading-text)); }
+.reading-question-title { display: block; margin: 2px 0 12px; font-size: calc(var(--fs-body) * var(--reading-text)); font-weight: var(--fw-strong); line-height: 1.45; color: var(--text-1);
+  overflow-wrap: anywhere; }
 .reading-question-review { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
-.reading-question-review > div { padding: 8px 12px; border-radius: 8px; background: var(--bg-input); }
-.reading-question-review dt { font-size: calc(12px * var(--reading-text)); color: var(--text-2); }
+.reading-question-review > div { padding: 8px 12px; border-radius: var(--radius-control); background: var(--bg-input); }
+.reading-question-review dt { font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); }
 .reading-question-review dd { margin: 2px 0 0; color: var(--text-1); }
 .reading-question-warning { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; line-height: 1.45; color: var(--text-1); overflow-wrap: anywhere; }
 .reading-question-warning svg { flex: none; margin-top: 2px; color: var(--warning); }
 /* The review's rows, the options' numbers and the own-answer field all start 12px in from the card's content edge. */
-.reading-question-option { align-items: flex-start; padding: 8px 12px; border-radius: 8px; }
+.reading-question-option { align-items: flex-start; padding: 8px 12px; border-radius: var(--radius-control); }
 .reading-question-option .reading-choice-label b { display: block; line-height: 20px; }
-.reading-question-mark { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 8px; color: var(--choice-accent); font: 600 calc(12px * var(--reading-text)) var(--font-mono); box-shadow: inset 0 0 0 1px var(--border); }
+.reading-question-mark { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: var(--radius-control); color: var(--choice-accent);
+  font: var(--fw-strong) calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); box-shadow: inset 0 0 0 1px var(--border); }
 .is-multi .reading-question-mark { border-radius: 4px; }
 :is(.reading-question-option, .reading-question-input).is-checked .reading-question-mark { color: var(--button-primary-text); background: var(--text-1); box-shadow: none; }
 .reading-question-option .reading-question-mark svg { color: inherit; }
-.reading-question-input { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border-radius: 8px; }
+.reading-question-input { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border-radius: var(--radius-control); }
 .reading-question-input[data-highlighted="true"] { background: var(--bg-hover); }
-.reading-question-input input { flex: 1; min-width: 0; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; outline: 0; background: var(--bg-input); color: var(--text-1); font: inherit; }
+.reading-question-input input { flex: 1; min-width: 0; height: var(--h-control); padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-control); outline: 0;
+  background: var(--bg-input); color: var(--text-1); font: inherit; }
 .reading-question-input input:focus { border-color: var(--focus-ring); }
 .reading-question-input input::placeholder { color: var(--text-2); }
-.reading-question-input .icon-button { flex: none; width: 32px; height: 32px; border-radius: 8px; }
+.reading-question-input .icon-button { flex: none; width: 32px; height: var(--h-control); border-radius: var(--radius-control); }
 .reading-question-input.is-notes { margin-top: 8px; }
 .reading-question-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
 .reading-question-actions .button.primary { display: inline-flex; align-items: center; gap: 4px; }
@@ -196,15 +235,17 @@
 
 /* A picture the agent generated: large enough to judge, its prompt a two-line summary under it (13px on 1.6, as wide as the picture) with a quiet toggle for the whole text. */
 .reading-generated { margin: 8px 0 12px; max-width: min(100%, 520px); }
-.reading-generated-picture { display: block; padding: 0; border: 0; border-radius: 8px; background: none; cursor: zoom-in; overflow: hidden; }
+.reading-generated-picture { display: block; padding: 0; border: 0; border-radius: var(--radius-control); background: none; cursor: zoom-in; overflow: hidden; }
 .reading-generated img { display: block; width: 100%; height: auto; max-height: 520px; object-fit: contain; }
 .reading-generated :is(.reading-generated-picture, .reading-generated-toggle):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.reading-generated figcaption { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 8px; font-size: calc(12px * var(--reading-text)); line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere; }
+.reading-generated figcaption { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 8px;
+  font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere; }
 .reading-generated figcaption.is-expanded { display: block; overflow: visible; white-space: pre-wrap; }
-.reading-generated-toggle { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 2px 0; border: 0; border-radius: 4px; background: none; font: 600 calc(12px * var(--reading-text))/1.5 var(--font-ui); color: var(--text-3); cursor: pointer; }
+.reading-generated-toggle { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 2px 0; border: 0; border-radius: 4px; background: none;
+  font: var(--fw-strong) calc(var(--fs-meta) * var(--reading-text))/1.5 var(--font-ui); color: var(--text-3); cursor: pointer; }
 .reading-generated-toggle:hover { color: var(--text-1); }
 /* Under a generated picture: where its copy in the project is (a path a click shows in the file tree), or a line on that copy. */
-.reading-generated-copy { display: block; margin-top: 4px; font-size: calc(12px * var(--reading-text)); line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere; }
+.reading-generated-copy { display: block; margin-top: 4px; font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere; }
 .reading-generated-copy button { padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; color: var(--text-2); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
 .reading-generated-copy button:hover { color: var(--text-1); }
 .reading-generated-copy button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -213,25 +254,29 @@
 .reading-generated-copy .reading-generated-load::after { content: ''; position: absolute; inset: -7px -8px; }
 
 /* A picture on its way: an indeterminate bar, the seconds so far and how long it usually takes. */
-.reading-generating { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 12px; row-gap: 4px; width: min(100%, 520px); margin: 8px 0 12px; padding: 16px; border-radius: 12px; background: var(--bg-card); font-size: calc(13px * var(--reading-text)); color: var(--text-1); }
-.reading-generating small { grid-column: 2; font-size: calc(11.5px * var(--reading-text)); color: var(--text-3); }
-.reading-generating-bar { grid-row: span 2; position: relative; width: 120px; height: 6px; border-radius: 999px; background: var(--bg-input); overflow: hidden; }
+.reading-generating { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 12px; row-gap: 4px; width: min(100%, 520px); margin: 8px 0 12px; padding: 16px;
+  border-radius: var(--radius-panel); background: var(--bg-card); font-size: calc(var(--fs-ui) * var(--reading-text)); color: var(--text-1); }
+.reading-generating small { grid-column: 2; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); }
+.reading-generating-bar { grid-row: span 2; position: relative; width: 120px; height: 6px; border-radius: var(--radius-pill); background: var(--bg-input); overflow: hidden; }
 .reading-generating-bar i { position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: inherit; background: var(--running); animation: reading-generating 1.4s ease-in-out infinite; }
 @keyframes reading-generating { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 /* With motion stopped (the app's animation setting) the bar stands full and faint instead. */
 :root[data-motion="off"] .reading-generating-bar i { width: 100%; opacity: .6; }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .reading-generating-bar i { width: 100%; opacity: .6; } }
 /* A run of the CLI that is no conversation (codex update): what it does over what it prints. */
-.reading-command-run { display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; width: min(860px, 100%); margin: 24px auto; padding: 18px 20px; border-radius: 12px; background: var(--flow-card); }
-.reading-command-run header { display: flex; align-items: center; gap: 10px; font-size: calc(15px * var(--reading-text)); }
-.reading-command-run header code { margin-left: auto; font: calc(12px * var(--reading-text)) var(--font-mono); color: var(--text-3); }
-.reading-command-run pre { margin: 0; max-height: 50vh; overflow: auto; padding: 12px 14px; border-radius: 8px; font: calc(12.5px * var(--reading-text))/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-1); background: var(--bg-app); }
-.reading-command-run p { margin: 0; font-size: calc(13px * var(--reading-text)); color: var(--text-2); }
+.reading-command-run { display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; width: min(860px, 100%); margin: 24px auto; padding: 18px 20px;
+  border-radius: var(--radius-panel); background: var(--flow-card); }
+.reading-command-run header { display: flex; align-items: center; gap: 10px; font-size: calc(var(--fs-body) * var(--reading-text)); }
+.reading-command-run header code { margin-left: auto; font: calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); color: var(--text-3); }
+.reading-command-run pre { margin: 0; max-height: 50vh; overflow: auto; padding: 12px 14px; border-radius: var(--radius-control);
+  font: calc(var(--fs-meta) * var(--reading-text))/1.55 var(--font-mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-1); background: var(--bg-app); }
+.reading-command-run p { margin: 0; font-size: calc(var(--fs-ui) * var(--reading-text)); color: var(--text-2); }
 .reading-command-run > .text-button { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; }
 
 /* The reading view's sizes: body text at 13px (14px in a focused project) on a 1.6 line, the cards 14px apart, 24px to the sides of the column, measured inside the 6px scrollbar gutter on the right (16px in a card narrower than 480px), the composer and the command list on the same left and right edges. */
-.reading-scroll { font: 400 calc(13px * var(--reading-text))/1.6 var(--font-ui); }
-.focus-mode .reading-scroll { font-size: calc(14px * var(--reading-text)); padding-top: 18px; padding-bottom: 12px; }
+.reading-scroll { font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.6 var(--font-ui); }
+.focus-mode .reading-scroll { font-size: calc(var(--fs-body) * var(--reading-text)); padding-top: 18px; padding-bottom: 12px; }
 /* In a card narrower than 480px the sides are 16px + 1em, and the composer and your messages sit on the avatars' edges: the 44px reply inset would leave a 165px composer in a 317px card. */
 @container (max-width: 480px) {
   .reading-view { --reading-left: calc(16px + var(--reading-em)); --reading-right: calc(16px + var(--reading-em)); --reading-inset: 0px; --turn-pad: 0px; }
@@ -247,21 +292,23 @@
 .focus-mode .reading-composer { margin-bottom: 20px; }
 .reading-commands.is-inline { margin: 4px var(--reading-edge-right) 4px var(--reading-edge-left); }
 /* What waits above the message box (unsent messages, words left in the CLI's input) stands in the composer's column: the same edges at every width. Title in the weakest text, the words in the main text on one line (the full text on hover), the buttons on a row of their own, wrapping as a group. */
-.reading-outbox, .reading-leftover { display: flex; flex-direction: column; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); padding: 12px 16px; border: 1px solid var(--divider); border-radius: 12px; font-size: calc(12px * var(--reading-text)); line-height: 20px; color: var(--text-3); }
+.reading-outbox, .reading-leftover { display: flex; flex-direction: column; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); padding: 12px 16px;
+  border: 1px solid var(--divider); border-radius: var(--radius-panel); font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 20px; color: var(--text-3); }
 /* The list scrolls when it is long; its 4px padding keeps the buttons' focus rings (2px + 2px offset) inside the scrolled box, and the same negative margin keeps the notice's own spacing. */
 .reading-outbox > :is(ul, ol), .reading-leftover > :is(ul, ol) { display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; max-height: 192px; overflow-y: auto; list-style: none; }
 .reading-outbox li, .reading-leftover li { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
-.reading-notice-text { max-width: 100%; font-size: calc(13px * var(--reading-text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reading-notice-text { max-width: 100%; font-size: calc(var(--fs-ui) * var(--reading-text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-outbox li > span:not(.reading-notice-text) { color: var(--text-3); }
 .reading-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
-.reading-notice-actions .button { max-width: 100%; font-weight: 400; }
+.reading-notice-actions .button { max-width: 100%; font-weight: var(--fw-regular); }
 /* The reading view's small buttons (notices, the ended-session bar) keep the 12px/32px they had before small buttons became 14/28 everywhere else: the reading layout is the owner's and does not change. */
-.reading-view .button.small { height: 32px; font-size: 12px; }
+.reading-view .button.small { height: var(--h-control); font-size: var(--fs-meta); }
 /* What only the command line can settle, over the conversation: the outbox's box, its sentence in the main text, its buttons on a row of their own. */
-.reading-cli-notice { display: flex; flex-direction: column; gap: 8px; margin: 12px var(--reading-edge-right) 4px var(--reading-edge-left); padding: 12px 16px; border: 1px solid var(--divider); border-radius: 12px;
-  font-size: calc(13px * var(--reading-text)); line-height: 20px; color: var(--text-1); overflow-wrap: anywhere; }
+.reading-cli-notice { display: flex; flex-direction: column; gap: 8px; margin: 12px var(--reading-edge-right) 4px var(--reading-edge-left); padding: 12px 16px; border: 1px solid var(--divider);
+  border-radius: var(--radius-panel);
+  font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: 20px; color: var(--text-1); overflow-wrap: anywhere; }
 .reading-cli-notice .button { display: inline-flex; align-items: center; gap: 6px; }
 .reading-notice-actions .button:not(:disabled) { color: var(--text-2); }
 .reading-notice-actions .button:hover:not(:disabled) { color: var(--text-1); }
-.reading-leftover .reading-notice-actions .button:first-child { font-weight: 600; }
+.reading-leftover .reading-notice-actions .button:first-child { font-weight: var(--fw-strong); }
 .reading-leftover .reading-notice-actions .button:first-child:not(:disabled) { color: var(--text-1); border-color: var(--border-hover); }

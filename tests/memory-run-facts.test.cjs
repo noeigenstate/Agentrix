@@ -145,3 +145,43 @@ test('run_fact spool operations recover once even if two writes report the same 
     assert.equal(db.prepare('SELECT count(*) AS n FROM memory_writes').get().n, 2);
   } finally { db.close(); }
 });
+
+test('existing v5 run_facts upgrades in place for role-result-read facts without losing rows or storing answer text', t => {
+  const { filename } = location(t);
+  const initial = openMemoryDb(filename);
+  initial.exec('DROP TABLE IF EXISTS run_facts');
+  initial.exec(`
+    CREATE TABLE run_facts (
+      id TEXT PRIMARY KEY NOT NULL,
+      run_id TEXT NOT NULL,
+      provider_session_id TEXT,
+      type TEXT NOT NULL CHECK(type IN ('dispatch-input','control-receipt','intervention','stop','withdrawn')),
+      message_id TEXT,
+      occurred_at INTEGER,
+      fact_json TEXT NOT NULL
+    );
+    CREATE INDEX idx_run_facts_run ON run_facts(run_id, occurred_at);
+    CREATE INDEX idx_run_facts_session ON run_facts(provider_session_id, occurred_at);
+    CREATE INDEX idx_run_facts_message ON run_facts(message_id, occurred_at);
+    CREATE TRIGGER protect_run_facts_UPDATE BEFORE UPDATE ON run_facts
+      BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;
+    CREATE TRIGGER protect_run_facts_DELETE BEFORE DELETE ON run_facts
+      BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;
+  `);
+  assert.equal(recordRunFact(initial, receipt).added, 1);
+  initial.close();
+
+  const upgraded = openMemoryDb(filename);
+  try {
+    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 5);
+    const readOne = { type: 'role-result-read', id: 'run-a', callId: 'call-1', found: true, source: 'finish-role', empty: false, at: 10 };
+    const readTwo = { type: 'role-result-read', id: 'run-a', callId: 'call-2', found: false, source: 'not-found', empty: true, at: 20 };
+    assert.deepEqual(recordRunFact(upgraded, readOne), { added: 1, dropped: 0 });
+    assert.deepEqual(recordRunFact(upgraded, readTwo), { added: 1, dropped: 0 });
+    assert.deepEqual(recordRunFact(upgraded, readOne), { added: 0, dropped: 0 });
+    assert.deepEqual(recordRunFact(upgraded, { ...readOne, callId: 'call-3', answer: 'secret text' }), { added: 0, dropped: 1 });
+    assert.deepEqual(recordRunFact(upgraded, { ...readOne, callId: 'call-4', source: 'bogus' }), { added: 0, dropped: 1 });
+    assert.deepEqual(listRunFacts(upgraded, { runId: 'run-a' }), [receipt, readOne, readTwo]);
+    assert.throws(() => upgraded.exec('DELETE FROM run_facts'), /append-only/);
+  } finally { upgraded.close(); }
+});

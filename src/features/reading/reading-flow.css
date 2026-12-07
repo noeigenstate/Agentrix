@@ -5,11 +5,11 @@
   --flow-card: var(--bg-input); --flow-line: var(--border); --flow-inset: var(--bg-hover);
   --flow-ink: var(--text-1); --flow-muted: var(--text-2); --flow-faint: var(--text-3);
   --flow-ok: var(--success); --flow-fail: var(--danger); --flow-work: var(--running); --flow-rail: var(--border); --flow-step: var(--text-2);
-  --step-node: 28px; --step-gap: 10px; --step-lead: calc(var(--step-node) + var(--step-gap));
+  --step-node: var(--avatar); --step-gap: 10px; --step-lead: calc(var(--step-node) + var(--step-gap));
   /* The space between two messages, so their avatars never touch: 16px in a card, 20px in a project in focus. */
   --step-space: 16px;
-  /* The height of a tool pill (2 × 4px padding and one 20px line). */
-  --pill-h: 28px;
+  /* The height of a tool pill (a control's height: 2 × 6px padding and one 20px line). */
+  --pill-h: var(--h-control);
   /* Two vertical lines: the avatars' (their left edge, and the axis the step rails sit on) and the content edge, which is the reply text's left edge
      and the composer's: the agent's words, its name, tool groups, status lines, pictures, the result rows. --turn-pad is what the turn's children add to the turn's own
      left to reach it (the 44px reply inset less the node, 0 in a card narrower than 480px, where the content edge is the avatars'). */
@@ -28,21 +28,23 @@
 .reading-step:last-child::before, .reading-step[data-rail-end]::before { display: none; }
 /* A room item in the rail holds two messages (the lead's order and the role's answer): they stand as far apart as any two messages. */
 .room-live { gap: var(--step-space); }
-/* The head line stands level with the node (28px): the speaker in the label style, the time small and muted beside it. */
+/* The head line stands level with the node (the avatar's 32px): the speaker in the body size and the strong weight, the time small and muted beside it. */
 .reading-step-head { display: flex; align-items: center; gap: 8px; min-height: var(--step-node); }
-.reading-step-head > time, .reading-turn-item-body > time { font: 400 calc(11px * var(--reading-text))/1.4 var(--font-ui); color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* A step's node is a hollow ring in secondary text. You and the agents have no ring: your picture fills the node, an agent's own mark stands in it (Codex on a quiet disc).
+.reading-step-head > time, .reading-turn-item-body > time { font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/var(--lh-meta) var(--font-ui); color: var(--text-3);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A step's node is a hollow ring in secondary text. You and the agents have no ring: your picture fills the node, an agent's own mark stands on a quiet round disc.
    Generic nodes use the danger colour when failed. */
 .reading-node { --node-tint: var(--flow-step); position: relative; z-index: 1; display: grid; grid-template: var(--step-node) / var(--step-node); place-items: center; width: var(--step-node); height: var(--step-node); border-radius: 50%;
   color: var(--node-tint); }
 .reading-step:not(.is-user, .is-claude, .is-codex) .reading-node { box-shadow: inset 0 0 0 1.5px var(--node-tint); }
 .reading-node > svg { display: block; shape-rendering: geometricPrecision; }
-.reading-step.is-user .reading-node { --node-tint: var(--text-1); background: var(--bg-input); }
+.reading-step.is-user .reading-node { --node-tint: var(--text-1); background: var(--bg-hover); }
 .reading-step.is-user .reading-node > svg { width: 18px; height: 18px; }
 .reading-step.is-claude .reading-node { --node-tint: var(--agent-claude); }
-.reading-step.is-codex .reading-node { --node-tint: var(--agent-codex); background: var(--bg-input); }
-/* Both marks fill the node about as the picture does. Codex uses its supplied white mark; Claude retains its official orange. */
-.reading-node > :is(.agent-brand-codex, .agent-brand-claude) { width: 26px; height: 26px; }
+.reading-step.is-codex .reading-node { --node-tint: var(--agent-codex); }
+.reading-step:is(.is-claude, .is-codex) .reading-node { background: var(--bg-hover); }
+/* Both marks stand half the disc's size in it. Codex uses its supplied white mark; Claude retains its official orange. */
+.reading-node > :is(.agent-brand-codex, .agent-brand-claude) { width: 16px; height: 16px; }
 /* A generic running step's ring is the heavier one; a failed one has it in the danger colour. */
 .reading-step.is-running:not(.is-user, .is-claude, .is-codex) .reading-node { box-shadow: inset 0 0 0 2px var(--node-tint); }
 .reading-step.is-failed:not(.is-user, .is-claude, .is-codex) .reading-node { --node-tint: var(--flow-fail); box-shadow: inset 0 0 0 2px var(--node-tint); }
@@ -50,10 +52,10 @@
 .reading-step-body > .reading-turn { margin-left: calc(var(--reading-inset) - var(--step-lead) - var(--turn-pad)); }
 .reading-step.is-agent .reading-step-head { padding-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); }
 .reading-step-body { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.reading-step-label { font-size: calc(13.5px * var(--reading-text)); font-weight: 600; color: var(--flow-ink);
+.reading-step-label { font-size: calc(var(--fs-body) * var(--reading-text)); font-weight: var(--fw-strong); color: var(--flow-ink);
   flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The speaker's model beside its role: quieter, and on a narrow card it is cut short first so the head stays one line with its time. */
-.reading-step-model { flex: 0 100 auto; min-width: 0; font: 400 calc(12px * var(--reading-text))/1.4 var(--font-ui); color: var(--text-3);
+.reading-step-model { flex: 0 100 auto; min-width: 0; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/var(--lh-meta) var(--font-ui); color: var(--text-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Earlier rounds keep their words but speak more quietly: only the newest round's speakers keep the primary ink. */
 .reading-step:not(.is-latest) .reading-step-label { color: var(--flow-muted); }
@@ -75,15 +77,19 @@
 .reading-step .reading-status-mark { display: none; }
 /* You are on the right, as in a chat: the avatar at the column's right edge, the name and time to its left, the message under them hugging its text (at most 72 characters or 72% of the column wide, whichever is more, so
    a long message wraps at a readable measure, and never wider than the column). The agent's steps stay at the left on the rail; the rail joins agent steps only and passes no node or stub for yours. */
-.reading-step.is-user { grid-template-columns: minmax(0, 1fr) var(--step-node); }
+/* Your mark is small (20px) beside your name, 8px from it, and your message ends on the column's right edge under it. */
+.reading-step.is-user { --step-node: 20px; --step-gap: var(--space-2); --step-lead: calc(20px + var(--space-2)); grid-template-columns: minmax(0, 1fr) var(--step-node); column-gap: var(--step-gap); }
+.reading-step.is-user .reading-step-label { font-size: calc(var(--fs-ui) * var(--reading-text)); }
+.reading-step.is-user .reading-node > svg { width: 12px; height: 12px; }
 .reading-step.is-user > .reading-node { grid-column: 2; grid-row: 1; }
 .reading-step.is-user > .reading-step-body { grid-column: 1; grid-row: 1; align-items: flex-end; }
 .reading-step.is-user::before, .reading-step:has(+ .reading-step.is-user)::before { display: none; }
 .reading-step.is-user .reading-step-head { flex-direction: row-reverse; }
-.reading-step-body > .reading-user { box-sizing: border-box; width: fit-content; max-width: min(calc(100% + var(--step-lead) - var(--reading-inset)), max(72ch, 72cqw)); margin: 0 calc(var(--reading-inset) - var(--step-lead)) 0 0; }
-/* Your message: a card hugging its content. */
-.reading-user { display: flex; flex-direction: column; gap: 4px; padding: 10px 16px;
-  border-radius: 12px; background: var(--flow-card); }
+.reading-step-body > .reading-user { box-sizing: border-box; width: fit-content; max-width: min(calc(100% + var(--step-lead)), max(72ch, 72cqw)); margin: 0 calc(-1 * var(--step-lead)) 0 0; }
+/* Your message: a round bubble hugging its content, in the hover grey: one step above the panel in either theme and either layout (the card colour
+   --flow-card is the panel itself once the conversation is a raised panel). */
+.reading-user { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-panel); background: var(--bg-hover); }
 .reading-user > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--flow-ink); }
 
 /* The agent's answer: plain text on the page, no card; the spacing, the weight and the node on the rail set it apart. It keeps the 16px the card's text began at, so the column
@@ -99,16 +105,19 @@
 .reading-produced > .file-cards { margin: 0; }
 
 /* A group of steps: a card pill; opened, a card holding the pill and the steps. A step that failed is an error well in it; its red cross is the only colour. */
-.reading-tools { align-self: flex-start; max-width: 100%; display: flex; flex-direction: column; border-radius: 12px; }
-.reading-tools.is-open { align-self: stretch; background: var(--flow-card); }
-.reading-tools-head { display: inline-flex; align-self: flex-start; align-items: center; flex-wrap: wrap; gap: 6px 9px; min-width: 0; max-width: 100%; min-height: var(--pill-h); padding: 4px 14px 4px 12px; border: 0;
-  border-radius: 999px; font: inherit; font-size: calc(12px * var(--reading-text)); line-height: 20px; color: var(--flow-muted); background: var(--flow-card); cursor: pointer; }
+.reading-tools { align-self: flex-start; max-width: 100%; display: flex; flex-direction: column; border-radius: var(--radius-panel); }
+.reading-tools.is-open { align-self: stretch; background: var(--soft); }
+.reading-tools-head { display: inline-flex; align-self: flex-start; align-items: center; flex-wrap: wrap; gap: 6px 9px; min-width: 0; max-width: 100%; min-height: var(--pill-h);
+  padding: 6px var(--space-3); border: 0;
+  border-radius: var(--radius-panel); font: inherit; font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: var(--lh-ui); color: var(--flow-muted); background: var(--soft);
+  cursor: pointer; }
 .reading-tools.is-open .reading-tools-head { background: transparent; box-shadow: none; }
 .reading-tools-head:hover { background: var(--bg-hover); }
 .reading-tools-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reading-tools-head em { font-style: normal; font-size: calc(12px * var(--reading-text)); color: var(--flow-muted); font-weight: 600; }
-.reading-tools-file { flex: none; max-width: min(160px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 8px; border-radius: 999px; font: 400 calc(11px * var(--reading-text))/18px var(--font-mono); color: var(--flow-faint); background: var(--flow-inset); }
-.reading-tools-more { flex: none; font-size: calc(12px * var(--reading-text)); color: var(--flow-faint); }
+.reading-tools-head em { font-style: normal; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--flow-muted); font-weight: var(--fw-regular); }
+.reading-tools-file { flex: none; max-width: min(160px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 8px; border-radius: var(--radius-pill);
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/18px var(--font-mono); color: var(--flow-faint); background: var(--flow-inset); }
+.reading-tools-more { flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--flow-faint); }
 .reading-tools-caret { flex: none; color: var(--flow-muted); }
 .reading-step-state { flex: none; color: var(--flow-ok); }
 .reading-step-state.is-running { position: relative; display: grid; place-items: center; width: 17px; height: 17px; color: var(--flow-work); }
@@ -119,25 +128,29 @@
 /* The steps as a tree under the pill. */
 .reading-tools-tree { position: relative; display: flex; flex-direction: column; gap: 2px; margin: 0 0 0 22px; padding: 2px 14px 10px 18px; list-style: none; }
 .reading-tools-tree::before { content: ''; position: absolute; left: 0; top: 0; bottom: 22px; border-left: 1px solid var(--flow-line); }
-.reading-tools-tree li { position: relative; display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px; padding: 3px 0; font-size: calc(12px * var(--reading-text)); }
+.reading-tools-tree li { position: relative; display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px; padding: 3px 0;
+  font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-tools-tree li::before { content: ''; position: absolute; left: -18px; top: 50%; width: 12px; border-top: 1px solid var(--flow-line); }
-.reading-tools-tree li > b { font-weight: 500; color: var(--flow-muted); white-space: nowrap; }
+.reading-tools-tree li > b { font-weight: var(--fw-regular); color: var(--flow-muted); white-space: nowrap; }
 /* A role step's sentence carries its task's title, which can be long: one line to the card's edge with an ellipsis, its tooltip says it whole. */
 .reading-tools-tree li.is-role > b { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.reading-tools-tree li > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); color: var(--flow-muted); }
-.reading-tools-tree li > small { grid-column: 3; font-size: calc(11.5px * var(--reading-text)); color: var(--flow-faint); overflow-wrap: anywhere; }
+.reading-tools-tree li > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono);
+  color: var(--flow-muted); }
+.reading-tools-tree li > small { grid-column: 3; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--flow-faint); overflow-wrap: anywhere; }
 /* What a step printed, under its line, in a well: a split's steps, and the card of a "!" line the owner ran. */
-.reading-tools-tree li > .reading-tool-output { grid-column: 1 / -1; margin: 4px 0 0; padding: 8px 12px; max-height: 240px; overflow: auto; border-radius: 8px; background: var(--bg-app); color: var(--flow-ink); font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.reading-tools-tree li > .reading-tool-output { grid-column: 1 / -1; margin: 4px 0 0; padding: 8px 12px; max-height: 240px; overflow: auto; border-radius: var(--radius-control);
+  background: var(--bg-app);
+  color: var(--flow-ink); font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A sub-agent's role ("general-purpose") is one word: one line with an ellipsis, never broken letter by letter; its title says it whole. */
 .reading-tools-tree li.reading-tool-agent > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reading-tools-tree li.is-failed { padding: 6px 10px; border-radius: 12px; background: var(--bg-app); }
-.reading-tools-tree li.is-failed > code { font-weight: 600; }
+.reading-tools-tree li.is-failed { padding: 6px 10px; border-radius: var(--radius-panel); background: var(--bg-app); }
+.reading-tools-tree li.is-failed > code { font-weight: var(--fw-strong); }
 /* The memory the steps kept or took back: one tool pill per note, its whole text and the owner's words under it once opened. */
 .reading-memory { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; }
 .reading-memory > .reading-tools.is-open { align-self: stretch; }
 .reading-tools-head.is-static { cursor: default; }
-.reading-tools-head.is-static:hover { background: var(--flow-card); }
-.reading-memory-note { padding: 2px 16px 12px 38px; font-size: calc(13px * var(--reading-text)); color: var(--flow-ink); overflow-wrap: anywhere; }
+.reading-tools-head.is-static:hover { background: var(--soft); }
+.reading-memory-note { padding: 2px 16px 12px 38px; font-size: calc(var(--fs-ui) * var(--reading-text)); color: var(--flow-ink); overflow-wrap: anywhere; }
 .reading-memory-note blockquote { margin: 8px 0 0; padding: 6px 12px; border-left: 2px solid var(--flow-line); color: var(--flow-muted); white-space: pre-wrap; }
 .reading-memory-note blockquote small { display: block; margin-bottom: 2px; color: var(--flow-faint); }
 /* What the steps wrote (cards, a picture being drawn) sits under the pill or inside the opened card. */
@@ -145,6 +158,6 @@
 .reading-tools.is-open > :is(.file-cards, .reading-generating) { margin: 0 12px 12px; }
 
 /* An answer to the agent's own question: labelled as such, its "question → answer" lines under the label. */
-.reading-user-label { font-size: calc(12px * var(--reading-text)); font-weight: 600; color: var(--flow-muted); }
+.reading-user-label { font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--flow-muted); }
 /* The user's picture fills the whole node. */
 .reading-node > .user-avatar { width: 100%; height: 100%; }

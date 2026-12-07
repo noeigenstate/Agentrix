@@ -148,7 +148,9 @@ export function stepEnvironment(base, step, locations, sha) {
   // These existing opt-ins keep ordinary unit defaults while the profile remains isolated.
   if (step.kind === 'unit') Object.assign(values, { AGENTRIX_TEST_HOME: '1', AGENTRIX_TEST_ZOOM: 'auto' });
   const replaced = new Set([...Object.keys(values), 'AGENTRIX_TEST_HOME', 'AGENTRIX_TEST_ZOOM'].map(key => key.toUpperCase()));
-  const env = Object.fromEntries(Object.entries(base).filter(([key]) => !replaced.has(key.toUpperCase())));
+  // Run from an Agentrix terminal, the base carries that session's AGENTRIX_* variables (AGENTRIX_BOOTSTRAP names the
+  // running app). A runner has none; kept, they let a test's dispatch helper report to the owner's real app.
+  const env = Object.fromEntries(Object.entries(base).filter(([key]) => !replaced.has(key.toUpperCase()) && !/^AGENTRIX_/i.test(key)));
   for (const [key, value] of Object.entries(values)) {
     if (value !== undefined && value !== null) env[key] = String(value);
   }

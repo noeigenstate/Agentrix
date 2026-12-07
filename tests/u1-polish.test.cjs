@@ -40,7 +40,7 @@ test('the Codex permission menu gives every option a description of at most two 
 });
 
 test('every small button is 14px/600 at 28px high, and the standard button stays 32', () => {
-  assertRule(styles, '.button', { height: '32px', 'font-size': '14px', 'font-weight': '600' });
+  assertRule(styles, '.button', { height: 'var(--h-control)', 'font-size': '14px', 'font-weight': '600' });
   for (const selector of ['.button.small', '.titlebar-tools .button']) {
     const own = styles.rule(selector);
     assert.equal(own.height, '28px', `${selector} is 28 high`);
@@ -60,7 +60,7 @@ test('every small button is 14px/600 at 28px high, and the standard button stays
 
 test('the reading view keeps its own small buttons at 12px/32px', () => {
   const css = readCss('src/features/reading/reading.css');
-  assertRule(css, '.reading-view .button.small', { height: '32px', 'font-size': '12px' });
+  assertRule(css, '.reading-view .button.small', { height: 'var(--h-control)', 'font-size': 'var(--fs-meta)' });
 });
 
 test('every card hint ladder gets strictly shorter, in Chinese and in English, and the agent ladder ends in the 240px fallback', () => {

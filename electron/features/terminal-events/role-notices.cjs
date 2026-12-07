@@ -40,16 +40,25 @@ function mergeRoles(runs, trusted, { thread, since }) {
 
 // Why a notice cannot be typed into this running lead now, or null. Claude Code queues what is typed while it works and
 // takes it into the turn or runs it next, so a working turn or a queue holds nothing back: only a lead not running yet,
-// a screen not yet seen, a dialog or menu that keys would answer, and the owner's own unsent words do.
-function holdReason(s, now) {
+// a screen not yet seen, a dialog or menu that keys would answer, and the owner's own unsent words do. `typed`: the
+// input's draft is a batch this lead was typed (typedDraft), which is no owner's words.
+function holdReason(s, now, typed = false) {
   const { cliState: cli, gate, roleNoticeScreen: frame, submissions } = s;
   if (s.status === 'starting' || cli?.sessionId !== s.sessionId || !['ready', 'working'].includes(cli.phase)) return 'not-running';
   if (frame?.sessionId !== s.sessionId || s.pending) return 'screen';
   if (!frame.inputPresent || frame.dialog || frame.menu || s.needsInput) return 'dialog';
-  const typing = frame.draft || s.roleNoticeComposerBlocked || gate?.open || gate?.held?.length || submissions?.hasText || submissions?.characters
-    || submissions?.history || submissions?.pasting || now - (s.roleNoticeKeyAt || 0) < KEY_QUIET_MS;
+  const typing = frame.draft && !typed || s.roleNoticeComposerBlocked || gate?.open || gate?.held?.length || submissions?.hasText
+    || submissions?.characters || submissions?.history || submissions?.pasting || now - (s.roleNoticeKeyAt || 0) < KEY_QUIET_MS;
   return typing ? 'owner-text' : null;
 }
+
+// A batch typed into this PTY and not received yet whose words no key has joined: the owner's own words wait for it.
+const typedPending = (s, notice) => !!notice && notice.pty === s.sessionId && !received(notice) && (s.roleNoticeKeyAt || 0) < notice.at;
+// The notice fields of a Claude Code lead's published state; claude-activity.cjs carries them on every publish.
+const noticeState = s => ({ ...(s.roleNoticeHeld ? { noticeHeld: s.roleNoticeHeld } : {}), ...(s.roleNoticeSending ? { noticeSending: true } : {}) });
+// The input's draft is that batch: Claude Code drew a draft after the batch was typed, and no key reached the terminal since.
+const typedDraft = (s, notice) => typedPending(s, notice) && s.roleNoticeScreen?.sessionId === s.sessionId && !!s.roleNoticeScreen.draft
+  && Number.isSafeInteger(notice.screen) && s.roleNoticeScreen.revision > notice.screen;
 
 // A helper that crashed never settles its detached receipt, while the run board has already ended the run (from the
 // authenticated dispatch end, or from the helper process going missing). That end is the one the lead is told.
@@ -135,7 +144,15 @@ function createTerminalRoleNotices(deps) {
     && !s.nativeStructured && !s.agentCommand && deps.routing?.seatsInfo(project.id)?.conductor === true;
   const switching = s => !!s.switchPreviousHost || !!deps.nativeSessions?.awaitingLeadInput?.(s.terminalId, s.nativeRuntimeSessionId)
     || (deps.nativeSessions?.switchState?.(s.terminalId)?.phase ?? 'stable') !== 'stable';
-  const holdOf = s => switching(s) ? 'switching' : holdReason(s, now());
+  const holdOf = (s, pending) => switching(s) ? 'switching' : holdReason(s, now(), typedDraft(s, pending));
+  // The notice fields of the lead's published state change: a new revision, so every pane takes the new state.
+  function republish(s) {
+    if (s.cliState?.sessionId !== s.sessionId) return;
+    const { noticeHeld, noticeSending, ...published } = s.cliState;
+    s.cliStateRevision = Math.max(s.cliStateRevision || 0, published.revision || 0) + 1;
+    s.cliState = { ...published, revision: s.cliStateRevision, ...noticeState(s) };
+    deps.broadcast?.();
+  }
   // A held notice shows on the lead's published state once it has waited HOLD_SHOWN_MS, with the reason it waits.
   function showHold(s, reason) {
     const since = reason ? s.roleNoticeHold?.since ?? now() : null;
@@ -143,10 +160,30 @@ function createTerminalRoleNotices(deps) {
     const shown = reason && now() - since >= HOLD_SHOWN_MS ? s.roleNoticeHold : null;
     if (shown?.since === s.roleNoticeHeld?.since && shown?.reason === s.roleNoticeHeld?.reason) return;
     s.roleNoticeHeld = shown;
-    if (s.cliState?.sessionId !== s.sessionId) return;
-    const { noticeHeld, ...published } = s.cliState;
-    s.cliState = { ...published, ...(shown ? { noticeHeld: shown } : {}) };
-    deps.broadcast?.();
+    republish(s);
+  }
+  // While a typed batch is on its way into the lead, its published state says so: a draft the owner's message meets in
+  // the input then is that batch, which is sent by itself, never the owner's words to send or clear.
+  function showSending(s, sending) {
+    if (!!s.roleNoticeSending === sending) return;
+    s.roleNoticeSending = sending;
+    republish(s);
+  }
+  const type = (s, data) => s.terminal.write(data);
+  // Claude Code takes a paste in its own time: it first reads a line that names a file as a possible picture, and an
+  // Enter that arrives meanwhile is lost, leaving the batch in the input. So Enter goes by itself once Claude Code has
+  // drawn the batch there, and again if the batch is still there a receipt's wait later; the batch is never typed twice
+  // into one input. Returns whether the batch still waits; false hands it to the retry below.
+  function enterTyped(s, id, notice) {
+    if (notice.pty !== s.sessionId) return false;
+    const waiting = now() - (notice.entered ?? notice.at) < RECEIPT_MS;
+    if (notice.entered && waiting) return true;
+    if (!typedDraft(s, notice) || holdOf(s, notice)) return waiting;
+    const latest = journal(id);
+    if (!latest?.notices.some(item => item.id === notice.id)) return true;
+    save(id, { ...latest, notices: latest.notices.map(item => item.id === notice.id ? { ...item, entered: now() } : item) });
+    type(s, '\r');
+    return true;
   }
 
   function holdTerminalRoleCompletion(s, project, id, release) {
@@ -189,6 +226,7 @@ function createTerminalRoleNotices(deps) {
   async function scan(s, project) {
     if (!eligible(s, project)) {
       showHold(s, null);
+      showSending(s, false);
       return settleCompletion(s, () => true, true);
     }
     const id = s.terminalId, thread = threadOf(s), data = journal(id);
@@ -207,15 +245,16 @@ function createTerminalRoleNotices(deps) {
       save(id, latest);
     }
     settleCompletion(s, id => checking.has(id) && !latest.runs.some(run => run.id === id && run.thread === thread && !run.finished), true);
-    const hold = holdOf(s), pending = latest.notices.find(notice => notice.thread === thread && !received(notice));
+    const pending = latest.notices.find(notice => notice.thread === thread && !received(notice)), hold = holdOf(s, pending);
+    showSending(s, typedPending(s, pending));
     if (pending) {
       // A batch typed and not yet received is no held notice: it waits for its receipt, then is retried.
       showHold(s, null);
-      if (hold || pending.pty === s.sessionId && now() - pending.at < RECEIPT_MS || !s.claudeTranscript || !s.activityMonitor) return;
+      if (enterTyped(s, id, pending) || hold || !s.claudeTranscript || !s.activityMonitor) return;
       await s.activityMonitor.poll();
       // A restart can occur after the PTY accepted the write but before main recorded its prompt hook.
       // Give transcript replay the first chance to confirm it. An unreadable or partial tail proves nothing.
-      if (!current() || holdOf(s) || !s.roleNoticeTranscriptRead || s.claudeTranscript?.workHistory?.uncertain) return;
+      if (!current() || holdOf(s, pending) || !s.roleNoticeTranscriptRead || s.claudeTranscript?.workHistory?.uncertain) return;
       latest = journal(id);
       if (!latest.notices.includes(pending)) return;
       latest = { ...latest, notices: latest.notices.filter(notice => notice !== pending) };
@@ -237,10 +276,13 @@ function createTerminalRoleNotices(deps) {
     showHold(s, selected.length ? hold : null);
     if (hold || !selected.length) return;
     const noticeId = randomUUID(), text = [noticeTag(noticeId), ...selected.map(notice => notice.text)].join(' ');
-    const notice = { id: noticeId, thread, pty: s.sessionId, at: now(), text, roles: selected.map(({ text, ...key }) => key) };
+    // `screen`: the frame the input was clear in, so a later frame's draft is this batch; Enter follows it (enterTyped).
+    const notice = { id: noticeId, thread, pty: s.sessionId, at: now(), screen: s.roleNoticeScreen.revision, text,
+      roles: selected.map(({ text, ...key }) => key) };
     save(id, { ...latest, notices: [...latest.notices, notice] });
     s.approval?.invalidate();
-    s.terminal.write(`\x1b[200~${text}\x1b[201~\r`);
+    type(s, `\x1b[200~${text}\x1b[201~`);
+    showSending(s, true);
   }
 
   function pollTerminalRoles(s, project) {
@@ -276,7 +318,10 @@ function createTerminalRoleNotices(deps) {
         : { ...item, [channel]: key, observedAt: item.observedAt ?? at, ...(told.length && { told: [...(item.told ?? []), ...told] }) });
       const system = data.system?.filter(item => roles.get(item.key)?.kind !== 'system');
       save(id, { ...data, runs, notices, ...(system && { system }) });
-      if (notice.pty === s.sessionId) settleCompletion(s, id => roles.get(id)?.kind === 'finished', false);
+      if (notice.pty === s.sessionId) {
+        settleCompletion(s, id => roles.get(id)?.kind === 'finished', false);
+        showSending(s, false);
+      }
       syncWatch(s);
       return proof;
     } catch (error) { deps.report(error); return false; }
@@ -484,4 +529,4 @@ function createTerminalRoleNotices(deps) {
     enqueueTerminalNotice };
 }
 
-module.exports = { createTerminalRoleNotices, isRoleNoticePrompt };
+module.exports = { createTerminalRoleNotices, isRoleNoticePrompt, noticeState };

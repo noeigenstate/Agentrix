@@ -1,51 +1,54 @@
 /* The latest finished round: a status row above its result and a row of quiet buttons under it. No card, no border: they start on the reply text's edge (--turn-pad)
-   and end on the composer's right edge (--reading-inset), so the round's result reads as the focus by its size and its place, not by a frame. */
-.result-sub, .result-evidence, .result-actions { box-sizing: border-box; padding-left: var(--turn-pad); padding-right: var(--reading-inset); }
+   and end on the column's right edge, the composer's, so the round's result reads as the focus by its size and its place, not by a frame. */
+.result-sub, .result-evidence, .result-actions { box-sizing: border-box; padding-left: var(--turn-pad); }
 .reading-turn-item-body:has(> .reply-quote), .result-block { display: flex; flex-direction: column; gap: 12px; }
 
 /* Level 1: how the round ended, in the speaker's name line in place of its time: one line, cut before it wraps. A finished round is only its end time,
    drawn as every other message's time in a name line (11px, the quietest text, even digits). */
-.result-status { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; font: 400 calc(12px * var(--reading-text))/1.4 var(--font-ui);
+.result-status { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.4 var(--font-ui);
   color: var(--text-2); white-space: nowrap; }
-.result-status.is-done { font-size: calc(11px * var(--reading-text)); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.result-status.is-done { font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .result-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .result-state { flex: none; color: var(--danger); }
 .result-status.is-stopped .result-state { color: var(--text-3); }
 .result-status.is-running > .reading-step-state { width: 16px; height: 16px; }
-.result-sub { margin: 0; font: 400 calc(12px * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
+.result-sub { margin: 0; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
 /* The step a failed round ended on and why, in an error well where the answer would be (a well: the app colour, a divider edge, radius 12). */
-.result-failure { margin: 0 var(--reading-inset) 0 var(--turn-pad); padding: 8px 12px; border: 1px solid var(--divider); border-radius: 12px; background: var(--bg-app);
-  font: 400 calc(12px * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }
-.result-more { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--text-2); cursor: pointer; }
+.result-failure { margin: 0 0 0 var(--turn-pad); padding: 8px 12px; border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--bg-app);
+  font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); overflow-wrap: anywhere; }
+.result-more { display: grid; place-items: center; width: var(--h-control); height: var(--h-control); padding: 0; border: 0; border-radius: var(--radius-control); background: none;
+  color: var(--text-2); cursor: pointer; }
 .result-more:hover, .result-more[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-1); }
 .result-menu { position: fixed; z-index: 500; width: 224px; }
 .result-menu button { white-space: nowrap; }
 
 /* Level 2 of a round that wrote files: the checks it ran, plain rows. */
 .result-evidence { display: flex; flex-direction: column; gap: 12px; }
-.result-list-head { margin: 0 0 4px; font: 400 calc(12px * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
+.result-list-head { margin: 0 0 4px; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/18px var(--font-ui); color: var(--text-2); }
 .result-list { margin: 0; padding: 0; list-style: none; }
-.result-list li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: 28px; font-size: calc(13px * var(--reading-text)); }
+.result-list li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: 28px; font-size: calc(var(--fs-ui) * var(--reading-text)); }
 .result-list li > svg { color: var(--text-3); }
 .result-list li > svg.result-check { color: var(--success); }
 .result-list li.is-failed > svg.result-check { color: var(--danger); }
 .result-list li.is-unconfirmed > svg.result-check { color: var(--text-3); }
 .result-check-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
-.result-check-name small { margin-left: 8px; font-size: calc(12px * var(--reading-text)); color: var(--text-3); }
-.result-state-text { font-size: calc(12px * var(--reading-text)); color: var(--text-2); white-space: nowrap; }
+.result-check-name small { margin-left: 8px; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); }
+.result-state-text { font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2); white-space: nowrap; }
 
-/* Level 3: what next. Secondary buttons (32 high, radius 8, 14px), icon-only with a tooltip where the row cannot hold their words (240px for two, 340px for three). */
-.result-actions { container-type: inline-size; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
-.result-button { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-control); color: var(--text-2);
-  font: 600 calc(14px * var(--reading-text))/1 var(--font-ui); white-space: nowrap; cursor: pointer; }
-.result-button:hover:not(:disabled) { border-color: var(--border-hover); background: var(--bg-hover); color: var(--text-1); }
+/* Level 3: what next. Soft buttons (a control's 32px, its radius, the interface size, no edge), icon-only with a tooltip where the row cannot hold their words
+   (240px for two, 340px for three). */
+.result-actions { container-type: inline-size; display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-1); }
+.result-button { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
+  background: var(--soft); color: var(--text-2);
+  font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1 var(--font-ui); white-space: nowrap; cursor: pointer; }
+.result-button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-1); }
 .result-button:disabled { color: var(--text-disabled); cursor: default; }
-.result-button > svg { flex: none; }
+.result-button > svg { flex: none; width: 14px; height: 14px; }
 @container (max-width: 240px) { .result-button { justify-content: center; width: 32px; padding: 0; } .result-button > span { display: none; } }
 @container (max-width: 340px) { .result-actions[data-count="3"] .result-button { justify-content: center; width: 32px; padding: 0; } .result-actions[data-count="3"] .result-button > span { display: none; } }
 
 /* The latest picture is larger, rounded like the other results, with the agent's sentence under it and its prompt after. */
 .reading-generated.is-result { max-width: min(100%, 560px); margin: 0; }
-.reading-generated.is-result .reading-generated-picture { border-radius: 12px; }
+.reading-generated.is-result .reading-generated-picture { border-radius: var(--radius-panel); }
 .reading-generated.is-result > :is(.reading-markdown, .reading-plain, .reading-owner-parts) { margin: 12px 0 0; }
 .reading-generated.is-result figcaption { margin-top: 8px; }

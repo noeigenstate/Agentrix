@@ -157,7 +157,7 @@ test('the quote block is laid out by the Markdown renderer and the chip is one l
   const [cite, quoted] = said.props.children;
   assert.deepEqual([cite.type, cite.props.className, cite.props.children], ['cite', 'reading-user-quote-who', ['前端', '：']]);
   assert.equal(quoted.props.text, '用主色。');
-  assertRule(css, '.reading-user-quote-who', { display: 'block', 'font-weight': '600', color: 'var(--text-1)' });
+  assertRule(css, '.reading-user-quote-who', { display: 'block', 'font-weight': 'var(--fw-strong)', color: 'var(--text-1)' });
 });
 
 test('a quote names whose words it carries on its first line, and is read back with the speaker apart; an older quote has none', () => {
