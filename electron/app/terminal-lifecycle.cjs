@@ -87,12 +87,16 @@ function localShell(deps, shellCache, fresh = false) {
 
 function restoreTerminal(deps, id) {
   const found = deps.store.findTerminal(id), saved = found?.record.restore;
-  const reconcileLead = () => {
-    if (found?.project.kind !== 'ssh' && saved?.pendingLeadSwitch) {
-      void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
-    }
-  };
   const agent = saved?.agent || deps.legacyRestoreAgent, nativePolicy = deps.adapterOf(agent)?.nativePolicy;
+  // A switch the last run left pending goes on. Without one, a conversation saved on another CLI than the orchestrator seat's
+  // (the seat was changed while the pane was not running) is resumed where it was and then moved to the seat with a
+  // handoff, like any seat change: the settings never name a lead other than the one that runs.
+  const reconcileLead = () => {
+    if (found?.project.kind === 'ssh') return;
+    if (saved?.pendingLeadSwitch) return void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
+    const seat = saved?.nativeTransport && deps.routing?.seatsInfo?.(found?.project.id)?.leadAgent;
+    if (seat && seat !== agent) void deps.nativeSessions?.reconcileLead?.(found.project.id, new Set([id]))?.catch(deps.report);
+  };
   // A saved conversation (an older terminal one included) reopens as a native session; anything else was a plain shell.
   if (saved?.codex || saved?.nativeTransport) {
     if (found) terminalStartPath(deps, found.project, id);

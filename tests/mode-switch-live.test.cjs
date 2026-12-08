@@ -7,6 +7,8 @@ const { PassThrough, Writable } = require('node:stream');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const { createModeChanges } = require('../electron/features/native-session/mode-change.cjs');
+const { validEvent, validModeAnswer } = require('../electron/features/native-session/validate.cjs');
 const { modeNote } = require('../electron/features/routing/mode-notes.cjs');
 const { updateBootstrapMode } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 const { OWN_AGENTS_LIMIT } = require('../electron/features/agent-projection/codex.cjs');
@@ -50,7 +52,7 @@ async function until(predicate) {
   throw new Error('offline peer timeout');
 }
 
-test('a mode switch stops the running turn at once and reopens a Codex lead for the mode, but never cuts off a command of its own', async t => {
+test('a mode switch stops the running turn at once and reopens a Codex lead for the mode; with work of its own running it asks first, and stopping ends that work', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-mode-live-')), bootstrapFile = path.join(root, 'lead.json'), peers = [];
   updateBootstrapMode(bootstrapFile, false);
   const provider = createCodexRuntime({ resolveExecutable: async () => 'fake-only', spawnProcess: () => { peers.push(server(root)); return peers.at(-1).child; } });
@@ -85,20 +87,30 @@ test('a mode switch stops the running turn at once and reopens a Codex lead for 
   await until(turn);
   assert.equal(turn().params.threadId, 'lead-thread');
 
-  // That turn has a command of its own running when the owner switches back: it is not cut off, and the thread is left open.
+  // That turn has a command and a sub-agent of its own running when the owner switches back: the owner is asked, and nothing is stopped meanwhile.
   await until(() => router.snapshot('t').state === 'running');
   peers[1].notify('item/started', { item: { id: 'build', type: 'commandExecution', command: 'npm run build', status: 'inProgress' } });
+  peers[1].notify('item/started', { item: { id: 'helper', type: 'subAgentActivity', kind: 'started', agentThreadId: 'child-thread' } });
+  const asked = () => router.snapshot('t').events.findLast(event => event.type === 'mode.updated')?.payload;
   await until(() => router.snapshot('t').events.some(event => event.itemId === 'build'));
   updateBootstrapMode(bootstrapFile, false);
-  assert.equal(await router.applyMode('t'), false, 'nothing was stopped');
+  let outcome;
+  const change = router.applyMode('t').then(value => { outcome = value; });
+  await until(() => asked()?.background.count === 2);
+  assert.deepEqual([asked().phase, asked().reason, outcome], ['awaiting-choice', null, undefined]);
+  assert.equal(validEvent(router.snapshot('t').events.findLast(event => event.type === 'mode.updated')), true, 'a window that opens now is given the question');
   assert.deepEqual([stops(peers[1]), peers.length, router.snapshot('t').state], [0, 2, 'running']);
-  // The command and the turn end by themselves, and the next turn opens with the sub-agents back.
-  peers[1].notify('item/completed', { item: { id: 'build', type: 'commandExecution', command: 'npm run build', status: 'completed', exitCode: 0 } });
-  peers[1].notify('turn/completed', { turn: { id: peers[1].turn, status: 'completed', items: [] } });
-  await until(() => router.snapshot('t').state === 'idle');
-  await router.send('t', runtimeSessionId, { clientMessageId: 'after', text: 'next' }, 'owner');
-  await until(() => peers.length === 3 && peers[2].requests.some(request => request.method === 'turn/start' && request.params?.input));
+  // Stopping ends the command with its turn and the sub-agent with its app-server, and the thread reopens with the sub-agents back.
+  const { changeId, requestId } = asked();
+  assert.deepEqual(router.answer('t', runtimeSessionId, requestId, { mode: { changeId, requestId: 'another', action: 'now' } }), { accepted: false });
+  assert.deepEqual(router.answer('t', runtimeSessionId, requestId, { mode: { changeId, requestId, action: 'now' } }), { accepted: true });
+  await change;
+  assert.deepEqual([outcome, stops(peers[1]), peers.length, asked().phase, router.snapshot('t').state], [true, 1, 3, 'stable', 'idle']);
   assert.deepEqual([opened(peers[2]).method, limited(opened(peers[2]).params.config)], ['thread/resume', 0]);
+  // Nothing of the stopped work is counted any more: the next switch finds an idle session and asks nothing.
+  updateBootstrapMode(bootstrapFile, true);
+  assert.equal(await router.applyMode('t'), false);
+  assert.deepEqual([peers.length, limited(opened(peers[3]).params.config)], [4, 1]);
 });
 
 test('the host stops the turn and applies the mode before the note, and the note says a turn was stopped', async () => {
@@ -126,6 +138,13 @@ test('the host stops the turn and applies the mode before the note, and the note
   await until(() => deps.sent);
   assert.deepEqual(reported.map(error => error.message), ['turn_active']);
   assert.doesNotMatch(deps.sent.message.text, /stopped your running turn/);
+
+  // A change the owner took back, or whose session ended while it waited for the owner, tells nothing.
+  deps.sent = null; order.length = 0; deps.nativeSessions.applyMode = async () => { order.push('dropped'); return null; };
+  tellMode(s, { id: 'p' });
+  await until(() => order.length);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([order, deps.sent], [['dropped'], null]);
 });
 
 test('a Codex turn never starts in conductor mode on a thread that still has its own sub-agents, whoever switched the mode', async t => {
@@ -143,4 +162,131 @@ test('a Codex turn never starts in conductor mode on a thread that still has its
   const order = peers[1].requests.map(request => request.method).filter(method => ['thread/resume', 'turn/start'].includes(method));
   assert.deepEqual([order[0], order.at(-1)], ['thread/resume', 'turn/start']);
   assert.equal(limited(peers[1].requests.find(request => request.method === 'thread/resume' && request.params.config).params.config), 1);
+});
+
+// One session as the mode change sees it: what runs in it, and every call that stops or reopens something, in order.
+function change({ count = 0, turn = false } = {}) {
+  const events = [], calls = [];
+  const record = { turnActive: turn, count, alive: true, phase: null, stuck: false, runtime: {
+    activity: () => ({ known: true, count: record.count }),
+    async stopBackground() { calls.push('background'); if (record.stuck) throw new Error('background_stop_unconfirmed'); record.count = 0; },
+    async applyMode() { calls.push('mode'); } } };
+  const changes = createModeChanges({ live: session => session.alive, switchPhase: session => session.phase, pollMs: 5,
+    async stopTurn(session) { calls.push('turn'); await new Promise(resolve => setImmediate(resolve)); session.turnActive = false; },
+    publish: (_session, type, payload) => events.push({ type, ...payload }) });
+  const apply = (leaving = false) => { const run = { outcome: undefined }; run.done = changes.apply(record, leaving).then(value => { run.outcome = value; }); return run; };
+  const answer = (action, asked = events.at(-1)) => changes.answer(record, { changeId: asked.changeId, requestId: asked.requestId, action }).accepted;
+  return { record, changes, events, calls, apply, answer, asked: () => events.at(-1) };
+}
+
+test('a mode switch on a session with work in the background asks the owner; stopping ends the turn and the background work, then the mode is taken', async () => {
+  const session = change({ count: 2, turn: true }), run = session.apply();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const asked = session.asked();
+  assert.deepEqual([asked.type, asked.phase, asked.background, asked.reason, typeof asked.requestId], ['mode.updated', 'awaiting-choice', { known: true, count: 2 }, null, 'string']);
+  assert.deepEqual([session.calls, run.outcome, session.changes.state(session.record).phase], [[], undefined, 'awaiting-choice'], 'nothing is stopped or told until the owner answers');
+  assert.equal(session.changes.answer(session.record, { changeId: asked.changeId, requestId: 'another', action: 'now' }).accepted, false);
+  assert.equal(session.answer('now'), true);
+  assert.equal(session.answer('now', asked), false, 'one answer per question');
+  await run.done;
+  assert.deepEqual([run.outcome, session.calls], [true, ['turn', 'background', 'mode']]);
+  assert.deepEqual([session.asked().phase, session.asked().requestId, session.changes.state(session.record)], ['stable', null, null]);
+  for (const answer of [{ mode: { changeId: 1, requestId: 'r', action: 'now' } }, { mode: { changeId: 1, requestId: 'r', action: 'wait' } }]) assert.equal(validModeAnswer(answer), true);
+  const mode = { changeId: 1, requestId: 'r', action: 'now' };
+  for (const answer of [{ mode: { ...mode, action: 'retry' } }, { mode: { changeId: 1, requestId: 'r' } }, { mode, decision: 'allow' }]) assert.equal(validModeAnswer(answer), false);
+});
+
+test('waiting leaves everything running until the background work has ended, then stops a turn still running and takes the mode', async () => {
+  const session = change({ count: 2, turn: true }), run = session.apply(), first = session.asked();
+  assert.equal(session.answer('wait'), true);
+  assert.deepEqual([session.asked().phase, session.asked().requestId === first.requestId, session.calls], ['waiting-background', true, []]);
+  assert.equal(session.answer('wait'), false, 'it is waiting already');
+  session.record.count = 1; session.changes.observe(session.record);
+  assert.deepEqual([session.asked().background.count, session.calls, run.outcome], [1, [], undefined], 'the card follows what is still running');
+  session.record.count = 0; session.changes.observe(session.record);
+  await run.done;
+  assert.deepEqual([run.outcome, session.calls, session.asked().phase], [true, ['turn', 'mode'], 'stable'], 'background work that ended is not stopped again');
+
+  // A turn that ended by itself leaves nothing to stop, and the session is told the mode alone.
+  const quiet = change({ count: 1, turn: true }), later = quiet.apply();
+  quiet.answer('wait'); quiet.record.turnActive = false; quiet.record.count = 0; quiet.changes.observe(quiet.record);
+  await later.done;
+  assert.deepEqual([later.outcome, quiet.calls], [false, ['mode']]);
+
+  // While it waits the owner can still stop it.
+  const hurried = change({ count: 1, turn: true }), now = hurried.apply();
+  hurried.answer('wait'); assert.equal(hurried.answer('now'), true);
+  await now.done;
+  assert.deepEqual([now.outcome, hurried.calls], [true, ['turn', 'background', 'mode']]);
+});
+
+test('background work that ends by itself while the question is open closes the question, and the switch goes on once', async () => {
+  const session = change({ count: 1, turn: true }), run = session.apply(), asked = session.asked();
+  session.record.count = 0;
+  await run.done;
+  assert.deepEqual([run.outcome, session.calls, session.asked().phase], [true, ['turn', 'mode'], 'stable'], 'seen without any event of the session');
+  assert.equal(session.answer('now', asked), false, 'the question is gone');
+});
+
+test('switching back before choosing takes the question away and tells the session nothing; a later switch asks anew', async () => {
+  const session = change({ count: 1, turn: true }), first = session.apply(), asked = session.asked(), back = session.apply();
+  await Promise.all([first.done, back.done]);
+  assert.deepEqual([first.outcome, back.outcome, session.calls, session.asked().phase], [null, null, [], 'stable']);
+  const again = session.apply();
+  assert.deepEqual([session.asked().phase, session.asked().changeId > asked.changeId, session.asked().requestId !== asked.requestId], ['awaiting-choice', true, true]);
+  assert.equal(session.answer('now', asked), false, 'the answer to the question taken back is not one to the new question');
+  assert.equal(session.answer('wait'), true);
+  session.apply();
+  await again.done;
+  assert.deepEqual([again.outcome, session.calls], [null, []], 'a question waiting for the background work is taken back the same way');
+});
+
+test('a second switch while the first is stopping waits for it: each is applied once, in order, and no choice is lost', async () => {
+  const session = change({ turn: true }), first = session.apply(), second = session.apply();
+  await Promise.all([first.done, second.done]);
+  assert.deepEqual([first.outcome, second.outcome, session.calls, session.events], [true, false, ['turn', 'mode', 'mode'], []], 'no background work, no question');
+
+  const asked = change({ count: 1, turn: true }), chosen = asked.apply();
+  assert.equal(asked.answer('now'), true);
+  const next = asked.apply();
+  await Promise.all([chosen.done, next.done]);
+  assert.deepEqual([chosen.outcome, next.outcome, asked.calls], [true, false, ['turn', 'background', 'mode', 'mode']], 'the stop the owner chose is finished, not taken back');
+});
+
+test('a session that ended or was replaced drops its question; one a lead switch took over is told as any session in a switch', async () => {
+  const ended = change({ count: 1, turn: true }), run = ended.apply();
+  ended.record.alive = false; ended.changes.observe(ended.record);
+  await run.done;
+  assert.deepEqual([run.outcome, ended.calls, ended.asked().phase], [null, [], 'stable']);
+
+  const moved = change({ count: 1, turn: true }), other = moved.apply();
+  moved.record.phase = 'awaiting-choice';
+  await other.done;
+  assert.deepEqual([other.outcome, moved.calls, moved.asked().phase], [false, [], 'stable'], 'the lead switch asks about the background work itself');
+
+  // A lead being moved to another CLI is never asked here, and only the turn its switch waits for is stopped.
+  const leaving = change({ count: 2, turn: true }), left = leaving.apply(true);
+  await left.done;
+  assert.deepEqual([left.outcome, leaving.calls, leaving.events], [false, [], []]);
+  const waited = change({ turn: true }), freed = waited.apply(true);
+  await freed.done;
+  assert.deepEqual([freed.outcome, waited.calls], [false, ['turn']], 'not reopened: its successor opens in the mode');
+
+  const closing = change({ count: 1 }), open = closing.apply();
+  closing.changes.close();
+  await open.done;
+  assert.deepEqual([open.outcome, closing.asked().phase], [null, 'stable']);
+});
+
+test('a stop that cannot be confirmed asks again with what is still running, and the turn it stopped is still told', async () => {
+  const session = change({ count: 2, turn: true }), run = session.apply(), first = session.asked();
+  session.record.stuck = true;
+  assert.equal(session.answer('now'), true);
+  await until(() => session.asked().reason === 'stop_unconfirmed');
+  const again = session.asked();
+  assert.deepEqual([again.phase, again.background.count, again.requestId !== first.requestId, session.calls, run.outcome], ['awaiting-choice', 2, true, ['turn', 'background'], undefined]);
+  session.record.stuck = false;
+  assert.equal(session.answer('now'), true);
+  await run.done;
+  assert.deepEqual([run.outcome, session.calls, session.asked().reason], [true, ['turn', 'background', 'background', 'mode'], null]);
 });

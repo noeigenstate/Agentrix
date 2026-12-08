@@ -11,7 +11,9 @@ function validPreviousSession(value) {
   return value === undefined || value === null || exact(value, ['agent', 'providerSessionId'])
     && !!adapterOf(value.agent)?.nativePolicy && (value.providerSessionId === null || id(value.providerSessionId));
 }
-const eventTypes = new Set(['context.compacting', 'context.compacted', 'item.dropped', 'session.notice', 'switch.updated', 'session.state', 'turn.started', 'turn.completed', 'item.upsert', 'item.delta', 'turn.diff', 'plan.updated', 'request.opened', 'request.resolved', 'input.receipt', 'usage.updated', 'limits.updated', 'routing.updated', 'path.changed', 'error']);
+const eventTypes = new Set(['context.compacting', 'context.compacted', 'item.dropped', 'session.notice', 'switch.updated', 'mode.updated', 'session.state',
+  'turn.started', 'turn.completed', 'item.upsert', 'item.delta', 'turn.diff', 'plan.updated', 'request.opened', 'request.resolved', 'input.receipt',
+  'usage.updated', 'limits.updated', 'routing.updated', 'path.changed', 'error']);
 function validEvent(event) {
   if (!object(event) || event.schemaVersion !== 1 || !eventTypes.has(event.type) || !object(event.payload) ||
     !['eventId', 'connectionEpoch', 'projectId', 'terminalId', 'runtimeSessionId'].every(key => id(event[key])) ||
@@ -34,6 +36,10 @@ function validEvent(event) {
     && (value.cause === undefined || text(value.cause, 200))
     && optionalAgent(value.fromAgent) && optionalAgent(value.toAgent) && validPreviousSession(value.previousSession)
     && (value.toModel == null || text(value.toModel, 200));
+  if (event.type === 'mode.updated') return exact(value, ['changeId', 'requestId', 'phase', 'background', 'reason']) && count(value.changeId)
+    && (value.requestId === null || id(value.requestId)) && ['stable', 'awaiting-choice', 'waiting-background'].includes(value.phase)
+    && object(value.background) && typeof value.background.known === 'boolean' && nullableCount(value.background.count)
+    && [null, 'stop_unconfirmed'].includes(value.reason);
   if (event.type === 'usage.updated') return ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning', 'contextWindow', 'costUsdMicros'].every(key => nullableCount(value[key])) && (value.costEstimated === null || typeof value.costEstimated === 'boolean')
     && (value.contextTokens === undefined || nullableCount(value.contextTokens))
     && (value.round == null || ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'].every(key => nullableCount(value.round[key])));
@@ -54,6 +60,10 @@ function validSwitchAnswer(answer) {
   return exact(answer, ['switch']) && exact(answer.switch, ['changeId', 'requestId', 'action']) && count(answer.switch.changeId)
     && id(answer.switch.requestId) && ['wait', 'now', 'retry'].includes(answer.switch.action);
 }
+function validModeAnswer(answer) {
+  return exact(answer, ['mode']) && exact(answer.mode, ['changeId', 'requestId', 'action']) && count(answer.mode.changeId)
+    && id(answer.mode.requestId) && ['wait', 'now'].includes(answer.mode.action);
+}
 function validHandoff(answer) {
   if (!exact(answer, ['handoff']) || !exact(answer.handoff, ['changeId', 'draft']) || !count(answer.handoff.changeId)) return false;
   const draft = answer.handoff.draft;
@@ -67,4 +77,4 @@ function validHistoryPageRequest(request) {
   return exact(request, ['cursor', 'limit']) && id(request.cursor)
     && (request.limit === undefined || Number.isSafeInteger(request.limit) && request.limit >= 1 && request.limit <= 100);
 }
-module.exports = { exact, id, text, assert, validImages, validEvent, validSwitchAnswer, validHandoff, validHistoryPageRequest };
+module.exports = { exact, id, text, assert, validImages, validEvent, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest };

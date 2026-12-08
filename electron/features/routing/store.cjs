@@ -199,7 +199,7 @@ class RoutingStore {
     for (const project of this.getProjects()) {
       if (project.kind === 'ssh') continue;
       const seats = this.seatsInfo(project.id), previous = this.localLeads.get(project.id);
-      if (!seats?.conductor || !seats.leadAgent) continue;
+      if (!seats?.leadAgent) continue;
       leads.set(project.id, seats.leadAgent);
       if (previous !== seats.leadAgent) moves.add(project.id);
     }
@@ -298,8 +298,6 @@ class RoutingStore {
 
   leadAgent(projectId) { return this.seatsInfo(projectId)?.leadAgent ?? null; }
 
-  // Model routing owns the lead's settings only in conductor mode.
-  routingOwned(projectId) { return !!this.seatsInfo(projectId)?.conductor; }
 
   observeModels(family, rows) { this.modelCatalog.accept(family, rows); }
 

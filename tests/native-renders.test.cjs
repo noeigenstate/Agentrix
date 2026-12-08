@@ -123,7 +123,7 @@ function sessionModule(hooks, store, feed = sessionFeed()) {
     './ConversationFeed': feed, './feed-parts': { ...parts, splitQuote: quotes.splitQuote, opensRound: () => false }, './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: none },
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },
     './useNativeCommands.ts': { useNativeCommands: () => [] }, './NativeRequestCard': { NativeRequestCard: none }, './NativePanel': { NativePanel: none },
-    './NativeToast': { NativeToast: none }, './SwitchNotice': { asksChoice: () => false, SwitchLine: none, SwitchQuestion: none },
+    './NativeToast': { NativeToast: none }, './SwitchNotice': { asksChoice: () => false, asksMode: () => false, SwitchLine: none, SwitchQuestion: none, ModeQuestion: none },
   }, REAL)('src/features/native-session/NativeSessionView.tsx');
 }
 // The lead's speaker is made anew on every render, as the real one is; its members list keeps its identity.

@@ -38,10 +38,11 @@ const ownSeat = { model: 'own-model', effort: 'high', fast: true };
 for (const project of [localProject, remoteProject]) {
   const where = project.kind === 'ssh' ? 'SSH' : 'local';
   for (const agent of NATIVE_AGENTS) {
-    test(`a ${where} native ${agent} session keeps its model while conductor mode is off`, () => {
+    // Nothing but the seat can change a lead's model (the conversation refuses /model), so the seat holds in native mode too.
+    test(`a ${where} native ${agent} session follows the orchestrator seat of its own CLI while conductor mode is off`, () => {
       const run = presentation(routingStub({ conductor: false, leadAgent: agent, seat: ownSeat }), nativeSession(agent), project);
       run.refresh();
-      assert.deepEqual(run.applied, []);
+      assert.deepEqual(run.applied, [{ id: `terminal-${agent}`, model: 'own-model', effort: 'high', fast: true }]);
     });
 
     test(`a ${where} native ${agent} session keeps its model when the orchestrator seat moves to another CLI`, () => {

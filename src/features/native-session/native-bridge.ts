@@ -3,7 +3,8 @@
 // into window. Every call returns a Result; a build or a test without the bridge reads as "no native sessions" (null).
 import type { AgentCommand, ConnectionTest, NativeRunOptions, NativeRunOptionsPatch, Result } from '../../shared/types';
 import type { AgentEvent, AgentProvider, LimitsPayload as SharedLimits, NativeAnswer, NativeSnapshot } from '../../shared/agent-events';
-export type { NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSnapshot, NativeDraft, NativeHandoff, NativeHandoffReceipt, NativePendingInput, SwitchState } from '../../shared/agent-events';
+export type { NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSnapshot, NativeDraft, NativeHandoff, NativeHandoffReceipt, NativePendingInput, SwitchState,
+  ModeChange } from '../../shared/agent-events';
 
 export type NativeAgent = AgentProvider;
 type SessionApi = Window['agentrix']['nativeSession'];

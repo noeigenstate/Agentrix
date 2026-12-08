@@ -200,6 +200,8 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       }
     },
     beginTurn() { dropped = false; compacting = false; baseline = cumulative; for (let i = events.length - 1; i >= 0; i--) if (['plan.updated', 'turn.diff'].includes(events[i].type)) events.splice(i, 1); },
+    // The process that ran the sub-agents is gone, and they with it.
+    forgetChildren() { children.clear(); },
     activity: () => ({ known: true, count: children.size + [...items.values()].filter(item => ['command', 'tool'].includes(item.kind) && UNFINISHED.includes(item.status)).length }),
     snapshot: () => ({ runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence,
       events: [...events.filter(x => x.type !== 'item.upsert' && x.type !== 'item.delta'), ...[...items].map(([itemId, payload]) => ({ ...itemEvents.get(itemId), type: 'item.upsert', payload }))]

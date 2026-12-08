@@ -38,7 +38,7 @@ import { NativePanel } from './NativePanel';
 import { fastFallbackText, NativeToast } from './NativeToast';
 import { useComposerActions } from './useComposerActions.ts';
 import { useNativeCommands } from './useNativeCommands.ts';
-import { asksChoice, SwitchLine, SwitchQuestion } from './SwitchNotice';
+import { asksChoice, asksMode, ModeQuestion, SwitchLine, SwitchQuestion } from './SwitchNotice';
 import { consoleCheck, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, sentence, switchLine, turnFacts, turnFailed } from './native-words';
 import './native-session.css';
 // The room's earlier conversations load as a chunk of their own, so the history never stands between a new session and its message box.
@@ -117,7 +117,7 @@ function conversationOf(view: ConversationView) {
   const afterFeed = <>
     {status && !statusInTurn && <TimelineStep at={pending.prompts.at(-1)?.at ?? last?.at} kind="agent" who={speaker.name} detail={speaker.detail}
       state={working ? 'running' : null} agent={kind} mark={speaker.mark}>{status}</TimelineStep>}
-    {(switchLine(change) || errorLine || noticeLine || view.checkNotice || model.requests.length > 0 || asksChoice(change)) && <div className="native-tail">
+    {(switchLine(change) || errorLine || noticeLine || view.checkNotice || model.requests.length > 0 || asksChoice(change) || asksMode(model.modeChange)) && <div className="native-tail">
       <SwitchLine state={change} />
       {errorLine && (view.stopped || view.unknown ? <p className="reading-status" role="status">{errorLine}</p>
         : <p className="form-error" role="alert">{errorLine}{view.retrying ? ` · ${t('正在重试')}` : ''}</p>)}
@@ -125,6 +125,7 @@ function conversationOf(view: ConversationView) {
       {view.checkNotice && <BillingLink projectId={projectId} />}
       {model.requests.map(request => <NativeRequestCard key={request.id} request={request} terminalId={terminalId} sessionId={sessionId} who={speaker.name} mark={speaker.mark} />)}
       <SwitchQuestion terminalId={terminalId} sessionId={sessionId} state={change} />
+      <ModeQuestion terminalId={terminalId} sessionId={sessionId} state={model.modeChange} />
     </div>}
   </>;
   const pages = model.history;
@@ -208,7 +209,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
     observer.observe(sentinel); return () => observer.disconnect();
   }, [sessionId, tail.hasEarlier, tail.earlier, pages.loading, stuck]);
-  const asked = model.requests.length + (asksChoice(change) ? 1 : 0), askedBefore = useRef(0);
+  const asked = model.requests.length + (asksChoice(change) ? 1 : 0) + (asksMode(model.modeChange) ? 1 : 0), askedBefore = useRef(0);
   useLayoutEffect(() => { if (asked > askedBefore.current) toBottom(); askedBefore.current = asked; }, [asked]);
   useEffect(() => { if (autoFocus && open) box.current?.focus(); }, [autoFocus, sessionId, open]);
 
@@ -327,7 +328,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const voice = useMemo(() => model.model ?? latestModel(entries), [model.model, entries]), named = useLeadSpeaker(projectId, kind, voice);
   const speaker = useMemo(() => named, [named.name, named.detail, named.lead, named.members, kind, voice]); // eslint-disable-line react-hooks/exhaustive-deps -- the mark is kind and voice
   // The latest round, once it has ended, gets its status above the result and its actions under it; a turn that failed says how.
-  const settled = !over && model.session?.state === 'idle' && !model.turn.running && !pending.prompts.length && !model.requests.length && !asksChoice(change);
+  const settled = !over && model.session?.state === 'idle' && !model.turn.running && !pending.prompts.length && !model.requests.length && !asksChoice(change) && !asksMode(model.modeChange);
   // How the turn ended is the provider's own: its status draws the row (a turn that did not complete is never drawn as done) and the sentence main wrote for
   // it is shown as it is (translated like any interface text). An error event for a limit the provider's notice already tells is not told twice.
   // A turn whose end the provider did not tell (unknown) is neither done nor failed: no check and no result card, a quiet line with its sentence.

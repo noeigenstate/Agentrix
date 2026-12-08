@@ -158,7 +158,7 @@ function nativeView(t, { count = 300, hasEarlier = true, session = 'idle' } = {}
       loadEarlierNativeHistory: id => { loads.push(id); return Promise.resolve(true); } },
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },
     './useNativeCommands.ts': { useNativeCommands: () => [] }, './NativeRequestCard': { NativeRequestCard: none }, './NativePanel': { NativePanel: none }, './NativeToast': { NativeToast: none },
-    './SwitchNotice': { asksChoice: () => false, SwitchLine: none, SwitchQuestion: none }, './NativeCutOff': { NativeCutOff: none },
+    './SwitchNotice': { asksChoice: () => false, asksMode: () => false, SwitchLine: none, SwitchQuestion: none, ModeQuestion: none }, './NativeCutOff': { NativeCutOff: none },
   });
   const tail = harness.load('src/features/reading/useVisibleTail.ts');
   Object.assign(parts, { blocks: tail.blocks, useVisibleTail: tail.useVisibleTail });

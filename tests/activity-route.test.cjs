@@ -282,14 +282,15 @@ const agentSection = (html, name) => new RegExp('<section class="api-agent" aria
 // The main block and the called models together, for the heads they share.
 const bothMarkup = (calls, language, terminal) => mainMarkup(calls, language, terminal) + callsMarkup(calls, language);
 
-test('with routing off the lead panel is the main model and names no routing model; in conductor mode a saved model that differs says when it applies', () => {
+test('the lead panel is the main model with conductor mode off and the orchestrator with it on; in either a saved model that differs says so', () => {
   const { MainModel, useMainTurn } = loadAgentsFile('MainModel.tsx');
   const terminal = { id: 'lead', agent: 'claude', cliActive: true, prompts: [], agentUsage: { model: 'claude-fable-5-2', limits: [], calls: [] } };
   const markup = seats => renderToStaticMarkup(React.createElement(({ terminal }) => React.createElement(MainModel, { turn: useMainTurn(terminal), seats }), { terminal }));
   const leads = model => ({ claude: { model, effort: 'medium' }, codex: null });
   const off = markup({ conductor: false, leads: leads('opus') });
   assert.match(off, /<h4>主模型<\/h4>/);
-  assert.doesNotMatch(off, /正在切换到/, 'in native mode /model and /effort decide; routing names no model');
+  assert.match(off, /Fable 5\.2[\s\S]*正在切换到 Opus/, 'the seat is the lead’s model in native mode too: nothing else can change it');
+  assert.doesNotMatch(markup({ conductor: false, leads: leads('fable') }), /正在切换到/);
   const on = markup({ conductor: true, leads: leads('opus') });
   assert.match(on, /<h4>总指挥<\/h4>/);
   assert.match(on, /Fable 5\.2[\s\S]*正在切换到 Opus/);

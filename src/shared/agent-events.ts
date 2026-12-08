@@ -4,6 +4,12 @@ export type AgentProvider = 'claude' | 'codex' | 'agy';
 export type NativeTransport = 'claude-sdk' | 'codex-app-server' | 'agy-acp';
 export type SessionState = 'starting' | 'idle' | 'running' | 'waiting' | 'stopping' | 'stopped' | 'disconnected' | 'failed';
 export type SwitchPath = 'api' | 'native';
+// The owner's mode switch held on a session with work in the background, until the owner chooses to stop that work or it ends
+// (electron/features/native-session/mode-change.cjs). `reason`: why the question is asked again.
+export type ModeChange = {
+  changeId: number; requestId: string | null; phase: 'stable' | 'awaiting-choice' | 'waiting-background';
+  background: { count: number | null; known: boolean }; reason: 'stop_unconfirmed' | null;
+};
 export type SwitchState = {
   changeId: number; revision?: number; current: SwitchPath; target: SwitchPath;
   phase: 'stable' | 'waiting-turn' | 'awaiting-choice' | 'waiting-background' | 'preparing' | 'switching' | 'rolling-back';
@@ -50,6 +56,7 @@ export type RequestPayload = {
 };
 export type AgentEventPayloads = {
   'switch.updated': SwitchState;
+  'mode.updated': ModeChange;
   'session.state': { state: SessionState; reason: string | null };
   'turn.started': { origin: 'user' | 'automatic' | 'resume'; clientMessageId: string | null };
   'turn.completed': TurnCompletion;
@@ -86,7 +93,8 @@ export type AgentEvent = { [K in AgentEventType]: {
 } }[AgentEventType];
 export type NativeSettings = { codexAutoReset: boolean };
 export type NativeAnswer = { decision: 'allow' | 'deny' } | { answers: Record<string, string | string[]> }
-  | { switch: { changeId: number; requestId: string; action: 'wait' | 'now' | 'retry' } } | { handoff: NativeHandoff };
+  | { switch: { changeId: number; requestId: string; action: 'wait' | 'now' | 'retry' } } | { mode: { changeId: number; requestId: string; action: 'wait' | 'now' } }
+  | { handoff: NativeHandoff };
 // A snapshot may hold only the session's tail: hasEarlier says older events are archived, and historyCursor asks for the page before the tail.
 export type NativeSnapshot = { runtimeSessionId: string; lastSequence: number; events: AgentEvent[]; state: SessionState; switchState?: SwitchState; handoff?: NativeHandoff;
   hasEarlier?: boolean; historyCursor?: string | null };

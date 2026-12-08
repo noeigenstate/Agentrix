@@ -11,16 +11,19 @@ function createSessionPresentation(host) {
       if (!project) continue;
       const remoteSeat = project.kind === 'ssh' && adapterOf(s.agent)?.nativePolicy?.rememberModelOptions;
       const info = routing.seatsInfo(project.id);
-      // Routing sets a lead's model only in conductor mode and only when the orchestrator seat is that CLI's model;
-      // otherwise the seat lookup falls back to the CLI's own default.
-      const owns = agent => info?.conductor === true && info.leadAgent === agent;
+      // The orchestrator seat is the lead's CLI and model in either mode: nothing else can change them (a /model in the
+      // conversation is refused), so a seat that did not reach the running lead would leave the settings and the session apart.
+      // A lead on the seat's CLI takes its model; one on another CLI moves there, below.
+      const owns = agent => info?.leadAgent === agent;
       const launched = routing.sessionSnapshot?.(project.id, s.skillSessionId || s.nativeSpec?.sessionId || s.sessionId);
-      const moving = !!nativeSessions?.reconcileLead && project.kind !== 'ssh' && leadMoves.has(project.id) && s.cliActive
-        && info?.conductor === true && s.agent && info.leadAgent !== s.agent && launched?.configuredLead === s.agent;
+      // It moves when the seat changed to another CLI under it, or when the owner saves this project's routing while it runs on
+      // another CLI than the seat's. A pane merely restored on its own CLI stays there until then: nothing moves at startup.
+      const elsewhere = !!nativeSessions?.reconcileLead && project.kind !== 'ssh' && s.cliActive && !!s.agent && !!info?.leadAgent && info.leadAgent !== s.agent;
+      const moving = elsewhere && (savedProjectId === project.id || leadMoves.has(project.id) && launched?.configuredLead === s.agent);
       const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
       const changing = state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
       const retry = savedProjectId === project.id && state?.outcome === 'failed' && state.fromAgent === s.agent
-        && info?.conductor === true && state.toAgent === info.leadAgent;
+        && state.toAgent === info?.leadAgent;
       if (project.kind !== 'ssh' && (changing || moving || retry)) {
         if (!reconcile.has(project.id)) reconcile.set(project.id, new Set());
         if (moving) reconcile.get(project.id).add(s.terminalId);
@@ -43,7 +46,7 @@ function createSessionPresentation(host) {
       if (s.bootstrapFile) {
         try {
           updateDispatchSeats(s.bootstrapFile, routing.dispatchSeats(project.id) ?? {});
-          if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive && !(info?.conductor && (moving || changing))) tellMode(s, project);
+          if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive) tellMode(s, project, !!(moving || changing));
         } catch (error) { report(error); }
         if (lead && adapterOf(s.agent)?.nativePolicy?.bootstrapLead) {
           try { updateBootstrapLead(s.bootstrapFile, lead); } catch (error) { report(error); }

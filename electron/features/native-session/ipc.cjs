@@ -1,4 +1,4 @@
-const { exact, id, text, assert, validImages, validSwitchAnswer, validHandoff, validHistoryPageRequest } = require('./validate.cjs');
+const { exact, id, text, assert, validImages, validSwitchAnswer, validModeAnswer, validHandoff, validHistoryPageRequest } = require('./validate.cjs');
 const { CODEX_PERMISSIONS } = require('../../codex-permissions.cjs');
 const { routingOwned, routingPatch } = require('../agents/agent-command.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
@@ -39,8 +39,12 @@ function registerIpc({ handle, router, settings, claude, remoteModels }) {
   handle('native:stop', (terminalId, runtimeSessionId) => { binding(terminalId, runtimeSessionId); return router.stop(terminalId, runtimeSessionId); });
   handle('native:answer', (terminalId, runtimeSessionId, requestId, answer) => {
     binding(terminalId, runtimeSessionId);
-    assert(id(requestId) && (validSwitchAnswer(answer) || validHandoff(answer) || exact(answer, ['decision']) && ['allow', 'deny'].includes(answer.decision) || exact(answer, ['answers']) && exact(answer.answers, Object.keys(answer.answers || {})) && JSON.stringify(answer).length <= 65536 && Object.values(answer.answers).every(value => typeof value === 'string' || Array.isArray(value) && value.every(part => typeof part === 'string'))));
+    assert(id(requestId) && (validSwitchAnswer(answer) || validModeAnswer(answer) || validHandoff(answer)
+      || exact(answer, ['decision']) && ['allow', 'deny'].includes(answer.decision)
+      || exact(answer, ['answers']) && exact(answer.answers, Object.keys(answer.answers || {})) && JSON.stringify(answer).length <= 65536
+        && Object.values(answer.answers).every(value => typeof value === 'string' || Array.isArray(value) && value.every(part => typeof part === 'string'))));
     if (answer.switch) assert(requestId === answer.switch.requestId);
+    if (answer.mode) assert(requestId === answer.mode.requestId);
     if (answer.handoff) assert(requestId === `handoff-${answer.handoff.changeId}`);
     return router.answer(terminalId, runtimeSessionId, requestId, answer);
   });

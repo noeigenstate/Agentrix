@@ -1,6 +1,6 @@
 const { randomUUID } = require('node:crypto');
 
-const CONTROL_TYPES = new Set(['session.state', 'routing.updated', 'limits.updated', 'path.changed', 'switch.updated', 'request.opened']);
+const CONTROL_TYPES = new Set(['session.state', 'routing.updated', 'limits.updated', 'path.changed', 'switch.updated', 'mode.updated', 'request.opened']);
 const PENDING_RECEIPTS = new Set(['queued', 'rejected', 'unknown']);
 const isHistoryEvent = event => event.type === 'item.upsert' || event.type === 'context.compacted' || event.type === 'item.dropped';
 const isUnsentUser = event => event.type === 'item.upsert' && event.payload?.kind === 'user-message' && event.payload.content?.unsent === true;

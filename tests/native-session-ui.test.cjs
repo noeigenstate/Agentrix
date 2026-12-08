@@ -1014,7 +1014,8 @@ function sessionView(events, bridge, base = {}) {
     './useComposerActions.ts': { get useComposerActions() { return harness.load('src/features/native-session/useComposerActions.ts').useComposerActions; } },
     './voice-input': { dictateInto: (id, insert, options) => { const binding = { id, insert, options }; voice = binding; return () => { if (voice === binding) voice = null; }; } },
     './VoiceButton': { VoiceButton },
-    './SwitchNotice': { asksChoice: state => (state?.phase === 'awaiting-choice' || state?.phase === 'waiting-background') && !!state.requestId, SwitchLine() {}, SwitchQuestion() {} }, './native-words': words(),
+    './SwitchNotice': { asksChoice: state => (state?.phase === 'awaiting-choice' || state?.phase === 'waiting-background') && !!state.requestId, SwitchLine() {}, SwitchQuestion() {},
+      asksMode: state => !!state?.requestId, ModeQuestion() {} }, './native-words': words(),
   });
   let entry = build(events(ev));
   const tree = () => harness.render('NativeSession', { terminalId: 't1', projectId: 'p1', entry, autoFocus: base.autoFocus ?? false,
@@ -2289,7 +2290,8 @@ function noticeView(bridge) {
   });
   const question = (state, sessionId = 'rs1') => elements(harness.render('SwitchQuestion', { terminalId: 't1', sessionId, state }).result);
   const button = (state, label, sessionId) => question(state, sessionId).find(node => node.type === 'button' && node.props.children === label);
-  return { harness, question, button, done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
+  const modeQuestion = state => elements(harness.render('ModeQuestion', { terminalId: 't1', sessionId: 'rs1', state }).result);
+  return { harness, question, button, modeQuestion, done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
 }
 const asking = (patch = {}) => switchState({ phase: 'awaiting-choice', requestId: 'rq1', background: { count: 2, known: true }, ...patch });
 
@@ -2317,6 +2319,42 @@ test('the question card shows only while main asks, says what a switch ends, and
     assert.match(bare, /还不知道/); assert.doesNotMatch(bare, /\d/, 'unknown background state is not “0 tasks”');
     view.button(asking({ requestId: 'rq3' }), '现在切换', null).props.onClick(); await settle();
     assert.equal(answers.at(-1)[1], 't1', 'a terminal session has no runtime id: main finds it by the terminal');
+  } finally { view.done(); }
+});
+
+test('the model holds the mode change main is asking about, each event replacing it whole, until main settles it', () => {
+  const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
+  const held = { changeId: 7, requestId: 'mq1', phase: 'awaiting-choice', background: { count: 2, known: true }, reason: null };
+  assert.equal(emptyModel().modeChange, null);
+  const asked = applyEvents(emptyModel(), [ev('session.state', { state: 'running', reason: null }), ev('mode.updated', held)]).model;
+  assert.deepEqual(asked.modeChange, held);
+  const waiting = applyEvents(asked, [ev('mode.updated', { ...held, phase: 'waiting-background', background: { count: 1, known: true } })]).model;
+  assert.deepEqual([waiting.modeChange.phase, waiting.modeChange.background.count], ['waiting-background', 1]);
+  assert.equal(applyEvents(waiting, [ev('mode.updated', { ...held, phase: 'stable', requestId: null })]).model.modeChange, null);
+});
+
+test('a mode switch held by background work asks on the same card: stop and switch, or wait, and the answer names the mode change', async () => {
+  const answers = [], view = noticeView({ answer: async (...args) => { answers.push(args); return { ok: true, value: { accepted: true } }; } });
+  const held = (patch = {}) => ({ changeId: 7, requestId: 'mq1', phase: 'awaiting-choice', background: { count: 2, known: true }, reason: null, ...patch });
+  const press = (state, label) => view.modeQuestion(state).find(node => node.type === 'button' && node.props.children.includes(label)).props.onClick();
+  try {
+    for (const state of [null, held({ phase: 'stable', requestId: null }), held({ requestId: null })]) assert.deepEqual(view.modeQuestion(state), [], JSON.stringify(state));
+    const nodes = view.modeQuestion(held());
+    assert.equal(nodes.find(node => node.type === 'section').props.className, 'reading-choice native-request native-switch-question', 'the lead switch’s card');
+    assert.equal(nodes.find(node => node.type === 'strong').props.children, '后台任务还在运行，现在切换模式？');
+    assert.equal(nodes.find(node => node.props?.className === 'native-switch-text').props.children, '2 个后台任务正在运行。现在切换会停止它们和正在进行的这一轮。');
+    assert.deepEqual(nodes.filter(node => node.type === 'button').map(node => [node.props.children].flat().join('')), ['等它们结束', '停止并切换']);
+    assert.equal(nodes.some(node => node.props?.role === 'alert'), false);
+    press(held(), '等它们结束'); await settle();
+    assert.deepEqual(answers, [['t1', 'rs1', 'mq1', { mode: { changeId: 7, requestId: 'mq1', action: 'wait' } }]]);
+    const waiting = view.modeQuestion(held({ phase: 'waiting-background' }));
+    assert.equal(waiting.find(node => node.type === 'strong').props.children, '等后台任务结束后切换模式');
+    assert.deepEqual(waiting.filter(node => node.type === 'button').map(node => [node.props.children].flat().join('')), ['停止并切换'], 'while it waits the owner can still stop them');
+    press(held({ phase: 'waiting-background' }), '停止并切换'); await settle();
+    assert.deepEqual(answers.at(-1), ['t1', 'rs1', 'mq1', { mode: { changeId: 7, requestId: 'mq1', action: 'now' } }]);
+    const again = view.modeQuestion(held({ requestId: 'mq2', reason: 'stop_unconfirmed', background: { count: null, known: false } }));
+    assert.equal(again.find(node => node.props?.role === 'alert').props.children, '后台任务没有确认停止，还在运行。');
+    assert.match(again.find(node => node.props?.className === 'native-switch-text').props.children, /还不知道有几个/);
   } finally { view.done(); }
 });
 

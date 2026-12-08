@@ -17,7 +17,7 @@
 // the provider's own notice that a limit was reached is kept, to be said in the conversation.
 import { fastValue } from '../../shared/fast-mode.ts';
 import type { FastMode } from '../../shared/types';
-import type { AgentEvent, AgentProvider, LimitsPayload, NativeHistoryPage, SwitchState, TokenCounts } from '../../shared/agent-events';
+import type { AgentEvent, AgentProvider, LimitsPayload, ModeChange, NativeHistoryPage, SwitchState, TokenCounts } from '../../shared/agent-events';
 
 export type Payload = Record<string, unknown>;
 export type NativeItem = {
@@ -45,6 +45,8 @@ export type NativeModel = {
   limits: { providerStatus: string | null; notice: LimitNotice | null } | null;
   // The run-mode change this session is going through (contract addendum): one state for both transports, replaced whole by each event.
   switchState: SwitchState | null;
+  // The owner's mode switch waiting on this session's background work (null when none waits): replaced whole by each event.
+  modeChange: ModeChange | null;
   // The context is being compacted now (live events only: a replayed one is over).
   compacting: boolean;
   // The model routing last said speaks (null until it says), which the items begun after it keep.
@@ -63,7 +65,7 @@ const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: fa
 export const emptyModel = (): NativeModel => ({
   identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null },
   order: [], items: {}, requests: [], receipts: {}, path: null, error: null,
-  limits: null, switchState: null, compacting: false, model: null, routingNotice: null, history: NO_HISTORY,
+  limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, history: NO_HISTORY,
 });
 
 const SEND_STATES = new Set(['starting', 'idle', 'running', 'waiting']);
@@ -160,6 +162,7 @@ function handle(draft: NativeModel, event: AgentEvent) {
     case 'input.receipt': { const id = text(payload.clientMessageId), status = text(payload.status); if (id && status) draft.receipts[id] = status; break; }
     case 'path.changed': draft.path = { previous: text(payload.previous), selected: text(payload.selected) ?? 'unknown', reason: text(payload.reason), at: event.occurredAtMs ?? event.receivedAtMs }; break;
     case 'switch.updated': draft.switchState = event.payload; break;
+    case 'mode.updated': draft.modeChange = event.payload.phase === 'stable' ? null : event.payload; break;
     case 'limits.updated': {
       const notice = object(payload.notice), code = text(notice.code), message = text(notice.message), url = text(notice.url);
       // The console action and its address are kept as given; the view opens only the one fixed address (native-words.ts consoleCheck).

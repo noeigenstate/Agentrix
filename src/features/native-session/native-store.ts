@@ -18,7 +18,7 @@ export type NativeEntry = {
 
 const RESYNC_DELAY = 250, BATCH_DELAY = 16;
 // The events that change what the owner can do or sees as the session's state: they never wait for the frame.
-const CONTROL_EVENTS = new Set(['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'switch.updated', 'input.receipt', 'path.changed', 'error']);
+const CONTROL_EVENTS = new Set(['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'switch.updated', 'mode.updated', 'input.receipt', 'path.changed', 'error']);
 // Events that mean the account's numbers may have changed, so the usage panel reads them again.
 // A switch moving changes how many sessions Settings says are waiting.
 const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed', 'turn.completed', 'switch.updated']);

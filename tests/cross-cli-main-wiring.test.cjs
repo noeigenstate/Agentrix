@@ -648,24 +648,29 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch, undefined);
   });
 
-  test('a manually launched non-lead CLI survives another routing save and application restart', limits, async t => {
-    const before = await fixture(t, { initialSeat: AGY });
-    before.save(AGY, true, { researcher: CLAUDE });
-    await before.settle();
-    before.save(CLAUDE);
-    await before.settle();
+  test('a pane restored on another CLI than the seat resumes its conversation and then moves to the seat', limits, async t => {
+    const before = await fixture(t);
     const restore = structuredClone(before.host.store.findTerminal('pane').record.restore);
-    assert.equal(before.active().agent, 'codex');
-    assert.equal(before.source.sent.length, 0);
     assert.equal(restore.pendingLeadSwitch, undefined);
     await before.router.close();
-    const f = await fixture(t, { initialSeat: CLAUDE, restore });
+    // The seat was changed while the pane was not running: the restart resumes the conversation where it was, so the
+    // move hands its context over, and the settings never name a lead other than the one that runs.
+    const f = await fixture(t, { initialSeat: CLAUDE, conductor: false, restore });
+    assert.equal(f.source.spec.agent, 'codex');
+    assert.equal(f.source.provider, restore.threadId);
     f.source.state('idle');
     await f.settle();
-    assert.equal(f.active().agent, 'codex');
-    assert.equal(f.source.provider, restore.threadId);
-    assert.equal(f.router.switchState('pane'), null);
-    assert.equal(f.source.sent.length, 0);
+    assert.equal(f.active().agent, 'claude');
+    assert.equal(f.active().terminalId, 'pane');
+    assert.equal(f.router.switchState('pane')?.phase ?? 'stable', 'stable');
+  });
+
+  test('a pane on another CLI than the seat also moves when the owner saves the project routing', limits, async t => {
+    const f = await fixture(t, { initialSeat: AGY, conductor: false });
+    assert.equal(f.active().agent, 'codex', 'a start alone moves nothing');
+    f.save(AGY, false, { researcher: CLAUDE });
+    await f.settle();
+    assert.equal(f.active().agent, 'agy');
   });
 
   test('closing a pane and sweeping after startup remove only that pane and orphan switch handoffs', limits, async t => {
@@ -748,31 +753,32 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(fs.existsSync(file), false);
   });
 
-  test('turning conductor mode off cancels the pending cross-CLI switch', limits, async t => {
+  test('turning conductor mode off keeps a pending cross-CLI switch and stops the turn it waited for', limits, async t => {
     const f = await fixture(t);
     f.source.begin();
     f.save(AGY); await f.settle();
     assert.equal(f.router.switchState('pane')?.phase, 'waiting-turn');
     assert.equal(f.source.interrupts, undefined, 'a lead switch waits for the turn');
     f.save(AGY, false); await f.settle();
-    assert.equal(f.router.switchState('pane')?.phase, 'stable');
-    assert.equal(f.active().agent, 'codex');
-    // The mode switch does not wait: the lead that stays has its turn stopped and is told the mode to carry on in, and
-    // nothing of the lead switch that never happened.
+    // The seat is the lead in native mode too, so the move goes on; the mode switch does not wait for the turn, and the
+    // lead that is leaving is not told a mode its successor opens in.
     assert.equal(f.source.interrupts, 1);
-    assert.equal(f.source.sent.length, 1);
-    assert.match(f.source.sent[0].text, /native mode.*stopped your running turn/);
-    assert.doesNotMatch(f.source.sent[0].text, /handoff/i);
+    assert.equal(f.active().agent, 'agy');
+    assert.equal(f.router.switchState('pane')?.phase, 'stable');
+    assert.ok(!f.source.sent.some(message => /native mode/.test(message.text)));
     assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch, undefined);
   });
 
-  test('turning conductor mode on schedules the existing lead for the saved CLI', limits, async t => {
+  test('a seat on another CLI saved with conductor mode off moves the lead just the same', limits, async t => {
     const f = await fixture(t, { conductor: false });
     f.save(AGY, false); await f.settle();
-    assert.equal(f.active().agent, 'codex');
-    await f.switchToAgy();
     assert.equal(f.active().agent, 'agy');
+    assert.equal(f.active().terminalId, 'pane');
     assert.deepEqual(f.source.sent, []);
+    // Turning conductor mode on afterwards moves nothing: the lead is on its seat.
+    f.save(AGY); await f.settle();
+    assert.equal(f.active().agent, 'agy');
+    assert.equal(f.router.switchState('pane')?.phase ?? 'stable', 'stable');
   });
 
 }

@@ -10,7 +10,7 @@ import { t } from '../../shared/i18n';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import type { ClaudeFound } from '../../shared/types';
 import type { ResultFacts } from '../reading/feed-parts';
-import type { ConnectionTest, LimitWindow, NativeAgent, SwitchState } from './native-bridge.ts';
+import type { ConnectionTest, LimitWindow, ModeChange, NativeAgent, SwitchState } from './native-bridge.ts';
 import type { LimitNotice, NativeItem, Payload, TurnEnd } from './native-model.ts';
 
 const str = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
@@ -265,6 +265,10 @@ export const noticeTold = (notice: LimitNotice | null | undefined, lines: readon
 // What the owner is told before choosing: a switch ends background tasks. Unknown is not none, so no count is guessed.
 export const backgroundWords = (background: SwitchState['background']) => (background.known && typeof background.count === 'number'
   ? t('切换会结束 {count} 个后台任务。', { count: background.count }) : t('切换会结束后台任务；现在还不知道有几个在运行。'));
+// What the mode switch's stop ends: the background tasks and the turn that runs with them.
+export const modeBackgroundWords = (background: ModeChange['background']) => (background.known && typeof background.count === 'number'
+  ? t('{count} 个后台任务正在运行。现在切换会停止它们和正在进行的这一轮。', { count: background.count })
+  : t('后台任务正在运行，现在还不知道有几个。现在切换会停止它们和正在进行的这一轮。'));
 
 // ── Numbers ──
 // Money is estimated from tokens at public prices; an unknown amount is 未知, never $0.00.

@@ -139,13 +139,17 @@ function createRoleDelivery(deps) {
 
 // The owner switched a running session's mode, and the switch holds at once: a running turn is stopped and the session takes
 // the mode before the note that tells it, and that note, its next message, starts the turn that carries the stopped work on.
-function tellMode(deps, trackInput, s, project) {
-  if (s.nativeStructured) switchMode(deps, trackInput, s, project).catch(deps.report);
+// With work in the background the owner first chooses between stopping it and waiting for it (mode-change.cjs), so the note may be
+// sent much later, or never: a change the owner took back, or one whose session ended meanwhile, tells nothing.
+// `leaving`: the lead is being moved to another CLI, so its successor opens in the mode and this session is not told it.
+function tellMode(deps, trackInput, s, project, leaving = false) {
+  if (s.nativeStructured) switchMode(deps, trackInput, s, project, leaving).catch(deps.report);
 }
 
-async function switchMode(deps, trackInput, s, project) {
+async function switchMode(deps, trackInput, s, project, leaving) {
   const stopped = s.nativeRuntimeSessionId
-    ? await Promise.resolve(deps.nativeSessions?.applyMode(s.terminalId)).catch(error => { deps.report(error); return false; }) : false;
+    ? await Promise.resolve(deps.nativeSessions?.applyMode(s.terminalId, leaving)).catch(error => { deps.report(error); return false; }) : false;
+  if (leaving || stopped === null) return;
   const text = deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent, stopped === true);
   const delivery = deps.adapterOf(s.agent)?.notes.message(text);
   if (!delivery || !s.nativeRuntimeSessionId) return;

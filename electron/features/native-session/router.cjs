@@ -4,6 +4,7 @@ const { createEventStream } = require('./events.cjs');
 const { readRuntimeDiagnostics } = require('./diagnostics.cjs');
 const { nextPath } = require('./usage.cjs');
 const { createSwitches, withinDeadline } = require('./switches.cjs');
+const { createModeChanges } = require('./mode-change.cjs');
 const { captureRoomSnapshot, modelOf, rememberRoomInput, SNAPSHOT_ENTRIES } = require('./room-snapshot.cjs');
 const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
 const { retainLimits } = require('../agents/agent-usage.cjs');
@@ -393,7 +394,7 @@ function createRouter({
     }
     record.stream.provider(event.providerSessionId); record.stream.turn(event.turnId);
     record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: event.replay, occurredAtMs: event.occurredAtMs, silent: event.replay === true });
-    if (!event.replay) switches.observe(id);
+    if (!event.replay) { switches.observe(id); modeChanges.observe(record); }
   }
   function releaseLock(record) {
     if (record.lock) occupied.delete(record.lock);
@@ -706,6 +707,12 @@ function createRouter({
     },
     prepare: prepareSwitch,
   });
+  const modeChanges = createModeChanges({
+    live: record => sessions.get(record.spec.terminalId) === record && !record.releasing && !ended.has(record.runtime.snapshot().state),
+    switchPhase: record => switches.state(record.spec.terminalId)?.phase,
+    async stopTurn(record) { const done = turnEnd(record); await record.runtime.interrupt(); await done; },
+    publish: (record, type, payload) => record.stream.publish(type, payload),
+  });
   let reconcileQueued = null, retryRequested = false;
   const reroutedProjects = new Set();
   // One pass per burst of requests. The promise is the settle point: it resolves once the pass has run and every change it
@@ -801,18 +808,13 @@ function createRouter({
       return update;
     },
     // The owner switched this session's mode. A running turn is stopped, so the mode holds from now and not from the turn's end,
-    // and a runtime that takes its projection when it opens reopens with the new one. True when a turn was stopped.
-    // A turn with work of its own still running (a command, a background task, a sub-agent) is never cut off: it ends by itself
-    // and the runtime takes the mode before its next turn. A lead switch waiting for the turn is not spared the stop; the
-    // session it is replacing is not reopened, since its successor opens in the mode.
-    async applyMode(id) {
+    // and a runtime that takes its projection when it opens reopens with the new one. With work in the background (a command,
+    // a background task, a sub-agent) the owner is asked first: stop it and switch now, or switch once it has ended (mode-change.cjs).
+    // True when a turn was stopped, null when the change was dropped before the session was to be told. `leaving`: the session
+    // is being replaced, so it is not reopened: its successor opens in the mode.
+    async applyMode(id, leaving = false) {
       const record = sessions.get(id);
-      if (!record || record.releasing || ended.has(record.runtime.snapshot().state)) return false;
-      const stop = record.turnActive === true && !(record.runtime.activity?.().count > 0);
-      if (stop) { const done = turnEnd(record); await record.runtime.interrupt(); await done; }
-      const phase = switches.state(id)?.phase, settled = sessions.get(id) === record && !record.turnActive;
-      if (settled && (!phase || phase === 'stable')) await record.runtime.applyMode?.();
-      return stop && settled;
+      return record ? modeChanges.apply(record, leaving) : false;
     },
     async shell(id, runtimeSessionId, clientMessageId, command) {
       const record = current(id, runtimeSessionId);
@@ -939,6 +941,7 @@ function createRouter({
       return record.runtime.interrupt();
     },
     answer(id, runtimeSessionId, requestId, answer) {
+      if (answer.mode) return modeChanges.answer(current(id, runtimeSessionId), answer.mode);
       if (answer.switch || answer.handoff) {
         resolveSpec(id, sessions.get(id)?.spec.agent || defaultNativeAgent, false, true);
         if (answer.handoff) {
@@ -1073,6 +1076,7 @@ function createRouter({
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
       const pendingReconnects = [...reconnecting.values()]; reconnecting.clear();
       await Promise.allSettled(pendingReconnects.map(entry => entry.cancel()));
+      modeChanges.close();
       await switches.close();
       await Promise.allSettled([...sessions.values()].map(record => record.runtime.close())
         .concat([...closing.values()], reads.map(entry => entry.task), pendingReconnects.map(entry => entry.task)));

@@ -566,13 +566,15 @@ test('early recovery can reuse the already acknowledged draft when the new surfa
   assert.deepEqual(f.router.snapshot('pane').handoff.draft, ownerDraft);
 });
 
-test('the host exposes only a conductor lead of another CLI and preserves the selected path and model', () => {
+test('the host exposes a seat on another CLI as the lead to move to, in either mode, and preserves the selected path and model', () => {
   let seats = { conductor: true, leadAgent: 'claude', leads: { claude: { model: sdk.model } } };
   const host = createHostInputs({ routing: { seatsInfo: () => seats } });
   const select = () => ({ path: 'api' }), source = { spec: { agent: 'codex', projectId: 'project' } };
   assert.deepEqual(host.leadSwitchTarget(source, select), { ...sdk, effort: null, fast: false });
   seats = { ...seats, conductor: false };
-  assert.equal(host.leadSwitchTarget(source, select), null);
+  assert.deepEqual(host.leadSwitchTarget(source, select), { ...sdk, effort: null, fast: false }, 'the seat is the lead with conductor mode off as well');
+  assert.equal(host.leadSwitchTarget({ spec: { agent: 'claude', projectId: 'project' } }, select), null, 'a lead already on the seat has nowhere to move');
+  assert.equal(host.leadSwitchTarget({ spec: { ...source.spec, kind: 'ssh' } }, select), null);
 });
 
 test('cross-CLI switch notices show only input gates, failure and the history line in Chinese', t => {

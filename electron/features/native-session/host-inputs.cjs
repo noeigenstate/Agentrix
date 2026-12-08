@@ -177,7 +177,7 @@ function createHostInputs(deps) {
     if (spec.kind === 'ssh') return null;
     const seats = deps.routing?.seatsInfo(spec.projectId), agent = seats?.leadAgent;
     const policy = adapterOf(agent)?.nativePolicy;
-    if (!seats?.conductor || !policy || agent === spec.agent) return null;
+    if (!policy || agent === spec.agent) return null;
     const seat = seats.leads?.[agent];
     return { agent, path: select(agent).path ?? policy.path, model: seat?.model ?? null, effort: seat?.effort ?? null, fast: seat?.fast ?? false };
   }

@@ -958,6 +958,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           try {
             requests?.cancelAll(); rpc.close(); await stopChild(child, { onTreeStopFailure }); child.dispose?.();
             child = null; rpc = null; permissionProbe = null; permissionEvidence = null; timedOutProbes = 0; reconnecting = false;
+            events.forgetChildren();
             assertOpen();
             await open(true, { providerSessionId: events.binding.providerSessionId });
           } finally { reconnecting = reopening = false; }
