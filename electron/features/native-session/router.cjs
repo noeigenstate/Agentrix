@@ -509,11 +509,12 @@ function createRouter({
     }
     target.turn(null);
   }
-  // A cross-CLI start uses the pane's control binding with a fresh provider configuration and identity.
+  // A cross-CLI start uses the pane's control binding with a fresh provider configuration and identity: the seat's model, effort and speed.
   function freshSwitchSpec(source, target, handoffFile) {
     const { owner, kind, projectId, terminalId, cwd, sessionId, sessionKey, controlCapability, bootstrapFile, skillSessionId, leadScope } = source;
     return { owner, kind, projectId, terminalId, cwd, sessionId, sessionKey, controlCapability, bootstrapFile, skillSessionId, leadScope,
-      agent: target.agent, model: target.model ?? null, runtimeSessionId: randomUUID(), providerSessionId: null, handoffFile,
+      agent: target.agent, model: target.model ?? null, effort: target.effort ?? null, fast: target.fast ?? false,
+      runtimeSessionId: randomUUID(), providerSessionId: null, handoffFile,
       takeover: { fromAgent: source.agent, fromModel: source.model } };
   }
   function addSwitchContext(spec) {

@@ -29,7 +29,8 @@ function fakeNative(spec, receive, fixture) {
     const { agent, model, providerSessionId } = spec;
     stage = fixture.stages.get(agent);
     const id = resume ? providerSessionId : agent + '-conversation-' + fixture.launches.length;
-    fixture.launches.push({ agent, model, resume, suppliedId: providerSessionId, id, source: fixture.hosts.get('pane'), context: spec.context });
+    fixture.launches.push({ agent, model, effort: spec.effort, fast: spec.fast, resume, suppliedId: providerSessionId, id,
+      source: fixture.hosts.get('pane'), context: spec.context });
     state('starting');
     stage?.started?.resolve(record);
     if (stage?.hold) await stage.hold.promise;
@@ -183,6 +184,13 @@ test('a lead moved to Claude Code opens a new conversation in its real session, 
   assert.equal(fake.calls[0].options.resume, undefined, 'and resumes nothing');
   assert.equal(fake.inputs.length, 0);
   assert.equal(f.router.snapshot('pane').state, 'idle');
+});
+
+test('a lead moved to another CLI starts with the seat’s model, effort and speed', async t => {
+  const f = await fixture(t, agy);
+  await f.route({ ...codex, effort: 'high', fast: true });
+  const { model, effort, fast } = f.launches.at(-1);
+  assert.deepEqual({ model, effort, fast }, { model: codex.model, effort: 'high', fast: true });
 });
 
 test('replying, permissions and queued input each hold the cross-CLI handoff', async t => {

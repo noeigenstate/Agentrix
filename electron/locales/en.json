@@ -3202,6 +3202,8 @@
   "API 密钥当前不可用，本会话改用 Claude Code 自己的登录（Pro/Max 套餐）运行。": "The API key cannot be used now, so this session runs on Claude Code's own sign-in (Pro/Max plan).",
   "本机 Codex 有全局规则文件 {path}，它会作用于每个项目，Agentrix 无法为本会话关闭它。": "This computer's Codex has a global rules file, {path}. It applies to every project, and Agentrix can't turn it off for this session.",
   "实验室不共享你的 Codex 登录，GPT（Sol）方案暂不可用。": "The Lab doesn't share your Codex sign-in, so the GPT (Sol) approach is unavailable for now.",
+  "显示真实思考深度": "Shows the real thinking effort",
+  "左侧主模型一栏现在显示 Claude 实际运行的思考深度（取自 Claude Code 每一轮上报的值）；在团队与模型里换模型或思考深度后立即显示新设置，不再一直停在“正在切换到”。换到另一款 CLI 时也会带上席位里的思考深度和快速设置。": "The main model row on the left now shows the thinking effort Claude really runs with (the value Claude Code reports each turn). After you change the model or effort in Team & models it shows the new setting at once and no longer stays on “Switching to”. A move to another CLI also carries the seat's effort and fast setting.",
   "可切换到 Claude": "The lead can move to Claude",
   "修复：把总指挥从 Codex 或 Antigravity 换到 Claude 时总是提示“未能切换”、重试也无效的问题。切换失败时，提示里现在会写出原因。": "Fixed: moving the lead from Codex or Antigravity to Claude always said it could not switch, and retrying did not help. When a switch fails, the notice now says why.",
   "API 不可用自动走订阅": "Falls back to your plan when the API is unavailable",

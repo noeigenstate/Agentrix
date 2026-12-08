@@ -3,6 +3,7 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "显示真实思考深度", text: "左侧主模型一栏现在显示 Claude 实际运行的思考深度（取自 Claude Code 每一轮上报的值）；在团队与模型里换模型或思考深度后立即显示新设置，不再一直停在“正在切换到”。换到另一款 CLI 时也会带上席位里的思考深度和快速设置。", highlight: true },
   { title: "可切换到 Claude", text: "修复：把总指挥从 Codex 或 Antigravity 换到 Claude 时总是提示“未能切换”、重试也无效的问题。切换失败时，提示里现在会写出原因。", highlight: true },
   { title: "API 不可用自动走订阅", text: "保存的 API key 无效、余额用完或花费上限已到时，Claude 不再拒绝运行，而是自动改用 Claude Code 自己的登录（Pro/Max 套餐）：把总指挥换到 Claude、新开会话和正在进行的对话都一样，被拒绝的那一轮会自动接着做，对话里会说明原因。", highlight: true },
   { title: "总指挥随设置走", text: "团队与模型里给总指挥选的 CLI 和模型，关着指挥家模式时也会作用到正在运行的对话：同一款 CLI 直接换模型，换成另一款 CLI 则在这一轮结束后带着交接搬过去；重启后停在别的 CLI 上的对话也会搬到设置的那款。", highlight: true },

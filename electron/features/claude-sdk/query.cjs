@@ -50,7 +50,7 @@ function inputQueue(onTake = () => {}) {
   };
 }
 
-function queryOptions(spec, { key, executable, abort, providerSessionId, policy, canUseTool, onSubagent = () => {}, onRefusal = () => {} }) {
+function queryOptions(spec, { key, executable, abort, providerSessionId, policy, canUseTool, onSubagent = () => {}, onRefusal = () => {}, onEffort = () => {} }) {
   const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly;
   const resultServer = worker && spec.roleServer;
   // The SDK serializes this descriptor into --mcp-config in the child's argv.
@@ -63,6 +63,8 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
     try { void Promise.resolve(onSubagent(kind, input, toolUseId)).catch(() => {}); } catch { }
     return {};
   };
+  // The effort Claude Code applied to the session's own turn, which only its hooks name (a sub-agent's hook carries its own).
+  const reportEffort = input => { try { if (!input.agent_id && typeof input.effort?.level === 'string') onEffort(input.effort.level); } catch { } };
   return {
     cwd: spec.cwd, model: spec.model || undefined, effort: spec.effort || 'high', pathToClaudeCodeExecutable: executable,
     // A saved key pins the route so only that key is billed. Claude Code's own memory stays off: the project's knowledge
@@ -85,6 +87,7 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
     ...(providerSessionId ? { resume: providerSessionId } : {}),
     ...(roleServer && { mcpServers: { [worker ? 'agentrix_role' : 'agentrix']: roleServer } }),
     hooks: { PreToolUse: [{ onFailure: 'block', hooks: [async input => {
+      reportEffort(input);
       const decision = policy(input.tool_name, input.tool_input);
       // The policy's 'defer' means "not ours to decide". To the CLI a hook's 'defer' means "pause this tool and end the turn",
       // so the owner's rules get their say by the hook answering nothing. The session's mode is read on every call, so a
@@ -94,7 +97,8 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.behavior, permissionDecisionReason: decision.reason } };
     }] }],
     SubagentStart: [{ hooks: [reportSubagent('start')] }],
-    SubagentStop: [{ hooks: [reportSubagent('stop')] }] },
+    SubagentStop: [{ hooks: [reportSubagent('stop')] }],
+    Stop: [{ hooks: [async input => { reportEffort(input); return {}; }] }] },
     canUseTool,
   };
 }

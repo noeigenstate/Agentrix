@@ -265,6 +265,38 @@ test('failed SDK routing flags leave the declared seat retryable', async t => {
   assert.deepEqual(models, ['next', 'initial', 'next']);
 });
 
+test('a seat applied to a running session tells the window its model at once, before any reply shows it', async t => {
+  const f = sessionFixture(t, { configure: () => ({ setModel: async () => {}, applyFlagSettings: async () => {} }) });
+  await f.session.start();
+  const idle = f.idle();
+  await f.session.send({ clientMessageId: 'first', text: 'test' });
+  await idle;
+  const before = f.events.length;
+  await f.session.applyRouting({ model: 'next', effort: 'medium', fast: false });
+  const told = f.events.slice(before).filter(event => event.type === 'routing.updated').map(event => event.payload);
+  assert.deepEqual(told, [{ declared: { model: 'next', effort: 'medium', fast: false }, effective: { model: 'next', effort: 'medium', fast: false },
+    observed: { model: null, effort: null, fast: null }, reason: null }]);
+});
+
+test('the effort Claude Code applied to a turn is told as observed; before one is seen the session’s own is the one in effect', async t => {
+  const f = sessionFixture(t, { configure: () => ({ setModel: async () => {}, applyFlagSettings: async () => {} }) });
+  await f.session.start();
+  const idle = f.idle();
+  await f.session.send({ clientMessageId: 'first', text: 'test' });
+  await idle;
+  const routing = () => f.events.findLast(event => event.type === 'routing.updated').payload;
+  assert.deepEqual([routing().observed.effort, routing().effective.effort], [null, f.spec.effort ?? null]);
+  const { Stop, PreToolUse } = f.fake.calls[0].options.hooks;
+  await Stop[0].hooks[0]({ hook_event_name: 'Stop', agent_id: 'sub-agent', effort: { level: 'low' } });
+  assert.equal(routing().observed.effort, null, 'a sub-agent’s effort is not the session’s');
+  await Stop[0].hooks[0]({ hook_event_name: 'Stop', effort: { level: 'xhigh' } });
+  assert.deepEqual([routing().observed.effort, routing().effective.effort], ['xhigh', 'xhigh']);
+  await PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, effort: { level: 'high' } });
+  assert.equal(routing().observed.effort, 'high');
+  await f.session.applyRouting({ model: 'next', effort: 'medium', fast: false });
+  assert.deepEqual([routing().observed.effort, routing().effective.effort], [null, 'medium'], 'a new seat is not yet observed');
+});
+
 test('failed retirement of a background task after credential change returns a rejected receipt', async t => {
   let generation = 1;
   const f = sessionFixture(t, { auto: false, credentialVersion: () => generation,

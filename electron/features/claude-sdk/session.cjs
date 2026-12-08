@@ -80,10 +80,16 @@ function createClaudeSession(spec, emit, dependencies) {
     if (observed === run.routingObserved) return;
     run.routingObserved = observed;
     const { model, effort, fast } = observed, settings = { model, effort, fast };
+    // Claude Code reports no effort with a reply: the one in effect is then the one the session set (the seat's).
     publish('routing.updated', {
       declared: { model: spec.model || null, effort: spec.effort || null, fast: spec.fast ?? null },
-      effective: settings, observed: settings, reason: null,
+      effective: { ...settings, effort: effort ?? spec.effort ?? null }, observed: settings, reason: null,
     });
+  }
+  // The effort a turn really ran with, as Claude Code's hooks tell it: it is what the window then shows.
+  function observeEffort(run, level) {
+    if (closed || active !== run) return;
+    publishRouting(run, agentSettings(run.routingObserved, 'claude', { type: 'system', subtype: 'init', effort: level }));
   }
   function receipt(id, status) {
     if (!sent.has(id) || sent.get(id) === status) return;
@@ -198,7 +204,8 @@ function createClaudeSession(spec, emit, dependencies) {
           run.model = message.model || null;
           observedModel = run.model;
           const fast = message.fast_mode_state === 'on' ? true : message.fast_mode_state === 'off' ? false : null;
-          publishRouting(run, { model: run.model, effort: null, fast });
+          // The init names no effort: the one last seen under this seat stays the observation.
+          publishRouting(run, { model: run.model, effort: run.routingObserved?.effort ?? null, fast });
         }
         observeBackground(run, message);
         if (!run.initialized) {
@@ -375,6 +382,7 @@ function createClaudeSession(spec, emit, dependencies) {
           if (!closed && !stopping && active === run && spec.owner === 'dispatch') publish('worker.refused', refusal);
         },
         onSubagent: (kind, input, toolUseId) => reportSubagent(run, kind, input, toolUseId),
+        onEffort: level => observeEffort(run, level),
         canUseTool: async (name, input, context) => {
           if (closed || stopping || run.closing) return { behavior: 'deny', message: '会话已停止。' };
           if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);
@@ -577,6 +585,13 @@ function createClaudeSession(spec, emit, dependencies) {
       }
     }
     Object.assign(spec, { model, effort, fast });
+    // The session answers with the new model and effort from now on: the window is told at once, before a reply shows it.
+    // What Claude Code then reports (publishRouting) is the observation, and the effort seen under the old seat is no longer one.
+    if (run?.routingObserved?.effort) run.routingObserved = { ...run.routingObserved, effort: null };
+    publish('routing.updated', {
+      declared: { model: model || null, effort: effort || null, fast: fast ?? null },
+      effective: { model: model || null, effort: effort || null, fast: fast === true }, observed: { model: null, effort: null, fast: null }, reason: null,
+    });
     return optionsSnapshot();
   }
   async function runOptions(patch) {
