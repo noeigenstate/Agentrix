@@ -23,10 +23,14 @@ function createNativeSessions(options) {
   async function testConnection(projectId) {
     if (options.validateProject?.(projectId)?.kind === 'ssh') projectId = undefined;
     const result = await options.claude.testConnection({ projectId });
-    // The facts a new session in this scope is decided from, with what this test itself saw in place of the held ones.
-    const chosen = decide(overlay(options.claude.facts(projectId), testFacts(result)));
+    // What a new session in this scope is billed to, decided from the held facts with what this test itself saw of the CLI
+    // and of the key's billing in place of them. A key the test saw refused stops nothing (the session runs on Claude
+    // Code's own sign-in), so it is only the reason told when nothing else is.
+    const { billing, refusal } = options.claude.route(), seen = testFacts(result);
+    const chosen = decide(overlay(options.claude.facts(projectId), seen.filter(value => value.name === 'cli' || billing === 'api' && value.name === 'billing')));
+    const key = seen.find(value => value.name === 'key' && value.reason) || refusal;
     router.reconcile();
-    return { ...result, path: chosen.path, reason: chosen.wire };
+    return { ...result, path: chosen.path && billing, reason: chosen.wire ?? (key ? decide([key]).wire : null) };
   }
   const facade = { ...router, testConnection,
     forgetProject(projectId) {

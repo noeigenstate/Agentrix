@@ -320,8 +320,8 @@ test('the reason in a refusal is kept short, without control characters or anyth
   }
 });
 
-test('the new-session path follows the token count: a refused list alone keeps the API, a refused key leaves none', async t => {
-  for (const [count, route, reason] of [[200, 'api', null], [403, null, 'API 密钥没有调用权限。']]) {
+test('the new-session route follows the token count: a refused list alone keeps the key, a refused key leaves the sign-in', async t => {
+  for (const [count, route, reason] of [[200, 'api', null], [403, 'subscription', 'API 密钥没有调用权限。']]) {
     const root = directory(t), fake = fakeSdk(), directoryPath = path.join(root, 'data');
     const factory = createClaudeRuntime({ directory: directoryPath, safeStorage, inspectCli: cli, loadSdk: async () => fake.sdk,
       request: api({ '/v1/models': [403, refusal('list refused')], '/v1/messages/count_tokens': [count, refusal('use refused')] }).request,
@@ -329,7 +329,7 @@ test('the new-session path follows the token count: a refused list alone keeps t
     t.after(() => factory.close()); factory.credentials.save(key);
     fs.writeFileSync(path.join(directoryPath, 'settings.json'), JSON.stringify({ codexView: 'native', monthlyBudgetUsd: 10 }));
     const result = await createNativeSessions({ directory: directoryPath, claude: factory }).testConnection();
-    assert.equal(result.path, route); assert.equal(result.reason, reason);
+    assert.equal(result.path, route); assert.equal(result.reason, reason); assert.equal(factory.route().billing, route, 'sessions take what the test said');
     assert.equal(result.key.status, count === 200 ? 'ok' : 'forbidden'); assert.equal(result.models, null);
     assert.deepEqual(result.billing, { status: 'ok', source: 'ANTHROPIC_API_KEY' }, 'the CLI still reports its billing source');
   }
@@ -546,7 +546,7 @@ async function settled(check) {
   assert.ok(check(), 'offline session did not settle');
 }
 
-test('a console balance that has run out is named on the key line and stops new sessions, never in Anthropic\'s words', async t => {
+test('a console balance that has run out is named on the key line and moves new sessions to the sign-in, never in Anthropic\'s words', async t => {
   const listRefused = { '/v1/models': [400, creditRefusal] };
   const countRefused = { '/v1/models': [403, refusal('list refused')], '/v1/messages/count_tokens': [400, creditRefusal] };
   for (const routes of [listRefused, countRefused]) {
@@ -558,9 +558,10 @@ test('a console balance that has run out is named on the key line and stops new 
     const result = await createNativeSessions({ directory: directoryPath, claude: factory }).testConnection();
     assert.deepEqual(result.key, { status: 'ok', detail: CREDITS, latencyMs: result.key.latencyMs, error: null }, 'the key was accepted; the account cannot pay');
     assert.deepEqual(result.billing, { status: 'ok', source: 'ANTHROPIC_API_KEY' });
-    assert.equal(result.path, null); assert.equal(result.reason, CREDITS);
+    assert.equal(result.path, 'subscription'); assert.equal(result.reason, CREDITS);
     assert.doesNotMatch(JSON.stringify(result), /credit balance/i);
-    assert.deepEqual(factory.apiState(), { status: 'credits_exhausted', reason: CREDITS });
+    assert.deepEqual(factory.apiState(), { status: 'ready' }, 'no session is stopped for the key’s account');
+    assert.equal(factory.route().billing, 'subscription');
   }
   assert.ok(Object.hasOwn(en, CREDITS));
 });
@@ -569,8 +570,10 @@ test('a start whose stderr says the console balance ran out names that cause, be
   const failure = startupFailure(exited(), { key,
     stderr: 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}\n' });
   assert.deepEqual({ code: failure.code, message: failure.message, beforeInput: failure.beforeInput }, { code: 'credits_exhausted', message: CREDITS, beforeInput: true });
-  const root = directory(t), refusing = { query: ({ options }) => {
-    options.stderr('Credit balance is too low\n');
+  // Claude Code refuses to start on the key; without it (its own sign-in) it starts.
+  const root = directory(t), fake = fakeSdk(), refusing = { query: input => {
+    if (!Object.hasOwn(input.options.env, 'ANTHROPIC_API_KEY')) return fake.sdk.query(input);
+    input.options.stderr('Credit balance is too low\n');
     return { initializationResult: async () => { throw exited(); }, close() {}, async *[Symbol.asyncIterator]() {} };
   } };
   const factory = createClaudeRuntime({ directory: path.join(root, 'data'), safeStorage, inspectCli: cli, request: http(200).request,
@@ -578,14 +581,17 @@ test('a start whose stderr says the console balance ran out names that cause, be
   t.after(() => factory.close()); factory.credentials.save(key);
   const result = await factory.testConnection();
   assert.deepEqual(result.billing.detail, { text: CREDITS, values: {} }); assert.doesNotMatch(JSON.stringify(result), /credit balance|退出码/i);
-  assert.deepEqual(factory.apiState(), { status: 'credits_exhausted', reason: CREDITS });
-  factory.resetAvailability();
+  assert.equal(factory.route().billing, 'subscription'); assert.deepEqual(factory.apiState(), { status: 'ready' });
+  // A session that meets the refusal itself (nothing was held) goes on with the sign-in in the same start, and says so.
+  factory.resetAvailability(); assert.equal(factory.route().billing, 'api');
   const events = [], session = factory.create({ ...specOf(root), projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => events.push(event));
   await session.start();
-  await assert.rejects(session.send({ clientMessageId: 'm', text: 'never sent' }),
-    error => error.code === 'credits_exhausted' && error.message === CREDITS && error.beforeInput === true);
-  assert.equal(events.find(event => event.type === 'error')?.payload.message, CREDITS);
-  assert.deepEqual(factory.apiState('p'), { status: 'credits_exhausted', reason: CREDITS });
+  assert.notEqual((await session.send({ clientMessageId: 'm', text: 'sent on the sign-in' })).status, 'rejected');
+  assert.equal(fake.calls.length, 1, 'one query, without the key'); assert.equal(session.leftKey(), false, 'no turn was refused, so none is carried on');
+  assert.equal(events.some(event => event.type === 'error'), false);
+  assert.deepEqual(events.filter(event => event.type === 'session.notice').map(event => event.payload), [{ code: 'sign_in_route', reason: 'credits_exhausted' }]);
+  assert.equal(factory.route().billing, 'subscription'); assert.equal(factory.route().refusal.message, CREDITS);
+  assert.deepEqual(factory.apiState('p'), { status: 'ready' });
   await session.close();
 });
 
@@ -603,7 +609,7 @@ test('a turn the console balance refused is told by its cause, never in the CLI\
   await settled(() => events.some(event => event.type === 'turn.completed'));
   assert.equal(events.find(event => event.type === 'turn.completed').payload.error, CREDITS);
   assert.equal(events.find(event => event.type === 'error' && event.payload.code === 'credits_required').payload.message, CREDITS);
-  assert.deepEqual(factory.apiState('p'), { status: 'credits_exhausted', reason: CREDITS });
+  assert.deepEqual(factory.apiState('p'), { status: 'ready' }); assert.equal(factory.route().refusal.message, CREDITS, 'the key’s account is why the sign-in is next');
   assert.doesNotMatch(JSON.stringify(events), /credit balance/i);
   await session.close();
 });

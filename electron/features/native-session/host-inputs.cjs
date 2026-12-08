@@ -184,16 +184,9 @@ function createHostInputs(deps) {
 
   function checkLeadSwitch(_session, { agent, path: targetPath }) {
     if (deps.agents?.getState?.()?.[agent]?.installed === false) throw new Error('cli_not_installed');
-    const credentials = agent === defaultNativeAgent && targetPath === 'api' && deps.claudeRuntime?.credentials;
-    if (!credentials) return;
-    let key;
-    try { key = credentials.read(); } catch { throw new Error('api_unavailable'); }
-    // Without a saved key Claude runs on Claude Code's own sign-in.
-    if (!key) return;
-    return deps.listModels?.(key, { request: deps.netRequest(deps.electronNet), timeoutMs: 5000 }).then(result => {
-      // Some valid keys disallow the model catalog. Only a proved refusal of the key or balance blocks the switch here.
-      if (result?.status === 'invalid' || result?.credits) throw new Error('api_unavailable');
-    }, () => {});
+    // A saved key that is refused or cannot pay is found here, before the lead starts: it then starts on Claude Code's own
+    // sign-in, as it does with no saved key.
+    if (agent === defaultNativeAgent && targetPath === 'api') return deps.claudeRuntime?.checkKey?.();
   }
 
   function prepareSwitchEnvironment(spec) {

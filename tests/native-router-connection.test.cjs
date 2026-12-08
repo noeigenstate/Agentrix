@@ -8,18 +8,20 @@ const { accountConnection } = require('../electron/features/codex-app-server/acc
 const { defineMain } = require('./helpers/main-modules.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 
-// Claude runs only through the Agent SDK: a check that fails leaves no path, never a terminal.
+// Claude runs only through the Agent SDK: a CLI check that fails leaves no path, never a terminal, and a refused key leaves
+// Claude Code's own sign-in.
 for (const [status, cli, expected] of [
-  ['invalid', 'ok', null], ['ok', 'missing', null], ['ok', 'too_old', null], ['ok', 'ok', 'api'],
+  ['invalid', 'ok', 'subscription'], ['ok', 'missing', null], ['ok', 'too_old', null], ['ok', 'ok', 'api'],
 ]) test(`connection routing follows key ${status}, CLI ${cli}`, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-conn-route-')); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let tests = 0, codex; const handlers = new Map();
   const native = createNativeSessions({ directory, claude: { testConnection: async () => { tests++; return { checkedAt: 1, key: { status, detail: null, latencyMs: 1 }, models: null, cli: { status: cli, version: null, required: '2.1.317' }, billing: { status: 'ok', source: 'ANTHROPIC_API_KEY' } }; },
-    facts: () => [], usage: { summary: () => ({}) } },
+    facts: () => [], route: () => ({ billing: status === 'invalid' ? 'subscription' : 'api', refusal: null }), usage: { summary: () => ({}) } },
     connections: async () => ({ claude: { kind: 'api', source: 'init', observedAt: 1 }, ...(codex ? { codex } : {}) }) });
   native.register((name, handler) => handlers.set(name, handler)); assert.equal(tests, 0);
   assert.throws(() => handlers.get('native:test-connection')({ key: 'renderer-injection' }));
   const result = await handlers.get('native:test-connection')(); assert.equal(result.path, expected); assert.equal(tests, 1);
+  if (status === 'invalid') assert.equal(result.reason, 'invalid_key', 'the test says why the key is not the route');
   // 未知 and 未连接 are told apart by evidence: what main said nothing of, or only a placeholder for, is 未知; an absence it observed is 未连接.
   const usage = await native.usage(); assert.equal(usage.agents.claude.connection.kind, 'api');
   assert.equal(usage.agents.codex.connection.kind, 'unknown', 'main said nothing of Codex: not known, and never signed in');
@@ -41,7 +43,7 @@ for (const billingStatus of ['ok', 'mismatch', 'unknown']) {
     const native = createNativeSessions({ directory, claude: { testConnection: async config => {
       passedConfig = config; return { checkedAt: 1, key: { status: 'ok', detail: null, latencyMs: 1 }, models: ['synthetic'],
         cli: { status: 'ok', version: '2.1.318', required: '2.1.317' }, billing, reason };
-    }, facts: () => [] } });
+    }, facts: () => [], route: () => ({ billing: 'api', refusal: null }) } });
     const result = await native.testConnection();
     assert.equal(result.path, billingStatus === 'ok' ? 'api' : null);
     assert.deepEqual(result.billing, billing); assert.equal(Object.hasOwn(passedConfig, 'monthlyBudgetUsd'), false);

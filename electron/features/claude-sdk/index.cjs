@@ -37,18 +37,32 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
     testConnection: createConnectionTest({ credentials, inspectCli: resolver.checkCli, request, now, availabilityGeneration: resolver.generation,
       sessionModel: (config = {}) => connectionSpec(config.projectId).model,
       onKey: (status, observed) => resolver.observe({ kind: 'key', status, observed }),
-      onCredits: (config = {}, observed) => resolver.observe({ kind: 'failure', scope: config.projectId || '', code: 'credits_exhausted', message: CREDITS_LOW, observed }),
+      onCredits: (config = {}, observed) => resolver.observe({ kind: 'failure', scope: config.projectId || '', code: 'credits_exhausted', message: CREDITS_LOW, observed, via: 'api' }),
       probeBilling: async (key, config = {}, observed) => {
         const scope = config.projectId || '', spec = connectionSpec(config.projectId);
         const result = await probeBillingIdentity({ key, spec, loadSdk, resolveExecutable, timeoutMs: initializationTimeoutMs });
         // A test with no project open has no project to hold its refusal for: the test's own answer tells it.
         if (result.status === 'mismatch' && scope) resolver.observe({ kind: 'failure', scope, code: 'billing_identity_mismatch', message: result.reason, observed, spec });
         // A test with no project open stands for every project: each checks its billing again on its next new session.
-        else if (result.status === 'ok') resolver.observe({ kind: 'identity', scope, observed, tested: true, everywhere: !scope });
+        else if (result.status === 'ok') resolver.observe({ kind: 'identity', scope, observed, tested: true, everywhere: !scope, via: 'api' });
         return result;
       } }),
     connection(id) { return [...sessions].find(session => session.snapshot().runtimeSessionId === id)?.connection() || { kind: 'none', source: null, observedAt: null }; },
     claimApiRetry: () => resolver.claimTrial(),
+    // What a new session is billed to ('api': the saved key; 'subscription': Claude Code's own sign-in), and the fact that
+    // keeps a saved key from being it.
+    route: () => ({ billing: resolver.route(), refusal: resolver.keyRefusal() }),
+    // The free check of the saved key (its model list), told to the resolver: a key that is refused or whose account cannot
+    // pay moves sessions to the sign-in before one starts on it, and one that answers ends a refusal seen earlier. A check
+    // that got no answer changes nothing.
+    async checkKey() {
+      let key;
+      try { key = credentials.read(); } catch { return; }
+      if (!key) return;
+      const observed = resolver.generation(), result = await listModels(key, { request, timeoutMs: 5000 }).catch(() => null);
+      if (result?.credits) resolver.observe({ kind: 'failure', code: 'credits_exhausted', message: CREDITS_LOW, observed, via: 'api' });
+      else if (['ok', 'invalid'].includes(result?.status)) resolver.observe({ kind: 'key', status: result.status, observed });
+    },
     // The API route in the shape the dispatcher's worker reads (worker.cjs), until R4 moves it onto decide().
     apiState(projectId = '', trial = null, owner = 'gui', card = null) {
       const { path: route, reason, message } = decide(apiFacts(projectId, card), { owner, trial });
@@ -73,7 +87,7 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
       const scope = spec.projectId || '', card = spec.terminalId || spec.runtimeSessionId;
       const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, credentials, usage, now, onCost,
         generation: resolver.generation, initializationTimeoutMs,
-        credentialVersion: () => credentialVersion,
+        credentialVersion: () => credentialVersion, takesKey: () => resolver.route() === 'api', keyRefusal: () => nameOf(resolver.keyRefusal()?.reason),
         providerReady: () => decide(apiFacts(scope, card, { running: true }), { trial: spec.apiTrial }).path === 'api',
         canContinue: () => spec.owner === 'dispatch' || spec.mayContinue?.() !== false,
         observe: observation => resolver.observe({ ...observation, scope, card, spec }),

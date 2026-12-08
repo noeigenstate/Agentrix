@@ -430,14 +430,17 @@ test('a failed Antigravity switch can be retried only on the same pane, binding 
   assert.ok(f.handed.length >= 1);
 });
 
-test('Claude API preflight detects a key refused by its read-only model list', async () => {
-  const deps = { agents: { getState: () => ({ claude: { installed: true } }) },
-    claudeRuntime: { credentials: { read: () => '<fixture-key>' } },
-    netRequest: () => assert.fail, listModels: async key => {
-      assert.equal(key, '<fixture-key>');
-      return { status: 'invalid' };
-    } };
-  await assert.rejects(Promise.resolve().then(() => createHostInputs(deps).checkLeadSwitch({}, sdk)), /api_unavailable/);
+test('the preflight of a move to Claude has the saved key checked and refuses nothing for it; a CLI that is not installed stops it', async () => {
+  let checked = 0, installed = true;
+  const deps = { agents: { getState: () => ({ claude: { installed }, codex: { installed: true } }) }, claudeRuntime: { checkKey: async () => { checked++; } } };
+  const host = createHostInputs(deps);
+  // What the check saw is the runtime's to act on: a key that is refused or cannot pay starts the lead on the sign-in.
+  await host.checkLeadSwitch({}, sdk);
+  assert.equal(checked, 1);
+  await host.checkLeadSwitch({}, codex);
+  assert.equal(checked, 1, 'only Claude has a key to check');
+  installed = false;
+  assert.throws(() => host.checkLeadSwitch({}, sdk), /cli_not_installed/);
 });
 
 test('a stalled native handshake reaps only the staged runtime', async t => {

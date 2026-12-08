@@ -99,7 +99,7 @@ export function receiptLine({ status, reason }: Receipt) {
 
 // The route codes the main process gives for a switch; one it does not know is shown as given, never hidden.
 const REASON_WORDS: Record<string, string> = {
-  credits_exhausted: 'API 额度已用完', rate_limited: 'API 被限流', account_limit: 'API 用量已达上限', no_key: '还没有保存 API key',
+  credits_exhausted: 'API 额度已用完', rate_limited: 'API 被限流', account_limit: 'API 用量已达上限', no_key: '还没有保存 API key', invalid_key: 'API 密钥无效',
   native_cli_required: '未找到原生 Claude Code，无法通过 API 运行', native_cli_unverified: 'Claude Code 检查没有通过，无法通过 API 运行',
   billing_identity_mismatch: 'Claude Code 没有使用这个密钥', billing_unconfirmed: '无法确认 Claude Code 的计费来源',
   settings: '按设置运行', user: '你选择了终端', set_terminal: '按设置使用终端', set_api: '按设置只用 API',
@@ -366,7 +366,7 @@ export function connectionLines(test: ConnectionTest): TestLine[] {
     + (cli.via ? ` · ${t('来自 {via}', { via: viaWords(cli.via) })}` : '')
     : unverified ? t('检查失败') : cli.status === 'missing' ? cli.incomplete ? t('安装不完整') : t('未找到')
       : version ? t('版本 {version} 过低（需要 ≥ {required}）', { version, required }) : t('版本过低（需要 ≥ {required}）', { required });
-  const pathText = test.path === 'api' ? 'API' : t('未知');
+  const pathText = test.path === 'api' ? t('API 密钥') : test.path === 'subscription' ? t('Claude Code 自己的登录（Pro/Max 套餐）') : t('未知');
   return [
     { id: 'key', tone: keyTone, label: t('密钥'), text: (KEY_WORDS[key.status] ? t(KEY_WORDS[key.status]) : t('检查出错')) + latency, hint: keyHint, title: sentence(key.detail) },
     { id: 'models', tone: models?.length ? 'ok' : 'warn', label: t('可用模型'), text: modelText, hint: modelHint, title: models?.join('\n') || null },
@@ -376,7 +376,7 @@ export function connectionLines(test: ConnectionTest): TestLine[] {
       ...(split ? { blocks: [{ label: t('终端'), ...split }, { label: t('原生'), ...cli }].map(({ label, version, via, fileShown }) => ({ label, text: foundWords({ version, via }), file: fileShown ?? null })) } : {}) },
     // Older callers without the new field retain their rows; the settings page renders absent billing as unknown.
     ...(test.billing ? [billingLine(test)] : []),
-    { id: 'path', tone: test.path ? 'ok' : 'warn', label: t('新会话将使用'), text: [pathText, reasonWords(test.reason)].filter(Boolean).join(' · '), hint: null, title: null },
+    { id: 'path', tone: test.path === 'api' && !test.reason ? 'ok' : 'warn', label: t('新会话将使用'), text: [pathText, reasonWords(test.reason)].filter(Boolean).join(' · '), hint: null, title: null },
   ];
 }
 

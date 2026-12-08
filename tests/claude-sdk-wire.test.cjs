@@ -92,7 +92,10 @@ test('a real SDK owner keeps its fake native process alive until provider credit
   }
   assert.ok(wire().filter(row => row.childResults).every(row => row.childResults.every(child => child.keyPresent)));
   await session.send({ clientMessageId: randomUUID(), text: 'CREDITS_TURN' });
-  await waitFor(() => factory.apiState('p').status === 'credits_exhausted' && session.snapshot().state === 'idle', 'provider credit refusal');
+  // The key's account cannot pay: nothing is refused for it, and new queries take Claude Code's own sign-in.
+  await waitFor(() => factory.route().billing === 'subscription' && session.snapshot().state === 'idle', 'provider credit refusal');
+  assert.equal(factory.route().refusal.reason.code, 'claude.credits_exhausted');
+  assert.equal(factory.apiState('p').status, 'ready');
   assert.equal(factory.usage.summary().monthUsdMicros, 30000);
   await session.close();
 });

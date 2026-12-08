@@ -269,7 +269,7 @@ const host = {
   acceptShellEvent, createNativeUsage,
   get agents() { return agents; },
   claudeBackgroundEnvironment, createNativeSessions, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
-  inspectClaude, listAgentCommands, listModels, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
+  inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
   registerClaudeWorker(options) {
     registerClaudeWorker(options);
     let factory;

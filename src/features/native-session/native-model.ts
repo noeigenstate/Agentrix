@@ -186,7 +186,10 @@ function handle(draft: NativeModel, event: AgentEvent) {
       note(draft, event, 'context-compacted', { trigger: text(payload.trigger), preTokens: count(payload.preTokens), postTokens: count(payload.postTokens) });
       break;
     case 'item.dropped': note(draft, event, 'item-dropped', { bytes: count(payload.bytes) }); break;
-    case 'session.notice': if (payload.code === 'host_rules') note(draft, event, 'host-rules', { path: text(payload.path) }); break;
+    case 'session.notice':
+      if (payload.code === 'host_rules') note(draft, event, 'host-rules', { path: text(payload.path) });
+      else if (payload.code === 'sign_in_route') note(draft, event, 'sign-in-route', { reason: text(payload.reason) });
+      break;
     case 'error': draft.error = { code: text(payload.code), message: text(payload.message) ?? '', willRetry: payload.willRetry === true }; break;
   }
 }

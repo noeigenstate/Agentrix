@@ -368,6 +368,11 @@ function createRouter({
     if (event.type === 'session.state') {
       const previousState = record.lastState;
       record.lastState = event.payload.state;
+      // A turn the saved API key refused is carried on, once the session is idle, with the sign-in it now runs on: the owner
+      // asked once. A lead switch decides for its own sessions, and a session the owner stopped stays stopped.
+      if (event.payload.state === 'idle' && !event.replay && record.runtime.leftKey?.() && !record.ownerStopped && settledPhase(id)) {
+        carryOn(record).catch(error => recordDiagnostic('sign_in_continue_failed', record, { error }));
+      }
       if (ended.has(event.payload.state)) settleTurnEnds(record);
       if (event.payload.state === 'disconnected') {
         if (canAutoReconnectIdle(id, record, previousState)) { reconnectIdle(id, record, event); return; }
@@ -746,6 +751,22 @@ function createRouter({
     leadCandidates.add(session.identity);
     return reconcile();
   }
+  const settledPhase = id => ['stable', undefined].includes(switches.state(id)?.phase);
+  // Agentrix's own word to a session to go on with the work it was at: shown and remembered as no message of the owner's.
+  async function carryOn(record) {
+    const message = { clientMessageId: randomUUID(), text: '继续', images: [] };
+    rememberRuntimeInput(record.spec, message, 'system');
+    (record.automaticInputs ||= new Set()).add(message.clientMessageId);
+    rememberInternal(record, message);
+    let receipt;
+    try { receipt = await record.runtime.send({ ...message, internal: true }); }
+    catch (error) { clearPendingInternal(record, message.clientMessageId); throw error; }
+    if (!['queued', 'delivered', 'consumed'].includes(receipt.status)) {
+      clearPendingInternal(record, message.clientMessageId);
+      throw new Error('恢复后的继续消息未确认投递，请查看会话状态。');
+    }
+    return receipt;
+  }
   const unsubscribeAvailability = api.onAvailabilityChange?.(() => reconcile());
   return { start,
     history,
@@ -769,18 +790,7 @@ function createRouter({
       if (current(id, runtimeSessionId) !== record || record.turnRevision !== revision || record.continued || record.ownerInput || record.ownerStopped || !unfinished) return;
       record.continued = true;
       beforeSend();
-      const message = { clientMessageId: randomUUID(), text: '继续', images: [] };
-      rememberRuntimeInput(record.spec, message, 'system');
-      (record.automaticInputs ||= new Set()).add(message.clientMessageId);
-      rememberInternal(record, message);
-      let receipt;
-      try { receipt = await record.runtime.send({ ...message, internal: true }); }
-      catch (error) { clearPendingInternal(record, message.clientMessageId); throw error; }
-      if (!['queued', 'delivered', 'consumed'].includes(receipt.status)) {
-        clearPendingInternal(record, message.clientMessageId);
-        throw new Error('恢复后的继续消息未确认投递，请查看会话状态。');
-      }
-      return receipt;
+      return carryOn(record);
     },
     async runOptions(id, runtimeSessionId, patch) {
       const record = current(id, runtimeSessionId);

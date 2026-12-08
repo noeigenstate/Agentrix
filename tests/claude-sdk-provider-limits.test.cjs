@@ -28,26 +28,58 @@ function fixture(t, options = {}) {
   return { directory, runtime, fake, create, events, wait, send };
 }
 
-test('credits exhausted, a final rate limit and an account spend limit each stop the affected request before more input and show their reason', { timeout: 20000 * timeoutScale }, async t => {
-  for (const [error, text, code, reason] of [
-    ['billing_error', 'Credit balance is too low', 'credits_required', 'credits_exhausted'],
-    ['rate_limit', 'Too many requests', 'rate_limited', 'rate_limited'],
-    ['spend_limit', 'enforced_spend_limit_reached', 'spend_limit', 'account_limit'],
-  ]) {
+// A turn the provider refused for good, as the CLI reports it.
+async function refuse(f, session, error, text) {
+  const completed = f.wait(event => event.type === 'turn.completed'), consumed = f.wait(event => event.type === 'routing.updated');
+  await session.send({ clientMessageId: 'refused', text: 'offline input' }); await consumed;
+  f.fake.emit({ type: 'assistant', error, user_message_uuid: 'refused', message: { model: '<synthetic>', content: [{ type: 'text', text }] } });
+  f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'refused', subtype: 'error_during_execution', is_error: true,
+    result: text, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+  return completed;
+}
+const LIMITS = [['billing_error', 'Credit balance is too low', 'credits_required', 'credits_exhausted'],
+  ['rate_limit', 'Too many requests', 'rate_limited', 'rate_limited'], ['spend_limit', 'enforced_spend_limit_reached', 'spend_limit', 'account_limit']];
+const keyed = call => Object.hasOwn(call.options.env, 'ANTHROPIC_API_KEY');
+// The fake takes an input a moment after the send is acknowledged.
+const taken = async (f, count) => { for (let tries = 0; tries < 500 && f.fake.inputs.length < count; tries++) await new Promise(resolve => setTimeout(resolve, 10)); };
+
+test('a saved key whose account cannot pay shows the reason once and the next message runs on the sign-in; a final rate limit stops its own card', { timeout: 20000 * timeoutScale }, async t => {
+  for (const [error, text, code, reason] of LIMITS) {
     const terminalId = randomUUID(), f = fixture(t, { auto: false }), session = f.create('gui', { terminalId }); await session.start();
-    const completed = f.wait(event => event.type === 'turn.completed');
-    const consumed = f.wait(event => event.type === 'routing.updated');
-    await session.send({ clientMessageId: 'refused', text: 'offline input' }); await consumed;
-    f.fake.emit({ type: 'assistant', error, user_message_uuid: 'refused', message: { model: '<synthetic>', content: [{ type: 'text', text }] } });
-    f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'refused', subtype: 'error_during_execution', is_error: true,
-      result: text, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
-    const result = await completed;
-    assert.equal(f.runtime.apiState('p', null, 'gui', terminalId).status, reason);
-    assert.equal(f.runtime.apiState('p').status, reason === 'rate_limited' ? 'ready' : reason, 'a rate limit is the session’s own; credits and account limits are the project’s');
+    const result = await refuse(f, session, error, text);
     assert.doesNotMatch(result.payload.message, /Credit balance|Too many requests|enforced_spend/);
     assert.equal(f.events.filter(event => event.type === 'error' && event.payload.code === code).length, 1);
+    assert.equal(f.runtime.apiState('p').status, 'ready', 'no other session is stopped');
+    if (reason === 'rate_limited') {
+      assert.equal(f.runtime.route().billing, 'api');
+      assert.equal(f.runtime.apiState('p', null, 'gui', terminalId).status, reason, 'a rate limit is the session’s own');
+      await assert.rejects(session.send({ clientMessageId: 'later', text: 'must not reach CLI' }), { code: reason });
+      assert.equal(f.fake.inputs.length, 1);
+      continue;
+    }
+    // The key's limit is every project's, and it stops none: the session leaves the key and carries on.
+    assert.equal(f.runtime.route().billing, 'subscription'); assert.equal(f.runtime.route().refusal.reason.code, `claude.${reason}`);
+    assert.equal(f.runtime.apiState('p', null, 'gui', terminalId).status, 'ready');
+    await session.send({ clientMessageId: 'later', text: 'goes on the sign-in' });
+    assert.deepEqual(f.fake.calls.map(keyed), [true, false], 'a new query without the key');
+    assert.equal(f.fake.calls[0].options.resume, undefined); assert.equal(typeof f.fake.calls[1].options.resume, 'string', 'that resumes the same conversation');
+    await taken(f, 2); assert.equal(f.fake.inputs.length, 2);
+    assert.deepEqual(f.events.filter(event => event.type === 'session.notice').map(event => event.payload), [{ code: 'sign_in_route', reason }], 'told once, with the reason');
+    const other = f.create('gui'); await other.start(); await other.send({ clientMessageId: 'other', text: 'another session' });
+    assert.equal(keyed(f.fake.calls.at(-1)), false, 'a new session takes the sign-in from its start');
+  }
+});
+
+test('with no saved key a limit of the sign-in stops the affected request before more input and shows its reason', { timeout: 20000 * timeoutScale }, async t => {
+  for (const [error, text, code, reason] of LIMITS) {
+    const terminalId = randomUUID(), f = fixture(t, { auto: false }); f.runtime.credentials.clear();
+    const session = f.create('gui', { terminalId }); await session.start();
+    await refuse(f, session, error, text);
+    assert.equal(f.runtime.apiState('p', null, 'gui', terminalId).status, reason);
+    assert.equal(f.runtime.apiState('p').status, reason === 'rate_limited' ? 'ready' : reason, 'a rate limit is the session’s own; credits and account limits are the project’s');
+    assert.equal(f.events.filter(event => event.type === 'error' && event.payload.code === code).length, 1);
     await assert.rejects(session.send({ clientMessageId: 'later', text: 'must not reach CLI' }), { code: reason });
-    assert.equal(f.fake.inputs.length, 1);
+    assert.equal(f.fake.inputs.length, 1); assert.equal(f.events.some(event => event.type === 'session.notice'), false);
   }
 });
 

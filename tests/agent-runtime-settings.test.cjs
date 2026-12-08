@@ -57,7 +57,7 @@ test('the page shows whether a key is saved and that Claude uses its own sign-in
   try {
     view.render(); await settle();
     assert.equal(view.status(), '已保存');
-    assert.match(view.html(), /没有保存时使用 Claude Code 自己的登录（Pro\/Max 套餐）/);
+    assert.match(view.html(), /没有保存，或保存的 key 无效、余额用完时，自动使用 Claude Code 自己的登录（Pro\/Max 套餐）/);
     assert.equal(view.select('Claude 的运行方式'), undefined, 'Claude runs one way: there is nothing to choose');
     assert.doesNotMatch(view.html(), /Codex 的界面/, 'Codex has only app-server, so there is nothing to choose');
     assert.equal(view.select('Codex 权限').props.className, 'runtime-select', 'its trigger is wide enough for “（默认）”');

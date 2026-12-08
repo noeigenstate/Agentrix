@@ -35,7 +35,7 @@ test('main registration applies the current background choice to each SDK worker
   const context = { registerClaudeWorker, claudeBackgroundEnvironment, withoutAppImage: env => env, process: { env: source },
     store: { settings }, dispatchControl: { onRequest: (name, value) => { handler = value; } }, workerTerminals: null,
     createNativeSessions: () => ({ getSettings: () => ({ claudePath: 'api-only' }) }),
-    claudeRuntime: { apiState: () => ({ status: 'ready' }), create: (spec, onEvent) => { captured = spec; callback = onEvent; return runtime; } } };
+    claudeRuntime: { apiState: () => ({ status: 'ready' }), route: () => ({ billing: 'api', refusal: null }), create: (spec, onEvent) => { captured = spec; callback = onEvent; return runtime; } } };
   createNativeHost(context).wireNativeSessions();
   for (const allow of [false, true, false, undefined]) {
     context.store.settings = allow === undefined ? undefined : { claudeBackgroundTasks: allow };

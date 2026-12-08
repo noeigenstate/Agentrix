@@ -2092,9 +2092,11 @@ test('a connection test reads as four lines, each with a tone and a next step fo
   const lines = connectionLines(good);
   assert.deepEqual(lines.map(line => [line.id, line.tone, line.label, line.text, line.hint]), [
     ['key', 'ok', '密钥', '有效 · 182 ms', null], ['models', 'ok', '可用模型', 'claude-opus-5-5、a、b、c、d 等 7 个', null],
-    ['cli', 'ok', 'Claude Code', '版本 2.1.317（满足 ≥ 2.1.317）', null], ['path', 'ok', '新会话将使用', 'API', null]]);
-  const bad = connectionLines({ ...good, key: { status: 'invalid', detail: 'The key was refused.', latencyMs: 40 }, models: null, cli: { status: 'too_old', version: '2.0.0', required }, path: 'api', reason: 'no_key' });
-  assert.deepEqual(bad.map(line => [line.id, line.tone, line.text]), [['key', 'bad', '无效'], ['models', 'warn', '未知'], ['cli', 'bad', '版本 2.0.0 过低（需要 ≥ 2.1.317）'], ['path', 'ok', 'API · 还没有保存 API key']]);
+    ['cli', 'ok', 'Claude Code', '版本 2.1.317（满足 ≥ 2.1.317）', null], ['path', 'ok', '新会话将使用', 'API 密钥', null]]);
+  const bad = connectionLines({ ...good, key: { status: 'invalid', detail: 'The key was refused.', latencyMs: 40 }, models: null,
+    cli: { status: 'too_old', version: '2.0.0', required }, path: 'subscription', reason: 'invalid_key' });
+  assert.deepEqual(bad.map(line => [line.id, line.tone, line.text]), [['key', 'bad', '无效'], ['models', 'warn', '未知'], ['cli', 'bad', '版本 2.0.0 过低（需要 ≥ 2.1.317）'],
+    ['path', 'warn', 'Claude Code 自己的登录（Pro/Max 套餐） · API 密钥无效']], 'a refused key is not the route: the sign-in is, and the line says why');
   assert.match(bad[0].hint, /检查密钥/); assert.equal(bad[0].title, 'The key was refused.'); assert.equal(bad[2].hint, '请升级 Claude Code。');
   const hint = (status, detail = null) => connectionLines({ ...good, key: { status, detail, latencyMs: null } })[0];
   assert.deepEqual(['missing', 'forbidden', 'rate_limited', 'unreachable', 'error'].map(status => [hint(status).tone, hint(status).hint !== null]), [['bad', true], ['bad', true], ['warn', true], ['bad', true], ['bad', true]]);
@@ -2148,16 +2150,16 @@ test('a connection test reads as four lines, each with a tone and a next step fo
   assert.deepEqual(okLine({ notice: 'cli_split_versions', split: { terminal: { version: null, via: 'npm', fileShown: 'y' } } }).blocks.map(block => [block.label, block.text, block.file]),
     [['终端', '版本未知 · 来自 npm 全局安装', 'y'], ['原生', '版本 2.1.322', null]]);
   assert.equal(connectionLines({ ...good, cli: { status: 'missing', version: null, required, reason: 'failed' }, path: 'api', reason: 'native_cli_unverified' })[3].text,
-    'API · Claude Code 检查没有通过，无法通过 API 运行');
+    'API 密钥 · Claude Code 检查没有通过，无法通过 API 运行');
   // The billing line says why and what to check; the path line only the consequence, so the card says the reason once.
   const why = { text: 'Claude Code 的托管策略配置了 apiKeyHelper。（{detail}）', values: { detail: 'tokenSource=apiKeyHelper' } };
   const billed = connectionLines({ ...good, billing: { status: 'mismatch', source: 'ANTHROPIC_API_KEY', reported: { apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'apiKeyHelper' }, detail: why },
     path: 'api', reason: 'billing_identity_mismatch' });
   assert.deepEqual([billed[3].tone, billed[3].text, billed[3].hint], ['bad', 'apiKeyHelper', 'Claude Code 的托管策略配置了 apiKeyHelper。（tokenSource=apiKeyHelper）']);
-  assert.equal(billed[4].text, 'API · Claude Code 没有使用这个密钥');
+  assert.equal(billed[4].text, 'API 密钥 · Claude Code 没有使用这个密钥');
   assert.equal(JSON.stringify(billed).split('托管策略').length, 2, 'the reason appears once');
   const unread = connectionLines({ ...good, billing: { status: 'unknown', source: null, detail: { text: '没有找到能用的 Claude Code，无法确认计费来源。', values: {} } }, path: 'api', reason: 'billing_unconfirmed' });
-  assert.deepEqual([unread[3].text, unread[3].hint, unread[4].text], ['未知', '没有找到能用的 Claude Code，无法确认计费来源。', 'API · 无法确认 Claude Code 的计费来源']);
+  assert.deepEqual([unread[3].text, unread[3].hint, unread[4].text], ['未知', '没有找到能用的 Claude Code，无法确认计费来源。', 'API 密钥 · 无法确认 Claude Code 的计费来源']);
   assert.doesNotMatch(JSON.stringify([lines, bad, odd]), /sk-ant/);
 });
 

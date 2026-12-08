@@ -57,8 +57,8 @@ function registerClaudeWorker({ control, claude, context = () => '', env = () =>
     await claude.refreshAvailability?.();
     const apiState = claude.apiState(run.projectId, null, 'dispatch');
     if (apiState.status !== 'ready') throw new Error(apiState.reason || 'Claude 当前不可用。');
-    // How this role is billed: the saved API key when there is one, else Claude Code's own sign-in.
-    const selected = claude.credentials?.status?.().saved ? 'api' : 'subscription';
+    // How this role is billed: the saved API key while it can be used, else Claude Code's own sign-in.
+    const selected = claude.route().billing;
     createEventStream(spec, event => stream.emit(event)).publish('path.changed', { previous: null, selected, reason: null });
     return driveWorker({ spec, payload, stream, create: onEvent => claude.create(spec, onEvent) });
   });

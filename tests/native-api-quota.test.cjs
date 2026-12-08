@@ -1,5 +1,6 @@
-// Provider limits on the one Claude path: a refusal stops the request before more input and says why, nothing moves
-// anywhere else, and the hold belongs to whoever the provider meant (the key, or one session for a final rate limit).
+// Provider limits on the one Claude path. On Claude Code's own sign-in (no saved key) a refusal stops the request before
+// more input and says why, and the hold belongs to whoever the provider meant (the account, or one session for a final
+// rate limit). A saved key that is refused or cannot pay stops nothing: sessions go on with the sign-in.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +11,7 @@ const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.c
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
-function fixture(t, { owner = 'gui' } = {}) {
+function fixture(t, { owner = 'gui', key = false } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-quota-')), fake = fakeSdk({ auto: false });
   let clock = 1000000;
   // The runtime's clock and timers are one injected pair: time() moves the clock and runs every timer it reaches.
@@ -18,7 +19,7 @@ function fixture(t, { owner = 'gui' } = {}) {
   const events = [], config = { monthlyBudgetUsd: 10 };
   const runtime = createClaudeRuntime({ directory, now: () => clock, timers, loadSdk: async () => fake.sdk, resolveExecutable: async () => 'fake-only',
     safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() } });
-  runtime.credentials.save('sk-ant-fake-offline-quota');
+  if (key) runtime.credentials.save('sk-ant-fake-offline-quota');
   const router = createRouter({ claude: runtime, codex: {}, settings: { get: () => config }, resolveSpec: id => ({ terminalId: id, projectId: 'p', owner,
     agent: 'claude', cwd: directory, env: { PATH: '', HOME: directory, USERPROFILE: directory } }), emit: event => events.push(event) });
   t.after(async () => { await router.close(); await runtime.close(); fs.rmSync(directory, { recursive: true, force: true }); });
@@ -27,7 +28,9 @@ function fixture(t, { owner = 'gui' } = {}) {
     await router.send('t', started.runtimeSessionId, { clientMessageId: 'refused', text: 'Keep this exact input' }); await waitFor(() => fake.inputs.length === 1, 'quota input');
     fake.emit({ type: 'assistant', user_message_uuid: 'refused', error, message: { model: '<synthetic>', usage: { input_tokens: 0, output_tokens: 0 }, content: [{ type: 'text', text }] } });
     fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'refused', subtype: 'success', terminal_reason: 'api_error', is_error: true,
-      total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 }, result: text }); await waitFor(() => router.snapshot('t')?.state === 'idle', 'provider refusal');
+      total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 }, result: text });
+    // A turn a saved key refused is carried on at once, so the session may be at work again by the time this looks.
+    await waitFor(() => router.snapshot('t')?.state === 'idle' || fake.inputs.length > 1, 'provider refusal');
     return started;
   }
   return { directory, runtime, router, fake, events, refuse, time: ms => { clock += ms; for (const task of [...due].filter(task => task.at <= clock)) { due.delete(task); task.run(); } } };
@@ -44,9 +47,9 @@ test('provider limits stop the session before more input and keep the console ac
   }
 });
 
-test('quota availability belongs to the key and is sticky; only one new session can claim a ten-minute trial', async t => {
+test('quota availability belongs to the sign-in and is sticky; only one new session can claim a ten-minute trial', async t => {
   const f = fixture(t); await f.refuse();
-  assert.equal(f.runtime.apiState('other').status, 'credits_exhausted', 'credits belong to the key: every project shares them');
+  assert.equal(f.runtime.apiState('other').status, 'credits_exhausted', 'credits belong to the account: every project shares them');
   assert.equal(f.runtime.apiState('p', null, 'dispatch').status, 'ready', 'an owner refusal cannot stop a worker');
   f.time(599999); assert.equal(f.runtime.claimApiRetry('p'), null);
   f.time(1); const token = f.runtime.claimApiRetry('p'); assert.equal(typeof token, 'string');
@@ -82,17 +85,41 @@ test('an explicit turn in an idle retained query observes settings invalidation 
   assert.equal(f.runtime.apiState('p').status, 'credits_exhausted');
 });
 
-test('a key revoked mid-session stops the session and says so: the next message is not sent to the API', async t => {
-  const f = fixture(t), started = await f.router.start('t', { agent: 'claude' });
+const keyed = call => Object.hasOwn(call.options.env, 'ANTHROPIC_API_KEY');
+const notices = f => f.events.filter(event => event.type === 'session.notice').map(event => event.payload);
+
+// The turn Agentrix started by itself to carry the refused one on: its word is no message of the owner's.
+function carried(f) {
+  const input = f.fake.inputs[1], turn = f.events.findLast(event => event.type === 'turn.started');
+  assert.equal(JSON.stringify(input).includes('继续'), true); assert.equal(turn.payload.origin, 'automatic');
+  assert.deepEqual(f.fake.calls.map(keyed), [true, false], 'a new query without the key'); assert.equal(typeof f.fake.calls[1].options.resume, 'string', 'of the same conversation');
+}
+
+test('a saved key whose account cannot pay stops no session: the refused turn is carried on with the sign-in, in the same conversation', async t => {
+  const f = fixture(t, { key: true }); await f.refuse();
+  await waitFor(() => f.fake.inputs.length === 2, 'the turn carried on');
+  assert.equal(f.events.findLast(event => event.type === 'limits.updated' && event.payload.notice).payload.notice.action, 'check-console', 'the refused turn says what to do about the key');
+  assert.equal(f.runtime.route().billing, 'subscription');
+  for (const project of ['p', 'elsewhere']) assert.equal(f.runtime.apiState(project).status, 'ready');
+  carried(f);
+  assert.deepEqual(notices(f), [{ code: 'sign_in_route', reason: 'credits_exhausted' }]);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(f.fake.inputs.length, 2, 'carried on once');
+});
+
+test('a key revoked mid-session does not stop the session: the turn says so and is carried on with the sign-in', async t => {
+  const f = fixture(t, { key: true }), started = await f.router.start('t', { agent: 'claude' });
   await f.router.send('t', started.runtimeSessionId, { clientMessageId: 'first', text: 'Before the key was revoked' }); await waitFor(() => f.fake.inputs.length === 1, 'first input');
   f.fake.emit({ type: 'assistant', user_message_uuid: 'first', error: 'authentication_failed', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Invalid API key · Please run /login' }] } });
   f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'first', subtype: 'success', is_error: true, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
-  await waitFor(() => f.router.snapshot('t')?.state === 'stopped', 'refused turn');
-  assert.equal(f.runtime.apiState('p').status, 'invalid_key');
-  assert.equal(f.events.findLast(event => event.type === 'session.state').payload.reason, 'API 路径已不可用，会话已停止；未发送的内容已保留。');
-  assert.equal(f.events.findLast(event => event.type === 'limits.updated')?.payload.source, 'invalid_key');
-  assert.equal((await f.router.send('t', started.runtimeSessionId, { clientMessageId: 'second', text: 'After the key was revoked' })).status, 'rejected');
-  assert.equal(f.fake.inputs.length, 1, 'nothing more reaches the API');
+  await waitFor(() => f.fake.inputs.length === 2, 'the turn carried on');
+  assert.equal(f.runtime.apiState('p').status, 'ready'); assert.equal(f.runtime.route().refusal.reason.code, 'claude.invalid_key');
+  assert.equal(f.events.some(event => event.type === 'limits.updated' && event.payload.source === 'invalid_key'), true);
+  carried(f);
+  assert.deepEqual(notices(f), [{ code: 'sign_in_route', reason: 'invalid_key' }]);
+  assert.equal((await f.router.send('t', started.runtimeSessionId, { clientMessageId: 'second', text: 'After the key was revoked' })).status, 'queued');
+  await waitFor(() => f.fake.inputs.length === 3, 'the owner’s next message');
+  assert.equal(f.fake.calls.length, 2, 'on the same query: the key is not offered again');
 });
 
 test('a final rate limit stops only the session that received it; another owner session in the project keeps the API', async t => {
@@ -104,8 +131,11 @@ test('a final rate limit stops only the session that received it; another owner 
 });
 
 for (const [kind, refusal] of [['credits', {}], ['account limits', { error: 'spend_limit', text: 'enforced_spend_limit_reached' }]]) {
-  test(`${kind} belong to the key: every project meets them`, async t => {
+  test(`${kind} belong to the account: every project meets the sign-in's, and every project leaves a saved key for the sign-in`, async t => {
     const f = fixture(t); await f.refuse(refusal);
     for (const project of ['p', 'elsewhere']) assert.equal(f.runtime.apiState(project).status, kind === 'credits' ? 'credits_exhausted' : 'account_limit');
+    const saved = fixture(t, { key: true }); await saved.refuse(refusal);
+    for (const project of ['p', 'elsewhere']) assert.equal(saved.runtime.apiState(project).status, 'ready');
+    assert.equal(saved.runtime.route().billing, 'subscription');
   });
 }

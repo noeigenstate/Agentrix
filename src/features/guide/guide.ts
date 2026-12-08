@@ -3,6 +3,7 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "API 不可用自动走订阅", text: "保存的 API key 无效、余额用完或花费上限已到时，Claude 不再拒绝运行，而是自动改用 Claude Code 自己的登录（Pro/Max 套餐）：把总指挥换到 Claude、新开会话和正在进行的对话都一样，被拒绝的那一轮会自动接着做，对话里会说明原因。", highlight: true },
   { title: "总指挥随设置走", text: "团队与模型里给总指挥选的 CLI 和模型，关着指挥家模式时也会作用到正在运行的对话：同一款 CLI 直接换模型，换成另一款 CLI 则在这一轮结束后带着交接搬过去；重启后停在别的 CLI 上的对话也会搬到设置的那款。", highlight: true },
   { title: "后台任务先问你", text: "切换指挥家模式时，总指挥还有后台任务在运行就会先问你：停止并切换，还是等它们结束再切换。", highlight: true },
   { title: "角色一个入口", text: "开着指挥家模式时，Claude、Codex 和 Antigravity 自带的子代理都会关闭，总指挥和角色要帮手只能启动 Agentrix 的角色；关掉指挥家模式后同一段对话里恢复可用。", highlight: true },

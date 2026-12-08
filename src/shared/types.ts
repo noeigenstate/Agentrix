@@ -399,7 +399,8 @@ export type ConnectionTest = {
   // billing is not this key or could not be read, as a Chinese template and its values the view translates.
   billing: { status: 'ok' | 'mismatch' | 'unknown'; source: string | null;
     reported?: { apiKeySource: string | null; tokenSource: string | null }; detail?: { text: string; values: Record<string, string | number> } };
-  path: 'api' | null; reason: string | null;
+  // What a new session is billed to: the saved key, or Claude Code's own sign-in while the key cannot be used (reason).
+  path: 'api' | 'subscription' | null; reason: string | null;
 };
 // The native composer can read the current options with an empty patch and change Codex permissions.
 export type NativeRunOptionsPatch = {

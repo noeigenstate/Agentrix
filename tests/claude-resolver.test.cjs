@@ -47,12 +47,33 @@ test('N2: billing follows its fingerprint, and a test without a project lets eve
   }
 });
 
-test('credits belong to the key: cleared by success, a test or a new key, with one ten-minute trial', () => {
-  const time = clock(); let version = 0;
-  const resolver = resolverOf({ now: time.now, timers: time.timers, keyVersion: () => version });
-  const refuse = () => resolver.observe({ kind: 'failure', scope: 'p', code: 'credits_exhausted', message: 'console balance', observed: resolver.generation() });
+test('credits of the saved key stop nothing: sessions take the sign-in until the key pays a turn, passes a test or changes', () => {
+  let version = 0; const resolver = resolverOf({ keyVersion: () => version });
+  const seen = fields => resolver.observe({ scope: 'p', observed: resolver.generation(), via: 'api', ...fields });
+  const refuse = () => seen({ kind: 'failure', code: 'credits_exhausted', message: 'console balance' });
+  assert.equal(resolver.route(), 'api'); assert.equal(resolver.keyRefusal(), null);
   refuse();
-  for (const project of ['p', 'q', '']) assert.deepEqual(codes(resolver.facts(project)), ['claude.credits_exhausted'], `${project} meets the key's limit`);
+  assert.equal(resolver.route(), 'subscription'); assert.equal(resolver.keyRefusal().reason.code, 'claude.credits_exhausted');
+  for (const project of ['p', 'q', '']) assert.deepEqual(resolver.facts(project), [], `${project} is not stopped: it runs on the sign-in`);
+  assert.equal(resolver.claimTrial(), null, 'nothing is tried on the key meanwhile');
+  seen({ kind: 'identity', scope: 'q' });
+  assert.equal(resolver.route(), 'subscription', 'Claude Code reporting the key is not proof the account can pay');
+  seen({ kind: 'success', scope: 'q', via: 'subscription' });
+  assert.equal(resolver.route(), 'subscription', 'a turn on the sign-in says nothing of the key');
+  seen({ kind: 'success', scope: 'q' });
+  assert.equal(resolver.route(), 'api', 'a turn the provider accepted on the key ends the limit everywhere');
+  refuse(); seen({ kind: 'identity', tested: true });
+  assert.equal(resolver.route(), 'api', 'so does a passing connection test');
+  refuse(); version++;
+  assert.equal(resolver.route(), 'api', 'another key is another account');
+});
+
+test('a limit of the sign-in stops the sessions that run on it, with one ten-minute trial, and no session on a key that works', () => {
+  const time = clock(); let saved = false;
+  const resolver = resolverOf({ now: time.now, timers: time.timers, keySaved: () => saved });
+  const refuse = () => resolver.observe({ kind: 'failure', scope: 'p', code: 'credits_exhausted', message: 'plan limit', observed: resolver.generation() });
+  refuse();
+  for (const project of ['p', 'q', '']) assert.deepEqual(codes(resolver.facts(project)), ['claude.credits_exhausted'], `${project} meets the sign-in's limit`);
   assert.equal(decide(resolver.facts('q')).path, null);
   assert.equal(decide(resolver.facts('q'), { owner: 'dispatch' }).path, 'api', 'a worker is not stopped by the owner’s credits');
   assert.equal(resolver.claimTrial(), null, 'no trial within ten minutes');
@@ -61,15 +82,13 @@ test('credits belong to the key: cleared by success, a test or a new key, with o
   assert.equal(typeof trial, 'string'); assert.equal(resolver.claimTrial(), null, 'one trial at a time');
   assert.equal(decide(resolver.facts('q'), { trial }).path, 'api'); assert.equal(decide(resolver.facts('q')).path, null);
   resolver.observe({ kind: 'identity', scope: 'q', observed: resolver.generation() });
-  assert.equal(resolver.facts('q').length, 1, 'Claude Code reporting the key is not proof the account can pay');
+  assert.equal(resolver.facts('q').length, 1, 'Claude Code starting is not proof the plan has room');
   resolver.observe({ kind: 'success', scope: 'q', observed: resolver.generation() });
   assert.deepEqual(resolver.facts('p'), [], 'a turn the provider accepted ends the limit everywhere');
-  refuse(); resolver.observe({ kind: 'identity', scope: 'p', observed: resolver.generation(), tested: true });
-  assert.deepEqual(resolver.facts('p'), [], 'so does a passing connection test');
-  refuse(); version++;
-  assert.deepEqual(resolver.facts('p'), [], 'another key is another account');
+  refuse(); saved = true;
+  assert.equal(resolver.route(), 'api'); assert.deepEqual(resolver.facts('p'), [], 'a session on the saved key does not meet the sign-in’s limit');
+  assert.equal(resolver.claimTrial(), null);
 });
-
 test('one fingerprint, one check: concurrent resolves share it, and an unknown billing result is never held', async () => {
   let checks = 0; const stats = new Map();
   const stat = file => { if (!stats.has(file)) throw Object.assign(new Error('absent'), { code: 'ENOENT' }); return stats.get(file); };
@@ -161,23 +180,27 @@ test('a test with no project that finds another credential tells it in its answe
   assert.equal(f.runtime.apiState('p').status, 'ready');
 });
 
-test('a key refusal the connection test saw keeps new sessions off the API until the key changes and never stops a running one', () => {
+test('a key the connection test or a session saw refused moves every session to the sign-in until it works again or changes', () => {
   let version = 0; const resolver = resolverOf({ keyVersion: () => version });
-  resolver.observe({ kind: 'key', status: 'invalid', observed: resolver.generation() });
-  assert.deepEqual(codes(resolver.facts('p')), ['claude.invalid_key'], 'a new session in any project');
-  assert.deepEqual(resolver.facts('p', 'card', running), [], 'a running session keeps its route');
-  // A session that sees the key refused holds it for every session for a minute, and another project's identity ends that.
-  resolver.observe({ kind: 'failure', scope: 'p', code: 'invalid_key', observed: resolver.generation() });
-  assert.deepEqual(codes(resolver.facts('q', 'card', running)), ['claude.invalid_key']);
-  resolver.observe({ kind: 'identity', scope: 'q', observed: resolver.generation() });
+  const seen = fields => resolver.observe({ scope: 'p', observed: resolver.generation(), ...fields });
+  seen({ kind: 'key', status: 'invalid' });
+  assert.equal(resolver.route(), 'subscription'); assert.equal(resolver.keyRefusal().reason.code, 'claude.invalid_key');
+  assert.deepEqual(resolver.facts('p'), [], 'a refused key stops no session');
   assert.deepEqual(resolver.facts('p', 'card', running), []);
-  assert.deepEqual(codes(resolver.facts('p')), ['claude.invalid_key'], 'the test\u2019s refusal still holds for new sessions');
-  resolver.observe({ kind: 'key', status: 'ok', observed: resolver.generation() });
-  assert.deepEqual(resolver.facts('p'), [], 'a test that the key passes ends it');
-  resolver.observe({ kind: 'key', status: 'invalid', observed: resolver.generation() }); version++;
-  assert.deepEqual(resolver.facts('p'), [], 'and so does another key');
+  seen({ kind: 'key', status: 'ok' });
+  assert.equal(resolver.route(), 'api', 'a test that the key passes ends it');
+  // A session on the key that sees it refused holds that for every project, however long, until the key is seen to work.
+  seen({ kind: 'failure', code: 'invalid_key', via: 'api' });
+  assert.equal(resolver.route(), 'subscription');
+  seen({ kind: 'identity', scope: 'q', via: 'api' });
+  assert.equal(resolver.route(), 'subscription', 'Claude Code reporting the key is not proof it works');
+  seen({ kind: 'key', status: 'ok' });
+  // A sign-in that failed says nothing of the saved key.
+  seen({ kind: 'failure', code: 'invalid_key', via: 'subscription' });
+  assert.equal(resolver.route(), 'api'); assert.deepEqual(resolver.facts('p'), []);
+  seen({ kind: 'key', status: 'invalid' }); version++;
+  assert.equal(resolver.route(), 'api', 'another key is not the refused one');
 });
-
 test('a start looks again at a Claude Code the last check could not run before deciding by it', async () => {
   const time = clock(); let checks = 0, found = { status: 'missing', reason: 'not_found' };
   const resolver = resolverOf({ now: time.now, inspectCli: async () => { checks++; return found; } });
@@ -200,11 +223,11 @@ test('starts within ten seconds of a failed CLI check share it; a start after th
   time.advance(1); await resolver.refresh(); assert.equal(checks, 2, 'a start after the window checks again');
 });
 
-test('a turn the provider accepts ends the key refusal the connection test saw', () => {
+test('a turn the provider accepts on the key ends the key refusal the connection test saw', () => {
   const resolver = resolverOf();
   resolver.observe({ kind: 'key', status: 'invalid', observed: resolver.generation() });
-  resolver.observe({ kind: 'identity', scope: 'p', observed: resolver.generation() });
-  assert.deepEqual(codes(resolver.facts('q')), ['claude.invalid_key'], 'Claude Code reporting the key is not proof it works');
-  resolver.observe({ kind: 'success', scope: 'p', card: 'A', observed: resolver.generation() });
-  assert.deepEqual(resolver.facts('q'), [], 'a running session just used the key: new sessions may again');
+  resolver.observe({ kind: 'success', scope: 'p', card: 'A', observed: resolver.generation(), via: 'subscription' });
+  assert.equal(resolver.route(), 'subscription', 'a turn on the sign-in is not the key working');
+  resolver.observe({ kind: 'success', scope: 'p', card: 'A', observed: resolver.generation(), via: 'api' });
+  assert.equal(resolver.route(), 'api', 'a running session just used the key: new sessions may again');
 });

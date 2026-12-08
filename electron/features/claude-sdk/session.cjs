@@ -27,14 +27,24 @@ function createClaudeSession(spec, emit, dependencies) {
   const { loadSdk, resolveExecutable, credentials, usage, now = Date.now, audit, runCommand = runShell,
     onCost = () => {}, observe = () => {}, onSession = () => {} } = dependencies;
   // What this session saw of its route, told to the resolver with the generation its query began in.
-  const failed = (code, error, observed) => observe({ kind: 'failure', code, message: error?.message, observed });
   const billingOf = run => run.key ? 'api' : 'subscription';
+  // What a query saw is told with the route it ran on: the saved key's refusal moves sessions to the sign-in, the sign-in's stops them.
+  // An owner's turn the saved key refused (it is not valid, or its account cannot pay) closes the key's route: `keyRefused` says
+  // that turn is to be carried on with the sign-in (leftKey). The refused query itself may be gone by then.
+  function failed(code, error, run) {
+    const open = dependencies.takesKey?.() === true;
+    observe({ kind: 'failure', code, message: error?.message, observed: run.generation, via: billingOf(run) });
+    if (open && run.key && spec.owner !== 'dispatch' && !dependencies.takesKey()) keyRefused = true;
+  }
+  // A query on another credential than a new one would take: the key was saved, replaced or cleared, or the saved key's
+  // route closed or opened again (a busy query keeps its route until its turn ends).
+  const outdated = run => run.keyVersion !== dependencies.credentialVersion?.() || !run.busy && !!run.key !== (dependencies.takesKey?.() ?? !!run.key);
   const stream = createEventStream(spec, emit, now), secrets = new Set();
   const sent = new Map(), results = new Set(), internalIds = new Set();
   let active, opening, preparing, closing, sdk, executable, started = false, closed = false, stopping = false;
   let providerId = spec.providerSessionId || null, state = 'starting', turnId = null;
   let apiObservedAt = null, limits = null, resultCost = 0, observedModel = null;
-  let providerFailure = null, shellAbort = null;
+  let providerFailure = null, shellAbort = null, routeTold = null, keyRefused = false;
   const shellControllers = new Set();
   async function stopShells(foregroundOnly = false) {
     const jobs = [...shellControllers].filter(job => !foregroundOnly || !job.returned);
@@ -120,7 +130,7 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     // A key revoked mid-session (or a sign-in that expired) leaves the route unavailable until it is fixed.
     if (message.error === 'authentication_failed') {
-      failed('invalid_key', null, run.generation);
+      failed('invalid_key', null, run);
       publish('limits.updated', { scopeId: spec.scopeId || spec.runtimeSessionId, billingRoute: billingOf(run), observedAtMs: now(),
         state: 'unavailable', limitsById: {}, resetCredits: null, ordinaryUsageAllowed: null, source: 'invalid_key' });
     }
@@ -130,7 +140,8 @@ function createClaudeSession(spec, emit, dependencies) {
     if (!notice) return;
     run.limitReason = refusalReason(notice.code); run.limitMessage = notice.message; run.quotaRejected = true;
     providerFailure = Object.assign(new Error(notice.message), { code: run.limitReason, beforeInput: true });
-    if (spec.owner !== 'dispatch' || run.limitReason !== 'credits_exhausted') failed(run.limitReason, providerFailure, run.generation);
+    // A role's own credits refusal on the sign-in is not the owner's to wait out; on the key it moves everyone to the sign-in.
+    if (run.key || spec.owner !== 'dispatch' || run.limitReason !== 'credits_exhausted') failed(run.limitReason, providerFailure, run);
     publish('error', { code: notice.code, message: LIMIT_MESSAGES[run.limitReason], retryable: false, willRetry: false, stage: 'turn' });
   }
   function observeBackground(run, message) {
@@ -244,7 +255,7 @@ function createClaudeSession(spec, emit, dependencies) {
         // A refusal stops only the turn it ended. A later turn the provider accepted, automatic or a worker's, clears it.
         const limited = run.quotaRejected, accepted = !message.is_error && !limited && Object.values(tokensOf(message.usage) || {}).some(value => value > 0);
         if (accepted) providerFailure = null;
-        if (accepted && spec.owner !== 'dispatch') observe({ kind: 'success', observed: run.generation });
+        if (accepted && spec.owner !== 'dispatch') observe({ kind: 'success', observed: run.generation, via: billingOf(run) });
         // Only a saved key's spend is the owner's API bill; a plan sign-in's turns are counted in tokens only.
         const entry = run.key ? usage.record(providerId, message, { resume: !!run.resumeId, rejected })
           : { snapshot: { ...snapshotOf(message), costUsdMicros: null, costEstimated: null }, deltaUsdMicros: null };
@@ -314,7 +325,7 @@ function createClaudeSession(spec, emit, dependencies) {
             requests.cancel(); unknownInput();
           } else {
             const failure = startupFailure(error), code = failure.code === 'billing_identity_mismatch' ? failure.code : 'sdk_failed';
-            failed(code, failure, run.generation);
+            failed(code, failure, run);
             publish('error', { code, message: code === 'billing_identity_mismatch' ? failure.message : 'Claude API 会话无法继续。', retryable: false, willRetry: false, stage: 'runtime' });
             requests.cancel(); unknownInput(); setState('failed', code);
           }
@@ -349,8 +360,9 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   async function createQuery(prepareOnly = false) {
     if (closed) throw new Error('会话已停止。');
-    // A saved key bills the API; without one the query runs on Claude Code's own sign-in (a Pro or Max plan).
-    const key = credentials.read() || null;
+    // A saved key bills the API. Without one, or while the saved one is refused or cannot pay, the query runs on Claude
+    // Code's own sign-in (a Pro or Max plan).
+    const key = dependencies.takesKey?.() === false ? null : credentials.read() || null;
     const run = { key, resumeId: providerId, abort: new AbortController(), initialized: false, closing: null,
       generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(),
       busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), stderr: stderrCollector() };
@@ -378,7 +390,7 @@ function createClaudeSession(spec, emit, dependencies) {
       // The pinned SDK initializes its control channel without consuming a user prompt.
       // Check this account snapshot before allowing input; stream init remains an independent guard.
       await readBillingIdentity(run.query, { signal: run.abort.signal, timeoutMs: dependencies.initializationTimeoutMs, key });
-      observe({ kind: 'identity', observed: run.generation });
+      observe({ kind: 'identity', observed: run.generation, via: billingOf(run) });
       if (closed || stopping || run.closing) throw new Error('会话已停止。');
       if (!prepareOnly && !canContinue()) {
         cancelQuery(run, 'path_changed'); secrets.delete(key); return null;
@@ -388,14 +400,24 @@ function createClaudeSession(spec, emit, dependencies) {
       if (stopping || closed) throw new Error('会话已停止。');
       const failure = startupFailure(error, { stderr: run.stderr.text(), key });
       if (observing) throw failure;
-      failed(failure.code, failure, run.generation);
+      failed(failure.code, failure, run);
+      // The saved key's own refusal (its account cannot pay) closed its route: the start goes on with the sign-in.
+      // No turn was refused: the message that asked for this start is delivered by it.
+      if (key && dependencies.takesKey?.() === false) { keyRefused = false; return createQuery(prepareOnly); }
       publish('error', { code: failure.code, message: failure.message, retryable: false, willRetry: false, stage: 'startup' });
       setState('failed', failure.code);
       throw failure;
     } finally { if (opening === run) opening = null; }
     active = run; run.task = pump(run);
     void run.task.catch(() => { try { if (!closed) setState('failed', 'accounting_unavailable'); } catch { } });
+    tellRoute(run);
     return run;
+  }
+  // The owner is told once when their session runs on the sign-in although a key is saved, and why; again only for another reason.
+  function tellRoute(run) {
+    const refusal = run.key || spec.owner === 'dispatch' ? null : dependencies.keyRefusal?.() ?? null;
+    if (refusal && refusal !== routeTold) publish('session.notice', { code: 'sign_in_route', reason: refusal });
+    routeTold = refusal;
   }
   // One query is prepared at a time and shared by whoever asked for it. While only read-only questions (/context, /status) wait, its failure is theirs
   // to tell: no session is marked failed and no route unavailable. Anything that joins to use the query makes a failure count as it always did.
@@ -447,7 +469,7 @@ function createClaudeSession(spec, emit, dependencies) {
       return { type: 'image', source: { type: 'base64', media_type, data } };
     })] : prompt;
     if (active?.closing) await active.task;
-    if (active && active.keyVersion !== dependencies.credentialVersion?.()) {
+    if (active && outdated(active)) {
       if (active.busy) return { status: 'rejected' };
       if (!await renewCredentials(active)) return { status: 'rejected', reason: blockedKey };
     }
@@ -455,7 +477,7 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closed || stopping) throw new Error('会话已停止。');
     if (!active || !canContinue()) return { status: 'rejected' };
     // No input has been queued yet; a key replaced during initialization must initialize again before delivery.
-    if (active.keyVersion !== dependencies.credentialVersion?.()) {
+    if (outdated(active)) {
       if (!await renewCredentials(active)) return { status: 'rejected', reason: blockedKey };
       return send({ clientMessageId, text, images, roomNote, internal }, shellContent);
     }
@@ -641,14 +663,20 @@ function createClaudeSession(spec, emit, dependencies) {
       return claudeCommands(Array.isArray(current) ? current : null, fallback, run.terminalCommands)
         .map(row => ({ ...row, description: clean(row.description) }));
     },
-    // An idle query whose key was cleared or replaced ends here, so no automatic turn bills the old key; the next message
-    // opens one with the current credentials (or Claude Code's own sign-in).
+    // An idle query whose key was cleared or replaced, or whose route changed, ends here, so no automatic turn bills the
+    // old credential; the next message opens one with the current credentials (or Claude Code's own sign-in).
     policyChanged() {
-      if (active && !active.busy && !active.background.size && (!canContinue() || active.keyVersion !== dependencies.credentialVersion?.())) {
+      if (active && !active.busy && !active.background.size && (!canContinue() || outdated(active))) {
         cancelQuery(active, 'path_changed');
       }
     },
     activity: () => ({ known: true, count: active?.background.size || 0 }),
+    // Whether the turn that just ended was refused for the saved key, asked once: the session then carries it on.
+    leftKey() {
+      const left = keyRefused;
+      keyRefused = false;
+      return left;
+    },
     async prepareResume({ allowFresh = false, silent = spec.silentReplay === true } = {}) {
       if (!started || closed || !providerId && !allowFresh) throw new Error('resume_unavailable');
       // Read the actual persisted chain, then initialize a real resumed CLI with an empty input queue.

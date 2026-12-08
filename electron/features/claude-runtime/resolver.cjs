@@ -1,22 +1,25 @@
 // The facts a Claude path is decided from (C-11), each with its own scope, fingerprint and expiry:
-// - key: the saved key refused (the key's: every project; a refusal the connection test saw keeps new sessions off the
-//   API until the key changes, one a session saw keeps every session off it for a minute). No saved key is no fact:
-//   sessions then run on Claude Code's own sign-in;
-// - limit: credits or an account limit the provider reported (the key's: every project), with one ten-minute trial;
+// - key: the saved key refused, as the connection test or a session on the key saw it (the key's: every project), until
+//   the key changes or is seen to work;
+// - limit: credits or an account limit the provider reported, held apart for the saved key and for Claude Code's own
+//   sign-in (every project). The sign-in's has one ten-minute trial;
 // - billing: Claude Code billing another credential than the key, for one project, while its settings chain (the user's,
 //   the managed and the project's settings files) and the key are what they were when it was seen (N1);
 // - rate: a final rate limit, for the one card that received it, for a minute;
 // - cli: the last check of the Claude Code the native path runs.
-// Sessions and the connection test tell it what they saw (`observe`); `facts(scope, card)` is what decide() reads. It
-// starts no session, spends nothing and writes no file (I6).
+// A saved key that was refused or whose account cannot pay stops nothing: `route()` then names Claude Code's own sign-in
+// (a Pro or Max plan), as it does with no saved key, and sessions run on that until the key works again.
+// Sessions and the connection test tell it what they saw (`observe`, with the route they saw it on); `facts(scope, card)`
+// is what decide() reads: only what stops a session on the route it would take. It starts no session, spends nothing
+// and writes no file (I6).
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createFacts, fact } = require('./facts.cjs');
 
-// The scopes of the key's facts: what sessions saw, and the connection test's refusal, which only new sessions read.
-const KEY = '', TESTED = 'connection-test';
-const LIMIT_REASONS = new Set(['credits_exhausted', 'account_limit']);
+// The scopes of the key's facts: what sessions saw and what the connection test saw. PLAN: the limit seen on the sign-in.
+const KEY = '', TESTED = 'connection-test', PLAN = 'sign-in';
+const LIMIT_REASONS = new Set(['credits_exhausted', 'account_limit']), REFUSED_KEY = { invalid: 'invalid_key', forbidden: 'key_forbidden' };
 // A Claude Code the last check could not run is checked again at a start only once this long has passed: an explicit
 // check can take seconds (the stored PATH, then the version check), and a start must not wait for it every time.
 const MINUTE = 60000, TRIAL = 600000, CLI_RECHECK = 10000;
@@ -70,8 +73,12 @@ function createResolver({ keySaved, keyVersion = () => 0, inspectCli, now = Date
   const latest = (scope, observed) => current(observed) && observed.sequence >= (observations.get(scope) || 0);
   const release = card => { timers.clearTimeout(holds.get(card)); holds.delete(card); facts.remove('rate', card); };
   function reset() { [...holds.keys()].forEach(release); facts.clear(); observations.clear(); generation++; notify(); }
+  // Which credential a new query takes: the saved key, unless it was refused or its account cannot pay.
+  const keyOff = () => facts.get('key', KEY) || facts.get('key', TESTED) || facts.get('limit', KEY);
+  const route = () => (keySaved() && !keyOff() ? 'api' : 'subscription');
 
-  function failed({ scope = '', code, message, observed, card = null, spec = {} }) {
+  // `via`: the route the session that saw it ran on. One that does not say ran as a new query would now.
+  function failed({ scope = '', code, message, observed, card = null, spec = {}, via = route() }) {
     if (!current(observed)) return;
     if (code === 'rate_limited') {
       if (!card) return;
@@ -84,30 +91,32 @@ function createResolver({ keySaved, keyVersion = () => 0, inspectCli, now = Date
       observations.set(scope, observed.sequence);
       facts.set('billing', scope, code, { source: 'session', message, files: settingsChain(spec, platform) });
     } else if (LIMIT_REASONS.has(code)) {
-      facts.set('limit', KEY, code, { source: 'session', message, retryAt: now() + TRIAL, trial: null });
-    } else if (code === 'invalid_key') {
-      facts.set('key', KEY, code, { source: 'session', expiresAt: now() + MINUTE });
+      facts.set('limit', via === 'api' ? KEY : PLAN, code, { source: 'session', message, retryAt: now() + TRIAL, trial: null });
+    } else if (code === 'invalid_key' && via === 'api') {
+      // A sign-in that failed is its own session's to tell: nothing else can run in its place.
+      facts.set('key', KEY, code, { source: 'session' });
     } else return;
     notify();
   }
-  // Claude Code reported the saved key: this project's billing holds again, and a session's key refusal (the same key,
-  // whichever project saw it) is over. A tested one (a connection test, or a turn the provider accepted) also ends the
-  // limits, and a turn the provider accepted (`accepted`) also ends the connection test's key refusal: the key works. A
+  // Claude Code reported the saved key: this project's billing holds again. A tested one (a connection test, or a turn
+  // the provider accepted) also ends a session's key refusal (the same key, whichever project saw it) and the key's
+  // limit, and a turn the provider accepted (`accepted`) also ends the connection test's key refusal: the key works. A
   // test with no project ends every project's billing refusal seen before it began, so each checks again (N2); a refusal
-  // a session saw after that stands.
-  function identified({ scope = '', observed, tested = false, accepted = false, everywhere = false }) {
+  // a session saw after that stands. What the sign-in was seen to do says nothing of the key: it ends only its own limit.
+  function identified({ scope = '', observed, tested = false, accepted = false, everywhere = false, via = route() }) {
     if (!latest(scope, observed)) return;
     observations.set(scope, observed.sequence);
+    if (via !== 'api') { if (tested && facts.remove('limit', PLAN)) notify(); return; }
     const older = value => (observations.get(value.scope) || 0) <= observed.sequence;
-    const removed = [facts.remove('billing', everywhere ? older : scope), facts.remove('key', KEY), tested && facts.remove('limit', KEY),
+    const removed = [facts.remove('billing', everywhere ? older : scope), tested && facts.remove('key', KEY), tested && facts.remove('limit', KEY),
       accepted && facts.remove('key', TESTED)];
     if (removed.some(Boolean)) notify();
   }
-  // The connection test's key answer: a refused key is held for new sessions until the key changes, and an accepted one
-  // ends every key refusal.
+  // The connection test's key answer: a key the API refused (not valid, or not allowed to call it) is held until the key
+  // changes or works, and an accepted one ends every key refusal. An answer the test could not get is not held.
   function keyChecked({ status, observed }) {
     if (!current(observed)) return;
-    if (status === 'invalid') facts.set('key', TESTED, 'invalid_key', { source: 'connection-test' });
+    if (REFUSED_KEY[status]) facts.set('key', TESTED, REFUSED_KEY[status], { source: 'connection-test' });
     else if (status !== 'ok' || ![facts.remove('key', KEY), facts.remove('key', TESTED)].some(Boolean)) return;
     notify();
   }
@@ -137,24 +146,27 @@ function createResolver({ keySaved, keyVersion = () => 0, inspectCli, now = Date
   const cliStale = () => cliLatest && cliLatest.status !== 'ok' && now() - cliSeenAt >= CLI_RECHECK;
   const refresh = () => facts.has('billing') || cliStale() ? checkCli().then(() => {}, () => {}) : Promise.resolve();
 
+  // Only the sign-in's limit is tried again: a session that finds the key's still standing has the sign-in to run on.
   function claimTrial() {
-    const limit = facts.get('limit', KEY);
+    const limit = route() === 'subscription' && facts.get('limit', PLAN);
     if (!limit || limit.retryAt > now()) return null;
     limit.retryAt = now() + TRIAL;
     return limit.trial = randomUUID();
   }
 
-  // `running`: the facts for a session already on its way. The connection test's key refusal is for new sessions only
-  // (it never stopped a running one), and a billing refusal holds it while Claude Code itself rewrites settings files
-  // (/model, "always allow"): N1 is about the next new session.
+  // What stops a session on the route it would take: billing is the key's, the limit here is the sign-in's. `running`:
+  // the facts for a session already on its way, which a billing refusal holds while Claude Code itself rewrites settings
+  // files (/model, "always allow"): N1 is about the next new session.
   function held(scope = '', card = null, { running = false } = {}) {
-    const key = keySaved() && (facts.get('key', KEY) || !running && facts.get('key', TESTED));
-    return [key, cliFact(cliLatest, now()), facts.get('billing', scope, { anyFingerprint: running }), facts.get('limit', KEY),
+    const keyed = route() === 'api';
+    return [cliFact(cliLatest, now()), keyed && facts.get('billing', scope, { anyFingerprint: running }), !keyed && facts.get('limit', PLAN),
       card && facts.get('rate', card)].filter(Boolean);
   }
+  // Why the saved key is not the route, as a fact; null with no saved key or on the key.
+  const keyRefusal = () => (keySaved() && keyOff()) || null;
 
   return {
-    facts: held,
+    facts: held, route, keyRefusal,
     generation: () => ({ generation, sequence: ++sequence }),
     observe, observeCli, trackCli, checkCli, refresh, claimTrial, reset,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },

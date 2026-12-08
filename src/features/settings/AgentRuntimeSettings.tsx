@@ -97,7 +97,7 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
 
   const permissionOptions = CODEX_PERMISSIONS(), permission = codexPermissionOf(codexPermissions);
   return <>
-    <p className="agents-intro">{t('Claude 在应用自己的界面里运行：保存了 API key 就用这个 key 按量计费，没有保存时使用 Claude Code 自己的登录（Pro/Max 套餐）。')}</p>
+    <p className="agents-intro">{t('Claude 在应用自己的界面里运行：保存了 API key 就用这个 key 按量计费；没有保存，或保存的 key 无效、余额用完时，自动使用 Claude Code 自己的登录（Pro/Max 套餐）。')}</p>
     <p className="settings-note"><Info size={15} /><span>{t('保存或清除 API key 会同时应用到正在运行的会话：空闲的立刻切换，工作中的等本轮结束，有后台任务的先问你。')}</span></p>
     {waiting !== null && waiting > 0 && <p className="settings-note" role="status"><Info size={15} /><span>{t('有 {count} 个会话在等待切换', { count: waiting })}</span></p>}
     <p className="settings-note"><Info size={15} /><span>{t('派发的工作者看不到你的 API 密钥。')}</span></p>

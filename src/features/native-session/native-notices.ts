@@ -1,5 +1,6 @@
-// The three lines the conversation gets from events that belong to no item: the context was compacted, a result was too large to keep, and the host has
-// a global Codex rules file. native-model.ts makes them items (kind context-compacted / item-dropped / host-rules, id notice:<sequence>); each is drawn as a
+// The lines the conversation gets from events that belong to no item: the context was compacted, a result was too large to keep, the host has a global
+// Codex rules file, and a Claude session runs on the sign-in in place of the saved key. native-model.ts makes them items (kind context-compacted /
+// item-dropped / host-rules / sign-in-route, id notice:<sequence>); each is drawn as a
 // plain line of text, as a local command's output is, so it is seen without opening anything. They are no reply of the agent: the round's result is read
 // without them (`isNotice`). A number no event carried is not written.
 import type { ConversationEntry } from '../../shared/types';
@@ -30,10 +31,19 @@ function droppedLine({ content }: NativeItem) {
 // No setting keeps a global rules file out of a Codex session, so the session started with it and the owner is told where it is.
 const hostRulesLine = ({ content }: NativeItem) => t('本机 Codex 有全局规则文件 {path}，它会作用于每个项目，Agentrix 无法为本会话关闭它。', { path: String(content.path ?? '') });
 
+// The saved API key cannot be used now, so the session is billed to the plan Claude Code is signed in to; the reason says what to fix to return to the key.
+const SIGN_IN_ROUTE: Record<string, string> = {
+  invalid_key: '保存的 API 密钥无效，本会话改用 Claude Code 自己的登录（Pro/Max 套餐）运行。',
+  key_forbidden: '保存的 API 密钥没有调用权限，本会话改用 Claude Code 自己的登录（Pro/Max 套餐）运行。',
+  credits_exhausted: 'API 控制台的余额已用完，本会话改用 Claude Code 自己的登录（Pro/Max 套餐）运行。',
+  account_limit: 'API 的花费上限已到，本会话改用 Claude Code 自己的登录（Pro/Max 套餐）运行。',
+};
+const signInRouteLine = ({ content }: NativeItem) => t(SIGN_IN_ROUTE[String(content.reason)] ?? 'API 密钥当前不可用，本会话改用 Claude Code 自己的登录（Pro/Max 套餐）运行。');
+
 // The words an item of these kinds is drawn as; null for any other item.
 export function noticeText(item: NativeItem) {
   return item.kind === 'context-compacted' ? compactedLine(item) : item.kind === 'item-dropped' ? droppedLine(item)
-    : item.kind === 'host-rules' ? hostRulesLine(item) : null;
+    : item.kind === 'host-rules' ? hostRulesLine(item) : item.kind === 'sign-in-route' ? signInRouteLine(item) : null;
 }
 
 export const isNotice = (entry: Pick<ConversationEntry, 'id'>) => entry.id.startsWith('notice:');
