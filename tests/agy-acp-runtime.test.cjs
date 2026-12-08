@@ -8,7 +8,8 @@ const { createInstall, native, nativePolicy } = require('../electron/features/ag
 const { createAgyRuntime, readActualModel } = require('../electron/features/agy-acp/index.cjs');
 const { locateAgy, supportedExecutable } = require('../electron/features/agy-acp/locator.cjs');
 const { createRequests } = require('../electron/features/agy-acp/requests.cjs');
-const { temporary, session, fakeProcess } = require('./helpers/agy-runtime.cjs');
+const { temporary, session, recordSession, fakeProcess } = require('./helpers/agy-runtime.cjs');
+const { agyProfileDir } = require('../electron/features/agy-acp/profile.cjs');
 
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 
@@ -104,7 +105,7 @@ test('starts and resumes with isolated ACP configuration', { timeout: 10000 }, a
   assert.equal(launch.acp, 'acp');
   assert.equal(launch.flag, '--gemini-dir');
   assert.equal(launch.autoUpdate, 'true');
-  assert.equal(fs.realpathSync.native(launch.profile), fs.realpathSync.native(path.join(fresh.dataDir, 'agy', 'role')));
+  assert.equal(fs.realpathSync.native(launch.profile), fs.realpathSync.native(agyProfileDir({ dataDir: fresh.dataDir, projectId: 'project' })));
   assert.deepEqual(initialize.params, { protocolVersion: 1, clientCapabilities: {},
     clientInfo: { name: 'Agentrix', title: 'Agentrix', version: '0.0.0' } });
   assert.equal(open.method, 'session/new');
@@ -117,6 +118,7 @@ test('starts and resumes with isolated ACP configuration', { timeout: 10000 }, a
   await fresh.runtime.close();
 
   const resumed = await fake(t, { model: 'agy:gpt-oss-120b-medium', effort: 'default', providerSessionId: SESSION, ...notes.startup('Already persisted').config });
+  await recordSession(agyProfileDir({ dataDir: resumed.dataDir, projectId: 'project' }), SESSION);
   assert.deepEqual(await resumed.runtime.resume(), { providerSessionId: SESSION });
   const rows = resumed.wire();
   assert.equal(rows[2].method, 'session/resume');
@@ -316,6 +318,7 @@ function scriptedAgy({ autoInitialize = true } = {}) {
 async function resumeScripted(t, spec = {}, scriptOptions = {}) {
   const agy = scriptedAgy(scriptOptions), dataDir = await temporary(t);
   const fullSpec = { owner: 'gui', providerSessionId: SESSION, geminiDir: path.join(dataDir, 'profile'), ...spec };
+  await recordSession(fullSpec.geminiDir, SESSION);
   const { runtime, events } = session(dataDir, fullSpec,
     { resolveExecutable: () => 'agy', spawnProcess: () => agy.child, stopChild: async () => {} });
   t.after(() => runtime.close());

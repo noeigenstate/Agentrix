@@ -587,7 +587,7 @@
         "electron/features/lab/sandbox-win32.cjs"
       ],
       "reason": "Isolation dispatch calls the Windows adapter only on that platform.",
-      "digest": "dcbeac01ad027647e30f61d3c3ccdce91e68878bf0b0616c64ad9b88119df0bd"
+      "digest": "e57ded690a3d44110a668b3e95cc12c12862c464a90d13005aa8278fb86f3e0e"
     },
     "electron/events.cjs": {
       "targets": [],
@@ -631,7 +631,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "1fbd60eed718c1d1fdfec488dec4a6fe595618da5e6b7cae5b0316afcec50f47",
+      "digest": "e4118c608144ae6c7ffe66aae2431fc162065da2586e2ab031b4b5818561f9a1",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -702,7 +702,7 @@
       "reason": "Loads the dispatch wire from the installed helper runtime and the private conversation endpoint only on the desktop."
     },
     "electron/features/lab/session.cjs": {
-      "digest": "9d6fa183b0146472c0e389fad54944febdd4f0e638559275bd814fee318b48d3",
+      "digest": "e204ef3c546f45ec0e07f93c2406d519fe9d75b30be9b0e7a4a37522f8f656c4",
       "targets": [
         "integration/shims/intercept.cjs",
         "integration/dispatch.cjs"

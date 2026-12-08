@@ -10,13 +10,13 @@ const { temporary } = require('./helpers/agy-runtime.cjs');
 
 function fixture({ readOnly = false, startError, saved = false } = {}) {
   const cwd = path.resolve(__dirname, '..');
-  const geminiDir = path.join(cwd, 'data', 'agy', 'role'), roleResultFolder = path.join(cwd, 'role-results');
+  const geminiDir = path.join(cwd, 'data', 'agy', 'projects', 'project'), roleResultFolder = path.join(cwd, 'role-results');
   const events = [], inputs = [], sent = Promise.withResolvers(), closing = Promise.withResolvers(), stopped = Promise.withResolvers();
   const run = { runId: 'role-run', projectId: 'project', cwd, local: true, agent: 'agy', readOnly, allow: ['allowed.txt'] };
   let request, control, emit, spec, closeCount = 0;
   registerAgyWorker({
     control: { onRequest(method, handler) { assert.equal(method, 'agy-acp.run'); request = handler; } },
-    adapterOf, adapterOfModel, geminiDir,
+    adapterOf, adapterOfModel, geminiDirOf: ({ projectId }) => projectId === run.projectId ? geminiDir : assert.fail(projectId),
     env: () => ({ PATH: 'synthetic', AGENTRIX_CONTROL_ADDRESS: 'private' }),
     roleResultServer(id, folder) {
       assert.equal(id, run.runId); assert.equal(folder, roleResultFolder);

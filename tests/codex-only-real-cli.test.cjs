@@ -123,7 +123,7 @@ test('real app-server starts and resumes the same thread despite legacy terminal
       policy = makeFacade(); sessions.push(policy);
       const context = require('node:vm').createContext({ nativeSessions: policy, restorePlans: new Map(), startupErrors: new Map(), broadcast() {},
         ...require('../electron/features/cli-adapters/registry.cjs'),
-        store: { findTerminal: () => ({ record: { restore: saved } }), setRestore(_id, patch) { Object.assign(saved, patch); } } });
+        store: { findTerminal: () => ({ project: { path: cwd }, record: { restore: saved } }), setRestore(_id, patch) { Object.assign(saved, patch); } } });
       const beforeRestore = requests.length; await createTerminalLifecycle(context).restoreTerminal(id);
       if (cause === 'crash') {
         for (let n = 0; n < 500 && (requests.length === beforeRestore || policy.snapshot(id).state !== 'idle'); n++) await new Promise(resolve => setTimeout(resolve, 20));

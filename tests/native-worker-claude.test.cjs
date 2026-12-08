@@ -236,7 +236,6 @@ test('bookkeeping denied by the SDK hook leaves a successful dispatch without re
 test('B1: real Claude helper publishes started and a running activity row before the first result', { timeout: 15000 }, async t => {
   const f = await fixture(t);
   await until(() => f.stdout().includes('[dispatch] started') && f.events.some(event => event.type === 'dispatch-start'));
-  assert.equal(f.sdk.calls[0].options.env.AGENTRIX_SDK_PARENT, '1');
   assert.equal(f.finished(), false); assert.equal(f.calls.snapshot()[0].running, 1);
   const receipt = await f.api.interveneAgent('terminal', f.target.callId, 'Owner correction');
   assert.ok(['queued', 'delivered'].includes(receipt.status)); await until(() => f.sdk.inputs.length === 2);

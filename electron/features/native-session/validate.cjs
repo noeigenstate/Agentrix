@@ -11,7 +11,7 @@ function validPreviousSession(value) {
   return value === undefined || value === null || exact(value, ['agent', 'providerSessionId'])
     && !!adapterOf(value.agent)?.nativePolicy && (value.providerSessionId === null || id(value.providerSessionId));
 }
-const eventTypes = new Set(['context.compacting', 'context.compacted', 'item.dropped', 'switch.updated', 'session.state', 'turn.started', 'turn.completed', 'item.upsert', 'item.delta', 'turn.diff', 'plan.updated', 'request.opened', 'request.resolved', 'input.receipt', 'usage.updated', 'limits.updated', 'routing.updated', 'path.changed', 'error']);
+const eventTypes = new Set(['context.compacting', 'context.compacted', 'item.dropped', 'session.notice', 'switch.updated', 'session.state', 'turn.started', 'turn.completed', 'item.upsert', 'item.delta', 'turn.diff', 'plan.updated', 'request.opened', 'request.resolved', 'input.receipt', 'usage.updated', 'limits.updated', 'routing.updated', 'path.changed', 'error']);
 function validEvent(event) {
   if (!object(event) || event.schemaVersion !== 1 || !eventTypes.has(event.type) || !object(event.payload) ||
     !['eventId', 'connectionEpoch', 'projectId', 'terminalId', 'runtimeSessionId'].every(key => id(event[key])) ||
@@ -23,6 +23,7 @@ function validEvent(event) {
   if (event.type === 'context.compacting') return exact(value, ['active']) && typeof value.active === 'boolean';
   if (event.type === 'context.compacted') return exact(value, ['trigger', 'preTokens', 'postTokens']) && ['auto', 'manual'].includes(value.trigger) && nullableCount(value.preTokens) && nullableCount(value.postTokens);
   if (event.type === 'item.dropped') return exact(value, ['reason', 'bytes']) && value.reason === 'too_large' && count(value.bytes);
+  if (event.type === 'session.notice') return exact(value, ['code', 'path']) && value.code === 'host_rules' && text(value.path, 4096);
   if (event.type === 'switch.updated') return count(value.changeId) && (value.revision === undefined || count(value.revision))
     && ['api', 'native', 'terminal'].includes(value.current)
     && ['api', 'native', 'terminal'].includes(value.target)

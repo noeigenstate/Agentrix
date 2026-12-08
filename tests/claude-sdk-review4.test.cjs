@@ -32,12 +32,10 @@ test('F1 oversized files fail closed, while an unreadable syntax pins every know
   assert.throws(() => routeSettings(f.spec), { code: 'route_config_unreadable' });
 });
 test('F2 fallback worker environments never inherit owner entrypoint in any casing', () => {
-  for (const parent of [undefined, '1']) {
-    const original = { AGENTRIX_SDK_PARENT: parent, CLAUDE_CODE_ENTRYPOINT: 'agentrix-sdk', claude_code_entrypoint: 'agentrix-sdk' };
-    const clean = workerEnvironment(original);
-    assert.equal(Object.keys(clean).some(name => name.toUpperCase() === 'CLAUDE_CODE_ENTRYPOINT'), false);
-    assert.equal(original.CLAUDE_CODE_ENTRYPOINT, 'agentrix-sdk');
-  }
+  const original = { CLAUDE_CODE_ENTRYPOINT: 'agentrix-sdk', claude_code_entrypoint: 'agentrix-sdk' };
+  const clean = workerEnvironment(original);
+  assert.equal(Object.keys(clean).some(name => name.toUpperCase() === 'CLAUDE_CODE_ENTRYPOINT'), false);
+  assert.equal(original.CLAUDE_CODE_ENTRYPOINT, 'agentrix-sdk');
 });
 test('F3 dispatch refuses project keys in the settings its CLI loads', t => {
   const f = fixture(t); fs.writeFileSync(f.file, keyConfig);

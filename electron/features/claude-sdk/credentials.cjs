@@ -1,4 +1,5 @@
 const { readJson, writeJson } = require('../native-session/storage.cjs');
+const { agentEnvironment } = require('../agent-projection/env.cjs');
 function createCredentials({ file, safeStorage, platform = process.platform, onChange = () => {} }) {
   function secure() {
     if (!safeStorage?.isEncryptionAvailable() || platform === 'linux' && safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw new Error('系统安全存储不可用。');
@@ -18,16 +19,16 @@ function createCredentials({ file, safeStorage, platform = process.platform, onC
     },
   };
 }
-// Never mutate process.env. With a saved key, remove alternative authentication and routing before selecting the key;
-// without one (key null) Claude Code keeps its own sign-in and routing, as it would in the owner's terminal.
+// Never mutate process.env. The host's own keys and tokens never reach Claude Code (agent-projection). With a saved key, the
+// remaining authentication and routing variables go too before the key is selected (routing.cjs pins the route); without one
+// (key null) Claude Code runs on its own stored sign-in and the host's route.
 const AUTH = /^(ANTHROPIC_|CLAUDE_CODE_(OAUTH|USE_|API_KEY|AUTH|SESSION_ACCESS_TOKEN)|CLAUDE_(OAUTH|AUTH|API_KEY))/i;
 function apiEnvironment(env, key, owner = 'dispatch') {
-  const clean = { ...env };
+  const clean = agentEnvironment(env);
   for (const name of Object.keys(clean)) if (key && AUTH.test(name) || /^AGENTRIX_(SESSION|CONTROL|CAPABILITY|EVENT)/i.test(name)
     || owner === 'dispatch' && /^AGENTRIX_BOOTSTRAP$/i.test(name)) delete clean[name];
   if (key) clean.ANTHROPIC_API_KEY = key;
   for (const name of Object.keys(clean)) if (name.toUpperCase() === 'CLAUDE_CODE_ENTRYPOINT') delete clean[name];
-  clean.AGENTRIX_SDK_PARENT = '1';
   clean.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = owner === 'dispatch' ? '1' : '0';
   return clean;
 }

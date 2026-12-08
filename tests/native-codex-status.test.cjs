@@ -120,6 +120,8 @@ test('a dispatched worker’s text is never a command: a leading / or ! goes to 
     .create({ terminalId: 't', projectId: 'p', owner: 'dispatch', readOnly: true, cwd: root, env: { CODEX_HOME: root, PATH: '' } }, () => {});
   t.after(async () => { await worker.close(); fs.rmSync(root, { force: true, recursive: true }); });
   await worker.start();
+  // Starting reads the host's skills once to keep them out of the thread (agent-projection); the briefs must add no read.
+  const started = fake.wire.length;
   // The window's questions, the local commands, the menu's settings, a shell line and a built-in the native mode refuses: every family the owner's session reads.
   const briefs = ['/status of the build: say whether it passes', '/usage', '/compact', '/review the diff before you answer', '/model gpt-6.1-sol', '/effort high', '/fast', '/new', '/clear', '!npm test', '/vim', '/deploy the build'];
   for (const [at, text] of briefs.entries()) {
@@ -128,7 +130,7 @@ test('a dispatched worker’s text is never a command: a leading / or ! goes to 
   }
   const sent = fake.wire.filter(row => ['turn/start', 'turn/steer'].includes(row.method) && row.params.threadId).map(row => row.params.input);
   assert.deepEqual(sent.map(input => input.map(part => [part.type, part.text])), briefs.map(text => [['text', text]]), 'each is one piece of text: no skill of the same name rides along');
-  assert.deepEqual(fake.wire.filter(row => ['thread/compact/start', 'review/start', 'thread/shellCommand', 'model/list', 'account/read', 'skills/list'].includes(row.method)).map(row => row.method), [], 'nothing was run or read in the worker’s name');
+  assert.deepEqual(fake.wire.slice(started).filter(row => ['thread/compact/start', 'review/start', 'thread/shellCommand', 'model/list', 'account/read', 'skills/list'].includes(row.method)).map(row => row.method), [], 'nothing was run or read in the worker’s name');
 });
 
 test('the owner’s own /name still attaches the enabled skill of that name', async t => {

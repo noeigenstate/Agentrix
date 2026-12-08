@@ -9,7 +9,7 @@ const {
   cliHomes, credentialAccess, gitCredentialPaths, gitCredentialHelpers, sandboxProfile, cleanEnvironment, linkCredential,
 } = require('../electron/features/lab/sandbox.cjs');
 const { command, git, gitEnvironment } = require('../electron/features/lab/process.cjs');
-const { dispatch, claudeLoginFailed, CLAUDE_LOGIN_ERROR } = require('../electron/features/lab/dispatch.cjs');
+const { dispatch, claudeLoginFailed, CLAUDE_LOGIN_ERROR, CODEX_UNAVAILABLE } = require('../electron/features/lab/dispatch.cjs');
 
 async function temporary(t) {
   const base = process.platform === 'darwin' ? path.join(os.homedir(), '.ctmp') : os.tmpdir();
@@ -82,23 +82,27 @@ test('owner Git reads leave an existing index.lock untouched and use optional-lo
   assert.equal(await fs.readFile(lock, 'utf8'), 'owned by another agent\n');
 });
 
-test('Codex auth is a shared file link, refresh writes reach the owner file and no credential copy is created', async t => {
+test('the Lab never links or copies the owner\'s Codex login and a Codex approach starts no worker', async t => {
   const root = await temporary(t), source = path.join(root, 'owner-codex'), run = path.join(root, 'run');
   await fs.mkdir(source);
   const auth = path.join(source, 'auth.json');
   await fs.writeFile(auth, '{"fakeAccess":"old","fakeRefresh":"one"}\n');
   await fs.writeFile(path.join(source, 'config.toml'), 'model = "fixture"\n');
-  const env = await cliHomes({ CODEX_HOME: source, CLAUDE_CONFIG_DIR: path.join(root, 'owner-claude') }, run);
-  const local = path.join(env.CODEX_HOME, 'auth.json');
-  const linked = await fs.lstat(local), original = await fs.stat(auth);
-  assert.ok(linked.isSymbolicLink() || (process.platform === 'win32' && linked.nlink >= 2 && linked.ino === original.ino));
-  if (linked.isSymbolicLink()) assert.equal(await fs.realpath(local), auth);
-  await fs.writeFile(local, '{"fakeAccess":"new","fakeRefresh":"two"}\n');
-  assert.equal(await fs.readFile(auth, 'utf8'), '{"fakeAccess":"new","fakeRefresh":"two"}\n');
-  assert.equal((await fs.lstat(local)).isSymbolicLink(), linked.isSymbolicLink());
+  const access = await credentialAccess({ CODEX_HOME: source, CLAUDE_CONFIG_DIR: path.join(root, 'owner-claude') });
+  assert.equal(access.codexSource, source, 'the owner\'s Codex home is named only to keep it closed to a run');
+  assert.equal(JSON.stringify(access).includes('auth.json'), false);
+  const env = await cliHomes({ CODEX_HOME: source, CLAUDE_CONFIG_DIR: path.join(root, 'owner-claude') }, run, true, access);
+  assert.equal(await fs.lstat(path.join(env.CODEX_HOME, 'auth.json')).catch(() => null), null, 'no link, hard link or copy of the login');
+  assert.equal(await fs.readFile(path.join(env.CODEX_HOME, 'config.toml'), 'utf8'), 'model = "fixture"\n');
+  assert.equal((await fs.stat(auth)).nlink, 1);
   assert.equal(await fs.stat(path.join(env.CLAUDE_CONFIG_DIR, '.credentials.json')).catch(() => null), null);
-  const grading = await cliHomes({ CODEX_HOME: source }, path.join(root, 'grading'), false);
-  assert.equal(await fs.lstat(path.join(grading.CODEX_HOME, 'auth.json')).catch(() => null), null);
+  let launched = false;
+  const session = { control: root, workspaceRoot: root, publicHelper: path.join(root, 'must-not-start.cjs'),
+    root: async () => { launched = true; throw new Error('must not launch'); } };
+  await assert.rejects(dispatch({ arm: 'sol', cwd: root, directory: root, task: { text: 'No Codex worker' }, session, usage: {} }),
+    { message: CODEX_UNAVAILABLE });
+  assert.equal(launched, false);
+  assert.equal(await fs.stat(path.join(root, 'worker-brief.md')).catch(() => null), null, 'refused before any brief is written');
 });
 
 test('Claude keeps the owner Keychain service identity while its run directory stays separate', {
@@ -159,7 +163,7 @@ test('Windows Claude authentication shares only the synthetic credential file an
   assert.equal(env.CLAUDE_SECURESTORAGE_CONFIG_DIR, env.CLAUDE_CONFIG_DIR);
 });
 
-test('sandbox blocks Git credential paths and helper execution but permits only shared Codex auth content', {
+test('sandbox blocks Git credential paths, helper execution and the whole owner Codex home', {
   skip: process.platform !== 'darwin' ? 'macOS filesystem isolation is required' : false,
 }, async t => {
   const root = await temporary(t), owner = path.join(root, 'owner'), lab = path.join(root, 'lab');
@@ -195,15 +199,15 @@ test('sandbox blocks Git credential paths and helper execution but permits only 
     "fs.writeFileSync(p.join(process.env.CODEX_HOME,'auth.json'),'{\"fakeRefresh\":\"new\"}\\n');" +
     "let writeDenied=false;try{fs.writeFileSync(p.join(input.source,'other.json'),'changed')}catch{writeDenied=true}" +
     "console.log(JSON.stringify({paths,execDenied:helper.status!==0,remotes,writeDenied," +
-    "otherDenied:denied(p.join(input.source,'other.json'))}));";
+    "otherDenied:denied(p.join(input.source,'other.json')),authDenied:denied(p.join(input.source,'auth.json'))}));";
   const result = await command('/usr/bin/sandbox-exec', [
     '-p', profile, process.execPath, '-e', script, JSON.stringify({ owner, source, helper, secrets }),
   ], { cwd: workspace, env });
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), {
-    paths: secrets.map(() => true), execDenied: true, remotes: '', writeDenied: true, otherDenied: true,
+    paths: secrets.map(() => true), execDenied: true, remotes: '', writeDenied: true, otherDenied: true, authDenied: true,
   });
-  assert.equal(await fs.readFile(auth, 'utf8'), '{"fakeRefresh":"new"}\n');
+  assert.equal(await fs.readFile(auth, 'utf8'), '{"fakeRefresh":"old"}\n', 'the run wrote its own home, never the owner login');
   assert.equal(await fs.readFile(path.join(source, 'other.json'), 'utf8'), 'private history\n');
   assert.ok((await gitCredentialHelpers()).every(file => path.basename(file) === 'git-credential-osxkeychain'));
 });

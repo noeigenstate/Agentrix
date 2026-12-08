@@ -149,6 +149,8 @@ function onMessage(message) {
       if (method === 'session/resume') assert.equal(params.sessionId, sessionId);
       if (scenario === 'auth') return send({ id, error: { code: -32000, message: 'Authentication required' } });
       if (scenario === 'ssh-role') roleServer = params.mcpServers[0];
+      // agy records a new conversation in its profile at once, before any prompt.
+      if (method === 'session/new' && profile) fs.mkdirSync(path.join(profile, 'antigravity-cli', 'brain', sessionId), { recursive: true });
       sendResult(id, { ...(method === 'session/new' && { sessionId }), configOptions: configOptions() });
       break;
     case 'session/load':

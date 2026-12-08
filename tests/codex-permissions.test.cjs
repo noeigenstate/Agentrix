@@ -9,6 +9,7 @@ const ts = require('typescript');
 const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
+const { ISOLATION } = require('../electron/features/agent-projection/codex.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
 const { timeoutScale } = require('../scripts/wait.mjs');
@@ -135,7 +136,7 @@ for (const kind of ['local', 'ssh']) {
         const { session, server } = runtime(t, { kind, spec });
         await session[resume ? 'resume' : 'start']();
         const [request] = server.threadRequests(resume ? 'thread/resume' : 'thread/start');
-        assert.deepEqual(request.params.config, { model_reasoning_effort: 'high', developer_instructions: spec.context });
+        assert.deepEqual(request.params.config, { ...ISOLATION, model_reasoning_effort: 'high', developer_instructions: spec.context });
         assert.deepEqual(policyOf(request.params), expected, `${kind} ${permissions} ${resume ? 'resume' : 'start'}`);
         assert.equal((await session.runOptions({})).permissions, permissions);
         await session.close();
@@ -209,7 +210,7 @@ test('local and SSH dispatch start and resume without a sandbox setup or cwd pro
       const [request] = server.threadRequests(resume ? 'thread/resume' : 'thread/start');
       const expected = readOnly ? ['read-only', 'never'] : ['danger-full-access', 'untrusted'];
       assert.deepEqual(policyOf(request.params), { sandbox: expected[0], approvalPolicy: expected[1], approvalsReviewer: 'user' });
-      assert.deepEqual(request.params.config, {});
+      assert.deepEqual(request.params.config, { ...ISOLATION, developer_instructions: '' });
       assert.equal(server.wire.some(row => ['windowsSandbox/readiness', 'command/exec'].includes(row.method)), false);
       if (kind === 'local') assert.deepEqual(launches[0], ['app-server', '--listen', 'stdio://']);
       await session.close();

@@ -5,6 +5,7 @@ const os = require('node:os');
 const { spawn, execFile } = require('node:child_process');
 const { createHmac, randomBytes, randomUUID } = require('node:crypto');
 const { retainAccount, parseCreditsSnapshot, hasAvailableCredits, RATE_LIMIT_REACHED_TYPES } = require('./usage-observation.cjs');
+const { agentEnvironment } = require('../agent-projection/env.cjs');
 
 // Codex 0.163's generated GetAccountRateLimitsResponse/Params contract. This is an
 // owned stdio clients, never the person's PTY. Polls only read; the separate
@@ -113,7 +114,7 @@ async function consumeCodexResetCredit({ env = process.env, cwd, codexHome, exec
   if (signal?.aborted) return { status: 'ineligible' };
   signal?.addEventListener('abort', abort, { once: true });
   try {
-    child = launch(file, ['app-server', '--listen', 'stdio://'], { cwd, env: { ...env, CODEX_HOME: codexHome }, windowsHide: true,
+    child = launch(file, ['app-server', '--listen', 'stdio://'], { cwd, env: agentEnvironment(env, { CODEX_HOME: codexHome }), windowsHide: true,
       shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     rpc = rpcFactory(child, { timeout, onNotification() {}, onRequest() {}, onDisconnect() {} });
     child.stderr?.on('data', () => {});
@@ -238,7 +239,7 @@ function readCodexAccount({ env = process.env, cwd, codexHome, signal, timeout =
       if (!file) { finish(unavailable('missing')); return; }
       try {
         child = launch(file, ['app-server', '--listen', 'stdio://'], {
-          cwd, env: { ...env, CODEX_HOME: codexHome || env.CODEX_HOME || path.join(os.homedir(), '.codex') },
+          cwd, env: agentEnvironment(env, { CODEX_HOME: codexHome || environmentValue(env, 'CODEX_HOME') || path.join(os.homedir(), '.codex') }),
           windowsHide: true, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
         });
         child.stdout.setEncoding('utf8'); child.stdout.on('data', read);

@@ -7,6 +7,8 @@ const { DISPATCH_TASK_KINDS } = require('../dashboard/records-routing.cjs');
 const { modelKey } = require('../dashboard/cost.cjs');
 
 const CLAUDE_LOGIN_ERROR = '无法登录 Claude';
+// The Lab never shares the owner's Codex login (sandbox.cjs credentialAccess), so a Codex approach starts no worker and costs nothing.
+const CODEX_UNAVAILABLE = '实验室不共享你的 Codex 登录，GPT（Sol）方案暂不可用。';
 
 async function claudeLoginFailed(result, out, providerError) {
   const login = new RegExp([
@@ -77,6 +79,7 @@ function taskBrief(task, arm, helper, runDirectory, control = path.join(runDirec
 
 async function dispatch({ arm, cwd, directory, session, usage, signal, timeoutMs, task, review = false, briefText }) {
   aborted(signal);
+  if (arm === 'sol' && !review) throw new Error(CODEX_UNAVAILABLE);
   const prefix = review ? 'review' : 'worker';
   const control = session
     ? review ? path.join(cwd, '.control') : path.join(session.control, randomUUID()) : directory;
@@ -118,4 +121,4 @@ async function dispatch({ arm, cwd, directory, session, usage, signal, timeoutMs
   }
 }
 
-module.exports = { dispatch, workerArguments, taskBrief, claudeLoginFailed, CLAUDE_LOGIN_ERROR };
+module.exports = { dispatch, workerArguments, taskBrief, claudeLoginFailed, CLAUDE_LOGIN_ERROR, CODEX_UNAVAILABLE };

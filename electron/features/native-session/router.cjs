@@ -585,7 +585,7 @@ function createRouter({
     }
     const seen = new Set(pending.filter(([, memoryOnly]) => !memoryOnly).map(([event]) => event.sequence));
     const archived = (record.runtime.snapshot().events || [])
-      .filter(event => !seen.has(event.sequence) && ['item.upsert', 'context.compacted', 'item.dropped'].includes(event.type));
+      .filter(event => !seen.has(event.sequence) && ['item.upsert', 'context.compacted', 'item.dropped', 'session.notice'].includes(event.type));
     const live = pending.filter(([, memoryOnly]) => !memoryOnly).map(([event]) => event);
     for (const event of [...live, ...archived].sort((a, b) => a.sequence - b.sequence)) forward(record, event, false);
     for (const [event, memoryOnly] of pending) if (memoryOnly) forward(record, event, true);

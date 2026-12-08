@@ -48,7 +48,7 @@ test('owner queries remain alive at idle and reuse the same process on the next 
   assert.equal((await session.send({ clientMessageId: first, text: 'duplicate' })).status, 'consumed');
   assert.equal(fake.inputs.length, 2);
 });
-test('a worker loads normal setting sources while blocking failed policy hooks', async t => {
+test('a worker loads only the repository’s settings and MCP servers, with Claude Code’s own memory off, while blocking failed policy hooks', async t => {
   const { runtime, spec, fake } = setup(t, { auto: false });
   const session = runtime.create({ ...spec, owner: 'dispatch', readOnly: false, allow: ['**'] }, () => {}); t.after(() => session.close());
   await session.start();
@@ -56,7 +56,9 @@ test('a worker loads normal setting sources while blocking failed policy hooks',
   await until(() => fake.inputs.length === 1);
   assert.deepEqual(fake.inputs[0].message.content, [{ type: 'text', text: 'worker' },
     { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } }]);
-  assert.deepEqual(fake.calls[0].options.settingSources, ['user', 'project', 'local']);
+  assert.deepEqual(fake.calls[0].options.settingSources, ['project']); assert.equal(fake.calls[0].options.strictMcpConfig, true);
+  const { autoMemoryEnabled, autoDreamEnabled } = JSON.parse(fs.readFileSync(fake.calls[0].options.settings, 'utf8'));
+  assert.deepEqual([autoMemoryEnabled, autoDreamEnabled], [false, false]);
   assert.equal(fake.calls[0].options.hooks.PreToolUse[0].onFailure, 'block');
   assert.ok(fake.calls[0].options.disallowedTools.includes('EnterPlanMode'));
   assert.equal((await fake.calls[0].options.canUseTool('Bash', { command: 'node --version' }, {})).behavior, 'allow');
@@ -154,15 +156,12 @@ test('GUI SDK authentication is marked for descendant helpers without scrubbing 
   const { session, fake, spec } = setup(t);
   await session.start(); await session.send({ clientMessageId: randomUUID(), text: 'owner task' });
   const env = fake.calls[0].options.env;
-  assert.equal(env.AGENTRIX_SDK_PARENT, '1');
   assert.equal(env.ANTHROPIC_API_KEY, key);
   assert.equal(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, '0');
   const helper = workerEnvironment(env);
   assert.equal(helper.ANTHROPIC_API_KEY, undefined);
-  assert.equal(helper.AGENTRIX_SDK_PARENT, undefined);
   assert.equal(helper.PATH, spec.env.PATH);
   assert.equal(env.ANTHROPIC_API_KEY, key);
-  assert.equal(spec.env.AGENTRIX_SDK_PARENT, undefined);
 });
 
 test('GUI API environments keep the dispatch bootstrap while worker API environments strip it', () => {

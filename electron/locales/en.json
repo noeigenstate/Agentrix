@@ -3185,5 +3185,20 @@
   "终端打开项目": "Open from a terminal",
   "在终端输入 agentrix，会把当前目录作为项目在 Agentrix 中打开；也可以写 agentrix 加文件夹路径。": "Typing agentrix in a terminal opens the current folder as a project in Agentrix; agentrix followed by a folder path opens that one.",
   "角色统一运行": "Roles run in the app",
-  "Claude 角色和整理记忆都通过 Agentrix 运行，不再另外启动命令行；远程（SSH）项目暂时不能派 Claude 角色。": "Claude roles and memory tidying run through Agentrix instead of a separate command line; Claude roles are not available in remote (SSH) projects for now."
+  "Claude 角色和整理记忆都通过 Agentrix 运行，不再另外启动命令行；远程（SSH）项目暂时不能派 Claude 角色。": "Claude roles and memory tidying run through Agentrix instead of a separate command line; Claude roles are not available in remote (SSH) projects for now.",
+  "原 Antigravity 对话不在本项目的资料目录中，无法接回，已开始新对话。": "The previous Antigravity conversation is not in this project's profile and cannot be resumed; a new conversation was started.",
+  "本机 Codex 有全局规则文件 {path}，它会作用于每个项目，Agentrix 无法为本会话关闭它。": "This computer's Codex has a global rules file, {path}. It applies to every project, and Agentrix can't turn it off for this session.",
+  "实验室不共享你的 Codex 登录，GPT（Sol）方案暂不可用。": "The Lab doesn't share your Codex sign-in, so the GPT (Sol) approach is unavailable for now.",
+  "项目不串台": "Projects stay apart",
+  "Agentrix 启动的 Claude、Codex 和 Antigravity 不再带入电脑上全局的记忆、插件、钩子、技能和 MCP 服务，各项目只用自己的设置。": "Claude, Codex and Antigravity started by Agentrix no longer bring in this computer's global memories, plugins, hooks, skills and MCP servers; each project uses its own settings.",
+  "不读环境密钥": "No keys from the environment",
+  "环境变量里的各家 API 密钥和令牌不再生效，登录只用各命令行自己保存的登录，或你在 Agentrix 里保存的密钥。": "API keys and tokens in environment variables no longer take effect: each CLI signs in with its own stored sign-in, or with the key you saved in Agentrix.",
+  "按项目分开": "Antigravity per project",
+  "Antigravity 每个项目用自己的资料目录，互不带内容；原来的 Antigravity 对话接不回，会开始新对话并提示你。": "Antigravity keeps a separate profile for each project, so nothing carries over between projects; an earlier Antigravity conversation can't be resumed, and a new one starts with a notice.",
+  "全局规则提醒": "Global rules notice",
+  "电脑上有 Codex 的全局规则文件时，Codex 对话里会提示它的位置，因为这个文件会作用于每个项目且无法关闭。": "When this computer has a global Codex rules file, the Codex conversation shows where it is, because that file applies to every project and can't be turned off.",
+  "成员名单更准": "Truer member list",
+  "没开指挥模式时，总指挥自己开的子任务只显示在它的对话里，不再出现在成员名单中。": "With conductor mode off, sub-tasks the lead starts on its own show only in its conversation, no longer in the member list.",
+  "实验室暂缺 GPT": "Lab without GPT for now",
+  "实验室不再共用你的 Codex 登录，GPT（Sol）方案暂时不可用。": "The Lab no longer shares your Codex sign-in, so the GPT (Sol) approach is unavailable for now."
 }

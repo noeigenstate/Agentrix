@@ -42,8 +42,8 @@ Reader and source-test counts are covered by `tests/self-format-guard.test.cjs`.
 - `src/features/agents/AgentBrandIcon.ts` and `src/features/agents/Metric.tsx` (shared brand and count components)
 - `src/features/agents/routing-seats.ts` (Agent tab role groups and labels)
 - `src/shared/**`
-- `electron/agent-actions.cjs`
-- `electron/prompt-queue.cjs`
+- `electron/agent-actions.cjs` and `electron/prompt-queue.cjs`
+- `electron/features/agent-projection/env.cjs` (agentEnvironment: Codex account reads run as sessions do, without host routing variables)
 - `electron/*session*.cjs` (the session helpers and claude-sessions)
 - `electron/oversized-record.cjs`
 - `electron/co*` (CompletionWork's public timeout, and the conversation record parser and grouping rule)

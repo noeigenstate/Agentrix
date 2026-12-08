@@ -74,16 +74,19 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
   };
   return {
     cwd: spec.cwd, model: spec.model || undefined, effort: spec.effort || 'high', pathToClaudeCodeExecutable: executable,
-    // A saved key pins the route so only that key is billed; a plan sign-in keeps Claude Code's own settings.
-    settings: privateSettings({ fastMode: spec.fast === true, ...(key && routeSettings(spec)) }, abort.signal),
+    // A saved key pins the route so only that key is billed. Claude Code's own memory stays off: the project's knowledge
+    // lives in its Agentrix memory, so nothing one project learns reaches another.
+    settings: privateSettings({ fastMode: spec.fast === true, autoMemoryEnabled: false, autoDreamEnabled: false, ...(key && routeSettings(spec)) }, abort.signal),
     env: apiEnvironment(spec.env || process.env, key, spec.owner || 'gui'),
     // The owner's choice: SDK sessions do not ask about each tool. A worker's limits are its PreToolUse policy, which still denies under
     // this mode, and questions still reach canUseTool: both proved against the real CLI in tests/claude-sdk-real-cli.test.cjs.
     abortController: abort, permissionMode: readOnly ? READ_ONLY_MODE : 'bypassPermissions',
     ...(!readOnly && { allowDangerouslySkipPermissions: true }), includePartialMessages: true,
-    settingSources: ['user', 'project', 'local'],
+    // Only the repository's own settings and CLAUDE.md: the owner's global settings, hooks, plugins, skills and MCP servers
+    // and their personal per-folder settings stay out, so the same project and input start every session alike.
+    settingSources: ['project'], strictMcpConfig: true,
     ...(worker && { tools: workerTools(readOnly), disallowedTools: workerDenied.filter(tool => !resultServer || tool !== 'mcp__*') }),
-    ...(resultServer && { strictMcpConfig: true, allowedTools: roleMcpNames(resultServer) }),
+    ...(resultServer && { allowedTools: roleMcpNames(resultServer) }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: [spec.owner === 'gui' ? NATIVE_CONTEXT : IDENTITY_CONTEXT,
       spec.owner === 'gui' && !Object.entries(spec.env || process.env).some(([name, value]) => name.toUpperCase() === 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' && value === '1')
         ? 'The fork subagent runs in the background, so you can keep chatting with the user while it works.' : null,

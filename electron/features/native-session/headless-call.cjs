@@ -126,12 +126,10 @@ function normalizeUsage(raw, durationMs) {
   };
 }
 
-function resolveAgyDir({ agyBackgroundDir, dataDir, env, projectId, cwd }) {
+// Without a configured folder the agy runtime runs the call in the project's own generated profile.
+function resolveAgyDir({ agyBackgroundDir, projectId, cwd }) {
   const configured = typeof agyBackgroundDir === 'function' ? agyBackgroundDir({ projectId, cwd }) : agyBackgroundDir;
-  if (typeof configured === 'string' && configured.trim()) return path.resolve(configured.trim());
-  const root = dataDir || env?.AGENTRIX_DATA_DIR;
-  if (typeof root === 'string' && root.trim()) return path.resolve(root.trim(), 'agy', 'memory-service');
-  return null;
+  return typeof configured === 'string' && configured.trim() ? path.resolve(configured.trim()) : null;
 }
 
 const SPEC_BY_TRANSPORT = Object.freeze({
@@ -146,13 +144,12 @@ const SPEC_BY_TRANSPORT = Object.freeze({
     allowAutoReset: false,
     mcpServers: [],
   }),
-  'agy-acp': ({ base, deps, env, projectId, cwd }) => {
-    const geminiDir = resolveAgyDir({ agyBackgroundDir: deps.agyBackgroundDir, dataDir: deps.dataDir, env, projectId, cwd });
-    if (!geminiDir) throw Object.assign(new Error('agy_background_dir_required'), { code: 'agy_background_dir_required' });
+  'agy-acp': ({ base, deps, projectId, cwd }) => {
+    const geminiDir = resolveAgyDir({ agyBackgroundDir: deps.agyBackgroundDir, projectId, cwd });
     return {
       ...base,
       fast: false,
-      geminiDir,
+      ...(geminiDir && { geminiDir }),
       mcpServers: [],
       allowModelFallback: false,
       decidePermission: () => 'service_read_only_denied',

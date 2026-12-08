@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createMemorySeat } = require('../electron/app/memory-seat.cjs');
+const { agyProfileDir } = require('../electron/features/agy-acp/profile.cjs');
 
 const MINUTE = 60_000;
 
@@ -36,6 +37,7 @@ rl.on('line', line => {
       sandbox: threadParams.sandbox,
       approvalPolicy: threadParams.approvalPolicy,
       mcpServers: threadParams.config?.mcp_servers,
+      hooks: threadParams.config?.['features.hooks'],
       dev: threadParams.config?.developer_instructions,
       speed: [threadParams.serviceTier, turnTier],
       approvalReply,
@@ -64,7 +66,7 @@ rl.on('line', line => {
       return;
     }
     send({ id: 99, method: 'item/commandExecution/requestApproval', params: { threadId: 'th-1', turnId: 't1', command: 'rm -rf /' } });
-  }
+  } else if (msg.id !== undefined) send({ id: msg.id, result: {} });
 });
 `;
 
@@ -151,7 +153,8 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
   assert.equal(codexEcho.ephemeral, true);
   assert.equal(codexEcho.sandbox, 'read-only');
   assert.equal(codexEcho.approvalPolicy, 'never');
-  assert.deepEqual(codexEcho.mcpServers, {});
+  assert.equal(codexEcho.mcpServers, undefined, 'no MCP server, and no host server to turn off');
+  assert.equal(codexEcho.hooks, false, 'host hooks stay out (agent-projection)');
   assert.equal(codexEcho.dev, 'Only JSON');
   assert.deepEqual(codexEcho.approvalReply, { decision: 'decline' });
   codexMode = 'fast_only';
@@ -205,7 +208,7 @@ test('wired memory seat follows seat order across real Codex, agy, Claude API an
   assert.equal(agyRes.receipt.fallbackIndex, 1);
   assert.equal(agyRes.receipt.attempts[0].reason, 'model_unavailable');
   assert.equal(agyRes.receipt.actual.observedModel, 'gemini-4-neon');
-  assert.equal(agySeen[0].geminiDir, path.resolve(dataDir, 'agy', 'memory-service'));
+  assert.equal(agySeen[0].geminiDir, agyProfileDir({ dataDir, projectId: 'p1' }));
   assert.notEqual(agySeen[0].geminiDir, path.join(os.homedir(), '.gemini'));
   assert.deepEqual(agySeen[0].mcpServers, []);
   assert.equal(agySeen[0].allowModelFallback, false);

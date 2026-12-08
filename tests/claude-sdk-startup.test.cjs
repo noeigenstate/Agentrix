@@ -92,7 +92,7 @@ test('new sessions with no config override keep default configuration on resume 
   for (const call of f.fake.calls) {
     assert.equal(Object.hasOwn(call.options, 'CLAUDE_CONFIG_DIR'), false);
     assert.equal(Object.hasOwn(call.options.env, 'CLAUDE_CONFIG_DIR'), false);
-    assert.deepEqual(call.options.settingSources, ['user', 'project', 'local']);
+    assert.deepEqual(call.options.settingSources, ['project']);
   }
   assert.equal(f.fake.calls[1].options.resume, f.fake.sessionId);
   await until(() => next.usage.summary().monthUsdMicros === 200000); await next.close();

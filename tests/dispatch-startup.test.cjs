@@ -125,7 +125,7 @@ for (const scenario of ['native', 'no_environment', 'missing_address', 'invalid_
     const code = await run(['codex', '--role', 'review', '--title', 'Synthetic startup', '--model', 'synthetic-model', '--effort', 'high',
       '--fast', '--read-only', '--cwd', root, '--brief', brief, '--out', out], {
       env: { PATH: '', HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'), CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
-        AGENTRIX_SDK_PARENT: '1', ANTHROPIC_API_KEY: 'synthetic-injected',
+        ANTHROPIC_API_KEY: 'synthetic-injected',
         ...(scenario === 'no_environment' ? {} : { AGENTRIX_BOOTSTRAP: config }),
         SYNTHETIC_CODEX_MODE: 'missing-steer', DISPATCH_FIXTURE: fixture, DISPATCH_CAPTURE: path.join(root, 'capture.json') },
       stdout: { write: value => { stdout += value; } },

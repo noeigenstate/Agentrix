@@ -518,9 +518,9 @@ test('with no saved key a session runs on Claude Code’s own sign-in and record
   await settled(() => f.events.some(event => event.type === 'turn.completed'));
   const { env, settings } = f.fake.calls[0].options;
   assert.equal(Object.hasOwn(env, 'ANTHROPIC_API_KEY'), false);
-  assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, 'synthetic-plan-token', 'the CLI keeps its own sign-in');
-  assert.equal(env.ANTHROPIC_BASE_URL, 'https://gateway.invalid', 'and its own routing');
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(settings, 'utf8'))), ['fastMode'], 'no route is pinned');
+  assert.equal(Object.hasOwn(env, 'CLAUDE_CODE_OAUTH_TOKEN'), false, 'a host token never chooses the sign-in: the CLI runs on its stored one');
+  assert.equal(env.ANTHROPIC_BASE_URL, 'https://gateway.invalid', 'while the host route stays');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(settings, 'utf8'))), ['fastMode', 'autoMemoryEnabled', 'autoDreamEnabled'], 'no route is pinned');
   assert.equal(f.session.connection().kind, 'subscription');
   assert.equal(f.events.some(event => event.type === 'error'), false);
   assert.deepEqual(f.costs, [], 'a plan turn is no API spend');

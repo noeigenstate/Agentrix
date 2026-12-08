@@ -57,8 +57,6 @@ function registerClaudeWorker({ control, claude, context = () => '', env = () =>
     await claude.refreshAvailability?.();
     const apiState = claude.apiState(run.projectId, null, 'dispatch');
     if (apiState.status !== 'ready') throw new Error(apiState.reason || 'Claude 当前不可用。');
-    // Descendant helpers may remove only authentication supplied by this SDK parent.
-    runtimeEnv.AGENTRIX_SDK_PARENT = '1';
     // How this role is billed: the saved API key when there is one, else Claude Code's own sign-in.
     const selected = claude.credentials?.status?.().saved ? 'api' : 'subscription';
     createEventStream(spec, event => stream.emit(event)).publish('path.changed', { previous: null, selected, reason: null });
@@ -66,7 +64,7 @@ function registerClaudeWorker({ control, claude, context = () => '', env = () =>
   });
 }
 
-function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, geminiDir, env = () => process.env, roleResultServer, readRoleResult }) {
+function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, geminiDirOf = () => undefined, env = () => process.env, roleResultServer, readRoleResult }) {
   return control.onRequest(ACP_WORKER, (run, payload, stream) => {
     const adapter = adapterOf(run.agent);
     if (adapter?.worker?.brokerMethod !== ACP_WORKER || run.local !== true) {
@@ -81,7 +79,7 @@ function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, gemi
     const roleServer = payload.roleResultFolder && roleResultServer?.(run.runId, payload.roleResultFolder);
     const spec = { ...scope, agent: adapter.manifest.id, owner: 'dispatch', kind: 'local', runtimeSessionId: randomUUID(),
       terminalId: run.runId, projectId: run.projectId, runId: run.runId, worktree: run.worktree || run.cwd,
-      model: payload.model, effort: payload.effort, providerSessionId: payload.resume || null, geminiDir,
+      model: payload.model, effort: payload.effort, providerSessionId: payload.resume || null, geminiDir: geminiDirOf(run),
       env: workerEnvironment(env(run)), decidePermission: () => null,
       ...adapter.notes.startup(context).config, ...(roleServer && adapter.roleTools.config(roleServer)) };
     const events = createEventStream(spec, event => stream.emit(event));

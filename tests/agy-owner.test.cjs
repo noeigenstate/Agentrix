@@ -11,7 +11,7 @@ const { createRouter } = require('../electron/features/native-session/router.cjs
 const { createNativeUsage } = require('../electron/features/native-session/agent-usage.cjs');
 const { WorkspaceStore, cleanSettings } = require('../electron/state.cjs');
 const { registerWorkspaceIpc } = require('../electron/features/workspace/ipc.cjs');
-const { temporary, recordEvents, fakeProcess } = require('./helpers/agy-runtime.cjs');
+const { temporary, recordEvents, recordSession, fakeProcess } = require('./helpers/agy-runtime.cjs');
 
 const agy = 'agy', neon = 'gemini-4-neon', flash = 'gemini-3.8-flash';
 const modelIds = [neon, 'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', flash,
@@ -63,6 +63,7 @@ test('agy owner history filters every page by cwd and replays messages without s
   assert.equal(historyDirectory('C:/Project', 'win32'), 'C:/Project');
   assert.equal(historyDirectory('relative', 'win32'), null);
   assert.deepEqual(await factory.history(spec), [{ id: sessionId, title: 'Previous session', at: Date.parse('2026-11-26T16:36:09Z') }]);
+  await recordSession(spec.geminiDir, sessionId);
   const runtime = factory.create({ ...spec, providerSessionId: sessionId, _meta: { antigravity: { systemPrompt: { append: 'Original note' } } } }, events.emit);
   try {
     await runtime.resume();
@@ -281,6 +282,7 @@ test('agy owner resume recovers transcript timestamps and leaks no replay events
   } finally { await router.close(); }
 
   const noTranscript = await fixture(t, { now: () => 50000 });
+  await recordSession(noTranscript.spec.geminiDir, sessionId);
   const fallbackRuntime = noTranscript.factory.create({ ...noTranscript.spec, providerSessionId: sessionId }, noTranscript.events.emit);
   try {
     await fallbackRuntime.resume();

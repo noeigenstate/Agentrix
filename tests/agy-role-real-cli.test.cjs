@@ -34,7 +34,7 @@ async function fixture(t, install, { readOnly, prompt, captureTree, extensions }
     calls?.reset();
   });
   const root = await temporary(t);
-  const cwd = path.join(root, 'project'), dataDir = path.join(root, 'data'), geminiDir = path.join(dataDir, 'agy', 'role');
+  const cwd = path.join(root, 'project'), dataDir = path.join(root, 'data'), geminiDir = path.join(dataDir, 'agy', 'projects', 'project');
   const brief = path.join(root, 'brief.md'), out = path.join(root, 'answer.md'), bootstrap = path.join(root, 'bootstrap.json');
   const owner = { terminalId: 'terminal', sessionKey: randomUUID(), controlCapability: randomUUID(), agent: 'claude', nativeStructured: true, bootstrapFile: bootstrap };
   const project = { path: cwd, kind: 'local' };
@@ -56,7 +56,7 @@ async function fixture(t, install, { readOnly, prompt, captureTree, extensions }
   const create = await agy.native.load(), factory = create({ dataDir, resolveExecutable: () => install.file });
   const events = recordEvents(), dispatch = recordEvents();
   const pids = Promise.withResolvers();
-  registerAgyWorker({ control, adapterOf, adapterOfModel, geminiDir, env: () => ({ ...process.env, AGENTRIX_DATA_DIR: dataDir }),
+  registerAgyWorker({ control, adapterOf, adapterOfModel, geminiDirOf: () => geminiDir, env: () => ({ ...process.env, AGENTRIX_DATA_DIR: dataDir }),
     roleResultServer: (id, folder) => roleResultServer(DISPATCH, id, folder),
     readRoleResult: readRoleResultFile,
     runtimeOf: () => ({ create(spec, emit) {

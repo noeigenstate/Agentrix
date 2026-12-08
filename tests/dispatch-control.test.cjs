@@ -294,7 +294,7 @@ for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${actio
   const result = run(['codex', '--role', 'exec', '--title', 'Synthetic native', '--model', 'synthetic-model', '--effort', 'high', '--fast',
     '--cwd', repo, '--brief', brief, '--out', out, '--allow', 'src/**'], {
     env: { PATH: action === 'npm' ? bin : '', CODEX_HOME: path.join(root, 'home'), CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
-      AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_SDK_PARENT: '1', ANTHROPIC_API_KEY: 'synthetic-injected',
+      AGENTRIX_BOOTSTRAP: bootstrap, ANTHROPIC_API_KEY: 'synthetic-injected',
       SYNTHETIC_CODEX_MODE: action === 'npm' ? 'normal' : 'worker',
       ...(action === 'npm' ? { AGENTRIX_FAKE_NODE: process.execPath, AGENTRIX_GUI_CODEX_RPC: path.join(__dirname, 'fixtures/codex-app-server.cjs') } : {}) },
     stdout: { write: text => { stdout += text; } },

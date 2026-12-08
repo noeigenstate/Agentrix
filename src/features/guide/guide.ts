@@ -3,6 +3,12 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "项目不串台", text: "Agentrix 启动的 Claude、Codex 和 Antigravity 不再带入电脑上全局的记忆、插件、钩子、技能和 MCP 服务，各项目只用自己的设置。", highlight: true },
+  { title: "不读环境密钥", text: "环境变量里的各家 API 密钥和令牌不再生效，登录只用各命令行自己保存的登录，或你在 Agentrix 里保存的密钥。", highlight: true },
+  { title: "按项目分开", text: "Antigravity 每个项目用自己的资料目录，互不带内容；原来的 Antigravity 对话接不回，会开始新对话并提示你。", highlight: true },
+  { title: "全局规则提醒", text: "电脑上有 Codex 的全局规则文件时，Codex 对话里会提示它的位置，因为这个文件会作用于每个项目且无法关闭。", highlight: true },
+  { title: "成员名单更准", text: "没开指挥模式时，总指挥自己开的子任务只显示在它的对话里，不再出现在成员名单中。", highlight: true },
+  { title: "实验室暂缺 GPT", text: "实验室不再共用你的 Codex 登录，GPT（Sol）方案暂时不可用。", highlight: true },
   { title: "套餐直接用", text: "没有保存 API key 时，Claude 在 Agentrix 应用界面里直接用 Claude Code 自己的登录（Pro/Max 套餐）运行。", highlight: true },
   { title: "不再转终端", text: "Claude 只在 Agentrix 应用界面里运行，额度用完或出错时不再转到终端，而是直接说明原因。", highlight: true },
   { title: "终端原样", text: "在你自己的终端里输入 claude、codex 或 agy，会原样运行对应的命令行，不再被转进 Agentrix 应用界面。", highlight: true },

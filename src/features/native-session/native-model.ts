@@ -7,7 +7,8 @@
 //   session.state  state, reason     input.receipt  clientMessageId, status     path.changed  previous, selected, reason
 //   turn.completed  status, error, terminalReason, message, durationMs, costUsdMicros, costEstimated, tokens (how the provider says the turn ended)
 //   error  code, message, willRetry     switch.updated  a SwitchState (the whole payload)     limits.updated  providerStatus, notice { code, message, resetsAtMs }
-//   context.compacting  active     context.compacted  trigger, preTokens, postTokens     item.dropped  bytes  (the last two become a line of the conversation: native-notices.ts)
+//   context.compacting  active     context.compacted  trigger, preTokens, postTokens     item.dropped  bytes     session.notice  code, path
+//                    (the last three become a line of the conversation: native-notices.ts)
 //   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under), reason ('fast_unsupported':
 //                    a faster tier was asked for (declared.fast) and Codex runs a slower one (effective.fast: fast, or normal); 'model_fallback': a resumed conversation's saved model or thinking level is
 //                    gone and it keeps its own, told by main's sentence in notice)
@@ -182,6 +183,7 @@ function handle(draft: NativeModel, event: AgentEvent) {
       note(draft, event, 'context-compacted', { trigger: text(payload.trigger), preTokens: count(payload.preTokens), postTokens: count(payload.postTokens) });
       break;
     case 'item.dropped': note(draft, event, 'item-dropped', { bytes: count(payload.bytes) }); break;
+    case 'session.notice': if (payload.code === 'host_rules') note(draft, event, 'host-rules', { path: text(payload.path) }); break;
     case 'error': draft.error = { code: text(payload.code), message: text(payload.message) ?? '', willRetry: payload.willRetry === true }; break;
   }
 }

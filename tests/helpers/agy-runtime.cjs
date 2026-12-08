@@ -50,6 +50,11 @@ function session(dataDir, spec = {}, options = {}) {
   return { factory, runtime, events };
 }
 
+// The conversation folder agy keeps in the profile that made a conversation.
+function recordSession(profile, sessionId) {
+  return fs.promises.mkdir(path.join(profile, 'antigravity-cli', 'brain', sessionId), { recursive: true });
+}
+
 function fakeProcess(trace, scenario) {
   const server = path.resolve(__dirname, '../fixtures/agy-acp/server.cjs');
   return (file, args, options) => spawn(process.execPath, [server, trace, scenario, ...args], options);
@@ -86,4 +91,4 @@ async function projectExtensions(cwd, evidence = cwd) {
   return { hook, mcp };
 }
 
-module.exports = { temporary, recordEvents, session, fakeProcess, projectExtensions, processTree };
+module.exports = { temporary, recordEvents, session, recordSession, fakeProcess, projectExtensions, processTree };

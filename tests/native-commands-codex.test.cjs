@@ -22,14 +22,15 @@ test('Codex lists only enabled bound skills, caches reads, invalidates changes a
   assert.deepEqual((await runtime.commands()).filter(row => row.source === 'builtin').map(row => row.name), ['/new', '/clear', '/compact', '/review', '/status', '/usage', '/permissions']);
   await runtime.commands();
   const requests = () => fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.equal(requests().filter(row => row.method === 'skills/list').length, 1);
+  // The catalog reads once (its reads name forceReload); the start's read of the host's skills is apart (agent-projection).
+  assert.equal(requests().filter(row => row.method === 'skills/list' && row.params.forceReload !== undefined).length, 1);
   await runtime.send({ clientMessageId: 'command', text: '/offline ARG' });
   const input = requests().findLast(row => row.method === 'turn/start').params.input;
   assert.deepEqual(input.find(row => row.type === 'skill'), { type: 'skill', name: 'offline', path: skill });
   assert.equal(input[0].text, '/offline ARG');
   await lifetime.wait(completed.promise, 'turn completion after skills/changed');
   assert.equal((await runtime.commands()).find(row => row.source === 'skill').name, '/replacement');
-  assert.equal(requests().filter(row => row.method === 'skills/list').length, 2);
+  assert.equal(requests().filter(row => row.method === 'skills/list' && row.params.forceReload !== undefined).length, 2);
   assert.ok(!JSON.stringify(await runtime.commands()).includes(root), 'renderer gets names, never an executable skill path');
 });
 

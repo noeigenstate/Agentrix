@@ -66,7 +66,7 @@ function socketPathAliases(file) {
 
 function sandboxProfile({
   labRoot, readRoots, writeRoots, protectedPaths, credentialPaths = [], deniedExecutables = [],
-  codexSource, sharedAuth, network = true, ipcPaths = [], deniedSockets = daemonSocketPaths(),
+  codexSource, network = true, ipcPaths = [], deniedSockets = daemonSocketPaths(),
 }) {
   const blocked = protectedPaths.map(subpath).join(' ');
   const credentialBlocks = credentialPaths.map(subpath).join(' ');
@@ -85,10 +85,8 @@ function sandboxProfile({
   }
   const writes = [...writeRoots, '/dev/null'];
   const writeFilter = '(require-all ' + subpath('/') + ' ' +
-    writes.map(file => '(require-not ' + subpath(file) + ')').join(' ') +
-    (sharedAuth ? ' (require-not (literal ' + JSON.stringify(sharedAuth) + '))' : '') + ')';
-  const codexRead = codexSource && '(require-all ' + subpath(codexSource) +
-    (sharedAuth ? ' (require-not (literal ' + JSON.stringify(sharedAuth) + '))' : '') + ')';
+    writes.map(file => '(require-not ' + subpath(file) + ')').join(' ') + ')';
+  const codexRead = codexSource && subpath(codexSource);
   return [
     '(version 1)', '(allow default)',
     '(deny process-info* (target others))',
@@ -150,21 +148,18 @@ async function physicalPath(file) {
   }
 }
 
+// The owner's Codex home stays closed to a run and its login is never shared: Codex refuses a linked auth.json when it refreshes
+// a token and locks refresh per home, so a Lab refresh would fail and could disturb the owner's own login. The Lab runs no Codex.
 async function credentialAccess(environment = process.env, credentials = true) {
   const codexSource = await physicalPath(environment.CODEX_HOME || path.join(os.homedir(), '.codex'));
-  const candidate = path.join(codexSource, 'auth.json');
-  const sharedAuth = credentials && await fs.stat(candidate).then(stat => stat.isFile(), error => {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }) ? await fs.realpath(candidate) : null;
-  if (process.platform !== 'win32') return { codexSource, sharedAuth };
+  if (process.platform !== 'win32') return { codexSource };
   const claudeSource = await physicalPath(environment.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
   const claudeFile = path.join(claudeSource, '.credentials.json');
   const claudeAuth = credentials && await fs.stat(claudeFile).then(stat => stat.isFile(), error => {
     if (error.code === 'ENOENT') return false;
     throw error;
   }) ? await fs.realpath(claudeFile) : null;
-  return { codexSource, sharedAuth, claudeSource, claudeAuth };
+  return { codexSource, claudeSource, claudeAuth };
 }
 
 async function gitCredentialHelpers() {
@@ -199,9 +194,6 @@ async function cliHomes(environment = process.env, directory, credentials = true
         if (error.code !== 'ENOENT') throw error;
       });
     }
-  }
-  if (credentials && access.sharedAuth) {
-    await linkCredential(access.sharedAuth, path.join(codex, 'auth.json'));
   }
   if (credentials && access.claudeAuth) await linkCredential(access.claudeAuth, path.join(claude, '.credentials.json'));
   const secure = environment?.CLAUDE_SECURESTORAGE_CONFIG_DIR ??

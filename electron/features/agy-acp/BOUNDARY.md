@@ -14,6 +14,7 @@ Runs local Antigravity owner and role sessions through ACP, the Agent Client Pro
 - `modelProbe` (`electron/features/agy-acp/adapter.cjs`) — reads selectable models and thinking levels through the host's catalog refresh.
 - `readAgyAccount` (`electron/features/agy-acp/usage.cjs`) — runs the CLI's structured `/usage` command and sanitizes the quota windows.
 - `agyAccountLimits` (`electron/features/agy-acp/usage.cjs`) — converts the reading to the existing usage payload.
+- `agyProfileDir` (`electron/features/agy-acp/profile.cjs`) — the one rule naming the generated agy profile of a project, or the neutral one.
 
 ## May import
 - `electron/shared/stdio-rpc.cjs`
@@ -25,17 +26,19 @@ Runs local Antigravity owner and role sessions through ACP, the Agent Client Pro
 - `electron/features/codex-app-server/index.cjs`
 - `electron/command-phrase.cjs`
 - `electron/session-files.cjs` (shared path identity for filtering history)
+- `electron/features/agent-projection/env.cjs` (agentEnvironment: cliEnvironment runs agy without host login and billing variables)
 
 ## Invariants
 - Startup and live routing select the model before its thinking level and keep provider approval mode at default. A running turn finishes before the new lead settings apply, and the next queued turn waits for the change — test: `tests/agy-acp-runtime.test.cjs` › "starts and resumes with isolated ACP configuration"; test: `tests/agy-owner.test.cjs` › "agy applies the changed lead model and effort before a queued turn starts"
-- Tool approval uses structured inputs and preserves the request ID. On interruption every outstanding approval receives a cancelled outcome while the peer is connected, so the peer can end the turn — test: `tests/agy-acp-runtime.test.cjs` › "answers exact string IDs using structured tool intents"; test: `tests/agy-acp-runtime.test.cjs` › "interrupts a waiting turn and sends the next prompt on the same session"
+- Tool approval uses structured inputs and preserves the request ID. On interruption every outstanding approval receives a cancelled outcome while the peer is connected, so the peer can end the turn. Owner approvals use the configured full or ask behavior and interruption expires outstanding approval tickets — test: `tests/agy-acp-runtime.test.cjs` › "answers exact string IDs using structured tool intents"; test: `tests/agy-acp-runtime.test.cjs` › "interrupts a waiting turn and sends the next prompt on the same session"; test: `tests/agy-owner.test.cjs` › "agy full answers automatically and ask waits for the owner through allow, deny and interrupt"
+- Every local agy process runs with `--gemini-dir` set to a profile Agentrix generates, never the owner's `~/.gemini`: one per Agentrix project, shared by its lead, roles and memory seat, and a neutral one for calls without a project. A resume opens only a conversation its profile holds; an older conversation starts over with the startup context, and a role is told — test: `tests/agy-profile-isolation.test.cjs` › "lead, roles and memory seat of one project share its generated profile"; test: `tests/agy-profile-isolation.test.cjs` › "calls without a project use the neutral profile"; test: `tests/agy-profile-isolation.test.cjs` › "a resume opens the conversation in the profile that made it"; test: `tests/agy-profile-isolation.test.cjs` › "a conversation saved before profiles were per project starts over"
 - A lost process leaves a written turn unknown and clears pending requests — a replacement process cannot execute the same input twice — test: `tests/agy-acp-runtime.test.cjs` › "process exit leaves sent input unknown and rejects unsent queued input"
 - Selectable models come from a prompt-free ACP probe that filters orchestration modes. Existing saved choices stay usable. Actual model evidence comes from the session transcript — test: `tests/agy-acp-runtime.test.cjs` › "probes model choices without a prompt and verifies models from transcripts"; test: `tests/agy-owner.test.cjs` › "an existing agy lead choice remains effective without appearing in the model dropdown"
 - The local broker and the carried SSH helper both apply role scope. SSH uses Agentrix's private remote profile — test: `tests/agy-role-real-cli.test.cjs` › "real agy role uses the dispatch broker and enforces its file scope"; test: `tests/ssh-agy-role.test.cjs` › "the carried SSH helper runs agy without a broker and enforces role scope in a private profile"
 - Owner history is filtered by working directory on every page. Replay uses `session/load`, emits replay items and does not repeat the persisted system prompt — test: `tests/agy-owner.test.cjs` › "agy owner history filters every page by cwd and replays messages without starting a turn"
-- Owner approvals use the configured full or ask behavior and interruption expires outstanding approval tickets — test: `tests/agy-owner.test.cjs` › "agy full answers automatically and ask waits for the owner through allow, deny and interrupt"
 - Account reads accept only zero-turn `/usage` replies and retain numeric windows under safe group names — test: `tests/agy-usage.test.cjs` › "agy reads its own four quota windows without emitting account data"
 
 ## Not ours
 - Role dispatch and access policy — native-session and cli-adapters.
 - Sender checks and persisted model choices — native session host.
+- Naming the project a role's pane belongs to — main, through `registerAgyWorker`'s profile callback.

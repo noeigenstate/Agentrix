@@ -406,7 +406,7 @@ class LabSession {
         executable: backend.executable, runId: this.runId, job, labRoot: this.labRoot,
         manifest: path.join(this.privateDirectory, job + '.acl.json'), network,
         readRoots: [...physicalRead, ...runtimes], writeRoots: physicalWrite,
-        credentialFiles: [access.sharedAuth, access.claudeAuth].filter(Boolean),
+        credentialFiles: [access.claudeAuth].filter(Boolean),
         blockedPaths: [this.labRoot, ...this.protectedPaths, ...this.credentialPaths,
           access.codexSource, access.claudeSource].filter(Boolean),
         pipes: sockets,

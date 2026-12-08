@@ -49,12 +49,13 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   'features/routing/agent-seat.cjs', 'features/agents/call-seat.cjs', 'features/agents/role-definition.cjs',
   'features/agents/codex-account-usage.cjs', 'features/agents/usage-observation.cjs', 'features/codex-app-server/index.cjs', 'features/codex-app-server/codex-rpc.cjs',
   'features/codex-app-server/events.cjs', 'features/codex-app-server/requests.cjs', 'features/codex-app-server/account.cjs', 'features/codex-app-server/compatibility.cjs', 'features/codex-app-server/environment.cjs', 'features/codex-app-server/status.cjs',
-  'features/agents/start-failure.cjs', 'features/agents/skill-privacy.cjs', 'features/codex-runtime/locator.cjs', 'features/claude-runtime/locator.cjs', 'features/claude-runtime/path-env.cjs',
+  'features/agent-projection/env.cjs', 'features/agent-projection/codex.cjs', 'features/agents/start-failure.cjs', 'features/agents/skill-privacy.cjs', 'features/codex-runtime/locator.cjs', 'features/claude-runtime/locator.cjs', 'features/claude-runtime/path-env.cjs',
   'features/cli-adapters/workers.cjs', 'features/cli-adapters/worker-git.cjs', 'features/cli-adapters/manifests/worker.cjs',
   'shared/reason.cjs', 'shared/reasons/claude.cjs', 'shared/reasons/dispatch.cjs', 'shared/reasons/codex.cjs',
   'shared/agentrix-shims.cjs', 'shared/stdio-rpc.cjs', 'shared/native-events.cjs', 'shared/privacy-scrub.cjs',
   'features/agy-acp/index.cjs', 'features/agy-acp/session.cjs', 'features/agy-acp/events.cjs', 'features/agy-acp/requests.cjs',
-  'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs'];
+  'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs',
+  'features/agy-acp/profile.cjs'];
 const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
 const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
@@ -370,7 +371,7 @@ function commandOf(options, lab = false) {
   const worker = workerOf(options.agent);
   const command = (lab && worker?.labCommand || worker?.command)?.(options) ?? 'native';
   if (command !== 'native') return Array.isArray(command) && options.inputFormat ? [...command, '--input-format', options.inputFormat] : command;
-  // The Lab links the account file into a private home without keyring access.
+  // The Lab's private home holds no Codex account, and the file store keeps its Codex off the owner's keyring.
   return [...(lab ? ['-c', 'cli_auth_credentials_store="file"'] : []),
     ...(options.roleCard ? ['-c', 'features.multi_agent=false'] : []), 'app-server', '--listen', 'stdio://'];
 }
@@ -1540,7 +1541,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const signal = (type, fields) => emit(dispatchEvent(type, id, fields));
   const notice = (code, detail) => signal('notice', { code, ...(detail !== undefined && { detail }) });
   const send = labMeter ?? eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !isSshDispatch(env));
-  // Keep reporting authority in the helper; preserve the owner's environment outside marked SDK parents.
+  // Keep reporting authority in the helper: the worker runs without it, and without the host's keys and tokens.
   let workerEnv = workerEnvironment(env);
   for (const name of Object.keys(workerEnv)) if (/^AGENTRIX_(SEATS|SSH_HANDOFF_FILE|ROOM_OWNER_MESSAGE_ID)$/i.test(name)) delete workerEnv[name];
   let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, pollTimer, rateTimer, lastRate, sentRoute, endSent = false;
@@ -2453,7 +2454,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
               workerStartedAt ??= Date.now();
               return trackWorker(launch(command.file, command.args, spawnOptions));
             },
-          }).create({ ...spec, decidePermission: () => null,
+          // Remote roles keep their one private profile on the remote host: the helper knows the pane, not the project.
+          }).create({ ...spec, decidePermission: () => null, geminiDir: path.join(dataDir, 'agy', 'role'),
             ...notes.startup('Follow the role brief and use the Agentrix role tools to report your result.').config,
             ...(roleServer && roleTools.config(roleServer)) }, acceptNative);
           nativeBilling = 'subscription';

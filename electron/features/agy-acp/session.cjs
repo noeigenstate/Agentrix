@@ -5,6 +5,7 @@ const { createRpc, SILENCE_DEADLINE } = require('../../shared/stdio-rpc.cjs');
 const { workerLocalModel: localModel, workerModelKey, ROLE_MCP_TOOLS } = require('../cli-adapters/workers.cjs');
 const { stopProcess } = require('../codex-app-server/index.cjs');
 const { cliEnvironment, supportedExecutable } = require('./locator.cjs');
+const { prepareProfile } = require('./profile.cjs');
 
 const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ROLE_SERVER = 'agentrix_role';
@@ -46,11 +47,6 @@ function fallbackNotice(fallback) {
     ? `原来的思考强度 ${fallback.requested} 已不可用，当前继续使用 ${fallback.current}。`
     : `原来的思考强度 ${fallback.requested} 已不可用，已保留对话当前的思考强度。`;
 }
-function profileOf(dataDir, env) {
-  const root = dataDir || env.AGENTRIX_DATA_DIR;
-  if (!root) throw errorWithCode('agy_data_dir_required');
-  return path.resolve(root, 'agy', 'role');
-}
 
 // agy answers its startup calls only once its backend has started and signed in (about five seconds for agy 1.5.21 before
 // any reply, more on a slow network), and session/load first replays the whole conversation as notifications. Handshake,
@@ -58,11 +54,13 @@ function profileOf(dataDir, env) {
 function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopProcess, onTreeStopFailure, launchRemote,
   silenceMs = SILENCE_DEADLINE.silenceMs } = {}) {
   async function launchLocal({ profile, cwd, env = process.env, checkOpen }) {
+    // Without --gemini-dir agy would read the owner's own ~/.gemini.
+    if (!profile) throw errorWithCode('agy_profile_required');
     const file = await resolveExecutable(env);
     if (!file) throw errorWithCode('agy_cli_required');
-    if (profile) await fs.mkdir(profile, { recursive: true });
+    await prepareProfile(profile);
     checkOpen?.();
-    return { cwd, child: spawnProcess(file, profile ? ['acp', '--gemini-dir', profile] : ['acp'], {
+    return { cwd, child: spawnProcess(file, ['acp', '--gemini-dir', profile], {
       cwd, env: cliEnvironment(env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
     }) };
   }
@@ -183,6 +181,6 @@ function effectiveOptions(options) {
 }
 
 module.exports = {
-  SESSION_ID, ROLE_SERVER, ROLE_TOOLS, TRANSPORT, errorWithCode, config, modelKey, isSessionNotFound, profileOf, createConnection, projectExtensions,
+  SESSION_ID, ROLE_SERVER, ROLE_TOOLS, TRANSPORT, errorWithCode, config, modelKey, isSessionNotFound, createConnection, projectExtensions,
   initialize, openSession, setConfig, configure, effectiveOptions,
 };

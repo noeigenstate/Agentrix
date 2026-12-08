@@ -647,7 +647,7 @@ test('stop during brief preparation cannot launch a worker afterwards', async t 
     control: directory, workspaceRoot: directory, publicHelper: path.join(directory, 'must-not-start.cjs'),
     root: async () => { launched = true; throw new Error('must not launch'); },
   };
-  const pending = dispatch({ arm: 'sol', cwd: directory, directory, helper: path.join(directory, 'must-not-start.cjs'),
+  const pending = dispatch({ arm: 'opus', cwd: directory, directory, helper: path.join(directory, 'must-not-start.cjs'),
     task: { text: 'No worker must start' }, session, usage: {}, signal: controller.signal });
   queueMicrotask(() => controller.abort());
   await assert.rejects(pending, { name: 'AbortError' });

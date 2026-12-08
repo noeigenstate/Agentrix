@@ -36,7 +36,7 @@ test('a Claude role runs through the SDK with the saved key whatever the lead, a
       const env = fake.calls[0].options.env;
       assert.equal(env.ANTHROPIC_API_KEY, key); assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
       assert.ok(!Object.keys(env).some(name => /^CLAUDE_CODE_ENTRYPOINT$|^AGENTRIX_(?:BOOTSTRAP|CONTROL|CAPABILITY|.*SESSION_KEY)/i.test(name)));
-      assert.equal(env.AGENTRIX_SDK_PARENT, '1'); assert.equal(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, '1');
+      assert.equal(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, '1');
       assert.ok(events.some(event => event.type === 'turn.completed'));
       assert.deepEqual(ownerEnv, original); assert.ok(!JSON.stringify(events).includes(key));
       await assert.rejects(handler(binding, { prompt: 'Synthetic task', leadMode: 'forged' }, { emit() {}, onControl() {} }));
@@ -67,21 +67,20 @@ const synthetic = { PATH: '', ANTHROPIC_API_KEY: 'synthetic-key', anthropic_auth
   CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '123', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_SESSION_ACCESS_TOKEN: 'synthetic-session',
   CLAUDE_CONFIG_DIR: 'synthetic-config', AGENTRIX_CONTROL_CAPABILITY: 'synthetic-control', AGENTRIX_BOOTSTRAP: 'synthetic-bootstrap' };
 
-for (const sdkParent of [false, true]) test(`N5: the Lab's Claude Code preserves owner authentication and strips only marked SDK authentication (marked=${sdkParent})`, async t => {
+test("N5: the Lab's Claude Code runs without the host's keys and tokens and keeps its route", async t => {
   const lifetime = resources(t);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-env-test-'));
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const brief = path.join(root, 'brief.md'), out = path.join(root, 'answer.md'); fs.writeFileSync(brief, 'Synthetic task');
   let stdout = '', launched = false;
   const code = await run(['claude', '--role', 'review', '--title', 'Synthetic CLI', '--model', 'synthetic-model', '--effort', 'high',
-    '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], { env: { ...synthetic, ...(sdkParent ? { AGENTRIX_SDK_PARENT: '1' } : {}) }, stdout: { write: value => { stdout += value; } },
+    '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], { env: { ...synthetic }, stdout: { write: value => { stdout += value; } },
     labMeter: async () => true,
     resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server-env.cjs'), ...args] }),
     launch: (file, args, options) => {
       launched = true;
-      const expected = sdkParent ? { PATH: '', CLAUDE_CONFIG_DIR: 'synthetic-config' } : { ...synthetic };
-      delete expected.AGENTRIX_CONTROL_CAPABILITY; delete expected.AGENTRIX_BOOTSTRAP;
-      delete expected.CLAUDE_CODE_ENTRYPOINT; delete expected.claude_code_entrypoint;
+      // Its sign-in is the stored one its config folder holds.
+      const expected = { PATH: '', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CONFIG_DIR: 'synthetic-config' };
       if (process.platform === 'win32') expected.CLAUDE_CODE_USE_POWERSHELL_TOOL = '1';
       // Plus the shim environment every worker gets (integration/shims/BOUNDARY.md).
       const { AGENTRIX_RUN_ID: runId, AGENTRIX_RUN_PROOF: proof } = options.env;
@@ -91,16 +90,15 @@ for (const sdkParent of [false, true]) test(`N5: the Lab's Claude Code preserves
   assert.equal(synthetic.ANTHROPIC_API_KEY, 'synthetic-key', 'parent environment is never mutated');
 });
 
-for (const sdkParent of [false, true]) test(`N5: native Codex retains owner variables outside an SDK parent (marked=${sdkParent})`, async t => {
+test('N5: native Codex runs without the host keys and tokens of any vendor', async t => {
   const lifetime = resources(t); let env;
   const runtime = createCodexRuntime({ resolveExecutable: async () => 'synthetic-only', spawnProcess: (_file, _args, options) => {
     env = options.env;
     return lifetime.child(spawn(process.execPath, [path.join(__dirname, 'fixtures/codex-app-server.cjs')], options));
-  } }).create({ cwd: os.tmpdir(), projectId: 'p', terminalId: 't', env: { ...synthetic, ...(sdkParent ? { AGENTRIX_SDK_PARENT: '1' } : {}) } }, () => {});
+  } }).create({ cwd: os.tmpdir(), projectId: 'p', terminalId: 't', env: { ...synthetic } }, () => {});
   lifetime.defer('close runtime', () => runtime.close());
   await runtime.start();
-  assert.equal(env.ANTHROPIC_API_KEY, sdkParent ? undefined : synthetic.ANTHROPIC_API_KEY);
-  assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, sdkParent ? undefined : synthetic.CLAUDE_CODE_OAUTH_TOKEN);
-  assert.equal(env.CLAUDE_CODE_USE_BEDROCK, sdkParent ? undefined : '1');
-  assert.equal(env.AGENTRIX_BOOTSTRAP, undefined); assert.equal(env.AGENTRIX_SDK_PARENT, undefined);
+  assert.deepEqual(Object.keys(env).filter(name => /^(ANTHROPIC|CLAUDE_CODE)_/i.test(name)), ['CLAUDE_CODE_USE_BEDROCK']);
+  assert.equal(env.CLAUDE_CONFIG_DIR, synthetic.CLAUDE_CONFIG_DIR);
+  assert.equal(env.AGENTRIX_BOOTSTRAP, undefined);
 });

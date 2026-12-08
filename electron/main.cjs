@@ -45,6 +45,7 @@ const { netRequest, apiEnvironment, listModels } = require('./features/claude-sd
 const { adapters, adapterOf, adapterOfModel, bindNativeAdapters, legacyRestoreAgent, support } = require('./features/cli-adapters/registry.cjs');
 const { createSdkLoader } = require('./features/claude-sdk/runtime.cjs');
 const { registerClaudeWorker, registerAgyWorker } = require('./features/native-session/worker.cjs');
+const { agyProfileDir } = require('./features/agy-acp/profile.cjs');
 const { registerWorkspaceIpc } = require('./features/workspace/ipc.cjs');
 const { listProjectImageCandidates, LIMITS: PROJECT_IMAGE_LIMITS } = require('./features/workspace/project-images.cjs');
 const { createProjectImageAuto } = require('./features/workspace/project-image-auto.cjs');
@@ -272,7 +273,9 @@ const host = {
   registerClaudeWorker(options) {
     registerClaudeWorker(options);
     let factory;
+    // A role's run names its pane; it shares the agy profile of the pane's project with the lead and the memory seat.
     registerAgyWorker({ control: options.control, adapterOf, adapterOfModel, roleResultServer: options.roleResultServer,
+      geminiDirOf: run => agyProfileDir({ dataDir: app.getPath('userData'), projectId: store?.findTerminal(run.projectId)?.project.id ?? run.projectId }),
       readRoleResult: (folder, id) => require(path.join(integrationDir, 'role-artifacts.cjs')).readRoleResultFile(folder, id),
       env: () => withoutAppImage(process.env),
       runtimeOf: async adapter => {

@@ -12,6 +12,7 @@ const { assertCompatible, probeCapabilities, commandName, builtinCommands, unsup
 const { scopePathKey, usageAtLimit, resetCreditMessage } = require('../agents/codex-account-usage.cjs');
 const { codexExecutable } = require('../codex-runtime/locator.cjs');
 const { workerEnvironment } = require('./environment.cjs');
+const { readHostSetup, codexThreadConfig, hostRules, hostSkill } = require('../agent-projection/codex.cjs');
 const { statusPanel } = require('./status.cjs');
 const { fastDowngraded } = require('../dashboard/records-routing.cjs');
 
@@ -489,6 +490,15 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (ended) error.ended = { exitCode: diagnostics.exitCode, signal: diagnostics.signal, lastError: lastError(diagnostics.stderr, hosts) };
       }
 
+      // A thread's config on start and resume: the owner's host setup kept out (agent-projection), Agentrix's role server in, of
+      // whose tools only the registered worker tools are approved without a separate request.
+      async function threadConfig(context) {
+        const own = !spec.roleServer ? {} : spec.owner === 'dispatch' ? { agentrix_role: dispatchRoleServer(spec.roleServer) } : { agentrix: spec.roleServer };
+        const projected = codexThreadConfig(await readHostSetup(rpc, wireCwd), own, context || '');
+        assertOpen();
+        return { ...projected, ...(spec.effort && { model_reasoning_effort: spec.effort }) };
+      }
+
       async function open(resuming, override) {
         if (rpc || closed) throw new Error('session_already_started');
         Object.assign(spec, override || {}); setState('starting'); origin = resuming ? 'resume' : 'user';
@@ -526,14 +536,9 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (spec.kind !== 'ssh') wireHome = physicalDirectory(spec.codexHome || spec.env?.CODEX_HOME || path.join(spec.env?.HOME || spec.env?.USERPROFILE || homedir(), '.codex'));
           assertOpen();
           if (resuming) bind(threadId);
-          const context = replaceContextCwd(spec.context, spec.cwd, wireCwd);
           let options = { cwd: wireCwd, model: spec.model ?? null, serviceTier: tierOfFast(spec.fast),
             ...threadPolicy(), approvalsReviewer: 'user' };
-          const config = { ...(spec.effort && { model_reasoning_effort: spec.effort }), ...(context ? { developer_instructions: context } : {}),
-            // Only the registered worker tools are approved without a separate request.
-            ...(spec.roleServer && { mcp_servers: spec.owner === 'dispatch'
-              ? { agentrix_role: dispatchRoleServer(spec.roleServer) }
-              : { agentrix: spec.roleServer } }) };
+          const config = await threadConfig(replaceContextCwd(spec.context, spec.cwd, wireCwd));
           const requestThread = async (params, resumeId) => {
             const { result, serviceTier } = await requestWithServiceTier(value => rpc.request(resumeId ? 'thread/resume' : 'thread/start', {
               ...value, ...(resumeId && { threadId: resumeId, excludeTurns: true }), config: { ...config, ...value.config },
@@ -565,6 +570,9 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           // Dispatch needs the resumed model context, not a copy of its historical output.
           if (resumed && spec.owner !== 'dispatch') await replayHistory();
           assertOpen();
+          // No setting keeps a global rules file out: the session starts, and the owner is told it applies to every project.
+          const rules = spec.owner === 'gui' && spec.kind !== 'ssh' && hostRules(wireHome);
+          if (rules) events.publish('session.notice', { code: 'host_rules', path: rules });
           setState('idle');
           void readLimits().catch(() => {});
           return { providerSessionId: result.thread.id, runtimeSessionId: spec.runtimeSessionId, reason: compatibility.reason };
@@ -990,7 +998,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             if (closed || generation !== skillsGeneration) return [];
             for (const skill of Array.isArray(entry.skills) ? entry.skills : []) {
               if (next.size >= 300) break;
-              if (skill.enabled !== true || !/^[\w][\w:.-]{0,159}$/.test(skill.name || '') || next.has(skill.name)
+              // The owner's own skills are off in every thread Agentrix starts (agent-projection).
+              if (skill.enabled !== true || hostSkill(skill) || !/^[\w][\w:.-]{0,159}$/.test(skill.name || '') || next.has(skill.name)
                 || typeof skill.path !== 'string' || !path.isAbsolute(skill.path) || skill.path.length > 4096) continue;
               next.set(skill.name, { name: skill.name, path: skill.path, description: String(skill.description || '').slice(0, 1024) });
             }

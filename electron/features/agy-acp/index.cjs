@@ -1,20 +1,21 @@
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { createEvents, turnItems, parseTimestamp, normalizeMatchText } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { readActualModel, isCatalogModel, observedModel, probeModels } = require('./models.cjs');
-const { profileOf, createConnection, projectExtensions, initialize, openSession, configure, effectiveOptions, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
+const { createConnection, projectExtensions, initialize, openSession, configure, effectiveOptions, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
 const { listHistory } = require('./history.cjs');
+const { agyProfileDir } = require('./profile.cjs');
 const { TurnQueue, turnOutcome } = require('./turns.cjs');
 
 const occupied = new Set();
 const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
 const TRANSCRIPT_EVENT_CAP = 4000;
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
+const STARTED_OVER = '原 Antigravity 对话不在本项目的资料目录中，无法接回，已开始新对话。';
 
 function sessionBrainDir(profile, sessionId) {
   if (typeof profile !== 'string' || !profile || typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return null;
@@ -167,6 +168,8 @@ class AgySession {
       const owner = spec.owner === 'gui';
       const remote = spec.kind === 'ssh';
       const local = remote ? {} : await this.prepareLocal(spec, owner);
+      const startedOver = resumed && !remote && await this.startsOver(spec);
+      if (startedOver) resumed = false;
       this.connection = await this.connect({ spec, ...local, purpose: 'session', signal: this.startup.signal, rpcTimeoutMs: spec.rpcTimeoutMs, checkOpen: this.checkOpen,
         onMessage: (message, method) => {
           const at = this.now();
@@ -184,8 +187,7 @@ class AgySession {
       }
       this.requests = createRequests({ spec, rpc, events: this.events, providerSessionId: () => this.sessionId,
         active: () => this.turns.awaitingApproval(), setState: this.setState });
-      const physicalProfile = remote ? `ssh:${this.connection.child.remoteScope || spec.projectId}`
-        : await fs.realpath(this.profile).catch(error => { if (local.profile) throw error; return this.profile; });
+      const physicalProfile = remote ? `ssh:${this.connection.child.remoteScope || spec.projectId}` : await fs.realpath(this.profile);
       this.checkOpen();
       if (resumed) this.reserve(physicalProfile, spec.providerSessionId);
       const initialized = await initialize(this.connection, this.clientVersion);
@@ -203,6 +205,7 @@ class AgySession {
       this.routing = { declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: null }, effective: effectiveOptions(this.options) };
       this.model(null, fallbackNotice);
       if (!owner && fallbackNotice) this.events.publish('worker.notice', { text: fallbackNotice });
+      if (!owner && startedOver) this.events.publish('worker.notice', { text: STARTED_OVER });
       if (this.historyContext) { this.events.context(this.historyContext); this.historyContext = null; }
       const activeExtensions = [local.extensions?.hooks && 'agy hooks', local.extensions?.mcp && 'MCP servers'].filter(Boolean);
       if (!owner && activeExtensions.length) {
@@ -229,10 +232,17 @@ class AgySession {
     const extensions = !owner || spec.mcpServers?.length ? await projectExtensions(spec.cwd) : {};
     this.checkOpen();
     if (spec.geminiDir && !path.isAbsolute(spec.geminiDir)) throw errorWithCode('agy_invalid_data_dir');
-    const profile = spec.geminiDir ?? (owner ? null : profileOf(spec.dataDir ?? this.dataDir, spec.env ?? process.env));
-    const home = spec.env?.USERPROFILE || spec.env?.HOME || os.homedir();
-    this.profile = profile ?? path.join(home, '.gemini');
-    return { profile, cwd: spec.cwd, env: spec.env, extensions };
+    this.profile = spec.geminiDir ?? agyProfileDir({ dataDir: spec.dataDir ?? this.dataDir, env: spec.env ?? process.env, projectId: spec.projectId ?? null });
+    return { profile: this.profile, cwd: spec.cwd, env: spec.env, extensions };
+  }
+
+  // A conversation is kept in the profile that made it. One this profile does not hold was made before each project had
+  // its own profile (in the owner's ~/.gemini or the retired shared role profile), so it starts over with Agentrix's
+  // startup context and handoff instead of failing to load.
+  async startsOver(spec) {
+    const recorded = await fs.lstat(sessionBrainDir(this.profile, spec.providerSessionId)).then(stat => stat.isDirectory(), () => false);
+    if (!recorded) spec.providerSessionId = null;
+    return !recorded;
   }
 
   async openProtocolSession(spec, resumed) {
@@ -368,11 +378,13 @@ function createAgyRuntime({ dataDir, clientVersion, now = Date.now, report, remo
   const connect = createConnection(processOptions);
   return {
     create: (spec, emit) => new AgySession(spec, emit, { connect, dataDir, clientVersion, now, remoteContext }),
-    history: (spec, { signal } = {}) => listHistory(connect, spec, { signal, clientVersion }),
+    history: (spec, { signal } = {}) => listHistory(connect, spec.kind === 'ssh' || spec.geminiDir ? spec
+      : { ...spec, geminiDir: agyProfileDir({ dataDir, env: spec.env ?? process.env, projectId: spec.projectId ?? null }) }, { signal, clientVersion }),
+    // The catalog probe runs in a throwaway profile beside the neutral one.
     models: (spec, { signal } = {}) => {
       const { cwd, env = process.env, rpcTimeoutMs } = spec;
       return probeModels(connect, spec.kind === 'ssh' ? { spec, signal, clientVersion, rpcTimeoutMs, report }
-        : { cwd: path.resolve(cwd), env, profile: profileOf(dataDir, env), clientVersion, rpcTimeoutMs, report });
+        : { cwd: path.resolve(cwd), env, profile: agyProfileDir({ dataDir, env }), clientVersion, rpcTimeoutMs, report });
     },
   };
 }

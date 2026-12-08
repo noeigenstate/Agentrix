@@ -5,9 +5,11 @@ const { createServiceRunner, modelsMatch, normalizeTimestampMs, createStateReade
 const { adapters, adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { localModel } = require('../features/cli-adapters/registry.mjs');
 const { createRpc, stopProcess, workerEnvironment, tierOfFast, fastFromTier, requestWithServiceTier } = require('../features/codex-app-server/index.cjs');
+const { readHostSetup, codexThreadConfig } = require('../features/agent-projection/codex.cjs');
 const { apiEnvironment } = require('../features/claude-sdk/index.cjs');
 const { resolveClaudeExecutable } = require('../features/claude-sdk/executable.cjs');
 const { createSdkLoader } = require('../features/claude-sdk/runtime.cjs');
+const { agyProfileDir } = require('../features/agy-acp/profile.cjs');
 
 const MAX_STDERR_CHARS = 4000;
 const CODEX_DENY_RESPONSES = Object.freeze({
@@ -202,15 +204,13 @@ function createCodexMemoryProvider(deps) {
       rpc.notify('initialized');
 
       const requestedModel = safeLocalModel(spec.model);
+      // The owner's host setup stays out of the memory seat as out of every session (agent-projection), and it gets no MCP server.
+      const projected = codexThreadConfig(await readHostSetup(rpc, spec.cwd), {}, systemPrompt || '');
       const { result: started, serviceTier } = await requestWithServiceTier(params => rpc.request('thread/start', params, openTimeout), {
         cwd: spec.cwd, model: requestedModel, ephemeral: true, sandbox: 'read-only',
         approvalPolicy: 'never', approvalsReviewer: 'user',
         serviceTier: tierOfFast(spec.fast),
-        config: {
-          ...(spec.effort && spec.effort !== 'default' ? { model_reasoning_effort: spec.effort } : {}),
-          ...(systemPrompt ? { developer_instructions: systemPrompt } : {}),
-          mcp_servers: {},
-        },
+        config: { ...projected, ...(spec.effort && spec.effort !== 'default' ? { model_reasoning_effort: spec.effort } : {}) },
       });
       if (started?.sandbox?.type && started.sandbox.type !== 'readOnly') {
         return { ok: false, error: Object.assign(new Error('sandbox_mismatch'), { code: 'sandbox_mismatch' }) };
@@ -283,7 +283,8 @@ function createMemorySeat(deps = {}) {
   const now = deps.now || Date.now;
   const dataDir = deps.dataDir;
   removeRetiredDailyLimitFiles(dataDir);
-  const agyBackgroundDir = deps.agyBackgroundDir || path.resolve(dataDir, 'agy', 'memory-service');
+  // The memory seat uses the project's own agy profile, the one its lead and roles use.
+  const agyBackgroundDir = deps.agyBackgroundDir || (({ projectId }) => agyProfileDir({ dataDir, projectId: projectId ?? null }));
   const readers = createStateReaders(deps);
 
   const providers = {

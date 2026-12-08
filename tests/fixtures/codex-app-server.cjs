@@ -124,8 +124,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   } else if (request.method === 'turn/interrupt') {
     notify('turn/completed', { turn: { id: turnId, status: 'interrupted' } });
   } else if (request.method === 'skills/list' && mode === 'missing-skills') return send({ id: request.id, error: { code: -32601, message: 'Unsupported method' } });
+  // host-setup: the owner's Codex home configures one MCP server and one skill of its own beside a project's (agent-projection).
+  else if (request.method === 'config/read' && mode === 'host-setup') result = { config: { mcp_servers: { node_repl: { command: 'node' }, project_tool: { command: 'tool' } } },
+    origins: { 'mcp_servers.node_repl.command': { name: { type: 'user' } }, 'mcp_servers.project_tool.command': { name: { type: 'project' } } } };
+  else if (request.method === 'skills/list' && mode === 'host-setup') result = { data: [{ cwd: process.cwd(), skills: [
+    { name: 'owner-skill', enabled: true, scope: 'user', path: path.join(process.cwd(), 'owner', 'SKILL.md') },
+    { name: 'repo-skill', enabled: true, scope: 'repo', path: path.join(process.cwd(), 'repo', 'SKILL.md') }] }] };
   else if (request.method === 'skills/list') result = { data: [{ cwd: process.cwd(), skills: mode === 'skill-catalog' ? [
-    { name: ++skillReads === 1 ? 'offline' : 'replacement', description: 'Offline skill', enabled: true, path: process.env.SYNTHETIC_SKILL_PATH },
+    // The catalog's reads are counted (they name forceReload); the start's one read of the host's skills is not.
+    { name: (params.forceReload === undefined ? 1 : ++skillReads) === 1 ? 'offline' : 'replacement', description: 'Offline skill', enabled: true, path: process.env.SYNTHETIC_SKILL_PATH },
     { name: 'disabled', enabled: false, path: process.env.SYNTHETIC_SKILL_PATH },
   ] : [] }] };
   else if (request.method === 'account/rateLimits/read') result = { rateLimits: { limitId: 'codex', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 100 } }, rateLimitResetCredits: { availableCount: 2 }, ordinaryUsageAllowed: true };

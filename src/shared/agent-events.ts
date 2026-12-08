@@ -64,6 +64,8 @@ export type AgentEventPayloads = {
   'context.compacting': { active: boolean };
   'context.compacted': { trigger: 'auto' | 'manual'; preTokens: number | null; postTokens: number | null };
   'item.dropped': { reason: 'too_large'; bytes: number };
+  // Told once when a session starts: the host's global Codex rules file (path), which applies to every project.
+  'session.notice': { code: 'host_rules'; path: string };
   'limits.updated': LimitsPayload;
   'routing.updated': {
     declared: RoutingValues;

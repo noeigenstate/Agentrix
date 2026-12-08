@@ -4,6 +4,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { SHIM_MARKER } = require('../../shared/agentrix-shims.cjs');
+const { agentEnvironment } = require('../agent-projection/env.cjs');
 const { workerManifest } = require('../cli-adapters/workers.cjs');
 
 const run = promisify(execFile);
@@ -15,10 +16,8 @@ const older = version => {
   const actual = version.split('.').map(Number), minimum = minVersion.split('.').map(Number);
   return actual.every(Number.isSafeInteger) && (actual[0] - minimum[0] || actual[1] - minimum[1] || actual[2] - minimum[2]) < 0;
 };
-function cliEnvironment(env) {
-  const inherited = Object.entries(env).filter(([key]) => key.toUpperCase() !== UPDATE_KEY);
-  return { ...Object.fromEntries(inherited), [UPDATE_KEY]: 'true' };
-}
+// No host variable that redirects agy's login or billing (agent-projection), and no self-update.
+const cliEnvironment = env => agentEnvironment(env, { [UPDATE_KEY]: 'true' });
 
 function locateAgy(env = process.env) {
   const windows = process.platform === 'win32';

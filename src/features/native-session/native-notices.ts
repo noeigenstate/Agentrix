@@ -1,6 +1,7 @@
-// The two lines the conversation gets from events that belong to no item: the context was compacted, and a result was too large to keep. native-model.ts
-// makes them items (kind context-compacted / item-dropped, id notice:<sequence>); each is drawn as a plain line of text, as a local command's output is, so it
-// is seen without opening anything. They are no reply of the agent: the round's result is read without them (`isNotice`). A number no event carried is not written.
+// The three lines the conversation gets from events that belong to no item: the context was compacted, a result was too large to keep, and the host has
+// a global Codex rules file. native-model.ts makes them items (kind context-compacted / item-dropped / host-rules, id notice:<sequence>); each is drawn as a
+// plain line of text, as a local command's output is, so it is seen without opening anything. They are no reply of the agent: the round's result is read
+// without them (`isNotice`). A number no event carried is not written.
 import type { ConversationEntry } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import type { NativeItem } from './native-model.ts';
@@ -26,9 +27,13 @@ function droppedLine({ content }: NativeItem) {
   return bytes === null ? t('有一条结果太大，未显示，任务继续') : t('有一条结果太大（{size} MB），未显示，任务继续', { size: sizeWords(bytes) });
 }
 
+// No setting keeps a global rules file out of a Codex session, so the session started with it and the owner is told where it is.
+const hostRulesLine = ({ content }: NativeItem) => t('本机 Codex 有全局规则文件 {path}，它会作用于每个项目，Agentrix 无法为本会话关闭它。', { path: String(content.path ?? '') });
+
 // The words an item of these kinds is drawn as; null for any other item.
 export function noticeText(item: NativeItem) {
-  return item.kind === 'context-compacted' ? compactedLine(item) : item.kind === 'item-dropped' ? droppedLine(item) : null;
+  return item.kind === 'context-compacted' ? compactedLine(item) : item.kind === 'item-dropped' ? droppedLine(item)
+    : item.kind === 'host-rules' ? hostRulesLine(item) : null;
 }
 
 export const isNotice = (entry: Pick<ConversationEntry, 'id'>) => entry.id.startsWith('notice:');
