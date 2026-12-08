@@ -68,6 +68,9 @@ function fakeProvider(fixture) {
         api.publish('routing.updated', { observed: { model }, effective: {}, declared: {} });
       },
       finish(text) { reply(text); state('idle'); },
+      // A turn the model is still working on, and the stop that ends it.
+      begin() { api.turn(record.turn = randomUUID()); api.publish('turn.started', { origin: 'user', clientMessageId: randomUUID() }); state('running'); },
+      async interrupt() { record.interrupts = (record.interrupts || 0) + 1; api.publish('turn.completed', { status: 'interrupted', durationMs: 1, tokens: null }); state('idle'); },
       async start() {
         state('starting');
         if (spec.agent === 'agy' && fixture.targetFailure) throw Object.assign(new Error('Authentication required'), { code: fixture.targetFailure });
@@ -747,14 +750,19 @@ if (process.argv[2] === 'lead-role-peer') {
 
   test('turning conductor mode off cancels the pending cross-CLI switch', limits, async t => {
     const f = await fixture(t);
-    f.source.state('running');
+    f.source.begin();
     f.save(AGY); await f.settle();
     assert.equal(f.router.switchState('pane')?.phase, 'waiting-turn');
+    assert.equal(f.source.interrupts, undefined, 'a lead switch waits for the turn');
     f.save(AGY, false); await f.settle();
-    f.source.state('idle'); await f.settle();
     assert.equal(f.router.switchState('pane')?.phase, 'stable');
     assert.equal(f.active().agent, 'codex');
-    assert.equal(f.source.sent.length, 0);
+    // The mode switch does not wait: the lead that stays has its turn stopped and is told the mode to carry on in, and
+    // nothing of the lead switch that never happened.
+    assert.equal(f.source.interrupts, 1);
+    assert.equal(f.source.sent.length, 1);
+    assert.match(f.source.sent[0].text, /native mode.*stopped your running turn/);
+    assert.doesNotMatch(f.source.sent[0].text, /handoff/i);
     assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch, undefined);
   });
 

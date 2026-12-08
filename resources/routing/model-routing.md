@@ -64,6 +64,9 @@ A table delivered when the session started can be older than the file, so read t
   the developer seat's model with `--seat developer/<specialty>`.
 - Agentrix shows each worker under its seat in the Agent tab.
 - A worker does its own task and does not start another worker.
+- In conductor mode your CLI's own sub-agent tools are off for you and for every role (Claude Code's Agent tool, Codex's
+  agent threads, Antigravity's invoke_subagent): `start_role` is the one way to get a helper, so every helper has a seat,
+  a file scope and a report.
 
 ### Role library
 
@@ -211,7 +214,7 @@ the file, or to a new worker.
 - A role's model, effort and fast setting come from the team table; an explicit instruction from the owner in the conversation wins for that task.
 - Start roles through `start_role` and follow the seat permissions in the team table.
 - Give a role that changes files `allow` for its scope, and deal with any `OUT OF SCOPE` end before accepting the work.
-- A worker does not start another worker.
+- A worker does not start another worker, and nobody uses a CLI's own sub-agents: every helper is a role.
 - Codex always runs in native mode. Claude workers follow the lead's run mode and never cross: native-mode lead, native subagents, API billing; terminal-mode lead, terminal subagents, subscription billing.
 
 ## Done when

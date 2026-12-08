@@ -719,12 +719,12 @@ class RoutingStore {
       ...(switching && move && !move.remote && { staying: routingChangeNote(table, { ...move, switching: false }) }) };
   }
 
-  modeNote(project, sessionId, agent) {
+  modeNote(project, sessionId, agent, stopped = false) {
     const remote = project.kind === 'ssh';
     const launch = this.launch(project, remote, sessionId, { agent, started: true });
     const started = this.sessionSnapshot(project.id, sessionId);
     if (!remote && started && !started.guide) started.notifiedSeats = launch.guide ? this.seatTable(project.id) : undefined;
-    return modeNote(launch.conductor, remote ? null : launch.guide?.path, remote);
+    return modeNote(launch.conductor, remote ? null : launch.guide?.path, remote, stopped);
   }
 
   syncRoutingWatchers() {

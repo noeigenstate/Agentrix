@@ -85,6 +85,17 @@ function prompt(id, params) {
     case 'UNKNOWN':
       permission('mcp_agentrix_role_finish_role_copy', {}, 'other', 'Run role tool with a confusing name');
       break;
+    // agy's own sub-agent tool, as agy 1.5.25 reports it: in progress before its hook answers, then failed (the hook refused) or
+    // completed (the sub-agent started, and the model goes on waiting for it).
+    case 'OWN_AGENT':
+    case 'OWN_AGENT_REFUSED': {
+      const tool = { toolCallId: `call_${++nextApproval}`, name: 'invoke_subagent', args: { Prompt: 'Reply OK', TypeName: 'self' }, kind: 'other', title: 'Run invoke_subagent' };
+      update('tool_call', { ...tool, status: 'in_progress' });
+      update('tool_call_update', { ...tool, status: input === 'OWN_AGENT' ? 'completed' : 'failed' });
+      const reply = () => { if (turn?.id !== id || turn.cancelling) return; update('agent_message_chunk', { content: text(input) }); completeTurn(); };
+      if (input === 'OWN_AGENT') setTimeout(reply, 300); else reply();
+      break;
+    }
     default:
       update('agent_message_chunk', { content: text('OK') });
       completeTurn();

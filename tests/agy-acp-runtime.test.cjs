@@ -10,6 +10,7 @@ const { locateAgy, supportedExecutable } = require('../electron/features/agy-acp
 const { createRequests } = require('../electron/features/agy-acp/requests.cjs');
 const { temporary, session, recordSession, fakeProcess } = require('./helpers/agy-runtime.cjs');
 const { agyProfileDir } = require('../electron/features/agy-acp/profile.cjs');
+const { updateBootstrapMode } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 
@@ -800,4 +801,32 @@ test('throttles unwritten mid-turn probes, keeps turn-end fallback, and survives
   await idle2;
   assert.equal(events.all.some(event => event.type === 'error'), false);
   assert.equal(runtime.snapshot().events.find(event => event.type === 'routing.updated').payload.reason, 'model_unverified');
+});
+
+test("a sub-agent of agy's own that starts while they are off ends the turn at once, and one that was refused or allowed does not", { timeout: 15000 }, async t => {
+  const dir = await temporary(t), bootstrapFile = path.join(dir, 'lead.json');
+  updateBootstrapMode(bootstrapFile, true);
+  const { runtime, events, wire } = await fake(t, { owner: 'gui', bootstrapFile });
+  await runtime.start();
+  const stops = () => wire().filter(row => row.method === 'session/cancel').length;
+  const errors = () => events.all.filter(event => event.type === 'error' && event.payload.code === 'own_agents_off');
+  const replies = () => events.all.filter(event => event.type === 'item.upsert' && event.payload.kind === 'agent-message').map(event => event.payload.content.text);
+  // The hook answered, as it does: agy reports the call failed, and the turn goes on.
+  assert.equal((await sendTurn(runtime, events, 'OWN_AGENT_REFUSED')).payload.terminalReason, 'end_turn');
+  assert.deepEqual([stops(), errors().length], [0, 0]);
+  // The hook did not hold (agy lets the tool run when a hook fails): the sub-agent started, so the turn is stopped and says why.
+  assert.deepEqual((({ status, terminalReason }) => [status, terminalReason])((await sendTurn(runtime, events, 'OWN_AGENT')).payload), ['interrupted', 'cancelled']);
+  assert.deepEqual([stops(), errors().length, errors()[0].payload.stage, replies().includes('OWN_AGENT')], [1, 1, 'turn', false]);
+  assert.ok(events.all.some(event => event.type === 'item.upsert' && event.payload.content.tool === 'invoke_subagent' && event.payload.status === 'completed'),
+    'the call stays in the conversation as it happened');
+  // In native mode the same call is the lead's own business.
+  updateBootstrapMode(bootstrapFile, false);
+  assert.equal((await sendTurn(runtime, events, 'OWN_AGENT', 'native')).payload.terminalReason, 'end_turn');
+  assert.deepEqual([stops(), errors().length, replies().includes('OWN_AGENT')], [1, 1, true]);
+
+  // A role works alone in either mode, and its conductor reads why the turn stopped.
+  const role = await fake(t, { ...flash, ...roleTools.config(roleServer), owner: 'dispatch', bootstrapFile });
+  await role.runtime.start();
+  assert.equal((await sendTurn(role.runtime, role.events, 'OWN_AGENT')).payload.status, 'interrupted');
+  assert.ok(role.events.all.some(event => event.type === 'worker.notice' && /sub-agent of its own/.test(event.payload.text)));
 });

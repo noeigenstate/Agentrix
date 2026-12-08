@@ -13,6 +13,7 @@ const { scopePathKey, usageAtLimit, resetCreditMessage } = require('../agents/co
 const { codexExecutable } = require('../codex-runtime/locator.cjs');
 const { workerEnvironment } = require('./environment.cjs');
 const { readHostSetup, codexThreadConfig, hostRules, hostSkill } = require('../agent-projection/codex.cjs');
+const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
 const { statusPanel } = require('./status.cjs');
 const { fastDowngraded } = require('../dashboard/records-routing.cjs');
 
@@ -233,6 +234,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       const events = createEvents(spec, emitEvent, now, render, translate, settle, emit.captureReply), receipts = new Map(), finished = new Set();
       let rpc, child, requests, state = 'stopped', closed = false, sending = Promise.resolve(), origin = 'user', clientMessageId = null;
       let lockKey, active = false, threadResponse, permissionEvidence, accountGeneration = 0, limitsRead = null;
+      // reconnecting: this runtime is retiring its own app-server, so its exit is no disconnect. agentsOff: the thread was opened without Codex's own sub-agents.
+      let reconnecting = false, reopening = false, agentsOff = false;
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome;
       let accountRead = null, historyCursor = null;
@@ -494,7 +497,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // whose tools only the registered worker tools are approved without a separate request.
       async function threadConfig(context) {
         const own = !spec.roleServer ? {} : spec.owner === 'dispatch' ? { agentrix_role: dispatchRoleServer(spec.roleServer) } : { agentrix: spec.roleServer };
-        const projected = codexThreadConfig(await readHostSetup(rpc, wireCwd), own, context || '');
+        agentsOff = ownAgentsOff(spec);
+        const projected = codexThreadConfig(await readHostSetup(rpc, wireCwd), own, context || '', agentsOff);
         assertOpen();
         return { ...projected, ...(spec.effort && { model_reasoning_effort: spec.effort }) };
       }
@@ -526,7 +530,6 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           assertOpen();
           if (!executable) throw new Error('codex_cli_required');
           stage = 'spawn';
-          let reconnecting = false;
           const connect = () => connectThread(executable, env, value => { stage = value; }, () => reconnecting);
           let compatibility = await connect();
           assertOpen();
@@ -568,10 +571,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           }
           acceptThread(result, options, { threadId, resumed, resuming });
           // Dispatch needs the resumed model context, not a copy of its historical output.
-          if (resumed && spec.owner !== 'dispatch') await replayHistory();
+          if (resumed && spec.owner !== 'dispatch' && !reopening) await replayHistory();
           assertOpen();
           // No setting keeps a global rules file out: the session starts, and the owner is told it applies to every project.
-          const rules = spec.owner === 'gui' && spec.kind !== 'ssh' && hostRules(wireHome);
+          const rules = spec.owner === 'gui' && spec.kind !== 'ssh' && !reopening && hostRules(wireHome);
           if (rules) events.publish('session.notice', { code: 'host_rules', path: rules });
           setState('idle');
           void readLimits().catch(() => {});
@@ -702,6 +705,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
         const promise = sending.catch(() => {}).then(async () => {
           await changingOptions;
+          // Whoever switched the mode, no turn starts on a thread opened for the other one.
+          if (!active) await applyMode();
           if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
           const clientId = input.clientMessageId;
           if (unsupported.has(name)) throw new Error(translate('原生模式暂不支持这个命令'));
@@ -942,6 +947,24 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           throw Object.assign(new Error(translate('命令未能确认执行，请查看会话状态。')), { uncertain });
         }
       }
+      // The owner switched this session's mode after its thread opened, in either direction: the app-server is retired and the same
+      // thread resumed, which is the only moment Codex takes the own-agents limits. The history stays as the stream already holds
+      // it, and messages sent meanwhile wait behind changingOptions. A turn still running is the caller's to stop first.
+      function applyMode() {
+        const task = changingOptions.catch(() => {}).then(async () => {
+          if (closed || !rpc || agentsOff === ownAgentsOff(spec) || spec.kind === 'ssh') return;
+          if (active) throw new Error('turn_active');
+          reconnecting = reopening = true;
+          try {
+            requests?.cancelAll(); rpc.close(); await stopChild(child, { onTreeStopFailure }); child.dispose?.();
+            child = null; rpc = null; permissionProbe = null; permissionEvidence = null; timedOutProbes = 0; reconnecting = false;
+            assertOpen();
+            await open(true, { providerSessionId: events.binding.providerSessionId });
+          } finally { reconnecting = reopening = false; }
+        });
+        changingOptions = task.catch(() => {});
+        return task;
+      }
       async function interrupt() {
         if (closed || !rpc) return;
         requests.cancelAll({ resume: true });
@@ -1017,7 +1040,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         answer: (id, answer) => requests.answer(id, answer), cancel: id => requests.cancel(id),
         workerIntent: id => requests.workerIntent(id),
         snapshot: () => ({ ...events.snapshot(), state, requests: requests?.snapshot() || [] }), close,
-        readLimits, readAccount, commands, models, runOptions, applyRouting, activity: events.activity, tokenRate: events.tokenRate,
+        readLimits, readAccount, commands, models, runOptions, applyRouting, applyMode, activity: events.activity, tokenRate: events.tokenRate,
         shell: async (id, command) => {
           try { await send({ clientMessageId: id, text: '!' + command }); return { exitCode: null }; }
           catch (error) {

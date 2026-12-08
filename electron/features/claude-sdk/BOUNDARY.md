@@ -2,10 +2,8 @@
 
 Owns the host's Claude Agent SDK sessions, protected credentials, worker tool decisions and local API accounting.
 
-GUI Agent and Task hooks read accepted seats from the private sidecar at call time, with the launch snapshot as fallback.
-PreToolUse preserves all input fields except the supported model and effort it applies.
-PreToolUse reports the provisional values by tool-use ID. PostToolUse reconciles the final input. A rewrite failure leaves worker policy in force.
-Unsupported choices use the reading view's existing alert once per tool-use ID.
+A lead's Agent and Task calls are refused by PreToolUse while its session is in conductor mode, read from the private sidecar on every call, so a
+switch holds at once and every helper of a conductor is a role started with start_role. In native mode they run as Claude Code runs them.
 
 Owner and worker entrypoints remain the CLI default. Ownership is host-observed session identity, persisted locally for owners and read from the team journal for workers; the old agentrix-sdk transcript marker remains readable, while unclassified old sdk-ts prompts stay excluded.
 
@@ -34,7 +32,7 @@ The worker stream carries denied work with a reason code and a short action summ
 - `createNormalizer` (`electron/features/claude-sdk/normalize.cjs`) — translates Claude transcript and SDK records into provider-neutral item events with SDK truncation and replay settlement
 
 ## May import
-- `electron/features/routing/agent-seat.cjs` (prepare or observe Agent tool seat input)
+- `electron/features/agent-projection/own-agents.cjs` (ownAgentsOff: when a session runs without Claude Code's own sub-agents)
 - `electron/features/claude-runtime/**` (its Interface: where Claude Code is, as the locator finds it; the resolver this runtime tells what its sessions and the connection test saw, and the decide() it reads the API route from)
 - `electron/claude-sessions.cjs` (Claude transcript lookup)
 - `electron/session-files.cjs` (session-file identity checks)

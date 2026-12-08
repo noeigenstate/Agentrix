@@ -137,17 +137,21 @@ function createRoleDelivery(deps) {
   };
 }
 
-// The owner switched a running session's mode. A native session hears it as its next message.
+// The owner switched a running session's mode, and the switch holds at once: a running turn is stopped and the session takes
+// the mode before the note that tells it, and that note, its next message, starts the turn that carries the stopped work on.
 function tellMode(deps, trackInput, s, project) {
-  if (!s.nativeStructured) return;
-  const text = deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent);
+  if (s.nativeStructured) switchMode(deps, trackInput, s, project).catch(deps.report);
+}
+
+async function switchMode(deps, trackInput, s, project) {
+  const stopped = s.nativeRuntimeSessionId
+    ? await Promise.resolve(deps.nativeSessions?.applyMode(s.terminalId)).catch(error => { deps.report(error); return false; }) : false;
+  const text = deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent, stopped === true);
   const delivery = deps.adapterOf(s.agent)?.notes.message(text);
-  if (!delivery) return;
-  if (s.nativeRuntimeSessionId) {
-    const clientMessageId = deps.randomUUID();
-    trackInput?.(s, clientMessageId);
-    deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId, text: delivery.send }, 'system').catch(deps.report);
-  }
+  if (!delivery || !s.nativeRuntimeSessionId) return;
+  const clientMessageId = deps.randomUUID();
+  trackInput?.(s, clientMessageId);
+  await deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId, text: delivery.send }, 'system').catch(deps.report);
 }
 
 function tellRemoteRouting(deps, trackInput, s, project, modeChanged) {
@@ -161,9 +165,8 @@ function nativeSubagent(deps, spec, signal, { runtimeSessionId, providerSessionI
     || signal.terminalId !== spec.terminalId) return;
   const calls = deps.callsOf(s, project);
   if (folder) calls.setFolder(folder);
-  if (signal.kind === 'seat') calls.observeSeatInput(signal);
   // An untyped SDK hook may belong to Claude's own helper.
-  else calls.subagent(signal, !signal.agentType);
+  calls.subagent(signal, !signal.agentType);
   deps.scheduleState();
 }
 

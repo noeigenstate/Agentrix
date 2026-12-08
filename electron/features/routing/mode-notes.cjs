@@ -7,6 +7,7 @@ const conductorMode = remote => 'Agentrix runs this session in conductor mode: f
   + 'Everyone is in the same project group chat. After your start_role calls, address each assigned role directly with @role in the conversation language '
   + '(such as @前端, @后端, or @Frontend) in one or two sentences to state the task and end the turn immediately. '
   + 'Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings. '
+  + "Your CLI's own sub-agent tools are off in this mode: start_role is the only way to get a helper. "
   + 'Delegate all multistep investigations, verification and long commands to roles. Never wait or poll just to keep a turn open. '
   + (remote ? '' : 'Agentrix notifies you when a role finishes or waits for input. '
     + 'To follow remote GitHub Actions CI, call watch_ci and end the turn at once; do not poll on a timer. ')
@@ -18,11 +19,13 @@ const conductorMode = remote => 'Agentrix runs this session in conductor mode: f
   + 'For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved.';
 
 // What a running session is told when the owner switches its mode: the mode itself and, for a conductor, its instructions.
-function modeNote(conductor, guidePath, remote = false) {
+// `stopped`: Agentrix stopped the session's running turn to apply the switch.
+function modeNote(conductor, guidePath, remote = false, stopped = false) {
   const roles = conductor && guidePath ? ` Before your next step, read and follow ${guidePath}; start roles with the start_role tool.` : '';
   const text = conductor ? conductorMode(remote) : NATIVE_MODE;
   const reopen = conductor && remote ? ' If this SSH conversation was opened in native mode, reopen it to connect the role tools.' : '';
-  return plain(`Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. ${text}${roles}${reopen}`);
+  const resume = stopped ? ' Agentrix stopped your running turn to apply this: carry that work on in this mode.' : '';
+  return plain(`Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. ${text}${roles}${reopen}${resume}`);
 }
 
 function launchNote({ conductor, remote, guidePath }) {

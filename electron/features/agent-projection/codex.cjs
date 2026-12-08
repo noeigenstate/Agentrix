@@ -28,10 +28,16 @@ async function readHostSetup(rpc, cwd) {
 
 // A thread's config: the isolation settings, each host server and skill turned off by name or file (an override merges, so an
 // empty table would clear nothing), Agentrix's `own` servers kept, and developer instructions always set, empty without a context,
-// so the owner's global ones never apply.
-function codexThreadConfig({ servers = [], skills = [] } = {}, own = {}, instructions = '') {
+// so the owner's global ones never apply. `agentsOff` takes Codex's own sub-agents away (own-agents.cjs says when) for as long as
+// the thread stays open with it: Codex reads the limits when a thread opens.
+// Codex's own switch (`agents.enabled = false`) is kept in the thread's record and outlives the setting: such a thread never gets
+// its sub-agents back. Two limits stop them as well and leave no mark, so a thread reopened without them has its sub-agents
+// again: no thread beside the session's own (models on multi-agent v2) and no depth below it (models on v1).
+const OWN_AGENTS_LIMIT = { 'features.multi_agent_v2.max_concurrent_threads_per_session': 1, 'agents.max_depth': 0 };
+
+function codexThreadConfig({ servers = [], skills = [] } = {}, own = {}, instructions = '', agentsOff = false) {
   const mcp = { ...Object.fromEntries(servers.map(name => [name, { enabled: false }])), ...own };
-  return { ...ISOLATION, developer_instructions: instructions, ...(Object.keys(mcp).length && { mcp_servers: mcp }),
+  return { ...ISOLATION, developer_instructions: instructions, ...(agentsOff && OWN_AGENTS_LIMIT), ...(Object.keys(mcp).length && { mcp_servers: mcp }),
     ...(skills.length && { 'skills.config': skills.map(file => ({ path: file, enabled: false })) }) };
 }
 
@@ -45,4 +51,4 @@ function hostRules(home) {
   return null;
 }
 
-module.exports = { ISOLATION, hostSkill, readHostSetup, codexThreadConfig, hostRules };
+module.exports = { ISOLATION, OWN_AGENTS_LIMIT, hostSkill, readHostSetup, codexThreadConfig, hostRules };

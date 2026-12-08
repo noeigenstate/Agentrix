@@ -353,7 +353,7 @@ function createClaudeSession(spec, emit, dependencies) {
     const key = credentials.read() || null;
     const run = { key, resumeId: providerId, abort: new AbortController(), initialized: false, closing: null,
       generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(),
-      busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), seatNotices: new Set(), stderr: stderrCollector() };
+      busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), stderr: stderrCollector() };
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     try {
@@ -363,16 +363,6 @@ function createClaudeSession(spec, emit, dependencies) {
           if (!closed && !stopping && active === run && spec.owner === 'dispatch') publish('worker.refused', refusal);
         },
         onSubagent: (kind, input, toolUseId) => reportSubagent(run, kind, input, toolUseId),
-        onSeat: (input, observed) => {
-          if (closed || stopping || active !== run || !run.initialized || input.session_id !== providerId) return;
-          if (observed.note) {
-            const id = input.tool_use_id;
-            if (typeof id !== 'string' || !/^[\w-]{1,160}$/.test(id) || run.seatNotices.has(id)) return;
-            if (run.seatNotices.size >= 1024) run.seatNotices.delete(run.seatNotices.values().next().value);
-            run.seatNotices.add(id);
-            publish('error', { code: 'seat_routing_notice', message: observed.note, retryable: false, willRetry: false, stage: 'turn' });
-          } else spec.onSeat?.(observed, { runtimeSessionId: spec.runtimeSessionId, providerSessionId: providerId });
-        },
         canUseTool: async (name, input, context) => {
           if (closed || stopping || run.closing) return { behavior: 'deny', message: '会话已停止。' };
           if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);

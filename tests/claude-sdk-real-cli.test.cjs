@@ -17,6 +17,7 @@ if (process.env.AGENTRIX_REQUIRE_REAL_CLI === '1' && (!cli || !fs.existsSync(cli
 const skip = !cli && 'set AGENTRIX_REAL_CLAUDE';
 const { queryOptions, inputQueue } = require('../electron/features/claude-sdk/query.cjs');
 const { createPolicy } = require('../electron/features/claude-sdk/policy.cjs');
+const { updateBootstrapMode } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { commandOf } = require('../integration/dispatch.cjs');
@@ -432,6 +433,17 @@ for (const [label, name, input, spec, written] of [
   const result = await f.run({}, () => {}, { owner: 'dispatch', ...spec });
   assert.equal(fs.existsSync(path.resolve(f.cwd, input.file_path || 'made.txt')), written);
   assert.equal(result.result, written ? 'DONE' : 'REFUSED');
+});
+
+// The lead's own Agent tool, asked for by the model: the real CLI starts no sub-agent while the session is in conductor mode.
+for (const conductor of [true, false]) test(`a real lead's own Agent call ${conductor ? 'is refused in conductor mode' : 'runs in native mode'}`, { skip, timeout: 120000 }, async t => {
+  const f = await harness(t, useTool('Agent', { prompt: 'SUBTASK', description: 'probe', subagent_type: 'general-purpose' }));
+  const bootstrapFile = path.join(f.cwd, 'lead.json');
+  updateBootstrapMode(bootstrapFile, conductor);
+  const result = await f.run(bypass, () => {}, { owner: 'gui', bootstrapFile });
+  assert.equal(result.result, conductor ? 'REFUSED' : 'DONE');
+  // The refused call costs the two requests of its own turn; a sub-agent that ran asked the model for itself as well.
+  assert.equal(f.stats.requests > 2, !conductor, 'model requests: ' + f.stats.requests);
 });
 
 test('a real read-only SDK worker runs Bash without asking', { skip, timeout: 60000 }, async t => {

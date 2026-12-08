@@ -127,6 +127,8 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
         }
         return;
       }
+      // Codex names a sub-agent's start and end by its thread; older builds named the same in the collab tool call.
+      if (item.type === 'subAgentActivity' && typeof item.agentThreadId === 'string') children[item.kind === 'started' ? 'add' : 'delete'](item.agentThreadId);
       if (item.type === 'collabAgentToolCall') for (const id of item.receiverThreadIds || []) {
         const status = item.agentsStates?.[id]?.status;
         if (item.tool === 'closeAgent' || ['completed', 'failed', 'shutdown', 'notFound'].includes(status)) children.delete(id);

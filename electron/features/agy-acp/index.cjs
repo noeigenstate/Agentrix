@@ -9,6 +9,7 @@ const { readActualModel, isCatalogModel, observedModel, probeModels } = require(
 const { createConnection, projectExtensions, initialize, openSession, configure, effectiveOptions, config, modelKey, errorWithCode, SESSION_ID } = require('./session.cjs');
 const { listHistory } = require('./history.cjs');
 const { agyProfileDir } = require('./profile.cjs');
+const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
 const { TurnQueue, turnOutcome } = require('./turns.cjs');
 
 const occupied = new Set();
@@ -95,7 +96,7 @@ class AgySession {
     this.events = createEvents(this.spec, emit, now);
     this.turns = new TurnQueue({ events: this.events, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
       onActivity: this.reportActivity,
-      beforeTurn: () => this.applyPendingRouting(),
+      beforeTurn: () => this.applyPendingRouting(), ownAgentsOff: () => ownAgentsOff(this.spec),
       onDisconnect: code => { this.disconnect(code); void this.connection.close().catch(() => {}); } });
   }
 

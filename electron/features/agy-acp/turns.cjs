@@ -3,6 +3,7 @@ const { turnItems } = require('./events.cjs');
 const { readActualModel, transcriptOffset } = require('./models.cjs');
 const { errorWithCode } = require('./session.cjs');
 const { toolIntent } = require('./requests.cjs');
+const { OWN_AGENT_TOOL } = require('./profile.cjs');
 
 const MAX_QUEUE = 32;
 const MAX_RECEIPTS = 256;
@@ -17,6 +18,7 @@ const MODEL_UPDATE_PHASE = new Map([
 ]);
 const STOP_STATUS = new Map([['end_turn', 'unknown'], ['cancelled', 'interrupted']]);
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
+const OWN_AGENT_STOPPED = 'Antigravity 自带的子代理在这个会话里是关闭的，但仍有一个启动了：Agentrix 已停止本轮。';
 
 function turnOutcome(result) {
   const terminalReason = result?.stopReason ?? 'missing_stop_reason', status = STOP_STATUS.get(terminalReason) || 'failed';
@@ -40,8 +42,8 @@ class TurnQueue {
   active = null;
   stopped = false;
 
-  constructor({ events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn }) {
-    Object.assign(this, { events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn });
+  constructor({ events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff }) {
+    Object.assign(this, { events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff });
   }
 
   bind({ rpc, requests, profile, sessionId, turnTimeoutMs = TURN_TIMEOUT }) {
@@ -93,7 +95,17 @@ class TurnQueue {
       }
     }
     turn.items.update(update);
+    this.stopOwnAgent(turn, update);
     this.maybeProbeModel(turn, update);
+  }
+
+  // The second line behind the profile's hook, which agy skips when the hook itself fails. agy reports its sub-agent tool
+  // completed once the sub-agent has started (a refused call ends failed), and a cancelled turn takes the sub-agent with it.
+  stopOwnAgent(turn, update) {
+    if (update?.status !== 'completed' || toolIntent(update).tool !== OWN_AGENT_TOOL || turn.cancelling || !this.ownAgentsOff?.()) return;
+    this.events.publish('error', { code: 'own_agents_off', message: OWN_AGENT_STOPPED, retryable: false, willRetry: false, stage: 'turn' });
+    if (!this.owner) this.events.publish('worker.notice', { text: 'agy started a sub-agent of its own, which a role may not use. Agentrix stopped the turn.' });
+    void this.interrupt();
   }
 
   receipt(entry, status) {

@@ -5,9 +5,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { agentEnvironment } = require('../electron/features/agent-projection/env.cjs');
-const { codexThreadConfig, readHostSetup, hostRules, ISOLATION } = require('../electron/features/agent-projection/codex.cjs');
+const { codexThreadConfig, readHostSetup, hostRules, ISOLATION, OWN_AGENTS_LIMIT } = require('../electron/features/agent-projection/codex.cjs');
 const { apiEnvironment } = require('../electron/features/claude-sdk/credentials.cjs');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
+const { ownAgentsOff, sessionMode } = require('../electron/features/agent-projection/own-agents.cjs');
+// 1 when a thread config carries every limit that stops Codex's own sub-agents, 0 when it carries none.
+const limited = config => Object.keys(OWN_AGENTS_LIMIT).filter(key => config[key] === OWN_AGENTS_LIMIT[key]).length / Object.keys(OWN_AGENTS_LIMIT).length;
+const { updateBootstrapMode } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 
 const has = (env, name) => Object.keys(env).some(key => key.toUpperCase() === name.toUpperCase());
 
@@ -113,4 +117,69 @@ test('every Codex start and resume carries the projection, runs without host rou
   const notice = events.find(event => event.type === 'session.notice');
   assert.equal(notice.payload.code, 'host_rules');
   assert.equal(fs.realpathSync(notice.payload.path), fs.realpathSync(path.join(home, 'AGENTS.md')));
+});
+
+test("a role and a conductor-mode lead run without their CLI's own sub-agents, and a native-mode lead keeps them", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-own-agents-')), bootstrapFile = path.join(root, 'lead.json');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.equal(ownAgentsOff({ owner: 'dispatch' }), true, 'a role works alone');
+  assert.equal(ownAgentsOff({ owner: 'dispatch', bootstrapFile }), true);
+  assert.equal(ownAgentsOff({ owner: 'gui' }), false, 'a session with no mode sidecar is no lead the owner switches');
+  assert.equal(ownAgentsOff({ owner: 'gui', bootstrapFile }), false);
+  updateBootstrapMode(bootstrapFile, true);
+  assert.deepEqual([sessionMode(bootstrapFile), ownAgentsOff({ owner: 'gui', bootstrapFile })], ['conductor', true]);
+  // Read at the moment of asking: the same spec answers for the mode the owner switched to.
+  updateBootstrapMode(bootstrapFile, false);
+  assert.deepEqual([sessionMode(bootstrapFile), ownAgentsOff({ owner: 'gui', bootstrapFile })], ['native', false]);
+  fs.writeFileSync(bootstrapFile + '.mode.env', 'not a mode file');
+  assert.equal(ownAgentsOff({ owner: 'gui', bootstrapFile }), true, 'a sidecar that cannot be read is taken for a conductor');
+  assert.equal(limited(codexThreadConfig()), 0, 'Codex keeps its own agents when nothing takes them away');
+  assert.equal(limited(codexThreadConfig({}, {}, '', true)), 1);
+  assert.equal(codexThreadConfig({}, {}, '', true)['agents.enabled'], undefined, 'the switch a thread never recovers from is not used');
+});
+
+test('a Codex lead resumes its thread in a fresh app-server when its mode is switched: without its own sub-agents, and with them again', async t => {
+  const lifetime = resources(t), root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-own-agents-codex-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'codex-home'), log = path.join(root, 'requests.jsonl'), bootstrapFile = path.join(root, 'lead.json');
+  fs.mkdirSync(home);
+  updateBootstrapMode(bootstrapFile, false);
+  let launches = 0;
+  const events = [];
+  const factory = createCodexRuntime({ resolveExecutable: async () => 'synthetic-only', now: () => 1000,
+    spawnProcess: (_file, args, options) => {
+      launches++;
+      return lifetime.child(spawn(process.execPath, [path.join(__dirname, 'fixtures/codex-app-server.cjs')], {
+        ...options, cwd: root, env: codexReadDelayEnv({ ...options.env, SYNTHETIC_CODEX_LOG: log }) }));
+    } });
+  const session = factory.create({ projectId: 'project', terminalId: 'terminal', runtimeSessionId: 'runtime', cwd: root, owner: 'gui', bootstrapFile,
+    model: 'synthetic-model', effort: 'high', fast: false, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, CODEX_HOME: home } },
+  event => events.push(event));
+  lifetime.defer('close session', () => session.close());
+  const { providerSessionId } = await session.start();
+  const threads = () => fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(request => ['thread/start', 'thread/resume'].includes(request.method) && request.params?.config);
+  await session.applyMode();
+  assert.equal(launches, 1, 'a native-mode lead keeps its app-server and its own agents');
+  assert.equal(limited(threads()[0].params.config), 0);
+
+  updateBootstrapMode(bootstrapFile, true);
+  const states = events.length;
+  await session.applyMode();
+  assert.equal(launches, 2, 'the app-server is retired and a fresh one opened');
+  const resumed = threads().at(-1);
+  assert.deepEqual([resumed.method, resumed.params.threadId, limited(resumed.params.config)], ['thread/resume', providerSessionId, 1]);
+  assert.equal(session.snapshot().state, 'idle');
+  const told = events.slice(states).filter(event => event.type === 'session.state').map(event => event.payload.state);
+  assert.ok(!told.some(state => ['disconnected', 'failed', 'stopped'].includes(state)), 'retiring its own app-server is no disconnect: ' + told);
+  assert.ok(!events.slice(states).some(event => event.replay), 'the history the stream already holds is not replayed');
+
+  await session.applyMode();
+  assert.equal(launches, 2, 'a thread already open for the mode is left alone');
+  // Back in native mode the same thread reopens once more, and has its own sub-agents again.
+  updateBootstrapMode(bootstrapFile, false);
+  await session.applyMode();
+  const restored = threads().at(-1);
+  assert.deepEqual([launches, restored.method, restored.params.threadId, limited(restored.params.config)], [3, 'thread/resume', providerSessionId, 0]);
+  assert.equal(session.snapshot().state, 'idle');
 });

@@ -46,7 +46,7 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   'oversized-record.cjs', 'prompt-queue.cjs', 'features/agents/token-rate.cjs', 'features/agents/agent-settings.cjs', 'features/agents/agent-command.cjs',
   'features/team/team.cjs', 'features/team/inbox.cjs', 'features/team/run-liveness.cjs', 'features/dashboard/records-routing.cjs',
   'features/agents/dispatch-control.cjs', 'features/agents/dispatch-events.cjs', 'features/agents/dispatch-scope.cjs',
-  'features/routing/agent-seat.cjs', 'features/agents/call-seat.cjs', 'features/agents/role-definition.cjs',
+  'features/agent-projection/own-agents.cjs', 'features/agents/call-seat.cjs', 'features/agents/role-definition.cjs',
   'features/agents/codex-account-usage.cjs', 'features/agents/usage-observation.cjs', 'features/codex-app-server/index.cjs', 'features/codex-app-server/codex-rpc.cjs',
   'features/codex-app-server/events.cjs', 'features/codex-app-server/requests.cjs', 'features/codex-app-server/account.cjs', 'features/codex-app-server/compatibility.cjs', 'features/codex-app-server/environment.cjs', 'features/codex-app-server/status.cjs',
   'features/agent-projection/env.cjs', 'features/agent-projection/codex.cjs', 'features/agents/start-failure.cjs', 'features/agents/skill-privacy.cjs', 'features/codex-runtime/locator.cjs', 'features/claude-runtime/locator.cjs', 'features/claude-runtime/path-env.cjs',

@@ -3,6 +3,8 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "角色一个入口", text: "开着指挥模式时，Claude、Codex 和 Antigravity 自带的子代理都会关闭，总指挥和角色要帮手只能启动 Agentrix 的角色；关掉指挥模式后同一段对话里恢复可用。", highlight: true },
+  { title: "切换立即生效", text: "开关指挥模式时，总指挥正在做的任务会立即停下，换到新模式后接着做；它自己启动的命令、后台任务或子代理还在运行时不会被打断。", highlight: true },
   { title: "项目不串台", text: "Agentrix 启动的 Claude、Codex 和 Antigravity 不再带入电脑上全局的记忆、插件、钩子、技能和 MCP 服务，各项目只用自己的设置。", highlight: true },
   { title: "不读环境密钥", text: "环境变量里的各家 API 密钥和令牌不再生效，登录只用各命令行自己保存的登录，或你在 Agentrix 里保存的密钥。", highlight: true },
   { title: "按项目分开", text: "Antigravity 每个项目用自己的资料目录，互不带内容；原来的 Antigravity 对话接不回，会开始新对话并提示你。", highlight: true },

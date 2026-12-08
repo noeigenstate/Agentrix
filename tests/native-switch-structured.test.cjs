@@ -84,4 +84,9 @@ test('G8 Codex structured tokens and in-flight commands use observations, never 
   events.notification('item/completed', { item: { id: 'child-call', type: 'collabAgentToolCall', tool: 'spawnAgent', receiverThreadIds: ['child'], agentsStates: { child: { status: 'running' } } } });
   assert.equal(events.activity().count, 1, 'a running child survives the parent tool receipt');
   events.notification('item/completed', { item: { id: 'child-end', type: 'collabAgentToolCall', tool: 'closeAgent', receiverThreadIds: ['child'] } }); assert.equal(events.activity().count, 0);
+  // Codex 0.174 names a sub-agent's start and end by its thread, in items of their own.
+  events.notification('item/completed', { item: { id: 'call', type: 'subAgentActivity', kind: 'started', agentThreadId: 'agent-thread', agentPath: '/root/reply' } });
+  assert.equal(events.activity().count, 1, 'a sub-agent Codex started on its own is running work');
+  events.notification('item/completed', { item: { id: 'subagent-completed-1', type: 'subAgentActivity', kind: 'completed', agentThreadId: 'agent-thread', agentPath: '/root/reply' } });
+  assert.equal(events.activity().count, 0);
 });

@@ -4,8 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { queryOptions } = require('../electron/features/claude-sdk/query.cjs');
-const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
-const { writeBootstrap, removeBootstrap, updateBootstrapLead, updateDispatchSeats } = require('../electron/features/terminal-events/bootstrap-file.cjs');
+const { writeBootstrap, removeBootstrap, updateBootstrapLead, updateDispatchSeats, updateBootstrapMode } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 const { argumentsOf, commandOf, WorkerOutput } = require('../integration/dispatch.cjs');
 const { seatRouting } = require('../integration/agent-event.cjs');
 const { adapterOfModel, agentOfModel } = require('../electron/features/routing/seat-rules.mjs');
@@ -20,18 +19,6 @@ const seats = {
 const input = { description: '[designer] Mockup role library', prompt: 'Make a sketch', model: 'haiku', effort: 'medium', run_in_background: true };
 const hook = (tool_input = input, tool_name = 'Agent', hook_event_name = 'PreToolUse') =>
   ({ tool_input, tool_name, hook_event_name, session_id: 'fixture', tool_use_id: 'toolu_1' });
-const rewritten = { ...input, model: 'sonnet', effort: 'high' };
-const expected = { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: rewritten } };
-function assertSeatDenied(output, seat, message) {
-  const { hookSpecificOutput: decision } = output ?? {};
-  assert.equal(decision?.permissionDecision, 'deny');
-  assert.equal(decision.hookEventName, 'PreToolUse');
-  assert.match(decision.permissionDecisionReason, message);
-  assert.ok(decision.permissionDecisionReason.includes(`Use start_role with seat="${seat}".`));
-  assert.match(decision.permissionDecisionReason, /use ToolSearch to load mcp__agentrix__start_role/);
-  assert.match(decision.permissionDecisionReason, /Do not retry with an Agent call that omits \[seat\]/);
-  assert.equal(decision.updatedInput, undefined);
-}
 const developer = { model: 'opus', effort: 'low' };
 const frontend = { model: 'claude-sonnet-5-5', agentModel: 'sonnet', effort: 'high' };
 const specialtyCases = [
@@ -45,78 +32,29 @@ const specialtyCases = [
 module.exports = { specialtyCases };
 
 const deferred = () => ({ behavior: 'defer' });
-function sdkHooks(t, seatsMap = seats, policy = deferred, onSeat) {
+test("a lead's Agent and Task calls are refused in conductor mode at the moment of the call and run untouched in native mode", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'own-agents-')), bootstrapFile = path.join(directory, 'lead.json');
   const abort = new AbortController();
-  t.after(() => abort.abort());
-  return queryOptions({ env: {}, cwd: process.cwd(), owner: 'gui', seatsMap }, { key: 'synthetic', abort, policy, onSeat }).hooks;
-}
-
-test('native Agent and Task hooks overwrite model and effort from the frozen choice', async t => {
-  const pre = sdkHooks(t).PreToolUse[0].hooks[0];
-  assert.deepEqual(await pre(hook()), expected);
-  assert.deepEqual(await pre(hook(input, 'Task')), expected);
-  assert.deepEqual(await pre(hook(rewritten)), {});
-  assert.equal(input.effort, 'medium');
-  assert.deepEqual(await pre(hook({ ...input, description: '[designer/web] Sketch' })),
-    { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...rewritten, description: '[designer/web] Sketch' } } });
-  const modified = { ...input, prompt: 'Owner hook changed this', run_in_background: false };
-  assert.deepEqual((await pre(hook(modified))).hookSpecificOutput.updatedInput, { ...modified, model: 'sonnet', effort: 'high' });
-});
-
-test('a seat rewrite failure leaves the SDK hook answer empty while policy errors still block', async t => {
-  const broken = new Proxy(seats, { ownKeys() { throw new Error('broken seat map'); } });
-  const [matcher] = sdkHooks(t, broken).PreToolUse;
+  t.after(() => { abort.abort(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const lead = policy => queryOptions({ env: {}, cwd: process.cwd(), owner: 'gui', bootstrapFile, seatsMap: seats }, { key: 'synthetic', abort, policy }).hooks;
+  const hooks = lead(deferred), [matcher] = hooks.PreToolUse, pre = matcher.hooks[0];
   assert.equal(matcher.onFailure, 'block');
-  assert.deepEqual(await matcher.hooks[0](hook()), {});
-  const pre = sdkHooks(t, seats, () => { throw new Error('policy failed'); }).PreToolUse[0].hooks[0];
-  await assert.rejects(pre(hook()), /policy failed/);
-});
-
-test('a foreground call shows its seat before PostToolUse and reconciles final input and child records', async t => {
-  const calls = new AgentCalls({ local: false, roles: () => Object.keys(seats) });
-  t.after(() => calls.dispose());
-  const hooks = sdkHooks(t, seats, deferred, (_input, result) => calls.observeSeatInput(result));
-  const pre = hooks.PreToolUse[0].hooks[0], post = hooks.PostToolUse[0].hooks[0];
-  const foreground = { ...input, run_in_background: false };
-  await pre(hook(foreground));
-  calls.apply({ type: 'assistant', timestamp: new Date().toISOString(),
-    message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Agent', input: foreground }] } });
-  assert.deepEqual([calls.snapshot()[0].model, calls.snapshot()[0].effort], ['sonnet', 'high']);
-  const expectedSeat = { model: seats.designer.model, effort: 'high', fast: false };
-  assert.deepEqual(calls.snapshot()[0].items[0].expected, expectedSeat);
-  await post(hook({ ...foreground, model: 'opus', effort: 'low' }, 'Agent', 'PostToolUse'));
-  calls.observeSeatInput({ toolUseId: 'toolu_1', phase: 'pre', model: 'haiku', effort: 'low',
-    expected: { model: 'haiku', effort: 'low', fast: false } });
-  assert.deepEqual([calls.snapshot()[0].model, calls.snapshot()[0].effort], ['opus', 'low']);
-  assert.deepEqual(calls.snapshot()[0].items[0].expected, expectedSeat);
-  calls.remoteRecords({ child: { toolUseId: 'toolu_1', records: [{ type: 'assistant', timestamp: new Date().toISOString(),
-    perTurnEffort: 'max', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Done' }] } }] } });
-  assert.deepEqual([calls.snapshot()[0].model, calls.snapshot()[0].effort], ['claude-opus-5-5', 'max']);
-});
-
-test('a PostToolUse receipt updates activity whether it arrives before or after the parent tool record', async t => {
-  for (const receiptFirst of [true, false]) {
-    const calls = new AgentCalls({ local: false, roles: () => Object.keys(seats) });
-    t.after(() => calls.dispose());
-    const post = sdkHooks(t, seats, deferred, (_input, result) => calls.observeSeatInput(result)).PostToolUse[0].hooks[0];
-    const applied = hook(rewritten, 'Agent', 'PostToolUse');
-    if (receiptFirst) await post(applied);
-    calls.apply({ type: 'assistant', timestamp: new Date().toISOString(),
-      message: { model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Agent', input }] } });
-    if (!receiptFirst) {
-      await post(hook(input, 'Agent', 'PostToolUse'));
-      assert.equal(calls.snapshot()[0].effort, 'medium');
-      await post(applied);
-    }
-    assert.equal(calls.snapshot()[0].effort, 'high');
-    assert.equal(calls.snapshot()[0].model, 'sonnet');
-    const child = { type: 'assistant', timestamp: new Date().toISOString(), perTurnEffort: 'max',
-      message: { model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'Sketch' }] } };
-    calls.remoteRecords({ child: { toolUseId: 'toolu_1', records: [], reset: true } });
-    assert.equal(calls.snapshot()[0].effort, 'high');
-    calls.remoteRecords({ child: { toolUseId: 'toolu_1', records: [child] } });
-    assert.equal(calls.snapshot()[0].effort, 'max');
+  assert.equal(hooks.PostToolUse, undefined, 'no hook rewrites or reports an Agent call any more');
+  updateBootstrapMode(bootstrapFile, false);
+  for (const tool of ['Agent', 'Task']) assert.deepEqual(await pre(hook(input, tool)), {}, 'native mode: Claude Code runs its own sub-agent, seat label or not');
+  // The owner switches the running session: the same hook, asked again, refuses.
+  updateBootstrapMode(bootstrapFile, true);
+  for (const tool of ['Agent', 'Task']) {
+    const { hookSpecificOutput: decision } = await pre(hook(input, tool));
+    assert.equal(decision.hookEventName, 'PreToolUse');
+    assert.equal(decision.permissionDecision, 'deny');
+    assert.match(decision.permissionDecisionReason, /own sub-agents are off.*start_role.*Do not call this tool again/);
+    assert.equal(decision.updatedInput, undefined);
   }
+  assert.deepEqual(await pre(hook({ command: 'node --version' }, 'Bash')), {}, "every other tool stays with the owner's rules");
+  updateBootstrapMode(bootstrapFile, false);
+  assert.deepEqual(await pre(hook()), {}, 'and back in native mode the call runs again');
+  await assert.rejects(lead(() => { throw new Error('policy failed'); }).PreToolUse[0].hooks[0](hook()), /policy failed/);
 });
 
 test('Codex dispatch resolves its seat before admission through the private bootstrap snapshot', t => {

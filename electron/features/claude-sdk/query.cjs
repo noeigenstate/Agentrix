@@ -3,7 +3,7 @@ const { billingIdentityError, loginRequired } = require('./identity.cjs');
 const { routeSettings } = require('./routing.cjs');
 const { workerTools, roleMcpNames } = require('./policy.cjs');
 const { READ_ONLY_MODE, READ_ONLY_DENIED, WORKER_DENIED } = require('../claude-runtime/decide.cjs');
-const { seatHookOutput, observedAgentSeat, liveSeatMap } = require('../routing/agent-seat.cjs');
+const { OWN_AGENTS_OFF, ownAgentsOff } = require('../agent-projection/own-agents.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -12,6 +12,9 @@ const path = require('node:path');
 // Keep the CLI's own preset and entrypoint; do not replace its system prompt.
 const IDENTITY_CONTEXT = "You are Claude Code, Anthropic's official CLI for Claude.";
 const ROLE_ENV = new Set(['AGENTRIX_BOOTSTRAP', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'ELECTRON_RUN_AS_NODE']);
+const OWN_AGENT_TOOLS = ['Agent', 'Task'];
+const OWN_AGENTS_DENIED = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+  permissionDecisionReason: OWN_AGENTS_OFF + ' If start_role is not loaded, load mcp__agentrix__start_role with ToolSearch first.' } };
 const NATIVE_CONTEXT = IDENTITY_CONTEXT + '\n'
   + 'If you need the user to run a shell command themselves, suggest they type `! <command>` in the prompt; its output becomes context in this conversation.\n';
 function privateSettings(value, signal) {
@@ -47,18 +50,7 @@ function inputQueue(onTake = () => {}) {
   };
 }
 
-function routeAgentSeat(input, seats, onSeat) {
-  const report = observed => { try { onSeat(input, observed); } catch {} };
-  try {
-    const { systemMessage, ...output } = seatHookOutput(input, seats, report);
-    if (systemMessage) report({ note: systemMessage });
-    return output;
-  } catch {}
-  return {};
-}
-
-function queryOptions(spec, { key, executable, abort, providerSessionId, policy, canUseTool, onSubagent = () => {}, onSeat = () => {}, onRefusal = () => {} }) {
-  const bootstrap = spec.owner === 'gui' ? spec.bootstrapFile : null;
+function queryOptions(spec, { key, executable, abort, providerSessionId, policy, canUseTool, onSubagent = () => {}, onRefusal = () => {} }) {
   const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly;
   const resultServer = worker && spec.roleServer;
   // The SDK serializes this descriptor into --mcp-config in the child's argv.
@@ -66,7 +58,6 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
   if (resultServer) delete roleServer.toolNames;
   if (!worker && roleServer?.env) roleServer.env = Object.fromEntries(Object.entries(roleServer.env).filter(([name]) => ROLE_ENV.has(name.toUpperCase())));
   const workerDenied = readOnly ? READ_ONLY_DENIED : [...WORKER_DENIED, 'mcp__*'];
-  const seatsNow = () => liveSeatMap(bootstrap) ?? spec.seatsMap;
   const reportSubagent = kind => async (input, toolUseId) => {
     // Visibility must never block the CLI or add context to either conversation.
     try { void Promise.resolve(onSubagent(kind, input, toolUseId)).catch(() => {}); } catch { }
@@ -96,21 +87,12 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
     hooks: { PreToolUse: [{ onFailure: 'block', hooks: [async input => {
       const decision = policy(input.tool_name, input.tool_input);
       // The policy's 'defer' means "not ours to decide". To the CLI a hook's 'defer' means "pause this tool and end the turn",
-      // so the owner's rules get their say by the hook answering nothing.
-      if (decision.behavior === 'defer' && ['Agent', 'Task'].includes(input.tool_name)) {
-        return routeAgentSeat(input, seatsNow(), onSeat);
-      }
-      if (decision.behavior === 'defer') return {};
+      // so the owner's rules get their say by the hook answering nothing. The session's mode is read on every call, so a
+      // conversation the owner switches to conductor mode loses its own sub-agents at once.
+      if (decision.behavior === 'defer') return OWN_AGENT_TOOLS.includes(input.tool_name) && ownAgentsOff(spec) ? OWN_AGENTS_DENIED : {};
       if (decision.behavior === 'deny' && decision.action) onRefusal({ action: decision.action, reason: decision.reasonCode });
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.behavior, permissionDecisionReason: decision.reason } };
     }] }],
-    ...((bootstrap || spec.seatsMap) && { PostToolUse: [{ matcher: 'Agent|Task', hooks: [async input => {
-      try {
-        const observed = observedAgentSeat(input, seatsNow());
-        if (observed) onSeat(input, observed);
-      } catch {}
-      return {};
-    }] }] }),
     SubagentStart: [{ hooks: [reportSubagent('start')] }],
     SubagentStop: [{ hooks: [reportSubagent('stop')] }] },
     canUseTool,

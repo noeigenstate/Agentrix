@@ -5,7 +5,7 @@ const { createRpc, SILENCE_DEADLINE } = require('../../shared/stdio-rpc.cjs');
 const { workerLocalModel: localModel, workerModelKey, ROLE_MCP_TOOLS } = require('../cli-adapters/workers.cjs');
 const { stopProcess } = require('../codex-app-server/index.cjs');
 const { cliEnvironment, supportedExecutable } = require('./locator.cjs');
-const { prepareProfile } = require('./profile.cjs');
+const { prepareProfile, ownAgentsHook } = require('./profile.cjs');
 
 const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ROLE_SERVER = 'agentrix_role';
@@ -53,20 +53,22 @@ function fallbackNotice(fallback) {
 // open/load and startup configuration calls (backendRequest) use the shared silence deadline, not the short 8s deadline.
 function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopProcess, onTreeStopFailure, launchRemote,
   silenceMs = SILENCE_DEADLINE.silenceMs } = {}) {
-  async function launchLocal({ profile, cwd, env = process.env, checkOpen }) {
+  async function launchLocal({ profile, cwd, env = process.env, checkOpen }, leadBootstrap) {
     // Without --gemini-dir agy would read the owner's own ~/.gemini.
     if (!profile) throw errorWithCode('agy_profile_required');
     const file = await resolveExecutable(env);
     if (!file) throw errorWithCode('agy_cli_required');
-    await prepareProfile(profile);
+    await prepareProfile(profile, ownAgentsHook());
     checkOpen?.();
     return { cwd, child: spawnProcess(file, ['acp', '--gemini-dir', profile], {
-      cwd, env: cliEnvironment(env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
+      cwd, env: cliEnvironment(env, { AGENTRIX_LEAD_BOOTSTRAP: leadBootstrap }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
     }) };
   }
   return async ({ spec, purpose, signal, rpcTimeoutMs, onMessage, onProcess, onRequest, onNotification, onDisconnect, onDropped, ...local }) => {
     const remote = spec?.kind === 'ssh';
-    const launched = remote ? await launchRemote(spec, { signal, readOnly: purpose !== 'session', purpose }) : await launchLocal(local);
+    // Only a lead has a mode: every other session's own sub-agents stay off (profile.cjs).
+    const launched = remote ? await launchRemote(spec, { signal, readOnly: purpose !== 'session', purpose })
+      : await launchLocal(local, spec?.owner === 'gui' && spec.bootstrapFile || '');
     const { child } = launched;
     onProcess?.(child);
     const rpc = createRpc(child, { jsonrpc: true, timeout: rpcTimeoutMs, onMessage, onRequest, onNotification, onDisconnect, onDropped,

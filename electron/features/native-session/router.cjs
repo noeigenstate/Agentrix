@@ -17,6 +17,13 @@ const initialReplayPatch = (spec, nativePolicy) => nativePolicy?.structuredHisto
 const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, spec.kind);
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
+// Resolves when the record's running turn or its session ends, and after `ms` in any case: a provider that never confirms a
+// stop must not hold whoever waits for it.
+const turnEnd = (record, ms = 30000) => new Promise(resolve => {
+  const timer = setTimeout(resolve, ms);
+  (record.turnEnds ||= []).push(() => { clearTimeout(timer); resolve(); });
+});
+const settleTurnEnds = record => { for (const settle of record.turnEnds?.splice(0) || []) settle(); };
 // Provider history replays without Agentrix's own sender flag. Only there are complete system envelopes recognised
 // by their text, matched strictly so owner prose is never hidden; role and CI notices have one reader in lead-runs.cjs.
 const INTERNAL_ENVELOPES = [
@@ -351,7 +358,7 @@ function createRouter({
     }
     if (event.type === 'turn.started') { record.turnActive = true; record.lastTurnStatus = null; }
     if (event.type === 'turn.completed') {
-      record.turnActive = false; record.lastTurnStatus = event.payload.status;
+      record.turnActive = false; record.lastTurnStatus = event.payload.status; settleTurnEnds(record);
       if (!event.replay && event.payload.status === 'completed') record.autoReconnected = false;
     }
     if (turnBoundary(event)) record.turnRevision = (record.turnRevision || 0) + 1;
@@ -360,6 +367,7 @@ function createRouter({
     if (event.type === 'session.state') {
       const previousState = record.lastState;
       record.lastState = event.payload.state;
+      if (ended.has(event.payload.state)) settleTurnEnds(record);
       if (event.payload.state === 'disconnected') {
         if (canAutoReconnectIdle(id, record, previousState)) { reconnectIdle(id, record, event); return; }
         recordDiagnostic('disconnected', record, { code: event.payload.reason, reason: event.payload.reason });
@@ -791,6 +799,20 @@ function createRouter({
       });
       record.routing = update;
       return update;
+    },
+    // The owner switched this session's mode. A running turn is stopped, so the mode holds from now and not from the turn's end,
+    // and a runtime that takes its projection when it opens reopens with the new one. True when a turn was stopped.
+    // A turn with work of its own still running (a command, a background task, a sub-agent) is never cut off: it ends by itself
+    // and the runtime takes the mode before its next turn. A lead switch waiting for the turn is not spared the stop; the
+    // session it is replacing is not reopened, since its successor opens in the mode.
+    async applyMode(id) {
+      const record = sessions.get(id);
+      if (!record || record.releasing || ended.has(record.runtime.snapshot().state)) return false;
+      const stop = record.turnActive === true && !(record.runtime.activity?.().count > 0);
+      if (stop) { const done = turnEnd(record); await record.runtime.interrupt(); await done; }
+      const phase = switches.state(id)?.phase, settled = sessions.get(id) === record && !record.turnActive;
+      if (settled && (!phase || phase === 'stable')) await record.runtime.applyMode?.();
+      return stop && settled;
     },
     async shell(id, runtimeSessionId, clientMessageId, command) {
       const record = current(id, runtimeSessionId);

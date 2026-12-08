@@ -6,7 +6,6 @@ function select(native, spec, card, _settings, options) {
 
 function observeSubagents(spec, report) {
   spec.onSubagent = (signal, binding) => report(spec, signal, binding);
-  spec.onSeat = (observed, binding) => report(spec, { ...observed, kind: 'seat', terminalId: spec.terminalId }, binding);
 }
 
 const native = { load: () => require('./index.cjs').createClaudeRuntime };

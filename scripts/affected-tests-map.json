@@ -631,7 +631,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "e4118c608144ae6c7ffe66aae2431fc162065da2586e2ab031b4b5818561f9a1",
+      "digest": "5248c7d01008322e35659610f129dd1d663f52cd1314907ff6ba9cb0f6ee355b",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -643,7 +643,7 @@
         "electron/features/team/inbox.cjs",
         "electron/features/team/run-liveness.cjs",
         "electron/features/dashboard/records-routing.cjs",
-        "electron/features/routing/agent-seat.cjs",
+        "electron/features/agent-projection/own-agents.cjs",
         "electron/features/agents/call-seat.cjs",
         "electron/features/agents/role-definition.cjs",
         "electron/features/agents/owner-mention.mjs",

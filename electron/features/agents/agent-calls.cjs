@@ -9,7 +9,7 @@ const { agentSettings } = require('./agent-settings.cjs');
 const { taskKind } = require('../dashboard/records-routing.cjs');
 const { containedFile } = require('../../session-files.cjs');
 const { SubagentFeeds, stateOf, shownModel, time, rootValue } = require('./subagent-feed.cjs');
-const { agentDescription, callSeat, declaredSeat, seatExpectation, CLAUDE_ALIAS, CLAUDE_EFFORT } = require('./call-seat.cjs');
+const { agentDescription, callSeat, declaredSeat, seatExpectation } = require('./call-seat.cjs');
 const { LOST_WORK_TIMEOUT } = require('../../completion-work.cjs');
 const { processAlive } = require('../team/run-liveness.cjs');
 const { memberStuck } = require('./member-stuck.cjs');
@@ -69,9 +69,9 @@ function childRecord(call, record, clockOffset = 0) {
   }
   if (call.startedAt === null || Date.parse(record.timestamp) + clockOffset >= call.startedAt) call.meter.apply(record);
 }
-const childModel = (call, meta) => call.meter?.model || call.resultModel || text(meta?.model) || call.seatInput?.model || call.requested.model;
+const childModel = (call, meta) => call.meter?.model || call.resultModel || text(meta?.model) || call.requested.model;
 function resetChildSettings(call) {
-  Object.assign(call, call.requested, call.seatInput, { childEffort: null });
+  Object.assign(call, call.requested, { childEffort: null });
 }
 const agentRoles = new Map(Object.entries({ Explore: '搜索', Plan: '规划', 'general-purpose': '通用', claude: '通用', none: '通用', fork: '分身' }));
 const dispatchLabel = agent => adapterOf(agent)?.manifest.label ?? adapterOf('claude').manifest.label;
@@ -116,7 +116,6 @@ class AgentCalls {
     this.feeds.reset(preserveDispatch ? keep : null);
     const ids = new Set(retained.map(([, call]) => call.id));
     this.aliases = new Map([...(this.aliases || [])].filter(([, id]) => ids.has(id)));
-    this.seatInputs = new Map();
     this.timer = null; this.calls = new Map(retained); this.polls = new Map(); this.meta = new Map(); this.pending = new Set(); this.work = null;
     this.schedule();
     this.watchDispatch();
@@ -186,37 +185,8 @@ class AgentCalls {
       preparing: this.local && !!this.folder, planner: planner || UNKNOWN_PLANNER };
     call.kind = taskKind(call);
     this.calls.set(key, call);
-    const settings = this.seatInputs.get(toolUseId);
-    if (settings) this.applySeatInput(call, settings);
     this.feeds.track(call);
     return call;
-  }
-  applySeatInput(call, settings) {
-    const meta = this.meta.get(call.agentId);
-    call.expected ??= settings.expected;
-    call.seatInput = settings.model === null ? null : { model: settings.model, effort: settings.effort };
-    call.model = childModel(call, meta);
-    call.effort = call.childEffort ?? (text(meta?.effort).trim() || call.seatInput?.effort || call.requested.effort);
-  }
-  observeSeatInput({ toolUseId, model, effort, phase = 'post', expected }) {
-    const expectation = phase === 'pre' ? seatExpectation(expected) : null;
-    const validSettings = CLAUDE_ALIAS.test(text(model)) && CLAUDE_EFFORT.test(text(effort));
-    const unobserved = model === null && effort === null && (phase === 'post' || expectation);
-    if (!TOOL_ID.test(text(toolUseId)) || !['pre', 'post'].includes(phase) || !(validSettings || unobserved)) return false;
-    const prior = this.seatInputs.get(toolUseId);
-    const firstExpectation = prior?.expected ?? expectation;
-    const keepPrior = prior?.phase === 'post' && phase === 'pre'
-      || prior?.phase === phase && (phase === 'pre' || prior.model === model && prior.effort === effort);
-    if (keepPrior && prior.expected === firstExpectation) return false;
-    if (!prior && this.seatInputs.size >= 1024) this.seatInputs.delete(this.seatInputs.keys().next().value);
-    const settings = { ...(keepPrior ? prior : { phase, model, effort }), expected: firstExpectation };
-    this.seatInputs.set(toolUseId, settings);
-    const call = this.toolCall(toolUseId);
-    if (!call || call.generation) return false;
-    this.applySeatInput(call, settings);
-    this.feeds.update(call);
-    this.changed();
-    return true;
   }
   // Keep the first row's display identity, but retain the child object: its reader callbacks and accounting belong to
   // that object. A metadata join must not discard samples just because the parent tool record arrived first.
@@ -258,8 +228,6 @@ class AgentCalls {
       if (agentId) call.agentId = agentId;
       if (toolUseId && call.toolUseId !== toolUseId) {
         call.toolUseId = toolUseId; call.toolGeneration = call.generation || 0;
-        const settings = this.seatInputs.get(toolUseId);
-        if (settings && !call.generation) this.applySeatInput(call, settings);
       }
       if (call.toolUseId) this.admit(call);
     }
@@ -826,7 +794,7 @@ class AgentCalls {
     }).catch(() => false);
     if (this.calls !== calls) return;
     call.rate = readable ? call.meter.snapshot() : null;
-    if (call.effort == null || call.seatInput && !call.childEffort) call.effort = text(meta?.effort).trim() || call.effort || null;
+    if (call.effort == null) call.effort = text(meta?.effort).trim() || call.effort || null;
     call.model = childModel(call, meta);
     this.feeds.update(call, readable);
   }

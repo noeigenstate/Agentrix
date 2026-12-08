@@ -17,7 +17,7 @@ const older = version => {
   return actual.every(Number.isSafeInteger) && (actual[0] - minimum[0] || actual[1] - minimum[1] || actual[2] - minimum[2]) < 0;
 };
 // No host variable that redirects agy's login or billing (agent-projection), and no self-update.
-const cliEnvironment = env => agentEnvironment(env, { [UPDATE_KEY]: 'true' });
+const cliEnvironment = (env, own = {}) => agentEnvironment(env, { [UPDATE_KEY]: 'true', ...own });
 
 function locateAgy(env = process.env) {
   const windows = process.platform === 'win32';
