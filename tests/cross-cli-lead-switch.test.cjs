@@ -2,6 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
+const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.cjs');
+const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
@@ -37,7 +39,10 @@ function fakeNative(spec, receive, fixture) {
     state('idle');
     return { providerSessionId: id };
   }
-  Object.assign(record, { start: () => open(false), resume: () => open(true), prepareResume() {}, state,
+  let resumed = false;
+  // As a real session has it: one that resumed nothing has no history to prepare, and says so when it was not told it may start afresh.
+  const prepareResume = ({ allowFresh = false } = {}) => { if (!resumed && !allowFresh) throw error('resume_unavailable'); };
+  Object.assign(record, { start: () => open(false), resume: () => { resumed = true; return open(true); }, prepareResume, state,
     snapshot: () => ({ ...api.snapshot(), requests: record.requests }), activity: () => ({ known: true, count: record.background }),
     readAccount: () => ({ kind: fixture.stages.get(spec.agent)?.account ?? 'subscription' }),
     send(input) {
@@ -69,7 +74,7 @@ function appShell(project, fixture) {
   return { ...deps, host };
 }
 
-async function fixture(t, surface, switchOptions = {}) {
+async function fixture(t, surface, switchOptions = {}, extra = {}) {
   const parent = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(parent, { recursive: true });
   const root = fs.mkdtempSync(path.join(parent, 'cross-cli-engine-'));
@@ -85,7 +90,7 @@ async function fixture(t, surface, switchOptions = {}) {
     history: spec => f.history?.(spec) ?? [] };
   let target;
   const router = createRouter({
-    claude: provider, codex: provider, agy: provider, settings: { get: () => ({}) }, switchOptions,
+    claude: provider, codex: provider, agy: provider, ...extra, settings: { get: () => ({}) }, switchOptions,
     resolveSpec: () => spec, chooseSwitchTarget: () => target, checkSwitchTarget: (...args) => f.preflight?.(...args),
     reserveLeadHandoff: () => ({ file: handoff.handoffFile }),
     reopenHistory: (...args) => f.openHistory(...args),
@@ -162,6 +167,23 @@ for (const from of [sdk, codex, agy]) for (const to of [sdk, codex, agy]) {
     assert.ok(opened.context.includes(f.handoff.handoffFile.replace(/\\/g, '/')));
   });
 }
+
+test('a lead moved to Claude Code opens a new conversation in its real session, on its own sign-in, before any message is sent', async t => {
+  const directory = fs.mkdtempSync(path.join(path.resolve(__dirname, '../.test-output'), 'cross-cli-claude-')), fake = fakeSdk({ preflightSource: 'oauth' });
+  const claude = createClaudeRuntime({ directory, loadSdk: async () => fake.sdk, resolveExecutable: async () => 'synthetic-only',
+    safeStorage: { isEncryptionAvailable: () => false } });
+  t.after(async () => { await claude.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const f = await fixture(t, agy, {}, { claude });
+  await f.route(sdk);
+  assert.equal(f.state().phase, 'preparing', f.state().cause);
+  await f.transfer(emptyDraft);
+  assert.deepEqual([f.state().outcome, f.state().cause], ['switched', undefined]);
+  assert.equal(f.hosts.get('pane').agent, 'claude');
+  assert.equal(fake.calls.length, 1, 'the conversation was opened to be ready');
+  assert.equal(fake.calls[0].options.resume, undefined, 'and resumes nothing');
+  assert.equal(fake.inputs.length, 0);
+  assert.equal(f.router.snapshot('pane').state, 'idle');
+});
 
 test('replying, permissions and queued input each hold the cross-CLI handoff', async t => {
   const f = await fixture(t, codex);
@@ -600,6 +622,20 @@ test('cross-CLI switch notices show only input gates, failure and the history li
     ['switch_start_failed', /Codex 启动失败.*能正常启动/],
     ['handoff_file_unavailable', /交接文件.*写入权限和磁盘空间/],
   ]) assert.match(switchNote({ ...state, phase: 'stable', outcome: 'failed', cause, requestId: 'retry' }), expected);
+  // A cause with no sentence of its own is still told: in words when the code is known, else the code itself.
+  const unnamed = { ...state, phase: 'stable', outcome: 'failed', requestId: 'retry', reason: '运行方式切换失败，已保留原会话。' };
+  assert.match(switchNote({ ...unnamed, cause: 'resume_unavailable' }), /原会话。 原因：resume_unavailable。 请确认 Codex 已就绪/);
+  assert.match(switchNote({ ...unnamed, cause: 'billing_identity_mismatch' }), /原因：Claude Code 没有使用这个密钥。 请确认/);
+});
+
+test('a move that failed is kept in the diagnostic log with its cause and where it was going', async t => {
+  const logged = [], f = await fixture(t, codex, {}, { diagnosticLog: { record: entry => logged.push(entry) } });
+  f.stages.set('agy', { failure: 'agy_auth_required' });
+  await f.route(agy);
+  await new Promise(setImmediate);
+  const entry = logged.find(row => row.event === 'switch_failed');
+  assert.deepEqual([entry.agent, entry.code, entry.terminalId], ['codex', 'agy_auth_required', 'pane']);
+  assert.match(entry.reason, /^agy · gemini-3.1-pro · /);
 });
 
 test('the history entry opens only the current switch’s exact previous session in another pane', async t => {

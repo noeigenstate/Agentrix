@@ -578,11 +578,13 @@ function createRouter({
   }
   async function startStagedNative(record, transition) {
     const { runtime, spec, nativePolicy } = record, { signal, crossProvider } = transition;
-    const initialized = await runtime[spec.providerSessionId ? 'resume' : 'start'](spec);
+    // A session that names no conversation (a move to another CLI) starts one: there is no history its preparation could miss.
+    const resumes = !!spec.providerSessionId;
+    const initialized = await runtime[resumes ? 'resume' : 'start'](spec);
     signal?.throwIfAborted();
     if (initialized?.providerSessionId) spec.providerSessionId = initialized.providerSessionId;
     if (nativePolicy.prepareResume) {
-      const prepared = await nativePolicy.prepareResume(runtime, { allowFresh: spec.allowFreshResume === true, silent: spec.owner !== 'dispatch' });
+      const prepared = await nativePolicy.prepareResume(runtime, { allowFresh: !resumes || spec.allowFreshResume === true, silent: spec.owner !== 'dispatch' });
       if (prepared && Object.hasOwn(prepared, 'providerSessionId')) spec.providerSessionId = prepared.providerSessionId;
       record.preparedResume = true;
     }
@@ -701,6 +703,11 @@ function createRouter({
     savePendingLeadSwitch,
     publish: (session, state) => {
       session.record.stream.publish('switch.updated', state);
+      // A change that failed is kept in the diagnostic log with the code that stopped it and where it was going.
+      if (state.phase === 'stable' && state.outcome === 'failed') {
+        const reason = [state.toAgent ?? state.target, state.toModel, state.reason].filter(Boolean).join(' · ');
+        recordDiagnostic('switch_failed', session.record, { code: state.cause ?? 'unknown', reason, diagnostics: {} });
+      }
       if (state.phase === 'stable') return settleLeadSwitch?.(session.spec.terminalId, state);
     },
     async retire(session, reason) {

@@ -179,8 +179,11 @@ function crossCliFailure(state: SwitchState, agent: string, reason: string | nul
     case 'agy_start_failed':
       return t('{agent} 启动失败。请先在终端确认它能正常启动，再点「重试切换」。', { agent });
     default: {
+      // What stopped it is always told: main's sentence, else the cause in words when we know the code and the code itself when we do not.
+      const cause = (reasonWords(state.cause) ?? state.cause)?.replace(/[。.]$/, '');
+      const told = reason ?? (cause ? t('原因：{cause}。', { cause }) : null);
       const recovery = state.requestId ? t('请确认 {agent} 已就绪，再点「重试切换」。', { agent }) : null;
-      return [reason, recovery].filter(Boolean).join(' ');
+      return [told, recovery].filter(Boolean).join(' ');
     }
   }
 }
