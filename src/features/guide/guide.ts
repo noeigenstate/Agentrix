@@ -3,10 +3,15 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "SSH 显示用量", text: "SSH 项目的“运行方式与额度”现在显示服务器上 Claude Code、Codex 和 Antigravity 的额度：由服务器上的 CLI 用它自己的登录查询，只传回各时间窗口的使用百分比和重置时间，不发消息，不会触发模型回复，登录凭据不离开服务器。服务器上没有安装或没有登录某个 CLI 时，会写明原因。", highlight: true },
+  { title: "SSH 角色更完整", text: "SSH 项目里 Claude Code 现在可以当角色。修复：Antigravity 角色提示未登录、交回时被拒绝的问题；角色启动失败时，总指挥和角色卡片现在会写出原因。连接断开或重新连接 SSH 时，服务器上正在运行的角色连同它启动的子进程会被结束，这次运行显示“已停止”并写明原因，总指挥会被告知一次；对话里的停止说明可以点“查看”打开这次运行。", highlight: true },
+  { title: "SSH 指挥家模式修复", text: "修复：SSH 项目里打开指挥家模式后，设置没有传到服务器，总指挥仍然不能调用角色的问题（beta.8 起，三种 CLI 做总指挥时都受影响）。", highlight: true },
+  { title: "Claude 权限设置", text: "设置里新增“Claude Code 权限”，三档：全部放开（Claude Code 自带安全检查拦下的命令也直接运行）、风险操作时询问（默认，和以前一样）、先询问（运行命令、修改文件前先问你）。改了之后立即生效，切到或切出“先询问”从下一条消息起生效；本地和 SSH 项目都适用，角色不受影响。修复：服务器用 root 登录时，Claude Code 认为危险的删除命令没有先问你就运行的问题。", highlight: true },
+  { title: "总指挥卡片修正", text: "修复：项目里开着你自己的终端分屏、焦点在它上面时，团队里的总指挥卡片显示“未启动”，左侧主模型一栏读到的也不是总指挥；本地和 SSH 项目都受影响。SSH 项目里空闲的角色不再一直显示“离线 · 总指挥没在运行”。", highlight: true },
   { title: "图片尺寸说明不再显示", text: "修复：模型读取较大的图片时，Claude Code 自己加的一句英文尺寸说明（[Image: original …]）被当成你发的消息显示在对话里，并在左侧主模型一栏留下一条一直不消失的“排队中（图片）”。", highlight: true },
   { title: "图片消息不再卡在排队", text: "修复：只发图片、不带文字的消息在这一轮运行结束后，左侧主模型一栏仍一直显示“排队中（图片）”的问题。", highlight: true },
   { title: "团队记忆先核实后生效", text: "指挥家模式的团队记忆重做了：角色和总指挥只能提出“待核实”的草稿（决定、接口约定、约束、踩过的坑、走不通的路），每条都记着是谁用哪个模型写的、有哪些证据。只有 Agentrix 亲眼看到检查通过（目前只观察 Claude 和 Codex 角色运行的检查）、另一家模型审查通过，或你确认之后，草稿才成为全队遵守的事实。角色交回时必须写明试过哪些走不通的路；提交被回滚时相关记忆自动作废；接口约定更新后，拿着旧版本的角色交回时会被退回一次重新核对。在“团队与模型”的“团队记忆”页签里，你可以确认或作废草稿、钉住条目、编写主人规则。", highlight: true },
-  { title: "SSH 默认进版面", text: "打开 SSH 项目后，Agentrix 先在服务器上运行 curl -I www.google.com 检查外网：连通就在同一个窗格进入 Agentrix 版面，不通则留在终端并写明原因。Claude Code、Codex、Antigravity 都可以做总指挥，用的是服务器上安装并登录的那一份，窗格只续接它自己保存的对话。终端里可以直接运行 claude、codex、agy，输入 agentrix 进入版面；SSH 终端现在会读取登录配置，PATH 与直接 ssh 登录一致。服务器用 root 登录时 Claude Code 也能正常运行。Claude Code 在 SSH 项目里暂时还不能当角色，也不显示套餐用量。", highlight: true },
+  { title: "SSH 默认进版面", text: "打开 SSH 项目后，Agentrix 先在服务器上运行 curl -I www.google.com 检查外网：连通就在同一个窗格进入 Agentrix 版面，不通则留在终端并写明原因。Claude Code、Codex、Antigravity 都可以做总指挥，用的是服务器上安装并登录的那一份，窗格只续接它自己保存的对话。终端里可以直接运行 claude、codex、agy，输入 agentrix 进入版面；SSH 终端现在会读取登录配置，PATH 与直接 ssh 登录一致。服务器用 root 登录时 Claude Code 也能正常运行。", highlight: true },
   { title: "移除自动记忆", text: "团队记忆里由模型自动提取、自动整理和角色随手写入的内容已全部移除，旧数据在打开项目时删除，记忆模型席位随之取消；任务、检查、改动、对话记录和你确认的规则都保留。", highlight: true },
   { title: "团队卡片更整齐", text: "团队与模型里，团队成员外面的背景框去掉了，总指挥和每个角色都是同样大小的方形卡片，模型和思考深度分两行显示。", highlight: true },
   { title: "单兵模式不能@角色", text: "关着指挥家模式时，输入框里的 @ 不再列出团队角色，也不能把消息发给角色，@ 只用来选项目里的文件；打开指挥家模式后照常可以 @ 角色。", highlight: true },

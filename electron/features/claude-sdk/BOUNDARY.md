@@ -10,7 +10,11 @@ saved key, API routing and local transcripts of this computer play no part in it
 server's transcript (the worker's claude-transcript, read where that Claude Code keeps it), decoded and replayed as a staged local resume is;
 one the server no longer has is said once (session.notice conversation_missing) and the pane forgets it and begins a new one. Its `!`
 commands run on the server in the project folder (the worker's shell-open, `shell.cjs` remoteShell) with the local time and output limits,
-and its `/` list is what that Claude Code reports, with only the built-in table from this computer.
+and its `/` list is what that Claude Code reports, with only the built-in table from this computer. A Claude role of a conductor lead there
+has its session here on the channel its request came over (`spec.channel`, electron/features/ssh/control-tunnel.cjs) and runs that
+server's `claude` in the role's folder, on the server's sign-in and in the lead's mode for that user. Its edit checks are the one worker
+policy: the PreToolUse hook first asks the server where each path really leads (`policy.prepare`, the worker's real-paths) and the policy
+judges those. `checkRemote` (`remote.cjs`) is the server's claude-check for the seat picker.
 
 Owner and worker entrypoints remain the CLI default. Ownership is host-observed session identity, persisted locally for owners and read from the team journal for workers; the old agentrix-sdk transcript marker remains readable, while unclassified old sdk-ts prompts stay excluded.
 
@@ -34,7 +38,7 @@ The worker stream carries denied work with a reason code and a short action summ
 ## Interface
 - `nativePolicy` (`electron/features/claude-sdk/adapter.cjs`) — native runtime initializer and policy for API route selection, resume preparation, observations and host inputs.
 - `apiEnvironment` (`electron/features/claude-sdk/index.cjs`) — also exports listModels; main composes a model-only catalog probe through these exports: scrub alternate authentication/routing before injecting the saved key into the SDK environment, and list model ids through an injected request. Neither function reads stored credentials; main owns that read and tests inject synthetic keys or sources.
-- `createClaudeRuntime` (`electron/features/claude-sdk/index.cjs`) — injected SDK session factory, credentials, usage and availability; GUI specs may inject `onSubagent(signal, { runtimeSessionId, providerSessionId, folder })` for C-15 lifecycle reporting to the current host; synthetic stops include optional `outcome: 'killed'`, while SDK stops omit it; the file also exports `netRequest`, which gives the connection test Electron net (the session's proxy) in the shape of https.request
+- `createClaudeRuntime` (`electron/features/claude-sdk/index.cjs`) — injected SDK session factory, credentials, usage and availability; GUI specs may inject `onSubagent(signal, { runtimeSessionId, providerSessionId, folder })` for C-15 lifecycle reporting to the current host; synthetic stops include optional `outcome: 'killed'`, while SDK stops omit it; the file also exports `netRequest`, which gives the connection test Electron net (the session's proxy) in the shape of https.request; `permissions()` returns Settings → Claude Code 权限 (`full` / `risky` / `ask`, anything else `risky`), read again at each owner tool ask and before each owner message (`query.cjs` `ownerMode`, `ownerAsks`); dispatched roles never read it — test: `tests/claude-sdk-review.test.cjs` › "Claude Code 权限 in a local owner session: the launch mode, what each ask opens, a change read at the next ask and the mode moved before the next message; a role keeps its own"
 - `createSdkLoader` (`electron/features/claude-sdk/runtime.cjs`) — deferred ESM loading from development or unpacked production paths
 - `inspectClaudeExecutable` (`electron/features/claude-sdk/executable.cjs`) — the Claude Code the native path runs, from claude-runtime's locator (`locator`: main's shared one, `fresh`: read the stored Windows PATH again first; without one a locator of the given options searches afresh), and whether it meets the minimum version; main reads it to say what a new session takes. One found says where (`via`, `fileShown`) and, when the terminal runs another, older one, `notice: 'cli_split_versions'` with `split.terminal`; a missing result names why: none found (with how many PATH folders and which install folders were searched, home as ~, and an npm package found without its native program), or the file found whose version check timed out, failed to run or printed no version; the check's deadline yields to an exit already waiting while main was busy, and output that never closes is let go after a short grace, so the check always ends; `resolveClaudeExecutable` gives that file to a session — test: `tests/claude-sdk-runtime.test.cjs` › "a native executable whose version check fails is reported with the reason and file, never as not found"
 - `commands` (`electron/features/claude-sdk/session.cjs`) — a native-safe command catalog from the live SDK, its replacement pushes or the shared file catalog before a query exists; listing never starts a query. models() retains resolved values, aliases, advertised efforts and fast capability; query settings use the host's frozen launch seat, including fast mode
@@ -43,12 +47,12 @@ The worker stream carries denied work with a reason code and a short action summ
 ## May import
 - `electron/features/agent-projection/own-agents.cjs` (ownAgentsOff: when a session runs without Claude Code's own sub-agents)
 - `electron/features/claude-runtime/**` (its Interface: where Claude Code is, as the locator finds it; the resolver this runtime tells what its sessions and the connection test saw, and the decide() it reads the API route from)
-- `electron/claude-sessions.cjs` (Claude transcript lookup)
-- `electron/session-files.cjs` (session-file identity checks)
+- `electron/claude-sessions.cjs` (Claude transcript lookup) and `electron/session-files.cjs` (session-file identity checks)
 - `electron/conversation-record.cjs` and `electron/prompt-queue.cjs`
 - `electron/features/agent-projection/env.cjs` (agentEnvironment: the host's own keys and tokens never reach Claude Code; apiEnvironment adds the saved key after it)
 - `electron/features/native-session/*.cjs` (the storage and event stream interfaces)
 - `electron/boundaries.cjs`
+- `electron/features/ssh/codex-process.cjs` and `electron/features/agents/claude-account-usage.cjs` (an SSH project's plan usage: the server's Claude Code started on the project's channel for one get_usage read, and the plan rows read as a local project's are)
 - `electron/agent-actions.cjs` (the one rule for naming a command: running tests, checking types)
 - `electron/features/agents/token-rate.cjs` (response-token and response-time meter)
 - `electron/features/agents/start-failure.cjs` (redacted startup diagnostics)

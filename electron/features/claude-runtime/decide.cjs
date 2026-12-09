@@ -2,7 +2,7 @@
 // Codex session takes, and why. Pure: no clock, files or credentials, so every caller (a new session, a running one,
 // the connection test, the usage panel, the dispatcher's worker) gets the same answer for the same facts.
 const { workerOf, READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED,
-  workerToolArgs, workerToolEnvironment, forbiddenGit } = require('../cli-adapters/workers.cjs');
+  workerToolArgs, workerToolEnvironment, forbiddenGit, serverFile } = require('../cli-adapters/workers.cjs');
 const { REQUIRED } = require('./locator.cjs');
 
 // Which fact explains a refusal first: a key that is missing or refused, then the CLI, then billing, then the limits.
@@ -49,4 +49,4 @@ function decide(facts = [], { agent = 'claude', owner = 'gui', trial = null, run
 const workerPolicy = workerOf('claude').policy;
 const readOnlyArgs = () => workerToolArgs(true);
 module.exports = { decide, nameOf, READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED,
-  workerPolicy, workerToolArgs, workerToolEnvironment, readOnlyArgs, forbiddenGit };
+  workerPolicy, workerToolArgs, workerToolEnvironment, readOnlyArgs, forbiddenGit, serverFile };

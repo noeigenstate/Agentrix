@@ -20,6 +20,10 @@ const nativePolicy = {
   select,
   usageFacts: (runtime, projectId) => runtime.facts(projectId),
   usesClaudeAvailability: true,
+  // An SSH project's Claude seats are available when the server's own Claude Code can run (manifest models.sshCheck).
+  remoteCheck: (connection, signal) => require('./remote.cjs').checkRemote(connection, signal),
+  remoteQuotaUnavailable: '暂时无法读取远端 Claude Code 的额度。',
+  remoteLimits: (remote, context) => require('./remote.cjs').remoteClaudeLimits(remote, context),
   configure(spec, _getSettings, mayContinue) { spec.mayContinue = mayContinue; },
   refresh: runtime => runtime.refreshAvailability?.(),
   // A provider limit held for the key lets one new owner session in ten minutes try the API again.

@@ -374,6 +374,35 @@ test('a single model keeps the detailed view, and 团队与模型 opens the rout
   seats = team();
 });
 
+test('with the owner’s split shell focused, the lead card, 主模型 and the member window still describe the lead pane, local and SSH alike', async t => {
+  stubWindow(t);
+  const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), { setActiveTerminal } = source('features/terminal/active-terminal.ts');
+  const { leadInUse } = source('features/terminal/terminal-visibility.ts');
+  const lead = { ...workTerminal([]), id: 'lead', cliActive: true, agent: 'claude', status: 'codex', nativeMode: 'claude-sdk', nativeRuntimeSessionId: 'rs' };
+  const shell = { ...workTerminal([]), id: 'shell', title: '终端 2', cliActive: false, agent: null, status: 'shell', ownerShell: true };
+  for (const kind of ['local', 'ssh']) {
+    const project = { id: `split-${kind}`, kind, name: 'Agentrix', terminals: [lead, shell] };
+    setActiveTerminal(project.id, 'shell');
+    seats = team();
+    slots.length = 0; cursor = 0;
+    let given; AgentSidebar({ project, children: agent => { given = agent; return null; } });
+    await settled(); slots.length = 0; cursor = 0;
+    AgentSidebar({ project, children: agent => { given = agent; return null; } });
+    assert.equal(given.panel.props.children.props.lead.id, 'lead', `${kind}: the team directory is given the lead pane`);
+    seats = team({ conductor: false });
+    slots.length = 0; cursor = 0;
+    AgentSidebar({ project, children: agent => { given = agent; return null; } });
+    await settled(); slots.length = 0; cursor = 0;
+    AgentSidebar({ project, children: agent => { given = agent; return null; } });
+    assert.equal(given.panel.props.children[0].props.terminal.id, 'lead', `${kind}: 主模型 describes the lead pane`);
+  }
+  const second = { ...lead, id: 'lead-2' };
+  assert.equal(leadInUse([lead, second, shell], 'shell', 'lead-2').id, 'lead-2', 'the lead pane picked before the shell stays');
+  assert.equal(leadInUse([lead, second, shell], 'lead-2', 'lead').id, 'lead-2', 'a picked lead pane is followed');
+  assert.equal(leadInUse([shell], 'shell').id, 'shell', 'a project with only the shell keeps it');
+  seats = team();
+});
+
 // The Agent tab without a team, as App gives it (inside the tab's project scope), or as the narrow window's chip (no scope).
 async function soloTab(projectId, routing) {
   seats = team({ conductor: false, routing });

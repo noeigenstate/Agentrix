@@ -20,6 +20,8 @@ export default Object.freeze({
     prefix: '', fallback: 'opus', preferred: null, fastDefault: false,
     fastNotes: { billing: '快速模式可能按不同价格计费（例如 Opus 快速）' },
     fileEfforts: ['adaptive'], catalogAge: { startup: null, dialog: 24 * 3600000, manual: 0 }, aliases: ['opus', 'sonnet', 'haiku'],
+    // In an SSH project its models are this list, available when the server's own Claude Code passes its check (nativePolicy.remoteCheck).
+    sshCheck: true,
   },
   words: {
     utilities: [...subcommands, ...versionHelp, ...print], harmless, print, subcommands, versionHelp,

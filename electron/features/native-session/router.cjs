@@ -513,6 +513,9 @@ function createRouter({
       record.roomReady = true;
       record.roomProviderSessionId = startup?.providerSessionId;
       observeRoom(record);
+      // The pane's record is made from the start's events, which a replaying resume held until now: an SSH channel becomes the
+      // pane's here (native-session/host.cjs launchRemote).
+      runtime.bindHost?.();
       if (remoteNative(spec) && resume) rememberSession(record, startup?.providerSessionId);
       const reason = startup?.reason || decision.wire;
       record.stream.publish('path.changed', { previous: null, selected: wirePath(decision.path), reason });
@@ -921,6 +924,8 @@ function createRouter({
       }
       finally { finishPreparation?.(!!next && sessions.get(id) === next); busy.delete(id); }
     },
+    // The plan usage the pane's live session reads from its own CLI process, or null (claude-sdk session.cjs planUsage).
+    async planUsage(id) { return await sessions.get(id)?.runtime.planUsage?.() ?? null; },
     async commands(id, runtimeSessionId) {
       const record = current(id, runtimeSessionId);
       const fallback = record.nativePolicy.fileCommands ? await readCommands(record.spec) : [];

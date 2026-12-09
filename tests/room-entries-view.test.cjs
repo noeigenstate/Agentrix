@@ -140,7 +140,7 @@ test('a dispatch is no second "@后端 任务" bubble from 总指挥: only 后�
   assert.match(two, /另有 1 个进行中/);
 });
 
-test('a run stopped midway is one note of the change of task, never the role’s empty report, drawn the same live and reopened', () => {
+test('a run stopped midway is one note of the change of task, never the role’s empty report, drawn the same live and reopened, with 查看 for the run', () => {
   const sent = role('frontend', 'run-f'), task = { speaker: sent, title: '原生对话界面' }, endedAt = at(1) + 44000;
   const stop = (minute, patch = {}) => entry('s:room:stop:run-f', minute, sent, { kind: 'run-stop', runId: 'run-f', seat: 'frontend', title: '原生对话界面',
     startedAt: at(1), endedAt, changedFiles: 0, ...patch });
@@ -151,18 +151,18 @@ test('a run stopped midway is one note of the change of task, never the role’s
   const [item] = live.liveItems(panes.get(live.paneKey('p', 't')).values());
   const note = drawRun(item);
   assert.equal(drawRun(live.liveItems([stopped, stop(2)])[0]), note, 'reopened, the conversation draws the same note');
-  assert.match(note, /<p class="reading-status reading-routing-notice room-stop" role="note">前端的任务「原生对话界面」中途停止 · 已用时 0:44<\/p>/);
+  assert.match(note, /<p class="reading-status reading-routing-notice room-stop" role="note">前端的任务「原生对话界面」中途停止 · 已用时 0:44 <button type="button" class="room-wake-open">查看<\/button><\/p>/);
   assert.doesNotMatch(note, /文件改动|room-checks|room-handback|room-who|reading-step-label/, 'no counts of a report and no message in the role’s name');
   assert.equal(item.current, false, 'a stopped run is not in progress');
   // A record from before main told a stop from a report kept an empty handback: the run is the same note, with the files it left.
   const legacy = entry('s:room:handback:run-f', 2, sent, { kind: 'handback', runId: 'run-f', summary: '', changedFiles: 2, checks: { passed: 0, failed: 0 }, needsDecision: 0 });
   assert.match(drawRun(live.liveItems([stopped, legacy])[0]),
-    /room-stop" role="note">前端的任务「原生对话界面」中途停止 · 已用时 0:44 · 改动了 2 个文件，仍留在工作区<\/p>/);
+    /room-stop" role="note">前端的任务「原生对话界面」中途停止 · 已用时 0:44 · 改动了 2 个文件，仍留在工作区 <button type="button" class="room-wake-open">查看<\/button><\/p>/);
   // Who stopped it and the task after it are said only when main proved them.
   const proved = drawRun(live.liveItems([stopped, stop(2, { by: 'lead', changedFiles: 1, next: { runId: 'run-g', title: '成员窗口私聊' } })])[0]);
-  assert.match(proved, /前端的任务「原生对话界面」被总指挥中途停止 · 已用时 0:44 · 改动了 1 个文件，仍留在工作区 · 改为：成员窗口私聊<\/p>/);
+  assert.match(proved, /前端的任务「原生对话界面」被总指挥中途停止 · 已用时 0:44 · 改动了 1 个文件，仍留在工作区 · 改为：成员窗口私聊 <button type="button" class="room-wake-open">查看<\/button><\/p>/);
   // A run the owner started has no dispatch line: its stop alone is the note.
-  assert.match(drawRun(live.liveItems([stop(2)])[0]), /前端的任务「原生对话界面」中途停止 · 已用时 0:44<\/p>/);
+  assert.match(drawRun(live.liveItems([stop(2)])[0]), /前端的任务「原生对话界面」中途停止 · 已用时 0:44 <button type="button" class="room-wake-open">查看<\/button><\/p>/);
 });
 
 test('the role’s line, question and own message stay under its name; a run that ended with nothing handed back says how it ended and how long it took', () => {
@@ -654,6 +654,18 @@ test('a run recorded before the lead’s words that sent it, by a replay or a ra
   assert.deepEqual(ordered(plain, [later], {}, words).order, ['做一个按钮', '我派前端去做', '进展如何', '还在做', 'run-f'], 'a later handback still goes by its time');
 });
 
+test('a replayed run is drawn before the lead’s turn that main’s notice of its end opened, as live, even when the replay’s clocks put that turn first', () => {
+  // Round 11 (an SSH Antigravity lead, relaunched): the role handed back at 12:26:08; the lead's reply to it was replayed at a time not after it.
+  const notice = { id: 'n1', at: at(4), role: 'user', internal: true, sender: { kind: 'system' }, text: '[Agentrix] 审查 (run-r) · handed back\n\nok' };
+  const entries = [said('u1', 0, '请让审查角色只回复 ok', 'user'), startRole('t1', 2, 'run-r', 'review'), said('a1', 2, '@审查 请直接只回复 ok'),
+    notice, said('a2', 4, '审查角色的原样回复为：ok')];
+  const words = /请让审查角色|@审查 请直接|>run-r<|审查角色的原样回复为/g;
+  assert.deepEqual(ordered(entries, [runInsert('run-r', 2, 5)], {}, words).order,
+    ['请让审查角色', '@审查 请直接', 'run-r', '审查角色的原样回复为'], 'the role’s hand-back line comes before the lead’s answer to it');
+  assert.deepEqual(ordered(entries, [runInsert('run-other', 2, 5)], {}, /请让审查角色|@审查 请直接|>run-other<|审查角色的原样回复为/g).order,
+    ['请让审查角色', '@审查 请直接', '审查角色的原样回复为', 'run-other'], 'another run still goes by its time');
+});
+
 test('a role waiting on the owner, the owner’s @角色 message and a run of an earlier round show at once while the lead works', () => {
   const entries = [said('u1', 0, '做一个按钮', 'user'), said('a1', 1, '我派前端去做。'), startRole('t1', 1, 'run-old'),
     said('u2', 5, '再加个测试', 'user'), said('a2', 6, '我派测试去做。'), startRole('t2', 6, 'run-new', 'test'), startRole('t3', 6, 'run-ask', 'designer')];
@@ -905,6 +917,18 @@ test('the role’s name on its own message, its line at work and 去确认 each 
   const trigger = view.button(node => node.props.className === 'room-run-line');
   trigger.props.onClick({ currentTarget: trigger });
   assert.equal(room.events[0].detail.trigger, trigger, 'focus goes back to the very button that opened it');
+});
+
+test('a run stopped when the SSH connection went away says so, and its 查看 opens the member window on that run, as a finished run’s name does', t => {
+  const room = roomWindow(t);
+  const stopped = dispatch('run-s', 'frontend', 'stopped', 1, { speaker: fe, title: '原生对话界面', endedAt: at(1) + 6000 });
+  const stop = entry('s:room:stop:run-s', 2, fe, { kind: 'run-stop', runId: 'run-s', seat: 'frontend', title: '原生对话界面', by: 'connection',
+    startedAt: at(1), endedAt: at(1) + 6000, changedFiles: 0 });
+  const view = drawnRoom(t, live.liveItems([stopped, stop]));
+  const open = view.button(node => view.text(node) === '查看');
+  assert.match(view.text(view.root), /前端的任务「原生对话界面」因 SSH 连接断开而在远端停止 · 已用时 0:06/);
+  open.props.onClick({ currentTarget: open });
+  assert.deepEqual(room.events.map(event => [event.type, event.detail.seat, event.detail.runId]), [['agentrix:member-window', 'frontend', 'run-s']]);
 });
 
 test('a role’s line at work alone redraws on its clock and on its own run’s steps: no other round of the conversation draws again', t => {

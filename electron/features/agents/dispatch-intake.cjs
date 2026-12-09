@@ -8,6 +8,8 @@ const path = require('node:path');
 const DISPATCH_EVENTS = ['dispatch-declared', 'dispatch-notice', 'dispatch-start', 'dispatch-routing', 'dispatch-rate', 'dispatch-steps', 'dispatch-end',
   'dispatch-receipt', 'dispatch-input', 'room-message'];
 const ROLE_NOTICE_TIMEOUT = 30000;
+// What a run's end says when its SSH channel went away: the words the server's helper records for the same end (integration/dispatch.cjs onHangup).
+const CONNECTION_GONE = 'SSH 连接已断开，角色已在远端结束。';
 
 // Main's intake for the dispatch-* events a session's event pipe carries, and the Codex account reports dispatched
 // workers send. `deps` is the app shell (main.cjs), read on every call so its late values are current; these
@@ -85,6 +87,8 @@ function createDispatchIntake(deps) {
       calls.dispatchReplay = () => Promise.all([entry.inbox.sweep(), entry.delivery?.sweep()]);
       calls.dispatchEnded = () => deps.replayCompletion?.(entry.project, deps.sessions.get(s.terminalId));
     }
+    // Main names the new session's id on the record right after this (terminal-events/shell-events.cjs).
+    if (s.nativeStructured && heldEnds.has(s.terminalId)) queueMicrotask(() => tellHeldEnds(s));
     return entry.inbox;
   }
   function disposeDispatchInbox(terminalId) {
@@ -166,6 +170,7 @@ function createDispatchIntake(deps) {
     const accepted = acceptDispatch(s, { ...event, roomOwner: ownerRun === true }, calls, undefined, admissionKey);
     if (!accepted) release?.(false);
     if (accepted) {
+      if (event.type === 'dispatch-declared') followChannel(s, project, calls, event.id);
       if (event.type === 'dispatch-start' && project.kind !== 'ssh') {
         deps.memberAvailability?.observeRoleLaunch(event.agent, event.requestedModel ?? event.declared?.model ?? event.model, event.unconfirmed !== true);
       }
@@ -189,6 +194,42 @@ function createDispatchIntake(deps) {
       broadcast();
     }
     return accepted;
+  }
+  // An SSH pane's roles run over the pane's channel, and the server's worker ends them with it. When that channel goes away, each
+  // run it carried that has not ended is ended as a local run whose helper died is (AgentCalls readModels), through the same
+  // path, so the pane shows it ended and the lead is told. A lead whose pane is restarting or reconnecting is told once its
+  // session is back (bindDispatchInbox); the run is recorded ended at once.
+  const carried = new WeakMap(), heldEnds = new Map();
+  function followChannel(s, project, calls, key) {
+    const channel = s.remoteConnection, terminalId = s.terminalId;
+    if (project.kind !== 'ssh' || !channel?.onExit) return;
+    let runs = carried.get(channel);
+    if (!runs) {
+      carried.set(channel, runs = new Set());
+      channel.onExit(() => { for (const run of runs) void endCarried(terminalId, project, calls, run).catch(deps.report); });
+    }
+    runs.add(key);
+    if (channel.exited) void endCarried(terminalId, project, calls, key).catch(deps.report);
+  }
+  async function endCarried(terminalId, project, calls, key) {
+    const call = calls.byId(`dispatch:${key}`);
+    if (!call || call.done || call.reviewed) return;
+    const event = { type: 'dispatch-end', id: key, reason: 'killed', stoppedBy: 'connection', detail: CONNECTION_GONE, exitCode: null,
+      model: call.model, effort: call.effort, fast: call.fast, endedAt: Date.now(), outputTokens: null, activeMs: null };
+    const lead = deps.sessions.get(terminalId);
+    if (lead?.nativeStructured && lead.status !== 'exited' && callsOf(lead, project) === calls && calls.dispatchLost) return void await calls.dispatchLost(event);
+    calls.dispatch(event);
+    heldEnds.set(terminalId, [...heldEnds.get(terminalId) ?? [], { project, event, call, tell: !call.roomOwner }]);
+  }
+  function tellHeldEnds(s) {
+    if (deps.sessions.get(s.terminalId) !== s || !s.nativeRuntimeSessionId || !heldEnds.has(s.terminalId)) return;
+    const held = heldEnds.get(s.terminalId);
+    heldEnds.delete(s.terminalId);
+    for (const { project, event, call, tell } of held) {
+      if (tell) deps.roleEnded?.(s, project, event);
+      // The room's line for the run is drawn ended as well: it is the session's room that shows it.
+      void deps.roomHost?.observe(project, s, call, event)?.catch(deps.report);
+    }
   }
   function observeDispatchAccount(project, payload) {
     if (project.kind === 'ssh' || payload.observedAtMs < (dispatchAccounts.get(project.id)?.observedAtMs ?? -Infinity)) return false;
@@ -234,7 +275,7 @@ function createDispatchIntake(deps) {
             const { reason, exitCode, stoppedBy, detail } = end;
             event = { ...event, reason, exitCode, stoppedBy, detail, endedAt: receipt.endedAt ?? end.at };
           }
-          else {
+          else if (event.stoppedBy !== 'connection') {
             const stored = await deps.readLeadHandback?.(current(), project, event.id);
             if (stored?.state === 'ended') event = { ...event, reason: stored.reason, exitCode: stored.exitCode,
               detail: stored.detail, stoppedBy: stored.stoppedBy, endedAt: Date.parse(stored.endedAt) };
@@ -265,6 +306,12 @@ function createDispatchIntake(deps) {
       confirmed: !call.unconfirmed, done: !!call.done, title: call.title, route: call.dispatch ? 'dispatch' : 'parent', projectPath: project.path,
       ...(call.dispatch ? { local: project.kind !== 'ssh', runId: callId.slice('dispatch:'.length), cwd: call.cwd } : {}) };
   }
+  // The owner's stop for a role of an SSH project, over the pane's own channel.
+  function stopRemoteRun(target) {
+    const remote = deps.sessions.get(target.terminalId)?.remoteConnection;
+    if (!remote || remote.closed) return Promise.resolve({ status: 'rejected', reason: 'connection_closed' });
+    return remote.request('dispatch-stop', { runId: target.runId, cwd: target.cwd }, { timeout: 16000 });
+  }
   function dispatchedOnly(s) {
     const calls = s?.calls?.snapshot(null) || [];
     return calls.length ? { provider: null, context: null, round: null, total: null, limits: [], calls } : null;
@@ -284,7 +331,7 @@ function createDispatchIntake(deps) {
 
   function settleRoleDelivery(terminalId, id) { return inboxes.get(terminalId)?.delivery?.sweep(id); }
   return { acceptDispatchEvent, dispatchReading, clearDispatchAccount, bindDispatchInbox, bindRoleDelivery, disposeDispatchInbox, settleRoleDelivery,
-    callsOf, dispatchedOnly, resolveIntervention, waitStuckRole };
+    callsOf, dispatchedOnly, resolveIntervention, stopRemoteRun, waitStuckRole };
 
 }
 

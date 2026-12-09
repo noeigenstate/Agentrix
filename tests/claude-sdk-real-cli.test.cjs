@@ -835,3 +835,80 @@ test('a real dispatch sees only worker tools, and its background setting control
   assert.ok(schemas[0], 'the Bash tool is offered'); assert.ok('run_in_background' in schemas[0], 'allowed: the field is there');
   assert.ok(schemas[1], 'the Bash tool is offered'); assert.equal('run_in_background' in schemas[1], false, 'disabled: no run_in_background');
 });
+
+// Settings → Claude Code 权限 through the owner's session on the real CLI: each message scripts one tool call (the prompt names it), the session's
+// canUseTool decides by the value read now, and a card is answered with allow. What the CLI itself asks with is recorded for each call it asks about.
+test('Claude Code 权限 on the real CLI: 先询问 asks for a write and not a read, 风险操作时询问 runs the write and asks for a cd-then-rm command, 全部放开 runs it, and the mode moves between messages',
+  { skip, timeout: 300000 }, async t => {
+    const other = path.join(path.dirname(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-perm-probe-'))), `agx-perm-other-${randomUUID()}`);
+    fs.mkdirSync(path.join(other, 'fr'), { recursive: true }); t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+    const remover = () => { for (const name of ['a.txt', 'b.txt']) fs.writeFileSync(path.join(other, 'fr', name), 'x'); };
+    const calls = {
+      READ: ['Bash', { command: 'pwd', description: 'Show the folder' }],
+      WRITE: ['Write', { file_path: 'made.txt', content: 'written' }],
+      REMOVE: ['Bash', { command: `cd "${other.split(path.sep).join('/')}" && rm -f fr/*`, description: 'Clear fr in another folder' }],
+      COMPOUND: ['Bash', { command: 'mkdir -p sub && cd sub && touch made.txt', description: 'Make a file in a subfolder' }],
+    };
+    const f = await harness(t, data => {
+      const user = data.messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content));
+      const asked = Object.keys(calls).find(name => user.at(-1)?.includes(name) || [...user].reverse().find(text => !text.includes('tool_result'))?.includes(name));
+      if (user.at(-1)?.includes('tool_result') || !asked) return [opening(data), ...textBlock(0, /is_error":true/.test(user.at(-1) ?? '') ? 'REFUSED' : 'DONE'), ...finish('end_turn')];
+      const [name, input] = calls[asked];
+      return [opening(data), { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: `toolu_${randomUUID().replaceAll('-', '')}`, name, input: {} } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } }, { type: 'content_block_stop', index: 0 }, ...finish('tool_use')];
+      void sent;
+    });
+    const setting = { value: 'ask' }, contexts = [], modes = [];
+    const runtime = require('../electron/features/claude-sdk/index.cjs').createClaudeRuntime({ directory: path.join(f.cwd, 'state'), resolveExecutable: async () => cli,
+      permissions: () => setting.value,
+      loadSdk: async () => ({ ...f.sdk, query(options) {
+        const decide = options.options.canUseTool;
+        const query = f.sdk.query({ ...options, options: { ...options.options, canUseTool: async (name, input, context) => {
+          const { signal: _signal, suggestions: _suggestions, ...fields } = context ?? {};
+          contexts.push({ name, ...fields }); return decide(name, input, context);
+        } } });
+        const move = query.setPermissionMode.bind(query);
+        query.setPermissionMode = async mode => { modes.push(mode); return move(mode); };
+        return query;
+      } }),
+      safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() } });
+    f.cleanup(() => runtime.close()); runtime.credentials.save('sk-ant-offline-permissions-fixture');
+    const events = [], session = runtime.create({ owner: 'gui', cwd: f.cwd, env: f.env, runtimeSessionId: randomUUID(), monthlyBudgetUsd: 10, model: 'claude-sonnet-4-5' },
+      event => { events.push(event); if (event.type === 'request.opened') session.answer(event.payload.requestId, { decision: 'allow' }); });
+    const turn = async text => {
+      const done = events.filter(event => event.type === 'turn.completed').length, cards = events.filter(event => event.type === 'request.opened').length;
+      contexts.length = 0;
+      await session.send({ clientMessageId: randomUUID(), text });
+      for (let i = 0; i < 1500 && !(events.filter(event => event.type === 'turn.completed').length > done && session.snapshot().state === 'idle'); i++) await new Promise(resolve => setTimeout(resolve, 20));
+      const opened = events.filter(event => event.type === 'request.opened').slice(cards).map(event => event.payload.title);
+      return { opened, asked: contexts.map(context => ({ ...context })) };
+    };
+    await session.start();
+    const log = {};
+    // 先询问: the CLI starts in its default mode.
+    log.askRead = await turn('READ'); log.askWrite = await turn('WRITE');
+    assert.deepEqual(log.askRead.opened, [], `a read asks nothing: ${JSON.stringify(log.askRead.asked)}`);
+    assert.deepEqual(log.askWrite.opened, ['Write'], `a write asks first: ${JSON.stringify(log.askWrite.asked)}`);
+    assert.equal(fs.readFileSync(path.join(f.cwd, 'made.txt'), 'utf8'), 'written');
+    fs.rmSync(path.join(f.cwd, 'made.txt'));
+    // 风险操作时询问: bypassPermissions from the next message.
+    setting.value = 'risky';
+    log.riskyWrite = await turn('WRITE'); remover(); log.riskyRemove = await turn('REMOVE');
+    assert.deepEqual(modes, ['bypassPermissions']);
+    assert.deepEqual(log.riskyWrite.opened, [], `the write runs unasked: ${JSON.stringify(log.riskyWrite.asked)}`);
+    t.diagnostic(`风险操作时询问, cd-then-rm: cards ${JSON.stringify(log.riskyRemove.opened)}, CLI asked with ${JSON.stringify(log.riskyRemove.asked)}`);
+    // 全部放开: what the CLI still asks about in bypassPermissions is answered without a card, unless it is the owner's ask rule.
+    setting.value = 'full';
+    remover(); log.fullRemove = await turn('REMOVE');
+    assert.deepEqual(log.fullRemove.opened, [], `全部放开 asks nothing for it: ${JSON.stringify(log.fullRemove.asked)}`);
+    assert.deepEqual(fs.readdirSync(path.join(other, 'fr')), [], 'the files were removed');
+    // Back to 先询问: the default mode again before the next message.
+    setting.value = 'ask';
+    log.backWrite = await turn('WRITE');
+    assert.deepEqual(modes, ['bypassPermissions', 'default']);
+    assert.deepEqual(log.backWrite.opened, ['Write']);
+    // What the default mode (先询问, and a root CLI) asks with for the same cd-then-rm and for an ordinary compound command.
+    remover(); log.askRemove = await turn('REMOVE'); log.askCompound = await turn('COMPOUND');
+    for (const [step, seen] of Object.entries(log)) t.diagnostic(`${step}: cards ${JSON.stringify(seen.opened)}; the CLI asked ${JSON.stringify(seen.asked.map(({ name, decisionReasonType, requiresUserInteraction, matchedAskRule, suppressAlwaysAllowRule }) => ({ name, decisionReasonType, requiresUserInteraction, matchedAskRule, suppressAlwaysAllowRule })))}`);
+    if (log.riskyRemove.opened.length === 0) assert.fail(`the real CLI did not ask about cd-then-rm under bypassPermissions: ${JSON.stringify(log.riskyRemove.asked)}`);
+  });

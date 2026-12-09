@@ -179,3 +179,36 @@ test('B3 SDK spawn forces credential scrubbing and all persisted app metadata om
     if (fs.statSync(full).isFile()) assert.ok(!fs.readFileSync(full).includes(Buffer.from(key)), file);
   }
 });
+
+test('Claude Code 权限 in a local owner session: the launch mode, what each ask opens, a change read at the next ask and the mode moved before the next message; a role keeps its own', async t => {
+  const setting = { value: 'risky' }, fake = fakeSdk({ sessionId: randomUUID() }), events = [];
+  const factory = createClaudeRuntime({ directory: temp(t), safeStorage, resolveExecutable: async () => process.execPath, loadSdk: async () => fake.sdk,
+    permissions: () => setting.value });
+  factory.credentials.save(key); t.after(() => factory.close());
+  const session = factory.create({ agent: 'claude', cwd: temp(t), owner: 'gui', projectId: 'p', terminalId: 't', runtimeSessionId: randomUUID(), env: {} }, event => events.push(event));
+  await session.start(); await session.send({ clientMessageId: randomUUID(), text: 'one' }); await until(() => fake.inputs.length === 1);
+  const options = fake.calls[0].options, cards = () => events.filter(event => event.type === 'request.opened').length;
+  assert.equal(options.permissionMode, 'bypassPermissions');
+  const ask = async context => {
+    const before = cards(), answer = options.canUseTool('Bash', { command: 'cd ../other && rm -f fr/*' }, context);
+    const opened = cards() > before;
+    if (opened) session.answer(events.filter(event => event.type === 'request.opened').at(-1).payload.requestId, { decision: 'allow' });
+    assert.equal((await answer).behavior, 'allow');
+    return opened;
+  };
+  const safety = { decisionReasonType: 'safetyCheck' }, rule = { decisionReasonType: 'rule', matchedAskRule: { source: 'userSettings' } };
+  assert.deepEqual([await ask(safety), await ask(rule)], [true, true], '风险操作时询问: what still stops in bypassPermissions is shown, as before');
+  setting.value = 'full';
+  assert.deepEqual([await ask(safety), await ask(rule)], [false, true], '全部放开 from the next ask: the safety check passes, an ask rule still asks');
+  const question = options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which?', options: [{ label: 'A' }] }] }, { requiresUserInteraction: true });
+  const card = events.filter(event => event.type === 'request.opened').at(-1).payload;
+  assert.equal(card.kind, 'question'); session.answer(card.requestId, { answers: { 0: 'A' } }); await question;
+  setting.value = 'ask';
+  await session.send({ clientMessageId: randomUUID(), text: 'two' });
+  assert.deepEqual(fake.modes, ['default'], '先询问 moves the CLI to its default mode before the next message');
+  assert.equal(await ask({}), true, 'a plain command asks first');
+  assert.equal(fake.calls.length, 1, 'the same process');
+  const role = factory.create({ agent: 'claude', cwd: temp(t), owner: 'dispatch', allow: ['**'], projectId: 'p', terminalId: 'r', runtimeSessionId: randomUUID(), env: {} }, () => {});
+  await role.start(); await role.send({ clientMessageId: randomUUID(), text: 'role' }); await until(() => fake.calls.length === 2);
+  assert.equal(fake.calls[1].options.permissionMode, 'bypassPermissions', 'a role keeps its role policy under 先询问');
+});

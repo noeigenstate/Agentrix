@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -31,9 +32,14 @@ DISPATCH_HELPER_BYTES = 336 * 1024
 DISPATCH_MODULE_COUNT = 96
 EVENT_CONNECTION_LIMIT = 32
 DISPATCH_MODULE_BYTES = 864 * 1024
+AGY_USAGE_SECONDS = 10
+# How long a role helper has, once its lead's channel went away, to record its run's end and stop its role (end_tree).
+CHANNEL_HANGUP_SECONDS = 5
 ROUTING_GUIDE_BYTES = 512 * 1024
 DISPATCH_COMPANIONS = frozenset(("role-tools.cjs", "role-artifacts.cjs"))
 DISPATCH_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.I)
+# One reply line stays under the desktop's 2 MiB limit once in base64.
+AGY_TRANSCRIPT_TAIL = 1024 * 1024
 DISPATCH_SEQ = re.compile(r"([1-9][0-9]{0,15})\.json")
 DISPATCH_FRAME_BYTES = 16384
 PREFIX = "PGW1 "
@@ -318,8 +324,108 @@ __pg_error=$(curl -sS -I --max-time 8 www.google.com 2>&1 >/dev/null); __pg_stat
 printf '\nAGENTRIX_PROBE=%s\nAGENTRIX_PROBE_ERROR=%s\n' "$__pg_status" "$(printf '%s\n' "$__pg_error" | tail -n 1)"'''
 
 # Each native CLI's name, whether its process group is reaped with it, and how many may run at once on a channel. Claude Code
-# gets two: a query the session retires may still be exiting when the next one starts.
-NATIVE_PROCESS = {"codex": ("Codex", False, 1), "agy": ("agy", True, 1), "claude": ("Claude Code", True, 2), "shell": ("shell", True, 4)}
+# runs the lead's two (a query the session retires may still be exiting when the next one starts) and one for each other member
+# of the team, the Claude roles whose sessions on the desktop run their Claude Code here on the lead's channel: a team has at most
+# 16 enabled members, the lead included (MAX_ENABLED_ROLES, electron/features/routing/role-rules.mjs; tests/ssh-claude-role.test.cjs
+# holds the two equal).
+CLAUDE_PROCESS_LIMIT = 2 + 16 - 1
+def process_table():
+    """Each process of this host as (pid, parent, session), read from /proc; empty where there is none."""
+    rows = []
+    try: names = os.listdir("/proc")
+    except OSError: return rows
+    for name in names:
+        if not name.isdigit(): continue
+        try:
+            with open("/proc/%s/stat" % name, "rb") as stat: data = stat.read()
+            fields = data[data.rindex(b")") + 2:].split()
+            rows.append((int(name), int(fields[1]), int(fields[3])))
+        except (OSError, ValueError, IndexError): continue
+    return rows
+
+def tree_of(leader):
+    rows = process_table()
+    children = {}
+    for pid, parent, _ in rows: children.setdefault(parent, []).append(pid)
+    doomed = {pid for pid, _, session in rows if session == leader}
+    queue = list(doomed | {leader})
+    while queue:
+        for pid in children.get(queue.pop(), []):
+            if pid not in doomed: doomed.add(pid); queue.append(pid)
+    return doomed - {os.getpid()}
+
+def living(pids):
+    """The pids that are still running (a zombie has ended)."""
+    alive = set()
+    for pid in pids:
+        try:
+            with open("/proc/%d/stat" % pid, "rb") as stat: data = stat.read()
+            if data[data.rindex(b")") + 2:].split()[0] != b"Z": alive.add(pid)
+        except (OSError, ValueError, IndexError): continue
+    return alive
+
+def hang_up(leaders, seconds):
+    """Hangs up the trees of `leaders` as a closed terminal is, and waits up to `seconds` for them to end: a role helper then records
+    its run ended by the lost connection (integration/dispatch.cjs onHangup) and stops its role. end_tree kills what is left."""
+    if os.name != "posix" or not leaders: return
+    trees = set().union(*(tree_of(leader) | {leader} for leader in leaders))
+    for pid in trees:
+        try: os.kill(pid, signal.SIGHUP)
+        except OSError: pass
+    deadline = time.monotonic() + seconds
+    while living(trees - set(leaders)) and time.monotonic() < deadline: time.sleep(0.1)
+
+def end_tree(leader):
+    """Ends a process the worker started in a session of its own and everything it started: the processes still in its session,
+    including those whose parent has exited, and the descendants that moved to a session of their own. Local Agentrix ends a
+    role's whole tree the same way, so no command of a role outlives it."""
+    if os.name != "posix": return
+    doomed = tree_of(leader)
+    try: os.killpg(leader, signal.SIGKILL)
+    except OSError: pass
+    for pid in doomed - {leader}:
+        try: os.kill(pid, signal.SIGKILL)
+        except OSError: pass
+
+NATIVE_PROCESS = {"codex": ("Codex", False, 1), "agy": ("agy", True, 1), "claude": ("Claude Code", True, CLAUDE_PROCESS_LIMIT), "shell": ("shell", True, 4)}
+# A role helper's connection to the desktop's role control, carried over the channel: its first line (the registration) at most,
+# and how many at once.
+CONTROL_REGISTER_BYTES = 65536
+CONTROL_CONNECTION_LIMIT = 32
+# The desktop's bytes waiting for one helper that is slow to read them: past this, its connection is closed.
+CONTROL_BUFFER_BYTES = 4 * 1024 * 1024
+
+class CarriedControl:
+    """The desktop's side of one carried control connection: its bytes are written to the helper in the order they came, by a
+    thread of this connection's own, so a helper that stops reading holds up only its own connection. More than
+    CONTROL_BUFFER_BYTES waiting, or a write the helper does not take within the socket's timeout, closes the connection: the
+    helper then sees its control lost, and the desktop a control-close, so the role's run ends."""
+    def __init__(self, client):
+        self.client, self.pending, self.waiting, self.lock, self.ended = client, queue.Queue(), 0, threading.Lock(), False
+        threading.Thread(target=self.write_loop, daemon=True).start()
+
+    def put(self, data):
+        """Queues bytes to write, or the connection's end (None)."""
+        with self.lock:
+            if self.ended: return
+            if data is not None and self.waiting + len(data) <= CONTROL_BUFFER_BYTES: self.waiting += len(data)
+            else: self.ended, data = True, None
+        if data is None: self.close()
+        self.pending.put(data)
+
+    def write_loop(self):
+        while True:
+            data = self.pending.get()
+            if data is None: break
+            with self.lock: self.waiting -= len(data)
+            try: self.client.sendall(data)
+            except OSError: break
+        with self.lock: self.ended = True
+        self.close()
+
+    def close(self):
+        try: self.client.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
 VERSION = r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}"
 # What the desktop may set for the server's Claude Code: the SDK's own switches, never a credential or the route it bills.
 CLAUDE_SWITCH = re.compile(r"CLAUDE_(?:CODE|AGENT_SDK)_[A-Z0-9_]{1,100}")
@@ -599,6 +705,10 @@ class Worker:
         self.codex_processes = {}
         self.native_processes = {"codex": self.codex_processes, "agy": {}, "claude": {}, "shell": {}}
         self.claude_launch = None
+        self.control_listener = None
+        self.control_capability = None
+        self.controls = {}
+        self.control_next = 0
         # Its channel opens in a thread of its own (main): a shutdown that arrives meanwhile waits for the shell.
         self.lock = threading.RLock()
 
@@ -609,7 +719,7 @@ class Worker:
         if purpose not in ("session", "history", "catalog") or not isinstance(minimum, str) or not re.fullmatch(VERSION, minimum):
             raise ValueError("Invalid remote Antigravity launch options.")
         executable, env = resolve_agy(self.agent_env, minimum, self.dispatch_login)
-        if purpose == "session" and (self.claude_lead or {}).get("conductor") and self.role_server("agy"):
+        if purpose == "session" and self.role_server("agy"):
             check_agy_role_server(self.coding_root)
         # Every purpose, the model catalog too, runs agy in its own data folder: on a server without a system credential store
         # the sign-in lives there, so a folder of its own would see none.
@@ -647,17 +757,49 @@ class Worker:
             data = transcript.read(min(CLAUDE_TRANSCRIPT_PAGE, max(0, size - skipped - offset)))
         return {"size": size - skipped, "skipped": skipped, "data": base64.b64encode(data).decode("ascii")}
 
-    def claude_open(self, process_id, args, overrides):
-        """Starts the checked Claude Code in the project folder with the Agent SDK's arguments and its own switches."""
+    def claude_open(self, process_id, args, overrides, folder=None, hidden=None):
+        """Starts the checked Claude Code in the project folder with the Agent SDK's arguments and its own switches. A role's
+        (`folder`, inside the project) runs without the variables `hidden` names (the desktop's one rule for every role's
+        process, agent-projection ROLE_HIDDEN, case-insensitive): the lead's bootstrap, role tools, seats, handoff and the pane's
+        event socket never reach it; a role start without them is refused."""
         if not self.claude_launch: raise ValueError("Remote Claude Code was not checked.")
         if not isinstance(args, list) or not all(isinstance(arg, str) and "\0" not in arg for arg in args) or not isinstance(overrides, dict):
             raise ValueError("Invalid remote Claude Code launch.")
         file, env = self.claude_launch[0], dict(self.claude_launch[1])
+        if folder is not None:
+            if not isinstance(hidden, list) or not hidden or len(hidden) > 16 \
+                    or not all(isinstance(rule, str) and 0 < len(rule) <= 4096 for rule in hidden):
+                raise ValueError("Invalid remote Claude Code environment.")
+            try: rules = [re.compile(rule, re.IGNORECASE | re.ASCII) for rule in hidden]
+            except re.error: raise ValueError("Invalid remote Claude Code environment.") from None
+            env = {name: value for name, value in env.items() if not any(rule.search(name) for rule in rules)}
         for name, value in overrides.items():
             if not CLAUDE_SWITCH.fullmatch(str(name)) or CLAUDE_CREDENTIAL.match(name) or not isinstance(value, str) or "\0" in value:
                 raise ValueError("Invalid remote Claude Code environment.")
             env[name] = value
-        return self.native_open("claude", process_id, ([file] + args, env))
+        cwd = None
+        if folder is not None:
+            cwd = os.path.realpath(folder) if isinstance(folder, str) and "\0" not in folder and os.path.isabs(folder) else None
+            if not cwd or not os.path.isdir(cwd) or os.path.commonpath([self.root, cwd]) != self.root:
+                raise ValueError("Invalid remote Claude Code folder.")
+        return self.native_open("claude", process_id, ([file] + args, env), cwd)
+
+    def real_paths(self, paths):
+        """Where each absolute path really leads on this server: its nearest existing folder's real path with the rest appended,
+        as a role's edit is checked against its folder (electron/features/cli-adapters/workers.cjs realTarget); None for one
+        with no existing folder."""
+        if not isinstance(paths, list) or len(paths) > 64 or not all(isinstance(item, str) and os.path.isabs(item) and "\0" not in item
+                                                                     and len(item) <= 4096 for item in paths):
+            raise ValueError("Invalid remote paths.")
+        def real(file):
+            parent, suffix = file, []
+            while not os.path.lexists(parent):
+                following = os.path.dirname(parent)
+                if following == parent: return None
+                suffix.insert(0, os.path.basename(parent))
+                parent = following
+            return os.path.normpath(os.path.join(os.path.realpath(parent), *suffix))
+        return {"paths": [real(item) for item in paths]}
 
     def shell_open(self, process_id, command):
         """The owner's `!` command in the project folder, run by bash as the desktop runs a local one: on the environment the
@@ -691,7 +833,7 @@ class Worker:
         threading.Thread(target=watch, daemon=True).start()
         return started
 
-    def native_open(self, agent, process_id, launch=None):
+    def native_open(self, agent, process_id, launch=None, cwd=None):
         if not isinstance(process_id, str) or not re.fullmatch(r"[\w-]{1,160}", process_id): raise ValueError("无效的远程进程标识。")
         processes = self.native_processes[agent]
         label, reap_descendants, limit = NATIVE_PROCESS[agent]
@@ -705,7 +847,7 @@ class Worker:
         with self.lock:
             if self.stopping or process_id in processes: raise ValueError("远程进程已关闭或已经启动。")
             if reap_descendants and len(processes) >= limit: raise ValueError("远程 %s 进程数量已达上限。" % label)
-            child = subprocess.Popen(argv, cwd=self.coding_root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            child = subprocess.Popen(argv, cwd=cwd or self.coding_root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, start_new_session=os.name == "posix")
             processes[process_id] = child
         def pump(stream, name):
@@ -719,9 +861,7 @@ class Worker:
         for thread in threads: thread.start()
         def wait():
             code = child.wait()
-            if reap_descendants and os.name == "posix":
-                try: os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError: pass
+            if reap_descendants: end_tree(child.pid)
             for thread in threads: thread.join(timeout=2)
             for stream in (child.stdin, child.stdout, child.stderr):
                 # Closing stdin flushes input the dead child never read (EPIPE): that must not cost the slot or the exit report.
@@ -750,9 +890,7 @@ class Worker:
     def codex_close(self, process_id, agent="codex"):
         with self.lock: child = self.native_processes[agent].get(process_id)
         if child and (NATIVE_PROCESS[agent][1] or child.poll() is None):
-            if os.name == "posix":
-                try: os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError: pass
+            if os.name == "posix": end_tree(child.pid)
             else: child.kill()
             child.wait(timeout=3)
         return {}
@@ -764,6 +902,9 @@ class Worker:
         if not os.path.isdir(self.coding_root): raise ValueError("上次工作的远程目录已不存在。")
         self.token = config["token"]
         self.project_id = config["projectId"]
+        # The pane's mode and seats as its lead starts with them: written beside the bootstrap (write_claude_lead) when the
+        # session's environment is made, and replaced by each later claude-lead.
+        self.claude_lead = config.get("claudeLead")
         self.guide = config.get("guide")
         self.dispatch_source = config.get("dispatchHelper")
         self.dispatch_modules = config.get("dispatchModules", {})
@@ -1240,7 +1381,8 @@ class Worker:
             state = os.path.join(os.path.expanduser("~"), ".local", "state", "agentrix", "ssh-dispatch")
             filename, self.dispatch_lease = install_dispatch_files(state, files)
             bootstrap = os.path.join(self.temp, "dispatch.json")
-            binding = {"pipeName": os.path.join(self.temp, "events.sock"), "sessionKey": self.token, "projectId": self.project_id}
+            binding = {"pipeName": os.path.join(self.temp, "events.sock"), "sessionKey": self.token, "projectId": self.project_id,
+                       **self.open_control()}
             self.write_routing_file("dispatch.json", json.dumps(binding))
             env = {"PATH": login_path, "AGENTRIX_BOOTSTRAP": bootstrap, "AGENTRIX_SEATS": self.launch_seats,
                    "AGENTRIX_DISPATCH_DEPTH": "0", "AGENTRIX_REMOTE_ROLE_TOOLS": "1", "AGENTRIX_SSH_HANDOFF_FILE": self.handoff_path()}
@@ -1253,6 +1395,93 @@ class Worker:
             self.dispatch_error = self.dispatch_unavailable("could not install the private remote helper")
         if self.dispatch_error: self.dispatch_note = self.dispatch_error
         return self.dispatch_note
+
+    def open_control(self):
+        """The socket a role helper reaches the desktop's role control through (a Claude role's model runs there): a connection
+        that registers with this channel's key and capability is carried to the desktop over the channel, as control-open,
+        control-data and control-close, with this channel's role tools for the role's result server. A server where the socket
+        cannot be opened gets no address, and a Claude role there says its control is unavailable; the other roles still run."""
+        if self.control_listener is None:
+            if not hasattr(socket, "AF_UNIX"): return {}
+            path = os.path.join(self.temp, "control.sock")
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                listener.bind(path)
+                os.chmod(path, 0o600)
+                listener.listen(CONTROL_CONNECTION_LIMIT)
+                listener.settimeout(0.5)
+            except OSError:
+                listener.close()
+                return {}
+            self.control_listener, self.control_path, self.control_capability = listener, path, os.urandom(32).hex()
+            threading.Thread(target=self.control_loop, daemon=True).start()
+        return {"controlAddress": self.control_path, "controlCapability": self.control_capability}
+
+    def control_loop(self):
+        slots = threading.BoundedSemaphore(CONTROL_CONNECTION_LIMIT)
+        while not self.stopping:
+            try: client, _ = self.control_listener.accept()
+            except socket.timeout: continue
+            except OSError: break
+            if not slots.acquire(blocking=False):
+                client.close()
+                continue
+            threading.Thread(target=self.carry_control, args=(client, slots), daemon=True).start()
+
+    def carry_control(self, client, slots):
+        identity = None
+        try:
+            client.settimeout(2)
+            data = b""
+            while len(data) <= CONTROL_REGISTER_BYTES and b"\n" not in data:
+                chunk = client.recv(4096)
+                if not chunk: return
+                data += chunk
+            line, _, rest = data.partition(b"\n")
+            if len(line) > CONTROL_REGISTER_BYTES: return
+            frame = json.loads(line)
+            if not isinstance(frame, dict) or frame.get("v") != 1 or frame.get("type") != "register" or frame.get("projectId") != self.project_id: return
+            key, capability = frame.pop("sessionKey", None), frame.pop("capability", None)
+            if not isinstance(key, str) or not isinstance(capability, str) or not hmac.compare_digest(key.encode(), self.token.encode()) \
+                    or not hmac.compare_digest(capability.encode(), self.control_capability.encode()): return
+            server = self.dispatch_server
+            if not server: return
+            with self.lock:
+                if self.stopping: return
+                self.control_next += 1
+                identity = self.control_next
+                self.controls[identity] = CarriedControl(client)
+            # A role's connection stays idle while its model works; a write the helper does not read ends it (carry_desktop).
+            client.settimeout(30)
+            self.emit({"type": "control-open", "connection": identity, "register": frame,
+                       "roleTools": {"command": server["command"], "script": server["args"][0], "path": server["env"]["PATH"]}})
+            while True:
+                if rest: self.emit({"type": "control-data", "connection": identity, "data": base64.b64encode(rest).decode("ascii")})
+                try: rest = client.recv(32768)
+                except socket.timeout:
+                    rest = b""
+                    continue
+                if not rest: break
+        except (OSError, ValueError, TypeError): pass
+        finally:
+            if identity is not None:
+                with self.lock: carried = self.controls.pop(identity, None)
+                if carried is not None: carried.put(None)
+                if not self.stopping: self.emit({"type": "control-close", "connection": identity})
+            try: client.close()
+            except OSError: pass
+            slots.release()
+
+    def carry_desktop(self, message):
+        """The desktop's side of a carried control connection, in the order it was sent: its bytes, or its end."""
+        with self.lock: carried = self.controls.get(message.get("connection"))
+        if carried is None: return
+        try:
+            if message.get("op") == "control-data":
+                carried.put(base64.b64decode(message.get("data") or "", validate=True))
+                return
+        except (ValueError, TypeError): pass
+        carried.put(None)
 
     def dispatch_requirements(self):
         try: self.dispatch_login = login_tools(os.environ)
@@ -1277,17 +1506,67 @@ class Worker:
         if self.dispatch_server:
             return dict(self.dispatch_server, args=self.dispatch_server["args"] + [agent])
 
+    def dispatch_stop(self, run_id, cwd):
+        """The owner's stop for one role run, as the lead's stop_role asks it: the server's helper queues the stop in the run's
+        inbox, and the role's worker ends its whole tree and records the run stopped by the owner. Its end reaches the desktop as
+        any end does."""
+        server = self.dispatch_server
+        if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id) or not isinstance(cwd, str) or not os.path.isabs(cwd) or "\0" in cwd:
+            raise ValueError("Invalid role run.")
+        folder = os.path.realpath(cwd)
+        if os.path.commonpath([folder, self.root]) != self.root or not os.path.isdir(folder): raise ValueError("Invalid role run.")
+        if not server or self.stopping: return {"status": "rejected", "reason": "worker_unavailable"}
+        child = subprocess.Popen([server["command"], server["args"][0], "stop", run_id, "--events", "jsonl", "--reason", "owner", "--cwd", folder],
+            env=dict(self.agent_env, **server["env"]), cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try: stdout, _ = child.communicate(timeout=12)
+        except subprocess.TimeoutExpired:
+            child.kill(); child.communicate()
+            return {"status": "unknown"}
+        codes = set()
+        for line in stdout.decode("utf-8", "replace").splitlines()[-64:]:
+            try: event = json.loads(line)
+            except ValueError: continue
+            if isinstance(event, dict) and event.get("id") == run_id: codes.add(event.get("code") or event.get("type"))
+        if child.returncode: return {"status": "rejected", "reason": "stop_failed"}
+        # A run that had already ended, or whose inbox had closed, was not stopped by this request.
+        return {"status": "queued"} if "stop_queued" in codes else {"status": "rejected", "reason": "worker_ended_before_read"}
+
+    def agy_transcript(self, session_id):
+        """The tail of an Antigravity conversation's transcript in agy's own data folder on this server, read as a local view reads
+        it from its profile (agy-acp/index.cjs readReplayTranscript), for the times of the messages a resumed view replays."""
+        if not isinstance(session_id, str) or not DISPATCH_ID.fullmatch(session_id): raise ValueError("Invalid Antigravity conversation.")
+        brain = os.path.join(self.agent_env.get("HOME") or os.path.expanduser("~"), ".gemini", "antigravity-cli", "brain", session_id)
+        try: found = os.lstat(brain)
+        except OSError: return None
+        if not stat.S_ISDIR(found.st_mode): return None
+        for name in ("transcript.jsonl", "transcript_full.jsonl"):
+            file = os.path.join(brain, ".system_generated", "logs", name)
+            try: info = os.lstat(file)
+            except OSError: continue
+            if not stat.S_ISREG(info.st_mode): continue
+            found, start = info, max(0, info.st_size - AGY_TRANSCRIPT_TAIL)
+            if not info.st_size: continue
+            with open(file, "rb") as handle:
+                handle.seek(start)
+                data = handle.read(AGY_TRANSCRIPT_TAIL)
+            return {"data": base64.b64encode(data).decode("ascii"), "tail": start > 0, "mtimeMs": info.st_mtime * 1000,
+                    "birthtimeMs": getattr(info, "st_birthtime", 0) * 1000 or None}
+        return {"mtimeMs": found.st_mtime * 1000, "birthtimeMs": getattr(found, "st_birthtime", 0) * 1000 or None}
+
     def agy_usage(self):
         server = self.dispatch_server
         if not server or self.stopping: return None
         module = os.path.join(os.path.dirname(server["args"][0]), "electron", "features", "agy-acp", "usage-reader.cjs")
         if not os.path.isfile(module): return None
-        # Keep the whole tool reply on the remote host. This script emits only validated numeric windows.
-        script = """const { readUsageWindows } = require(process.argv[1]); const abort = new AbortController();
+        # Keep the whole tool reply on the remote host. This script emits only validated numeric windows, or the code of why
+        # there are none. The whole read ends within AGY_USAGE_SECONDS, inside this op's 12 s wait and the desktop's 16 s request.
+        script = """const { readUsage } = require(process.argv[1]); const abort = new AbortController();
             process.once('SIGTERM', () => abort.abort());
-            readUsageWindows({ signal: abort.signal, timeoutMs: 4000 })
-              .then(windows => process.stdout.write(JSON.stringify(windows)), () => process.exitCode = 1);"""
-        child = subprocess.Popen([server["command"], "-e", script, module], env=dict(self.agent_env, PATH=server["env"]["PATH"]),
+            const deadline = setTimeout(() => abort.abort(), Number(process.argv[2]) * 1000);
+            readUsage({ signal: abort.signal, timeoutMs: Number(process.argv[2]) * 1000 }).finally(() => clearTimeout(deadline))
+              .then(({ limits, code }) => process.stdout.write(JSON.stringify(limits.length ? limits : { reason: code || 'unread' })),
+                () => process.exitCode = 1);"""
+        child = subprocess.Popen([server["command"], "-e", script, module, str(AGY_USAGE_SECONDS)], env=dict(self.agent_env, PATH=server["env"]["PATH"]),
             cwd=self.coding_root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             stdout, _ = child.communicate(timeout=12)
@@ -1529,6 +1808,9 @@ class Worker:
             if self.stopping: return
             self.stopping = True
         self.dispatch_halt.set()
+        # The channel went away: the trees are hung up first, so the roles they run record why they ended.
+        with self.lock: leaders = [child.pid for processes in self.native_processes.values() for child in processes.values() if child.poll() is None]
+        hang_up(leaders, CHANNEL_HANGUP_SECONDS)
         for agent, processes in self.native_processes.items():
             for process_id in list(processes): self.codex_close(process_id, agent)
         for identity in list(self.uploads): self.cancel_upload(identity)
@@ -1539,6 +1821,8 @@ class Worker:
             try: os.killpg(self.child, signal.SIGHUP)
             except OSError: pass
         if hasattr(self, "listener"): self.listener.close()
+        if self.control_listener is not None: self.control_listener.close()
+        for carried in list(self.controls.values()): carried.put(None)
         self.release_guide_leases()
         if self.dispatch_lease:
             try: os.unlink(self.dispatch_lease)
@@ -1569,9 +1853,10 @@ class Channel:
             requested = config.get("nativeAgent")
             if config.get("native") is True and isinstance(requested, str) and requested in NATIVE_PROCESS:
                 info["nativeAgent"] = requested
-            if (worker.claude_lead or {}).get("conductor"):
-                agent = info.get("nativeAgent", "codex") if config.get("native") is True else "claude"
-                server = worker.role_server(agent)
+            # Every lead of the view has its role tools, as a local lead does: they refuse while the mode file says native, so a
+            # session opened in native mode can call roles once the owner switches it.
+            if config.get("native") is True:
+                server = worker.role_server(info.get("nativeAgent", "codex"))
                 if server: info["roleServer"] = server
             worker.emit({"type": "ready", "info": info})
         except Exception as error:
@@ -1590,6 +1875,8 @@ class Channel:
         elif op == "resize": worker.resize(message["cols"], message["rows"])
         elif op == "input": self.typing.submit(worker.input, message["data"])
         elif op == "dispatch-ack": self.requests.submit(worker.ack_dispatch, message.get("ack"))
+        # Each carried connection keeps its own order and writer (CarriedControl): queuing never waits for a helper.
+        elif op in ("control-data", "control-close"): worker.carry_desktop(message)
         else: self.requests.submit(self.dispatch, message)
 
     def dispatch(self, message):
@@ -1605,13 +1892,17 @@ class Channel:
             elif op == "agy-eof": value = worker.codex_eof(message.get("processId"), "agy")
             elif op == "agy-close": value = worker.codex_close(message.get("processId"), "agy")
             elif op == "agy-usage": value = worker.agy_usage()
+            elif op == "agy-transcript": value = worker.agy_transcript(message.get("sessionId"))
+            elif op == "dispatch-stop": value = worker.dispatch_stop(message.get("runId"), message.get("cwd"))
             elif op == "claude-check": value = worker.claude_check(message.get("minimumVersion"))
-            elif op == "claude-open": value = worker.claude_open(message.get("processId"), message.get("args"), message.get("env"))
+            elif op == "claude-open": value = worker.claude_open(message.get("processId"), message.get("args"), message.get("env"), message.get("cwd"),
+                                                                 message.get("hidden"))
             elif op == "claude-input": value = worker.codex_input(message.get("processId"), message.get("data"), "claude")
             elif op == "claude-eof": value = worker.codex_eof(message.get("processId"), "claude")
             elif op == "claude-close": value = worker.codex_close(message.get("processId"), "claude")
             elif op == "shell-open": value = worker.shell_open(message.get("processId"), message.get("command"))
             elif op == "shell-close": value = worker.codex_close(message.get("processId"), "shell")
+            elif op == "real-paths": value = worker.real_paths(message.get("paths"))
             elif op == "claude-transcript": value = worker.claude_transcript(message.get("sessionId"), message.get("offset"))
             elif op == "network-probe": value = network_probe(os.environ)
             elif op == "directory": value = worker.directory(message.get("path", ""), message.get("offset", 0))

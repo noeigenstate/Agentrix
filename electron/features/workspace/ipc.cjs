@@ -1,6 +1,7 @@
 const { sanitizeProjectSvg } = require('../../project-svg.cjs');
 const { CODEX_PERMISSIONS } = require('../../state.cjs');
 const { AGY_PERMISSIONS } = require('../../agy-permissions.mjs');
+const { CLAUDE_PERMISSIONS } = require('../../claude-permissions.mjs');
 
 function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeLaunchProject, addProject, getRecentProjects, existsSync, getRecentEntry, forgetRecent, clearHistory, getRecentSSH, forgetRecentSSH, clearSSHHistory, reorderTerminals, getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews, removeProject, forgetBranch, broadcast, acknowledgeProject, reorderProjects, setProjectImage, listProjectImageCandidates, getSettings, updateStoreSettings, clearRestorePlans, chooseVoiceModel }) {
   // Adds a local folder as a project; an already open folder just returns its id. Its card then offers Claude Code
@@ -58,6 +59,7 @@ function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeL
     // The store would turn an unknown value into 'full', the most permissive choice: a bad write is refused instead.
     if (Object.hasOwn(patch, 'codexPermissions') && !CODEX_PERMISSIONS.includes(patch.codexPermissions)) throw new Error('无效的 Codex 权限设置。');
     if (Object.hasOwn(patch, 'agyPermissions') && !AGY_PERMISSIONS.includes(patch.agyPermissions)) throw new Error('无效的 Antigravity CLI 权限设置。');
+    if (Object.hasOwn(patch, 'claudePermissions') && !CLAUDE_PERMISSIONS.includes(patch.claudePermissions)) throw new Error('无效的 Claude Code 权限设置。');
     updateStoreSettings(patch); broadcast();
     if (patch.restoreSessions === false) clearRestorePlans();
     chooseVoiceModel(getSettings().voiceModel);

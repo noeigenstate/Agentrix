@@ -387,6 +387,13 @@ function senderOf(turns: Turns, started: ReadonlyMap<number, ReadonlySet<string>
   turns.forEach((turn, index) => { if (turn.kind === 'agent' && openedAt(turn) <= sent) found = index; });
   return found;
 }
+// The turn opened by main telling the lead that this run ended (its notice names the run's id), or -1.
+function toldOf(turns: Turns, insert: FeedInsert) {
+  const id = insert.runId;
+  if (!id) return -1;
+  const named = new RegExp(`(?:^|[^\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[^\\w-]|$)`);
+  return turns.findIndex(turn => turn.kind === 'agent' && !!turn.told && named.test(turn.told));
+}
 // running: the lead still works on the round that began at roundStart (null: none began). below: how many items under the last turn the working line
 // goes after (0: it stays in the turn).
 function placeInserts(turns: Turns, inserts: readonly FeedInsert[], earlier: boolean, running: boolean, roundStart: number | null) {
@@ -402,7 +409,10 @@ function placeInserts(turns: Turns, inserts: readonly FeedInsert[], earlier: boo
     if (running && !insert.urgent && thisRound(insert)) continue;
     const at = insert.at, byTime = at == null ? -1 : times.findIndex(time => time != null && time > at);
     if (waiting.has(insert) || earlier && !insert.keep && at != null && first != null && at < first) continue;
-    const index = byTime < 0 ? -1 : Math.max(byTime, senderOf(turns, started, insert) + 1);
+    const sender = senderOf(turns, started, insert), caused = toldOf(turns, insert);
+    let index = byTime < 0 ? -1 : Math.max(byTime, sender + 1);
+    // A run's line comes before the turn its end opened (main told the lead of it), whatever the clocks of a replay say.
+    if (caused > sender && (index < 0 || index > caused)) index = caused;
     if (index < 0 || index >= turns.length) after.push(insert); else before.set(index, [...before.get(index) ?? [], insert]);
   }
   const drawn = (list: readonly FeedInsert[] = []) => list.map(insert => <Fragment key={`insert:${insert.key}`}>{insert.node}</Fragment>);

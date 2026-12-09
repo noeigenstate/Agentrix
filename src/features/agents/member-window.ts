@@ -49,11 +49,15 @@ const LIVE_STATES: ReadonlySet<TaskState> = new Set(['starting', 'running', 'wai
 export const isLiveState = (state: TaskState) => LIVE_STATES.has(state);
 export const isRemote = (view: RunView | RemoteRunView | null): view is RemoteRunView => !!view && !('steps' in view);
 
+// A killed run was stopped when a stop was asked for (by the lead, the owner, or an SSH connection that went away) or when main has
+// nothing more to say of it; a killed run with only main's words (its process was lost) failed. The room says the same
+// (electron/app/room-runs.cjs isStoppedFailure).
+const stoppedEnd = (failure: NonNullable<CallRow['item']['failure']>) => failure.reason === 'killed' && (!failure.detail || !!failure.stoppedBy);
 // The listed call is the live truth while it runs; once it ends (or for a run opened by id) the run's record says how it ended.
 export function taskState(row: CallRow | null, view: RunView | null): TaskState {
   if (row && isLiveRow(row)) return row.item.state === 'starting' ? 'starting' : row.item.failure ? 'failed' : 'running';
   if (view && !isLiveState(view.state)) return view.state;
-  if (row) return row.item.failure ? 'failed' : 'done';
+  if (row) return !row.item.failure ? 'done' : stoppedEnd(row.item.failure) ? 'stopped' : 'failed';
   return view?.state ?? 'done';
 }
 export const STATE_WORDS: Record<TaskState, string> = { starting: '启动中', running: '运行中', waiting: '等你确认', done: '完成', failed: '未完成', stopped: '已停止' };

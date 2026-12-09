@@ -7,7 +7,7 @@ const { overlay, testFacts } = require('../claude-runtime/resolver.cjs');
 const { accountChanged, retainConnection, retainLimits, quotaRead } = require('../agents/agent-usage.cjs');
 const { support } = require('../cli-adapters/capabilities.mjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
-const { expireQuotaWindows } = require('./usage.cjs');
+const { expireQuotaWindows, unavailableLimits } = require('./usage.cjs');
 // Nothing tells this module that a project was removed, so it holds the last usage of the most recently read ones.
 const HELD_PROJECTS = 64;
 function createNativeSessions(options) {
@@ -52,6 +52,7 @@ function createNativeSessions(options) {
       if (project.revision !== revision && previous) for (const { manifest: { id: agent } } of adapters()) {
         usage.agents[agent] = { ...previous.agents[agent], limits: usage.agents[agent].limits };
       }
+      const unread = {}, measured = limits => !!limits && quotaRead(limits);
       for (const { manifest, nativePolicy } of adapters()) {
         const agent = manifest.id;
         if (remote) {
@@ -61,15 +62,19 @@ function createNativeSessions(options) {
             continue;
           }
           usage.agents[agent].next = next;
-          if (nativePolicy?.remoteQuotaUnavailable) {
-            const state = usage.agents[agent];
+          // The account signed in on the server is read over the project's channel (nativePolicy.remoteLimits). A server without
+          // the CLI, or not signed in, says so in its sentence. When the read gives nothing, what the CLI's own sessions observed
+          // there stands, as below; with nothing observed either, the panel says the quota could not be read.
+          if (nativePolicy?.remoteLimits) {
+            const state = usage.agents[agent], session = connections?.[agent];
             const remoteLimits = await Promise.resolve().then(() => options.remoteLimits?.(projectId, agent, nativePolicy.remoteLimits)).catch(() => null);
-            if (remoteLimits === undefined && !connections?.[agent]?.active) continue;
-            state.limits = remoteLimits ?? { scopeId: `${agent}-ssh-account`, state: 'unavailable', source: 'ssh', limitsById: {},
-              billingRoute: 'unknown', observedAtMs: null, resetCredits: null, ordinaryUsageAllowed: null, reason: nativePolicy.remoteQuotaUnavailable };
-            state.connection = { kind: remoteLimits ? 'subscription' : 'unknown', active: !!connections?.[agent]?.active,
-              source: remoteLimits?.source ?? null, observedAt: remoteLimits?.observedAtMs ?? null };
-            continue;
+            const read = measured(remoteLimits) ? remoteLimits : null;
+            if (read || remoteLimits?.reason) {
+              state.limits = read ?? remoteLimits;
+              state.connection = { kind: read ? 'subscription' : 'unknown', active: !!session?.active, source: read?.source ?? null, observedAt: read?.observedAtMs ?? null };
+              continue;
+            }
+            if (remoteLimits !== undefined || session?.active) unread[agent] = nativePolicy.remoteQuotaUnavailable;
           }
         }
         const state = usage.agents[agent], held = previous?.agents[agent];
@@ -101,6 +106,7 @@ function createNativeSessions(options) {
           && read.observedAtMs > (routed.observedAtMs ?? -Infinity);
         state.limits = retainLimits(changed ? null : held?.limits, standIn ? read : routed || read) || null;
         if (state.connection.kind === 'none' && Number.isFinite(state.connection.observedAt)) state.limits = null;
+        if (unread[agent] && !measured(state.limits)) state.limits = unavailableLimits(`${agent}-ssh-account`, unread[agent]);
       }
       if (remote) usage.switches = { waiting: 0 };
       project.usage = structuredClone(usage);
@@ -109,7 +115,7 @@ function createNativeSessions(options) {
       return usage;
     },
   };
-  return { ...facade, remoteModels: options.remoteModels, getSettings: settings.get,
+  return { ...facade, remoteModels: options.remoteModels, remoteCheck: options.remoteCheck, getSettings: settings.get,
     register: handle => registerIpc({ handle, router: facade, settings, claude: options.claude, remoteModels: options.remoteModels }) };
 }
 module.exports = { createNativeSessions, createNativeUsage: require('./agent-usage.cjs').createNativeUsage };

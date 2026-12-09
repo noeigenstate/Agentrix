@@ -27,6 +27,13 @@ function agyAccountLimits(account) {
   return Object.defineProperty(limits, 'accountConnection', { value: account.connection });
 }
 
+// An SSH project's agy quota, read on the server by the worker (agy_usage) at most once per QUOTA_INTERVAL, as local reads it.
+// A read that ends without windows (timed out, empty, failed) keeps the last reading; a server where agy is missing or not
+// signed in says so.
+const remoteSentences = {
+  agy_cli_required: '服务器上没有安装 Antigravity CLI（agy），读不到它的额度。',
+  agy_auth_required: '服务器上的 Antigravity CLI（agy）没有登录，登录后才能看到额度。',
+};
 const remoteReads = new WeakMap();
 function remoteAgyLimits(remote, now = Date.now) {
   if (!remote || remote.closed) return Promise.resolve(null);
@@ -34,6 +41,8 @@ function remoteAgyLimits(remote, now = Date.now) {
   if (previous && at - previous.at < QUOTA_INTERVAL) return previous.reading;
   const entry = { at, value: previous?.value ?? null };
   entry.reading = Promise.resolve().then(() => remote.request('agy-usage', {}, { timeout: 16000 })).then(rows => {
+    const reason = remoteSentences[rows?.reason];
+    if (reason) return entry.value = { ...agyAccountLimits({ limits: [], reason, at: now(), source }), scopeId: 'agy-ssh-account' };
     if (!Array.isArray(rows)) return entry.value;
     const limits = rows.slice(0, 64).flatMap(row => {
       if (!row || !isUsageGroup(row.id)
@@ -41,7 +50,7 @@ function remoteAgyLimits(remote, now = Date.now) {
       return [{ id: row.id, percent: row.percent, minutes: [300, 10080].includes(row.minutes) ? row.minutes : null,
         resetsAt: Number.isSafeInteger(row.resetsAt) && row.resetsAt > 0 ? row.resetsAt : null }];
     });
-    return entry.value = limits.length ? { ...agyAccountLimits({ limits, at: now(), source }), scopeId: 'agy-ssh-account' } : null;
+    return limits.length ? entry.value = { ...agyAccountLimits({ limits, at: now(), source }), scopeId: 'agy-ssh-account' } : entry.value;
   }).catch(() => entry.value).then(value => remote.closed ? null : value);
   remoteReads.set(remote, entry);
   return entry.reading;

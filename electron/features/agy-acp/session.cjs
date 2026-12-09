@@ -53,14 +53,15 @@ function fallbackNotice(fallback) {
 // open/load and startup configuration calls (backendRequest) use the shared silence deadline, not the short 8s deadline.
 function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopProcess, onTreeStopFailure, launchRemote,
   silenceMs = SILENCE_DEADLINE.silenceMs } = {}) {
-  async function launchLocal({ profile, cwd, env = process.env, checkOpen }, leadBootstrap) {
-    // Without --gemini-dir agy would read the owner's own ~/.gemini.
-    if (!profile) throw errorWithCode('agy_profile_required');
+  async function launchLocal({ profile, serverDataFolder = false, cwd, env = process.env, checkOpen }, leadBootstrap) {
+    // Without --gemini-dir agy reads the owner's ~/.gemini. An SSH role (`serverDataFolder`) uses agy's own folder there, where
+    // its sign-in is, as the server's lead does; its sub-agents are stopped by turns.cjs stopOwnAgent.
+    if (!profile && !serverDataFolder) throw errorWithCode('agy_profile_required');
     const file = await resolveExecutable(env);
     if (!file) throw errorWithCode('agy_cli_required');
-    await prepareProfile(profile, ownAgentsHook());
+    if (profile) await prepareProfile(profile, ownAgentsHook());
     checkOpen?.();
-    return { cwd, child: spawnProcess(file, ['acp', '--gemini-dir', profile], {
+    return { cwd, child: spawnProcess(file, ['acp', ...(profile ? ['--gemini-dir', profile] : [])], {
       cwd, env: cliEnvironment(env, { AGENTRIX_LEAD_BOOTSTRAP: leadBootstrap }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
     }) };
   }

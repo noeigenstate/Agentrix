@@ -137,12 +137,11 @@ function withMemberPresence(info, project, terminalId, sessions, presence, keySa
     .filter(session => session.projectId === project?.id);
   const isLeadOnline = session => session?.status !== 'exited' && session?.cliActive === true;
   const leadHost = terminalId ? localHosts.find(session => session.terminalId === terminalId) : localHosts.find(isLeadOnline);
-  const leadOnline = isLeadOnline(leadHost), hasLead = leadOnline && !!leadHost.bootstrapFile;
   const remote = project?.kind === 'ssh';
-  const connected = remote && localHosts.some(session => {
-    const channel = session.remoteConnection || session.terminal;
-    return channel?.connected === true && !channel.closed;
-  });
+  const open = session => { const channel = session?.remoteConnection || session?.terminal; return channel?.connected === true && !channel.closed; };
+  // A local lead starts roles through its bootstrap file; an SSH one (which has none) over its pane's open channel.
+  const leadOnline = isLeadOnline(leadHost), hasLead = leadOnline && (remote ? open(leadHost) : !!leadHost.bootstrapFile);
+  const connected = remote && localHosts.some(open);
   const running = new Set(localHosts.flatMap(session => [...session.calls?.calls?.values() ?? []]
     .filter(call => call.dispatch && !call.done && !call.reviewed && !call.starting && !call.unconfirmed)
     .map(call => call.seat ?? call.declaredSpelling)));

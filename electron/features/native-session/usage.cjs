@@ -66,4 +66,27 @@ function expireQuotaWindows(limits, now) {
   return { ...limits, limitsById };
 }
 
-module.exports = { nextPath, subscriptionLimits, expireQuotaWindows };
+// What an SSH project's panel shows for a CLI whose quota cannot be read there, with the sentence that says why.
+function unavailableLimits(scopeId, reason) {
+  return { scopeId, state: 'unavailable', source: 'ssh', limitsById: {}, billingRoute: 'unknown', observedAtMs: null, resetCredits: null,
+    ordinaryUsageAllowed: null, reason };
+}
+
+// One reading per channel, read again once `interval` has passed since the last read began and shared while it runs. A read
+// that gives nothing (it failed, or timed out) keeps the channel's last reading, as the local readers keep theirs.
+function channelReading(cache, remote, interval, read, now = Date.now) {
+  if (!remote || remote.closed) return Promise.resolve(null);
+  const at = now(), previous = cache.get(remote);
+  if (previous?.pending) return previous.pending;
+  if (previous && at - previous.at < interval) return Promise.resolve(remote.closed ? null : previous.value);
+  const entry = { at, value: previous?.value ?? null };
+  entry.pending = Promise.resolve().then(read).catch(() => null).then(value => {
+    entry.pending = null;
+    if (value) entry.value = value;
+    return remote.closed ? null : entry.value;
+  });
+  cache.set(remote, entry);
+  return entry.pending;
+}
+
+module.exports = { nextPath, subscriptionLimits, expireQuotaWindows, unavailableLimits, channelReading };

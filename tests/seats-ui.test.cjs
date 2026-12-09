@@ -1107,6 +1107,14 @@ test('an SSH host whose Antigravity models cannot be read keeps the group in the
   assert.equal(textOf(byAttr(group, 'role', 'status')), why);
 });
 
+test('an SSH server without claude keeps the Claude group in the orchestrator’s picker, saying why, with no model to pick', t => {
+  const why = 'Claude Code was not found on the server.';
+  const h = dialogHarness(t, seatsInfo({ routing: { ...source(), remote: true }, installed: { claude: false, codex: true }, remoteRefusals: { claude: why } }));
+  const menu = openMenu(h, 'orchestrator'), group = byAttr(menu, 'data-picker-unread', 'claude');
+  assert.equal(textOf(byAttr(group, 'role', 'status')), why);
+  assert.equal(byAttr(menu, 'data-group', 'claude'), undefined);
+});
+
 test('dragging a model from the 模型盘 onto a seat assigns it, and a model the agent cannot run is greyed there', t => {
   const h = dialogHarness(t, seatsInfo({ catalog: REAL, installed: { claude: true, codex: false } }));
   const listeners = {};

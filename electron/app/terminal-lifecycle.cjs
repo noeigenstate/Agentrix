@@ -296,6 +296,7 @@ function spawnTerminal(deps, { project, shell, id, sessionKey, startPath, env, p
     ...(!['zsh', 'bash'].includes(shellKind) ? { useConpty: true, useConptyDll: true } : {}) };
   const terminal = project.kind === 'ssh' ? new deps.RemoteConnection({ ...project, id }, {
     integrationDir: deps.integrationDir, auth: deps.sshAuth, sessionKey, onEvent: deps.onEvent, codingPath: startPath, askpassPath: deps.prepareAskpass(),
+    onControl: (message, connection) => deps.controlTunnels?.receive(message, connection),
     onReady: info => { deps.remoteBranch(project.id, info.branch); },
   }) : shellKind === 'zsh' ? deps.pty.spawn(shell.file, ['-l', '-i'], terminalOptions)
     : shellKind === 'bash' ? deps.pty.spawn(shell.file, deps.bashArguments(deps.integrationDir), terminalOptions)

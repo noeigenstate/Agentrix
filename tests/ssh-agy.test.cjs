@@ -69,7 +69,7 @@ class Peer {
   }
 }
 
-function fixture(t, code) {
+function fixture(t, code, { transcript } = {}) {
   const peers = [], requests = [], detached = [];
   const adapter = adapterOf('agy');
   const factory = createAgyRuntime({
@@ -93,6 +93,7 @@ function fixture(t, code) {
           requests.push(message);
           if (message.op === 'open') return queueMicrotask(() => deliver({ type: 'ready', info }));
           if (message.op === 'agy-open' && code && !peer.authRequired) return deliver({ type: 'response', id: message.id, ok: false, code, error: 'fixture' });
+          if (message.op === 'agy-transcript') return respond(transcript?.(message) ?? null);
           if (message.op === 'agy-input') {
             peer.receive(JSON.parse(Buffer.from(message.data, 'base64').toString()), response => deliver({
               type: 'agy-data', processId: message.processId, stream: 'stdout',
@@ -145,6 +146,19 @@ test('SSH agy uses remote ACP for owner turns, approval, interruption, history a
   assert.ok(!peers[3].methods.some(row => row.method === 'session/prompt'));
   assert.equal(requests.filter(request => request.op === 'agy-close').length, 4);
   assert.equal(detached.length, 4);
+});
+
+test('a resumed SSH agy conversation replays its messages at the times its transcript on the server records', { timeout: 15000 }, async t => {
+  const sentAt = '2026-12-09T01:32:41.000Z', row = { type: 'PLANNER_RESPONSE', created_at: sentAt, content: 'Replayed remotely' };
+  const data = Buffer.from(JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-09T01:32:30.000Z', content: 'hello' }) + '\n' + JSON.stringify(row) + '\n');
+  const asked = [];
+  const { factory, spec } = fixture(t, undefined, { transcript: message => { asked.push(message.sessionId); return { data: data.toString('base64'), tail: false, mtimeMs: Date.parse(sentAt) }; } });
+  const events = recordEvents(), resumed = factory.create({ ...spec, providerSessionId: sessionId }, events.emit);
+  try {
+    await resumed.resume();
+    const replayed = resumed.snapshot().events.find(event => event.replay && event.payload.content?.text === 'Replayed remotely');
+    assert.deepEqual([asked, replayed.occurredAtMs], [[sessionId], Date.parse(sentAt)]);
+  } finally { await resumed.close(); }
 });
 
 test('SSH agy reports missing installation, old version and missing remote login', { timeout: 10000 }, async t => {

@@ -23,6 +23,8 @@ const liveSessionSnapshots = new Map();
 const digest = value => createHash('sha256').update(value).digest('hex');
 const MAX_SSH_GUIDE_BYTES = MAX_BYTES;
 const sshCatalogAgents = adapters().filter(({ manifest }) => manifest.models.sshRoutingCatalog).map(({ manifest }) => manifest.id);
+// CLIs whose models an SSH project offers when the server's own CLI passes its check (Claude Code: this computer's list of models).
+const sshCheckedAgents = adapters().filter(({ manifest }) => manifest.models.sshCheck).map(({ manifest }) => manifest.id);
 
 const canonical = file => {
   const resolved = path.resolve(file);
@@ -164,7 +166,7 @@ function watchRoutingRoot(root, onChange) {
 
 class RoutingStore {
   constructor({ dataDir, guideFile, getProjects = () => [], getAgents = () => ({}), routingNote = () => '', changed = () => {}, report = () => {},
-    getModels = () => [], modelProbes = {}, readRemoteModels, now = Date.now, seatSession = () => null, getUsedSeats = () => [] }) {
+    getModels = () => [], modelProbes = {}, readRemoteModels, checkRemote, now = Date.now, seatSession = () => null, getUsedSeats = () => [] }) {
     Object.assign(this, { dataDir, getProjects, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, now });
     this.renderedDir = path.join(dataDir, 'routing', 'rendered');
     this.optionsFile = path.join(dataDir, 'routing-settings.json');
@@ -179,6 +181,8 @@ class RoutingStore {
     this.localLeads = new Map();
     this.remoteCatalogs = new WeakMap();
     this.readRemoteModels = readRemoteModels;
+    // Per SSH project, each checked CLI's last answer from its server: { ok } or { ok: false, reason }.
+    this.checkRemote = checkRemote; this.remoteChecks = new WeakMap();
     this.projectPaths = new Map();
     this.modelCatalog = new ModelCatalog({ dataDir, probes: modelProbes, now, report, changed: () => this.publish() });
     try {
@@ -320,7 +324,7 @@ class RoutingStore {
     const id = projectId ?? (terminalId && this.seatSession(terminalId)?.projectId);
     const project = this.getProjects().find(p => p.id === id);
     const remote = this.remoteCatalog(project);
-    await Promise.all([this.modelCatalog.refresh(reason, { waitForBackground: false }), remote?.refresh(reason)]);
+    await Promise.all([this.modelCatalog.refresh(reason, { waitForBackground: false }), remote?.refresh(reason), this.checkServer(project)]);
     const info = this.seatsInfo(projectId, terminalId, true);
     if (!info || remote) return info;
     const options = this.options, { seatDefaultModels: prior = {} } = options;
@@ -337,6 +341,18 @@ class RoutingStore {
       this.persistOptions();
     }
     return { ...info, ...(moved.length ? { defaultsMoved: moved } : {}) };
+  }
+
+  // Asks an SSH project's server whether each checked CLI can run there; a changed answer is published.
+  async checkServer(project) {
+    if (project?.kind !== 'ssh' || !this.checkRemote) return;
+    const checks = this.remoteChecks.get(project) ?? new Map();
+    this.remoteChecks.set(project, checks);
+    const answers = await Promise.all(sshCheckedAgents.map(async agent => [agent, await this.checkRemote(project.id, agent)
+      .then(() => ({ ok: true }), error => ({ ok: false, reason: String(error?.message || error).slice(0, 300) }))]));
+    const changed = answers.some(([agent, answer]) => JSON.stringify(checks.get(agent)) !== JSON.stringify(answer));
+    for (const [agent, answer] of answers) checks.set(agent, answer);
+    if (changed && this.getProjects().includes(project)) this.publish();
   }
 
   routingContext(project) {
@@ -360,6 +376,13 @@ class RoutingStore {
         if (errors[agent]) catalogErrors[agent] = errors[agent]; else delete catalogErrors[agent];
       }
     }
+    // A checked CLI is the server's to judge: available once its check passed, not judged before the first answer.
+    const remoteRefusals = {};
+    if (project?.kind === 'ssh') for (const agent of sshCheckedAgents) {
+      const check = this.remoteChecks.get(project)?.get(agent);
+      installed[agent] = check ? check.ok : true;
+      if (check && !check.ok) remoteRefusals[agent] = check.reason;
+    }
     const catalog = remote ? modelSeats.catalog(installed, rows) : localCatalog;
     defaults ??= modelSeats.defaultsFor(installed, catalog, roleIds(entry));
     const stored = this.options.routing || {};
@@ -371,7 +394,7 @@ class RoutingStore {
       } catch { return null; }
     };
     const template = restore(stored.template);
-    return { entry, installed, catalog, catalogAt, catalogErrors, defaults, stored, restore,
+    return { entry, installed, catalog, catalogAt, catalogErrors, remoteRefusals, defaults, stored, restore,
       template: template ?? emptyConfig(), invalidTemplate: stored.template != null && !template };
   }
 
@@ -436,7 +459,7 @@ class RoutingStore {
       ...leadConfig, defaults, template, config, routing: source, conductor: !!activeConfig.conductor,
       effective, current, currentRoles: current ? applied?.roles ?? roles : null,
       catalog, installed, issues: modelSeats.seatIssues(effective, catalog, remote),
-      catalogAt: context.catalogAt, catalogErrors: context.catalogErrors };
+      catalogAt: context.catalogAt, catalogErrors: context.catalogErrors, remoteRefusals: context.remoteRefusals };
   }
 
   sessionRoles(projectId, sessionId) {

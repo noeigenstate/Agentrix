@@ -11,16 +11,25 @@ const kindOf = operation => ({ command: 'command', edit: 'file-change' })[operat
 const optionOf = (options, decision) => options.find(option => option?.kind === (decision === 'allow' ? 'allow_once' : 'reject_once'))?.optionId
   ?? options.find(option => option?.optionId === decision)?.optionId;
 
+// agy's MCP wrapper call is judged as the tool it names (mcp_<server>_<tool>); an unread one logs its field names.
+const MCP_CALL = 'call_mcp_tool';
+const field = (input, names) => names.map(name => input[name]).find(value => typeof value === 'string' && /^[\w.-]{1,128}$/.test(value));
+function wrappedTool(input) {
+  const server = field(input, ['ServerName', 'serverName', 'server_name', 'server']), name = field(input, ['ToolName', 'toolName', 'tool_name', 'name']);
+  return !name ? MCP_CALL : name.startsWith('mcp_') || !server ? name : `mcp_${server}_${name}`;
+}
+
 function toolIntent(toolCall) {
-  const { name: tool, rawInput, args, locations } = toolCall;
+  const { rawInput, args, locations } = toolCall;
   const input = rawInput ?? args ?? {};
+  const tool = toolCall.name === MCP_CALL && input instanceof Object ? wrappedTool(input) : toolCall.name;
   const listed = Array.isArray(locations) ? locations.map(location => location?.path) : [];
   const paths = [...new Set([...PATH_FIELDS.flatMap(key => [input[key]].flat()), ...listed]
     .filter(value => typeof value === 'string' && value))];
   if (tool === 'run_command') return { operation: 'command', command: input.CommandLine, paths, tool };
   if (EDIT_TOOLS.has(tool)) return { operation: 'edit', paths, tool };
   if (READ_TOOLS.has(tool)) return { operation: 'read', paths, tool };
-  return { operation: 'tool', paths, tool };
+  return { operation: 'tool', paths, tool, ...(tool === MCP_CALL && input instanceof Object && { fields: Object.keys(input).slice(0, 16) }) };
 }
 
 function refusal(spec, intent) {
@@ -47,7 +56,7 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
       pending.delete(requestId);
       const { operation, command, tool } = task.intent;
       const action = operation === 'command' && typeof command === 'string' ? commandPhrase(command).phrase
-        : operation === 'tool' ? 'Unknown tool request' : tool;
+        : operation === 'tool' ? `Unknown tool request${task.intent.fields ? ` (${task.intent.fields})` : ''}` : tool;
       events.publish('request.resolved', { requestId, resolution, reason, ...(reason && { action }) }, { itemId: task.itemId });
       if (!pending.size && active()) setState('running');
     }

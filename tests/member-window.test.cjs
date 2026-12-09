@@ -535,3 +535,16 @@ test('a stuck member has one red dot and its reason on the card and in the windo
   assert.deepEqual(dots.map(node => classes(node).includes('is-stuck')), [true], 'the window head has one dot, red');
   assert.equal(win.ui.text(win.ui.byClass('member-window-status')[0]), '已 12 分钟没有动静');
 });
+
+test('an SSH run that ended when the connection went away, opened from the conversation, says 已停止 with the reason, as its card and the room do', async t => {
+  const failure = { reason: 'killed', exitCode: null, detail: 'SSH 连接已断开，角色已在远端结束。', stoppedBy: 'connection' };
+  const items = [task('gone', 'frontend', { state: 'done', endedAt: NOW - 5_000, failure })];
+  // A run of an SSH project has no steps on this computer: main answers that it is on another computer.
+  const win = await open(t, { items, runs: { gone: { remote: true } }, runId: 'gone' });
+  assert.equal(win.ui.text(win.ui.byClass('member-window-tag')[0]).replace(/\d+:\d+$/, ''), '已停止');
+  assert.equal(win.ui.text(win.ui.byClass('member-window-reason')[0]), '已停止 · SSH 连接已断开，角色已在远端结束。');
+  // A run whose process was lost with only main's words failed, in the window as in the room (electron/app/room-runs.cjs).
+  const lost = await open(t, { items: [task('lost', 'frontend', { state: 'done', endedAt: NOW - 5_000,
+    failure: { reason: 'killed', exitCode: null, detail: '角色进程已意外退出。' } })], runs: { lost: { remote: true } }, runId: 'lost' });
+  assert.equal(lost.ui.text(lost.ui.byClass('member-window-tag')[0]).replace(/\d+:\d+$/, ''), '未完成');
+});

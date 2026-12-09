@@ -383,7 +383,7 @@ test('settings reject invalid layout and font values', () => {
     focusAnimation: 'smooth', uiZoom: null, language: 'en', theme: 'mono',
     terminalRenderer: 'gpu', shortcuts: {}, guideVersion: '', rolePermissionsNoticeSeen: false, shell: 'powershell', notifications: true, sound: false,
     closeToTray: true, explorerCollapsed: false, hideTreeNoise: false, restoreSessions: true, autoSave: true, activityPane: true,
-    voiceModel: 'sensevoice', updateChannel: 'stable', betaAgreement: null, codexPermissions: 'full', agyPermissions: 'full', claudeBackgroundTasks: false,
+    voiceModel: 'sensevoice', updateChannel: 'stable', betaAgreement: null, codexPermissions: 'full', agyPermissions: 'full', claudePermissions: 'risky', claudeBackgroundTasks: false,
   });
   // The spoken notice is gone: its old settings are dropped.
   const old = cleanSettings({ announce: true, announcePhrase: '{项目}', summary: { mode: 'local' } });
@@ -628,4 +628,28 @@ test('the Claude Code background-tasks switch is off by default, saved when on a
     store.updateSettings({ claudeBackgroundTasks: true });
     assert.equal(new WorkspaceStore(file).settings.claudeBackgroundTasks, true);
   } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
+});
+
+test('Claude Code 权限: a profile without it is 风险操作时询问, the window offers the same three, and a bad write is refused', () => {
+  const { CLAUDE_PERMISSIONS } = require('../electron/claude-permissions.mjs');
+  const { CLAUDE_PERMISSIONS: shared, isClaudePermissions } = require('../src/shared/claude-permissions.ts');
+  const { registerWorkspaceIpc } = require('../electron/features/workspace/ipc.cjs');
+  assert.deepEqual([...shared], ['full', 'risky', 'ask']);
+  assert.deepEqual(shared, CLAUDE_PERMISSIONS);
+  for (const choice of shared) assert.deepEqual([isClaudePermissions(choice), cleanSettings({ claudePermissions: choice }).claudePermissions], [true, choice]);
+  assert.equal(cleanSettings({ claudePermissions: 'config' }).claudePermissions, 'risky');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-perm-')), 'workspace.json');
+  // A profile written before the setting existed.
+  new WorkspaceStore(file).updateSettings({ codexPermissions: 'ask' });
+  const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete old.settings.claudePermissions;
+  fs.writeFileSync(file, JSON.stringify(old));
+  const store = new WorkspaceStore(file);
+  assert.equal(store.settings.claudePermissions, 'risky', 'an existing profile without the setting keeps today’s behaviour');
+  const handlers = new Map();
+  registerWorkspaceIpc({ handle: (name, handler) => handlers.set(name, handler), updateStoreSettings: patch => store.updateSettings(patch),
+    getSettings: () => store.settings, chooseVoiceModel() {}, broadcast() {} });
+  assert.throws(() => handlers.get('workspace:settings')({ claudePermissions: 'yes' }), /无效的 Claude Code 权限设置/);
+  handlers.get('workspace:settings')({ claudePermissions: 'full' });
+  assert.equal(new WorkspaceStore(file).settings.claudePermissions, 'full');
 });

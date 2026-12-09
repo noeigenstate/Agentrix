@@ -77,3 +77,17 @@ test('presence decorates the roles of a project, and an install, usage or Claude
   availability.observeClaudeRuntime(null);
   assert.equal(listener, null, 'the earlier runtime is no longer watched');
 });
+
+test('an SSH lead that is running, with its channel open, leaves its idle roles online; without a running lead they say 总指挥没在运行', () => {
+  const model = 'gpt-5.6';
+  const availability = createMemberAvailability({ now: () => 1, getInstallState: () => null, getModelCatalog: () => null,
+    getAccountState: () => null, getQuotaState: () => null, onAvailabilityChange() {} });
+  const roles = [{ id: 'lead' }, { id: 'review' }], seats = { lead: { model }, review: { model } };
+  const info = { lead: 'lead', roles, currentRoles: roles, effective: seats, current: seats };
+  const channel = { connected: true, closed: false };
+  // An SSH native lead pane: no bootstrap file (terminal-lifecycle.cjs), its channel the remote connection.
+  const lead = { projectId: 'p', terminalId: 'lead', cliActive: true, status: 'codex', remoteConnection: channel, calls: { calls: new Map() } };
+  const presence = sessions => withMemberPresence(info, { id: 'p', kind: 'ssh' }, 'lead', sessions, availability.presence).roles.map(role => role.presence);
+  assert.deepEqual(presence(new Map([['lead', lead]])), [{ state: 'online' }, { state: 'online' }]);
+  assert.deepEqual(presence(new Map([['lead', { ...lead, cliActive: false }]]))[1], { state: 'offline', reason: 'no_lead' }, 'the lead pane not running: the role waits on it');
+});

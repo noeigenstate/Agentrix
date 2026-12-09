@@ -51,17 +51,45 @@ function inputQueue(onTake = () => {}) {
 }
 
 // What Claude Code still asks about under bypassPermissions (the CLI's `can_use_tool` fields): a tool whose card is the user's
-// answer, a call an ask rule of the settings names, and a safety check. Every other ask is one bypassPermissions runs unasked.
-const bypassAsks = context => context?.requiresUserInteraction === true || !!context?.matchedAskRule
+// answer, a call an ask rule of the settings names, and a safety check: one no always-allow rule may silence (suppressAlwaysAllowRule;
+// Claude Code 2.1.340 asks so in both modes about `cd <folder> && rm -f fr/*`, tests/claude-sdk-real-cli.test.cjs). Every other ask is
+// one bypassPermissions runs unasked.
+const bypassAsks = context => context?.requiresUserInteraction === true || !!context?.matchedAskRule || context?.suppressAlwaysAllowRule === true
   || ['rule', 'safetyCheck'].includes(context?.decisionReasonType);
+// The owner's own sessions (Settings → Claude Code 权限; dispatched roles keep their role policy). One decision for the three values,
+// local, SSH and root: the mode the CLI runs in, and whether a call the CLI asks about goes to the owner as a card.
+// 'risky' (the default): bypassPermissions, so only what bypassAsks names reaches the owner. 'full': the same mode, and a safety
+// check is allowed too; the owner's own ask rules and Claude's questions still ask. 'ask': the CLI's default mode, where commands
+// and edits ask first and reads do not. A CLI running as root refuses bypassPermissions: it runs in the default mode and this
+// decision answers as the chosen value would.
+const OWNER_PERMISSIONS = ['full', 'risky', 'ask'];
+const ownerPermissions = value => OWNER_PERMISSIONS.includes(value) ? value : 'risky';
+const ownerMode = (permissions, root) => ownerPermissions(permissions) === 'ask' || root ? 'default' : 'bypassPermissions';
+// Whether a tool call the CLI asks about (`canUseTool`) goes to the owner. `defaultMode`: the CLI runs in the default mode (as root, or
+// for 先询问), where it asks about every command; in bypassPermissions it asks only for what still stops there, which 风险操作时询问 shows.
+function ownerAsks(permissions, context, defaultMode) {
+  const value = ownerPermissions(permissions);
+  if (value === 'ask') return true;
+  if (value === 'full') return context?.requiresUserInteraction === true || !!context?.matchedAskRule || context?.decisionReasonType === 'rule';
+  return !defaultMode || bypassAsks(context);
+}
 // Whether a Claude Code this computer starts runs as root (Linux and macOS; never on Windows).
 const localRoot = () => process.getuid?.() === 0;
 
 // `spawn`: an SSH project's spawn seam (session.cjs). Everything the CLI is given then goes inline or names the server's own files:
 // the settings as JSON, and the role tools with the server's helper and environment. `root`: the CLI runs as root, where
-// Claude Code refuses bypassPermissions; the default mode then asks `canUseTool`, which answers as bypass would (bypassAsks).
+// A session on a server asks nothing of its CLI's subprocess scrub, which needs bubblewrap there: the scrub keeps this computer's
+// key from a role's tools, and a server's session is given no key of this computer (its sign-in and variables are the server's,
+// which its lead's tools see as well, and the role's Agentrix variables are left out, ROLE_HIDDEN). The server's own setting holds.
+function sessionEnvironment(spec, key, remote) {
+  const env = apiEnvironment(spec.env || process.env, key, spec.owner || 'gui');
+  if (remote) delete env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB;
+  return env;
+}
+
+// Claude Code refuses bypassPermissions as root; the default mode then asks `canUseTool`, which answers as the chosen value would (ownerAsks).
 function queryOptions(spec, { key, executable, abort, spawn, root = localRoot(), providerSessionId, policy, canUseTool, onSubagent = () => {}, onRefusal = () => {},
-  onEffort = () => {} }) {
+  onEffort = () => {}, permissions = spec.permissions }) {
   const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly, remote = spec.kind === 'ssh';
   const resultServer = worker && spec.roleServer;
   // The SDK serializes this descriptor into --mcp-config in the child's argv.
@@ -82,10 +110,10 @@ function queryOptions(spec, { key, executable, abort, spawn, root = localRoot(),
     // A saved key pins the route so only that key is billed. Claude Code's own memory stays off: the project's knowledge
     // lives in its Agentrix memory, so nothing one project learns reaches another.
     settings: remote ? settings : privateSettings(settings, abort.signal), ...(spawn && { spawnClaudeCodeProcess: spawn }),
-    env: apiEnvironment(spec.env || process.env, key, spec.owner || 'gui'),
-    // The owner's choice: SDK sessions do not ask about each tool. A worker's limits are its PreToolUse policy, which still denies under
+    env: sessionEnvironment(spec, key, remote),
+    // The owner's sessions run in the mode Settings → Claude Code 权限 names (ownerMode). A worker's limits are its PreToolUse policy, which still denies under
     // this mode, and questions still reach canUseTool: both proved against the real CLI in tests/claude-sdk-real-cli.test.cjs.
-    abortController: abort, permissionMode: readOnly ? READ_ONLY_MODE : root ? 'default' : 'bypassPermissions',
+    abortController: abort, permissionMode: readOnly ? READ_ONLY_MODE : worker ? root ? 'default' : 'bypassPermissions' : ownerMode(permissions, root),
     ...(!readOnly && !root && { allowDangerouslySkipPermissions: true }), includePartialMessages: true,
     // Only the repository's own settings and CLAUDE.md: the owner's global settings, hooks, plugins, skills and MCP servers
     // and their personal per-folder settings stay out, so the same project and input start every session alike.
@@ -101,6 +129,7 @@ function queryOptions(spec, { key, executable, abort, spawn, root = localRoot(),
     ...(roleServer && { mcpServers: { [worker ? 'agentrix_role' : 'agentrix']: roleServer } }),
     hooks: { PreToolUse: [{ onFailure: 'block', hooks: [async input => {
       reportEffort(input);
+      await policy.prepare?.(input.tool_name, input.tool_input);
       const decision = policy(input.tool_name, input.tool_input);
       // The policy's 'defer' means "not ours to decide". To the CLI a hook's 'defer' means "pause this tool and end the turn",
       // so the owner's rules get their say by the hook answering nothing. The session's mode is read on every call, so a
@@ -147,4 +176,4 @@ async function readBillingIdentity(query, { signal, timeoutMs = 30000, key = nul
   return source;
 }
 
-module.exports = { inputQueue, queryOptions, bypassAsks, localRoot, openQuery, readBillingIdentity, NATIVE_CONTEXT, IDENTITY_CONTEXT };
+module.exports = { inputQueue, queryOptions, bypassAsks, ownerAsks, ownerMode, ownerPermissions, localRoot, openQuery, readBillingIdentity, NATIVE_CONTEXT, IDENTITY_CONTEXT };

@@ -327,7 +327,7 @@ function memoryFinalInput(runId, taskId, report) {
     ...(checks.length < reports.length ? ['A reported check had no command. The original report is in the role artifact.'] : [])];
   return { run_id: runId, task_id: taskId, exit_code: exitCode, reason, ended_at: Date.now(), needs_decision: needsDecision,
     answer_text: bounded, answer_source: result?.source ?? (answer ? 'final-text' : 'none'), findings: result?.findings,
-    ...(report.detail && { end_detail: report.detail }), ...(reason === 'killed' && report.stoppedBy && { stopped_by: report.stoppedBy }),
+    ...(report.detail && { end_detail: report.detail }), ...(reason === 'killed' && ['lead', 'owner'].includes(report.stoppedBy) && { stopped_by: report.stoppedBy }),
     needs_decision_json: needsDecision ? result?.needsDecision : null,
     needs_approval: result?.needsApproval, refused, unverified, change,
     checks,

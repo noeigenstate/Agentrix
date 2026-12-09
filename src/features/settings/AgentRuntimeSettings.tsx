@@ -8,6 +8,7 @@ import { Select } from '../../shared/Select';
 import type { Settings } from '../../shared/types';
 import { isCodexPermissions } from '../../shared/codex-permissions.ts';
 import { AGY_PERMISSIONS, isAgyPermissions, type AgyPermissions } from '../../shared/agy-permissions.ts';
+import { DEFAULT_CLAUDE_PERMISSIONS, isClaudePermissions, type ClaudePermissions } from '../../shared/claude-permissions.ts';
 import { type ConnectionTest, type NativeSettings, type NativeUsage, nativeBridge } from '../native-session/native-bridge.ts';
 import { usageChanged, useUsageRevision } from '../native-session/native-store.ts';
 import { clockWords, connectionLines } from '../native-session/native-words';
@@ -22,6 +23,13 @@ const CODEX_PERMISSIONS = (): { value: CodexPermissions; label: string; hint: st
 ];
 export const codexPermissionOf = (value: unknown): CodexPermissions => isCodexPermissions(value) ? value : 'full';
 const agyPermissionOf = (value: unknown): AgyPermissions => isAgyPermissions(value) ? value : 'full';
+// What the owner's own Claude Code sessions may do. 'risky' is the default, and what anything else (a missing key, an old file) means.
+const CLAUDE_PERMISSION_OPTIONS = (): { value: ClaudePermissions; label: string; hint: string }[] => [
+  { value: 'full', label: t('全部放开'), hint: t('不询问：Claude 可以直接运行任何命令、修改任何文件，Claude Code 自己的安全检查拦下的也放行。你在 Claude 设置里写的询问规则仍会询问，Claude 的提问仍会给你。请用在你信任的项目上。') },
+  { value: 'risky', label: t('风险操作时询问（默认）'), hint: t('平时不询问；Claude Code 的安全检查、你的询问规则和 Claude 的提问会先问你。') },
+  { value: 'ask', label: t('先询问'), hint: t('Claude Code 的默认方式：运行命令、修改文件前先问你，读文件不问。') },
+];
+const claudePermissionOf = (value: unknown): ClaudePermissions => isClaudePermissions(value) ? value : DEFAULT_CLAUDE_PERMISSIONS;
 // A mark per tone, so a line reads without its colour.
 const TONE_MARKS = { ok: <CheckCircle size={16} weight="fill" />, warn: <WarningCircle size={16} weight="fill" />, bad: <XCircle size={16} weight="fill" /> };
 const failure = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
@@ -33,10 +41,12 @@ const waitingOf = (usage: NativeUsage) => (typeof usage.switches?.waiting === 'n
 // focusOnOpen: the page was opened to deal with the connection (the launcher's incomplete Claude Code): the test button takes the focus, or the key field when no key is saved.
 // claudeBackgroundTasks / onClaudeBackgroundTasks: likewise, the switch that lets Claude Code sessions started afterwards use background tasks.
 // codexPermissions / onCodexPermissions: the window's own setting (not the native session store's), written through the usual settings update.
+// claudePermissions / onClaudePermissions: likewise, for the owner's own Claude Code sessions.
 export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPermissions, onCodexPermissions, agyPermissions, onAgyPermissions,
-  claudeBackgroundTasks, onClaudeBackgroundTasks }: {
+  claudePermissions, onClaudePermissions, claudeBackgroundTasks, onClaudeBackgroundTasks }: {
   projectId?: string; focusOnOpen?: boolean; codexPermissions?: unknown; onCodexPermissions?: (value: CodexPermissions) => void;
   agyPermissions?: unknown; onAgyPermissions?: (value: AgyPermissions) => void;
+  claudePermissions?: unknown; onClaudePermissions?: (value: ClaudePermissions) => void;
   claudeBackgroundTasks?: boolean; onClaudeBackgroundTasks?: (value: boolean) => void;
 }) {
   const bridge = nativeBridge(), revision = useUsageRevision();
@@ -120,6 +130,9 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
       </li>)}</ul>
       <small className="runtime-test-time">{t('检测于 {time}', { time: clockWords(test.checkedAt) })}</small>
     </div>}
+    <label className="setting-row"><span><ShieldCheck size={19} /><span><b>{t('Claude Code 权限')}</b><small>{t('立即作用于你自己的 Claude Code 会话，本地和 SSH 都一样；正在运行的会话改为「先询问」时，从下一条消息起生效；派发的工作者不受影响。')}</small></span></span>
+      <Select label={t('Claude Code 权限')} className="runtime-select" value={claudePermissionOf(claudePermissions)} disabled={!onClaudePermissions}
+        options={CLAUDE_PERMISSION_OPTIONS().map(({ value, label, hint }) => ({ value, label, description: hint }))} onChange={value => onClaudePermissions?.(claudePermissionOf(value))} /></label>
     <label className="setting-row"><span><ShieldCheck size={19} /><span><b>{t('Codex 权限')}</b><small>{t('只影响之后新建的原生 Codex 会话；正在运行的用 /permissions 切换；派发的工作者不受影响。')}</small></span></span>
       <Select label={t('Codex 权限')} className="runtime-select" value={permission} disabled={!onCodexPermissions} options={permissionOptions.map(({ value, label, hint }) => ({ value, label, description: hint }))} onChange={value => onCodexPermissions?.(codexPermissionOf(value))} /></label>
     <label className="setting-row"><span><ShieldCheck size={19} /><span><b>{t('Antigravity 权限')}</b><small>{t('下次新建或续接 Antigravity 会话时生效。')}</small></span></span>

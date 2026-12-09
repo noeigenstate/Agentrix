@@ -49,16 +49,24 @@ function registerClaudeWorker({ control, claude, context = () => '', env = () =>
   return control.onRequest('claude-sdk.run', async (run, payload, stream) => {
     checkWorkerRequest(payload, CLAUDE_CHECKS);
     const runtimeEnv = workerEnvironment(env(run));
-    const spec = { agent: 'claude', owner: 'dispatch', runtimeSessionId: randomUUID(), terminalId: run.runId, projectId: run.projectId, runId: run.runId,
+    // A role of an SSH project (`run.remote`, the channel its request came over, dispatch-registration.cjs): its session runs here
+    // and its Claude Code on the server, in the role's folder there, on the server's own sign-in; its result server is the server's.
+    const remote = run.remote;
+    const spec = { ...(remote && { kind: 'ssh', channel: remote }), agent: 'claude', owner: 'dispatch', runtimeSessionId: randomUUID(), terminalId: run.runId, projectId: run.projectId, runId: run.runId,
       cwd: run.cwd, worktree: run.worktree || run.cwd, allow: run.allow, readOnly: run.readOnly, commands: payload.commands,
       model: payload.model, effort: payload.effort, fast: payload.fast, context: context(run), env: runtimeEnv,
       providerSessionId: payload.resume || null, permission: run.readOnly ? READ_ONLY_MODE : 'acceptEdits' };
-    if (payload.roleResultFolder) spec.roleServer = roleResultServer?.(run.runId, payload.roleResultFolder);
-    await claude.refreshAvailability?.();
-    const apiState = claude.apiState(run.projectId, null, 'dispatch');
-    if (apiState.status !== 'ready') throw new Error(apiState.reason || 'Claude 当前不可用。');
-    // How this role is billed: the saved API key while it can be used, else Claude Code's own sign-in.
-    const selected = claude.route().billing;
+    if (payload.roleResultFolder) {
+      const server = roleResultServer?.(run.runId, payload.roleResultFolder);
+      spec.roleServer = remote && server ? { ...server, ...remote.roleServer(run.runId, payload.roleResultFolder) } : server;
+    }
+    if (!remote) {
+      await claude.refreshAvailability?.();
+      const apiState = claude.apiState(run.projectId, null, 'dispatch');
+      if (apiState.status !== 'ready') throw new Error(apiState.reason || 'Claude 当前不可用。');
+    }
+    // How this role is billed: the saved API key while it can be used, else Claude Code's own sign-in (always, on a server).
+    const selected = remote ? 'subscription' : claude.route().billing;
     createEventStream(spec, event => stream.emit(event)).publish('path.changed', { previous: null, selected, reason: null });
     return driveWorker({ spec, payload, stream, create: onEvent => claude.create(spec, onEvent) });
   });

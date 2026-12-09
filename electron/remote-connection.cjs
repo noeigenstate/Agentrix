@@ -102,7 +102,7 @@ function linkFor(ssh, options) {
 // A terminal of an SSH project, with its requests for the files, Git and conversations there.
 class RemoteConnection {
   constructor(project, options, connect = linkFor) {
-    const { auth, sessionKey, onEvent, onReady, codingPath, readingNote = '', guide = null } = options;
+    const { auth, sessionKey, onEvent, onControl, onReady, codingPath, readingNote = '', guide = null } = options;
     const dispatchFile = path.join(options.integrationDir, 'dispatch.cjs');
     const { runtimeFiles, dispatchCompanions } = require(dispatchFile);
     const dispatchHelper = fs.readFileSync(dispatchFile, 'utf8'), dispatchModules = runtimeFiles();
@@ -113,6 +113,8 @@ class RemoteConnection {
     this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
     this.ready.catch(() => {});
     this.onEvent = onEvent; this.onReady = onReady;
+    // A role helper's connection to the role control, which the worker carries over this channel (features/ssh/control-tunnel.cjs).
+    this.onControl = onControl;
     this.link = connect(project.ssh, options);
     this.channel = this.link.attach(this);
     let seconds = 0;
@@ -121,7 +123,9 @@ class RemoteConnection {
       if (seconds > 60) this.fail(new Error('SSH 连接超时。请确认主机可连接，且远端已安装 Python 3 和 Bash。'));
     }, 1000);
     this.connectTimer.unref?.();
+    // `claudeLead`: the pane's mode and seats as the lead starts with them (its role tools read them on the server).
     this.link.send({ channel: this.channel, op: 'open', path: project.path, codingPath, projectId: project.id, token: sessionKey, cols: 90, rows: 24, readingNote, guide, native: options.native === true,
+      claudeLead: options.claudeLead ?? null,
       ...(options.nativeAgent && { nativeAgent: options.nativeAgent }), dispatchHelper, dispatchModules, dispatchCompanions: companions });
   }
   onData(callback) { this.events.on('data', callback); return { dispose: () => this.events.off('data', callback) }; }
@@ -138,6 +142,8 @@ class RemoteConnection {
         this.events.emit('claude-process', message); return;
       case 'shell-data': case 'shell-exit':
         this.events.emit('shell-process', message); return;
+      case 'control-open': case 'control-data': case 'control-close':
+        this.onControl?.(message, this); return;
       case 'ready':
         if (typeof message.info?.root !== 'string' || !message.info.root.startsWith('/')) { this.fail(new Error('远程目录无效。')); return; }
         clearInterval(this.connectTimer);

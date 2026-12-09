@@ -105,6 +105,7 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
         <AgentRuntimeSettings projectId={projectId} focusOnOpen={focusOnOpen}
           codexPermissions={settings.codexPermissions} onCodexPermissions={codexPermissions => update({ codexPermissions })}
           agyPermissions={settings.agyPermissions} onAgyPermissions={agyPermissions => update({ agyPermissions })}
+          claudePermissions={settings.claudePermissions} onClaudePermissions={claudePermissions => update({ claudePermissions })}
           claudeBackgroundTasks={settings.claudeBackgroundTasks} onClaudeBackgroundTasks={claudeBackgroundTasks => update({ claudeBackgroundTasks })} />
       </section>}
       {current.id === 'shortcuts' && <ShortcutSettings settings={settings} update={update} />}

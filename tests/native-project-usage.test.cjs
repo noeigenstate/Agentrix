@@ -233,8 +233,12 @@ test('SSH agy keeps the original reading on a failed refresh, masks its passed w
   assert.equal((await remoteAgyLimits(original)).limitsById.gemini.primary.usedPercent, 45);
   assert.equal(requests, 2);
   channel = { request: async () => null };
-  assert.equal(windowOf(await native.read('ssh'), 'agy', 'gemini'), undefined);
+  // A replacement channel's failed read keeps the project's last reading; its own cache starts empty (the original's still holds 45).
+  assert.deepEqual(windowOf(await native.read('ssh'), 'agy', 'gemini'), { usedPercent: null, windowDurationMins: 300, resetsAtMs: at + 300000 });
+  assert.equal(await remoteAgyLimits(channel), null);
   channel = original;
   t.mock.timers.tick(300000);
-  assert.equal(windowOf(await native.read('ssh'), 'agy', 'gemini'), undefined, 'an empty reply clears the channel’s previous observation');
+  // An empty list is a read that ended before the server's agy answered (round 10: 4 s on a slow host), not an account without windows.
+  assert.deepEqual(windowOf(await native.read('ssh'), 'agy', 'gemini'), { usedPercent: null, windowDurationMins: 300, resetsAtMs: at + 300000 },
+    'an empty reply keeps the channel’s last reading');
 });

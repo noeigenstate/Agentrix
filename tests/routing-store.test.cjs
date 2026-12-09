@@ -73,6 +73,23 @@ test('SSH Codex routing uses the project catalog and keeps the requested speed t
   assert.equal(store.dispatchSeats(remote.id).developer.fast, 'ultrafast');
 });
 
+test('an SSH project’s Claude seats follow its server’s check: a server without claude greys them with the server’s reason', async t => {
+  const { store, projects } = fixture(t), remote = projects[2];
+  let answer = new Error('远端没有找到 claude。');
+  store.checkRemote = async (id, agent) => {
+    assert.equal(id, remote.id);
+    if (agent === 'claude' && answer) throw answer;
+  };
+  let info = await store.refreshSeats(remote.id);
+  assert.equal(info.installed.claude, false);
+  assert.deepEqual(info.remoteRefusals, { claude: '远端没有找到 claude。' });
+  assert.deepEqual(store.seatsInfo('p1').remoteRefusals, {}, 'a local project keeps this computer’s installation');
+  answer = null;
+  info = await store.refreshSeats(remote.id);
+  assert.equal(info.installed.claude, true);
+  assert.deepEqual(info.remoteRefusals, {});
+});
+
 test('Antigravity model IDs are canonical in routing.json and the generated team table, including the lead', t => {
   const { store, projects: [project] } = fixture(t);
   store.getAgents = () => ({ claude: { installed: true }, agy: { installed: true } });

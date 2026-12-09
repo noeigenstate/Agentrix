@@ -237,7 +237,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // reconnecting: this runtime is retiring its own app-server, so its exit is no disconnect. agentsOff: the thread was opened without Codex's own sub-agents.
       let reconnecting = false, reopening = false, agentsOff = false;
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
-      let wireCwd = spec.cwd, wireHome;
+      let wireCwd = spec.cwd, wireHome, bindRemote;
       let accountRead = null, historyCursor = null;
       let catalog = null, changingOptions = Promise.resolve(), manualCommand = null, settingsSeen = null, settingsUpdateSeq = 0;
       // One target probe for this process's CLI home and request. A changed request or a provider close invalidates it.
@@ -513,7 +513,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             stage = 'ssh_connect';
             if (!launchRemote) throw new Error('remote_transport_required');
             const remote = await launchRemote(spec, { signal: connectionAbort.signal });
-            hosts = remote.hosts || [];
+            hosts = remote.hosts || []; bindRemote = remote.bindHost;
             spec.cwd = remote.cwd; spec.env = {}; spec.context = remote.context || ''; spec.roleServer = remote.roleServer;
             child = remote.child;
             if (closed) { try { await stopProcess(child); } finally { child.dispose?.(); child = null; } assertOpen(); }
@@ -1038,6 +1038,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         skillsRead = task; return task;
       }
       return { start: override => open(false, override), resume: override => open(true, override), send, interrupt,
+        // An SSH session's channel becomes its pane's once the pane's record is this session's (native-session/host.cjs).
+        bindHost: () => bindRemote?.(),
         answer: (id, answer) => requests.answer(id, answer), cancel: id => requests.cancel(id),
         workerIntent: id => requests.workerIntent(id),
         snapshot: () => ({ ...events.snapshot(), state, requests: requests?.snapshot() || [] }), close,

@@ -48,7 +48,7 @@ export type RoomBlock =
   // A run stopped midway hands nothing back: its end is the task's change. changedFiles: what it left in the working tree. by: who stopped it, only when
   // main proved it; next: the run that carries the same task on, only when main proved it.
   | { kind: 'run-stop'; runId: string; seat: string | null; title: string; startedAt: number; endedAt: number | null; changedFiles: number;
-      by?: 'lead' | 'owner' | null; next?: { runId: string; title: string } | null }
+      by?: 'lead' | 'owner' | 'connection' | null; next?: { runId: string; title: string } | null }
   // answeredAt: when the answer came (the record keeps the question's time); older records have none.
   | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null; answeredAt?: number | null; woke?: true }
   | { kind: 'seam'; reason: 'lead-switch' | 'new-conversation'; from: RoomAgentSpeaker; to: RoomAgentSpeaker };

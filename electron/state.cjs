@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { normalizeSSH } = require('./ssh-config.cjs');
 const { CODEX_PERMISSIONS } = require('./codex-permissions.cjs');
 const { AGY_PERMISSIONS } = require('./agy-permissions.mjs');
+const { CLAUDE_PERMISSIONS, DEFAULT_CLAUDE_PERMISSIONS } = require('./claude-permissions.mjs');
 const { sanitizeProjectSvg } = require('./project-svg.cjs');
 const { MODELS: VOICE_MODELS, DEFAULT_MODEL: DEFAULT_VOICE_MODEL } = require('./voice.cjs');
 const { steps: UI_ZOOM_STEPS } = require('./window-zoom.json');
@@ -85,7 +86,7 @@ const defaults = {
   notifications: true, sound: true, language: 'en', theme: 'mono', shortcuts: {}, guideVersion: '', shell: 'powershell', closeToTray: true,
   explorerCollapsed: false, hideTreeNoise: false, fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
   restoreSessions: true, focusAnimation: 'smooth', uiZoom: DEFAULT_ZOOM, voiceModel: DEFAULT_VOICE_MODEL, updateChannel: 'stable', betaAgreement: null,
-  codexPermissions: 'full', agyPermissions: 'full', claudeBackgroundTasks: false,
+  codexPermissions: 'full', agyPermissions: 'full', claudePermissions: DEFAULT_CLAUDE_PERMISSIONS, claudeBackgroundTasks: false,
 };
 
 // Keyboard shortcuts the user changed, by action; defaults live in the window (src/features/shortcuts/shortcuts.ts).
@@ -122,6 +123,7 @@ function cleanSettings(input = {}) {
     claudeBackgroundTasks: input.claudeBackgroundTasks === true,
     codexPermissions: CODEX_PERMISSIONS.includes(input.codexPermissions) ? input.codexPermissions : defaults.codexPermissions,
     agyPermissions: AGY_PERMISSIONS.includes(input.agyPermissions) ? input.agyPermissions : defaults.agyPermissions,
+    claudePermissions: CLAUDE_PERMISSIONS.includes(input.claudePermissions) ? input.claudePermissions : defaults.claudePermissions,
     updateChannel: ['stable', 'beta'].includes(input.updateChannel) ? input.updateChannel : defaults.updateChannel,
     betaAgreement: typeof input.betaAgreement === 'string' && input.betaAgreement.length > 0 && input.betaAgreement.length <= 80 && input.betaAgreement === input.betaAgreement.trim() && !/[\u0000-\u001f\u007f]/.test(input.betaAgreement) ? input.betaAgreement : defaults.betaAgreement,
     fontSize: Number.isInteger(input.fontSize) && input.fontSize >= 10 && input.fontSize <= 20 ? input.fontSize : defaults.fontSize,

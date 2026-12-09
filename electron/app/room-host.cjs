@@ -298,7 +298,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   };
 }
 
-const STOP_SOURCES = new Set(['lead', 'owner']);
+const STOP_SOURCES = new Set(['lead', 'owner', 'connection']);
 const stopSource = (call, event) => [call?.failure?.stoppedBy, event?.stoppedBy].find(value => STOP_SOURCES.has(value)) ?? null;
 const nextSummary = row => typeof row?.title === 'string' && row.title.trim() ? { runId: row.id, title: row.title.trim() } : null;
 

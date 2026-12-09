@@ -55,7 +55,7 @@ test('Codex loading, timeout and 429 retain dated observations, including a late
   rebound.dispose();
 });
 
-function facade(t, remote = false, focused = false, now = 1000) {
+function facade(t, remote = false, focused = false, now = 1000, remoteLimits = undefined) {
   t.mock.timers.enable({ apis: ['Date'], now });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-usage-observation-'));
   const forbidden = () => assert.fail('no API, credential read or provider process is allowed');
@@ -65,7 +65,7 @@ function facade(t, remote = false, focused = false, now = 1000) {
     claude: { facts: () => [{ name: 'key', reason: { code: 'claude.no_key' } }], usage: { summary: () => ({}) }, credentials: { status: () => ({ saved: false }), get: forbidden }, create: forbidden },
     codex: { create: forbidden }, resolveSpec: forbidden, emit: forbidden,
     connections: async () => { if (connections instanceof Error) throw connections; return typeof connections === 'function' ? connections() : connections; },
-    usageInputs: async () => { assert.equal(remote, false, 'SSH must not read local accounts'); return { cli, limits, focused }; } });
+    usageInputs: async () => { assert.equal(remote, false, 'SSH must not read local accounts'); return { cli, limits, focused }; }, remoteLimits });
   t.after(async () => { await native.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   return { native, set: (nextConnections, nextLimits = {}) => { connections = nextConnections; limits = nextLimits; } };
 }
@@ -165,14 +165,20 @@ test('router retains live limits across empty events and lets a newer account re
   assert.equal(router.usage({ limits: { claude: newer } }, 'p').agents.claude.limits.limitsById.subscription.primary.usedPercent, 0);
 });
 
-test('an SSH project retains only what its own sessions observed and never asks for local account inputs', async t => {
-  const f = facade(t, true); await f.native.usage('remote');
+test('an SSH project shows the quota read on the server, keeps what its own sessions observed when that read gives nothing, and never asks for local account inputs', async t => {
+  // What the server's account reads give (native-session/host.cjs remoteLimits); null is a read that gave nothing.
+  let server = {};
+  const f = facade(t, true, false, 1000, async (_projectId, agent) => server[agent] ?? null); await f.native.usage('remote');
   f.set(new Error('offline SSH read failed'));
-  const usage = await f.native.usage('remote');
+  let usage = await f.native.usage('remote');
   assert.equal(usage.agents.codex.connection.kind, 'subscription'); assert.equal(usage.agents.codex.connection.observedAt, 1000);
-  // Claude Code runs on the server with the server's login: the pane shows what that session observed, and no plan usage is read there yet.
   assert.equal(usage.agents.claude.connection.kind, 'subscription'); assert.equal(usage.agents.claude.connection.observedAt, 1000);
-  assert.equal(usage.agents.claude.limits, null);
+  // Nothing read and nothing observed: the panel says the quota could not be read, not 未知.
+  assert.deepEqual([usage.agents.claude.limits.state, usage.agents.claude.limits.reason], ['unavailable', '暂时无法读取远端 Claude Code 的额度。']);
+  server = { claude: subscriptionLimits(account(), 'claude-ssh-account', 120000, 1001) };
+  usage = await f.native.usage('remote');
+  assert.equal(usage.agents.claude.limits.limitsById.subscription.primary.usedPercent, 42);
+  assert.equal(usage.agents.claude.connection.kind, 'subscription');
 });
 
 const codexOnly = { cli: { claude: { status: 'missing' }, codex: { status: 'ok' } }, env: { CODEX_HOME: path.join(os.tmpdir(), 'fake-refresh-home') } };

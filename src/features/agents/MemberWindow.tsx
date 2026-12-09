@@ -43,15 +43,17 @@ function useMemberTasks(project: Project, info: SeatsInfo | null, seat: string) 
   const kept = [...seen.current].filter(([key]) => !live.some(row => taskKey(row) === key))
     .map(([key, { row, at }]) => { const now = current.get(key) ?? row; return isLiveRow(now) ? { ...now, item: { ...now.item, state: 'done' as const, endedAt: at } } : now; });
   useEffect(() => { for (const row of live) seen.current.set(taskKey(row), { row, at: Date.now() }); });
-  return { member, live, kept };
+  return { member, live, kept, listed: current };
 }
 
 export function MemberWindow({ project, lead, request, onClose, onMention }: {
   project: Project; lead: ProjectTerminal | undefined; request: MemberWindowRequest; onClose: (refocus: boolean) => void; onMention: (seat: string) => void;
 }) {
-  const info = useDirectorySeats(project.id, lead?.id), { member, live, kept } = useMemberTasks(project, info, request.seat);
+  const info = useDirectorySeats(project.id, lead?.id), { member, live, kept, listed } = useMemberTasks(project, info, request.seat);
   const [chosen, choose] = useState<string | null>(null);
-  const layout = windowLayout({ live, kept, runId: request.runId, chosen }), row = layout.selected;
+  // A run opened from the conversation that is no longer in progress is still read from main's list while main holds it: how it ended.
+  const layout = windowLayout({ live, kept, runId: request.runId, chosen });
+  const row = layout.selected ?? (layout.pinned ? [...listed.values()].find(item => runIdOf(item) === layout.runId) ?? null : null);
   const runId = layout.pinned ? layout.runId : row && runIdOf(row);
   const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, !!row.item.failure]) : '';
   const read = useRunView(project.id, runId, stamp), view = read.view && !isRemote(read.view) ? read.view : null;

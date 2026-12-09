@@ -72,14 +72,17 @@ const ENDED: Partial<Record<RunState, string>> = { done: '已完成。', failed:
 
 // A run stopped midway is a change of task, said as the conversation's own note (as a routing notice is), never as the role's report: whose task stopped,
 // by whom when main proved it, after how long, the files it left in the working tree when there are any, and the task that carries it on when main
-// proved one. Nothing is guessed: with no proof the note names no one who stopped it and no task after it.
-function StopNote({ stop, name, lead }: { stop: Extract<LiveBlock, { kind: 'run-stop' }>; name: string; lead: string }) {
+// proved one. Nothing is guessed: with no proof the note names no one who stopped it and no task after it. Its 查看 opens the member window on the
+// stopped run (its steps and how it ended), as a finished run's name does.
+function StopNote({ stop, name, lead, onOpen }: { stop: Extract<LiveBlock, { kind: 'run-stop' }>; name: string; lead: string; onOpen: (event: MouseEvent<HTMLElement>) => void }) {
   const who = stop.by === 'lead' ? lead : stop.by === 'owner' ? t('你') : null, task = { role: name, title: stop.title };
-  const facts = [who ? t('{role}的任务「{title}」被{who}中途停止', { ...task, who }) : t('{role}的任务「{title}」中途停止', task)];
+  const facts = [who ? t('{role}的任务「{title}」被{who}中途停止', { ...task, who })
+    : stop.by === 'connection' ? t('{role}的任务「{title}」因 SSH 连接断开而在远端停止', task) : t('{role}的任务「{title}」中途停止', task)];
   if (stop.endedAt != null && Number.isFinite(stop.startedAt)) facts.push(t('已用时 {span}', { span: elapsedClock(stop.endedAt - stop.startedAt) }));
   if (stop.changedFiles > 0) facts.push(t('改动了 {files} 个文件，仍留在工作区', { files: stop.changedFiles }));
   if (stop.next) facts.push(t('改为：{title}', { title: stop.next.title }));
-  return <p className="reading-status reading-routing-notice room-stop" role="note">{facts.join(' · ')}</p>;
+  return <p className="reading-status reading-routing-notice room-stop" role="note">{facts.join(' · ')}
+    {' '}<button type="button" className="room-wake-open" onClick={onOpen}>{t('查看')}</button></p>;
 }
 
 // A role's question and report are its words in the conversation: each is quoted in its name the way a reply is (Message). The owner answers a
@@ -137,7 +140,7 @@ function RoleHead({ item, name, model, projectId, to }: { item: RunItem; name: s
 // sending is its own words in its conversation, so the room draws no second "@角色 任务" for it.
 function RunEntry({ item, projectId, onError }: { item: RunItem } & Omit<Props, 'terminalId'>) {
   const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
-  if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} />;
+  if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} onOpen={openMember(projectId, item)} />;
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
   const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) }, lead = leadOf(team);
   const head = <RoleHead item={item} name={name} model={model} projectId={projectId} to={item.handback ? lead : null} />;

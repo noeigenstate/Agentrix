@@ -141,7 +141,7 @@ test('an active runtime cannot be replaced by a concurrent start', async () => {
 
 function sshCodex(t, { savedId = null, startGate, resumeError } = {}) {
   let stream;
-  const saves = [], invalidated = [], calls = [], settled = [], sent = [];
+  const saves = [], invalidated = [], calls = [], settled = [], sent = [], seen = [], binds = [];
   const codex = { create(spec, emit) {
     const events = createEventStream(spec, emit);
     stream = events;
@@ -157,21 +157,32 @@ function sshCodex(t, { savedId = null, startGate, resumeError } = {}) {
       return { providerSessionId };
     };
     return { start: () => open(false), resume: () => open(true), snapshot: () => ({ state }),
+      bindHost: () => binds.push(seen.filter(event => event.runtimeSessionId === spec.runtimeSessionId).map(event => event.payload.state ?? event.type)),
       async close() { state = 'stopped'; }, async send(message) {
         assert.equal(state, 'idle', 'send reached the provider before its start settled');
         sent.push(message.clientMessageId); return { status: 'delivered' };
       } };
   } };
-  const router = createRouter({ claude: {}, codex, emit() {}, settings: { get: () => ({}) },
+  const router = createRouter({ claude: {}, codex, emit: event => seen.push(event), settings: { get: () => ({}) },
     resolveSpec: (terminalId, _agent, resume) => ({ projectId: 'p', terminalId, kind: 'ssh', cwd: '/remote', providerSessionId: resume ? savedId : null }),
     saveSession: (_id, saved) => saves.push(saved.providerSessionId),
     invalidateSession: (_id, threadId) => invalidated.push(threadId), settleStart: (spec, reason) => settled.push([spec.terminalId, reason]) });
   t.after(() => router.close());
-  return { router, saves, invalidated, calls, settled, sent, startTurn(replay = false) {
+  return { router, saves, invalidated, calls, settled, sent, binds, startTurn(replay = false) {
     stream.turn('turn');
     stream.publish('turn.started', { origin: 'user', clientMessageId: null }, { replay });
   } };
 }
+
+// The pane's record is made from its runtime's first events (terminal-events/shell-events.cjs), so the runtime's SSH channel becomes
+// the pane's only once they reached main: its role events, its seat saves and its role tools' binding all follow that record.
+test('a started or resumed SSH session binds its channel to the pane after its start events reached main', async t => {
+  for (const resume of [false, true]) {
+    const f = sshCodex(t, { savedId: 'existing' });
+    await f.router.start('t', { agent: 'codex', resume });
+    assert.deepEqual(f.binds.map(states => states.slice(0, 1)), [['starting']], resume ? 'resume' : 'start');
+  }
+});
 
 test('an SSH Codex thread becomes history only after a live turn starts', async t => {
   const f = sshCodex(t);

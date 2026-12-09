@@ -18,7 +18,9 @@ const { diagnosticLine } = require('./start-failure.cjs');
 const validId = value => typeof value === 'string' && /^[\w-]{1,160}$/.test(value);
 const status = value => ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(value);
 const registrationCodes = new Set(['dispatch.session_mismatch', 'dispatch.control_unbound', 'dispatch.unknown_run',
-  'dispatch.project_mismatch', 'dispatch.duplicate_run', 'dispatch.remote_project', 'dispatch.conductor_off']);
+  'dispatch.project_mismatch', 'dispatch.duplicate_run', 'dispatch.remote_project', 'dispatch.conductor_off', 'dispatch.off_team', 'dispatch.role_limit']);
+// Run ids once admitted over SSH (a run binds there at most once); the newest REMOTE_ADMITTED are kept.
+const REMOTE_ADMITTED = 4096;
 const leadModes = new Set(['native', 'codex', 'native-independent']);
 function makeReceiptRoom(receipts, limit) {
   if (receipts.size < limit) return true;
@@ -93,8 +95,10 @@ async function leadRequest(service, lead, { method, payload = {} }) {
 // accountKey: this process's key for naming Codex accounts (accountScopeId). Only a run main's resolver marks local
 // receives it, so a local helper names a worker's account as main does; an SSH host's account keeps its own channel.
 // ciWatch: the CI watch service, or a function returning it, for leadControl registrations; without it they read unavailable.
+// accept(socket, registration, via): `via`, an SSH pane's channel (ssh/control-tunnel.cjs) the run binds to in place of the pane's
+// credentials; `via.limit` ({ pane, size }) caps that pane's runs at once.
 function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccountKey, now = Date.now }) {
-  const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map();
+  const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map(), admitted = new Set();
   let server, address, socketDirectory;
   function closeListener(listener) {
     if (!listener) return;
@@ -102,7 +106,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
     socketDirectory = null;
     listener.close(() => { if (directory) { try { fs.rmdirSync(directory); } catch {} } });
   }
-  function accept(socket, registration) {
+  function accept(socket, registration, via) {
     sockets.add(socket);
     let client, registering = false, send;
     const refuse = (runId, code, leadMode) => {
@@ -112,20 +116,30 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
     const handle = async value => {
       if (!client) {
         if (registering || value.type !== 'register') return socket.destroy();
-        if (value.leadControl === true) return registerLead(value);
+        if (value.leadControl === true) return via ? socket.destroy() : registerLead(value);
         if (!validId(value.runId)) return socket.destroy();
+        if (via && admitted.has(value.runId)) return refuse(value.runId, 'dispatch.duplicate_run');
         registering = true;
         // Credentials are consumed by main's resolver, never retained or sent to the provider.
         const result = await resolveRun({ runId: value.runId, projectId: value.projectId, sessionKey: value.sessionKey, capability: value.capability,
-          cwd: value.cwd, agent: value.agent, allow: value.allow, readOnly: value.readOnly });
+          cwd: value.cwd, agent: value.agent, allow: value.allow, readOnly: value.readOnly, ...(via && { via }) });
         if (socket.destroyed) return;
         if (result?.refused) return refuse(value.runId, result.refused, result.leadMode);
         const verified = result?.run || result;
         if (!verified || verified.runId !== value.runId || verified.projectId !== value.projectId || !path.isAbsolute(verified.cwd || '') || !Array.isArray(verified.allow)) return refuse(value.runId, 'dispatch.control_unbound', verified?.leadMode);
         // A worker may tighten its admitted mode (for example --permission plan), never loosen main's binding.
         const run = { ...verified, readOnly: !!verified.readOnly || value.readOnly === true };
-        if (clients.has(run.runId)) return refuse(run.runId, 'dispatch.duplicate_run', run.leadMode);
-        client = { run, send, pending: new Map(), control: null, requests: new Map(), delivered: new Map(), brokerRequested: false, supportsFinish: value.finishProtocol === 1 };
+        if (clients.has(run.runId) || via && admitted.has(run.runId)) return refuse(run.runId, 'dispatch.duplicate_run', run.leadMode);
+        if (via) {
+          const pane = result.limit?.pane;
+          if (!pane || [...clients.values()].filter(other => other.pane === pane).length >= result.limit.size) {
+            return refuse(run.runId, 'dispatch.role_limit', run.leadMode);
+          }
+          admitted.add(run.runId);
+          if (admitted.size > REMOTE_ADMITTED) admitted.delete(admitted.values().next().value);
+        }
+        client = { run, send, pending: new Map(), control: null, requests: new Map(), delivered: new Map(), brokerRequested: false, supportsFinish: value.finishProtocol === 1,
+          ...(via && { pane: result.limit.pane }) };
         clients.set(run.runId, client); socket.setTimeout(0);
         send({ type: 'registered', runId: run.runId, ...(accountKey && verified.local === true ? { accountKey } : {}) });
         return;

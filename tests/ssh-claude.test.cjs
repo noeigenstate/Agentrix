@@ -23,16 +23,18 @@ const safeStorage = { isEncryptionAvailable: () => true, encryptString: value =>
 
 // A desktop with a saved API key and an SSH project whose server folder, home and Claude login are the scope's own. `root`: the
 // server user is root, where the stand-in, as Claude Code does, refuses bypassPermissions.
-function sshClaude(t, { root = false, check = () => ({ version: '2.1.317', root }), server: serverExtra = {} } = {}) {
+// `permissions`: Settings → Claude Code 权限 as main holds it ({ value }), read again by the session as it decides.
+function sshClaude(t, { root = false, check = () => ({ version: '2.1.317', root }), server: serverExtra = {}, permissions = null } = {}) {
   const scope = fixtureProcesses(t, 'agx-ssh-claude-'), server = path.join(scope.directory, 'server');
   const folder = path.join(server, 'project'), config = path.join(server, 'claude');
   fs.mkdirSync(folder, { recursive: true }); fs.mkdirSync(config);
   const serverEnv = { PATH: path.dirname(process.execPath), HOME: server, USERPROFILE: server, CLAUDE_CONFIG_DIR: config, AGENTRIX_FAKE_OUTPUT: server,
-    AGENTRIX_FAKE_API_SOURCE: 'none', AGENTRIX_FAKE_TOKEN_SOURCE: 'claude.ai', AGENTRIX_FAKE_ROOT: root ? '1' : '0', ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }), ...serverExtra };
+    AGENTRIX_FAKE_API_SOURCE: 'none', AGENTRIX_FAKE_TOKEN_SOURCE: 'claude.ai', AGENTRIX_FAKE_ROOT: root ? '1' : '0', AGENTRIX_FAKE_NO_BWRAP: '1', ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }), ...serverExtra };
   const host = claudeHost({ spawn: scope.spawn.bind(scope), folder, serverEnv, check,
     info: { root: '/srv/project', cwd: '/srv/project', context: 'The server’s startup note.' } });
   const factory = createClaudeRuntime({ directory: path.join(scope.directory, 'desktop'), safeStorage, loadSdk: createSdkLoader(),
     resolveExecutable: () => assert.fail('a local Claude Code lookup'), inspectCli: () => assert.fail('a local Claude Code check'),
+    ...(permissions && { permissions: () => permissions.value }),
     launchRemote: async (spec, { signal }) => {
       const remote = new RemoteConnection({ id: spec.terminalId, path: spec.cwd, ssh: {} }, { integrationDir, auth: { hasPending: () => false },
         native: true, nativeAgent: 'claude' }, host.connect);
@@ -92,6 +94,7 @@ test('SSH Claude Code runs the server’s checked claude in the project folder o
     }
     assert.ok(Object.keys(launch.env).every(name => /^CLAUDE_(?:CODE|AGENT_SDK)_/.test(name)), Object.keys(launch.env).join());
     assert.equal(launch.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1');
+    assert.equal('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB' in launch.env, false, 'the server’s own scrub setting holds');
     assert.equal(JSON.parse(launch.args[launch.args.indexOf('--settings') + 1]).autoMemoryEnabled, false, 'the private settings go inline');
     assert.equal(launch.args.includes('--debug-file') || launch.args.some(arg => arg.startsWith('--debug-file')), false);
     assert.equal(resumed(launch.args), null, 'a pane without a saved conversation starts a new one');
@@ -102,6 +105,35 @@ test('SSH Claude Code runs the server’s checked claude in the project folder o
     await commandThenQuestion(Object.assign(session, { expect: 'APPROVAL bypass' }));
     assert.equal(f.opened().length, 1, 'one CLI process carries the conversation');
   });
+
+// What the owner is asked under each Claude Code 权限 value: the card for each ask in turn is answered with allow, and the reply names
+// the answer; an ask the session allowed itself opens no card.
+async function asked(session, text) {
+  const opened = session.events.filter(event => event.type === 'request.opened').length;
+  const turn = session.turn(text);
+  const card = await Promise.race([turn.then(() => null), session.next(event => event.type === 'request.opened'
+    && session.events.filter(item => item.type === 'request.opened').indexOf(event) === opened, `the card for ${text}`)]);
+  if (card) session.runtime.answer(card.payload.requestId, card.payload.kind === 'question' ? { answers: { 0: 'A' } } : { decision: 'allow' });
+  assert.equal(reply(session.events, await turn), 'APPROVAL allow');
+  return !!card;
+}
+
+for (const root of [false, true]) {
+  test(`Claude Code 权限 on an SSH server${root ? ' as root' : ''}: 全部放开 lets a safety check through while an ask rule and a question still ask; 风险操作时询问 asks for the safety check; 先询问 asks for a command from the next message after the change`,
+    { skip, timeout: 60000 }, async t => {
+      const setting = { value: 'full' }, f = sshClaude(t, { root, permissions: setting }), session = f.open();
+      await session.runtime.start();
+      assert.deepEqual([await asked(session, 'SAFETY'), await asked(session, 'RULE'), await asked(session, 'ASK')], [false, true, true]);
+      assert.equal(permissionMode(f.opened()[0].args), root ? 'default' : 'bypassPermissions');
+      setting.value = 'risky';
+      assert.deepEqual([await asked(session, 'SAFETY'), await asked(session, 'RULE')], [true, true], 'the change holds from the next ask');
+      setting.value = 'ask';
+      assert.equal(await asked(session, 'APPROVE'), true, 'a plain command asks first');
+      assert.deepEqual(f.host.requests.filter(message => message.op === 'claude-open').length, 1, 'the same CLI process, its mode changed');
+      setting.value = 'risky';
+      assert.equal(reply(session.events, await session.turn('APPROVE')), root ? 'APPROVAL allow' : 'APPROVAL bypass', 'back to asking only for risky actions');
+    });
+}
 
 test('a ! command runs on the server in the project folder, gets the local result card and reaches the conversation', { skip, timeout: 40000 }, async t => {
   const f = sshClaude(t), session = f.open();
@@ -223,4 +255,43 @@ test('a CLI that runs as root, here or on a server, asks in the default mode and
   assert.deepEqual([{}, { decisionReasonType: 'workingDir' }, { decisionReasonType: 'subcommandResults' }].map(bypassAsks), [false, false, false]);
   assert.deepEqual([{ requiresUserInteraction: true }, { matchedAskRule: { source: 'projectSettings', toolName: 'Bash' } },
     { decisionReasonType: 'rule' }, { decisionReasonType: 'safetyCheck' }].map(bypassAsks), [true, true, true, true]);
+});
+
+test('the owner’s Claude Code 权限 give one mode and one answer per ask, here, on a server and as root; roles keep theirs, and a missing value means 风险操作时询问', () => {
+  const { queryOptions, ownerAsks } = require('../electron/features/claude-sdk/query.cjs');
+  const mode = (spec, root, permissions) => {
+    const options = queryOptions({ cwd: '/srv/project', env: {}, ...spec }, { abort: new AbortController(), executable: 'claude', root, policy: () => ({}), permissions });
+    return [options.permissionMode, options.allowDangerouslySkipPermissions === true];
+  };
+  for (const kind of ['local', 'ssh']) {
+    assert.deepEqual(['full', 'risky', 'ask', undefined, 'other'].map(value => mode({ owner: 'gui', kind }, false, value)),
+      [['bypassPermissions', true], ['bypassPermissions', true], ['default', true], ['bypassPermissions', true], ['bypassPermissions', true]], kind);
+    assert.deepEqual(['full', 'risky', 'ask'].map(value => mode({ owner: 'gui', kind }, true, value)), [['default', false], ['default', false], ['default', false]]);
+    assert.deepEqual(mode({ owner: 'dispatch', allow: [], kind }, false, 'ask'), ['bypassPermissions', true], 'a role keeps its role policy');
+  }
+  // The real CLI's dangerous-rm ask (2.1.340) carries subcommandResults and suppressAlwaysAllowRule; a plain compound command only subcommandResults.
+  const asks = [{}, { decisionReasonType: 'subcommandResults', suppressAlwaysAllowRule: true }, { decisionReasonType: 'rule' }, { matchedAskRule: { source: 'userSettings' } }, { requiresUserInteraction: true },
+    { decisionReasonType: 'subcommandResults' }, { decisionReasonType: 'safetyCheck' }];
+  // In the default mode (root, or a CLI not yet moved off 先询问) the session answers as bypassPermissions would; in bypassPermissions
+  // the CLI asks only for what still stops there, and 风险操作时询问 shows each of those, as before the setting existed.
+  for (const defaultMode of [true, false]) {
+    assert.deepEqual(asks.map(context => ownerAsks('full', context, defaultMode)), [false, false, true, true, true, false, false]);
+    assert.deepEqual(asks.map(context => ownerAsks('ask', context, defaultMode)), [true, true, true, true, true, true, true]);
+  }
+  assert.deepEqual(asks.map(context => ownerAsks('risky', context, true)), [false, true, true, true, true, false, true]);
+  assert.deepEqual(asks.map(context => ownerAsks(undefined, context, true)), [false, true, true, true, true, false, true], 'no setting is 风险操作时询问');
+  assert.deepEqual(asks.map(context => ownerAsks('risky', context, false)), [true, true, true, true, true, true, true]);
+});
+
+test('a live SSH Claude session answers the panel’s plan usage from its own CLI process, with no turn and no other process', { skip, timeout: 40000 }, async t => {
+  const plan = { rate_limits_available: true, rate_limits: { five_hour: { utilization: 61, resets_at: new Date(Date.now() + 3600000).toISOString() } } };
+  const f = sshClaude(t, { server: { AGENTRIX_FAKE_USAGE: JSON.stringify(plan) } }), session = f.open();
+  await session.runtime.start();
+  await session.turn('hello');
+  const { remoteClaudeLimits } = require('../electron/features/claude-sdk/remote.cjs');
+  const remote = { closed: false, request: () => assert.fail('a live session is asked, not the channel') };
+  const limits = await remoteClaudeLimits(remote, { live: () => session.runtime.planUsage(), loadSdk: () => assert.fail('no short-lived process') });
+  assert.equal(Object.values(limits.limitsById).flatMap(group => Object.values(group))[0].usedPercent, 61);
+  assert.equal(f.opened().length, 1, 'the session’s own CLI answered');
+  assert.equal(session.events.filter(event => event.type === 'turn.started').length, 1, 'the read started no turn');
 });

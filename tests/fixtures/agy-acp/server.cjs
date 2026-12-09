@@ -5,7 +5,15 @@ const { createInterface } = require('node:readline');
 const { spawn } = require('node:child_process');
 const modelOptions = require('./model-options.json');
 
-const [trace, scenario, acp, flag, profile] = process.argv.slice(2);
+const [trace, scenario, acp, flag, given] = process.argv.slice(2);
+// Without --gemini-dir agy keeps its state in its own data folder under the home (this stand-in's name for it). On a server
+// without a system credential store its sign-in is there too: the ssh-role scenario signs in only from a folder holding
+// `fake-sign-in`, as such a server's agy does.
+const profile = given ?? path.join(process.env.HOME, '.gemini');
+// ssh-role-wrapped: the same role, on an agy that calls MCP tools through its call_mcp_tool wrapper.
+const sshRole = scenario === 'ssh-role' || scenario === 'ssh-role-wrapped';
+const finishTool = scenario === 'ssh-role-wrapped' ? 'call_mcp_tool' : 'mcp_agentrix_role_finish_role';
+const finishInput = scenario === 'ssh-role-wrapped' ? { ServerName: 'agentrix_role', ToolName: 'finish_role', Arguments: {} } : {};
 const sessionId = '670f1895-da18-4940-b596-4e80e0c3c387';
 const neon = 'gemini-4-neon', fixed = 'gpt-oss-120b-medium';
 let model = neon, effort = 'high', mode = scenario === 'unsafe-mode' ? 'accept-edits' : 'default';
@@ -23,7 +31,7 @@ const selection = (id, currentValue, options) => ({ id, type: 'select', currentV
 const text = value => ({ type: 'text', text: value });
 const output = value => ({ rawOutput: value, content: [{ type: 'content', content: text(value) }] });
 
-log({ launch: { acp, flag, profile, autoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE } });
+log({ launch: { acp, flag, profile: given, autoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE } });
 
 function configOptions() {
   const levels = ['low', 'medium', 'high', ...([neon, 'gemini-4-hydrogen'].includes(model) ? ['xhigh'] : [])];
@@ -61,8 +69,8 @@ function prompt(id, params) {
   const input = params.prompt[0].text;
   turn = { id, text: input };
   update('usage_update', { used: 10096, size: 1048576 });
-  if (scenario === 'ssh-role') {
-    if (input.startsWith('Agentrix denied this operation:')) permission('mcp_agentrix_role_finish_role', {}, 'other', 'Finish role');
+  if (sshRole) {
+    if (input.startsWith('Agentrix denied this operation:')) permission(finishTool, finishInput, 'other', 'Finish role');
     else permission('write_file', { FilePath: path.join(process.cwd(), 'outside.txt') }, 'edit', 'Out-of-scope write');
     return;
   }
@@ -122,8 +130,8 @@ function onApproval(message) {
     update('agent_message_chunk', { content: text('O') });
     update('agent_message_chunk', { content: text('K') });
   }
-  if (scenario === 'ssh-role' && allowed && tool.name === 'mcp_agentrix_role_finish_role') return finishRole();
-  completeTurn(scenario === 'ssh-role' && !allowed ? 'refusal' : 'end_turn');
+  if (sshRole && allowed && tool.name === finishTool) return finishRole();
+  completeTurn(sshRole && !allowed ? 'refusal' : 'end_turn');
 }
 
 function finishRole() {
@@ -158,8 +166,10 @@ function onMessage(message) {
     case 'session/new':
     case 'session/resume':
       if (method === 'session/resume') assert.equal(params.sessionId, sessionId);
-      if (scenario === 'auth') return send({ id, error: { code: -32000, message: 'Authentication required' } });
-      if (scenario === 'ssh-role') roleServer = params.mcpServers[0];
+      if (scenario === 'auth' || sshRole && !fs.existsSync(path.join(profile, 'fake-sign-in'))) {
+        return send({ id, error: { code: -32000, message: 'Authentication required' } });
+      }
+      if (sshRole) roleServer = params.mcpServers[0];
       // agy records a new conversation in its profile at once, before any prompt.
       if (method === 'session/new' && profile) fs.mkdirSync(path.join(profile, 'antigravity-cli', 'brain', sessionId), { recursive: true });
       sendResult(id, { ...(method === 'session/new' && { sessionId }), configOptions: configOptions() });

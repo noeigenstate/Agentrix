@@ -1,5 +1,5 @@
 const { deniedAction } = require('../agents/start-failure.cjs');
-const { READ_TOOLS, EDIT_TOOLS, workerPolicy } = require('../claude-runtime/decide.cjs');
+const { READ_TOOLS, EDIT_TOOLS, workerPolicy, serverFile } = require('../claude-runtime/decide.cjs');
 const roleMcpNames = server => (server.toolNames ?? ['finish_role']).map(name => `mcp__agentrix_role__${name}`);
 const DENIALS = {
   unsupported_tool: '此角色不允许使用该工具。',
@@ -20,11 +20,14 @@ function toolIntent(toolName, input, cwd) {
   if (toolName === 'Glob' && typeof input?.pattern === 'string' && /(?:^|[\\/])\.\.(?:[\\/]|$)|^(?:[A-Za-z]:|[\\/]|~)/.test(input.pattern)) paths.push(input.pattern);
   return { operation, toolName, cwd, paths, command: typeof input?.command === 'string' ? input.command : null, argv: null, requestsNetwork: operation === 'network' ? true : null };
 }
+// A role of an SSH project edits the server's files: before its tool is checked, `prepare` has the server say where each edited
+// path really leads (its channel's realPaths), and the check reads those answers as a local role's reads its own disk.
 function createPolicy(spec, audit = () => {}) {
   const cwd = spec.worktree || spec.cwd;
   const { refusal: check } = workerPolicy(spec.readOnly, undefined, undefined, spec.roleServer);
   const roleTools = spec.owner === 'dispatch' && spec.roleServer ? new Set(roleMcpNames(spec.roleServer)) : null;
-  return (name, input) => {
+  const resolved = spec.owner === 'dispatch' && spec.channel?.realPaths ? new Map() : null;
+  const policy = (name, input) => {
     if (roleTools?.has(name)) {
       const decision = { behavior: 'allow', reasonCode: 'allowed', reason: 'The role can use its Agentrix tools.' };
       audit({ toolName: name, operation: 'report', ...decision });
@@ -32,7 +35,7 @@ function createPolicy(spec, audit = () => {}) {
     }
     const intent = toolIntent(name, input, cwd);
     if (spec.owner !== 'dispatch') return { behavior: 'defer', reasonCode: 'owner', reason: '由 Claude Code 权限规则决定。' };
-    const refusal = check({ cwd, allow: spec.allow }, intent);
+    const refusal = check({ cwd, allow: spec.allow, ...(resolved && { real: file => resolved.get(file) }) }, intent);
     const reasonCode = refusal === 'git_forbidden' ? refusal
       : intent.operation === 'network' || intent.operation === 'other' || name === 'PowerShell' ? 'unsupported_tool' : refusal || 'allowed';
     const decision = reasonCode === 'allowed' ? { behavior: 'allow', reasonCode, reason: '已按任务授权。' }
@@ -42,5 +45,13 @@ function createPolicy(spec, audit = () => {}) {
     audit({ toolName: name, operation: intent.operation, ...decision });
     return decision;
   };
+  policy.prepare = resolved && (async (name, input) => {
+    const intent = toolIntent(name, input, cwd);
+    if (intent.operation !== 'edit' || spec.readOnly) return;
+    const files = [cwd, ...intent.paths.filter(file => typeof file === 'string' && file && !file.includes('\0')).map(file => serverFile(cwd, file))];
+    const answers = await spec.channel.realPaths(files).catch(() => []);
+    files.forEach((file, index) => { if (typeof answers[index] === 'string') resolved.set(file, answers[index]); else resolved.delete(file); });
+  });
+  return policy;
 }
 module.exports = { createPolicy, toolIntent, workerTools, roleMcpNames };

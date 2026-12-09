@@ -722,7 +722,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       ...(run.routing && { routing: run.routing }),
       ...(run.needsDecision && { needsDecision: true }),
       ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }),
-      ...(run.end ? { end: run.end, reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }), ...ended(run) }
+      ...(run.end ? { end: run.end, reason: run.reason, ...(run.stoppedBy && { stoppedBy: run.stoppedBy }),
+        ...(run.detail && run.reason !== 'no-result' && { detail: run.detail }), ...ended(run) }
         : { activity: run.activity ?? null }) };
   };
 
@@ -759,6 +760,19 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     }
     if (changed.length) await observedRegistry?.save(changed);
     return open.some(run => run.end);
+  }
+
+  // Over SSH a run this conversation does not hold (its start failed, or its role tools started again since) is read from its
+  // record on the server, the helper's receipt for the project folder, as a local lead reads it from the project's memory: why it
+  // could not start or how it ended, and its answer while its file is there.
+  async function serverRecord(id) {
+    const { events } = await call(['wait', id, '--cwd', lastRoleCwd ?? cwd, '--timeout', '0']);
+    const own = events.filter(event => event.id === id);
+    const failure = own.find(event => event.type === 'dispatch.start-failed'), end = own.find(event => event.type === 'dispatch.ended');
+    if (!failure && !end && !own.some(event => event.type === 'dispatch.running')) throw new Error(`No role run ${id} on this server.`);
+    const answer = end?.result?.out ? await readRoleAnswer(end.result.out) : null;
+    return { id, state: end ? 'ended' : 'running', ...(failure && { startFailed: renderDispatchLine(failure) }),
+      ...(end && { end: renderDispatchLine(end), reason: end.reason, ...(end.detail && { detail: end.detail }) }), answer };
   }
 
   async function refresh(selected, seconds = 0, untilAny = false, cancellation) {
@@ -890,7 +904,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (localLead) await loadRuns();
       const resultRegistry = registry;
       if (!runs.has(id)) {
-        if (ssh) throw new Error('Restart recovery for role results is only available for local projects.');
+        if (ssh) return await serverRecord(id);
         const stored = storedResult(id);
         if (stored) {
           const hasResult = stored.state === 'ended' || !isEmptyAnswer(stored.answer);
@@ -944,12 +958,13 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return { ...describe(run), stop: stop ? renderDispatchLine(stop, { compactFailure: true }) : null };
     },
   };
-  const available = () => !ssh || conductor();
   const gitTools = { record_commit: (memory, folder, input) => recordCommit(memory, folder, input, gitExec),
     sync_ci: (memory, folder, input) => syncCi(memory, folder, input, gitExec) };
   Object.assign(tools, checkedMemoryTools(LEAD_MEMORY, { cwd, env, ssh, openMemory, fingerprint, conductor, gitTools }),
     ciWatchTools({ cwd, env, ssh, conductor, gitExec, control }));
-  return { tools, available, list: () => available() ? TOOLS : [] };
+  // Every lead lists them, on this computer or a server, and they refuse while its mode is native: a CLI reads the list once, at its
+  // start, so a lead started in native mode can call roles once the owner switches it.
+  return { tools, list: () => TOOLS };
 }
 
 function taskArguments(taskId, parentTaskId, dependsOn) {
@@ -1037,7 +1052,6 @@ async function serve({ roles, name = 'agentrix', input = process.stdin, output =
   const pending = new Set();
   const callTool = async (id, params) => {
     try {
-      if (roles.available?.() === false) throw new Error('Conductor mode is off: the team roles are unavailable.');
       const args = params.arguments || {};
       const result = await roles.tools[params.name](args, controller.signal);
       const content = [{ type: 'text', text: toolResultText(params.name, result, args) }];

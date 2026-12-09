@@ -28,10 +28,13 @@ function sessionBrainDir(profile, sessionId) {
 
 async function readTranscriptFile(file, stat) {
   const start = stat.size > TRANSCRIPT_TAIL_BYTES ? stat.size - TRANSCRIPT_TAIL_BYTES : 0;
-  const source = fsSync.createReadStream(file, { encoding: 'utf8', start });
+  return readTranscriptLines(fsSync.createReadStream(file, { encoding: 'utf8', start }), start > 0);
+}
+
+async function readTranscriptLines(source, skipFirst) {
   const lines = createInterface({ input: source, crlfDelay: Infinity });
   const events = [];
-  let firstAt = null, lastAt = null, skipFirst = start > 0;
+  let firstAt = null, lastAt = null;
   const push = entry => {
     events.push(entry);
     if (events.length >= TRANSCRIPT_EVENT_CAP + 2000) events.splice(0, events.length - TRANSCRIPT_EVENT_CAP);
@@ -188,7 +191,7 @@ class AgySession {
       }
       this.requests = createRequests({ spec, rpc, events: this.events, providerSessionId: () => this.sessionId,
         active: () => this.turns.awaitingApproval(), setState: this.setState });
-      const physicalProfile = remote ? `ssh:${this.connection.child.remoteScope || spec.projectId}` : await fs.realpath(this.profile);
+      const physicalProfile = remote ? `ssh:${this.connection.child.remoteScope || spec.projectId}` : this.profile ? await fs.realpath(this.profile) : 'agy-data-folder';
       this.checkOpen();
       if (resumed) this.reserve(physicalProfile, spec.providerSessionId);
       const initialized = await initialize(this.connection, this.clientVersion);
@@ -233,14 +236,16 @@ class AgySession {
     const extensions = !owner || spec.mcpServers?.length ? await projectExtensions(spec.cwd) : {};
     this.checkOpen();
     if (spec.geminiDir && !path.isAbsolute(spec.geminiDir)) throw errorWithCode('agy_invalid_data_dir');
-    this.profile = spec.geminiDir ?? agyProfileDir({ dataDir: spec.dataDir ?? this.dataDir, env: spec.env ?? process.env, projectId: spec.projectId ?? null });
-    return { profile: this.profile, cwd: spec.cwd, env: spec.env, extensions };
+    this.profile = spec.serverDataFolder ? null
+      : spec.geminiDir ?? agyProfileDir({ dataDir: spec.dataDir ?? this.dataDir, env: spec.env ?? process.env, projectId: spec.projectId ?? null });
+    return { profile: this.profile, serverDataFolder: spec.serverDataFolder === true, cwd: spec.cwd, env: spec.env, extensions };
   }
 
   // A conversation is kept in the profile that made it. One this profile does not hold was made before each project had
   // its own profile (in the owner's ~/.gemini or the retired shared role profile), so it starts over with Agentrix's
   // startup context and handoff instead of failing to load.
   async startsOver(spec) {
+    if (!this.profile) return false;
     const recorded = await fs.lstat(sessionBrainDir(this.profile, spec.providerSessionId)).then(stat => stat.isDirectory(), () => false);
     if (!recorded) spec.providerSessionId = null;
     return !recorded;
@@ -253,9 +258,8 @@ class AgySession {
     this.events.provider(this.sessionId);
     this.events.turn(id);
     this.historyItems = turnItems(this.events, id, true);
-    const transcriptPromise = this.profile
-      ? readReplayTranscript(this.profile, this.sessionId).catch(() => null)
-      : Promise.resolve(null);
+    const transcriptPromise = (this.profile ? readReplayTranscript(this.profile, this.sessionId)
+      : SESSION_ID.test(this.sessionId) && spec.serverTranscript ? spec.serverTranscript(this.sessionId) : Promise.resolve(null)).catch(() => null);
     try {
       const session = await openSession(this.connection, spec, true);
       const transcript = await transcriptPromise;
@@ -390,4 +394,4 @@ function createAgyRuntime({ dataDir, clientVersion, now = Date.now, report, remo
   };
 }
 
-module.exports = { createAgyRuntime, readActualModel };
+module.exports = { createAgyRuntime, readActualModel, readTranscriptLines };

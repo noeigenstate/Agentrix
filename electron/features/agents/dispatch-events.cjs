@@ -33,11 +33,14 @@ const RATE_LIMIT_REACHED_TYPES = new Set([
 const END_REASONS = Object.freeze(['exit', 'no-result', 'killed', 'capacity', 'error', 'unconfirmed', 'scope', 'permission', 'restart-interrupted']);
 // What became of a role's work, from how its run ended, so the lead can tell without a second call. Only a clean exit
 // means the role handed back.
-const ROLE_OUTCOMES = Object.freeze(['handed back', 'not handed back (failure)', 'stopped by the lead', 'stopped by the owner', 'stopped', 'failed']);
+// A stop's source: the lead, the owner, or (SSH) the connection the run's worker went away with (remote-worker.py hang_up).
+const STOP_SOURCES = Object.freeze(['lead', 'owner', 'connection']);
+const ROLE_OUTCOMES = Object.freeze(['handed back', 'not handed back (failure)', 'stopped by the lead', 'stopped by the owner',
+  'stopped because the SSH connection went away', 'stopped', 'failed']);
 function roleOutcome({ reason, stoppedBy }) {
   if (reason === 'exit') return ROLE_OUTCOMES[0];
   if (reason === 'no-result') return ROLE_OUTCOMES[1];
-  if (reason === 'killed') return ['lead', 'owner'].includes(stoppedBy) ? `stopped by the ${stoppedBy}` : 'stopped';
+  if (reason === 'killed') return stoppedBy === 'connection' ? ROLE_OUTCOMES[4] : ['lead', 'owner'].includes(stoppedBy) ? `stopped by the ${stoppedBy}` : 'stopped';
   return 'failed';
 }
 const dispatchDirectory = bootstrapFile => path.join(path.dirname(bootstrapFile), 'dispatch-outbox', path.basename(bootstrapFile));
@@ -165,7 +168,8 @@ function validDispatch(event) {
     && (event.parentId == null) && (event.leadMode == null || ['native', 'terminal', 'codex', 'native-independent'].includes(event.leadMode))
     && (event.resumed == null || typeof event.resumed === 'boolean') && number(event.at)
     && (event.kind == null || TASK_KINDS.includes(event.kind)) && (event.seat == null || validSeat(event.seat))
-    && (event.meeting == null || typeof event.meeting === 'string' && /^[\w.-]{1,64}$/.test(event.meeting));
+    && (event.meeting == null || typeof event.meeting === 'string' && /^[\w.-]{1,64}$/.test(event.meeting))
+    && (event.readOnly == null || typeof event.readOnly === 'boolean') && (event.allowDigest == null || /^[a-f\d]{64}$/.test(event.allowDigest));
   if (event.type === 'dispatch-notice') return number(event.at) && (event.controlFailure === null
     || line(event.controlFailure, 160) && /^[\w.-]+\/[\w.-]+$/.test(event.controlFailure));
   if (event.type === 'dispatch-rate') return totals(event) && event.activeMs > 0;
@@ -201,7 +205,7 @@ function validDispatch(event) {
     (event.refusal === undefined || event.reason === 'permission' && validRefusalReason(event.refusal)) &&
     (event.checks === undefined || validChecks(event.checks)) &&
     (event.treeStopFailure === undefined || event.reason === 'killed' && line(event.treeStopFailure, 160)) &&
-    (event.stoppedBy === undefined || event.reason === 'killed' && ['lead', 'owner'].includes(event.stoppedBy)) &&
+    (event.stoppedBy === undefined || event.reason === 'killed' && STOP_SOURCES.includes(event.stoppedBy)) &&
     (event.detail === undefined || line(event.detail, 300)) &&
     (event.outOfScope === undefined || Array.isArray(event.outOfScope) && event.outOfScope.length <= 50 && event.outOfScope.every(file => line(file, 4096))) &&
     (event.exitCode === null || Number.isSafeInteger(event.exitCode) && Math.abs(event.exitCode) <= 0xffffffff) && number(event.endedAt) &&
@@ -254,7 +258,7 @@ function validStep(step) {
 // The fields main can do without. A signed event whose optional field fails its check is admitted without that field:
 // the field is not trusted, and one bad value never costs the event or the run's later events.
 const OPTIONAL_FIELDS = Object.freeze({
-  'dispatch-declared': ['expected', 'leadMode', 'resumed', 'kind', 'seat', 'meeting'],
+  'dispatch-declared': ['expected', 'leadMode', 'resumed', 'kind', 'seat', 'meeting', 'readOnly', 'allowDigest'],
   'dispatch-start': ['seat', 'log', 'declared', 'requestedModel', 'kind', 'taskId', 'meeting', 'skipMeeting'],
   'dispatch-end': ['needsDecision', 'mentionsOwner', 'ownerMentionExcerpt', 'refused', 'refusal', 'checks', 'treeStopFailure', 'stoppedBy',
     'detail', 'outOfScope', 'inputTokens', 'cachedTokens', 'totalOutputTokens', 'filesChanged', 'filesChangedCount', 'outOfScopeCount',
@@ -483,5 +487,5 @@ function readLeadSeat(text) {
 
 module.exports = {
   REFUSAL_LIMIT, validRefusal, validRefusals, validStep, acceptDispatch, validDispatch, admitDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
-  WIRE_FIELDS, ROLE_OUTCOMES, roleOutcome, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
+  WIRE_FIELDS, ROLE_OUTCOMES, STOP_SOURCES, roleOutcome, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
 };

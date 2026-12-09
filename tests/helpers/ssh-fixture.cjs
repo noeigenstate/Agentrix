@@ -311,10 +311,40 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
 // error with the worker's code. claude-transcript reads where the stand-in keeps a conversation, as the worker reads the real
 // CLI's (CLAUDE_CONFIG_DIR/projects/<folder>/<id>.jsonl); shell-open runs an owner's command with bash in `folder` and says its exit
 // code when it returns, as the worker does. `spawn` is the test's process scope (tests/fixtures/claude-sdk-processes.cjs).
-// `requests` keeps every message the desktop sent.
-function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: '2.1.317' }) }) {
+// `requests` keeps every message the desktop sent. `open` may refuse a claude-open with the worker's error. `serve` gives the channel
+// the worker's two sockets a role helper uses there (its events, and its connection to the desktop's role control, carried over
+// the channel with `roleTools`), as the worker installs them for a conductor lead; closing the channel ends its processes and
+// carried connections, as the worker's stop does. With `bootstrap` (the worker's dispatch.json), a view's channel answers its open
+// with the lead's role tools, the server's helper on `roleTools`, and writes the mode and seats its open or a later claude-lead
+// carries beside it, as the worker's write_claude_lead does (`.mode`, `.seats`).
+// `operations` adds or replaces the worker's answers to other requests (each gets the message and the channel's deliver).
+function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: '2.1.317' }), open = () => null, roleTools, bootstrap, operations: extra = {} }) {
   const requests = [], children = new Map(), cli = path.join(__dirname, '..', 'fixtures', 'claude-sdk-cli.cjs');
+  const carried = new Map(), servers = [];
+  let link, carriedNext = 0;
+  const realTarget = file => {
+    let parent = file;
+    const suffix = [];
+    while (!existsSync(parent)) {
+      const next = path.dirname(parent);
+      if (next === parent) return null;
+      suffix.unshift(path.basename(parent)); parent = next;
+    }
+    return path.join(require('node:fs').realpathSync.native(parent), ...suffix);
+  };
+  const { writeSeatMap } = require('../../electron/features/agents/call-seat.cjs');
+  const writeLead = lead => {
+    if (!bootstrap || !lead) return;
+    require('node:fs').writeFileSync(bootstrap + '.mode', lead.conductor === true ? 'conductor' : 'native');
+    require('node:fs').writeFileSync(bootstrap + '.seats', writeSeatMap(lead.seatsMap ?? {}));
+  };
+  const leadTools = agent => bootstrap && roleTools ? { command: roleTools.command, args: [roleTools.script, 'mcp', agent],
+    env: { PATH: roleTools.path, AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_DISPATCH_DEPTH: '0', AGENTRIX_REMOTE_ROLE_TOOLS: '1' } } : undefined;
   const operations = {
+    'claude-lead': message => { writeLead(message.claudeLead); return true; },
+    'real-paths': message => ({ paths: message.paths.map(realTarget) }),
+    'control-data': message => { carried.get(message.connection)?.write(Buffer.from(message.data, 'base64')); },
+    'control-close': message => { carried.get(message.connection)?.end(); },
     'claude-check': () => check(),
     'claude-transcript': message => {
       const file = path.join(serverEnv.CLAUDE_CONFIG_DIR, 'projects', folder.replace(/[^A-Za-z0-9]/gu, '-'), `${message.sessionId}.jsonl`);
@@ -323,7 +353,13 @@ function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: 
       return { size: message.offset + data.length, skipped: 0, data: data.toString('base64') };
     },
     'claude-open': (message, deliver) => {
-      const child = spawn(process.execPath, [cli, 'claude', ...message.args], { cwd: folder, env: { ...serverEnv, ...message.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      const refused = open(message);
+      if (refused) return refused;
+      // A role's process runs without the variables the desktop names, as the worker's claude_open does; a role start without them is refused.
+      if (message.cwd && !message.hidden?.length) return new Error('Invalid remote Claude Code environment.');
+      const hidden = (message.hidden ?? []).map(rule => new RegExp(rule, 'i'));
+      const base = Object.fromEntries(Object.entries(serverEnv).filter(([name]) => !hidden.some(rule => rule.test(name))));
+      const child = spawn(process.execPath, [cli, 'claude', ...message.args], { cwd: message.cwd ?? folder, env: { ...base, ...message.env }, stdio: ['pipe', 'pipe', 'pipe'] });
       children.set(message.processId, child);
       const data = stream => chunk => deliver({ type: 'claude-data', processId: message.processId, stream, data: chunk.toString('base64') });
       child.stdout.on('data', data('stdout')); child.stderr.on('data', data('stderr'));
@@ -346,16 +382,78 @@ function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: 
     'claude-input': message => { children.get(message.processId)?.stdin.write(Buffer.from(message.data, 'base64')); return {}; },
     'claude-eof': message => { children.get(message.processId)?.stdin.end(); return {}; },
     'claude-close': message => { children.get(message.processId)?.kill(); return {}; },
+    // The worker's dispatch_stop: the server's helper queues the owner's stop in the run's inbox.
+    'dispatch-stop': message => new Promise(resolve => {
+      const child = spawn(roleTools.command, [roleTools.script, 'stop', message.runId, '--events', 'jsonl', '--reason', 'owner', '--cwd', message.cwd],
+        { cwd: message.cwd, env: { ...serverEnv, ...leadTools('claude').env }, stdio: ['ignore', 'pipe', 'ignore'] });
+      let out = '';
+      child.stdout.on('data', chunk => { out += chunk; });
+      child.once('close', code => {
+        const codes = out.split('\n').flatMap(line => { try { const event = JSON.parse(line); return event.id === message.runId ? [event.code ?? event.type] : []; } catch { return []; } });
+        resolve(code ? { status: 'rejected', reason: 'stop_failed' } : codes.includes('stop_queued') ? { status: 'queued' } : { status: 'rejected', reason: 'worker_ended_before_read' });
+      });
+    }),
   };
-  return { requests, connect: () => ({
+  Object.assign(operations, extra);
+  const pipe = name => process.platform === 'win32' ? `\\\\.\\pipe\\agx-fixture-${name}-${randomBytes(8).toString('hex')}`
+    : path.join(serverEnv.AGENTRIX_FAKE_OUTPUT, `${name}.sock`);
+  const listen = (address, accept) => new Promise((resolve, reject) => {
+    const server = net.createServer(accept);
+    servers.push(server);
+    server.once('error', reject); server.listen(address, () => resolve(address));
+  });
+  // A connection's first line: what the worker reads before it carries or relays anything.
+  const firstLine = (socket, use) => {
+    let buffer = Buffer.alloc(0);
+    const read = chunk => {
+      buffer = Buffer.concat([buffer, chunk]);
+      const end = buffer.indexOf(10);
+      if (end < 0) return;
+      socket.off('data', read);
+      use(JSON.parse(buffer.subarray(0, end).toString('utf8')), buffer.subarray(end + 1));
+    };
+    socket.on('data', read); socket.on('error', () => {});
+  };
+  async function serve({ projectId, sessionKey }) {
+    const capability = randomBytes(32).toString('hex');
+    let sequence = 0;
+    const pipeName = await listen(pipe('events'), socket => firstLine(socket, event => {
+      socket.end();
+      if (event.sessionKey !== sessionKey || event.projectId !== projectId) return;
+      link?.connection.receive({ type: 'event', event: { ...event, sessionKey, sequence: ++sequence } });
+    }));
+    const controlAddress = await listen(pipe('control'), socket => firstLine(socket, (frame, rest) => {
+      const { sessionKey: key, capability: offered, ...register } = frame;
+      if (key !== sessionKey || offered !== capability || register.projectId !== projectId || !link) return socket.destroy();
+      const id = ++carriedNext, deliver = value => link?.connection.receive(value);
+      carried.set(id, socket);
+      deliver({ type: 'control-open', connection: id, register, roleTools });
+      const data = chunk => deliver({ type: 'control-data', connection: id, data: chunk.toString('base64') });
+      if (rest.length) data(rest);
+      socket.on('data', data);
+      socket.once('close', () => { if (carried.delete(id)) deliver({ type: 'control-close', connection: id }); });
+    }));
+    return { pipeName, projectId, sessionKey, controlAddress, controlCapability: capability };
+  }
+  const stop = () => {
+    for (const child of children.values()) child.kill();
+    for (const [id, socket] of carried) { carried.delete(id); socket.destroy(); }
+  };
+  return { requests, serve, children, close: () => { stop(); for (const server of servers) server.close(); }, connect: () => ({
     key: 'fake host',
-    attach(connection) { this.connection = connection; return 1; },
-    detach() {},
+    attach(connection) { this.connection = connection; link = this; return 1; },
+    detach() { if (link === this) { link = null; stop(); } },
     send(message) {
       const deliver = value => this.connection.receive(value);
       requests.push(message);
-      if (message.op === 'open') return queueMicrotask(() => deliver({ type: 'ready', info: { ...info, nativeAgent: message.nativeAgent } }));
+      if (message.op === 'open') {
+        if (message.native) writeLead(message.claudeLead);
+        const tools = message.native && leadTools(message.nativeAgent ?? 'codex');
+        return queueMicrotask(() => deliver({ type: 'ready', info: { ...info, nativeAgent: message.nativeAgent, ...(tools && { roleServer: tools }) } }));
+      }
       const answer = operations[message.op]?.(message, deliver);
+      if (!message.id) return;
+      if (answer instanceof Promise) return void answer.then(value => deliver({ type: 'response', id: message.id, ok: true, value }));
       if (answer instanceof Error) return deliver({ type: 'response', id: message.id, ok: false, error: answer.message, code: answer.code });
       deliver({ type: 'response', id: message.id, ok: true, value: answer ?? null });
     },

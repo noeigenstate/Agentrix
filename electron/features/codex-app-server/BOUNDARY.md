@@ -26,7 +26,7 @@ Initialize and thread/resume wait for 120 s of silence (Codex is silent while it
 - `electron/command-phrase.cjs` and `electron/generated-image-path.cjs`
 - `electron/features/agent-projection/*.cjs` (agentEnvironment for every Codex process; the thread projection of every start and resume)
 - `src/shared/agent-events.ts`
-- `electron/features/agents/codex-account-usage.cjs`
+- `electron/features/agents/codex-account-usage.cjs`, `electron/features/ssh/codex-process.cjs` and `electron/features/native-session/usage.cjs` (the account read; an SSH project's quota: the server's app-server started on the project's channel for one account read, and the panel's shape of it)
 - `electron/features/codex-runtime/locator.cjs` (codexExecutable: the default executable resolver, this process's Codex locator)
 - `electron/features/agents/token-rate.cjs` (shared response samples from root-thread token usage, excluding tool waits and child threads)
 - `electron/features/agents/agent-command.cjs` (routing command names and their refusal)

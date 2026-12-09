@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Project } from '../../shared/types';
 import { useActiveTerminal } from '../terminal/active-terminal';
-import { terminalInUse } from '../terminal/terminal-visibility.ts';
+import { leadInUse } from '../terminal/terminal-visibility.ts';
 import { CallsCard } from './AgentCalls';
 import { MainModelGroup } from './MainModel';
 import { callSources, countRunning, onOpenCall } from './subagent-splits.ts';
@@ -46,14 +46,17 @@ function useMemberWindow(projectId: string, terminalIds: string) {
 }
 
 // Conductor mode: the team's member directory (every member, the folded lists and 团队与模型). A single model keeps the detailed
-// Orchestrator block and its sub-agents by model. The lead follows the selected terminal; worker rows span the whole project.
+// Orchestrator block and its sub-agents by model. The lead follows the selected lead pane (the owner's split shell, focused, is not one: the
+// lead card, 主模型 and the member window keep the lead pane picked before it); worker rows span the whole project.
 // previewOpen and onShowRoom come from the app: whether a file preview covers the room, and closing it (with the unsaved-edits question).
 export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRoomAlways, children }: {
   project: Project; previewOpen?: boolean; onShowRoom?: () => Promise<boolean>;
   children: (agent: { panel: ReactNode; running: number }) => ReactNode;
 }) {
   const terminals = project.terminals;
-  const selected = terminalInUse(terminals, useActiveTerminal(project.id));
+  const lastLead = useRef<string | null>(null);
+  const selected = leadInUse(terminals, useActiveTerminal(project.id), lastLead.current);
+  if (selected && !selected.ownerShell) lastLead.current = selected.id;
   useEffect(() => followTeamMode(project.id), [project.id]);
   const conductor = useSyncExternalStore(subscribeTeamMode, () => teamMode(project.id), () => false);
   const { request, close } = useMemberWindow(project.id, terminals.map(terminal => terminal.id).join('\n'));

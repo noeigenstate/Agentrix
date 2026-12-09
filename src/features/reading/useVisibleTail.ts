@@ -6,8 +6,9 @@ import { conversationBlocks } from '../../../electron/conversation-blocks.mjs';
 
 type ConversationBlock = { kind: 'message'; entry: ConversationEntry } | { kind: 'tools'; id: string; entries: ConversationEntry[] };
 // openedAt: when the message that opened the turn was sent (the owner's, or one main sent that it hides), even when that message is not shown; absent
-// for a turn nothing opened. The turn's id and time stay its own records'.
-type AgentTurn = { kind: 'agent'; id: string; at: number; openedAt?: number; blocks: ConversationBlock[] };
+// for a turn nothing opened. The turn's id and time stay its own records'. told: the words of the hidden message main sent that opened it (a role's end
+// told to the lead names the run), so the room's line for that run is drawn before the turn it caused, live or replayed.
+type AgentTurn = { kind: 'agent'; id: string; at: number; openedAt?: number; told?: string; blocks: ConversationBlock[] };
 type ConversationTurn = { kind: 'user'; entry: ConversationEntry } | AgentTurn;
 export const VISIBLE_TAIL_PAGE = 40;
 // The main conversation's window, in blocks it shows: about two screens when it opens, a page more each time the owner reaches its top, and back to
@@ -34,17 +35,18 @@ export function blocks(entries: readonly ConversationEntry[], main = false): Con
 // main: the main conversation, whose hidden messages end the agent's turn and are drawn as nothing.
 export function conversationTurns(grouped: readonly ConversationBlock[], start = 0, main = false): ConversationTurn[] {
   const result: ConversationTurn[] = [];
-  let agent: AgentTurn | undefined, opened: number | undefined;
+  let agent: AgentTurn | undefined, opened: number | undefined, told: string | undefined;
   grouped.forEach((block, index) => {
     if (block.kind === 'message' && block.entry.role === 'user') {
-      agent = undefined; opened = block.entry.at;
+      agent = undefined; opened = block.entry.at; told = main && mainHides(block.entry) ? block.entry.text : undefined;
       if (index < start || main && mainHides(block.entry)) return;
       result.push({ kind: 'user', entry: block.entry });
     } else {
       if (!agent) {
         const entry = block.kind === 'tools' ? block.entries[0] : block.entry;
         const identity = timelineIdentity(entry)?.turn;
-        agent = { kind: 'agent', id: identity?.id ?? blockId(block), at: identity?.at ?? entry.at, ...(opened != null ? { openedAt: opened } : {}), blocks: [] };
+        agent = { kind: 'agent', id: identity?.id ?? blockId(block), at: identity?.at ?? entry.at, ...(opened != null ? { openedAt: opened } : {}),
+          ...(told ? { told } : {}), blocks: [] };
       }
       if (index >= start) {
         if (!agent.blocks.length) result.push(agent);

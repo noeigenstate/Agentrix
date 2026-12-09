@@ -12,12 +12,21 @@ const FAILURES = {
 // `root` says whether it runs as root there.
 async function openRemote(spec, launchRemote, signal) {
   const launched = await launchRemote(spec, { signal });
-  try {
-    launched.root = (await launched.connection.request('claude-check', { minimumVersion: REQUIRED }, { signal, timeout: 30000,
-      timeoutMessage: '远端检查 Claude Code 超时，请重试。' }))?.root === true;
-  } catch (error) { launched.connection.close(); throw error; }
-  Object.assign(spec, { cwd: launched.cwd, context: launched.context || '', roleServer: launched.roleServer });
+  try { launched.root = (await check(launched.connection, signal))?.root === true; }
+  catch (error) { launched.connection.close(); throw error; }
+  // The lead's mode is the pane's as its channel last applied it (ssh/routing.cjs), as a local lead's is its bootstrap sidecar's.
+  Object.assign(spec, { cwd: launched.cwd, context: launched.context || '', roleServer: launched.roleServer,
+    sessionMode: () => launched.connection.appliedRouting?.conductor === true ? 'conductor' : 'native' });
   return launched;
+}
+
+const check = (connection, signal) => connection.request('claude-check', { minimumVersion: REQUIRED }, { signal, timeout: 30000,
+  timeoutMessage: '远端检查 Claude Code 超时，请重试。' });
+// Whether the server's Claude Code can run there (the seat picker of an SSH project asks): a server without one, or with one too
+// old, gives its sentence.
+async function checkRemote(connection, signal) {
+  try { await check(connection, signal); }
+  catch (error) { throw remoteFailure(error); }
 }
 
 // The server's transcript of one saved conversation, as its JSONL entries; null when the server has none. The worker hands it over a
@@ -40,9 +49,72 @@ async function remoteTranscript(connection, sessionId, signal) {
   return lines.flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
 }
 
+// An SSH project's Claude plan usage: what the server's own Claude Code reads for the account signed in there (the Agent SDK's
+// get_usage control request, the plan rows of the usage endpoint a local project reads; no turn and no credential leaves the
+// server). The pane's live session answers when there is one (`live`); otherwise a short-lived Claude Code on the project's
+// channel answers and ends. At most once per minute (claude-account-usage.cjs POLL_INTERVAL); a read that gives nothing keeps the
+// last reading. A reply without the plan rows in the expected shape gives nothing: the session's own rate-limit events then stand.
+const PLAN_INTERVAL = 60000;
+const planReads = new WeakMap();
+function remoteClaudeLimits(remote, { live = null, loadSdk } = {}, now = Date.now) {
+  const { subscriptionLimits, unavailableLimits, channelReading } = require('../native-session/usage.cjs');
+  return channelReading(planReads, remote, PLAN_INTERVAL, async () => {
+    let reply = live ? await live() : null;
+    if (!reply && loadSdk) {
+      const read = await shortPlanUsage(remote, loadSdk);
+      if (read.reason) return unavailableLimits('claude-ssh-account', read.reason);
+      reply = read.reply;
+    }
+    const account = planAccount(reply, now());
+    return account && subscriptionLimits(account, 'claude-ssh-account', 2 * PLAN_INTERVAL, now());
+  }, now);
+}
+
+function planAccount(reply, at) {
+  const { claudeUsageResult } = require('../agents/claude-account-usage.cjs');
+  const rows = reply?.rate_limits;
+  if (reply?.rate_limits_available !== true || !rows || typeof rows !== 'object' || Array.isArray(rows)) return null;
+  return claudeUsageResult(rows, at);
+}
+
+const PLAN_SIGNED_OUT = '服务器上的 Claude Code 没有登录，登录后才能看到额度。';
+const LOGIN = /\b(?:not (?:logged|signed) in|log ?in required|please (?:run )?\/?login|authenticat)/i;
+const none = value => [undefined, null, '', 'none'].includes(value);
+// A Claude Code that names no credential at all, on Anthropic's own service: what a server where it was never signed in starts as.
+// A key, a token, a signed-in account or another provider (Bedrock, Vertex, a gateway) names one.
+const signedOut = account => !!account && none(account.apiKeySource) && none(account.tokenSource) && !account.email
+  && !account.subscriptionType && [undefined, null, 'firstParty'].includes(account.apiProvider);
+const PLAN_MISSING = { claude_cli_required: '服务器上没有安装 Claude Code，读不到它的额度。', claude_cli_outdated: FAILURES.claude_cli_outdated };
+async function shortPlanUsage(remote, loadSdk) {
+  try { await check(remote); }
+  catch (error) { return { reason: PLAN_MISSING[error?.code] ?? null }; }
+  const { readBillingIdentity } = require('./query.cjs');
+  const { createRemoteClaudeProcess } = require('../ssh/codex-process.cjs');
+  const sdk = await loadSdk(), abort = new AbortController();
+  // The CLI is given no input: it answers its control requests and ends when the read is done.
+  const prompt = (async function* idle() { await new Promise(resolve => abort.signal.addEventListener('abort', resolve, { once: true })); })();
+  const query = sdk.query({ prompt, options: { pathToClaudeCodeExecutable: 'claude', cwd: remote.info?.cwd || '/', abortController: abort, env: {},
+    settingSources: [], strictMcpConfig: true, mcpServers: {}, tools: [], spawnClaudeCodeProcess: options => createRemoteClaudeProcess(remote, options) } });
+  let timer;
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 30000); });
+  let account = null;
+  try {
+    await Promise.race([readBillingIdentity(query, { signal: abort.signal, timeoutMs: 25000, remote: true }), deadline]);
+    account = (await query.initializationResult())?.account ?? {};
+    if (typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') return {};
+    const reply = await Promise.race([query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), deadline]);
+    return reply?.rate_limits_available !== true && signedOut(account) ? { reason: PLAN_SIGNED_OUT } : { reply };
+  } catch (error) {
+    return error?.code === 'claude_login_required' || signedOut(account) || LOGIN.test(error?.message) ? { reason: PLAN_SIGNED_OUT } : {};
+  } finally {
+    clearTimeout(timer); abort.abort();
+    try { query.close(); } catch { }
+  }
+}
+
 function remoteFailure(error) {
   const message = FAILURES[error?.code] || (typeof error?.message === 'string' && error.message.trim()) || 'Claude API 会话无法启动。';
   return Object.assign(new Error(message), { code: error?.code || 'ssh_start_failed', beforeInput: true });
 }
 
-module.exports = { openRemote, remoteTranscript, remoteFailure };
+module.exports = { openRemote, checkRemote, remoteTranscript, remoteFailure, remoteClaudeLimits };

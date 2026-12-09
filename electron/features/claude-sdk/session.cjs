@@ -8,7 +8,7 @@ const { createRequests } = require('./requests.cjs');
 const { createPolicy } = require('./policy.cjs');
 const { billingIdentityError, startupFailure, LIMIT_MESSAGES } = require('./identity.cjs');
 const { stderrCollector } = require('../agents/start-failure.cjs');
-const { inputQueue, queryOptions, bypassAsks, localRoot, openQuery, readBillingIdentity } = require('./query.cjs');
+const { inputQueue, queryOptions, bypassAsks, ownerAsks, ownerMode, ownerPermissions, localRoot, openQuery, readBillingIdentity } = require('./query.cjs');
 const { turnResult, tokensOf, hasModelReply } = require('./result.cjs');
 const { rateLimits, refusalReason } = require('./limits.cjs');
 const { snapshotOf } = require('./usage.cjs');
@@ -18,6 +18,8 @@ const { sessionHistory } = require('./history.cjs');
 const { panelCommand, answer: panelAnswer, createTally, initFacts } = require('./panel.cjs');
 const { claudeSubagentFolder } = require('./transcript-folder.cjs');
 const { openRemote, remoteTranscript, remoteFailure } = require('./remote.cjs');
+// How long a plan usage read waits for the CLI's answer (local reads the usage URL within 5 s; the channel adds its round trip).
+const PLAN_USAGE_TIMEOUT = 10000;
 
 // Why this computer's Claude Code cannot run the session, in the words its start says.
 function cliFailure(error) {
@@ -57,6 +59,8 @@ function createClaudeSession(spec, emit, dependencies) {
   let remote = null;
   // Whether the CLI runs as root, on the server or on this computer (query.cjs queryOptions).
   let root = false;
+  // Settings → Claude Code 权限 now, for the owner's session (a role keeps its role policy).
+  const permissionsOf = () => ownerPermissions(dependencies.permissions?.() ?? spec.permissions);
   const remoteAbort = new AbortController();
   const shellControllers = new Set();
   async function stopShells(foregroundOnly = false) {
@@ -392,8 +396,9 @@ function createClaudeSession(spec, emit, dependencies) {
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     try {
+      run.mode = spec.owner === 'dispatch' ? null : ownerMode(permissionsOf(), root);
       const options = queryOptions(spec, { key, executable, abort: run.abort, spawn: remote && (options => remoteProcess(run, options)),
-        root, providerSessionId: providerId, policy,
+        root, providerSessionId: providerId, policy, permissions: permissionsOf(),
         onRefusal: refusal => {
           if (!closed && !stopping && active === run && spec.owner === 'dispatch') publish('worker.refused', refusal);
         },
@@ -403,7 +408,9 @@ function createClaudeSession(spec, emit, dependencies) {
           if (closed || stopping || run.closing) return { behavior: 'deny', message: '会话已停止。' };
           if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);
           const decision = policy(name, input);
-          if (decision.behavior === 'defer' && root && !bypassAsks(context)) return { behavior: 'allow', updatedInput: input };
+          // A role asks as bypassPermissions would (a root CLI runs in the default mode); the owner's session as Settings say now.
+          const asks = spec.owner === 'dispatch' ? !root || bypassAsks(context) : ownerAsks(permissionsOf(), context, run.mode !== 'bypassPermissions');
+          if (decision.behavior === 'defer' && !asks) return { behavior: 'allow', updatedInput: input };
           if (decision.behavior === 'defer' || decision.behavior === 'ask') return requests.open(name, input, context);
           return decision.behavior === 'allow' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: decision.reason };
         },
@@ -442,6 +449,8 @@ function createClaudeSession(spec, emit, dependencies) {
   function remoteProcess(run, options) {
     const child = remote.spawn(options);
     child.stderr.on('data', chunk => run.stderr.push(String(chunk)));
+    // A start the worker refused says why in its words (no room there for another Claude Code, for one).
+    child.on('error', error => { if (typeof error?.message === 'string') run.stderr.push(`${error.message}\n`); });
     return child;
   }
   // The owner is told once when their session runs on the sign-in although a key is saved, and why; again only for another reason.
@@ -513,6 +522,8 @@ function createClaudeSession(spec, emit, dependencies) {
       return send({ clientMessageId, text, images, roomNote, internal }, shellContent);
     }
     if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };
+    if (!active.busy) await followPermissions(active);
+    if (closed || stopping || !active) throw new Error('会话已停止。');
     if (sent.size >= 2000) {
       const inFlight = new Set((active.turnInputs || []).map(input => input.clientMessageId));
       const oldest = [...sent.keys()].find(id => !inFlight.has(id));
@@ -536,6 +547,15 @@ function createClaudeSession(spec, emit, dependencies) {
     if (shellContent) content = shellContent;
     active.queue.push({ type: 'user', uuid: clientMessageId, session_id: providerId || '', parent_tool_use_id: null, message: { role: 'user', content } });
     return { status: 'queued' };
+  }
+  // Settings → Claude Code 权限 changed between this session's messages: its CLI moves to the mode the value runs in (claude-sdk/query.cjs
+  // ownerMode) before the next message, so 先询问 asks from that message on. What is asked of the owner follows the setting at once.
+  async function followPermissions(run) {
+    if (spec.owner === 'dispatch' || !run.query?.setPermissionMode) return;
+    const mode = ownerMode(permissionsOf(), root);
+    if (run.mode === mode) return;
+    try { run.mode = (await run.query.setPermissionMode(mode))?.mode ?? mode; }
+    catch { /* The CLI keeps its mode; the next message tries again. */ }
   }
   function close() {
     if (closing) return closing;
@@ -586,6 +606,17 @@ function createClaudeSession(spec, emit, dependencies) {
     if (active?.closing) await active.task;
     if (!active) await prepare(true, observation);
     return active;
+  }
+  // The plan's usage as the session's own CLI process reads it (the Agent SDK's get_usage control request): no input, no turn,
+  // and only from a query that is already open. Null when there is none or it does not answer in time.
+  async function planUsage() {
+    const run = active;
+    if (closed || stopping || !run?.initialized || run.closing || typeof run.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') return null;
+    let timer;
+    try {
+      return await Promise.race([run.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), PLAN_USAGE_TIMEOUT); })]);
+    } catch { return null; } finally { clearTimeout(timer); }
   }
   async function models() {
     const run = await optionsQuery();
@@ -688,8 +719,10 @@ function createClaudeSession(spec, emit, dependencies) {
     shells.set(clientMessageId, { command, task, reject: rejected }); return task;
   }
   return { start, resume: start, send, close, stopBackground, answer: requests.answer, snapshot: stream.snapshot,
+    // An SSH session's channel becomes its pane's once the pane's record is this session's (native-session/host.cjs launchRemote).
+    bindHost: () => remote?.bindHost?.(),
     tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
-    runOptions, applyRouting, models, shell,
+    runOptions, applyRouting, models, planUsage, shell,
     async commands(fallback = []) {
       if (closed) return [];
       // An SSH project's commands are the server's (its project and user command files, its skills): only its CLI can list them,

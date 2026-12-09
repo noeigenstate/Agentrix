@@ -522,7 +522,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "1036a014c6b4cc99f3f423a8119ae0df6bd069df2b45c65e6f99f0d6863fbdd1",
+      "digest": "70a66955ddce9b9b7a0bd7f93ba8da4a29f1be9c3368910ef3fc4ee39cbd0f57",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -550,7 +550,7 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "24c7f0b7da344a6c3b09adfb0f5678104e2f275dce56b1ee42df0cbc45af3a46"
+      "digest": "5864aba70f622640e1d3ac4eb9f66731c9962bc3ad026570930c2b4401bd6077"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
@@ -570,8 +570,8 @@
       "targets": [
         "electron/features/agy-acp/index.cjs"
       ],
-      "reason": "Antigravity ACP loads on demand when the app probes models or starts a role.",
-      "digest": "8ef3e6573c6fa6f4b93c46e387bb76c23945a29163893ffed08551769115f65c"
+      "reason": "Antigravity ACP loads on demand when the app probes models, starts a role or reads an SSH conversation's transcript from the server.",
+      "digest": "7690d68960f84fcb5313fe19a36479bb204b40b3a9cc5316b59778f07aa9a569"
     },
     "electron/features/lab/sandbox.cjs": {
       "targets": [
@@ -603,7 +603,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "18e2e62cf9f330aa8d1c059fdfdb7097e1ce456f991b84e39d4e37ff5ed2e7a8",
+      "digest": "a9dde8dbe1e063e5f85babb3aec0d353c5049c03bac2e410d6bed496a16fa725",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -622,7 +622,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "7209e76b81ccc8c659f320ca642164e18d3943ccdef12e2d643f841266e5401f",
+      "digest": "2cd85aa9277c5dd466ea3a8dde8638a5b2b42b217e29bc66cfd81f53024d74cc",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -641,6 +641,7 @@
         "electron/features/codex-app-server/index.cjs",
         "electron/features/codex-app-server/codex-rpc.cjs",
         "electron/features/agy-acp/index.cjs",
+        "electron/features/agy-acp/messages.cjs",
         "electron/features/agy-acp/usage-reader.cjs",
         "electron/shared/stdio-rpc.cjs",
         "electron/features/agents/dispatch-control.cjs",
@@ -724,6 +725,16 @@
         "electron/features/agents/lead-runs.cjs"
       ],
       "reason": "The role tools load repository boundaries, scope suggestions, seat readers, worker policy, dispatch event validators, inbox identity, local room messaging and the control channel's one-request client from the helper runtime. Only a bound local lead loads the signed role manifest."
+    },
+    "electron/features/claude-sdk/remote.cjs": {
+      "targets": [
+        "electron/features/native-session/usage.cjs",
+        "electron/features/agents/claude-account-usage.cjs",
+        "electron/features/claude-sdk/query.cjs",
+        "electron/features/ssh/codex-process.cjs"
+      ],
+      "reason": "An SSH project's plan usage read loads the panel's quota shape, the plan rows' reader, the SDK query helpers and the channel's process seam when the panel asks.",
+      "digest": "b448a2d797085b1e7dd3c5c61989dc22fce511fb7b66907dad264421620ddf05"
     }
   },
   "unresolvedImports": {

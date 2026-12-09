@@ -1,6 +1,7 @@
 import type { ThemeId } from './themes';
 import type { CodexPermissions } from './codex-permissions.ts';
 import type { AgyPermissions } from './agy-permissions.ts';
+import type { ClaudePermissions } from './claude-permissions.ts';
 import type { RoleCall } from './role-steps';
 import type { MemoryNote } from './memory-steps';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
@@ -63,10 +64,11 @@ export type AgentCall = {
   // Availability of the call's artifacts. Main owns their paths.
   brief?: boolean; log?: boolean;
   // A dispatched worker that ended badly or never confirmed (skills/agent-dispatch): shown in words instead of a plain state.
-  // no-result: a clean exit without the role's handback; detail is then its last words. stoppedBy: who stopped a killed run.
+  // no-result: a clean exit without the role's handback; detail is then its last words. stoppedBy: who stopped a killed run
+  // ('connection': an SSH run its worker ended when the project's connection went away).
   failure?: { reason: 'no-result' | 'unconfirmed' | 'capacity' | 'killed' | 'error' | 'scope' | 'permission' | 'restart-interrupted'; exitCode: number | null;
     // scope: files the worker changed outside the paths it was allowed (skills/agent-dispatch, --allow).
-    files?: string[]; refusal?: string; detail?: string; stoppedBy?: 'lead' | 'owner' } | null;
+    files?: string[]; refusal?: string; detail?: string; stoppedBy?: 'lead' | 'owner' | 'connection' } | null;
   declared?: { model: string; effort: string | null; fast: FastMode | null }; }[] };
 export type CallFileResult =
   | { ok: true; text: string; truncated: boolean }
@@ -142,6 +144,7 @@ export type Settings = {
   betaAgreement: string | null;
   codexPermissions: CodexPermissions;
   agyPermissions: AgyPermissions;
+  claudePermissions: ClaudePermissions;
   claudeBackgroundTasks: boolean;
 };
 export type RecentProject = { path: string; name: string; lastOpenedAt: number; exists: boolean };
@@ -302,6 +305,8 @@ export type SeatsInfo = {
   // When each family's model list was last read (null: never).
   catalogAt: Record<AgentProvider, number | null>;
   catalogErrors?: Partial<Record<AgentProvider, 'auth_required' | 'cli_required' | 'cli_outdated' | 'no_models' | 'probe_failed'>>;
+  // In an SSH project, why the server cannot run a CLI whose seats it checks (Claude Code), in the server's words.
+  remoteRefusals?: Partial<Record<AgentProvider, string>>;
   // Seats whose default moved to a newer model, reported once.
   defaultsMoved?: { seat: string; from: string; to: string }[];
 };

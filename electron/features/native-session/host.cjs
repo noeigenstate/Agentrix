@@ -182,7 +182,10 @@ async function initializeNativeSessions(deps) {
   const { resolveRegistration } = deps.loadDispatchRegistration();
   // A lead's CI watch request is admitted only for a conductor pane, so the resolver reads the current routing.
   deps.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch,
-    resolveRun: registration => resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing }, registration) });
+    resolveRun: registration => resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing,
+      callsOf: deps.callsOf }, registration) });
+  // A role helper on an SSH server reaches this control over its pane's channel.
+  deps.controlTunnels = deps.createControlTunnels?.({ accept: (...args) => deps.dispatchControl.accept(...args), createProcess: deps.createRemoteClaudeProcess });
   deps.dispatchControl.onRequest('room.ask', (run, input) => {
     if (!run.local) return { ok: false, reason: 'remote_wake_unsupported' };
     const project = deps.store.findTerminal(run.projectId)?.project;
@@ -195,7 +198,7 @@ async function initializeNativeSessions(deps) {
   deps.checkClaude().catch(() => {});
   const codexFactory = createCodexProvider(deps, createCodexRuntime);
   const codex = { create(spec, emit) {
-    const runtime = codexFactory.create(spec, emit), start = runtime.start, resume = runtime.resume, close = runtime.close;
+    const runtime = codexFactory.create(spec, emit), start = runtime.start, resume = runtime.resume, close = runtime.close, bindRemote = runtime.bindHost;
     let accountBinding, accountWatch;
     const bindAccount = () => {
       const host = deps.sessions.get(spec.terminalId);
@@ -212,7 +215,7 @@ async function initializeNativeSessions(deps) {
       bindAccount();
       return result;
     };
-    runtime.bindHost = bindAccount;
+    runtime.bindHost = () => { bindRemote?.(); bindAccount(); };
     runtime.start = value => attach(start, value); runtime.resume = value => attach(resume, value);
     runtime.close = async () => { accountWatch?.dispose(); accountBinding?.dispose(); await close(); };
     return !deps.routing ? runtime : deps.routing.trackModelRuntime(runtime,
@@ -228,7 +231,7 @@ async function initializeNativeSessions(deps) {
     const factory = await adapter.native.load();
     const runtime = factory({ dataDir: deps.app.getPath('userData'), clientVersion: deps.app.getVersion?.(), onTreeStopFailure: deps.report,
       launchRemote: launchRemote.bind(null, deps),
-      remoteContext: (spec, { context, roleServer }) => adapter.nativePolicy.ownerContext({ ...spec, context, roleServer }, adapter) });
+      remoteContext: (spec, { context, roleServer, child }) => adapter.nativePolicy.ownerContext({ ...spec, context, roleServer, child }, adapter) });
     return [adapter.manifest.id, { ...runtime, create: (spec, emit) => runtime.create({ ...spec, ...adapter.nativePolicy.ownerContext(spec, adapter) }, emit) }];
   })));
   wireNativeSessions(deps, directory, codex, codexFactory, providers);
@@ -238,8 +241,11 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
   return createClaudeRuntime({ directory, safeStorage: deps.safeStorage,
     loadSdk: deps.createSdkLoader({ packaged: deps.app.isPackaged }), request: deps.netRequest(deps.electronNet),
     inspectCli: () => deps.inspectClaude('refresh'), resolveExecutable: () => deps.resolveClaudeExecutable({ locator: deps.claudeLocator }),
-    launchRemote: (spec, options) => launchRemote(deps, spec, { ...options, spawner: true }),
+    // A role of an SSH project runs on the channel its request came over (features/ssh/control-tunnel.cjs), never a new one.
+    launchRemote: (spec, options) => spec.channel ? spec.channel.open(spec, options) : launchRemote(deps, spec, { ...options, spawner: true }),
     connectionSpec: deps.connectionSpec,
+    // Settings → Claude Code 权限, read again by each owner session as it decides (claude-sdk/query.cjs ownerAsks).
+    permissions: () => deps.store.settings?.claudePermissions,
     onCost: entry => {
       if (entry.spec.owner === 'dispatch') return;
       const project = deps.store.findTerminal(entry.spec.terminalId)?.project; if (!project) return;
@@ -286,7 +292,11 @@ function registerUnavailableNative(deps, handle) {
 }
 
 // The project's channel for a native SSH session, with the server's folder, startup note and role tools. `spawner`: the session
-// starts its CLI's processes itself (the Agent SDK's spawn seam), so the channel comes with `spawn` and no child.
+// starts its CLI's processes itself (the Agent SDK's spawn seam), so the channel comes with `spawn` and no child. A session's
+// channel opens with the pane's mode and seats (`claudeLead`), as a local lead's bootstrap holds them, so its role tools are
+// there from the start and follow later saves (session-presentation.cjs). `bindHost` makes the channel the pane's own once the
+// pane's record is this runtime's: the record may be made only after the start (a resume replays first), so the router calls it
+// again then (runtime.bindHost).
 async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spawner = false }) {
   const project = deps.findProject(spec.terminalId);
   const agent = spec.agent ?? deps.legacyRestoreAgent ?? 'codex';
@@ -295,7 +305,8 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
   const launch = readOnly ? null : deps.routing.launch(project, true, spec.skillSessionId || spec.sessionId, { agent, started: true });
   const routing = readOnly ? null : deps.routing.seatsInfo(project.id);
   const remote = new deps.RemoteConnection({ ...project, id: spec.terminalId }, { integrationDir: deps.integrationDir, auth: deps.sshAuth,
-    sessionKey: spec.sessionKey, onEvent: deps.onEvent, codingPath: spec.cwd, askpassPath: deps.prepareAskpass(), native: true,
+    claudeLead: readOnly ? null : { conductor: routing?.conductor === true, seatsMap: deps.routing.dispatchSeats?.(project.id) ?? {}, launchSeatsMap: launch?.agentSeats ?? {} },
+    sessionKey: spec.sessionKey, onEvent: deps.onEvent, onControl: (message, connection) => deps.controlTunnels?.receive(message, connection), codingPath: spec.cwd, askpassPath: deps.prepareAskpass(), native: true,
     ...(named && { nativeAgent: agent }),
     guide: remoteGuide(launch?.guide), readingNote: readOnly ? '' : deps.startupNote(deps.READING_NOTE, '{AGENTRIX_HANDOFF}',
       deps.path.posix.join(project.path, 'skills'), launch, '{AGENTRIX_DISPATCH}') });
@@ -305,7 +316,8 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
   if (signal?.aborted) cancel();
   const bindHost = () => {
     const host = deps.sessions.get(spec.terminalId);
-    if (host && (!processOptions || host.nativeRuntimeSessionId === spec.runtimeSessionId)) host.remoteConnection = remote;
+    if (remote.closed || !host) return;
+    if (host.nativeRuntimeSessionId === spec.runtimeSessionId || !named && !host.nativeRuntimeSessionId) host.remoteConnection = remote;
   };
   if (!readOnly) bindHost();
   try {
@@ -317,7 +329,7 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
     return { cwd: info.cwd || info.root, context: info.context, roleServer: info.roleServer, hosts: [project.ssh.host, project.ssh.host.split('@').at(-1)],
       ...(spawner ? { connection: remote, spawn: options => deps.createRemoteClaudeProcess(remote, options) }
         : { child: processOptions ? deps.createRemoteAgyProcess(remote, processOptions) : deps.createRemoteCodexProcess(remote) }),
-      ...(processOptions && !readOnly && { bindHost }) };
+      ...(!readOnly && { bindHost }) };
   } catch (error) { remote.close(); throw error; }
   finally { signal?.removeEventListener('abort', cancel); }
 }
@@ -329,6 +341,7 @@ function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
 
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
   const catalogProviders = { codex: codexFactory, ...providers };
+  let sdkLoader;
   const diagnosticLog = deps.diagnosticLog || (directory ? createDiagnosticLog({
     file: path.join(path.dirname(directory), 'logs', 'native-session.log'),
     ...(deps.stderrTail && { redact: deps.stderrTail }),
@@ -438,6 +451,16 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       if (deps.findProject(id) !== project) throw new Error('项目已变化，请重试。');
       return manifest.models.sshRoutingCatalog ? rows.map(row => modelRow(row)).filter(row => row?.family === agent) : rows;
     },
+    // Whether the server of an SSH project can run this CLI (its manifest's models.sshCheck): nothing, or its sentence why not.
+    remoteCheck: async (id, agent) => {
+      const project = deps.findProject(id), { nativePolicy, manifest } = deps.adapterOf(agent) || {};
+      if (project?.kind !== 'ssh' || !manifest?.models.sshCheck || !nativePolicy?.remoteCheck) throw new Error('此 CLI 不检查远端安装。');
+      const launched = await launchRemote(deps, { agent, kind: 'ssh', terminalId: id, cwd: project.path, sessionKey: deps.randomUUID() },
+        { readOnly: true, spawner: true });
+      try { await nativePolicy.remoteCheck(launched.connection); }
+      catch (error) { throw new Error(deps.t(error.message)); }
+      finally { launched.connection.close(); }
+    },
     readCommands: spec => {
       // The command files of an SSH project are on the server: its session lists the commands its CLI reports there, with only the
       // CLI's built-in table from here (no folder is read: listAgentCommands reads files only for a project path).
@@ -459,7 +482,9 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       };
       const remote = channel();
       if (!remote) return null;
-      const result = await read(remote);
+      // A live session there answers from its own CLI process (planUsage), without a turn.
+      const result = await read(remote, { live: live ? () => deps.nativeSessions?.planUsage?.(live.terminalId) ?? null : null,
+        loadSdk: deps.createSdkLoader && (sdkLoader ||= deps.createSdkLoader({ packaged: deps.app?.isPackaged === true })) });
       return channel() === remote && !remote.closed ? result : null;
     },
     validateProject: projectId => {
@@ -540,4 +565,4 @@ function settleNativeStart(deps, spec, reason) {
   deps.broadcast();
 }
 
-module.exports = { createNativeHost, settleNativeStart };
+module.exports = { createNativeHost, settleNativeStart, launchRemote };

@@ -74,6 +74,33 @@ class RemoteFilesTest(unittest.TestCase):
                 {"id": "3p", "minutes": 10080, "percent": 50, "resetsAt": None},
             ])
 
+    def agy_usage_with(self, env):
+        node = shutil.which("node")
+        repo = MODULE_PATH.parent.parent
+        script = "process.stdout.write(JSON.stringify(require('./integration/dispatch.cjs').runtimeFiles()))"
+        modules = json.loads(subprocess.check_output([node, "-e", script], cwd=repo, encoding="utf-8"))
+        module = self.install_agy_usage_helper(Path(self.temp.name) / "fake-node", modules)
+        launch = subprocess.Popen
+        def fake_node_process(argv, **options):
+            options["env"] = dict(options["env"], **env)
+            return launch([node, "--require", str(FIXTURES / "agy-acp/usage-peer.cjs"), *argv[1:]], **options)
+        with mock.patch.object(remote.subprocess, "Popen", side_effect=fake_node_process):
+            return self.worker.agy_usage()
+
+    def test_agy_usage_waits_for_a_host_whose_usage_answer_takes_over_four_seconds(self):
+        # The real host answered /usage in about 5 s; a 4 s limit returned no windows there.
+        self.assertEqual(remote.AGY_USAGE_SECONDS, 10)
+        self.assertEqual(len(self.agy_usage_with({"AGENTRIX_FAKE_AGY_DELAY_MS": "4500"})), 2)
+
+    def test_agy_usage_says_why_there_are_no_windows_by_code_only(self):
+        self.assertEqual(self.agy_usage_with({"AGENTRIX_FAKE_AGY_SIGNED_OUT": "1"}), {"reason": "agy_auth_required"})
+
+    def test_agy_usage_answers_at_once_when_a_signed_out_agy_asks_for_a_sign_in_and_waits(self):
+        # The real signed-out agy writes "Authentication required" and a URL to stderr and waits until it is killed.
+        started = time.monotonic()
+        self.assertEqual(self.agy_usage_with({"AGENTRIX_FAKE_AGY_SIGNED_OUT": "wait"}), {"reason": "agy_auth_required"})
+        self.assertLess(time.monotonic() - started, remote.AGY_USAGE_SECONDS)
+
     def test_agy_usage_stops_the_fake_node_on_timeout(self):
         node = Path(self.temp.name) / "fake-node"
         self.install_agy_usage_helper(node, {"features/agy-acp/usage-reader.cjs": "// fixture module"})
@@ -153,6 +180,22 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(writes[0]["info"]["nativeAgent"], "agy")
         self.assertEqual(writes[0]["info"]["roleServer"]["args"], ["/helper", "mcp", "agy"])
 
+    def test_a_view_channel_opens_with_the_panes_mode_and_gives_its_lead_role_tools_in_either_mode(self):
+        for conductor in (True, False):
+            writes = []
+            channel = remote.Channel(1, writes.append)
+            self.addCleanup(channel.close)
+            worker = channel.worker
+            worker.dispatch_server = {"command": "/bin/node", "args": ["/helper", "mcp"], "env": {}}
+            lead = {"conductor": conductor, "seatsMap": {}, "launchSeatsMap": {}}
+            worker.temp = tempfile.mkdtemp(dir=self.temp.name)
+            with mock.patch.object(worker, "agent_environment", side_effect=lambda *args, **kwargs: worker.write_claude_lead(worker.claude_lead)):
+                channel.open({"native": True, "nativeAgent": "claude", "path": self.temp.name, "token": "t", "projectId": "p", "claudeLead": lead})
+            self.assertEqual(writes[-1]["type"], "ready", writes)
+            self.assertEqual(writes[-1]["info"]["roleServer"]["args"], ["/helper", "mcp", "claude"])
+            with open(os.path.join(worker.temp, "dispatch.json.mode"), encoding="utf-8") as mode:
+                self.assertEqual(mode.read(), "conductor" if conductor else "native")
+
     def test_claude_lookup_skips_shims_and_names_a_missing_or_old_claude_on_the_login_path(self):
         root = Path(self.temp.name)
         shim, installed = root / "shim", root / "login"
@@ -198,7 +241,68 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(argv, ["/srv/bin/claude", "--settings", '{"autoMemoryEnabled":false}'])
         self.assertEqual(options["cwd"], worker.coding_root)
         self.assertEqual(options["env"], {"PATH": "/login/bin", "ANTHROPIC_API_KEY": "the-servers-own", "CLAUDE_CODE_ENTRYPOINT": "sdk-ts"})
-        self.assertEqual(remote.NATIVE_PROCESS["claude"][1:], (True, 2), "its process group is reaped, and a retiring query may overlap the next")
+        self.assertEqual(remote.NATIVE_PROCESS["claude"][1:], (True, remote.CLAUDE_PROCESS_LIMIT), "its process group is reaped, and the lead and its roles share the limit")
+        role = self.root / "packages" / "role"
+        role.mkdir(parents=True)
+        # The lead's checked Claude Code runs with the lead's own variables; a role's runs without what the desktop's one rule names.
+        lead_only = {"AGENTRIX_BOOTSTRAP": "/t/dispatch.json", "AGENTRIX_REMOTE_ROLE_TOOLS": "1", "AGENTRIX_SEATS": "{}", "agentrix_ssh_handoff_file": "/t/h",
+                     "AGENTRIX_EVENT_TOKEN_FILE": "/t/event-token", "AGENTRIX_SOCKET": "/t/events.sock", "AGENTRIX_READING_NOTE_FILE": "/t/note"}
+        worker.claude_launch = (worker.claude_launch[0], dict(worker.claude_launch[1], **lead_only))
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "the repository's Node runtime is required")
+        rule = subprocess.run([node, "-e", "process.stdout.write(JSON.stringify(require('./electron/features/agent-projection/env.cjs').ROLE_HIDDEN.map(r => r.source)))"],
+                              cwd=str(MODULE_PATH.parent.parent), stdout=subprocess.PIPE, check=True).stdout
+        hidden = json.loads(rule)
+        with self.assertRaisesRegex(ValueError, "environment"): worker.claude_open("unnamed", ["--verbose"], {}, str(role))
+        with self.assertRaisesRegex(ValueError, "environment"): worker.claude_open("broken", ["--verbose"], {}, str(role), ["("])
+        with mock.patch.object(remote.subprocess, "Popen", side_effect=launch):
+            worker.claude_open("role", ["--verbose"], {"CLAUDE_CODE_ENTRYPOINT": "sdk-ts"}, str(role), hidden)
+        self.assertEqual(launched[1][1]["cwd"], os.path.realpath(role), "a role runs in its own folder inside the project")
+        self.assertEqual(launched[1][1]["env"], {"PATH": "/login/bin", "CLAUDE_CODE_ENTRYPOINT": "sdk-ts"},
+                         "no lead variable, and no key or token in the environment, as every role over SSH")
+        for outside in (self.temp.name, "relative", str(self.root / "missing")):
+            with self.assertRaisesRegex(ValueError, "folder"): worker.claude_open("outside", ["--verbose"], {}, outside, hidden)
+
+    def test_real_paths_answer_where_each_absolute_path_leads_through_its_nearest_existing_folder(self):
+        target = self.root / "real"
+        target.mkdir()
+        missing = os.path.join(os.path.realpath(target), "new", "file.txt")
+        self.assertEqual(self.worker.real_paths([missing]), {"paths": [os.path.normpath(missing)]})
+        for refused in ("relative", ["relative/path"], ["/x"] * 65, ["/a\0b"]):
+            with self.assertRaisesRegex(ValueError, "paths"): self.worker.real_paths(refused)
+        climbed = os.path.join(os.path.realpath(target), "..", "..", "beside.txt")
+        self.assertEqual(self.worker.real_paths([climbed]), {"paths": [os.path.normpath(climbed)]}, "a .. leads where it climbs to")
+        elsewhere = Path(self.temp.name) / "elsewhere"
+        elsewhere.mkdir()
+        try: os.symlink(str(elsewhere), str(self.root / "link"), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            # Windows without the symbolic-link right: a junction is a link to a folder too.
+            if os.name != "nt": raise
+            import _winapi
+            _winapi.CreateJunction(str(elsewhere), str(self.root / "link"))
+        self.assertEqual(self.worker.real_paths([str(self.root / "link" / "new.txt")]),
+                         {"paths": [os.path.join(os.path.realpath(elsewhere), "new.txt")]}, "a link leads to its target")
+
+    def test_a_carried_control_connection_that_stops_reading_is_closed_without_holding_up_another(self):
+        pairs = [remote.socket.socketpair() for _ in range(2)]
+        for left, right in pairs:
+            self.addCleanup(left.close); self.addCleanup(right.close)
+        stalled, live = (remote.CarriedControl(left) for left, _ in pairs)
+        for left, _ in pairs: left.settimeout(30)
+        chunk = b"x" * (256 * 1024)
+        for _ in range(remote.CONTROL_BUFFER_BYTES // len(chunk) + 8): stalled.put(chunk)
+        self.assertTrue(stalled.ended, "past its buffer the stalled connection is closed")
+        live.put(b'{"type":"stop"}\n')
+        reader = pairs[1][1]
+        reader.settimeout(5)
+        self.assertEqual(reader.recv(64), b'{"type":"stop"}\n', "the other connection's bytes arrive at once")
+        pairs[0][1].settimeout(5)
+        received = 0
+        while True:
+            data = pairs[0][1].recv(1 << 20)
+            if not data: break
+            received += len(data)
+        self.assertLessEqual(received, remote.CONTROL_BUFFER_BYTES + len(chunk), "the stalled helper's connection ends")
 
     def test_claude_transcript_reads_only_this_folders_saved_conversation_where_the_servers_claude_keeps_it_in_bounded_pages(self):
         worker, home = self.worker, Path(self.temp.name) / "home"
@@ -286,6 +390,66 @@ class RemoteFilesTest(unittest.TestCase):
                 child.wait.assert_called_once_with(timeout=3)
         finally:
             processes.clear()
+
+    def test_agy_transcript_reads_the_conversations_tail_from_agys_own_data_folder_on_the_server(self):
+        session = "670f1895-da18-4940-b596-4e80e0c3c387"
+        logs = Path(self.temp.name, "home", ".gemini", "antigravity-cli", "brain", session, ".system_generated", "logs")
+        logs.mkdir(parents=True)
+        lines = b'{"type":"USER_INPUT","created_at":"2026-12-09T01:32:30Z","content":"hello"}\n'
+        (logs / "transcript.jsonl").write_bytes(b"x" * remote.AGY_TRANSCRIPT_TAIL + lines)
+        self.worker.agent_env = {"HOME": str(Path(self.temp.name, "home"))}
+        value = self.worker.agy_transcript(session)
+        self.assertEqual((value["tail"], base64.b64decode(value["data"])[-len(lines):]), (True, lines))
+        self.assertEqual(len(base64.b64decode(value["data"])), remote.AGY_TRANSCRIPT_TAIL)
+        self.assertIsNone(self.worker.agy_transcript("3fae06d2-2995-4784-a0a0-2ea80260aa02"))
+        with self.assertRaises(ValueError): self.worker.agy_transcript("../" + session)
+
+    def test_the_owners_stop_for_a_role_names_a_run_and_a_folder_inside_the_project(self):
+        self.worker.root = os.path.realpath(self.temp.name)
+        run = "670f1895-da18-4940-b596-4e80e0c3c387"
+        for run_id, cwd in [("not-a-run", self.worker.root), (run, os.path.dirname(self.worker.root)), (run, "relative")]:
+            with self.assertRaises(ValueError): self.worker.dispatch_stop(run_id, cwd)
+        self.worker.dispatch_server = None
+        self.assertEqual(self.worker.dispatch_stop(run, self.worker.root), {"status": "rejected", "reason": "worker_unavailable"})
+
+    def test_closing_a_role_process_ends_its_whole_tree_on_the_server(self):
+        child = mock.Mock(pid=1234)
+        child.poll.return_value = None
+        processes = self.worker.native_processes["claude"]
+        processes["role"] = child
+        # The role's CLI, a command in its session, one that moved to a session of its own, one whose parent exited, and another.
+        table = [(1234, 1, 1234), (2000, 1234, 1234), (3000, 2000, 3000), (3001, 3000, 3000), (4000, 1, 1234), (5000, 1, 5000)]
+        try:
+            with mock.patch.object(remote.os, "name", "posix"), mock.patch.object(remote.signal, "SIGKILL", 9, create=True), \
+                    mock.patch.object(remote, "process_table", return_value=table), \
+                    mock.patch.object(remote.os, "killpg", create=True) as group, mock.patch.object(remote.os, "kill") as kill:
+                self.worker.codex_close("role", "claude")
+                group.assert_called_once_with(1234, 9)
+                self.assertEqual(sorted(call.args[0] for call in kill.call_args_list), [2000, 3000, 3001, 4000])
+        finally:
+            processes.clear()
+
+    def test_a_channel_that_went_away_hangs_up_each_tree_before_killing_what_is_left(self):
+        # The role helper records its run ended by the lost connection on SIGHUP (integration/dispatch.cjs onHangup).
+        child = mock.Mock(pid=1234)
+        child.poll.return_value = None
+        processes = self.worker.native_processes["claude"]
+        processes["lead"] = child
+        table = [(1234, 1, 1234), (2000, 1234, 1234), (3000, 2000, 3000)]
+        sent = []
+        try:
+            with mock.patch.object(remote.os, "name", "posix"), mock.patch.object(remote.signal, "SIGKILL", 9, create=True), \
+                    mock.patch.object(remote.signal, "SIGHUP", 1, create=True), mock.patch.object(remote, "process_table", return_value=table), \
+                    mock.patch.object(remote, "living", side_effect=[{2000}, set()]), \
+                    mock.patch.object(remote.os, "killpg", create=True, side_effect=lambda pid, sig: sent.append(("group", pid, sig))), \
+                    mock.patch.object(remote.os, "kill", side_effect=lambda pid, sig: sent.append((pid, sig))):
+                self.worker.stop()
+        finally:
+            processes.clear()
+        hangups = [entry for entry in sent if entry[-1] == 1]
+        self.assertEqual(sorted(pid for pid, _ in hangups), [1234, 2000, 3000])
+        self.assertLess(max(sent.index(entry) for entry in hangups), sent.index(("group", 1234, 9)), "the tree is hung up before it is killed")
+        self.assertEqual(remote.CHANNEL_HANGUP_SECONDS, 5)
 
     def test_codex_process_uses_app_server_and_channel_scoped_bounded_bytes(self):
         events, commands = [], []

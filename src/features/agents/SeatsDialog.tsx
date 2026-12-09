@@ -191,7 +191,7 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
 
   const info = refreshed ?? given;
   const localRows = remote ? info.catalog.filter(row => row.family !== remoteCatalogAgent) : info.catalog;
-  const catalog = withInstalled(localRows, info.installed, family => t('{agent} 未安装', { agent: agentShortLabel(family) })).map(row => {
+  const catalog = withInstalled(localRows, info.installed, family => info.remoteRefusals?.[family] ?? t('{agent} 未安装', { agent: agentShortLabel(family) })).map(row => {
     const manifest = adapterOfModel(row.model).manifest, error = info.catalogErrors?.[row.family];
     return manifest.models.catalogBackground && info.installed[row.family] && error
       ? { ...row, available: false, reason: catalogError(error, manifest.label) } : row;
@@ -229,7 +229,8 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
     }
   };
   useListAge(info.catalogAt);
-  return { info, catalog, roles, label, notice, setNotice, refreshing, refresh, moved, alive, loadInfo, remote, remoteError };
+  return { info, catalog, roles, label, notice, setNotice, refreshing, refresh, moved, alive, loadInfo, remote, remoteError,
+    remoteRefusals: remote ? info.remoteRefusals ?? {} : {} };
 }
 
 type ScopeDraft = { config: RoutingConfig; base: string | null };
@@ -1077,15 +1078,18 @@ function FastTiers({ slot, tiers, value, label, note, disabled, choose }: {
 function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
   selected?: string; pick: (model: string) => void; lead: boolean;
 }) {
-  const { catalog, remote, remoteError } = state.source, { modelFolds, setModelFolds } = state.popup;
+  const { catalog, remote, remoteError, remoteRefusals } = state.source, { modelFolds, setModelFolds } = state.popup;
   const offered = (family: AgentProvider) => { const manifest = adapterOf(family)?.manifest; return !lead || !!manifest && canLead(manifest); };
-  const groups = paletteGroups(catalog).filter(({ family, lines }) => lines.length > 0 && offered(family));
+  // A CLI the server cannot run (its check said why) offers no models there: its group says why instead.
+  const groups = paletteGroups(catalog).filter(({ family, lines }) => lines.length > 0 && offered(family) && !remoteRefusals[family]);
   // The server's own catalog that could not be read keeps its group, which says why (not signed in there, not installed).
-  const family = remoteCatalogAgent, unread = remote && remoteError && family && offered(family) && !groups.some(group => group.family === family)
-    ? <div key={family} className="seats-picker-family" role="group" aria-label={agentShortLabel(family)} data-picker-unread={family}>
-      <span aria-hidden="true">{roleBrandIcons[family] && <ProviderMark family={family} />}{agentShortLabel(family)}</span>
-      <p className="seats-none" role="status">{remoteError}</p>
-    </div> : null;
+  const reasons: [AgentProvider, string][] = [...(remote && remoteError && remoteCatalogAgent && !groups.some(group => group.family === remoteCatalogAgent)
+    ? [[remoteCatalogAgent, remoteError] as [AgentProvider, string]] : []),
+    ...(Object.entries(remoteRefusals) as [AgentProvider, string][])].filter(([family]) => offered(family));
+  const unread = reasons.map(([family, reason]) => <div key={family} className="seats-picker-family" role="group" aria-label={agentShortLabel(family)} data-picker-unread={family}>
+    <span aria-hidden="true">{roleBrandIcons[family] && <ProviderMark family={family} />}{agentShortLabel(family)}</span>
+    <p className="seats-none" role="status">{reason}</p>
+  </div>);
   return [...groups.map(({ family, shortLabel, lines }) => {
     const current = lines.flatMap(line => [...line.shown, ...line.older.filter(row => row.model === selected)]);
     const older = lines.flatMap(line => line.older.filter(row => row.model !== selected));
@@ -1101,7 +1105,7 @@ function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
         {open && modelMenuItems(older, selected, pick)}
       </>}
     </div>;
-  }), unread];
+  }), ...unread];
 }
 
 function DialogMenu({ state }: DialogPart) {

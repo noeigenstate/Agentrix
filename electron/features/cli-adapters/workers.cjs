@@ -96,20 +96,23 @@ function realTarget(file) {
   return path.join(fs.realpathSync.native(parent), ...suffix);
 }
 
-function pathRefusal(root, file, edit, allow) {
+// `target(file)`: where an edited file really leads; `paths`: the path rules of the machine it is on.
+function pathRefusal(root, file, edit, allow, target = name => realTarget(path.isAbsolute(name) ? name : root + path.sep + name), paths = path) {
   if (typeof file !== 'string' || !file.trim() || file.includes('\0')) return 'invalid_path';
   if (!edit) return null;
   if (file.startsWith('~') || /^[A-Za-z]:[^\\/]/.test(file)) return 'outside_worktree';
   let relative;
-  try { relative = path.relative(root, realTarget(path.isAbsolute(file) ? file : root + path.sep + file)); }
+  try { relative = paths.relative(root, target(file)); }
   catch { return 'invalid_path'; }
-  if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) return 'outside_worktree';
+  if (paths.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + paths.sep)) return 'outside_worktree';
   const normalized = relative.replaceAll('\\', '/');
   return normalized && matches(allow, normalized) ? null : 'outside_scope';
 }
 
 // Roles always may run commands. `commands: false` is only for a service call such as memory upkeep, which runs no command.
-function workerRefusal({ cwd, readOnly, allow = [], commands }, { operation, command, paths = [] }) {
+// `real`: a role whose files are on an SSH server, where each absolute path was resolved (claude-sdk/policy.cjs, `serverFile`); it
+// answers the real target of one, or nothing when it could not be resolved.
+function workerRefusal({ cwd, readOnly, allow = [], commands, real }, { operation, command, paths = [] }) {
   if (commands === false && operation === 'command') return 'commands_disabled';
   if (typeof command === 'string' && gitMutationInCommand(command)) return 'git_forbidden';
   if (operation === 'command' && (typeof command !== 'string' || !command.trim())) return 'invalid_command';
@@ -118,15 +121,25 @@ function workerRefusal({ cwd, readOnly, allow = [], commands }, { operation, com
   if (!paths.length) return edit ? 'invalid_path' : null;
   let root;
   if (edit) {
-    try { root = realTarget(path.resolve(cwd)); }
+    try { root = real ? real(cwd) : realTarget(path.resolve(cwd)); }
     catch { return 'invalid_path'; }
+    if (!root) return 'invalid_path';
   }
+  const target = real && (file => {
+    const value = real(serverFile(cwd, file));
+    if (!value) throw new Error('Invalid path');
+    return value;
+  });
   for (const file of paths) {
-    const reason = pathRefusal(root, file, edit, allow);
+    const reason = real ? pathRefusal(root, file, edit, allow, target, serverRules(cwd)) : pathRefusal(root, file, edit, allow);
     if (reason) return reason;
   }
   return null;
 }
+
+// A server's paths follow its own rules, which its folder's form tells; a file names an absolute path there.
+const serverRules = folder => path.win32.isAbsolute(folder) && !folder.startsWith('/') ? path.win32 : path.posix;
+const serverFile = (folder, file) => serverRules(folder).isAbsolute(file) ? file : serverRules(folder).join(folder, file);
 
 const isReadOnly = options => options.readOnly || ['plan', READ_ONLY_MODE].includes(options.permission);
 
@@ -153,7 +166,7 @@ function workerToolEnvironment(env, platform = process.platform) {
 const claudePermission = readOnly => readOnly ? READ_ONLY_MODE : 'acceptEdits';
 const claudePolicy = (readOnly, platform, configFile, server) => ({
   args: workerToolArgs(readOnly, platform, configFile, server?.toolNames), mode: claudePermission(readOnly),
-  refusal: ({ cwd, allow }, intent) => workerRefusal({ cwd, allow, readOnly }, intent),
+  refusal: ({ cwd, allow, real }, intent) => workerRefusal({ cwd, allow, readOnly, real }, intent),
   ...(server && { mcpConfig: roleResultConfig(server) }) });
 
 function claudeCommand(options) {
@@ -320,6 +333,8 @@ const claudeWorker = Object.freeze({
   nativeUsage: claudeUsage, multilineOutput: true, pinEffort: true, cliEnvironment: workerToolEnvironment,
   confirmMemoryWithFirstModel: true,
   brokerMethod: 'claude-sdk.run', leadMode: () => 'native', routingVerdict: claudeRoutingVerdict,
+  // In an SSH project too: the helper there asks main over the project's channel, and main runs the server's Claude Code.
+  sshBroker: true,
   acceptsRateRecord: (meter, record) => (!record.isSidechain || meter.sidechain) && !!(record.uuid || record.message || meter.pending.size),
   applyRateRecord: (meter, record) => meter.claude(record),
   parseSettings: claudeSettings,
@@ -392,4 +407,4 @@ function sameWorkerModel(left, right) {
 module.exports = { workerOf, readOnlyNotice, workerIds, brokerMethods, claudeSettings, codexSettings, agentOfModel, manifestOfModel,
   workerManifest, workerLocalModel, workerModelKey, ROLE_MCP_TOOLS,
   defaultWorkerRules: codexWorker.rules, isReadOnly, word, count,
-  READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED, workerToolArgs, workerToolEnvironment, forbiddenGit, workerRefusal };
+  READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED, workerToolArgs, workerToolEnvironment, forbiddenGit, workerRefusal, serverFile };

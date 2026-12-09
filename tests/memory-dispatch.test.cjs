@@ -808,15 +808,15 @@ test('after Git initialization the desktop and a dispatched role continue using 
   } finally { await mainMemory.flush(); }
 });
 
-test('a Claude role in an SSH project is refused with one sentence before any model or memory work', async t => {
+test('a Claude role in an SSH project runs through the desktop’s control and opens no memory store on the server', async t => {
   const f = fixture(t);
   f.env.AGENTRIX_REMOTE_ROLE_TOOLS = '1';
-  const delivery = await dispatchFixture(f, [], () => assert.fail('An SSH Claude role was started'),
+  let started = false;
+  const delivery = await dispatchFixture(f, [], () => { started = true; return 0; },
     { openMemory: () => assert.fail('An SSH dispatch opened SQLite') });
-  assert.equal(delivery.exitCode, 1);
-  assert.equal(delivery.modelPrompt, undefined);
-  assert.match(delivery.events.find(event => event.type === 'dispatch.start-failed').message,
-    /^This role cannot run in an SSH project: its model runs only through Agentrix on this computer\.$/);
+  assert.equal(started, true);
+  assert.equal(delivery.exitCode, 0, JSON.stringify(delivery.events.filter(event => event.type !== 'dispatch.running')));
+  assert.equal(delivery.events.some(event => event.type === 'dispatch.start-failed'), false);
 });
 
 test('diff counts compare preexisting dirty bytes and retain unknown line counts for binary files', t => {

@@ -15,6 +15,7 @@ function sessionMode(bootstrapFile) {
   catch (error) { return error.code === 'ENOENT' ? 'native' : 'conductor'; }
 }
 
-const ownAgentsOff = spec => spec.owner === 'dispatch' || sessionMode(spec.bootstrapFile) === 'conductor';
+// An SSH lead has no sidecar here: its `sessionMode` reads the mode its pane's channel last applied.
+const ownAgentsOff = spec => spec.owner === 'dispatch' || (typeof spec.sessionMode === 'function' ? spec.sessionMode() : sessionMode(spec.bootstrapFile)) === 'conductor';
 
 module.exports = { OWN_AGENTS_OFF, sessionMode, ownAgentsOff };

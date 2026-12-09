@@ -538,6 +538,22 @@ test('Antigravity permissions use the two shared values and the next start or re
   } finally { view.done(); }
 });
 
+test('Claude Code 权限: three values with 风险操作时询问 the default, each with its hint, when it applies, and an unknown value read as the default', () => {
+  const changes = [], view = page(fake(), wordsStub, { onClaudePermissions: value => changes.push(value) });
+  try {
+    const { props } = view.select('Claude Code 权限');
+    assert.equal(props.value, 'risky');
+    assert.deepEqual(props.options.map(option => [option.value, option.label]), [['full', '全部放开'], ['risky', '风险操作时询问（默认）'], ['ask', '先询问']]);
+    assert.match(String(props.options[0].description), /直接运行任何命令、修改任何文件.*请用在你信任的项目上/);
+    assert.match(view.html(), /立即作用于你自己的 Claude Code 会话，本地和 SSH 都一样；正在运行的会话改为「先询问」时，从下一条消息起生效；派发的工作者不受影响/);
+    props.onChange('full');
+    props.onChange('bypass');
+    assert.deepEqual(changes, ['full', 'risky']);
+  } finally { view.done(); }
+  const chosen = page(fake(), wordsStub, { claudePermissions: 'ask' });
+  try { assert.equal(chosen.select('Claude Code 权限').props.value, 'ask'); } finally { chosen.done(); }
+});
+
 test('Claude Code background tasks: a switch that is off unless the setting says true, and a click is handed on as a boolean', async () => {
   const chosen = [], onClaudeBackgroundTasks = value => chosen.push(value);
   const box = view => view.tree().find(node => node.type === 'input' && node.props['aria-label'] === '允许 Claude Code 后台任务');

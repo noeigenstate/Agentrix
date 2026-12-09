@@ -429,6 +429,8 @@ class AgentCalls {
         declaredSpelling: event.seat, ...declaredSeat(event.seat, this.roles),
         expected: event.seat ? seatExpectation(event.expected) : null,
         helperPid: event.helperPid, starting: true, unconfirmed: true, resumed: event.resumed === true, source: event.source, roomOwner: event.roomOwner === true,
+        // An SSH run's scope as its lead declared it: what main runs its model with when its helper asks (dispatch-registration.cjs).
+        readOnly: typeof event.readOnly === 'boolean' ? event.readOnly : null, allowDigest: event.allowDigest ?? null,
         startedAt: time(event.at), done: false, rate: null, meter: new TokenRates(event.agent) };
       this.calls.set(event.id, next); this.feeds.track(next);
       next.startNotice = setTimeout(() => {
@@ -478,7 +480,7 @@ class AgentCalls {
     call.rate = event.outputTokens === null || event.activeMs === null ? null
       : call.meter.totals(call.model, event.outputTokens, event.activeMs, event.endedAt);
     const refusal = event.reason === 'permission' ? (event.refusal ?? event.refused?.[0]?.reason) : undefined;
-    const stoppedBy = event.reason === 'killed' && ['lead', 'owner'].includes(event.stoppedBy) ? event.stoppedBy : undefined;
+    const stoppedBy = event.reason === 'killed' && ['lead', 'owner', 'connection'].includes(event.stoppedBy) ? event.stoppedBy : undefined;
     call.failure = event.reason === 'exit' && event.exitCode === 0 ? null
       : { reason: event.reason === 'exit' ? 'error' : event.reason, exitCode: event.exitCode,
         ...(refusal ? { refusal } : {}), ...(event.detail ? { detail: event.detail } : {}),

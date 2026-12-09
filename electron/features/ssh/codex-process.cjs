@@ -8,6 +8,8 @@ function createRemoteProcess(connection, { protocol, timeoutMessage, openOptions
   child.on('error', () => {});
   child.remote = true; child.exitCode = null; child.signalCode = null; child.killed = false;
   child.remoteScope = connection.link?.key || null;
+  // The channel the process runs on, for the reads that belong to its conversation there.
+  child.channel = connection;
   child.dispose = () => connection.close();
   child.stdout = new PassThrough(); child.stderr = new PassThrough();
   let ended = false;
@@ -53,10 +55,12 @@ function createRemoteAgyProcess(connection, options) {
 const CLAUDE_SWITCH = /^CLAUDE_(?:CODE|AGENT_SDK)_[A-Z0-9_]{1,100}$/;
 const CLAUDE_CREDENTIAL = /^CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCESS_TOKEN|USE_)/;
 // The Agent SDK's spawn seam over the channel: the worker starts the server's checked Claude Code in the project folder with
-// these arguments. The SDK's command and folder name this computer's view of it and are not sent.
-function createRemoteClaudeProcess(connection, { args, env }) {
+// these arguments. The SDK's command and folder name this computer's view of it and are not sent; a role names its own folder on
+// the server (`folder`), which the worker holds inside the project, and the expressions of the variables its process runs without
+// (`hidden`, agent-projection ROLE_HIDDEN).
+function createRemoteClaudeProcess(connection, { args, env, hidden }, folder) {
   const switches = Object.fromEntries(Object.entries(env).filter(([name, value]) => CLAUDE_SWITCH.test(name)
     && !CLAUDE_CREDENTIAL.test(name) && typeof value === 'string'));
-  return createRemoteProcess(connection, { protocol: 'claude', timeoutMessage: '远端启动 Claude Code 超时，请重试。', openOptions: { args, env: switches } });
+  return createRemoteProcess(connection, { protocol: 'claude', timeoutMessage: '远端启动 Claude Code 超时，请重试。', openOptions: { args, env: switches, ...(folder && { cwd: folder, hidden }) } });
 }
 module.exports = { createRemoteCodexProcess, createRemoteAgyProcess, createRemoteClaudeProcess };

@@ -8,7 +8,8 @@ const RECEIPT_REASONS = ['worker_ended_without_resume', 'worker_ended_before_rea
 const NO_FACTS = { read: async () => [] };
 
 // `facts.recordControl` returns true once the project record or its durable queue accepts the fact.
-function createInterventions({ resolve, pushControl, sendDirect, noteInput = () => {}, onControl = () => {}, facts = NO_FACTS, now = Date.now }) {
+// `stopRemote(target)` stops a role of an SSH project on its server and resolves to its receipt status.
+function createInterventions({ resolve, pushControl, sendDirect, stopRemote, noteInput = () => {}, onControl = () => {}, facts = NO_FACTS, now = Date.now }) {
   const pending = new Map();
   const recorder = (target, receipt) => async fact => {
     const audit = fact.type === 'withdrawn' ? fact : { ...fact, origin: 'owner',
@@ -20,7 +21,7 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
     if (typeof terminalId !== 'string' || !terminalId || typeof callId !== 'string' || !/^(?:dispatch:|agent:)[\w-]{1,160}$/.test(callId)) return Promise.reject(new Error('无效的子代理。'));
     if (!stopping && !validText(text)) return Promise.reject(new Error('插话须为 1 至 4000 个字符。'));
     const previous = pending.get(terminalId) || Promise.resolve();
-    const ready = target => target?.confirmed || (stopping && target?.route === 'dispatch' && target.local === true);
+    const ready = target => target?.confirmed || (stopping && target?.route === 'dispatch' && typeof target.local === 'boolean');
     const task = previous.catch(() => {}).then(async () => {
       // The resolver owns provenance and the original planner binding; never accept routing or filesystem paths
       // from the renderer. Repeat that check while admitting the durable inbox record.
@@ -44,6 +45,15 @@ function createInterventions({ resolve, pushControl, sendDirect, noteInput = () 
         if (team) await team.recordControl(callId, target.title, control, deliver, record);
         else await recordControl(callId, controlOf(control), deliver, record);
         if (!room) { try { onControl(target, receipt, stopping); } catch {} }
+        return receipt;
+      }
+      // An SSH project's role has its inbox on the server: the server's helper queues the stop there, as the lead's stop_role does.
+      if (stopping && target.local === false && stopRemote && runId(target.runId) && callId === `dispatch:${target.runId}` && typeof target.cwd === 'string') {
+        await notify();
+        const result = await stopRemote(target).catch(() => ({ status: 'unknown' }));
+        receipt.status = RECEIPT_STATUSES.includes(result?.status) ? result.status : 'unknown';
+        if (receipt.status === 'rejected' && typeof result.reason === 'string') receipt.reason = result.reason.slice(0, 300);
+        try { onControl(target, receipt, stopping); } catch {}
         return receipt;
       }
       if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}` || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error('此工作者的插话通道不可用。');

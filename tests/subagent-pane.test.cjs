@@ -124,7 +124,7 @@ test('the Agent sidebar answers a row’s request for its own project’s termin
     './subagent-splits.ts': store, './member-window.ts': windows, './team-directory.ts': directory, './i18n': load('shared/i18n.ts'),
     './AgentCalls': { CallsCard: none }, './MainModel': { MainModelGroup: none },
     './team-mode.ts': { followTeamMode: () => () => {}, subscribeTeamMode: () => () => {}, teamMode: () => false },
-    './active-terminal': { useActiveTerminal: () => null }, './terminal-visibility.ts': { terminalInUse: terminals => terminals[0] },
+    './active-terminal': { useActiveTerminal: () => null }, './terminal-visibility.ts': { leadInUse: terminals => terminals[0] },
   });
   try {
     const project = { id: 'p-side', terminals: [{ id: 't-side' }] }, props = { project, children: agent => agent.panel };

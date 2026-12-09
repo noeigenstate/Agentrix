@@ -294,7 +294,8 @@ const host = {
   get safeStorage() { return require('electron').safeStorage; },
   createRemoteCodexProcess: remote => require('./features/ssh/codex-process.cjs').createRemoteCodexProcess(remote),
   createRemoteAgyProcess: (remote, options) => require('./features/ssh/codex-process.cjs').createRemoteAgyProcess(remote, options),
-  createRemoteClaudeProcess: (remote, options) => require('./features/ssh/codex-process.cjs').createRemoteClaudeProcess(remote, options),
+  createRemoteClaudeProcess: (remote, options, folder) => require('./features/ssh/codex-process.cjs').createRemoteClaudeProcess(remote, options, folder),
+  createControlTunnels: options => require('./features/ssh/control-tunnel.cjs').createControlTunnels(options),
   roleResultServer: (runId, folder) => require(path.join(integrationDir, 'role-artifacts.cjs')).roleResultServer(path.join(integrationDir, 'dispatch.cjs'), runId, folder),
 };
 host.readLeadRoles = async (...args) => {
@@ -314,7 +315,7 @@ host.ciWatch = createCiWatch({ report,
   syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd),
   wakeLead: (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice) });
 const { initializeNativeSessions, registerUnavailableNative, tellMode, tellRemoteRouting } = host;
-const { onEvent, dispatchedOnly, resolveIntervention } = host;
+const { onEvent, dispatchedOnly, resolveIntervention, stopRemoteRun } = host;
 const { firstLooksSettled, remoteFor, localShell, restoreTerminal, startTerminal, disposeTerminal } = host;
 const { clearDispatchAccount, disposeDispatchInbox } = host;
 const { readNativeSubscriptionLimits } = host;
@@ -387,7 +388,7 @@ const interventions = createInterventions({ resolve: resolveIntervention, facts:
     const project = store.findTerminal(target.terminalId)?.project;
     if (project) memory.recordControl(project, target, receipt, stopping);
   },
-  pushControl: (runId, control) => dispatchControl?.pushControl(runId, control),
+  pushControl: (runId, control) => dispatchControl?.pushControl(runId, control), stopRemote: stopRemoteRun,
   sendDirect: async () => { throw new Error('该子代理没有直达控制通道。'); } });
 host.memberPresence = (info, projectId, terminalId) => {
   const project = store?.projects.find(project => project.id === (projectId ?? store.findTerminal(terminalId)?.project?.id));
@@ -443,6 +444,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     routing = new RoutingStore({ dataDir: app.getPath('userData'), guideFile: path.join(app.isPackaged ? process.resourcesPath : path.join(root, 'resources'), 'routing', 'model-routing.md'),
       modelProbes, readRemoteModels: (id, agent) => nativeSessions.remoteModels(id, agent),
+      checkRemote: (id, agent) => nativeSessions.remoteCheck(id, agent),
       seatSession: id => {
         const session = sessions.get(id), spec = nativeSpecs.get(id);
         return session && session.status !== 'exited' && session.cliActive

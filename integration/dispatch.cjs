@@ -20,9 +20,11 @@ const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles, dir
 const { projectTeam, recordFindings, roleChanges, openDispatchRoom } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { DISPATCH_TASK_KINDS, taskKind, fastDowngraded } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
-const { createCodexRuntime, workerEnvironment } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
+const { createCodexRuntime } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
+const { roleEnvironment } = require(path.join(runtime, 'features/agent-projection/env.cjs'));
 const { fastFromTier } = require(path.join(runtime, 'features/codex-app-server/codex-rpc.cjs'));
 const { createAgyRuntime } = require(path.join(runtime, 'features/agy-acp/index.cjs'));
+const { startupMessage: agyStartupMessage } = require(path.join(runtime, 'features/agy-acp/messages.cjs'));
 const { connectDispatchControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
 const { createCodexLocator } = require(path.join(runtime, 'features/codex-runtime/locator.cjs'));
 const { createLocator } = require(path.join(runtime, 'features/claude-runtime/locator.cjs'));
@@ -55,7 +57,7 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   'shared/agentrix-shims.cjs', 'shared/stdio-rpc.cjs', 'shared/native-events.cjs', 'shared/privacy-scrub.cjs',
   'features/agy-acp/index.cjs', 'features/agy-acp/session.cjs', 'features/agy-acp/events.cjs', 'features/agy-acp/requests.cjs',
   'features/agy-acp/locator.cjs', 'features/agy-acp/models.cjs', 'features/agy-acp/history.cjs', 'features/agy-acp/turns.cjs', 'features/agy-acp/usage-reader.cjs',
-  'features/agy-acp/profile.cjs'];
+  'features/agy-acp/profile.cjs', 'features/agy-acp/messages.cjs'];
 const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
 const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
@@ -1543,8 +1545,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const notice = (code, detail) => signal('notice', { code, ...(detail !== undefined && { detail }) });
   const send = labMeter ?? eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !isSshDispatch(env));
   // Keep reporting authority in the helper: the worker runs without it, and without the host's keys and tokens.
-  let workerEnv = workerEnvironment(env);
-  for (const name of Object.keys(workerEnv)) if (/^AGENTRIX_(SEATS|SSH_HANDOFF_FILE|ROOM_OWNER_MESSAGE_ID)$/i.test(name)) delete workerEnv[name];
+  let workerEnv = roleEnvironment(env);
   let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, pollTimer, rateTimer, lastRate, sentRoute, endSent = false;
   let started = false, unconfirmed = false, killed = false, exited = false, spawnError = null, before = null, drain;
   let workerStartedAt;
@@ -1556,6 +1557,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let memory, taskId, memoryRun, memorySeat, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
   let recordRunFact = () => {}, stepTracker = null, checkObserver = null;
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
+  // On a server the worker hangs up a lead's tree when its channel went away (remote-worker.py hang_up): the run says so.
+  let hungUp = null;
   const recordTreeStopFailure = error => { treeStopError ||= error; spawnError ||= error; };
   const stopFailureFor = reason => reason === 'killed' && treeStopError ? diagnosticLine(treeStopError.message) || 'Unknown error' : null;
   function trackWorker(process) {
@@ -1938,7 +1941,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     inboxRead = task.catch(() => {});
     return task;
   };
-  const onInterrupt = () => stop('SIGINT'), onTerminate = () => stop('SIGTERM'), onHangup = () => stop('SIGHUP');
+  const onInterrupt = () => stop('SIGINT'), onTerminate = () => stop('SIGTERM');
+  const onHangup = () => {
+    if (isSshDispatch(env)) { hungUp ??= 'SSH 连接已断开，角色已在远端结束。'; stoppedBy ??= 'connection'; }
+    stop('SIGHUP');
+  };
   try {
     options = argumentsOf(argv, env, env[PINNED_SEATS]);
     worker = workerOf(options.agent);
@@ -1950,7 +1957,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (usesAppServer || needsBroker || sshRuntime) options.readOnly = roleReadOnly();
     output = workerOutput();
     rollout = new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), output);
-    if (needsBroker && isSshDispatch(env)) throw new Error('This role cannot run in an SSH project: its model runs only through Agentrix on this computer.');
+    if (needsBroker && isSshDispatch(env) && !worker.sshBroker) throw new Error('This role cannot run in an SSH project: its model runs only through Agentrix on this computer.');
     if (!['dispatch', 'intercepted'].includes(source)) throw new Error('Unknown dispatch source');
     process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); process.on('SIGHUP', onHangup);
     team = projectTeam(options.cwd, true);
@@ -2004,7 +2011,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     send({ type: 'dispatch-declared', id, helperPid: process.pid, agent: options.agent, role: options.role, title: options.title,
       seat: options.seat ?? null, cwd: options.cwd, worktree: options.cwd, requested: declared(), source, parentId: null, resumed: !!options.resume,
       ...(options.expectedSeat && { expected: options.expectedSeat }),
-      kind: taskKind(options), at: Date.now() });
+      kind: taskKind(options), at: Date.now(),
+      // Over SSH main runs a broker role's model with the scope declared here: its request is checked against it.
+      ...(isSshDispatch(env) && { readOnly: roleReadOnly(), allowDigest: createHash('sha256').update(JSON.stringify(options.allow)).digest('hex') }) });
     workerEnv = withShims(workerEnv, { depth: 1 + (Number(env.AGENTRIX_DISPATCH_DEPTH) || 0), runId: id,
       proof: createHmac('sha256', send.bootstrap?.sessionKey || randomBytes(32)).update(`agentrix-run:${id}`).digest('hex') });
     if (team) {
@@ -2101,7 +2110,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     };
     if (labMeter) options.lab = true;
     let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env });
-    log = fs.createWriteStream(options.out + '.log');
+    // The answer and its log are the owner's only, as every other file of the role's folder is.
+    log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
     detached?.admitted(Boolean(taskId));
     async function openControl() {
@@ -2112,13 +2122,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         send.refreshEndpoint?.();
         if (!send.conversation && fs.statSync(env.AGENTRIX_BOOTSTRAP).size > BOOTSTRAP_LIMIT) { controlFailure = 'bootstrap/size_limit'; return; }
         bootstrap = send.bootstrap || JSON.parse(fs.readFileSync(env.AGENTRIX_BOOTSTRAP, 'utf8').replace(/^\uFEFF/, ''));
-        if (!bootstrap?.controlAddress) { controlFailure = 'bootstrap/missing_address'; return; }
+        // Over SSH the worker's control socket serves only a role whose model runs through main; any other role has none, as before.
+        if (!bootstrap?.controlAddress || isSshDispatch(env) && !needsBroker) { controlFailure = 'bootstrap/missing_address'; return; }
         if (!bootstrap.controlCapability) { controlFailure = 'bootstrap/missing_capability'; return; }
         if (!bootstrap.sessionKey) { controlFailure = 'bootstrap/missing_session_key'; return; }
         const client = await connectDispatchControl({ address: bootstrap.controlAddress, runId: id,
         projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey, capability: bootstrap.controlCapability,
         cwd: options.cwd, agent: options.agent, allow: options.allow,
         readOnly: options.readOnly,
+        // Over SSH registration crosses the network both ways and waits for the run's declaration to arrive first.
+        ...(isSshDispatch(env) && { timeout: 10000 }),
         onControl: async messageId => { await readInbox(); return controlReceipts.get(messageId) || inbox?.receipt(messageId) || 'queued'; },
         onEvent: event => acceptNative(event) });
         if (ending) client.close(); else { controlClient = client; controlFailure = null; }
@@ -2307,7 +2320,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       try {
         roleResult = await artifacts?.settleRoleResult({ folder: roleFolder, runId: id, answer,
           legacyDecision: send.conversation ? undefined : hasDecisionHeading, warnings: [...roleWarnings] });
-        if (roleResult?.source === 'finish-role') fs.writeFileSync(options.out, roleResult.answer);
+        if (roleResult?.source === 'finish-role') fs.writeFileSync(options.out, roleResult.answer, { mode: 0o600 });
       } catch (error) {
         notice('role_result_unavailable', oneLine(error.code || 'write_error'));
       }
@@ -2323,8 +2336,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
         hasResult, approvalBlocked, handedBack: artifacts ? roleResult?.source === 'finish-role' : undefined,
       });
-      const detail = reason === 'no-result' ? lastWords(finalAnswer) : reason === 'error' && result.outcome === 'unknown'
-        ? 'The provider ended the turn without confirming its outcome.' : undefined;
+      const detail = hungUp ?? (reason === 'no-result' ? lastWords(finalAnswer) : reason === 'error' && result.outcome === 'unknown'
+        ? 'The provider ended the turn without confirming its outcome.' : undefined);
       const legacyDecision = !send.conversation && !roleResult && hasDecisionHeading(finalAnswer);
       const needsDecision = roleResult ? artifacts.roleNeedsDecision(roleResult) : legacyDecision || null;
       let codeState = null;
@@ -2459,13 +2472,17 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
               workerStartedAt ??= Date.now();
               return trackWorker(launch(command.file, command.args, spawnOptions));
             },
-          // Remote roles keep their one private profile on the remote host: the helper knows the pane, not the project.
-          }).create({ ...spec, decidePermission: () => null, geminiDir: path.join(dataDir, 'agy', 'role'),
+          // A role on the server runs on the server's agy sign-in, in agy's own data folder, as the server's lead does.
+          }).create({ ...spec, decidePermission: () => null, serverDataFolder: true,
             ...notes.startup('Follow the role brief and use the Agentrix role tools to report your result.').config,
             ...(roleServer && roleTools.config(roleServer)) }, acceptNative);
           nativeBilling = 'subscription';
+          // A start that fails says the sentence the server's lead would, for the owner and the lead to act on.
           try { await activeRuntime[effective.resume ? 'resume' : 'start'](); }
-          catch (error) { await activeRuntime.close(); activeRuntime = null; throw error; }
+          catch (error) {
+            await activeRuntime.close(); activeRuntime = null;
+            throw Object.assign(new Error(agyStartupMessage(error, { kind: 'ssh', providerSessionId: effective.resume || null })), { code: error.code });
+          }
           child = { pid: activeRuntime.pid, exitCode: null };
           const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8') });
           if (receipt.status === 'rejected') throw new Error('native_input_rejected');
@@ -2532,7 +2549,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         }
         if (usesAppServer) { await rollout.pending; await rollout.read(); }
         confirm(true);
-        if (typeof output.result === 'string') fs.writeFileSync(options.out, output.result);
+        if (typeof output.result === 'string') fs.writeFileSync(options.out, output.result, { mode: 0o600 });
         const remoteResult = await activeRuntime.finished;
         if (remoteResult?.code) result = remoteResult;
         if (usesAppServer && started && stoppingRuntime !== activeRuntime) {
@@ -2612,7 +2629,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         result.code === 0 ? 1 : result.code, spawnError ? 'spawn' : 'unconfirmed');
       if (resumeSession && !segmentConfirmed) { spawnError ||= new Error('Resumed worker exited without a confirmed session'); result.code = result.code || 1; }
       if (resumeSession && spawnError) signal('resume', { state: 'failed', message: oneLine(spawnError.message) });
-      if (output.result !== null && output.result !== undefined) fs.writeFileSync(options.out, output.result);
+      if (output.result !== null && output.result !== undefined) fs.writeFileSync(options.out, output.result, { mode: 0o600 });
       // A confirmed successful CLI continuation has processed its stdin brief;
       // launch confirmation alone is only delivery, never consumption.
       if (result.code === 0 && segmentConfirmed && (output.completed || typeof output.result === 'string' && output.result.trim())) {
@@ -2650,7 +2667,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const stopFailure = stopFailureFor(reason);
       const endStoppedBy = reason === 'killed' && stoppedBy ? stoppedBy : undefined;
       const bookkeeping = await recordTeam({ answer: '', header: '' });
-      const detail = oneLine(error?.message).slice(0, 300);
+      const detail = hungUp ?? oneLine(error?.message).slice(0, 300);
       finishMemory({ answer: '', reason, detail, stoppedBy: endStoppedBy }, null, null, 1);
       const endedAt = Date.now();
       stepTracker?.flush(endedAt);

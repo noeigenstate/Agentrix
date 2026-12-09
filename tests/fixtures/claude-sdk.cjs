@@ -11,7 +11,7 @@ function channel() {
 function fakeSdk({ auto = true, source = 'ANTHROPIC_API_KEY', preflightSource = 'ANTHROPIC_API_KEY', sessionId = randomUUID(), closeError = false,
   init = true, interruptResult = true, uniqueSessions = false, tokenSource = 'none' } = {}) {
   let output = channel();
-  const calls = [], inputs = [], closes = [], interrupts = [];
+  const calls = [], inputs = [], closes = [], interrupts = [], modes = [];
   let count = 0;
   const sdk = { query(spec) {
     const current = output = channel(); let initialized = false;
@@ -34,6 +34,7 @@ function fakeSdk({ auto = true, source = 'ANTHROPIC_API_KEY', preflightSource = 
     })().catch(() => {});
     return { [Symbol.asyncIterator]: () => current[Symbol.asyncIterator](),
       async initializationResult() { return { account: { apiKeySource: preflightSource, tokenSource } }; },
+      async setPermissionMode(mode) { modes.push(mode); return { mode }; },
       close() { closes.push(spec); closeError ? current.fail(Object.assign(new Error('fake abort'), { name: 'AbortError' })) : current.end(); },
       async interrupt() {
         interrupts.push(spec);
@@ -41,6 +42,6 @@ function fakeSdk({ auto = true, source = 'ANTHROPIC_API_KEY', preflightSource = 
           total_cost_usd: count * 0.1, modelUsage: {}, ...(typeof interruptResult === 'object' ? interruptResult : {}) });
       } };
   } };
-  return { sdk, calls, inputs, closes, interrupts, emit: value => output.put(value), fail: error => output.fail(error), end: () => output.end(), sessionId };
+  return { sdk, calls, inputs, closes, interrupts, modes, emit: value => output.put(value), fail: error => output.fail(error), end: () => output.end(), sessionId };
 }
 module.exports = { fakeSdk, channel };
