@@ -209,7 +209,7 @@ async function fixture(t, { kind = 'local', conductor = true, initialSeat, resto
   let router;
   const routing = host.routing = new RoutingStore({ dataDir: root, guideFile: path.resolve(__dirname, '../resources/routing/model-routing.md'),
     getProjects: () => [project], getAgents: host.agents.getState, changed: presentation.refreshRoutingNotes, report: assert.fail });
-  const save = (seat, enabled = true, roles = {}) => {
+  const save = (seat, enabled = true, roles = { developer: { enabled: true } }) => {
     const current = routing.seatsInfo(project.id);
     const config = { conductor: enabled, roles: { ...roles, orchestrator: seat } };
     assert.deepEqual(routing.setRouting('project', project.id, config, current.routing.digest ?? null), { ok: true });

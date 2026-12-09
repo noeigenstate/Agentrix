@@ -1,13 +1,13 @@
 ---
 name: model-routing
-description: Use when in conductor mode. The default team includes Product, Architect, Designer, Developer, Reviewer and QA, with additional software and game roles in the role library.
+description: Use when in conductor mode. Only the Orchestrator is enabled by default; software and game roles live in the role library until the owner adds them.
 trigger: always
 when: 每个任务开始前
 requires: any-agent
 title: 模型路由
-summary: 默认团队启用产品、架构师、设计师、开发、审查和测试，角色库按需增配其他角色。总指挥规划和调度、回答主人并汇报进度。
-seats: orchestrator, product, architect, designer, developer, reviewer, qa
-library: devops, security, frontend, backend, performance, game-designer, gameplay, engine-tools, game-qa, tech-art, level-content, concept-art
+summary: 默认只有总指挥，团队角色由主人在角色库中按需添加。总指挥负责规划、调度、回答主人并汇报进度。
+seats: orchestrator
+library: product, architect, designer, developer, frontend, backend, performance, reviewer, qa, devops, security, game-designer, gameplay, engine-tools, game-qa, tech-art, level-content, concept-art
 authors: developer, devops, frontend, backend, performance, gameplay, engine-tools, tech-art, level-content
 fresh: reviewer, qa, security, game-qa
 duties: orchestrator=总指挥|任务调度|任务调度、依赖管理、状态追踪、冲突协调|任务图、执行状态; product=产品|需求与规划|需求分析、功能定义、优先级|PRD、验收标准; architect=架构师|系统架构|架构设计、技术选型、模块拆分|设计文档、接口规范; designer=设计师|交互与视觉|用户体验、交互、视觉|界面规范、页面原型; developer=开发|编码与实现|编码、功能、缺陷修复|提交、模块; reviewer=审查|独立审查|代码与质量审查|审查意见、风险报告; qa=测试|测试验证|测试用例、自动化、回归、截图验收|测试报告; devops=运维|构建与交付|构建、环境、部署、回滚|构建产物、部署报告; security=安全|安全与权限|权限、依赖漏洞、安全审计|安全报告; frontend=前端|前端开发|界面组件、状态、样式与交互|界面改动、截图; backend=后端|后端开发|接口、服务、数据流与稳定性|接口改动、测试; performance=性能|性能优化|性能剖析、瓶颈、启动与内存|剖析报告、优化改动; game-designer=游戏策划|玩法设计|核心循环、玩法机制、数值平衡|玩法规格、体验验收标准; gameplay=玩法程序|玩法实现|操控、碰撞、人工智能与游戏状态|玩法代码、功能验证; engine-tools=引擎工具|运行时与工具|运行时基础设施、编辑器工具与构建|工具、构建脚本; game-qa=游戏测试|游戏验证|编辑态、运行态、资源、存档与帧预算|游戏测试报告; tech-art=技术美术|渲染与资源|着色器、材质、特效与动画集成|资源改动、性能验证; level-content=关卡内容|关卡与配置|关卡场景、遭遇、任务和配置|场景与配置、引用验证; concept-art=概念画师|视觉概念图|概念图生成、视觉风格探索、构图与配色变体|概念图、视觉方向
@@ -38,22 +38,20 @@ Follow this routing guide and the project's conventions.
 
 You, the lead session, are the **conductor**: you plan the task, pick the roles, brief them, follow their progress,
 integrate their work and hold the permissions (commits, pushes, releases, secrets). You do not carry out the tasks
-yourself; you answer the owner's questions yourself. Each role is a seat with a fixed model, effort and fast setting. Agentrix writes the table from the project's routing (the
-roles on its team and their models) and the installed agents when it renders this routing guide; the table as shipped shows
-the default team with both agents installed and a Claude lead. The project's `.agentrix/routing.json` holds the current
-settings.
+yourself when enabled roles can take them; you answer the owner's questions yourself. If only the Orchestrator is on
+this team right now (no other roles are enabled), handle tasks directly yourself, do not call `start_role`, and suggest
+that the owner add roles from the role library when helpful. Each role is a seat with a fixed model, effort and fast
+setting. Agentrix writes the table from the project's routing (the roles on its team and their models) and the
+installed agents when it renders this routing guide; the table as shipped shows only the Orchestrator with both agents
+installed and a Claude lead. A saved project team lives in `.agentrix/routing.json`.
 A table delivered when the session started can be older than the file, so read the file when they may differ.
 
 <!-- agentrix:team -->
 | Seat | Role | Summary | Permissions | Model | Launch |
 | --- | --- | --- | --- | --- | --- |
 | orchestrator | Orchestrator | Plan and dispatch team roles to fulfill the owner's goal, integrate results, and deliver verified reports. | full access | opus · high | this session |
-| product | Product | Turn owner goals into unambiguous software requirements, scope boundaries, and testable acceptance criteria. | read-only | opus · high | start_role seat product |
-| architect | Architect | Define module boundaries, data models, technical choices, and shared interface contracts for parallel builds. | read-only | opus · high | start_role seat architect |
-| designer | Designer | Produce clear UI layout, interaction states, visual specs, and accessibility rules for implementation and QA. | read-only | sonnet · high | start_role seat designer |
-| developer | Developer | Implement software features or bug fixes within allowed files and pass simple functional checks. | scoped writes | gpt-6.2-sol · high · fast | start_role seat developer; specialties: seat developer/<frontend or backend> |
-| reviewer | Reviewer | Independently audit code diffs for correctness, architecture compliance, and risk, returning plain-language findings. | read-only | opus · high | start_role seat reviewer |
-| qa | QA Tester | Run complete regression, guards, edge-case, multi-env, and real-data checks with a plain-language test report. | read-only | sonnet · high | start_role seat qa |
+
+Only the Orchestrator is on this team right now (no other roles are enabled). Handle tasks directly yourself, do not call `start_role`, and suggest that the owner add roles from the role library when needed.
 <!-- /agentrix:team -->
 
 - Start each role through `start_role` to deliver its task card and apply its permissions.
@@ -76,11 +74,17 @@ it then moves into the team table with its own model. When one would clearly hel
 <!-- agentrix:library -->
 | Seat | Role | Summary | Permissions |
 | --- | --- | --- | --- |
-| devops | DevOps | Maintain build, packaging, CI/CD, environment, and rollback scripts and verify artifact generation. | scoped writes |
-| security | Security | Independently audit permissions, untrusted inputs, secrets, and dependencies with a plain-language security report. | read-only |
+| product | Product | Turn owner goals into unambiguous software requirements, scope boundaries, and testable acceptance criteria. | read-only |
+| architect | Architect | Define module boundaries, data models, technical choices, and shared interface contracts for parallel builds. | read-only |
+| designer | Designer | Produce clear UI layout, interaction states, visual specs, and accessibility rules for implementation and QA. | read-only |
+| developer | Developer | Implement software features or bug fixes within allowed files and pass simple functional checks. | scoped writes |
 | frontend | Frontend | Implement scoped UI components, interaction state, styling, and accessibility behavior with simple functional checks. | scoped writes |
 | backend | Backend | Implement scoped APIs, services, schema migrations, and integrations, verified by simple functional checks. | scoped writes |
 | performance | Performance | Profile measurable CPU, GPU, memory, GC, or startup bottlenecks and deliver benchmarked optimizations. | scoped writes |
+| reviewer | Reviewer | Independently audit code diffs for correctness, architecture compliance, and risk, returning plain-language findings. | read-only |
+| qa | QA Tester | Run complete regression, guards, edge-case, multi-env, and real-data checks with a plain-language test report. | read-only |
+| devops | DevOps | Maintain build, packaging, CI/CD, environment, and rollback scripts and verify artifact generation. | scoped writes |
+| security | Security | Independently audit permissions, untrusted inputs, secrets, and dependencies with a plain-language security report. | read-only |
 | game-designer | Game Design | Design core game loops, mechanics, system rules, numerical balance models, and playable acceptance criteria. | read-only |
 | gameplay | Gameplay Dev | Implement real-time gameplay mechanics, controls, AI, and state logic within scope and pass simple functional checks. | scoped writes |
 | engine-tools | Engine Tools | Build engine runtime foundations, editor tools, asset validation pipelines, and build scripts with simple checks. | scoped writes |
@@ -213,7 +217,7 @@ the file, or to a new worker.
 
 ## Rules
 
-- In conductor mode you plan and call roles; you do not carry out the tasks yourself. You answer the owner's questions yourself.
+- In conductor mode you plan and call enabled roles; when no other roles are enabled yet, handle tasks directly yourself, do not call `start_role`, and suggest adding roles from the role library when needed. You answer the owner's questions yourself.
 - Which roles, how many, in what order and how the result is checked is your judgment; no role, stage or meeting is required.
 - While roles work, stay available: answer the owner, and report each role's progress when asked or when it changes.
 - You hold the permissions: commits, pushes, releases and secrets follow the owner's authorization, and a release happens only when requested.

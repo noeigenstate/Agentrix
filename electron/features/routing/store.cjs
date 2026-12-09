@@ -6,9 +6,9 @@ const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
 const { adapters, adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
 const { adapterOfModel, agentOfModel, allowsUltracode, resolveSeatFast } = require('./seat-rules.mjs');
-const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
+const { cleanConfig, compactConfig, emptyConfig, expandV1Team, hasConfiguredV1Team, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
 const { roleIds } = require('./role-defaults.cjs');
-const { readRouting, writeRouting, routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
+const { canonicalJSON, readRouting, writeRouting, routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
 const { renderRoutingGuide, modelWords } = require('./guide-render.cjs');
 const { roleDefinitionText, roleCardKey, roleCardMarker } = require('../agents/role-definition.cjs');
 const { ModelCatalog, modelRow, trackModelRuntime } = require('./model-catalog.cjs');
@@ -21,6 +21,31 @@ const { pruneGuides } = require('./guide-cleanup.cjs');
 // Closing a store's watchers does not end its running conversations.
 const liveSessionSnapshots = new Map();
 const digest = value => createHash('sha256').update(value).digest('hex');
+const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const configDigest = config => digest('agentrix-routing-config-v2\n' + canonicalJSON(config).json);
+const trustDigest = (fileDigest, config) => digest('agentrix-routing-trust-v2\n' + fileDigest + '\n' + canonicalJSON(config).json);
+const readV2Markers = stored => {
+  const v2 = isRecord(stored?.v2) ? stored.v2 : {};
+  return {
+    ...(typeof v2.template === 'string' && { template: v2.template }),
+    local: isRecord(v2.local) ? { ...v2.local } : {},
+    trust: isRecord(v2.trust) ? { ...v2.trust } : {},
+  };
+};
+const packV2Markers = ({ template, local, trust }) => {
+  const next = {
+    ...(template && { template }),
+    ...(Object.keys(local).length && { local }),
+    ...(Object.keys(trust).length && { trust }),
+  };
+  return Object.keys(next).length ? next : undefined;
+};
+const isTrustV2 = (stored, id, trust) => Boolean(
+  id && typeof trust?.digest === 'string' && isRecord(trust?.config)
+  && typeof stored?.v2?.trust?.[id] === 'string'
+  && stored.v2.trust[id] === trustDigest(trust.digest, trust.config),
+);
+const hasWorkerRoles = roles => Boolean(roles?.some(role => role.enabled && role.kind !== 'lead'));
 const MAX_SSH_GUIDE_BYTES = MAX_BYTES;
 const sshCatalogAgents = adapters().filter(({ manifest }) => manifest.models.sshRoutingCatalog).map(({ manifest }) => manifest.id);
 // CLIs whose models an SSH project offers when the server's own CLI passes its check (Claude Code: this computer's list of models).
@@ -191,6 +216,7 @@ class RoutingStore {
       this.entry = { ...guideMetadata(text, path.basename(guideFile, '.md')), path: guideFile, text };
     } catch (error) { report(error); }
     this.migrateTeams();
+    this.migrateRoutingV2();
     this.pruneProjects();
     this.persistOptions();
     this.pruneRenderedGuides();
@@ -232,6 +258,53 @@ class RoutingStore {
     this.options = { ...rest, routing: { template, local, trust: {} } };
   }
 
+  migrateRoutingV2() {
+    const entry = this.entry, routing = this.options.routing;
+    if (!entry?.seats?.length || !isRecord(routing)) return;
+    const v2 = readV2Markers(routing);
+    const migrateConfig = (raw, marker) => {
+      if (!isRecord(raw)) return { config: raw, marker: undefined };
+      const currentDigest = configDigest(raw);
+      if (marker === currentDigest) return { config: raw, marker };
+      let candidate;
+      try { candidate = cleanConfig(raw, entry, null, { stored: true }).config; }
+      catch { return { config: raw, marker: currentDigest }; }
+      const migrated = hasConfiguredV1Team(candidate) ? expandV1Team(raw) : raw;
+      return { config: migrated, marker: configDigest(migrated) };
+    };
+    let changed = Object.hasOwn(routing, 'schemaVersion');
+    const { schemaVersion: _legacyVersion, ...base } = routing;
+    const next = { ...base };
+    if (Object.hasOwn(routing, 'template')) {
+      const migrated = migrateConfig(routing.template, v2.template);
+      if (migrated.config !== routing.template || migrated.marker !== v2.template) changed = true;
+      next.template = migrated.config;
+      v2.template = migrated.marker;
+    } else if (v2.template) {
+      delete v2.template;
+      changed = true;
+    }
+    if (isRecord(routing.local)) {
+      const local = {}, localMarkers = {};
+      for (const [id, cfg] of Object.entries(routing.local)) {
+        const migrated = migrateConfig(cfg, v2.local[id]);
+        if (migrated.config !== cfg || migrated.marker !== v2.local[id]) changed = true;
+        local[id] = migrated.config;
+        if (migrated.marker) localMarkers[id] = migrated.marker;
+      }
+      if (Object.keys(v2.local).some(id => !Object.hasOwn(localMarkers, id))) changed = true;
+      next.local = local;
+      v2.local = localMarkers;
+    } else if (Object.keys(v2.local).length) {
+      v2.local = {};
+      changed = true;
+    }
+    // Keep routing.trust untouched so downgrading to v1 preserves trust for unchanged files.
+    const packed = packV2Markers(v2);
+    if (packed) next.v2 = packed; else delete next.v2;
+    if (changed) this.options = { ...this.options, routing: next };
+  }
+
   rememberProjectPaths(projects = this.getProjects()) {
     for (const project of projects) {
       if (project && project.kind !== 'ssh' && project.id && project.path) this.projectPaths.set(project.id, project.path);
@@ -246,7 +319,12 @@ class RoutingStore {
     for (const id of this.routingSeen) if (!projects.has(id)) this.routingSeen.delete(id);
     for (const id of this.routingReviews.keys()) if (!projects.has(id)) this.routingReviews.delete(id);
     const routing = this.options.routing;
-    for (const id of Object.keys(routing?.local || {})) if (!projects.has(id)) { delete routing.local[id]; modified = true; }
+    const v2 = isRecord(routing?.v2) ? routing.v2 : null;
+    for (const id of Object.keys(routing?.local || {})) if (!projects.has(id)) {
+      delete routing.local[id];
+      if (isRecord(v2?.local) && Object.hasOwn(v2.local, id)) delete v2.local[id];
+      modified = true;
+    }
     for (const id of Object.keys(routing?.trust || {})) {
       if (projects.has(id)) continue;
       const record = routing.trust[id], knownPath = this.projectPaths.get(id);
@@ -254,7 +332,12 @@ class RoutingStore {
         routing.trustByPath = recordPathTrust(routing.trustByPath, knownPath, record.digest, record.at ?? this.now());
       }
       delete routing.trust[id];
+      if (isRecord(v2?.trust) && Object.hasOwn(v2.trust, id)) delete v2.trust[id];
       modified = true;
+    }
+    if (v2 && modified) {
+      const packed = packV2Markers(readV2Markers(routing));
+      if (packed) routing.v2 = packed; else delete routing.v2;
     }
     for (const id of this.projectPaths.keys()) if (!projects.has(id)) this.projectPaths.delete(id);
     return modified;
@@ -328,13 +411,13 @@ class RoutingStore {
     const info = this.seatsInfo(projectId, terminalId, true);
     if (!info || remote) return info;
     const options = this.options, { seatDefaultModels: prior = {} } = options;
-    const next = {}, moved = [];
-    for (const [id, seat] of Object.entries(info.defaults)) {
-      next[id] = seat.model;
+    const enabled = new Set(info.seats), next = {}, moved = [];
+    for (const [seatId, seat] of Object.entries(info.defaults)) {
+      next[seatId] = seat.model;
       const { fallback, preferred } = adapterOfModel(seat.model).manifest.models;
       const firstRefresh = options.seatDefaultModels === undefined && preferred?.test(localModel(seat.model));
-      const from = prior[id] || (firstRefresh ? fallback : seat.model);
-      if (from !== seat.model) moved.push({ seat: id, from, to: seat.model });
+      const from = prior[seatId] || (firstRefresh ? fallback : seat.model);
+      if (from !== seat.model && enabled.has(seatId)) moved.push({ seat: seatId, from, to: seat.model });
     }
     if (JSON.stringify(prior) !== JSON.stringify(next)) {
       this.options = { ...options, seatDefaultModels: next };
@@ -386,10 +469,11 @@ class RoutingStore {
     const catalog = remote ? modelSeats.catalog(installed, rows) : localCatalog;
     defaults ??= modelSeats.defaultsFor(installed, catalog, roleIds(entry));
     const stored = this.options.routing || {};
-    const restore = (raw, options) => {
+    const restore = (raw, { expandV1 = false, ...options } = {}) => {
       if (raw === undefined || raw === null) return null;
       try {
-        const { config } = cleanConfig(raw, entry, catalog, { stored: true, ...options });
+        let { config } = cleanConfig(raw, entry, catalog, { stored: true, ...options });
+        if (expandV1) config = expandV1Team(config);
         return validateTeam(resolveTeam(entry, config, defaults), entry) ? null : config;
       } catch { return null; }
     };
@@ -410,9 +494,12 @@ class RoutingStore {
       trust = Object.hasOwn(stored.trust || {}, project.id) ? stored.trust[project.id] : null;
     }
     // Both copies use the same migration. The original digest still detects every external edit.
-    const accepted = trust?.config && trust.digest === file.digest ? restore(trust.config, { legacyCopies: file.legacyCopies }) : undefined;
+    const accepted = trust?.config && trust.digest === file.digest
+      ? restore(trust.config, { legacyCopies: file.legacyCopies, expandV1: file.version === 1 })
+      : undefined;
     const { config, source, reason } = routingState(project, file, stored, this.routingSeen.has(project?.id), accepted);
-    const active = source.layer === 'file' ? config : restore(config);
+    const expandAccepted = source.layer === 'accepted' && !isTrustV2(stored, project?.id, trust);
+    const active = source.layer === 'file' ? config : restore(config, { expandV1: expandAccepted });
     if (config != null && !active) {
       source.layer = 'template';
       source.notice = 'invalid-local';
@@ -469,8 +556,9 @@ class RoutingStore {
   }
 
   applyRoutingOptions(routing) {
-    const old = this.options;
-    this.options = { ...old, routing };
+    const old = this.options, next = { ...routing };
+    if (next.v2 === undefined) delete next.v2;
+    this.options = { ...old, routing: next };
     const restore = () => {
       this.options = old;
       this.persistOptions();
@@ -490,18 +578,23 @@ class RoutingStore {
     return { ok: true };
   }
 
-  trustedPatch(stored, id, projectPath, digest, config) {
+  trustedPatch(stored, id, projectPath, fileDigest, config, { v1 = false } = {}) {
     const at = this.now();
     const local = { ...stored.local }; delete local[id];
-    const trust = { ...stored.trust, [id]: { digest, config, at } };
-    const trustByPath = recordPathTrust(stored.trustByPath, projectPath, digest, at);
-    return { local, trust, ...(trustByPath && { trustByPath }) };
+    const trust = { ...stored.trust, [id]: { digest: fileDigest, config, at } };
+    const v2 = readV2Markers(stored);
+    delete v2.local[id];
+    if (v1) delete v2.trust[id];
+    else v2.trust[id] = trustDigest(fileDigest, config);
+    const trustByPath = recordPathTrust(stored.trustByPath, projectPath, fileDigest, at);
+    return { local, trust, v2: packV2Markers(v2), ...(trustByPath && { trustByPath }) };
   }
 
   inheritPathTrust(context, project, file) {
-    const routing = { ...context.stored, ...this.trustedPatch(context.stored, project.id, project.path, file.digest, file.config) };
+    const v1 = file.version === 1 && Boolean(file.rawConfig);
+    const routing = { ...context.stored, ...this.trustedPatch(context.stored, project.id, project.path, file.digest, v1 ? file.rawConfig : file.config, { v1 }) };
     if (this.optionsReadable) {
-      try { this.applyRoutingOptions(routing); context.stored = routing; }
+      try { this.applyRoutingOptions(routing); context.stored = this.options.routing; }
       catch { /* Keep reads non-throwing; routingState still honors the matched path trust. */ }
     }
     return context.stored;
@@ -517,12 +610,13 @@ class RoutingStore {
     return this.routingChanged(savedByOwner ? id : undefined);
   }
 
-  acceptProjectRouting(context, project, { digest, config }) {
+  acceptProjectRouting(context, project, file) {
     const id = typeof project === 'string' ? project : project.id;
     const projectPath = typeof project === 'string'
       ? this.getProjects().find(item => item.id === id && item.kind !== 'ssh')?.path
       : project.kind !== 'ssh' ? project.path : null;
-    return this.saveRoutingOptions(context, this.trustedPatch(context.stored, id, projectPath, digest, config));
+    const v1 = file.version === 1 && Boolean(file.rawConfig);
+    return this.saveRoutingOptions(context, this.trustedPatch(context.stored, id, projectPath, file.digest, v1 ? file.rawConfig : file.config, { v1 }));
   }
 
   seedProjectRouting(project) {
@@ -543,14 +637,13 @@ class RoutingStore {
       }
       if (context.invalidTemplate) return false;
       this.routingSeedTried.add(id);
-      if (file.error) return false;
+      if (file.error || file.digest === null) return false;
       const raw = Object.hasOwn(stored.local || {}, id) ? stored.local[id] : null, local = restore(raw);
       if (raw != null && !local) return false;
       const config = compactConfig(entry, local ?? template, defaults);
-      if (file.digest === null) return this.writeProjectRouting(context, project, config, null).ok;
       // Compare in the parsed form used by the writer's trust record.
       const parsed = cleanConfig(config, entry, catalog, { stored: true, file: true });
-      if (parsed.ignored.length || !isDeepStrictEqual(file.config, parsed.config)) return false;
+      if (file.ignored.length || parsed.ignored.length || !isDeepStrictEqual(file.config, parsed.config)) return false;
       return this.acceptProjectRouting(context, project, file).ok;
     } catch (error) { this.report(error); return false; }
   }
@@ -579,8 +672,16 @@ class RoutingStore {
       const code = ['unknown-key', 'bad-format'].includes(error.code) ? 'invalid-role' : error.code || 'invalid-role';
       return routingFailure(code, error);
     }
-    if (scope === 'template') return this.saveRoutingOptions(context, { template: config });
-    if (project.kind === 'ssh') return this.saveRoutingOptions(context, { local: { ...stored.local, [project.id]: config } });
+    if (scope === 'template') {
+      const v2 = readV2Markers(stored);
+      v2.template = configDigest(config);
+      return this.saveRoutingOptions(context, { template: config, v2: packV2Markers(v2) });
+    }
+    if (project.kind === 'ssh') {
+      const v2 = readV2Markers(stored);
+      v2.local[project.id] = configDigest(config);
+      return this.saveRoutingOptions(context, { local: { ...stored.local, [project.id]: config }, v2: packV2Markers(v2) });
+    }
     return this.writeProjectRouting(context, project, config, base, true);
   }
 
@@ -612,7 +713,7 @@ class RoutingStore {
         const card = roleDefinitionText(role);
         return roleCardMarker(roleCardKey(card), card);
       });
-      text = text.trimEnd() + '\n\n' + markers.join('\n') + '\n';
+      if (markers.length) text = text.trimEnd() + '\n\n' + markers.join('\n') + '\n';
     }
     if (remote) return { path: '{AGENTRIX_ROUTING}', text };
     try { return { path: this.writeRendered(digest(text).slice(0, 32), text), text }; }
@@ -666,8 +767,9 @@ class RoutingStore {
       if (!frozen) this.freezeLaunch(project.id, sessionId, snapshot);
       if (guide && !remote) this.sessionSnapshot(project.id, sessionId).files.add(guide.path);
     }
+    const hasRoles = hasWorkerRoles(snapshot.roles);
     return { conductor, seatsMap: snapshot.seatsMap, agentSeats: snapshot.agentSeats, roles: snapshot.roles,
-      guide, note: launchNote({ conductor, remote, guidePath: guide?.path }) };
+      guide, note: launchNote({ conductor, remote, guidePath: guide?.path, hasRoles }) };
   }
 
   sessionKey(projectId, sessionId) {
@@ -726,8 +828,9 @@ class RoutingStore {
       if (known === table) return null;
     }
     const move = this.leadMove(projectId, agent);
-    return { table, note: routingChangeNote(table, move && { ...move, switching }),
-      ...(switching && move && !move.remote && { staying: routingChangeNote(table, { ...move, switching: false }) }) };
+    const hasRoles = hasWorkerRoles(this.seatsInfo(projectId)?.roles);
+    return { table, note: routingChangeNote(table, move && { ...move, switching }, { hasRoles }),
+      ...(switching && move && !move.remote && { staying: routingChangeNote(table, { ...move, switching: false }, { hasRoles }) }) };
   }
 
   modeNote(project, sessionId, agent, stopped = false) {
@@ -735,7 +838,8 @@ class RoutingStore {
     const launch = this.launch(project, remote, sessionId, { agent, started: true });
     const started = this.sessionSnapshot(project.id, sessionId);
     if (!remote && started && !started.guide) started.notifiedSeats = launch.guide ? this.seatTable(project.id) : undefined;
-    return modeNote(launch.conductor, remote ? null : launch.guide?.path, remote, stopped);
+    const hasRoles = hasWorkerRoles(this.seatsInfo(project.id)?.roles ?? launch.roles);
+    return modeNote(launch.conductor, remote ? null : launch.guide?.path, remote, stopped, hasRoles);
   }
 
   syncRoutingWatchers() {

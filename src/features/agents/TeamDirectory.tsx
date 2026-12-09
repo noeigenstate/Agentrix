@@ -137,9 +137,9 @@ function MemberCard({ member, info, now, labels, act, projectId }: {
 }
 
 // The Orchestrator's card, always first: the only part of the tab that follows the terminal's screen, so a frame redraws it alone. Once the team's
-// lead seat is known it has the hover @ and the menu, like any member.
-function LeadCard({ terminal, now, onOpen, seat, act }: {
-  terminal: ProjectTerminal | undefined; now: number; onOpen: (opener: HTMLElement) => void; seat: Member | null; act: Actions;
+// lead seat is known it has the menu, like any member, and the hover @ while there is a member to address beside it (alone: main lists nobody).
+function LeadCard({ terminal, now, onOpen, seat, alone, act }: {
+  terminal: ProjectTerminal | undefined; now: number; onOpen: (opener: HTMLElement) => void; seat: Member | null; alone: boolean; act: Actions;
 }) {
   const turn = useMainTurn(terminal);
   const usage = terminal?.agentUsage, settings = terminal?.agentSettings, model = usage?.model || settings?.model || null;
@@ -159,7 +159,7 @@ function LeadCard({ terminal, now, onOpen, seat, act }: {
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
   return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
     label={[t('总指挥'), t(STATUS_WORDS[status]), preview].join('，')} onOpen={onOpen}
-    onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && <MentionButton member={seat} act={act} />} />;
+    onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && !alone && <MentionButton member={seat} act={act} />} />;
 }
 
 // When the Orchestrator's last round ended, when main knows it: its round's time, else the last completion; a missing one is no time.
@@ -167,8 +167,8 @@ const leadEndedAt = (terminal: ProjectTerminal | undefined) => knownTime(termina
 
 // The right-click (or Shift+F10) menu of a card: @ it in the room, see what it is doing (its window; the Orchestrator's work is the room
 // itself), configure its model.
-function MemberMenu({ menu, member, lead, onClose, act, projectId, terminalId }: {
-  menu: Menu; member: Member | undefined; lead: boolean; onClose: (refocus: boolean) => void; act: Actions; projectId: string; terminalId?: string;
+function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, terminalId }: {
+  menu: Menu; member: Member | undefined; lead: boolean; alone: boolean; onClose: (refocus: boolean) => void; act: Actions; projectId: string; terminalId?: string;
 }) {
   const box = useRef<HTMLDivElement>(null), close = useRef(onClose);
   close.current = onClose;
@@ -186,7 +186,7 @@ function MemberMenu({ menu, member, lead, onClose, act, projectId, terminalId }:
   };
   const pick = (action: () => void) => () => { onClose(false); action(); };
   return <div ref={box} className="dropdown team-menu" role="menu" aria-label={member.name} style={{ left: menu.x, top: menu.y }} onKeyDown={keys}>
-    <button type="button" role="menuitem" disabled={member.temporary} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在房间里 @ 它')}</button>
+    <button type="button" role="menuitem" disabled={member.temporary || lead && alone} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在房间里 @ 它')}</button>
     <button type="button" role="menuitem" disabled={lead} aria-haspopup="dialog"
       onClick={pick(() => { markSeen(projectId, member); openMemberWindow({ projectId, seat: member.seat, trigger: menu.opener }); })}><Eye size={16} />{t('看它在做什么')}</button>
     <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId }))}><GearSix size={16} />{t('配置它的模型')}</button>
@@ -233,19 +233,22 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   const closeMenu = (refocus: boolean) => { if (refocus) menu?.opener?.focus(); setMenu(null); };
   const closeStuck = () => { stuck?.opener?.focus(); setStuck(null); };
   const stuckMember = stuck ? members.find(member => member.seat === stuck.seat) : undefined;
+  // Once the team is known and the Orchestrator stands alone, one line says where members come from, and there is nobody to @.
+  const alone = !!info && teamRoles(info).length === 0;
   return <div className="team-directory">
     <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
       <h3 id={`team-members-${projectId}`}>{t('团队成员 ({count})', { count: members.filter(member => !member.temporary).length + 1 })}</h3>
       <ul className="team-directory-list">
-        <LeadCard terminal={lead} now={now} onOpen={() => void toRoom()} seat={leadSeat} act={act} />
+        <LeadCard terminal={lead} now={now} onOpen={() => void toRoom()} seat={leadSeat} alone={alone} act={act} />
         {members.map(member => <MemberCard key={member.seat} member={member} info={info} now={now} labels={labels} projectId={projectId} act={act} />)}
       </ul>
+      {alone && <p className="team-config-hint" data-team-hint>{t('现在只有总指挥。点「团队与模型」添加成员。')}</p>}
     </section>
     <div className="team-directory-foot">
       <TeamButton projectId={projectId} terminalId={lead?.id} info={info} />
     </div>
     {menu && <MemberMenu menu={menu} member={menu.seat === leadSeat?.seat ? leadSeat : members.find(member => member.seat === menu.seat)}
-      lead={menu.seat === leadSeat?.seat} onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
+      lead={menu.seat === leadSeat?.seat} alone={alone} onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
     {stuckMember?.stuck && <StuckDialog projectId={projectId} member={stuckMember} stuck={stuckMember.stuck} now={now} onClose={closeStuck} />}
   </div>;
 }

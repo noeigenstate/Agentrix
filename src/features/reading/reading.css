@@ -5,12 +5,12 @@
   gap: var(--step-space); min-width: 0; font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); }
 /* The scroll keeps a scrollbar's width (--reading-gutter, the app's 6px bar) free on both sides, so the centred column and the message box under it share
    one centre and one pair of edges whether or not the conversation scrolls. What stands under the column (the composer, its quote, notices, attachments)
-   starts on the reply text's edge (the avatars' column plus --reading-inset) and ends on the column's own right edge, where your messages and the
-   report cards end, so the three share one right line. */
+   spans the whole column: it starts on the avatars' edge and ends on the column's own right edge, where your messages and the report cards end, so it
+   stands equally far from both sides of the panel. */
 .reading-view { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-left: calc(24px + var(--reading-em)); --reading-right: calc(24px + var(--reading-em)); --reading-gutter: 6px;
   --reading-inset: calc(var(--step-node) + 16px); --reading-max: 960px; --reading-pad-left: max(var(--reading-left), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
   --reading-pad-right: max(var(--reading-right), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
-  --reading-edge-left: calc(var(--reading-pad-left) + var(--reading-gutter) + var(--reading-inset));
+  --reading-edge-left: calc(var(--reading-pad-left) + var(--reading-gutter));
   --reading-edge-right: calc(var(--reading-pad-right) + var(--reading-gutter)); position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
   min-height: 0; background: var(--bg-card); }
 .focus-mode .reading-view { background: var(--bg-app); }
@@ -251,7 +251,7 @@
 /* The reading view's sizes: body text at 13px (14px in a focused project) on a 1.6 line, the cards 14px apart, 24px to the sides of the column, measured inside the 6px scrollbar gutter on the right (16px in a card narrower than 480px), the composer and the command list on the same left and right edges. */
 .reading-scroll { font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.6 var(--font-ui); }
 .focus-mode .reading-scroll { font-size: calc(var(--fs-body) * var(--reading-text)); padding-top: 18px; padding-bottom: 12px; }
-/* In a card narrower than 480px the sides are 16px + 1em, and the composer and your messages sit on the avatars' edges: the 44px reply inset would leave a 165px composer in a 317px card. */
+/* In a card narrower than 480px the sides are 16px + 1em and the reply text, too, starts on the avatars' edge: there is no room for the reply inset. */
 @container (max-width: 480px) {
   .reading-view { --reading-left: calc(16px + var(--reading-em)); --reading-right: calc(16px + var(--reading-em)); --reading-inset: 0px; --turn-pad: 0px; }
   /* With one edge, the avatars' rail and the tools' icon have no column to stand in. */

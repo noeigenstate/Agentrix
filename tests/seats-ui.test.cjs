@@ -392,10 +392,10 @@ test('the project and template retain independent unsaved drafts', async t => {
   assert.match(textOf(byAttr(h.render(), 'data-pick', 'qa')), /Haiku/);
 });
 
-test('the template scope says new projects start from it', t => {
+test('the template scope says new projects use it by default', t => {
   const h = dialogHarness(t, seatsInfo());
   const project = h.render();
-  const message = /New projects start from this template/;
+  const message = /New projects use this template by default/;
   assert.doesNotMatch(textOf(byAttr(project, 'data-routing-status')), message);
   byAttr(project, 'data-scope', 'template').props.onClick();
   assert.match(textOf(byAttr(h.render(), 'data-routing-status')), message);
@@ -672,7 +672,8 @@ test('every effort shown for Claude, Codex and Antigravity saves through the dia
   });
   t.after(() => store.close());
   const roles = Object.fromEntries(cases.map(([slot, model]) => [slot, { model, effort: 'high' }]));
-  roles.backend.enabled = true;
+  // Only enabled members keep an order; with no team set up every role but the lead starts in the library.
+  for (const slot of ['backend', 'qa', 'architect']) roles[slot].enabled = true;
   const seed = { roles, conductor: true, order: ['backend', 'qa', 'architect'] };
   assert.deepEqual(store.setRouting('project', project.id, seed, null), { ok: true });
   const handlers = new Map();
@@ -1301,6 +1302,21 @@ test('the activity key is a read-only summary with a row for each role, its mode
   assert.deepEqual(developer.props.children.slice(0, 3).map(textOf), ['Developer', 'GPT-6.2-Sol', 'high · Fast']);
 });
 
+test('the activity key shows the Orchestrator’s one row without a routing file, and 待确认 only for a file waiting for review', async t => {
+  const roles = team.roles.map(role => shipped(role, role.id === 'orchestrator' ? 'builtin' : 'library'));
+  for (const state of ['absent', 'pending']) {
+    const window = new EventTarget();
+    window.agentrix = { routingSeats: async () => seatsInfo({ roles, routing: source({ state, layer: state === 'absent' ? 'default' : 'file' }) }) };
+    globalThis.window = window;
+    const h = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1', sessionId: 's1' });
+    h.render(); await settle();
+    const tree = h.render();
+    assert.deepEqual(findAll(tree, node => node.props['data-seat']).map(node => node.props['data-seat']), ['orchestrator'], `${state}: the lead alone`);
+    assert.equal(!!byAttr(tree, 'data-routing-pending'), state === 'pending', `${state}: 待确认 only for a file waiting for review`);
+    assert.equal(tree.props['aria-label'], state === 'pending' ? 'Model routing · Routing file needs review' : 'Model routing');
+  }
+});
+
 test('the activity key names ultrafast apart from fast', async t => {
   const window = new EventTarget();
   const info = seatsInfo({ catalog: ultraRows() });
@@ -1585,7 +1601,7 @@ test('a project has a 团队记忆 tab that counts once its panel has read, show
 
 test('the role library and Developer specialties use the supplied labels and duties', t => {
   const roles = [...team.roles.map(role => shipped(role)),
-    { ...shipped({ id: 'ai', name: '人工智能', duty: '模型接入', detail: '主进程提供的模型职责', outputs: '' }, 'library'), kind: 'author' },
+    { ...shipped({ id: 'ai', name: '人工智能', duty: '模型接入', detail: '主进程提供的模型职责', outputs: '' }, 'library'), kind: 'author', inherits: 'developer' },
     shipped({ id: 'a11y', name: '无障碍', duty: '无障碍验证', detail: '主进程提供的无障碍职责', outputs: '' }, 'library'),
   ];
   const h = dialogHarness(t, seatsInfo({ roles }), { language: 'zh' });
@@ -1612,7 +1628,7 @@ test('the role library and Developer specialties use the supplied labels and dut
 });
 
 test('English counts one specialty and multiple specialties with the right inflection', t => {
-  const specialist = id => ({ ...shipped({ id, name: id, duty: '', detail: '', outputs: '' }, 'library'), kind: 'author' });
+  const specialist = id => ({ ...shipped({ id, name: id, duty: '', detail: '', outputs: '' }, 'library'), kind: 'author', inherits: 'developer' });
   const defaults = team.roles.map(role => shipped(role));
   for (const count of [1, 2]) {
     const roles = [...defaults, ...['frontend', 'backend'].slice(0, count).map(specialist)];
@@ -1620,6 +1636,52 @@ test('English counts one specialty and multiple specialties with the right infle
     const card = byAttr(h.render(), 'data-seat', 'developer');
     assert.equal(textOf(byAttr(card, 'className', 'seats-tag')), count === 1 ? '1 specialty' : '2 specialties');
   }
+});
+
+// With no team set up the general roles sit in the library: Developer is a library writer too, and only the roles main derives from it are its specialties.
+test('Developer in the library is not its own specialty, and 内置角色 lists every role Agentrix ships', t => {
+  const roles = team.roles.map(role => shipped(role, role.id === 'orchestrator' ? 'builtin' : 'library'))
+    .map(role => role.id === 'developer' ? { ...role, kind: 'author' } : role);
+  roles.push({ ...shipped({ id: 'frontend', name: '前端', duty: '界面', detail: '', outputs: '' }, 'library'), kind: 'author', inherits: 'developer' },
+    { ...shipped({ id: 'ops', name: '运维', duty: '部署', detail: '', outputs: '' }, 'library'), kind: 'author' });
+  const h = dialogHarness(t, seatsInfo({ roles, project: { developer: { enabled: true } } }), { language: 'zh' });
+  const developer = byAttr(h.render(), 'data-seat', 'developer');
+  const tag = find(developer, node => node.props.className === 'seats-tag' && /专长/.test(node.props['aria-label'] ?? ''));
+  assert.equal(tag.props['aria-label'], '专长 1 · 前端', 'only the writer derived from Developer, not Developer itself nor another library writer');
+  byAttr(h.render(), 'data-routing-tab', 'library').props.onClick();
+  const filter = title => find(h.render(), node => node.type === 'button' && node.props['aria-pressed'] !== undefined && textOf(node) === title);
+  filter('内置角色').props.onClick();
+  const shown = () => findAll(h.render(), node => node.props['data-library-role']).map(node => node.props['data-library-role']);
+  assert.deepEqual(shown(), roles.map(role => role.id), 'the Orchestrator and every library role, not the lead alone');
+  filter('专业方向').props.onClick();
+  assert.deepEqual(shown(), roles.filter(role => role.source === 'library').map(role => role.id));
+});
+
+test('with the Orchestrator alone the team box says how to add members, and 添加角色 opens the library in either mode', t => {
+  const roles = team.roles.map(role => shipped(role, role.id === 'orchestrator' ? 'builtin' : 'library'));
+  for (const conductor of [false, true]) {
+    const config = { roles: {}, ...(conductor && { conductor: true }) };
+    const h = dialogHarness(t, seatsInfo({ roles, template: config, config }), { language: 'zh' });
+    const tree = h.render(), group = byAttr(tree, 'data-team-group'), mode = conductor ? 'on' : 'off';
+    assert.deepEqual(findAll(tree, node => node.props['data-seat']).map(node => node.props['data-seat']), ['orchestrator'], `${mode}: the lead alone`);
+    assert.equal(textOf(byAttr(group, 'data-team-empty')), '团队里还没有成员。点「添加角色」从角色库挑选。', `${mode}: the empty team says where members come from`);
+    assert.equal(find(group, node => String(node.props.className).startsWith('seats-team-grid')), undefined, `${mode}: no empty grid`);
+    const note = byAttr(group, 'className', 'seats-mode-note');
+    if (conductor) assert.equal(note, undefined);
+    else assert.equal(textOf(note), '指挥家模式已关闭：总指挥自己完成所有任务。', 'off: the note names no other role');
+    const add = byAttr(tree, 'data-add-role');
+    assert.equal(add.props.className, 'seats-btn seats-add-role', `${mode}: 添加角色 is never greyed out`);
+    assert.equal(add.props.disabled, undefined);
+    add.props.onClick();
+    assert.equal(byAttr(h.render(), 'data-routing-tab', 'library').props['aria-selected'], true, `${mode}: it opens the role library`);
+  }
+  const full = dialogHarness(t, seatsInfo(), { language: 'zh' }).render();
+  assert.equal(textOf(byAttr(full, 'className', 'seats-mode-note')), '指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。', 'a set-up team reads as before');
+  assert.equal(byAttr(full, 'data-team-empty'), undefined);
+  assert.match(find(full, node => String(node.props.className).startsWith('seats-team-grid')).props.className, /is-unavailable/);
+  const css = readCss('src/features/agents/seats-dialog.css');
+  assertRule(css, '.seats-team-grid.is-unavailable', { opacity: '0.45', 'pointer-events': 'none' }, 'the members grey out with conductor mode off');
+  assert.equal(css.rule('.seats-add-role.is-unavailable'), undefined, 'no rule takes the clicks of 添加角色');
 });
 
 test('the team chart offers no team preset, and a retired role says what replaced it and stops in one click', async t => {

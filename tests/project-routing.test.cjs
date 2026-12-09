@@ -7,14 +7,15 @@ const { guideMetadata } = require('../electron/features/routing/guide-format.cjs
 const {
   MAX_BYTES, MAX_TRUST_BY_PATH, canonicalPath, lookupPathTrust, recordPathTrust, readRouting, writeRouting, routingState, reviewFile,
 } = require('../electron/features/routing/project-routing.cjs');
-const { resolveTeam } = require('../electron/features/routing/team-roles.cjs');
+const { resolveTeam, V1_DEFAULT_SEATS } = require('../electron/features/routing/team-roles.cjs');
+const { roleIds } = require('../electron/features/routing/role-defaults.cjs');
 const modelSeats = require('../electron/features/routing/model-seats.cjs');
 
 const text = fs.readFileSync(path.join(__dirname, '../resources/routing/model-routing.md'), 'utf8');
 const entry = { ...guideMetadata(text, 'model-routing'), text };
 const installed = { claude: true, codex: true }, catalog = modelSeats.catalog(installed);
-const context = [entry, catalog, modelSeats.defaultsFor(installed, catalog, entry.seats)];
-const document = (roles = {}, operations = {}) => ({ format: 'agentrix-routing', version: 1, roles, operations });
+const context = [entry, catalog, modelSeats.defaultsFor(installed, catalog, roleIds(entry))];
+const document = (roles = {}, operations = {}, version = 1) => ({ format: 'agentrix-routing', version, roles, operations });
 
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-project-routing-')));
@@ -65,7 +66,8 @@ test('a routing file review records the Ultracode change and rejects non-boolean
 test('routing rejects unknown keys, prototype keys, newer versions, depth, invalid bytes and unsafe teams', t => {
   const { write, read } = fixture(t);
   for (const [contents, code] of [
-    [JSON.stringify({ ...document(), version: 2 }), 'newer-version'],
+    [JSON.stringify({ ...document(), version: 3 }), 'newer-version'],
+    [JSON.stringify({ ...document(), version: 0 }), 'bad-format'],
     [JSON.stringify(document({ qa: { path: 'outside' } })), 'unknown-key'],
     ['{"format":"agentrix-routing","version":1,"roles":{"__proto__":{}},"operations":{}}', 'unknown-key'],
     [JSON.stringify(document({ qa: { enabled: { extra: { a: {} } } } })), 'too-deep'],
@@ -149,13 +151,13 @@ test('the grouped routing diff carries status, source and full custom text once 
   const removed = { ...old, name: 'Legacy', duty: 'Maintain the previous app' };
   const review = reviewChanges(
     { qa: { enabled: false }, frontend: { enabled: true }, 'x-mobile': current, 'x-new': { ...old, name: 'New role' } },
-    { 'x-mobile': old, 'x-old': removed },
+    { qa: { enabled: true }, 'x-mobile': old, 'x-old': removed },
   );
   const byId = Object.fromEntries(review.roleChanges.map(change => [change.role, change]));
   assert.equal(Object.keys(byId).length, review.roleChanges.length);
   assert.equal(byId.frontend.source, 'library');
   assert.equal(byId.frontend.status, 'added');
-  assert.equal(byId.qa.source, 'builtin');
+  assert.equal(byId.qa.source, 'library');
   assert.equal(byId.qa.status, 'removed');
   assert.equal(byId.qa.after.enabled, false);
   assert.equal(byId['x-mobile'].source, 'custom');
@@ -191,7 +193,7 @@ test('atomic writes record trust before rename and refuse to replace a stale bas
   assert.deepEqual(write(null), { ok: true });
   const current = read();
   assert.equal(current.digest, trust.digest);
-  assert.match(current.raw, /\n  "version": 1,/);
+  assert.match(current.raw, /\n  "version": 2,/);
   assert.ok(!current.raw.includes('\r'));
   assert.equal(write(null).code, 'file-changed');
   assert.deepEqual(fs.readdirSync(folder), ['routing.json']);
@@ -305,4 +307,30 @@ test('a routing file naming the retired memory model seat reads as if the block 
     assert.equal(Object.hasOwn(review, 'serviceChanges'), false);
     assert.doesNotMatch(JSON.stringify(review), /services|memory/);
   }
+});
+
+test('version 1 files expand configured teams in memory without touching disk, while version 2 files stay exact', t => {
+  const { file, write, read } = fixture(t);
+  const emptyV1 = JSON.stringify({ format: 'agentrix-routing', version: 1, roles: {} }, null, 2) + '\n';
+  write(emptyV1);
+  assert.deepEqual(read().config, { roles: {} });
+  assert.equal(fs.readFileSync(file, 'utf8'), emptyV1);
+
+  const leadOnlyV1 = JSON.stringify({ format: 'agentrix-routing', version: 1, roles: { orchestrator: { model: 'sonnet', effort: 'high' } } }, null, 2) + '\n';
+  write(leadOnlyV1);
+  assert.deepEqual(resolveTeam(entry, read().config, context[2]).seats, ['orchestrator']);
+
+  const conductorV1 = JSON.stringify({ format: 'agentrix-routing', version: 1, conductor: true, roles: {} }, null, 2) + '\n';
+  write(conductorV1);
+  const expanded = read();
+  assert.equal(expanded.config.conductor, true);
+  assert.deepEqual(resolveTeam(entry, expanded.config, context[2]).seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+  assert.equal(fs.readFileSync(file, 'utf8'), conductorV1, 'reading v1 never rewrites the file');
+
+  const conductorV2 = JSON.stringify({ format: 'agentrix-routing', version: 2, conductor: true, roles: {} }, null, 2) + '\n';
+  write(conductorV2);
+  const solo = read();
+  assert.equal(solo.config.conductor, true);
+  assert.deepEqual(solo.config.roles, {});
+  assert.deepEqual(resolveTeam(entry, solo.config, context[2]).seats, ['orchestrator']);
 });

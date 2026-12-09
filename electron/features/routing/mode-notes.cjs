@@ -2,6 +2,10 @@ const plain = value => String(value || '').replace(/\\/g, '/').replace(/"/g, "'"
 
 const NATIVE_MODE = 'Agentrix runs this session in native mode: you are the plain CLI conversation you were born as and do what you always did, the tasks yourself. '
   + 'Conductor mode is off, so the team roles are unavailable: do not dispatch them.';
+const SOLO_CONDUCTOR_CLAUSE = 'Only the orchestrator is on this team right now (no other roles are enabled): '
+  + 'complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library when needed.';
+const soloConductorMode = () => 'Agentrix runs this session in conductor mode, but '
+  + SOLO_CONDUCTOR_CLAUSE[0].toLowerCase() + SOLO_CONDUCTOR_CLAUSE.slice(1);
 const conductorMode = remote => 'Agentrix runs this session in conductor mode: forget how you used to work. You are this project\'s conductor, with a team of roles to call, '
   + 'and your aim is to get every task done fast and well through them; the routing guide says how. '
   + 'Everyone is in the same project group chat. After your start_role calls, address each assigned role directly with @role in the conversation language '
@@ -20,16 +24,20 @@ const conductorMode = remote => 'Agentrix runs this session in conductor mode: f
 
 // What a running session is told when the owner switches its mode: the mode itself and, for a conductor, its instructions.
 // `stopped`: Agentrix stopped the session's running turn to apply the switch.
-function modeNote(conductor, guidePath, remote = false, stopped = false) {
-  const roles = conductor && guidePath ? ` Before your next step, read and follow ${guidePath}; start roles with the start_role tool.` : '';
-  const text = conductor ? conductorMode(remote) : NATIVE_MODE;
-  const reopen = conductor && remote ? ' If this SSH conversation was opened in native mode, reopen it to connect the role tools.' : '';
+function modeNote(conductor, guidePath, remote = false, stopped = false, hasRoles = true) {
+  const roles = conductor && guidePath
+    ? (hasRoles ? ` Before your next step, read and follow ${guidePath}; start roles with the start_role tool.` : ` Before your next step, read and follow ${guidePath}.`)
+    : '';
+  const text = !conductor ? NATIVE_MODE : hasRoles ? conductorMode(remote) : soloConductorMode();
+  const reopen = conductor && remote && hasRoles ? ' If this SSH conversation was opened in native mode, reopen it to connect the role tools.' : '';
   const resume = stopped ? ' Agentrix stopped your running turn to apply this: carry that work on in this mode.' : '';
   return plain(`Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. ${text}${roles}${reopen}${resume}`);
 }
 
-function launchNote({ conductor, remote, guidePath }) {
-  return conductor ? plain(conductorMode(remote) + (guidePath ? ' Before any task, read and follow ' + guidePath + '.' : '')) : NATIVE_MODE;
+function launchNote({ conductor, remote, guidePath, hasRoles = true }) {
+  if (!conductor) return NATIVE_MODE;
+  const text = hasRoles ? conductorMode(remote) : soloConductorMode();
+  return plain(text + (guidePath ? ' Before any task, read and follow ' + guidePath + '.' : ''));
 }
 
 // What a session hears about its own seat: a switch within its CLI, or the CLI and model the seat moved to.
@@ -44,8 +52,9 @@ function leadMoveWords({ target, remote, switching = true } = {}) {
 
 // The seat table a conductor conversation runs with now, replacing the one it read when it started.
 // move names the seat's new CLI and model ({ target, remote }) when it left this session's CLI.
-function routingChangeNote(table, move = null) {
-  return plain(`Agentrix: the owner changed model routing. These seats replace the ones you were told before, including the table in the routing guide: ${table}. `
+function routingChangeNote(table, move = null, { hasRoles = true } = {}) {
+  const solo = hasRoles ? '' : ` ${SOLO_CONDUCTOR_CLAUSE}`;
+  return plain(`Agentrix: the owner changed model routing. These seats replace the ones you were told before, including the table in the routing guide: ${table}.${solo} `
     + leadMoveWords(move ?? undefined));
 }
 

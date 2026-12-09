@@ -625,7 +625,7 @@ test('the owner’s bubble drops the [Image #N] words of a picture shown under i
   assert.match(bubble('[Image #25] look', []), /\[Image #25\] look/, 'no picture recorded: the words say there was one');
 });
 
-test('the reading view keeps two vertical lines: the avatars and the reply text edge, which the composer and every row share', () => {
+test('the reading view keeps two vertical lines: the avatars and the reply text edge; the composer spans the column, equally far from both sides', () => {
   const flow = readCss('src/features/reading/reading-flow.css');
   const css = readCss('src/features/reading/reading.css');
   const card = readCss('src/features/reading/result-card.css');
@@ -640,8 +640,10 @@ test('the reading view keeps two vertical lines: the avatars and the reply text 
   assertRule(flow, '.reading-step-body > .reading-status', { 'margin-left': 'calc(var(--reading-inset) - var(--step-lead))' });
   assertRule(css, '.reading-composer', { margin: '4px var(--reading-edge-right) 16px var(--reading-edge-left)' });
   assertRule(css, '.reading-attachments', { display: 'flex', 'align-items': 'center', gap: '8px', margin: '0 var(--reading-edge-right) 8px var(--reading-edge-left)' });
-  assertRule(css, '.reading-view', { '--reading-edge-left': 'calc(var(--reading-pad-left) + var(--reading-gutter) + var(--reading-inset))',
-    '--reading-edge-right': 'calc(var(--reading-pad-right) + var(--reading-gutter))' }, 'the composer ends on the column\'s right edge, where your messages and the report cards end');
+  assertRule(css, '.reading-view', { '--reading-left': 'calc(24px + var(--reading-em))', '--reading-right': 'calc(24px + var(--reading-em))',
+    '--reading-edge-left': 'calc(var(--reading-pad-left) + var(--reading-gutter))', '--reading-edge-right': 'calc(var(--reading-pad-right) + var(--reading-gutter))' },
+    'the composer starts on the avatars\' edge and ends on the column\'s right edge, where your messages and the report cards end: as far from the left side of the panel as from the right');
+  assert.equal(css.rule('.reading-view')['--reading-pad-left'].replace('left', 'right'), css.rule('.reading-view')['--reading-pad-right'], 'the column is centred: both sides are padded alike');
   assertRule(card, '.result-sub, .result-evidence, .result-actions', { 'box-sizing': 'border-box', 'padding-left': 'var(--turn-pad)' });
   assert.equal(card.rule('.result-sub, .result-evidence, .result-actions')['padding-right'], undefined, 'the result rows end on the column\'s right edge too');
   assertRule(card, '.result-failure', { margin: '0 0 0 var(--turn-pad)' });

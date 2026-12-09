@@ -1,5 +1,6 @@
-/* The explorer beside a focused project, and the file views (editor, Markdown, code, pictures). The explorer is a raised panel on the canvas (direction B:
-   the card colour, the panel radius, the one soft lift and, in dark only, a hairline edge); the workbench sets the 8px between it and the project's panel.
+/* The explorer beside a focused project, and the file views (editor, Markdown, code, pictures). The explorer is the left half of the workbench's one raised
+   panel (direction B): here it has the card colour, the panel radius, the soft lift and, in dark only, a hairline edge; workbench.css joins it to the project,
+   rounding only its outer corners, dropping its own lift (the whole panel casts one) and drawing a 1px divider on its right, the activity pane's line.
    Inside it the sidebar colour is the panel's, so every surface that paints it (the Agent tab's sticky foot, the status dots' rings) sits flush on the panel.
    It clips nothing: it holds the stuck dialog and the member window, and its own rows are inset from its corners. The editor and the viewers sit on the app
    colour. Selection is a fill; the active tab's bar is the secondary text colour. */

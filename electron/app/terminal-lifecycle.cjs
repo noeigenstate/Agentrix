@@ -271,6 +271,7 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   }
   if (!s) return;
   if (!preserveSwitch) {
+    deps.forgetModeNote?.(id);
     deps.routing.endSession(s.projectId, s.skillSessionId); s.skillSessionId = null;
     deps.routing.endSession(s.projectId, s.sessionId);
   }

@@ -3,12 +3,13 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual, TextDecoder } = require('node:util');
 const { rankByName } = require('./seat-rules.mjs');
-const { cleanConfig, resolveTeam, validateTeam } = require('./team-roles.cjs');
+const { cleanConfig, expandV1Team, resolveTeam, validateTeam } = require('./team-roles.cjs');
 
 const ROUTING_PATH = '.agentrix/routing.json';
 const MAX_BYTES = 512 * 1024;
 const MAX_TRUST_BY_PATH = 256;
 const FORMAT = 'agentrix-routing';
+const VERSION = 2;
 const hash = (...parts) => {
   const digest = createHash('sha256');
   for (const part of parts) digest.update(part);
@@ -69,17 +70,18 @@ function parseRouting(bytes, entry, catalog, defaults, { rejectIgnored = false }
   if (unsafe) return invalid('unknown-key', digest, raw);
   if (tooDeep) return invalid('too-deep', digest, raw);
   if (document?.format !== FORMAT) return invalid('bad-format', digest, raw);
-  if (Number.isInteger(document.version) && document.version > 1) return invalid('newer-version', digest, raw);
-  if (document.version !== 1) return invalid('bad-format', digest, raw);
+  if (Number.isInteger(document.version) && document.version > VERSION) return invalid('newer-version', digest, raw);
+  if (document.version !== 1 && document.version !== VERSION) return invalid('bad-format', digest, raw);
   // Digest the entire legacy document before discarding obsolete configuration.
   const { format, version, operations, ...body } = document;
   try {
-    const { config, ignored } = cleanConfig(body, entry, catalog, { stored: true, file: true, rejectIgnored });
+    const cleaned = cleanConfig(body, entry, catalog, { stored: true, file: true, rejectIgnored });
+    const config = version === 1 ? expandV1Team(cleaned.config) : cleaned.config;
     const team = resolveTeam(entry, config, defaults);
     const error = validateTeam(team, entry);
     if (error) return invalid(error.code, digest, raw, error);
     const legacyCopies = Object.keys(config.roles).filter(id => id.startsWith('x-') && body.roles[id].definition === undefined);
-    return { digest, raw, config, ignored, legacyCopies };
+    return { digest, raw, version, config, ...(version === 1 && { rawConfig: cleaned.config }), ignored: cleaned.ignored, legacyCopies };
   } catch (error) {
     return invalid(error.code || 'bad-format', digest, raw, error);
   }
@@ -145,7 +147,7 @@ function readAtRoot(root, entry, catalog, defaults) {
 
 function serializeRouting(config) {
   const { conductor, order, roles } = config;
-  return JSON.stringify({ format: FORMAT, version: 1, ...(conductor && { conductor: true }), ...(order && { order }), roles }, null, 2) + '\n';
+  return JSON.stringify({ format: FORMAT, version: VERSION, ...(conductor && { conductor: true }), ...(order && { order }), roles }, null, 2) + '\n';
 }
 
 function removeStaleTemps(target) {
@@ -312,4 +314,4 @@ function routingState(project, file, stored, seen = false, acceptedConfig) {
   return { source, config: trust?.config ?? local, reason: trust?.digest || trust?.rejected || pathTrust?.digest ? 'changed' : 'new-on-machine' };
 }
 
-module.exports = { MAX_BYTES, MAX_TRUST_BY_PATH, ROUTING_PATH, canonicalPath, lookupPathTrust, recordPathTrust, readRouting, writeRouting, routingState, reviewFile, routingWatch };
+module.exports = { MAX_BYTES, MAX_TRUST_BY_PATH, ROUTING_PATH, canonicalJSON, canonicalPath, lookupPathTrust, recordPathTrust, readRouting, writeRouting, routingState, reviewFile, routingWatch };

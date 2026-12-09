@@ -12,10 +12,28 @@ const seatKeys = ['model', 'effort', 'fast', 'ultracode'];
 const roleKeys = [...seatKeys, 'enabled', 'fresh', 'from', 'name', 'duty', 'outputs', 'definition'];
 const textKeys = ['name', 'duty', 'outputs'];
 const movedToLibrary = new Set(['devops', 'security']);
+const V1_DEFAULT_SEATS = Object.freeze(['product', 'architect', 'designer', 'developer', 'reviewer', 'qa']);
 const developerSpecialties = new Set(['frontend', 'backend', 'performance', 'desktop', 'database', 'ai']);
 const codexLibraryRoles = new Set(['concept-art']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const emptyConfig = () => ({ roles: {} });
+function hasConfiguredV1Team(config) {
+  if (!object(config)) return false;
+  const roles = object(config.roles) ? config.roles : {};
+  return config.conductor === true
+    || (Array.isArray(config.order) && config.order.length > 0)
+    || Object.keys(roles).some(id => id !== 'orchestrator');
+}
+
+function expandV1Team(config) {
+  if (!hasConfiguredV1Team(config)) return config;
+  const roles = { ...(object(config.roles) ? config.roles : {}) };
+  for (const id of V1_DEFAULT_SEATS) {
+    if (roles[id] === undefined) roles[id] = { enabled: true };
+    else if (object(roles[id]) && roles[id].enabled === undefined) roles[id] = { ...roles[id], enabled: true };
+  }
+  return { ...config, roles };
+}
 const fail = (code, role, field) => { throw Object.assign(new Error(field ?? code), { code, role, ...(field && { field }) }); };
 const unknownKey = (value, keys) => Object.keys(value).some(key => !keys.includes(key));
 const unsafeFileModel = value => typeof value === 'string' && (value.endsWith(':') || value.includes('://'));
@@ -296,4 +314,4 @@ function compactConfig(entry, config, activeDefaults) {
   return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }) };
 }
 
-module.exports = { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles };
+module.exports = { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles, V1_DEFAULT_SEATS, hasConfiguredV1Team, expandV1Team };

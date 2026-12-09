@@ -203,7 +203,7 @@ let fileOperations, filesIpc;
 let voiceManager;
 let routing;
 let attentionTimer;
-const { refreshRoutingNotes } =
+const { refreshRoutingNotes, claimModeNote, forgetModeNote } =
   createSessionPresentation({
     adapterOf, sessions, send, report, refreshRemoteRouting, updateDispatchSeats, updateBootstrapMode, updateBootstrapLead, t,
     get store() { return store; }, get routing() { return routing; }, get nativeSessions() { return nativeSessions; },
@@ -239,7 +239,7 @@ const host = {
     readStored: (project, filter, cwd) => memory.openProjectMemory(project, 'lead-role-result', filter, cwd),
     readArtifact: (folder, runId) => require(path.join(integrationDir, 'role-artifacts.cjs')).readRoleResultFile(folder, runId),
   }),
-  summarizeTask, rememberClaudeSource, claudeConfigDir, withoutAppImage,
+  summarizeTask, rememberClaudeSource, claudeConfigDir, withoutAppImage, forgetModeNote,
   // Only an installed app's command can find the app beside it, so only that one goes on a pane's PATH.
   createTerminalEnvironment: (source, bootstrapFile) => createTerminalEnvironment(source, bootstrapFile, { commands: app.isPackaged ? path.join(integrationDir, 'bin') : null }), writeBootstrap, startupNote, READING_NOTE,
   handoffFile, integrationDir,
@@ -398,7 +398,7 @@ host.memberPresence = (info, projectId, terminalId) => {
   return decorated;
 };
 const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, memberPresence: host.memberPresence, send, report,
-  previewImage: src => roomPreview(window.webContents, src),
+  previewImage: src => roomPreview(window.webContents, src), claimModeNote,
   intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t });
 host.roomHost = roomHost;
 // `agentrix [folder]` in a terminal: the folder (the terminal's own by default) opens as a project, added if new. The first

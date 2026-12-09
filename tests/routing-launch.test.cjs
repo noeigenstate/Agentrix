@@ -117,10 +117,10 @@ test('native launch has only its mode sentence and a conductor reads one rendere
 
 test('a running Claude or Codex launch keeps the guide and seats it was given while new launches use the accepted settings', t => {
   const f = fixture(t);
-  assert.deepEqual(f.save({ architect: { model: 'haiku', effort: 'high' } }), { ok: true });
+  assert.deepEqual(f.save({ architect: { enabled: true, model: 'haiku', effort: 'high' } }), { ok: true });
   const claude = f.launch('claude'), codex = f.launch('codex', 'codex');
   const latest = f.store.seatsInfo(f.project.id);
-  const roles = { architect: { model: 'opus', effort: 'high' } };
+  const roles = { architect: { enabled: true, model: 'opus', effort: 'high' } };
   assert.deepEqual(f.store.setRouting('project', f.project.id, { conductor: true, roles }, latest.routing.digest), { ok: true });
   assert.equal(f.store.dispatchSeats(f.project.id).architect.model, 'opus');
   for (const [agent, started] of [['claude', claude], ['codex', codex]]) {
@@ -212,5 +212,25 @@ fs.writeFileSync(path.join(process.env.CAPTURE_ROOT, agent + '.json'), JSON.stri
   assert.equal(fs.realpathSync.native(path.dirname(claude.args[1])), f.root);
   assert.ok(path.basename(claude.args[1]).startsWith(`${terminalSession}-claude-settings-`));
   assert.equal(fs.existsSync(claude.args[1]), false, 'settings file is removed after exit');
+});
+
+test('solo conductor launch on local and SSH tells the lead to work directly and leaves no trailing blank lines on SSH', t => {
+  const f = fixture(t);
+  assert.equal(f.store.launch(f.project).conductor, false);
+  assert.equal(f.store.launch(f.remote, true).conductor, false);
+  assert.equal(fs.existsSync(path.join(f.project.path, '.agentrix', 'routing.json')), false);
+
+  assert.deepEqual(f.save({}, true), { ok: true });
+  const local = f.launch('claude');
+  const remote = f.store.launch(f.remote, true, 'remote', { started: true });
+  for (const launched of [local, remote]) {
+    assert.equal(launched.conductor, true);
+    assert.match(launched.note, /only the orchestrator is on this team right now/i);
+    assert.match(launched.note, /complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library/);
+    assert.match(launched.guide.text, /Only the Orchestrator is on this team right now \(no other roles are enabled\)\./);
+    assert.match(launched.guide.text, /Handle tasks directly yourself, do not call `start_role`/);
+  }
+  assert.ok(!remote.guide.text.endsWith('\n\n'), 'SSH solo guide must not append extra blank lines');
+  assert.doesNotMatch(remote.guide.text, /agentrix-role-card/);
 });
 

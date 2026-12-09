@@ -6,6 +6,7 @@ const path = require('node:path');
 const { loadPreload } = require('./helpers/load-with-stubs.cjs');
 const { RoutingStore } = require('../electron/features/routing/store.cjs');
 const { registerRoutingIpc } = require('../electron/features/routing/ipc.cjs');
+const { expandV1Team, V1_DEFAULT_SEATS } = require('../electron/features/routing/team-roles.cjs');
 
 const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 
@@ -29,7 +30,8 @@ function fixture(t, setup = () => {}) {
 
 const routing = (roles = {}) => ({ roles });
 const routeFile = project => path.join(project.path, '.agentrix', 'routing.json');
-const routeDocument = roles => JSON.stringify({ format: 'agentrix-routing', version: 1, ...routing(roles) });
+const routeDocument = (roles, version = 2) => JSON.stringify({ format: 'agentrix-routing', version, ...routing(roles) });
+const routeDocumentV1 = roles => routeDocument(roles, 1);
 const seat = model => ({ model, effort: 'high' });
 
 test('SSH Codex routing uses the project catalog and keeps the requested speed through a cold launch', async t => {
@@ -47,7 +49,7 @@ test('SSH Codex routing uses the project catalog and keeps the requested speed t
   assert.equal(store.seatsInfo('p1').catalog.find(row => row.model === model).ultrafast, undefined);
   for (const fast of [false, true, 'ultrafast']) {
     const choice = { ...seat(model), fast };
-    assert.deepEqual(store.setRouting('project', remote.id, { conductor: true, roles: { orchestrator: choice, developer: choice } }, null), { ok: true });
+    assert.deepEqual(store.setRouting('project', remote.id, { conductor: true, roles: { orchestrator: choice, developer: { enabled: true, ...choice } } }, null), { ok: true });
     assert.equal(store.seatsInfo(remote.id).config.roles.developer.fast, fast);
     assert.deepEqual(store.leadOptions(remote.id, 'codex'), choice);
     assert.equal(store.launch(remote, true).agentSeats.developer.fast, fast);
@@ -93,9 +95,13 @@ test('an SSH project’s Claude seats follow its server’s check: a server with
 test('Antigravity model IDs are canonical in routing.json and the generated team table, including the lead', t => {
   const { store, projects: [project] } = fixture(t);
   store.getAgents = () => ({ claude: { installed: true }, agy: { installed: true } });
-  const roles = { orchestrator: seat('agy:gemini-4-neon'), architect: seat('agy:gemini-4-neon'), reviewer: seat('agy:claude-opus-5-5') };
+  const roles = {
+    orchestrator: seat('agy:gemini-4-neon'),
+    architect: { enabled: true, ...seat('agy:gemini-4-neon') },
+    reviewer: { enabled: true, ...seat('agy:claude-opus-5-5') },
+  };
   assert.deepEqual(store.setRouting('project', project.id, { conductor: true, roles }, null), { ok: true });
-  const expected = { ...roles, orchestrator: seat('gemini-4-neon'), architect: seat('gemini-4-neon') };
+  const expected = { ...roles, orchestrator: seat('gemini-4-neon'), architect: { enabled: true, ...seat('gemini-4-neon') } };
   assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')).roles, expected);
   assert.deepEqual(store.seatsInfo(project.id).config.roles, expected);
   assert.equal(store.seatsInfo(project.id).leadAgent, 'agy');
@@ -115,7 +121,7 @@ test('Ultracode saves and reloads as an opt-in, and appears in both lead seat ta
   const info = store.seatsInfo(project.id);
   assert.deepEqual(info.config, saved);
   assert.deepEqual(info.effective.orchestrator, orchestrator);
-  assert.match(store.seatTable(project.id), /\(orchestrator\): opus · high · ultracode;/);
+  assert.match(store.seatTable(project.id), /\(orchestrator\): opus · high · ultracode$/);
   const skill = store.launch(project, false, 'ultracode', { agent: 'claude' }).guide.text;
   assert.match(skill, /^summary: .*opus · high · ultracode/m);
   assert.match(skill, /^\| orchestrator \|.*\| opus · high · ultracode \|/m);
@@ -131,9 +137,10 @@ test('Ultracode saves and reloads as an opt-in, and appears in both lead seat ta
 test('a saved card order reaches routing.json, the role list, the seat table and the guide, and compacts on save', t => {
   const { store, projects: [project] } = fixture(t);
   const team = info => info.roles.filter(role => role.enabled && role.kind !== 'lead').map(role => role.id);
-  const shipped = team(store.seatsInfo(project.id)), [first, second, third, ...rest] = shipped;
+  const roles = Object.fromEntries(V1_DEFAULT_SEATS.map(id => [id, { enabled: true }]));
+  const shipped = [...V1_DEFAULT_SEATS], [first, second, third, ...rest] = shipped;
   // An id that names no role and a disabled library role are dropped; unlisted roles follow in shipped order.
-  assert.deepEqual(store.setRouting('project', project.id, { conductor: true, roles: {}, order: [third, first, 'nope', 'frontend'] }, null), { ok: true });
+  assert.deepEqual(store.setRouting('project', project.id, { conductor: true, roles, order: [third, first, 'nope', 'frontend'] }, null), { ok: true });
   const order = [third, first, second, ...rest];
   assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')).order, order);
   const info = store.seatsInfo(project.id);
@@ -145,48 +152,40 @@ test('a saved card order reaches routing.json, the role list, the seat table and
   const rows = [...guide.matchAll(/^\| ([a-z][a-z0-9-]*) \|/gm)].map(match => match[1]).filter(id => id === 'orchestrator' || order.includes(id));
   assert.deepEqual(rows, ['orchestrator', ...order]);
   // The shipped order is the default and leaves no field; a malformed order is refused.
-  assert.deepEqual(store.setRouting('project', project.id, { conductor: true, roles: {}, order: shipped }, info.routing.digest), { ok: true });
+  assert.deepEqual(store.setRouting('project', project.id, { conductor: true, roles, order: shipped }, info.routing.digest), { ok: true });
   assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')), 'order'), false);
   const digest = store.seatsInfo(project.id).routing.digest;
-  for (const bad of ['qa', [first, first], ['Bad Id']]) assert.equal(store.setRouting('project', project.id, { roles: {}, order: bad }, digest).ok, false);
+  for (const bad of ['qa', [first, first], ['Bad Id']]) assert.equal(store.setRouting('project', project.id, { roles, order: bad }, digest).ok, false);
 });
 
-test('a project without a routing file gets the template on first scan, trusted at once', t => {
+test('a project without a routing file inherits the template on first scan without creating a file', t => {
   const { store, projects } = fixture(t), [project] = projects;
   projects.splice(1);
-  const roles = { architect: seat('haiku') };
+  const roles = { architect: { enabled: true, ...seat('haiku') } };
   assert.deepEqual(store.setRouting('template', null, routing(roles), null), { ok: true });
-  let publications = 0, watcher;
-  store.changed = () => {
-    publications++;
-    store.syncWatchers();
-    watcher = store.routingWatchers.get(project.path);
-  };
+  let publications = 0;
+  store.changed = () => { publications++; };
   store.syncWatchers();
-  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')), JSON.parse(routeDocument(roles)));
+  assert.equal(fs.existsSync(routeFile(project)), false);
   const { routing: source, effective } = store.seatsInfo(project.id, null, true);
-  assert.deepEqual([source.state, source.layer, source.review, source.actions], ['trusted', 'file', undefined, []]);
+  assert.deepEqual([source.state, source.layer, source.review, source.actions], ['absent', 'template', undefined, []]);
   assert.equal(effective.architect.model, 'haiku');
   assert.equal(Object.hasOwn(source, 'templateProjects'), false);
-  assert.equal(publications, 1);
-  assert.ok(watcher);
-  assert.equal(store.routingWatchers.get(project.path), watcher);
+  assert.equal(publications, 0);
+  assert.ok(store.routingWatchers.get(project.path));
 });
 
-test('a launch before the first scan seeds before the table is rendered', t => {
+test('a launch before the first scan uses the template without creating a routing file', t => {
   const { store, projects } = fixture(t), [project] = projects;
-  assert.deepEqual(store.setRouting('template', null, { ...routing({ architect: seat('haiku') }), conductor: true }, null), { ok: true });
-  let publications = 0, during;
-  store.changed = () => {
-    publications++;
-    during = store.launch(project, false, 'next', { agent: 'claude' });
-  };
+  assert.deepEqual(store.setRouting('template', null, { ...routing({ architect: { enabled: true, ...seat('haiku') } }), conductor: true }, null), { ok: true });
+  let publications = 0;
+  store.changed = () => { publications++; };
   const launch = store.launch(project, false, 'first', { agent: 'claude', started: true });
-  assert.equal(publications, 1);
+  assert.equal(publications, 0);
   assert.equal(store.routingWatchers.size, 0);
-  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')).roles, { architect: seat('haiku') });
-  assert.equal(store.seatsInfo(project.id).routing.layer, 'file');
-  assert.deepEqual(store.sessionRoles(project.id, 'first'), during.roles);
+  assert.equal(fs.existsSync(routeFile(project)), false);
+  assert.equal(store.seatsInfo(project.id).routing.layer, 'template');
+  assert.deepEqual(store.sessionRoles(project.id, 'first'), launch.roles);
   assert.match(launch.guide.text, /^\| architect \|.*\| haiku · high \|/m);
 });
 
@@ -199,23 +198,23 @@ test('delivery does not seed a worker worktree outside the registered project ro
   assert.equal(fs.existsSync(routeFile(projects[0])), false);
 });
 
-test('an existing routing file is never overwritten by the seed', t => {
+test('an existing untrusted routing file is never overwritten and stays pending', t => {
   const { store, projects } = fixture(t), [project] = projects, file = routeFile(project);
-  const original = ' ' + routeDocument({ architect: seat('haiku') }) + '\n';
+  const original = ' ' + routeDocument({ architect: { enabled: true, ...seat('haiku') } }) + '\n';
   put(file, original);
   store.syncWatchers();
   store.launch(project);
   assert.equal(fs.readFileSync(file, 'utf8'), original);
-  const { routing: source, effective } = store.seatsInfo(project.id, null, true);
-  assert.deepEqual([source.state, source.layer, effective.architect.model], ['pending', 'template', 'opus']);
+  const { routing: source, effective, seats } = store.seatsInfo(project.id, null, true);
+  assert.deepEqual([source.state, source.layer, seats], ['pending', 'template', ['orchestrator']]);
+  assert.equal(effective.architect, undefined);
   assert.equal(source.review.config.roles.architect.model, 'haiku');
 });
 
-test('a re-added project trusts its matching seed file without rewriting it', t => {
+test('a re-added project trusts its matching saved file without rewriting it', t => {
   const { store, projects } = fixture(t), [project] = projects, file = routeFile(project);
-  const roles = { architect: seat('haiku'), 'x-history': { from: 'architect', name: 'Historian', duty: 'Review project history' } };
-  assert.deepEqual(store.setRouting('template', null, routing(roles), null), { ok: true });
-  store.syncWatchers();
+  const roles = { architect: { enabled: true, ...seat('haiku') }, 'x-history': { from: 'architect', name: 'Historian', duty: 'Review project history' } };
+  assert.deepEqual(store.setRouting('project', project.id, routing(roles), null), { ok: true });
   const original = fs.readFileSync(file), initial = store.seatsInfo(project.id);
   assert.equal(initial.routing.state, 'trusted');
 
@@ -244,7 +243,7 @@ test('SSH projects get no routing file', t => {
   store.launch(remote, true);
   assert.equal(fs.existsSync(routeFile(remote)), false);
   assert.equal(store.seatsInfo(remote.id).routing.layer, 'template');
-  assert.deepEqual(store.setRouting('project', remote.id, routing({ architect: seat('haiku') }), null), { ok: true });
+  assert.deepEqual(store.setRouting('project', remote.id, routing({ architect: { enabled: true, ...seat('haiku') } }), null), { ok: true });
   store.launch(remote, true);
   assert.equal(store.seatsInfo(remote.id).routing.layer, 'local');
   assert.equal(fs.existsSync(routeFile(remote)), false);
@@ -258,7 +257,7 @@ test('an unwritable or linked folder falls back to the template without throwing
   fs.mkdirSync(target);
   put(path.dirname(routeFile(blocked)), 'keep this file');
   fs.symlinkSync(target, path.dirname(routeFile(linked)), process.platform === 'win32' ? 'junction' : 'dir');
-  assert.deepEqual(store.setRouting('template', null, routing({ architect: seat('haiku') }), null), { ok: true });
+  assert.deepEqual(store.setRouting('template', null, routing({ architect: { enabled: true, ...seat('haiku') } }), null), { ok: true });
   const write = t.mock.method(store, 'writeProjectRouting');
   store.syncWatchers();
   store.syncWatchers();
@@ -268,32 +267,31 @@ test('an unwritable or linked folder falls back to the template without throwing
     const { routing: source, effective } = store.seatsInfo(project.id);
     assert.deepEqual([source.state, source.error?.code, source.layer, effective.architect.model], [state, error, 'template', 'haiku']);
   }
-  assert.equal(write.mock.callCount(), 1);
-  assert.equal(write.mock.calls[0].arguments[1], missing);
+  assert.equal(write.mock.callCount(), 0);
   assert.equal(fs.readFileSync(path.dirname(routeFile(blocked)), 'utf8'), 'keep this file');
   assert.deepEqual(fs.readdirSync(target), []);
   assert.equal(fs.existsSync(missing.path), false);
   assert.deepEqual(errors, []);
 });
 
-test('changing the template leaves a seeded project alone', t => {
+test('changing the template leaves a saved project file alone while unsaved projects inherit it', t => {
   const { root, store, projects } = fixture(t), [project] = projects;
-  assert.deepEqual(store.setRouting('template', null, routing({ architect: seat('haiku') }), null), { ok: true });
-  store.syncWatchers();
+  assert.deepEqual(store.setRouting('project', project.id, routing({ architect: { enabled: true, ...seat('haiku') } }), null), { ok: true });
   const original = fs.readFileSync(routeFile(project)), { effective } = store.seatsInfo(project.id);
-  assert.deepEqual(store.setRouting('template', null, routing(), null), { ok: true });
+  assert.deepEqual(store.setRouting('template', null, routing({ designer: { enabled: true, ...seat('opus') } }), null), { ok: true });
   const added = { id: 'added', path: path.join(root, 'added') };
   fs.mkdirSync(added.path);
   projects.push(added);
   store.syncWatchers();
   assert.deepEqual(fs.readFileSync(routeFile(project)), original);
   assert.deepEqual(store.seatsInfo(project.id).effective, effective);
-  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(added), 'utf8')).roles, {});
-  assert.equal(store.seatsInfo(added.id).effective.architect.model, 'opus');
+  assert.equal(fs.existsSync(routeFile(added)), false);
+  assert.equal(store.seatsInfo(added.id).effective.designer.model, 'opus');
 });
 
-test('a deleted routing file is not seeded again', t => {
+test('a deleted routing file is not recreated', t => {
   const { store, projects, options } = fixture(t), [project] = projects;
+  assert.deepEqual(store.setRouting('project', project.id, routing({ architect: { enabled: true } }), null), { ok: true });
   store.syncWatchers();
   fs.unlinkSync(routeFile(project));
   store.syncWatchers();
@@ -310,16 +308,18 @@ test('a deleted routing file is not seeded again', t => {
   assert.equal(reopened.seatsInfo(project.id).routing.notice, 'file-deleted');
 });
 
-test('a migrated local layer seeds the file and is cleared', t => {
+test('a migrated local layer stays active without auto-creating a file and clears on owner save', t => {
   const id = 'builtin:model-routing';
   const template = routing({ architect: seat('haiku') }), local = routing({ architect: seat('sonnet') });
   const { store, projects } = fixture(t, ({ dataDir }) => {
     put(path.join(dataDir, 'skills.json'), JSON.stringify({ [id]: { routing: { template, local: { p1: local }, trust: {} } } }));
   });
-  assert.equal(store.seatsInfo('p1').routing.layer, 'local');
-  store.syncWatchers();
   const [project] = projects;
-  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')).roles, local.roles);
+  assert.equal(store.seatsInfo('p1').routing.layer, 'local');
+  assert.equal(store.seatsInfo('p1').effective.architect.model, 'sonnet');
+  store.syncWatchers();
+  assert.equal(fs.existsSync(routeFile(project)), false);
+  assert.deepEqual(store.setRouting('project', project.id, store.seatsInfo('p1').config, null), { ok: true });
   const { routing: source, effective } = store.seatsInfo(project.id);
   assert.deepEqual([source.layer, source.state, effective.architect.model], ['file', 'trusted', 'sonnet']);
   const saved = JSON.parse(fs.readFileSync(store.optionsFile, 'utf8')).routing;
@@ -339,13 +339,13 @@ test('routing saves validate atomically and project files are independent of the
     const result = store.setRouting('template', null, routing(roles), null);
     assert.equal(result.ok, false); assert.equal(result.code, code); assert.deepEqual(store.seatsInfo().template, routing());
   }
-  assert.deepEqual(store.setRouting('template', null, routing({ architect: seat('haiku') }), null), { ok: true });
-  assert.deepEqual(store.setRouting('project', 'p1', routing({ designer: seat('opus') }), null), { ok: true });
-  assert.equal(store.seatsInfo('p1').effective.architect.model, 'opus');
+  assert.deepEqual(store.setRouting('template', null, routing({ architect: { enabled: true, ...seat('haiku') } }), null), { ok: true });
+  assert.deepEqual(store.setRouting('project', 'p1', routing({ designer: { enabled: true, ...seat('opus') } }), null), { ok: true });
+  assert.equal(store.seatsInfo('p1').effective.architect, undefined);
   assert.equal(store.seatsInfo('p1').effective.designer.model, 'opus');
   assert.equal(store.seatsInfo('p2').effective.architect.model, 'haiku');
   const raw = fs.readFileSync(routeFile(projects[0]), 'utf8'), info = store.seatsInfo('p1');
-  assert.deepEqual(JSON.parse(raw), JSON.parse(routeDocument({ designer: seat('opus') })));
+  assert.deepEqual(JSON.parse(raw), JSON.parse(routeDocument({ designer: { enabled: true, ...seat('opus') } })));
   assert.ok(f.changes.length > 0);
   assert.deepEqual(store.setRouting('project', 'p1', routing(), info.routing.digest), { ok: true });
   assert.deepEqual(store.seatsInfo('p1').config, routing());
@@ -353,9 +353,10 @@ test('routing saves validate atomically and project files are independent of the
 });
 
 test('removed projects lose local and trust records without deleting the project file', t => {
-  const { store, projects } = fixture(t), [project, , ssh] = projects;
-  assert.deepEqual(store.setRouting('project', project.id, routing({ architect: seat('opus') }), null), { ok: true });
-  assert.deepEqual(store.setRouting('project', ssh.id, routing({ designer: seat('opus') }), null), { ok: true });
+  const { store, projects } = fixture(t), [project, second, ssh] = projects;
+  assert.deepEqual(store.setRouting('project', project.id, routing({ architect: { enabled: true, ...seat('opus') } }), null), { ok: true });
+  assert.deepEqual(store.setRouting('project', second.id, routing({ reviewer: { enabled: true } }), null), { ok: true });
+  assert.deepEqual(store.setRouting('project', ssh.id, routing({ designer: { enabled: true, ...seat('opus') } }), null), { ok: true });
   projects.splice(2, 1); projects.shift();
   store.syncWatchers();
   const { local, trust } = JSON.parse(fs.readFileSync(store.optionsFile, 'utf8')).routing;
@@ -368,20 +369,23 @@ test('template and legacy layers are independent and SSH saves remain local', t 
   const operations = { version: 1, global: { lookup: seat('opus') }, projects: { ssh: { background: { model: 'sonnet' } } } };
   const { store, projects } = fixture(t, ({ dataDir }) => put(path.join(dataDir, 'skills.json'), JSON.stringify({ [id]: { team, operations } })));
   const stored = () => JSON.parse(fs.readFileSync(store.optionsFile, 'utf8'));
-  assert.deepEqual(stored().routing.template, routing(team.global));
-  assert.deepEqual(stored().routing.local.ssh, routing({ ...team.global, ...team.projects.ssh }));
+  assert.equal(typeof stored().routing.v2?.template, 'string');
+  assert.equal(typeof stored().routing.v2?.local?.ssh, 'string');
+  assert.deepEqual(stored().routing.template, expandV1Team(routing(team.global)));
+  assert.deepEqual(stored().routing.local.ssh, expandV1Team(routing({ ...team.global, ...team.projects.ssh })));
   assert.equal(stored().team, undefined); assert.equal(stored().operations, undefined);
   assert.ok(projects.slice(0, 2).every(project => !fs.existsSync(routeFile(project))));
   assert.deepEqual(store.setRouting('template', null, routing(), null), { ok: true });
   assert.equal(store.seatsInfo('ssh').effective.architect.model, 'haiku');
-  assert.deepEqual(store.setRouting('project', 'ssh', routing({ designer: seat('opus') }), null), { ok: true });
+  assert.deepEqual(store.setRouting('project', 'ssh', routing({ designer: { enabled: true, ...seat('opus') } }), null), { ok: true });
   assert.equal(store.seatsInfo('ssh').routing.path, null);
   assert.equal(store.seatsInfo('ssh').routing.layer, 'local');
-  assert.deepEqual(stored().routing.local.ssh, routing({ designer: seat('opus') }));
+  assert.deepEqual(stored().routing.local.ssh, routing({ designer: { enabled: true, ...seat('opus') } }));
 });
 
 test('an unchanged beta routing file keeps its trust across migration and restart', t => {
   const id = 'builtin:model-routing', config = routing({ qa: { enabled: false } });
+  const expanded = expandV1Team(config);
   const legacy = { ...config, operations: { lookup: { model: 'opus' } } };
   const digest = '0f2bb5f8e7cfed3a80ae4b5f27043ec218637076b9cb5ede2aa22a2719d7f782';
   const { store, projects, options, dataDir } = fixture(t, ({ dataDir, projects: [project] }) => {
@@ -398,11 +402,17 @@ test('an unchanged beta routing file keeps its trust across migration and restar
   assert.ok(original.includes('"operations"'));
   assert.ok(fs.readFileSync(routeFile(project), 'utf8').includes('"operations"'));
   const verify = current => {
-    const { routing, config: active } = current.seatsInfo(project.id, null, true);
-    assert.deepEqual([routing.state, routing.digest, active], ['trusted', digest, config]);
+    const { routing, config: active, seats } = current.seatsInfo(project.id, null, true);
+    assert.deepEqual([routing.state, routing.digest, active], ['trusted', digest, expanded]);
+    assert.deepEqual(seats, ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer']);
     const saved = JSON.parse(fs.readFileSync(current.optionsFile, 'utf8'));
     assert.equal(Object.hasOwn(saved, 'operations'), false);
-    assert.deepEqual(saved.routing, { template: config, local: { ssh: config }, trust: { [project.id]: { digest, config, at: 7 } } });
+    assert.deepEqual(saved.routing.template, expanded);
+    assert.deepEqual(saved.routing.local, { ssh: expanded });
+    assert.deepEqual(saved.routing.trust, { [project.id]: { digest, config, at: 7 } });
+    assert.equal(typeof saved.routing.v2?.template, 'string');
+    assert.equal(typeof saved.routing.v2?.local?.ssh, 'string');
+    assert.equal(saved.routing.v2?.trust, undefined);
   };
   verify(store);
   const reopened = new RoutingStore(options);
@@ -417,10 +427,11 @@ test('an unchanged beta routing file keeps its trust across migration and restar
   put(routeFile(project), JSON.stringify({ format: 'agentrix-routing', version: 1, ...externallyEdited }));
   const changed = reopened.seatsInfo(project.id, null, true);
   assert.equal(changed.routing.state, 'pending');
-  assert.deepEqual(changed.config, config);
+  assert.deepEqual(changed.config, expanded);
   assert.deepEqual(changed.routing.review.changes, []);
-  assert.deepEqual(reopened.setRouting('project', project.id, config, changed.routing.digest), { ok: true });
-  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')), { format: 'agentrix-routing', version: 1, ...config });
+  assert.deepEqual(reopened.setRouting('project', project.id, expanded, changed.routing.digest), { ok: true });
+  const compacted = { roles: Object.fromEntries(['product', 'architect', 'designer', 'developer', 'reviewer'].map(role => [role, { enabled: true }])) };
+  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')), { format: 'agentrix-routing', version: 2, ...compacted });
 });
 
 test('a corrupt routing settings file is backed up without importing from the old library again', t => {
@@ -514,7 +525,7 @@ test('worker and lead seats go live in the running conversation', t => {
   assert.deepEqual(store.setRouting('template', null, { conductor: true, roles: {} }, null), { ok: true });
   const first = store.launch(project, false, 'running', { agent: 'claude', started: true });
   const before = store.seatsInfo(id, 'terminal');
-  const live = { conductor: true, roles: { orchestrator: { model: 'sonnet', effort: 'medium' }, designer: { model: 'haiku', effort: 'low' },
+  const live = { conductor: true, roles: { orchestrator: { model: 'sonnet', effort: 'medium' }, designer: { enabled: true, model: 'haiku', effort: 'low' },
     'x-mobile': { from: 'frontend', name: 'Mobile', duty: 'Build the app' } } };
   assert.deepEqual(store.setRouting('project', id, live, before.routing.digest), { ok: true });
   const saved = store.seatsInfo(id, 'terminal');
@@ -524,7 +535,7 @@ test('worker and lead seats go live in the running conversation', t => {
   assert.equal(saved.currentRoles.find(role => role.id === 'x-mobile')?.name, 'Mobile');
   assert.deepEqual(store.launch(project, false, 'running', { agent: 'claude', started: true }).guide, first.guide);
 
-  fs.writeFileSync(routeFile(project), routeDocument({ designer: { model: 'opus', effort: 'medium' } }));
+  fs.writeFileSync(routeFile(project), routeDocument({ designer: { enabled: true, model: 'opus', effort: 'medium' } }));
   const pending = store.seatsInfo(id, 'terminal', true);
   assert.equal(pending.routing.state, 'pending');
   assert.equal(store.dispatchSeats(id).designer.model, 'haiku');
@@ -561,7 +572,7 @@ test('the routing save IPC returns after active session updates settle', async t
   store.changed = () => update.promise;
   registerRoutingIpc({ routing: store, handle: (channel, handler) => handlers.set(channel, handler) });
   let done = false;
-  const saved = Promise.resolve(handlers.get('routing:save')('project', remote.id, routing({ designer: seat('opus') }), null))
+  const saved = Promise.resolve(handlers.get('routing:save')('project', remote.id, routing({ designer: { enabled: true, ...seat('opus') } }), null))
     .then(result => { done = true; return result; });
   await Promise.resolve();
   assert.equal(done, false);
@@ -573,6 +584,7 @@ test('the routing save IPC returns after active session updates settle', async t
 test('routing file watches publish a debounced change for local projects only', async t => {
   const { store, projects, changes } = fixture(t), [project, , ssh] = projects;
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.deepEqual(store.setRouting('project', project.id, routing({ qa: { enabled: true } }), null), { ok: true });
   store.syncWatchers();
   const watcher = store.routingWatchers.get(project.path);
   await watcher.poll();
@@ -580,7 +592,7 @@ test('routing file watches publish a debounced change for local projects only', 
   const before = changes.length;
   put(routeFile(project), routeDocument({ qa: { enabled: false } }));
   await watcher.poll();
-  put(routeFile(project), routeDocument({ qa: { fresh: false } }));
+  put(routeFile(project), routeDocument({ qa: { enabled: true, fresh: false } }));
   await watcher.poll();
   assert.equal(changes.length, before);
   t.mock.timers.tick(300);
@@ -620,7 +632,7 @@ test('invalid stored templates and local routing explicitly report their fallbac
   assert.equal(store.seatsInfo('p1').routing.layer, 'template');
 });
 
-test('a valid template does not seed over an invalid stored local layer', t => {
+test('a valid template does not overwrite an invalid stored local layer and creates no routing files', t => {
   const id = 'builtin:model-routing', template = routing({ architect: seat('haiku') });
   const local = { p1: routing({ orchestrator: { enabled: false } }) };
   const { store, projects } = fixture(t, ({ dataDir }) => {
@@ -630,7 +642,7 @@ test('a valid template does not seed over an invalid stored local layer', t => {
   store.syncWatchers();
   store.launch(project);
   assert.equal(fs.existsSync(routeFile(project)), false);
-  assert.equal(fs.existsSync(routeFile(other)), true);
+  assert.equal(fs.existsSync(routeFile(other)), false);
   const { routing: source, effective } = store.seatsInfo(project.id);
   assert.deepEqual([source.state, source.layer, source.notice, effective.architect.model], ['absent', 'template', 'invalid-local', 'haiku']);
   assert.deepEqual(JSON.parse(fs.readFileSync(store.optionsFile, 'utf8')).routing.local, local);
@@ -679,8 +691,9 @@ test('v2 migration removes operation storage and preserves seats and rendered ro
   const installed = { claude: true, codex: true }, catalog = modelSeats.catalog(installed, catalogRows);
   store.getAgents = () => ({ claude: { installed: true }, codex: { installed: true } });
   store.getModels = () => catalogRows;
-  const entry = store.entry, defaults = modelSeats.defaultsFor(installed, catalog, entry.seats);
-  const source = entry.text, baseRoles = entry.roles.filter(role => entry.seats.includes(role.id));
+  const entry = store.entry, v1Seats = ['orchestrator', ...V1_DEFAULT_SEATS];
+  const defaults = modelSeats.defaultsFor(installed, catalog, v1Seats);
+  const source = entry.text, baseRoles = entry.roles.filter(role => v1Seats.includes(role.id));
   for (const target of projects) {
     const info = store.seatsInfo(target.id), before = modelSeats.effective(defaults, team.global, team.projects[target.id]);
     assert.deepEqual(info.effective, before);
@@ -698,10 +711,10 @@ test('sixteen enabled seats fit the launch cap and carry no role text', t => {
   const { store } = fixture(t);
   const model = 'gpt-' + 'a'.repeat(156), seat = { model, effort: 'medium', fast: true };
   store.observeModels('codex', [{ model, efforts: ['medium'], fast: true }]);
-  const roles = Object.fromEntries(store.seatsInfo().seats.map(id => [id, { ...seat }]));
-  for (const id of ['devops', 'security', 'frontend']) roles[id] = { ...seat, enabled: true };
+  const roles = { orchestrator: { ...seat } };
+  for (const id of [...V1_DEFAULT_SEATS, 'devops', 'security', 'frontend']) roles[id] = { ...seat, enabled: true };
   // Keep the only reviewer enabled and use an alternate author model to preserve reviewer independence.
-  roles.reviewer = { model: 'sonnet', effort: 'high' };
+  roles.reviewer = { enabled: true, model: 'sonnet', effort: 'high' };
   for (let index = 0; index < 6; index++) roles['x-' + 'm'.repeat(21) + index] = {
     from: 'designer', name: 'Custom ' + index, duty: 'Check output', ...seat,
   };
@@ -748,8 +761,8 @@ test('seat preload reads unwrap the real IPC adapter and transport errors', asyn
 
 test('seat preload saves preserve validation refusals and reject real adapter errors', async t => {
   const { store } = fixture(t), bridge = seatPreload(store);
-  assert.deepEqual(await bridge.saveRouting('template', null, routing({ architect: seat('sonnet') }), null), { ok: true });
-  assert.deepEqual(await bridge.saveRouting('project', 'p1', routing({ architect: seat('opus') }), null), { ok: true });
+  assert.deepEqual(await bridge.saveRouting('template', null, routing({ architect: { enabled: true, ...seat('sonnet') } }), null), { ok: true });
+  assert.deepEqual(await bridge.saveRouting('project', 'p1', routing({ architect: { enabled: true, ...seat('opus') } }), null), { ok: true });
   assert.equal((await bridge.routingSeats('p1')).effective.architect.model, 'opus');
   const refused = await bridge.saveRouting('template', null, routing({ architect: seat('bad;model') }), null);
   assert.equal(refused.ok, false); assert.equal(refused.code, 'invalid-model');
@@ -759,7 +772,7 @@ test('seat preload saves preserve validation refusals and reject real adapter er
 test('seat catalog refresh unwraps the real IPC adapter and reports moved defaults once without changing saved seats', async t => {
   const { store, options } = fixture(t);
   store.getAgents = () => ({ claude: { installed: true }, codex: { installed: true } });
-  store.setRouting('template', null, routing({ developer: { model: 'gpt-6.1-sol', effort: 'high', fast: true } }), null);
+  store.setRouting('template', null, routing({ developer: { enabled: true, model: 'gpt-6.1-sol', effort: 'high', fast: true } }), null);
   const before = structuredClone(store.seatsInfo().template);
   store.modelCatalog.probes.codex = async () => [{ model: 'gpt-6.2-sol', efforts: ['medium'], defaultEffort: 'medium', fast: false }];
   const bridge = seatPreload(store), info = await bridge.refreshRouting('p1', null);
@@ -773,6 +786,7 @@ test('seat catalog refresh unwraps the real IPC adapter and reports moved defaul
 
 test('background seat reads neither probe nor consume the defaults-moved notice', async t => {
   const { store } = fixture(t); store.getAgents = () => ({ codex: { installed: true }, claude: { installed: true } });
+  store.setRouting('template', null, routing({ developer: { enabled: true } }), null);
   let calls = 0; store.modelCatalog.probes.codex = async () => { calls++; return [{ model: 'gpt-6.2-sol' }]; };
   const bridge = seatPreload(store);
   await bridge.routingSeats('p1', null); assert.equal(calls, 0);
@@ -848,7 +862,7 @@ test('concept-art stays in the library, defaults to Codex when installed, and fa
 test('a reopened project with custom routing inherits trust by path after removal and restart', t => {
   const { canonicalPath } = require('../electron/features/routing/project-routing.cjs');
   const { store, projects, options } = fixture(t), [project] = projects;
-  const custom = { conductor: true, roles: { architect: seat('haiku'), qa: { enabled: false } } };
+  const custom = { conductor: true, roles: { architect: { enabled: true, ...seat('haiku') }, developer: { enabled: true } } };
   assert.deepEqual(store.setRouting('project', project.id, custom, null), { ok: true });
   const initial = store.seatsInfo(project.id);
   const pathKey = canonicalPath(project.path);
@@ -919,7 +933,7 @@ test('a reopened project stays pending when routing.json changed while closed, a
 test('a trusted routing file from a release with the memory model seat stays trusted, is not rewritten and loses the block on the next save', t => {
   const { readRouting } = require('../electron/features/routing/project-routing.cjs');
   const { store, projects: [project], options, errors } = fixture(t);
-  const custom = { conductor: true, roles: { architect: seat('haiku'), qa: { enabled: false } } };
+  const custom = { conductor: true, roles: { architect: { enabled: true, ...seat('haiku') }, developer: { enabled: true } } };
   assert.deepEqual(store.setRouting('project', project.id, custom, null), { ok: true });
   store.close();
   // What the older release left behind: the block in the file and in the accepted copy, under the digest of that file.
@@ -945,4 +959,213 @@ test('a trusted routing file from a release with the memory model seat stays tru
   assert.deepEqual(reopened.setRouting('project', project.id, { ...custom, roles: { ...custom.roles, qa: { enabled: true } } }, info.routing.digest), { ok: true });
   assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')), 'services'), false);
   assert.doesNotMatch(fs.readFileSync(reopened.optionsFile, 'utf8'), /"services"/);
+});
+
+test('fresh profile defaults to orchestrator only with conductor off, creates no files, and skips defaultsMoved for disabled roles', async t => {
+  const { store, projects } = fixture(t);
+  store.getAgents = () => ({ claude: { installed: true }, codex: { installed: true } });
+  store.syncWatchers();
+  for (const target of projects) {
+    const info = store.seatsInfo(target.id, null, true);
+    assert.deepEqual(info.seats, ['orchestrator']);
+    assert.equal(info.conductor, false);
+    assert.equal(info.routing.state, 'absent');
+    assert.equal(info.routing.layer, 'template');
+    if (target.kind !== 'ssh') assert.equal(fs.existsSync(routeFile(target)), false);
+  }
+  store.modelCatalog.probes.codex = async () => [{ model: 'gpt-6.2-sol', efforts: ['high'], fast: true }];
+  const refreshed = await store.refreshSeats('p1', null, 'manual');
+  assert.equal(refreshed.defaultsMoved, undefined, 'disabled roles must not trigger defaultsMoved');
+});
+
+test('v1 upgrade preserves configured teams without pending review, transitions empty v1 files to orchestrator-only, and runs once', t => {
+  const { readRouting } = require('../electron/features/routing/project-routing.cjs');
+  const { store, projects, options, dataDir } = fixture(t);
+  const [p1, p2, ssh] = projects;
+  const emptyV1 = routeDocumentV1({});
+  const conductorV1 = JSON.stringify({ format: 'agentrix-routing', version: 1, conductor: true, roles: {} }, null, 2) + '\n';
+  put(routeFile(p1), conductorV1);
+  put(routeFile(p2), emptyV1);
+  const context = store.routingContext();
+  const conductorDigest = readRouting(p1.path, context.entry, context.catalog, context.defaults).digest;
+  const emptyDigest = readRouting(p2.path, context.entry, context.catalog, context.defaults).digest;
+  store.close();
+
+  put(path.join(dataDir, 'routing-settings.json'), JSON.stringify({
+    routing: {
+      template: { conductor: true, roles: { architect: seat('haiku') } },
+      local: { [ssh.id]: { conductor: true, roles: { qa: { enabled: false } } } },
+      trust: {
+        [p1.id]: { digest: conductorDigest, config: { conductor: true, roles: {} }, at: 1 },
+        [p2.id]: { digest: emptyDigest, config: { roles: {} }, at: 2 },
+      },
+    },
+  }));
+
+  const upgraded = new RoutingStore(options);
+  t.after(() => upgraded.close());
+  const p1Info = upgraded.seatsInfo(p1.id, null, true);
+  assert.equal(p1Info.routing.state, 'trusted');
+  assert.equal(p1Info.conductor, true);
+  assert.deepEqual(p1Info.seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+  assert.equal(fs.readFileSync(routeFile(p1), 'utf8'), conductorV1, 'v1 file on disk must not be rewritten');
+
+  const p2Info = upgraded.seatsInfo(p2.id, null, true);
+  assert.equal(p2Info.routing.state, 'trusted');
+  assert.equal(p2Info.conductor, false);
+  assert.deepEqual(p2Info.seats, ['orchestrator']);
+  assert.equal(fs.readFileSync(routeFile(p2), 'utf8'), emptyV1);
+
+  const sshInfo = upgraded.seatsInfo(ssh.id, null, true);
+  assert.equal(sshInfo.conductor, true);
+  assert.deepEqual(sshInfo.seats, ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer']);
+
+  assert.equal(upgraded.seatsInfo().conductor, true);
+  assert.deepEqual(upgraded.seatsInfo().seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+  assert.equal(upgraded.seatsInfo().effective.architect.model, 'haiku');
+  const savedRouting = JSON.parse(fs.readFileSync(upgraded.optionsFile, 'utf8')).routing;
+  assert.equal(typeof savedRouting.v2?.template, 'string');
+  assert.equal(typeof savedRouting.v2?.local?.[ssh.id], 'string');
+  assert.deepEqual(savedRouting.trust[p1.id].config, { conductor: true, roles: {} }, 'migration must not rewrite v1 trust records');
+
+  // After migration, saving a v2 solo-plus-one team stays exact across restart (never re-expanded).
+  assert.deepEqual(upgraded.setRouting('template', null, { conductor: true, roles: { architect: { enabled: true } } }, null), { ok: true });
+  upgraded.close();
+  const restarted = new RoutingStore(options);
+  t.after(() => restarted.close());
+  assert.deepEqual(restarted.seatsInfo().seats, ['orchestrator', 'architect']);
+  assert.equal(restarted.seatsInfo().conductor, true);
+});
+
+test('an untouched old auto-seeded empty v1 file in a fresh profile is silently trusted as orchestrator-only', t => {
+  const { store, projects: [project] } = fixture(t);
+  const emptyV1 = routeDocumentV1({});
+  put(routeFile(project), emptyV1);
+  store.syncWatchers();
+  const info = store.seatsInfo(project.id, null, true);
+  assert.equal(info.routing.state, 'trusted');
+  assert.equal(info.conductor, false);
+  assert.deepEqual(info.seats, ['orchestrator']);
+  assert.equal(fs.readFileSync(routeFile(project), 'utf8'), emptyV1);
+});
+
+test('upgrade, downgrade to v1 with team edits, and re-upgrade keeps trust and teams across local, SSH, and template', t => {
+  const { readRouting, routingState } = require('../electron/features/routing/project-routing.cjs');
+  const { cleanConfig } = require('../electron/features/routing/team-roles.cjs');
+  const { store, projects, options, dataDir } = fixture(t);
+  const [p1, , ssh] = projects;
+  const v1LocalInitial = { conductor: true, roles: { architect: seat('haiku') } };
+  const v1FileInitial = JSON.stringify({ format: 'agentrix-routing', version: 1, ...v1LocalInitial }, null, 2) + '\n';
+  put(routeFile(p1), v1FileInitial);
+  const context = store.routingContext();
+  const initialDigest = readRouting(p1.path, context.entry, context.catalog, context.defaults).digest;
+  store.close();
+
+  // State written by the v1 release (HEAD before this change).
+  put(path.join(dataDir, 'routing-settings.json'), JSON.stringify({
+    routing: {
+      template: { conductor: true, roles: { architect: seat('haiku') } },
+      local: { [ssh.id]: { conductor: true, roles: { qa: { enabled: false } } } },
+      trust: { [p1.id]: { digest: initialDigest, config: v1LocalInitial, at: 1 } },
+    },
+  }));
+
+  // 1. Upgrade to v2.
+  const upgraded = new RoutingStore(options);
+  t.after(() => upgraded.close());
+  assert.equal(upgraded.seatsInfo(p1.id, null, true).routing.state, 'trusted');
+  assert.deepEqual(upgraded.seatsInfo(p1.id).seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+  assert.deepEqual(upgraded.seatsInfo(ssh.id).seats, ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer']);
+  assert.deepEqual(upgraded.seatsInfo().seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+  upgraded.close();
+
+  // 2. Downgrade to v1: existing trusted v1 file must stay trusted without rewriting, and configs must stay v1-clean.
+  const afterUpgrade = JSON.parse(fs.readFileSync(path.join(dataDir, 'routing-settings.json'), 'utf8'));
+  for (const cfg of [afterUpgrade.routing.template, afterUpgrade.routing.local[ssh.id], afterUpgrade.routing.trust[p1.id].config]) {
+    assert.doesNotThrow(() => cleanConfig(cfg, context.entry, context.catalog, { stored: true }), 'v1 cleanConfig must accept stored configs');
+  }
+  // Old release reads v1 files without expandV1Team, then compares file.config against trust.config.
+  const v1ReadInitial = { digest: initialDigest, config: v1LocalInitial };
+  const v1StateOnRevert = routingState(p1, v1ReadInitial, afterUpgrade.routing);
+  assert.equal(v1StateOnRevert.source.state, 'trusted', 'reverting to v1 must not turn an unchanged trusted file into pending');
+  assert.equal(v1StateOnRevert.source.layer, 'file');
+
+  // While downgraded in v1, the owner edits and saves template, SSH project, and local project.
+  // Old compactConfig strips enabled:true from the 6 default roles; old saveRoutingOptions preserves sibling keys on routing.
+  const v1TemplateEdited = { conductor: true, roles: { designer: seat('sonnet') } };
+  const v1SshEdited = { conductor: true, roles: { developer: seat('sonnet'), qa: { enabled: false } } };
+  const v1LocalEdited = { conductor: true, roles: { architect: seat('sonnet') } };
+  const v1FileEdited = JSON.stringify({ format: 'agentrix-routing', version: 1, ...v1LocalEdited }, null, 2) + '\n';
+  put(routeFile(p1), v1FileEdited);
+  const editedDigest = readRouting(p1.path, context.entry, context.catalog, context.defaults).digest;
+  put(path.join(dataDir, 'routing-settings.json'), JSON.stringify({
+    ...afterUpgrade,
+    routing: {
+      ...afterUpgrade.routing,
+      template: v1TemplateEdited,
+      local: { ...afterUpgrade.routing.local, [ssh.id]: v1SshEdited },
+      trust: { ...afterUpgrade.routing.trust, [p1.id]: { digest: editedDigest, config: v1LocalEdited, at: 20 } },
+    },
+  }));
+
+  // 3. Re-upgrade to v2: all three teams must remain intact and local project must stay trusted.
+  const reupgraded = new RoutingStore(options);
+  t.after(() => reupgraded.close());
+
+  const p1Info = reupgraded.seatsInfo(p1.id, null, true);
+  assert.equal(p1Info.routing.state, 'trusted');
+  assert.equal(p1Info.routing.layer, 'file');
+  assert.equal(p1Info.conductor, true);
+  assert.deepEqual(p1Info.seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+  assert.equal(p1Info.effective.architect.model, 'sonnet');
+  assert.equal(fs.readFileSync(routeFile(p1), 'utf8'), v1FileEdited);
+
+  const sshInfo = reupgraded.seatsInfo(ssh.id, null, true);
+  assert.equal(sshInfo.conductor, true);
+  assert.deepEqual(sshInfo.seats, ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer']);
+  assert.equal(sshInfo.effective.developer.model, 'sonnet');
+
+  const tplInfo = reupgraded.seatsInfo();
+  assert.equal(tplInfo.conductor, true);
+  assert.deepEqual(tplInfo.seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+  assert.equal(tplInfo.effective.designer.model, 'sonnet');
+
+  // Corrupting a trusted v1 file falls back to its expanded v1 team; corrupting a v2 solo file stays solo.
+  fs.writeFileSync(routeFile(p1), '{');
+  const p1Corrupt = reupgraded.seatsInfo(p1.id, null, true);
+  assert.deepEqual([p1Corrupt.routing.state, p1Corrupt.routing.layer], ['invalid', 'accepted']);
+  assert.deepEqual(p1Corrupt.seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+
+  const [, p2] = projects;
+  assert.deepEqual(reupgraded.setRouting('project', p2.id, { conductor: true, roles: {} }, null), { ok: true });
+  fs.writeFileSync(routeFile(p2), '{');
+  const p2Corrupt = reupgraded.seatsInfo(p2.id, null, true);
+  assert.deepEqual([p2Corrupt.routing.state, p2Corrupt.routing.layer], ['invalid', 'accepted']);
+  assert.deepEqual(p2Corrupt.seats, ['orchestrator']);
+});
+
+test('an unreadable guide at startup does not mark v1 settings as migrated, so the next healthy start migrates them', t => {
+  const { projects, options, dataDir, store } = fixture(t);
+  const [, , ssh] = projects;
+  store.close();
+  const initialSettings = {
+    routing: {
+      template: { conductor: true, roles: { architect: seat('haiku') } },
+      local: { [ssh.id]: { conductor: true, roles: { qa: { enabled: false } } } },
+    },
+  };
+  put(path.join(dataDir, 'routing-settings.json'), JSON.stringify(initialSettings));
+
+  const broken = new RoutingStore({ ...options, guideFile: path.join(dataDir, 'missing-guide.md'), report: () => {} });
+  t.after(() => broken.close());
+  const afterBroken = JSON.parse(fs.readFileSync(path.join(dataDir, 'routing-settings.json'), 'utf8'));
+  assert.equal(afterBroken.routing.v2, undefined, 'failed guide load must not stamp migration markers');
+  assert.deepEqual(afterBroken.routing.template, initialSettings.routing.template);
+  broken.close();
+
+  const healthy = new RoutingStore(options);
+  t.after(() => healthy.close());
+  assert.deepEqual(healthy.seatsInfo().seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+  assert.equal(healthy.seatsInfo().effective.architect.model, 'haiku');
+  assert.deepEqual(healthy.seatsInfo(ssh.id).seats, ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer']);
 });

@@ -1,0 +1,181 @@
+// Runs one benchmark task once in an isolated Agentrix window, either as a team (conductor mode on) or solo (off), and
+// records the time, the model usage Agentrix recorded, the solver's own `npm test` and the hidden tests' result.
+// Usage, record sources and where each file lives: bench/README.md.
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { parseArgs } = require('node:util');
+const { loadTask, isDirectory } = require('./lib/task.cjs');
+const { createProject, saveDiff, copyTree, moveProject } = require('./lib/project.cjs');
+const { realProfileDir, prepareProfile } = require('./lib/profile.cjs');
+const app = require('./lib/app.cjs');
+const { recordLead, recorded, look, waitForEnd } = require('./lib/watch.cjs');
+const { roleRuns, subagentRuns, leadUsage, usageReport, shown } = require('./lib/usage.cjs');
+const { grade, selfTest } = require('./lib/grade.cjs');
+
+const QUIET_MS = 60 * 1000, LIMIT_MS = 60 * 60 * 1000;
+const MODES = { team: true, solo: false };
+const help = 'node bench/run.cjs <题号> <team|solo> [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]';
+
+function options(argv) {
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
+    'dry-run': { type: 'boolean' }, tasks: { type: 'string' }, 'source-profile': { type: 'string' }, help: { type: 'boolean' } } });
+  if (values.help) return { help: true };
+  const [task, mode] = positionals;
+  if (!task || !Object.hasOwn(MODES, mode) || positionals.length > 2) throw new Error('用法：' + help);
+  return { task, mode, conductor: MODES[mode], dryRun: !!values['dry-run'], tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')),
+    sourceProfile: path.resolve(values['source-profile'] ?? realProfileDir()) };
+}
+
+const WORK_ROOT = path.join(os.tmpdir(), 'agentrix-bench');
+// Results live in this checkout's ignored .test-output/, away from the temporary folders the solvers work in.
+const RESULTS_ROOT = path.join(app.root, '.test-output', 'bench');
+
+function makeDir(dir) {
+  fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(dir, { mode: 0o700 });
+  return dir;
+}
+
+// Two folders per run with the same id: the work folder holds only the solver's project and the profile, and the project
+// moves to the results folder once graded; the results folder holds everything recorded, including the diff and the test outputs.
+function newRun(task, mode) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const id = stamp + '-' + task + '-' + mode + '-' + crypto.randomBytes(2).toString('hex');
+  return { id, dir: makeDir(path.join(WORK_ROOT, id)), results: makeDir(path.join(RESULTS_ROOT, id)) };
+}
+
+// Task code still under the work root, from this run or an earlier one: a project (which would hold any hidden/ or
+// solution/ copy) or an older version's solution-check/. Any found is reported.
+function workLeftovers() {
+  let runs = [];
+  try { runs = fs.readdirSync(WORK_ROOT); } catch { return []; }
+  return runs.flatMap(id => ['project', 'solution-check'].map(part => path.join(WORK_ROOT, id, part)).filter(isDirectory));
+}
+
+// Moves the graded project into the results folder; a project that could not be removed stays recorded and announced.
+async function moveOut(projectDir, results) {
+  results.project = await moveProject(projectDir, path.join(results.resultsDir, 'project'));
+  if (results.project?.left) console.error('做题项目没能从临时目录移走，残留在：' + results.project.left + '（' + results.project.error + '）');
+}
+
+// Stops what still runs after the time limit, as the owner's stop buttons would, so nothing edits the project after the end.
+async function stopEverything(page, projectId) {
+  const project = (await app.state(page)).projects.find(item => item.id === projectId);
+  for (const pane of project?.terminals ?? []) {
+    for (const item of (pane.agentUsage?.calls ?? []).flatMap(group => group.items ?? [])) {
+      if (['starting', 'preparing', 'running'].includes(item.state)) await page.evaluate(([id, call]) => window.agentrix.stopAgent(id, call), [pane.id, item.id]).catch(() => {});
+    }
+    if (pane.nativeRuntimeSessionId) {
+      await page.evaluate(([id, session]) => window.agentrix.nativeSession.interrupt(id, session), [pane.id, pane.nativeRuntimeSessionId]).catch(() => {});
+    }
+  }
+}
+
+// The window part of a run: up to the open conversation in a dry run; otherwise the prompt, the wait and the lead's record.
+async function windowRun(ctx, results) {
+  const { page } = ctx.session = await app.launchApp(ctx.profile);
+  const ids = await app.addProject(ctx.session.app, page, ctx.project.dir);
+  results.team = await app.checkTeam(page, ids, ctx.conductor, ctx.project.dir);
+  await app.openConversation(page, ids.projectId);
+  await recordLead(page, ids.projectId);
+  if (ctx.dryRun) {
+    // One look the way the wait looks, with nothing sent: no turn, so the run reads as not finished.
+    const seen = await look(page, ids, ctx.project.dir);
+    results.dryLook = { turns: seen.rec.turns.length, leadIdle: seen.leadIdle, activeCalls: seen.activeCalls, openRuns: seen.openRuns };
+    results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'dry-run.png'));
+    return;
+  }
+  results.sentAt = await app.sendPrompt(page, ids.projectId, ctx.task.prompt);
+  console.log('[' + ctx.mode + '] 已发出题目消息，等待完成（最长 60 分钟）…');
+  const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs: LIMIT_MS });
+  Object.assign(results, { status: end.status, finishedAt: end.finishedAt, waitingForOwner: end.last?.waitingForOwner ?? null });
+  results.elapsedMs = end.finishedAt ? end.finishedAt - results.sentAt : null;
+  if (end.status === 'timeout') await stopEverything(page, ids.projectId);
+  ctx.lead = await recorded(page);
+  results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'end.png'));
+}
+
+// The reference answer over the starter, tested and graded like a solver's project. The copy sits in the results folder,
+// never under the work root where a solver could find it, and is removed afterwards.
+async function checkSolution(ctx, results) {
+  const { task } = ctx;
+  if (!isDirectory(task.solution)) throw new Error('题目缺少 solution/：' + task.dir);
+  const dir = path.join(ctx.resultsDir, 'solution-check');
+  try {
+    copyTree(task.starter, dir);
+    copyTree(task.solution, dir);
+    results.solutionNpmTest = await selfTest(task, dir, path.join(ctx.resultsDir, 'solution-npm-test.txt'));
+    const result = await grade(task, dir, path.join(ctx.resultsDir, 'solution-grade.txt'));
+    results.solutionGrade = { ...result, ok: result.failed === 0 && result.passed > 0 && result.exitCode === 0 };
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+// After the window closed: usage from the records, the diff for the blind review, the solver's own `npm test`, then the
+// hidden tests. `npm test` must come before grade() copies hidden/ in, or `node --test` would run the hidden tests too.
+async function afterRun(ctx, results) {
+  fs.writeFileSync(path.join(ctx.resultsDir, 'lead-turns.json'), JSON.stringify(ctx.lead ?? null, null, 2));
+  const lead = leadUsage(ctx.lead, results.team?.lead?.model ?? null);
+  results.usage = usageReport({ lead, roles: roleRuns(ctx.project.dir), subagents: subagentRuns(ctx.profile) });
+  results.diff = saveDiff(ctx.project, path.join(ctx.resultsDir, 'changes.diff'));
+  results.npmTest = await selfTest(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'npm-test-output.txt'));
+  results.grade = await grade(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'grade-output.txt'));
+}
+
+const minutes = ms => Number.isFinite(ms) ? Math.floor(ms / 60000) + ':' + String(Math.round(ms / 1000) % 60).padStart(2, '0') : '未知';
+const counts = run => shown(run?.passed) + ' 过 / ' + shown(run?.failed) + ' 失败';
+const thousands = value => typeof value === 'number' ? (value / 1000).toFixed(1) + 'k' : value ?? '未知';
+
+function summary(results) {
+  const head = '[' + results.mode + (results.dryRun ? ' 试运行' : '') + '] ' + results.task + ' ' + results.status;
+  if (results.error) return head + ' · ' + results.error + ' · ' + results.resultsFile;
+  if (results.dryRun) {
+    return head + ' · 指挥家模式' + (results.team?.conductor ? '开' : '关') + ' · 参考答案 npm test ' + counts(results.solutionNpmTest)
+      + '，隐藏测试 ' + counts(results.solutionGrade) + ' · ' + results.resultsFile;
+  }
+  const families = Object.entries(results.usage?.families ?? {}).map(([name, value]) => name + ' 输出 ' + thousands(value.outputTokens)).join(' / ');
+  return head + ' · 用时 ' + minutes(results.elapsedMs) + ' · npm test ' + counts(results.npmTest) + ' · 隐藏测试 ' + counts(results.grade) + ' · '
+    + families + ' · ' + results.resultsFile;
+}
+
+async function main() {
+  const opts = options(process.argv.slice(2));
+  if (opts.help) { console.log(help); return; }
+  const task = loadTask(opts.tasks, opts.task), run = newRun(task.id, opts.mode);
+  const results = { task: task.id, mode: opts.mode, conductor: opts.conductor, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
+    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running' };
+  const ctx = { ...opts, task, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile') };
+  const save = () => fs.writeFileSync(results.resultsFile, JSON.stringify({ ...results, elapsed: minutes(results.elapsedMs) }, null, 2));
+  console.log('[' + opts.mode + '] 做题目录 ' + run.dir + '，结果目录 ' + run.results);
+  try {
+    ctx.project = createProject(task, path.join(run.dir, 'project'));
+    results.base = ctx.project.base;
+    results.runSettings = prepareProfile(opts.sourceProfile, ctx.profile, opts.conductor).settings;
+    app.buildRenderer();
+    const { withGuiLock } = await app.scripts('gui-lock.mjs');
+    await withGuiLock('bench ' + run.id, async () => {
+      try { await windowRun(ctx, results); } catch (error) {
+        if (ctx.session) results.screenshot = await app.screenshot(ctx.session.page, path.join(run.results, 'error.png'));
+        throw error;
+      } finally { if (ctx.session) await app.closeApp(ctx.session.app).catch(error => console.error(error.message)); }
+    });
+    if (opts.dryRun) {
+      await checkSolution(ctx, results);
+      results.status = results.solutionGrade.ok ? 'dry-run-ok' : 'dry-run-failed';
+    } else await afterRun(ctx, results);
+  } catch (error) {
+    Object.assign(results, { status: 'error', error: error.message });
+    console.error(error.stack);
+  } finally {
+    await moveOut(path.join(run.dir, 'project'), results);
+    results.endedAt = Date.now();
+    results.workLeftovers = workLeftovers();
+    if (results.workLeftovers.length) console.error('临时目录里还有题目的项目代码或参考答案：\n' + results.workLeftovers.join('\n'));
+    save();
+    console.log(summary(results));
+  }
+  if (!['done', 'dry-run-ok'].includes(results.status)) process.exitCode = 1;
+}
+
+main().catch(error => { console.error(error.message); process.exitCode = 1; });

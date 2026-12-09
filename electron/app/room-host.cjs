@@ -182,7 +182,17 @@ async function confirmRoleStop(run, stillCurrent, readReceipt, { now = Date.now,
   } while (true);
 }
 
-function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, previewImage, ownerDecision = null }) {
+function combineNotes(first, second) {
+  if (!first) return second;
+  if (!second) return first;
+  return {
+    text: `${first.text}\n\n${second.text}`,
+    restore() { first.restore?.(); second.restore?.(); },
+  };
+}
+
+function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, previewImage,
+  ownerDecision = null, claimModeNote = null }) {
   let decisionObserver = ownerDecision;
   const ownerRuns = new Map(), messages = new Map(), notes = createRoomNotes(history);
   const { feed, read, write, entries, forgetTerminal: forgetStorage } = createRoomStorage(memory, send, notes, () => decisionObserver);
@@ -292,7 +302,8 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       if (call?.done) void api.refreshRoom(project.id, session.terminalId).catch(report);
       return observations.observe(project, session, call, event);
     },
-    entries: (projectId, terminalId) => entries(context(projectId, terminalId)), claimNote: notes.claimNote,
+    entries: (projectId, terminalId) => entries(context(projectId, terminalId)),
+    claimNote: (projectId, terminalId) => combineNotes(claimModeNote?.(projectId, terminalId) ?? null, notes.claimNote(projectId, terminalId)),
     isOwnerRun: (id, session) => !!ownerRun(id, session),
     setOwnerDecisionObserver(next) { decisionObserver = next; },
   };

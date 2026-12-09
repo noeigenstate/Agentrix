@@ -170,11 +170,11 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   }
 
   return {
-    // The team is the owner's to talk to in conductor mode only. With it off the lead works alone: "@" names no member and
-    // a message to one is refused, whatever the window still shows.
+    // The team is the owner's to talk to in conductor mode only, and only once it has a role besides the lead. With it off, or with the
+    // lead alone, there is nobody to address: "@" names no member and searches the files; with it off a message to a role is refused.
     async members(projectId, terminalId) {
       const room = await getScope(projectId, terminalId);
-      if (!room.conductor) return [];
+      if (!room.conductor || !room.roles.some(role => role.id !== room.leadSeat)) return [];
       return room.roles.slice().sort((a, b) => Number(b.id === room.leadSeat) - Number(a.id === room.leadSeat)).map(role => memberOf(room, role));
     },
     async send(projectId, terminalId, payload) {

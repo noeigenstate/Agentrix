@@ -76,8 +76,10 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-chart-link::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border-hover); }
 .seats-team-group { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; min-width: 0; }
 .seats-team-group > h4 { margin: 0; color: var(--text-2); font-size: 14px; line-height: 20px; font-weight: 600; }
-.seats-team-grid.is-unavailable, .seats-add-role.is-unavailable { opacity: 0.45; pointer-events: none; }
-.seats-mode-note { margin: 0; color: var(--text-2); text-align: center; }
+/* With conductor mode off the members grey out, but 添加角色 stays pressable: the library is where a team starts. */
+.seats-team-grid.is-unavailable { opacity: 0.45; pointer-events: none; }
+.seats-mode-note, .seats-team-empty { margin: 0; color: var(--text-2); text-align: center; }
+.seats-team-empty { flex: 0 0 100%; }
 /* A role Agentrix no longer ships: a warning-coloured word, never a fill. */
 .seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
 .seats-btn.seats-conductor { flex: none; align-self: flex-start; border-radius: 999px; }

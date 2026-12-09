@@ -7,6 +7,7 @@ const { renderRoutingGuide } = require('../electron/features/routing/guide-rende
 const { REPORT_RULE } = require('../electron/features/agents/role-definition.cjs');
 const { launchNote, modeNote } = require('../electron/features/routing/mode-notes.cjs');
 const { MAX_BYTES } = require('../electron/shared/front-matter.cjs');
+const { roleIds } = require('../electron/features/routing/role-defaults.cjs');
 const modelSeats = require('../electron/features/routing/model-seats.cjs');
 
 const guideFile = path.join(__dirname, '../resources/routing/model-routing.md');
@@ -21,17 +22,20 @@ const team = '\n<!-- agentrix:team -->\n| Seat | Role | Summary | Permissions | 
 
 test('routing renderer matches the model and launch cells for template, project and SSH', () => {
   const text = fs.readFileSync(guideFile, 'utf8');
-  const { resolveTeam } = require('../electron/features/routing/team-roles.cjs');
+  const { expandV1Team, resolveTeam } = require('../electron/features/routing/team-roles.cjs');
   const { catalogRows, fixtures } = require('./fixtures/routing-cells.json');
   const entry = guideMetadata(text, 'model-routing'), installed = { claude: true, codex: true };
-  const catalog = modelSeats.catalog(installed, catalogRows), defaults = modelSeats.defaultsFor(installed, catalog, entry.seats);
+  const catalog = modelSeats.catalog(installed, catalogRows), defaults = modelSeats.defaultsFor(installed, catalog, roleIds(entry));
   const render = config => {
     const { roles, effective: map } = resolveTeam(entry, config, defaults);
     const { leadAgent } = modelSeats.leadConfiguration(map, 'orchestrator', installed, catalog);
     return renderRoutingGuide(text, { roles, map, leadAgent, installed, catalog });
   };
-  assert.equal(render({ roles: {} }), text);
-  for (const config of [{ roles: {} }, ...Object.values(fixtures).map(({ global, project }) => ({ roles: { ...global, ...project } }))]) {
+  const solo = render({ roles: {} });
+  assert.equal(solo, text);
+  assert.match(solo, /Only the Orchestrator is on this team right now \(no other roles are enabled\)\./);
+  assert.match(solo, /Handle tasks directly yourself, do not call `start_role`, and suggest that the owner add roles from the role library when needed\./);
+  for (const config of [{ roles: {} }, ...Object.values(fixtures).map(({ global, project }) => expandV1Team({ roles: { ...global, ...project } }))]) {
     const rendered = render(config);
     assert.match(rendered, /Delegate all multistep investigations, verification and long commands to roles\./);
     assert.match(rendered, /address each assigned role directly with `@role` in the conversation language/);
@@ -47,10 +51,11 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /without listing changed files/i);
   }
   const staleGuide = text.replace(/\r\n/g, '\n').replace(REPORT_RULE.en, 'Outdated report wording.');
-  assert.ok(renderRoutingGuide(staleGuide, { roles: resolveTeam(entry, { roles: {} }, defaults).roles, map: defaults, leadAgent: 'claude', installed, catalog })
+  assert.ok(renderRoutingGuide(staleGuide, { roles: resolveTeam(entry, { roles: {} }, defaults).roles, map: { orchestrator: defaults.orchestrator }, leadAgent: 'claude', installed, catalog })
     .replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
   for (const { global, project, cells } of Object.values(fixtures)) {
-    const table = render({ roles: { ...global, ...project } }).split('<!-- agentrix:team -->')[1].split('<!-- /agentrix:team -->')[0];
+    const table = render(expandV1Team({ roles: { ...global, ...project } })).split('<!-- agentrix:team -->')[1].split('<!-- /agentrix:team -->')[0];
+    assert.doesNotMatch(table, /Only the Orchestrator is on this team right now/);
     const rendered = Object.fromEntries(table.trim().split(/\r?\n/).slice(2).map(line => {
       const columns = line.split('|').map(cell => cell.trim());
       return [columns[1], columns.slice(5, 7)];
@@ -76,8 +81,9 @@ test('routing renderer moves enabled library roles into the team and frames cust
   const text = fs.readFileSync(guideFile, 'utf8');
   const { cleanConfig, resolveTeam } = require('../electron/features/routing/team-roles.cjs');
   const entry = guideMetadata(text, 'model-routing'), installed = { claude: true, codex: true };
-  const catalog = modelSeats.catalog(installed), defaults = modelSeats.defaultsFor(installed, catalog, entry.seats);
+  const catalog = modelSeats.catalog(installed), defaults = modelSeats.defaultsFor(installed, catalog, roleIds(entry));
   const { config } = cleanConfig({ roles: {
+    developer: { enabled: true },
     qa: { enabled: false },
     frontend: { enabled: true },
     'x-mobile': { from: 'frontend', name: 'Mobile', duty: 'Verify builds', outputs: 'Build notes' },
@@ -100,7 +106,7 @@ test('enabling concept-art moves it from the library into the team table with Co
   const { cleanConfig, resolveTeam } = require('../electron/features/routing/team-roles.cjs');
   const entry = guideMetadata(text, 'model-routing'), installed = { claude: true, codex: true };
   const catalog = modelSeats.catalog(installed, [{ model: 'gpt-6.2-sol', fast: true }]);
-  const defaults = modelSeats.defaultsFor(installed, catalog, entry.seats);
+  const defaults = modelSeats.defaultsFor(installed, catalog, roleIds(entry));
   assert.ok(!entry.seats.includes('concept-art') && entry.library.includes('concept-art'));
   const { config } = cleanConfig({ roles: { 'concept-art': { enabled: true } } }, entry, catalog);
   const team = resolveTeam(entry, config, defaults);
@@ -116,9 +122,10 @@ test('rendered routing writes safe summaries and exposes role freshness changes'
   const { frontMatter } = require('../electron/shared/front-matter.cjs');
   const { resolveTeam } = require('../electron/features/routing/team-roles.cjs');
   const entry = guideMetadata(text, 'model-routing'), installed = { claude: true, codex: true };
-  const catalog = modelSeats.catalog(installed), defaults = modelSeats.defaultsFor(installed, catalog, entry.seats);
+  const catalog = modelSeats.catalog(installed), defaults = modelSeats.defaultsFor(installed, catalog, roleIds(entry));
   const { roles, effective: map } = resolveTeam(entry, { roles: {
-    qa: { fresh: false }, designer: { fresh: true, model: 'evil:', effort: 'high' }, performance: { enabled: true },
+    developer: { enabled: true },
+    qa: { enabled: true, fresh: false }, designer: { enabled: true, fresh: true, model: 'evil:', effort: 'high' }, performance: { enabled: true },
     'x-mobile': { from: 'designer', name: 'Mobile Team', duty: 'Build mobile', outputs: '' },
   } }, defaults);
   const rendered = renderRoutingGuide(text, { roles, map, leadAgent: 'claude', installed, catalog });
@@ -261,7 +268,9 @@ test('seat ids, fresh roles, and duties come from front matter and the team regi
   const shipped = guideMetadata(fs.readFileSync(guideFile, 'utf8'), 'model-routing');
   const shared = require('./fixtures/team-seats.json');
   assert.equal(shipped.gameSeats, undefined);
-  assert.deepEqual(shipped.seats, shared.seats); assert.deepEqual(shipped.roles.filter(role => shipped.seats.includes(role.id)), shared.roles);
+  assert.deepEqual(shipped.seats, ['orchestrator']);
+  assert.ok(shared.seats.every(id => shipped.seats.includes(id) || shipped.library.includes(id)));
+  assert.deepEqual(shared.seats.map(id => shipped.roles.find(role => role.id === id)), shared.roles);
   assert.deepEqual(shipped.fresh, ['reviewer', 'qa', 'security', 'game-qa']);
 });
 

@@ -428,6 +428,12 @@ test('without a team the Agent tab keeps 团队与模型 at its foot, and an unc
   assert.equal(deep(trusted.button()).some(node => node.props?.className === 'team-config-dot'), false, 'a trusted routing file: no dot');
   assert.equal(trusted.button(null), undefined, 'the narrow window\'s chip keeps only its list');
 
+  // No routing file (a project nobody set a team up for): nothing to confirm, so neither the dot nor the words.
+  const absent = await soloTab('solo-absent', { state: 'absent' });
+  assert.equal(absent.button().props['aria-label'], '团队与模型');
+  assert.equal(deep(absent.button()).some(node => node.props?.className === 'team-config-dot'), false, 'no routing file: no dot');
+  assert.equal(absent.nodes().some(node => node.props?.className === 'team-config-hint'), false, 'no routing file: no 待确认 words');
+
   for (const state of ['pending', 'invalid']) {
     const view = await soloTab(`solo-${state}`, { state }), button = view.button();
     assert.equal(button.props['aria-label'], '团队与模型 · 路由文件待确认', `${state}: the button is marked`);
@@ -441,6 +447,24 @@ test('without a team the Agent tab keeps 团队与模型 at its foot, and an unc
   seats = team();
   const css = readCss('src/features/agents/team-directory.css');
   assertRule(css, '.agent-team-foot', { position: 'sticky', bottom: '0', flex: 'none' });
+});
+
+test('with the Orchestrator alone the directory says to add members in 团队与模型, and offers no @ that would reach nobody', async t => {
+  seats = team({ roles: [role('lead', '总指挥'), role('off', '停用', false)], routing: { state: 'absent' } });
+  const view = await directory(t, 'alone', []), html = view.html();
+  seats = team();
+  assert.ok(html.includes('团队成员 (1)'), 'the Orchestrator alone is counted');
+  assert.deepEqual(names(html), ['总指挥']);
+  const hint = view.nodes().find(node => node.props?.['data-team-hint'] !== undefined);
+  assert.equal(hint.props.children, '现在只有总指挥。点「团队与模型」添加成员。');
+  assert.match(html, /<\/ul><p class="team-config-hint" data-team-hint="true">/, 'the hint sits under the member list');
+  assert.equal(view.button('在房间里 @ 总指挥'), undefined, 'no hover @: main lists nobody to address');
+  const button = view.button('团队与模型');
+  assert.equal(button.props['aria-label'], '团队与模型', 'no routing file: nothing waits for confirmation');
+  assert.equal(deep(button).some(node => node.props?.className === 'team-config-dot'), false);
+  const staffed = await directory(t, 'staffed', []);
+  assert.equal(staffed.nodes().some(node => node.props?.['data-team-hint'] !== undefined), false, 'a set-up team shows no hint');
+  assert.ok(staffed.button('在房间里 @ 总指挥'), 'and keeps the Orchestrator’s @');
 });
 
 test('a card’s one mark: green online, blue working, amber waiting for the owner, red stuck or failed, and no unread dot', () => {

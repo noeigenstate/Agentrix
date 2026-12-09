@@ -94,6 +94,24 @@ test('without a team (one model, no room) @ searches the files as before', async
   } finally { box.done(); }
 });
 
+test('with conductor mode on and the lead alone main lists nobody, so @ searches the files until a role joins', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { createRoomSend } = require('../electron/app/room-send.cjs');
+  const lead = { id: 'lead', name: '总指挥', agent: 'claude', model: 'claude-opus-5-5' };
+  const scope = { project: { id: 'p1' }, terminalId: 't1', segmentId: 's', roles: [lead], leadSeat: 'lead', runs: [], conductor: true };
+  const main = createRoomSend({ scope: async () => scope, record: async () => true, intervene: async () => ({}), launch: async () => ({}) });
+  const room = { members: async (...args) => ({ ok: true, value: await main.members(...args) }), send: async () => ({ ok: true, value: {} }) };
+  const box = mentionBox(room);
+  try {
+    box.type('@'); await searched(t);
+    assert.equal(box.render().searchesFiles, true, 'the lead alone: the team is known to have nobody to address');
+    await searched(t);
+    assert.deepEqual([listed(box.render()), box.searches], [['src/a.ts', 'src/lib'], ['']], 'the files, no member');
+    scope.roles = [lead, { id: 'review', name: '审查', agent: 'claude', model: 'claude-sonnet-5-5' }];
+    assert.deepEqual((await main.members('p1', 't1')).map(member => member.seat), ['lead', 'review'], 'a role joined: the team is listed, the lead first');
+  } finally { box.done(); }
+});
+
 test('a member picked, the lead included, becomes a mark and leaves the words; the whole team can be marked; Backspace at the start takes the last mark', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const box = mentionBox({ members: async () => ({ ok: true, value: TEAM }), send: async () => ({ ok: true, value: {} }) });

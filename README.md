@@ -76,11 +76,11 @@ Tasks, results and findings are kept in a per-project record, so a role picking 
 
 **Team & models** (in the project's Agent tab) shows the team as a tree: the orchestrator, its roles, and the model behind each role. For every role you choose the model, its thinking effort and fast mode.
 
-- **Role library.** The default team has seven roles, plus ready-made roles such as frontend, backend, database, docs, accessibility, a game-development team and a concept artist that draws concept images in the chat.
+- **Role library.** New setups start with only the orchestrator; add ready-made roles from the role library as needed — product, architect, designer, developer, frontend, backend, reviewer, QA, DevOps, security, performance, a game-development team and a concept artist that draws concept images in the chat.
 - **Your own roles.** Copy a role or start from the template: mission, what it must not do, its steps, how it reports, its tools and when it stops. You can hand the template to an AI and paste back what it writes.
 - **Mix CLIs freely.** Any role can run on Claude Code, Codex or Antigravity. Change the orchestrator to a model from another CLI and the conversation moves over once the current round ends, with running roles, the task board and your recent messages handed across.
 
-The team lives in the project's `.agentrix/routing.json`, and a saved change applies right away. Reopening an old project keeps the team you last confirmed.
+New projects do not create a routing file automatically and follow your default template until you save a project team to `.agentrix/routing.json`, where changes apply right away. Reopening an old project keeps the team you last confirmed.
 
 ### 📖 One clean conversation view
 

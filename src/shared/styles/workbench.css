@@ -1,8 +1,19 @@
-/* The focused project's frame in direction B (soft and layered): the sidebar (files.css) and the project are two raised panels on the canvas, 8px apart and
-   8px in from the window's sides and bottom, each the card colour with the radius of a panel, the one soft lift and (dark only) a hairline edge. The title
-   bar above is the canvas itself. The project's panel clips what it holds (the conversation, the activity pane, a file view) to its round corners. */
-.focus-mode .workspace-layout { gap: var(--space-2); padding: 0 var(--space-2) var(--space-2); }
+/* The focused project's frame in direction B (soft and layered): the sidebar (files.css) and the project are one raised panel on the canvas, 8px in from the
+   window's sides and bottom, the card colour with the radius of a panel only on its outer corners, the one soft lift and (dark only) a hairline edge. The
+   sidebar meets the project on a divider, the same line as the activity pane's on the right. The title bar above is the canvas itself. The project's side
+   clips what it holds (the conversation, the activity pane, a file view) to its round corners. */
+.focus-mode .workspace-layout { padding: 0 var(--space-2) var(--space-2); }
 .focus-mode .main-workspace { overflow: hidden; border: 1px solid var(--lift-edge); border-radius: var(--radius-panel); background: var(--bg-card); box-shadow: var(--lift); }
+/* The lift is cast once, by the whole panel: a layer of the card colour under both halves, so neither half's shadow falls on the other and the sidebar's
+   entrance (it slides in over this layer) shows no empty gap. The sidebar clips nothing (files.css), so its frame is only its edge, radius and colour. */
+.focus-mode .workspace-layout:has(> .focus-sidebar)::before { content: ''; position: absolute; inset: 0 var(--space-2) var(--space-2); border-radius: var(--radius-panel);
+  background: var(--bg-card); box-shadow: var(--lift); pointer-events: none; }
+.focus-mode .workspace-layout > .focus-sidebar { border-right: 1px solid var(--divider); border-radius: var(--radius-panel) 0 0 var(--radius-panel); box-shadow: none; }
+.focus-mode .workspace-layout:has(> .focus-sidebar) > .main-workspace { border-left: 0; border-radius: 0 var(--radius-panel) var(--radius-panel) 0; box-shadow: none; }
 /* Inside the project's panel the canvas colour is the panel's, in both themes, so every surface that paints it (the conversation, the terminal, the file
    views, code) sits flush on the white (or dark card) panel. */
 .focus-mode .main-workspace { --bg-app: var(--bg-card); }
+/* With the activity pane open, the output (conversation, terminal, file view) stops the panel's 12px gap short of the pane's divider, as it does from the
+   sidebar's on the left, so the input sits evenly between the two lines: the 340px pane plus the 12px gap, less the panel's own 12px padding. Only where
+   the pane is shown (workspace.css hides it at 1000px and narrower, and the output takes the full width there). */
+@media (min-width: 1001px) { .focus-mode .project-panel.has-activity .panel-terminal-area { margin-right: 340px; } }

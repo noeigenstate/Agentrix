@@ -3,14 +3,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { guideMetadata } = require('../electron/features/routing/guide-format.cjs');
-const { cleanConfig, compactConfig, resolveTeam, validateTeam } = require('../electron/features/routing/team-roles.cjs');
+const { cleanConfig, compactConfig, expandV1Team, hasConfiguredV1Team, resolveTeam, validateTeam, V1_DEFAULT_SEATS } = require('../electron/features/routing/team-roles.cjs');
+const { roleIds } = require('../electron/features/routing/role-defaults.cjs');
 const modelSeats = require('../electron/features/routing/model-seats.cjs');
 
 const skill = fs.readFileSync(path.join(__dirname, '../resources/routing/model-routing.md'), 'utf8');
 const entry = guideMetadata(skill, 'model-routing');
 const installed = { claude: true, codex: true };
 const catalog = modelSeats.catalog(installed, [{ model: 'gpt-6.2-sol' }, { model: 'gpt-peer' }]);
-const defaults = modelSeats.defaultsFor(installed, catalog, entry.seats);
+const defaults = modelSeats.defaultsFor(installed, catalog, roleIds(entry));
 const seat = model => ({ model, effort: 'high' });
 const config = (roles = {}) => ({ roles });
 const copy = (from, name, fields = {}) => ({ from, name, duty: 'Review builds', ...fields });
@@ -18,20 +19,23 @@ const resolve = value => resolveTeam(entry, cleanConfig(value, entry, catalog).c
 
 test('the default library is disabled and inherits the intended seats', () => {
   const team = resolve(config());
-  assert.deepEqual(team.seats, entry.seats);
+  assert.deepEqual(team.seats, ['orchestrator']);
   assert.deepEqual(team.roles.filter(role => !role.enabled).map(role => role.id), entry.library);
-  assert.deepEqual(team.effective, defaults);
-  const changed = resolve(config({ developer: seat('sonnet'), frontend: { enabled: true }, backend: { enabled: true }, security: { enabled: true } }));
+  assert.deepEqual(team.effective, { orchestrator: defaults.orchestrator });
+  const changed = resolve(config({
+    developer: { enabled: true, ...seat('sonnet') }, reviewer: { enabled: true }, qa: { enabled: true },
+    frontend: { enabled: true }, backend: { enabled: true }, security: { enabled: true },
+  }));
   assert.deepEqual(changed.effective.frontend, seat('sonnet'));
   assert.deepEqual(changed.effective.backend, seat('sonnet'));
-  assert.deepEqual(changed.fresh, ['security', 'reviewer', 'qa']);
+  assert.deepEqual(changed.fresh, ['reviewer', 'qa', 'security']);
 });
 
 test('Ultracode is a boolean choice for the Claude orchestrator only', () => {
   const orchestrator = { ...seat('opus'), ultracode: true };
   const raw = config({ orchestrator, designer: { ...seat('sonnet'), ultracode: true }, qa: { ultracode: true } });
   const { config: cleaned } = cleanConfig(raw, entry, catalog, { stored: true, file: true });
-  assert.deepEqual(resolveTeam(entry, cleaned, defaults).effective, { ...defaults, orchestrator });
+  assert.deepEqual(resolveTeam(entry, cleaned, defaults).effective, { orchestrator });
   assert.deepEqual(compactConfig(entry, cleaned), config({ orchestrator }));
   for (const rejected of [{ ...orchestrator, model: 'gpt-6.2-sol' }, { ...orchestrator, ultracode: 'true' }]) {
     assert.throws(() => cleanConfig(config({ orchestrator: rejected }), entry, catalog), { code: 'ultracode-not-allowed' });
@@ -41,7 +45,7 @@ test('Ultracode is a boolean choice for the Claude orchestrator only', () => {
 });
 
 test('legacy copies inherit the source model and use their own resolved permissions and freshness', () => {
-  const roles = { reviewer: { enabled: false }, 'x-review': copy('reviewer', 'Review Lead', { fresh: false, ...seat('gpt-peer') }),
+  const roles = { developer: { enabled: true }, reviewer: { enabled: false }, 'x-review': copy('reviewer', 'Review Lead', { fresh: false, ...seat('gpt-peer') }),
     frontend: { enabled: true }, 'x-app': copy('frontend', 'Application'), qa: { enabled: false } };
   const value = config(roles), team = resolve(value);
   assert.ok(team.seats.indexOf('x-app') === team.seats.indexOf('frontend') + 1);
@@ -54,11 +58,11 @@ test('legacy copies inherit the source model and use their own resolved permissi
 });
 
 test('stored partial seats are ignored and saved overrides omit inherited values', () => {
-  const raw = config({ future: seat('opus'), frontend: { enabled: true, effort: 'medium' }, 'game-qa': { enabled: true, ...seat('sonnet') } }, { memory: 'follow' });
+  const raw = config({ future: seat('opus'), qa: { enabled: true }, frontend: { enabled: true, effort: 'medium' }, 'game-qa': { enabled: true, ...seat('sonnet') } }, { memory: 'follow' });
   const { config: clean, ignored } = cleanConfig(raw, entry, catalog, { stored: true });
   assert.deepEqual(ignored, ['roles.future', 'roles.frontend.seat']);
   const team = resolveTeam(entry, clean, defaults);
-  assert.deepEqual(compactConfig(entry, clean), config({ frontend: { enabled: true }, 'game-qa': { enabled: true } }));
+  assert.deepEqual(compactConfig(entry, clean), config({ frontend: { enabled: true }, qa: { enabled: true }, 'game-qa': { enabled: true } }));
   assert.ok(['qa', 'game-qa'].every(id => team.roles.some(role => role.id === id && role.enabled)));
   assert.throws(() => cleanConfig(config({ reviewer: { name: 'Review' } }), entry, catalog), { code: 'invalid-role' });
   const tooMany = config(Object.fromEntries(Array.from({ length: 9 }, (_, index) => ['x-extra-' + index, copy('developer', 'Role ' + index, { enabled: false })])));
@@ -66,7 +70,7 @@ test('stored partial seats are ignored and saved overrides omit inherited values
 });
 
 test('Codex-only library seats expose their seed and portable files retain the explicit override', () => {
-  const codex = { codex: true }, defaults = modelSeats.defaultsFor(codex, modelSeats.catalog(codex), entry.seats);
+  const codex = { codex: true }, defaults = modelSeats.defaultsFor(codex, modelSeats.catalog(codex), roleIds(entry));
   const value = config({ 'game-designer': { enabled: true, ...defaults.orchestrator } });
   const team = resolveTeam(entry, value, defaults);
   const designer = team.roles.find(role => role.id === 'game-designer'), frontend = team.roles.find(role => role.id === 'frontend');
@@ -75,4 +79,27 @@ test('Codex-only library seats expose their seed and portable files retain the e
   assert.equal(designer.defaultFresh, false);
   assert.equal(frontend.inherits, 'developer');
   assert.deepEqual(compactConfig(entry, value).roles['game-designer'], value.roles['game-designer']);
+});
+
+test('v1 team expansion preserves configured teams and keeps unconfigured configs orchestrator-only', () => {
+  assert.deepEqual(V1_DEFAULT_SEATS, ['product', 'architect', 'designer', 'developer', 'reviewer', 'qa']);
+  for (const unconfigured of [null, {}, config(), config({ orchestrator: seat('sonnet') }), { conductor: false, roles: {} }]) {
+    assert.equal(hasConfiguredV1Team(unconfigured), false);
+    assert.deepEqual(expandV1Team(unconfigured), unconfigured);
+  }
+  const conductorOnly = { conductor: true, roles: {} };
+  assert.equal(hasConfiguredV1Team(conductorOnly), true);
+  assert.deepEqual(resolveTeam(entry, expandV1Team(conductorOnly), defaults).seats, ['orchestrator', ...V1_DEFAULT_SEATS]);
+
+  const ordered = { roles: {}, order: ['developer', 'architect'] };
+  assert.equal(hasConfiguredV1Team(ordered), true);
+  assert.deepEqual(resolveTeam(entry, expandV1Team(ordered), defaults).seats.slice(0, 3), ['orchestrator', 'developer', 'architect']);
+
+  const partial = config({ architect: seat('haiku'), qa: { enabled: false }, frontend: { enabled: true } });
+  assert.equal(hasConfiguredV1Team(partial), true);
+  const expanded = expandV1Team(partial);
+  assert.deepEqual(expanded.roles.architect, { ...seat('haiku'), enabled: true });
+  assert.deepEqual(expanded.roles.qa, { enabled: false });
+  assert.deepEqual(expanded.roles.frontend, { enabled: true });
+  assert.deepEqual(resolveTeam(entry, expanded, defaults).seats, ['orchestrator', 'product', 'architect', 'designer', 'developer', 'frontend', 'reviewer']);
 });

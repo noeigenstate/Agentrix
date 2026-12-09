@@ -801,7 +801,12 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const launchRuns = runs, launchRegistry = registry;
       const calledAt = Date.now();
       if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
-      const seats = liveSeatMap(env.AGENTRIX_BOOTSTRAP) ?? {}, id = launchSeat(seat, Object.keys(seats));
+      const liveSeats = liveSeatMap(env.AGENTRIX_BOOTSTRAP);
+      if (liveSeats && Object.hasOwn(liveSeats, 'orchestrator') && !Object.keys(liveSeats).some(key => key !== 'orchestrator')) {
+        throw new Error('Only the orchestrator is on this team right now (no other roles are enabled): '
+          + 'complete the task directly yourself, do not call start_role, and suggest that the owner add roles from the role library when needed.');
+      }
+      const seats = liveSeats ?? {}, id = launchSeat(seat, Object.keys(seats));
       if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
       const choice = seats[id], agent = agentOfModel(choice.model), worker = workerOf(agent);
       const permissionNotice = readOnlyNotice(choice.access);

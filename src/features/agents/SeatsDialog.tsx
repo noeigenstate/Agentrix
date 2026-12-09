@@ -714,7 +714,10 @@ function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart &
   const { roles, enabled, saving } = state.draft;
   const customCount = roles.filter(role => role.source === 'custom').length;
   const search = query.trim().toLocaleLowerCase();
-  const visible = roles.filter(role => (!filter || filter === 'enabled' && role.enabled || role.source === filter)
+  // Every role Agentrix ships is built in, the library's included; only the owner's own roles are not.
+  const matches = (role: TeamRole) => !filter || filter === 'enabled' && role.enabled
+    || (filter === 'builtin' ? role.source !== 'custom' : role.source === filter);
+  const visible = roles.filter(role => matches(role)
     && [roleName(role), role.id, role.duty, role.detail, role.definition?.description ?? ''].some(value => value.toLocaleLowerCase().includes(search)));
   return <section className="seats-library" id="seats-library-panel" role="tabpanel" aria-labelledby="seats-library-tab">
     <div className="seats-library-tools">
@@ -772,7 +775,9 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
   const duty = custom ? role.duty : t(role.detail || role.duty);
   // A defined role shows its permissions where the old output line was.
   const output = role.definition ? accessSummary(role.definition) : role.outputs && t('产出：{outputs}', { outputs: custom ? role.outputs : t(role.outputs) });
-  const specialties = id === 'developer' ? state.draft.roles.filter(item => item.source === 'library' && item.kind === 'author').map(roleName) : [];
+  // A specialty is a library writer main derives from Developer; Developer itself sits in the library too.
+  const specialties = id === 'developer'
+    ? state.draft.roles.filter(item => item.source === 'library' && item.inherits === 'developer' && item.kind === 'author').map(roleName) : [];
   const specialtyCount = specialties.length === 1 ? t('专长 1') : t('专长 {count}', { count: specialties.length });
   const specialtyNames = specialties.join(roleSeparator());
   const leadDetail = [duty, output].filter(Boolean).join(' · ');
@@ -814,7 +819,8 @@ function TeamChart({ state }: DialogPart) {
   const lead = enabled.find(role => role.id === info.lead), team = enabled.filter(role => role.id !== info.lead);
   const shown = order ? order.flatMap(id => team.find(role => role.id === id) ?? []) : team;
   const changed = changedSeats(enabled.map(role => role.id), working, baseline);
-  const conductor = !!state.draft.config.conductor, unavailable = conductor ? '' : ' is-unavailable';
+  const conductor = !!state.draft.config.conductor, unavailable = conductor ? '' : ' is-unavailable', empty = team.length === 0;
+  const modeNote = empty ? '指挥家模式已关闭：总指挥自己完成所有任务。' : '指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。';
   // Three levels joined by straight centred lines: the owner, the lead's square, then the team's squares under their caption, so no line crosses rows.
   return <div className="seats-chart" id="seats-team-panel" role="tabpanel" aria-labelledby="seats-team-tab">
     <div className="seats-owner" data-owner>
@@ -827,14 +833,15 @@ function TeamChart({ state }: DialogPart) {
     <div className="seats-chart-link" aria-hidden="true" />
     <section className="seats-team-group" data-team-group aria-labelledby="seats-team-group-title">
       <h4 id="seats-team-group-title">{t('团队成员')}</h4>
-      {!conductor && <p className="seats-mode-note" role="status">{t('指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。')}</p>}
-      <div className={`seats-team-grid${unavailable}${drag ? ' is-reordering' : ''}`}
-        aria-disabled={!conductor || undefined} onPointerDown={onPointerDown} onClickCapture={onClickCapture}>
-        {shown.map(role => <div key={role.id} className={`seats-team-slot${drag?.id === role.id ? ' drag-placeholder' : ''}`} data-role-slot={role.id}>
-          <TeamCard state={state} role={role} changed={changed.includes(role.id)} /></div>)}
-      </div>
+      {!conductor && <p className="seats-mode-note" role="status">{t(modeNote)}</p>}
+      {empty ? <p className="seats-team-empty" data-team-empty>{t('团队里还没有成员。点「添加角色」从角色库挑选。')}</p>
+        : <div className={`seats-team-grid${unavailable}${drag ? ' is-reordering' : ''}`}
+          aria-disabled={!conductor || undefined} onPointerDown={onPointerDown} onClickCapture={onClickCapture}>
+          {shown.map(role => <div key={role.id} className={`seats-team-slot${drag?.id === role.id ? ' drag-placeholder' : ''}`} data-role-slot={role.id}>
+            <TeamCard state={state} role={role} changed={changed.includes(role.id)} /></div>)}
+        </div>}
     </section>
-    {enabled.length < MAX_ENABLED_ROLES && <button type="button" className={`seats-btn seats-add-role${unavailable}`} data-add-role
+    {enabled.length < MAX_ENABLED_ROLES && <button type="button" className="seats-btn seats-add-role" data-add-role
       onClick={() => state.switchTab('library')}>
       <Plus size={16} aria-hidden="true" />{t('添加角色')}<span>{enabled.length}/{MAX_ENABLED_ROLES}</span>
     </button>}
@@ -901,7 +908,7 @@ function RoutingStatus({ state }: DialogPart) {
       <span aria-hidden="true">●</span>{count === 1 ? t('1 处改动未保存') : t('{count} 处改动未保存', { count })}
     </> : <>
       <span aria-hidden="true">✓</span>{t(scope === 'project' ? '已保存，立即生效' : '已保存')}
-      {scope === 'template' && <span>· {t('新项目从此模板创建配置')}</span>}
+      {scope === 'template' && <span>· {t('新项目默认沿用此模板')}</span>}
     </>}
   </span>;
 }

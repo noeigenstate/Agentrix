@@ -522,7 +522,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "70a66955ddce9b9b7a0bd7f93ba8da4a29f1be9c3368910ef3fc4ee39cbd0f57",
+      "digest": "dbd6bee17707bd2dc000aacb0ebd728e8cc209dd4ef795f3d8a0231229e3fca7",
       "targets": [
         "integration/dispatch.cjs"
       ],

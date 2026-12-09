@@ -1,0 +1,103 @@
+// Drives one isolated Agentrix window from this checkout: builds the renderer, starts Electron with the run's own profile,
+// adds the project, checks its mode, and types the task into the orchestrator's conversation.
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { _electron: electron } = require('playwright-core');
+const { LEAD_MODEL } = require('./profile.cjs');
+
+const root = path.resolve(__dirname, '..', '..');
+const scripts = name => import(require('node:url').pathToFileURL(path.join(root, 'scripts', name)).href);
+
+// `npx vite build` into dist/, which the app loads through agentrix://app/.
+function buildRenderer() {
+  const result = spawnSync('npx vite build --logLevel warn', { cwd: root, stdio: 'inherit', shell: true, windowsHide: true });
+  if (result.status !== 0) throw new Error('npx vite build 失败（退出码 ' + result.status + '）');
+}
+
+async function launchApp(profile) {
+  const { isolatedEnv } = await scripts('real-roles-check.mjs');
+  const env = isolatedEnv(process.env, profile, null);
+  const entry = path.join(__dirname, 'electron-entry.cjs');
+  const app = await electron.launch({ executablePath: require('electron'), cwd: root, args: [entry], env, timeout: 60000 });
+  const [userData, appPath] = await app.evaluate(({ app }) => [app.getPath('userData'), app.getAppPath()]);
+  if (path.relative(profile, userData) !== '' || path.relative(root, appPath) !== '') {
+    await app.close().catch(() => {});
+    throw new Error('应用没有按预期启动：数据目录 ' + userData + '，应用目录 ' + appPath);
+  }
+  const page = await app.firstWindow();
+  page.setDefaultTimeout(30000);
+  await page.waitForFunction(() => !!window.agentrix?.getState, null, { timeout: 60000 });
+  return { app, page };
+}
+
+async function closeApp(app) {
+  const { closeMaterialApp } = await scripts('material-teardown.mjs');
+  await closeMaterialApp(app, 30000);
+}
+
+const state = async page => (await page.evaluate(() => window.agentrix.getState())).value;
+
+// Adds the folder as a local project the way the owner does, through the folder picker answered with this folder.
+async function addProject(app, page, dir) {
+  await app.evaluate(({ dialog }, folder) => {
+    globalThis.benchFolderPicker = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+  }, dir);
+  let added;
+  try { added = await page.evaluate(() => window.agentrix.addProjects()); }
+  finally { await app.evaluate(({ dialog }) => { dialog.showOpenDialog = globalThis.benchFolderPicker; delete globalThis.benchFolderPicker; }); }
+  const projectId = added?.ok ? added.value?.[0] : null;
+  if (!projectId) throw new Error('添加项目失败：' + JSON.stringify(added));
+  const { projects } = await state(page);
+  if (projects.length !== 1) throw new Error('隔离窗口里应只有这一个项目，实际有：' + projects.map(item => item.path).join('；'));
+  const project = projects[0];
+  return { projectId, terminalId: project.terminals[0].id };
+}
+
+// The project's team as the app resolved it: the mode, its trust and the seats. Mode and lead model must match the run's.
+async function checkTeam(page, ids, conductor, projectDir) {
+  const { ipc, waitUntil } = await scripts('real-roles-check-room.mjs');
+  const seats = await waitUntil(async () => {
+    const value = await ipc(page, 'refreshRouting', ids.projectId, ids.terminalId, 'manual');
+    return value?.routing?.state === 'trusted' ? value : null;
+  }, { timeout: 60000, every: 2000 });
+  if (!seats) throw new Error('项目的团队设置 60 秒内没有生效（没有变成已信任）');
+  const file = JSON.parse(fs.readFileSync(path.join(projectDir, '.agentrix', 'routing.json'), 'utf8'));
+  const lead = seats.effective?.[seats.lead];
+  if (seats.conductor !== conductor || !!file.conductor !== conductor) {
+    throw new Error('指挥家模式不对：应用说 ' + seats.conductor + '，项目文件说 ' + !!file.conductor + '，应为 ' + conductor);
+  }
+  if (lead?.model !== LEAD_MODEL) throw new Error('总指挥的模型是 ' + lead?.model + '，应为 ' + LEAD_MODEL);
+  const roles = (seats.roles ?? []).filter(role => role.enabled !== false && role.id !== seats.lead && seats.effective?.[role.id])
+    .map(role => ({ seat: role.id, name: role.name, ...seats.effective[role.id] }));
+  // The same seats are configured in both modes; with the mode off the orchestrator cannot call them.
+  return { conductor: seats.conductor, lead: { seat: seats.lead, ...lead }, roles };
+}
+
+// The project's small card shows the orchestrator's conversation with its message box; nothing is started by showing it.
+async function openConversation(page, projectId) {
+  const box = page.locator('[data-project-id="' + projectId + '"] .lead-start textarea').first();
+  await box.waitFor({ state: 'visible', timeout: 60000 });
+  return box;
+}
+
+// Types the prompt as it is and presses send; the time is taken just before the press.
+async function sendPrompt(page, projectId, text) {
+  const box = await openConversation(page, projectId);
+  await box.fill(text);
+  const send = page.locator('[data-project-id="' + projectId + '"] .lead-start .reading-send').first();
+  await send.waitFor({ state: 'visible' });
+  const at = Date.now();
+  await send.click();
+  await page.waitForFunction(id => !document.querySelector('[data-project-id="' + id + '"] .lead-start textarea')?.value, projectId, { timeout: 30000 })
+    .catch(() => {});
+  return at;
+}
+
+async function screenshot(page, file) {
+  await page.screenshot({ path: file, timeout: 15000 }).catch(() => null);
+  return fs.existsSync(file) ? file : null;
+}
+
+module.exports = { root, scripts, buildRenderer, launchApp, closeApp, state, addProject, checkTeam, openConversation, sendPrompt, screenshot };
