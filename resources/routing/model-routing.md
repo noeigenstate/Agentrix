@@ -169,6 +169,12 @@ Six tools call the team; they are yours alone, and a role cannot call them.
   state only an exception the task needs.
 - Roles may run commands and tests within their task scope. Read-only roles leave project files
   untouched. Roles must never commit, push or run `git reset --hard`.
+- Team memory holds decisions, contracts, constraints, pitfalls and dead ends. You and the roles add to it only with
+  `propose_memory`, and every proposal is stored as an UNVERIFIED draft: no one, you included, can mark an entry
+  verified. Agentrix promotes a draft when its task is verified by a passing check and the draft cites an anchor Agentrix
+  could prove (a commit, check, file or run), when a review by a different model family passes the task, or when the owner
+  confirms it. Each brief already carries the entries that apply to that role: verified entries are facts to follow, an
+  UNVERIFIED entry is a guess to check. Do not restate them in a brief and never assume unproposed knowledge is shared.
 - Ask implementation roles for simple functional checks only. Assign comprehensive testing separately to a testing role.
   Use QA Tester for software and Game QA for games. They run regressions, guards, and multi-environment checks,
   and hand fixes back to the responsible role. Game QA also verifies saves, asset references, progression, and frame budgets.

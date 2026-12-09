@@ -230,6 +230,8 @@ const RECORDS = [
   ['memory_search', { query: '登录' }, '搜索项目记录：登录'], ['memory_get', { entity_type: 'task', entity_id: 't1' }, '读取一条项目记录'],
   ['task_board', {}, '查看任务安排'], ['file_history', { path: 'src/a.ts' }, '查看文件记录：src/a.ts'], ['file_history', { task_id: 't1' }, '查看改动记录'],
   ['check_result', { command: 'npm test' }, '查看检查结果：npm test'], ['my_task', {}, '查看自己的任务'], ['update_my_task', { status: 'running', note: 'x' }, '记下任务进展'],
+  ['propose_memory', { kind: 'pitfall', title: 'Cache key misses the tenant' }, '提出一条待核实的团队记忆：Cache key misses the tenant'],
+  ['propose_memory', {}, '提出一条待核实的团队记忆'],
   ['finish_role', { answer: 'long' }, '交回最终结果'],
 ];
 
@@ -255,7 +257,8 @@ test('the feed draws a record step as its sentence and counts it as a project re
   assert.deepEqual(RECORDS.map(([call, input]) => lines(step(call, input, { ok: true }))[0]), ['Planning a task for Frontend: 改按钮', 'Planning a task: 改按钮',
     'Updating a task’s status', 'Recording commit 9a36df3', 'Syncing CI results for 9a36df3', 'Syncing CI results', 'Recording a defect: 按钮错位',
     'Updating a defect', 'Searching the project record: 登录', 'Reading a project record', 'Checking the task board', 'Reading the file’s history: src/a.ts',
-    'Reading the change history', 'Looking up the check result: npm test', 'Reading its own task', 'Noting its progress', 'Handing back its final answer']);
+    'Reading the change history', 'Looking up the check result: npm test', 'Reading its own task', 'Noting its progress',
+    'Proposing unverified team memory: Cache key misses the tenant', 'Proposing unverified team memory', 'Handing back its final answer']);
   assert.equal(groupSummary(steps), '2 project record steps');
   assert.deepEqual(lines(step('memory_search', { query: 'x' }, { available: false, reason: 'r' })), ['Searching the project record: x, but the project record is unavailable']);
 });

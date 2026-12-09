@@ -55,8 +55,12 @@ function readLeadProjectContext(db, reader, { folderLabel = '' } = {}) {
   const { bugs, total: bugTotal } = handoffOpenBugs(db);
   const { checks, total: checkTotal } = handoffFailedChecks(db);
   const taskTotal = Object.values(board.counts).reduce((sum, count) => sum + count, 0) + (board.omitted ?? 0);
+  // The new lead reads team memory as a lead does, when the project has any; the closing sentence stays when entries have to yield.
+  const team = reader.teamBrief({ lead: true }, { maxBytes: 3 * 1024, itemBytes: 600 });
+  const teamSection = { ...handoffSection('Team memory', team.lines.map(line => line + '\n'), team.total, 3 * 1024 + 512, 620), footer: team.note + '\n' };
   const sections = [
     handoffSection('Owner rules', rules.slice(0, 50).map(rule => `- ${rule.title}: ${rule.body}\n`), rules.length, 3 * 1024, 1200),
+    ...(team.total ? [teamSection] : []),
     handoffSection('Tasks', board.tasks.map(task => `- ${task.id} | ${task.status} | ${taskTitles.get(task.id) ?? task.title}\n`),
       taskTotal, 4 * 1024, 380),
     handoffSection('Open issues', bugs.map(bug => `- ${bug.title} | ${bug.severity}\n`), bugTotal, 2 * 1024, 540),

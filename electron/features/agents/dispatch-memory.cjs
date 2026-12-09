@@ -150,11 +150,17 @@ function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_
     const budget = (small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || '');
     if (budget <= 0) return '';
     const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
-    const footer = 'Use my_task, task_board, memory_search, file_history or check_result for details.';
-    const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450),
-      !small && briefTaskBoard(memory.db, taskId)].filter(Boolean);
+    const footer = 'Use my_task, task_board, memory_search, file_history or check_result for details. '
+      + 'Propose what the team should keep with propose_memory; it stays an UNVERIFIED draft until Agentrix verifies it.';
+    const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450)].filter(Boolean);
     const remaining = () => budget - Buffer.byteLength([...sections, '', footer].join('\n\n'));
     if (options.roleCard) while (sections.length && remaining() < 0) sections.pop();
+    // The task and the owner's rules never yield. Team memory comes next and takes what is left up to its cap; the board,
+    // the related records and the role findings share the rest, so they are what yields to it.
+    const team = memory.reader.teamBrief?.({ runId: id, taskId }, { maxBytes: Math.min(small ? 560 : 1500, remaining()), itemBytes: small ? 300 : 420 });
+    if (team?.markdown) sections.push(team.markdown);
+    const board = !small && briefTaskBoard(memory.db, taskId, remaining());
+    if (board) sections.push(board);
     const related = briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining());
     if (related.markdown) sections.push(related.markdown);
     const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
@@ -227,7 +233,7 @@ function briefRelatedRecords(reader, { taskId, files, brief, small, code_fingerp
   return { markdown, exclude: history.filter(item => item.id && shown.has(item.line)).map(item => item.id) };
 }
 
-function briefTaskBoard(db, taskId) {
+function briefTaskBoard(db, taskId, limit) {
   if (!db?.prepare) return '';
   // A wait nobody is running and a task delivered long ago do not take a slot. Both are read from the rows now.
   const left = memoryModules().excludedBoardTasks(db, " WHERE archived=0 AND status IN ('waiting','handed_back')", [],
@@ -240,7 +246,7 @@ function briefTaskBoard(db, taskId) {
   const lines = active.map(({ id, seat, status, title, scope }) =>
     '- ' + id + ' | ' + (seat ?? 'unassigned') + ' | ' + status + ' | '
     + fitBriefItems(JSON.parse(scope), ', ', 110) + ' | ' + utf8Prefix(title.replace(/\s+/g, ' '), 125));
-  return briefSection('Project tasks', lines, 1010);
+  return briefSection('Project tasks', lines, Math.min(1010, limit));
 }
 
 function briefFileHistory(reader, files, brief, taskId, limit) {

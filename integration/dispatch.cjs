@@ -60,7 +60,8 @@ const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
 const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs',
-  'features/memory/predicates.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
+  'features/memory/predicates.cjs', 'features/memory/path-scopes.cjs', 'features/memory/entry-shape.cjs', 'features/memory/team-entries.cjs',
+  'features/memory/team-projection.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
 
 function carriedEsm(cjsPath, mjsPath) {
   const cjs = path.join(runtime, cjsPath);

@@ -21,7 +21,7 @@ const IDLE_CHECK_MS = 60_000;
 const ORPHAN_END_REASON = 'no_living_worker';
 const RESTART_END_REASON = 'restart-interrupted';
 const REBUILD_DELAYS = [60_000, 300_000, 1_800_000];
-const waitingWrites = new Set(['accept', 'git', 'ci']);
+const waitingWrites = new Set(['accept', 'entry-confirm', 'git', 'ci']);
 const corruptWarning = '项目记录库已损坏。Agentrix 会尝试从备份恢复，请保留现有的记录和备份文件。';
 const recoveredNotice = '项目记录库已恢复，可以继续使用。';
 const recoveryFailed = dir => `项目记录库未能恢复。请保留备份目录（${dir}）和待写文件。Agentrix 会稍后重试。`;
@@ -75,6 +75,22 @@ function registerMemoryIpc({ handle, findProject, openProjectMemory, broadcast }
     const project = findProject(projectId);
     if (project.kind === 'ssh') return { available: false, checksAdded: 0, reason: 'ssh_memory_on_desktop' };
     return openProjectMemory(project, 'ci', { sha: input.sha, limit: input.limit });
+  });
+  // Team memory for the owner: every entry with its author, anchors and events, and the confirmation that promotes a draft.
+  // The proof names this call and is made here, in the main process: no model reaches this channel or can supply one.
+  handle('memory:entries', projectId => {
+    if (!token(projectId)) throw new Error('无效的团队记忆请求。');
+    const project = findProject(projectId);
+    if (project.kind === 'ssh') return { available: false, reason: 'ssh_memory_on_desktop', entries: [] };
+    return openProjectMemory(project, 'entries', {});
+  });
+  handle('memory:entry-confirm', async (projectId, input) => {
+    if (!token(projectId) || !input || !token(input.entryId)) throw new Error('无效的团队记忆请求。');
+    const project = findProject(projectId);
+    if (project.kind === 'ssh') return { available: false, reason: 'ssh_memory_on_desktop' };
+    const result = await openProjectMemory(project, 'entry-confirm', { entry_id: input.entryId, evidence: 'ipc:memory:entry-confirm:' + randomUUID() });
+    if (result.available) broadcast?.();
+    return result;
   });
   // One run for the member window. An SSH project's roles run on the other computer, so their steps are not kept here.
   handle('memory:run-view', async (projectId, runId) => {
@@ -738,6 +754,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       return { available: result.available !== false && !result.dropped && !result.failed };
     }
     if (op === 'lead-handoff') return require('./owner-inputs.cjs').readLeadHandoff(db, data);
+    if (op === 'entries') return { available: true, ...createMemoryReader(db).teamEntries({ lead: true }, { history: true, limit: 500 }) };
     if (readRun) {
       await legacy;
       const [method, key] = readRun;
@@ -763,8 +780,9 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       if (result.available) { backups.markDirty(db.dbPath); idle.track(db.dbPath, { written: true }); }
       return result;
     }
-    if (op === 'accept') {
-      const result = storage.waitForMemoryWrite(db, () => writer.acceptTask(data));
+    if (op === 'accept' || op === 'entry-confirm') {
+      const confirm = () => writer.confirmEntry({ kind: 'owner', evidence: data.evidence }, { entry_id: data.entry_id });
+      const result = storage.waitForMemoryWrite(db, op === 'accept' ? () => writer.acceptTask(data) : confirm);
       if (result.available) { backups.markDirty(db.dbPath); idle.track(db.dbPath, { written: true }); }
       return result;
     }

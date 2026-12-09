@@ -5,6 +5,7 @@ const {
   normalizeTimelineKind, prefixBytes, projectPath, rememberWrite, resolveCommitId, rowStatement,
   runInTx, spoolWrite, timelineId, updateRow, validBugTitle,
 } = require('./db.cjs');
+const { checkProposal, confirmEntry, entryOwnerEvidence, promoteTaskEntries, proposeEntry } = require('./team-entries.cjs');
 
 const RUN_COLUMNS = 'seat role_type task_kind agent requested_model observed_model effort routing_verdict provider_session_id cwd worktree_branch base_commit brief_text lead_id helper_pid';
 const END_COLUMNS = 'answer_source exit_code end_reason end_detail stopped_by active_ms input_tokens cached_tokens output_tokens total_output_tokens reported_cost_usd';
@@ -359,7 +360,10 @@ function transitionTask(db, context, actor, input) {
     fail('invalid_evidence', 'The requested status cannot set this realization level');
   } else if (row.status === 'changes_requested' && VERIFIED_REALIZATIONS.has(realized)) realized = 'regressed';
   const run = ownerAction ? undefined : transitionEvidence(db, task, row);
-  taskEvent(db, task, { id: row.id ?? context.id, at: stamp(row.occurred_at, context.at), kind, ref, status: row.status, realized, run, actor, note: row.note });
+  const id = row.id ?? context.id, recorded = Boolean(getRow(db, 'task_events', id));
+  taskEvent(db, task, { id, at: stamp(row.occurred_at, context.at), kind, ref, status: row.status, realized, run, actor, note: row.note });
+  // The evidence that verified the task is the evidence that promotes its memory drafts, in the same transaction.
+  if (row.status === 'verified' && !recorded) promoteTaskEntries(db, context, task.id, { kind, ref, actor: actor.kind });
 }
 
 function acceptTask(db, context, input) {
@@ -1442,6 +1446,7 @@ function appendRunSteps(db, runId, steps, removed = []) {
 const operations = {
   planTask: plan, createRun, confirmRun, updateMyTask, transitionTask, saveRunHandback, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
+  proposeEntry, confirmEntry,
   run_fact: (db, _payload, fact) => {
     const result = recordRunFact(db, fact);
     if (result.dropped) fail('invalid_spool', 'Invalid run fact');
@@ -1473,11 +1478,19 @@ function buffered(dir, op, payload, db, existingPath, error, onWarning) {
   }
 }
 
+// What a write must prove before it is queued: a refusal reaches the caller and never waits in the durable queue.
+const PRECHECKS = {
+  confirmRule: proof => ownerEvidence(proof, 'active'),
+  revokeRule: proof => ownerEvidence(proof, 'revoked'),
+  proposeEntry: checkProposal,
+  confirmEntry: entryOwnerEvidence,
+};
+
 function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning } = {}) {
   const writer = { proposeRule() { fail('owner_confirmation_required', 'Rule proposals require owner confirmation before storage'); } };
   for (const op of Object.keys(operations)) {
     writer[op] = (...args) => {
-      if (op === 'confirmRule' || op === 'revokeRule') ownerEvidence(args[0], op === 'revokeRule' ? 'revoked' : 'active');
+      PRECHECKS[op]?.(...args);
       if (op === 'run_fact' && !runFactRow(args[0])) return { added: 0, dropped: 1 };
       const payload = { id: randomUUID(), at: Date.now(), args };
       let file, seq;

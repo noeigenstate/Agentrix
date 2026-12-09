@@ -4,9 +4,11 @@ const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { globRegExp } = require('../../boundaries.cjs');
 const {
-  bytes, getRow, hasRunFacts, hasRunSteps, isCorruption,
-  isStorageError, isUnavailable, posixPath, prefixBytes, projectPath, timelineId,
+  bytes, getRow, hasRunFacts, hasRunSteps, hasTeamEntries, isCorruption,
+  isStorageError, isUnavailable, prefixBytes, timelineId,
 } = require('./db.cjs');
+const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
+const { teamBrief, teamEntries, visibleEntry, visibleEntryIds } = require('./team-projection.cjs');
 const { readRunSteps, runFactTypes, runSteps } = require('./write.cjs');
 const {
   createCheckEvaluationContext, isPlaceholderBug, isSettledTask, isStaleWaitingTask, supersededCheckVerdict,
@@ -26,7 +28,6 @@ const json = (value, fallback = []) => {
 const placeholders = values => values.map(() => '?').join(',');
 const limitOf = (value, fallback, max, min = 1) => Number.isSafeInteger(value) ? Math.max(min, Math.min(value, max)) : fallback;
 const sizeOf = value => bytes(JSON.stringify(value));
-const pathOf = value => projectPath(posixPath(value)?.replace(/\/+$/, ''));
 const clip = (value, max = 240) => {
   if (!value) return '';
   const prefix = prefixBytes(value, max);
@@ -52,53 +53,6 @@ function scopesOf(files) {
     ? globRegExp(file) : { test: name => name === file || name.startsWith(file + '/') });
 }
 
-function scopesIntersect(left, right) {
-  const bothLiteral = !left.includes('*') && !right.includes('*');
-  if (bothLiteral) return left === right || left.startsWith(right + '/') || right.startsWith(left + '/');
-  if (!left.includes('*') && globRegExp(right).test(left) || !right.includes('*') && globRegExp(left).test(right)) return true;
-  return globIntersection(left, right);
-}
-
-// Each glob becomes a small state graph. Walk pairs of states to find a name both patterns can match.
-function globStates(pattern) {
-  const tokens = (pattern.includes('*') ? pattern : pattern + '/**').match(/\*\*\/?|\*|./gu) || [];
-  const states = Array.from({ length: tokens.length + 1 }, () => ({ next: [], empty: [] }));
-  for (const [index, token] of tokens.entries()) {
-    const state = states[index], next = index + 1;
-    if (token === '*') {
-      state.empty.push(next);
-      state.next.push(['component', index]);
-    } else if (token.startsWith('**')) {
-      state.empty.push(next);
-      if (next === tokens.length) state.next.push(['any', index]);
-      else {
-        const loop = states.length;
-        states.push({ empty: [], next: [['any', loop], ['/', next]] });
-        state.next.push(['any', loop], ['/', next]);
-      }
-    } else state.next.push([token, next]);
-  }
-  return { states, end: tokens.length };
-}
-
-function globIntersection(left, right) {
-  const a = globStates(left), b = globStates(right);
-  const visit = [[0, 0]], seen = new Set();
-  const compatible = (x, y) => x === y || x === 'any' || y === 'any' || x === 'component' && y !== '/' || y === 'component' && x !== '/';
-  for (let i = 0; i < visit.length; i++) {
-    const [x, y] = visit[i], id = x * b.states.length + y;
-    if (seen.has(id)) continue;
-    if (x === a.end && y === b.end) return true;
-    seen.add(id);
-    for (const to of a.states[x].empty) visit.push([to, y]);
-    for (const to of b.states[y].empty) visit.push([x, to]);
-    for (const [type, to] of a.states[x].next) {
-      for (const [other, target] of b.states[y].next) if (compatible(type, other)) visit.push([to, target]);
-    }
-  }
-  return false;
-}
-
 function listActiveRules(db, allowGlobs) {
   const rows = db.prepare(
     "SELECT r.* FROM rules r WHERE r.status='active' AND r.confirmed_by='owner' AND NOT EXISTS ("
@@ -110,16 +64,21 @@ function listActiveRules(db, allowGlobs) {
     || json(row.scope_paths_json).some(pattern => allow.some(file => scopesIntersect(pattern, file))));
 }
 
-const searchStatus = "CASE entity_type WHEN 'task' THEN (SELECT status FROM tasks WHERE id=entity_id)"
+// A memory entry's status is its state and its model its author's. A file an older release wrote has no such table until a writable open.
+const entryColumn = (db, column) => hasTeamEntries(db) ? ` WHEN 'entry' THEN (SELECT ${column} FROM team_entries WHERE id=entity_id)` : '';
+const searchStatus = db => "CASE entity_type WHEN 'task' THEN (SELECT status FROM tasks WHERE id=entity_id)"
   + " WHEN 'run' THEN (SELECT status FROM tasks WHERE id=search_index.task_id) WHEN 'check' THEN (SELECT status FROM checks WHERE id=entity_id)"
-  + " WHEN 'bug' THEN (SELECT status FROM bugs WHERE id=entity_id) WHEN 'rule' THEN (SELECT status FROM rules WHERE id=entity_id) END";
-const searchModel = "CASE entity_type WHEN 'run' THEN (SELECT observed_model FROM runs WHERE id=entity_id)"
+  + " WHEN 'bug' THEN (SELECT status FROM bugs WHERE id=entity_id) WHEN 'rule' THEN (SELECT status FROM rules WHERE id=entity_id)"
+  + entryColumn(db, 'state') + ' END';
+const searchModel = db => "CASE entity_type WHEN 'run' THEN (SELECT observed_model FROM runs WHERE id=entity_id)"
   + " WHEN 'change' THEN (SELECT model FROM changes WHERE id=entity_id) WHEN 'timeline' THEN (SELECT speaker_model FROM timeline WHERE id=entity_id)"
   + " WHEN 'check' THEN (SELECT coalesce(c.actor_model,r.observed_model) FROM checks c LEFT JOIN runs r ON r.id=c.run_id WHERE c.id=entity_id)"
-  + " WHEN 'bug' THEN (SELECT found_by_model FROM bugs WHERE id=entity_id) END";
+  + " WHEN 'bug' THEN (SELECT found_by_model FROM bugs WHERE id=entity_id)" + entryColumn(db, 'author_model') + ' END';
 
 const escapeLike = value => value.replace(/[\\%_]/g, '\\$&');
-function search(db, args = {}) {
+// viewer names the reader for team memory (team-projection.cjs): a search returns only the entries that reader may see,
+// and none when no reader is named.
+function search(db, args = {}, viewer = null) {
   const started = performance.now(), max = limitOf(args.limit, 10, 30);
   const offset = limitOf(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
   const terms = String(args.query ?? '').trim().split(/\s+/).filter(Boolean);
@@ -140,9 +99,13 @@ function search(db, args = {}) {
     where.push('entity_type IN (' + placeholders(args.kinds) + ')');
     values.push(...args.kinds);
   }
+  if (!args.kinds?.length || args.kinds.includes('entry')) {
+    where.push("(entity_type<>'entry' OR entity_id IN (SELECT value FROM json_each(?)))");
+    values.push(JSON.stringify(visibleEntryIds(db, viewer)));
+  }
   if (args.seat != null) { where.push('seat=?'); values.push(args.seat); }
   if (args.since_ms != null) { where.push('occurred_at>=?'); values.push(args.since_ms); }
-  if (args.status != null) { where.push(searchStatus + '=?'); values.push(args.status); }
+  if (args.status != null) { where.push(searchStatus(db) + '=?'); values.push(args.status); }
   if (args.file != null) {
     const file = pathOf(args.file);
     if (!file) return { mode, took_ms: performance.now() - started, items: [], has_more: false };
@@ -151,7 +114,7 @@ function search(db, args = {}) {
   }
   const filter = where.length ? ' WHERE ' + where.join(' AND ') : '';
   const snippet = fts ? "snippet(search_index,6,'','','…',36)" : 'substr(body,max(1,instr(lower(body),lower(?))-32),260)';
-  const columns = 'entity_type,entity_id,task_id,seat,' + searchModel + ' AS model,occurred_at,substr(title,1,260) AS title,'
+  const columns = 'entity_type,entity_id,task_id,seat,' + searchModel(db) + ' AS model,occurred_at,substr(title,1,260) AS title,'
     + snippet + ' AS snippet,paths';
   const source = fts ? 'search_index' : 'search_keys AS search_index';
   const order = fts ? 'rank,occurred_at DESC,search_index.rowid DESC' : 'occurred_at DESC,search_index.id DESC';
@@ -165,7 +128,8 @@ function search(db, args = {}) {
   return resultList({ mode, took_ms: performance.now() - started, items, has_more: rows.length > max }, 'items');
 }
 
-function entryData(db, type, id) {
+function entryData(db, type, id, viewer) {
+  if (type === 'entry') return visibleEntry(db, viewer, id);
   const row = getRow(db, tables[type], type === 'timeline' ? timelineId(db, id) : id);
   if (!row) return null;
   switch (type) {
@@ -182,10 +146,11 @@ function entryData(db, type, id) {
   }
 }
 
-function getEntry(db, { entity_type, entity_id, byte_offset = 0 }) {
-  if (!Object.hasOwn(tables, entity_type)
+// A memory entry the viewer may not see reads as absent, like an id that names nothing.
+function getEntry(db, { entity_type, entity_id, byte_offset = 0 }, viewer = null) {
+  if (!Object.hasOwn(tables, entity_type) && entity_type !== 'entry'
     || typeof entity_id !== 'string' || !Number.isSafeInteger(byte_offset) || byte_offset < 0) return null;
-  const data = entryData(db, entity_type, entity_id);
+  const data = entryData(db, entity_type, entity_id, viewer);
   if (!data) return null;
   const base = { entity_type, entity_id }, full = { ...base, data, next_byte_offset: null };
   if (!byte_offset && sizeOf(full) <= ENTRY_BYTES) return full;
@@ -583,8 +548,7 @@ function buildBriefContext(db, { taskId, allow = [], brief = '', small = false, 
     ...deps.map(dep => '- Depends on ' + dep.id + ' | ' + dep.status + ' | ' + (latestCommit(db, dep.id) ?? 'commit unknown') + ' | ' + clip(dep.title, 100)),
     '- Allowed files ' + (allow.length ? allow.join(', ') : '(no file changes)'),
   ] : [];
-  const fromBrief = (brief || task?.description || '').match(/[\p{L}\d_.-]+(?:[/\\][\p{L}\d_.-]+)+/gu) ?? [];
-  const scopes = [...allow, ...fromBrief];
+  const scopes = [...allow, ...briefPaths(brief || task?.description)];
   const rules = listActiveRules(db, scopes).map(rule => '- ' + clip(rule.title, 150) + ': ' + clip(rule.body, 650));
   const sections = [section('Your task', taskLines, small ? 720 : 960), section('Owner rules', rules, small ? 650 : 960)];
   const matched = new Map();
@@ -692,10 +656,11 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, struc
   });
   const { bugs } = handoffOpenBugs(db);
   const { checks } = handoffFailedChecks(db);
+  const team = teamBrief(db, { lead: true }, { maxBytes: 3 * 1024 - 64, itemBytes: 600 });
   const kinds = Object.keys(conversationLabels);
   const dialogue = db.prepare(`SELECT id,kind,body,occurred_at FROM timeline WHERE kind IN (${placeholders(kinds)}) ORDER BY occurred_at DESC,seq DESC LIMIT 12`)
     .all(...kinds);
-  if (!(rules.length || board.tasks.length || bugs.length || checks.length || dialogue.length || board.omitted)) {
+  if (!(rules.length || board.tasks.length || bugs.length || checks.length || dialogue.length || board.omitted || team.lines.length)) {
     return { markdown: '', bytes: 0, empty: true };
   }
 
@@ -714,6 +679,7 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, struc
   }
   const summaries = [
     ['Owner rules', rules.map(rule => '- ' + clip(rule.title, 160) + ': ' + clip(rule.body, 1000)), 3 * 1024 - 32],
+    ['Team memory', team.lines.length ? [...team.lines, team.note] : [], 3 * 1024 - 32],
     ['Tasks', taskLines, 4 * 1024 - 32],
     ['Open issues and failed checks', [...bugs.map(formatHandoffBug), ...checks.map(formatHandoffCheck)], 3 * 1024 - 32],
   ];
@@ -831,6 +797,7 @@ const reads = {
   leadRoleResult,
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
   findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runView,
+  teamEntries, teamBrief,
 };
 
 function createMemoryReader(db) {

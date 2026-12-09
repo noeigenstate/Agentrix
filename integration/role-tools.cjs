@@ -38,14 +38,15 @@ const flag = { type: 'boolean' };
 const strings = { type: 'array', items: str, maxItems: 100 };
 const integer = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
 const oneOf = (...values) => ({ ...str, enum: values });
-const kinds = oneOf('task', 'run', 'change', 'check', 'bug', 'timeline', 'rule');
+const kinds = oneOf('task', 'run', 'change', 'check', 'bug', 'timeline', 'rule', 'entry');
 const definition = (name, description, properties, required = [], readOnly = false) => ({ name, description,
   ...(readOnly && { annotations: { readOnlyHint: true } }),
   inputSchema: { type: 'object', properties, required, additionalProperties: false } });
 const { createRoomRoleHandler, createRoomRoleTools } = roomToolCatalog(definition, validInput);
 
 const MEMORY_READS = [
-  definition('memory_search', 'Search the project records: tasks, runs, changes, checks, bugs, the timeline and owner rules. Use offset to continue.',
+  definition('memory_search', 'Search the project records: tasks, runs, changes, checks, bugs, the timeline, owner rules and the team memory entries '
+    + 'you may read (kind entry; a draft is UNVERIFIED 待核实). Use offset to continue.',
     { query: str, kinds: { ...strings, items: kinds }, seat: str, file: str, status: str, since_ms: integer(0), limit: integer(1, 30), offset: integer(0) }, ['query'], true),
   definition('memory_get', 'Read one memory record. Continue with next_byte_offset when present.',
     { entity_type: kinds, entity_id: str, byte_offset: integer(0) }, ['entity_type', 'entity_id'], true),
@@ -57,13 +58,34 @@ const MEMORY_READS = [
     + 'When check.reusable is false, the code state was inferred. Rerun the check to confirm.',
     { command: str }, ['command'], true),
 ];
-const ROLE_MEMORY = [...MEMORY_READS,
+// One tool writes team memory and it only proposes: the input has no state, layer, author or verification, and the entry is stored
+// as a draft. The schema is written here, as an SSH helper carries no project memory, and a test holds it equal to the shape the
+// write gate checks (electron/features/memory/entry-shape.cjs). The gate names the key or field it refuses.
+const words = maxLength => ({ ...str, maxLength });
+const listOf = (items, maxItems, minItems = 0) => ({ type: 'array', items, minItems, maxItems });
+const part = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
+const proposalFields = lead => ({
+  kind: { type: 'string', enum: ['decision', 'contract', 'constraint', 'pitfall', 'dead_end'] }, title: words(160), key: words(80), paths: listOf(words(200), 20),
+  anchors: listOf(part({ type: { type: 'string', enum: ['commit', 'check', 'file', 'run'] }, ref: words(300), detail: words(300) }, ['type', 'ref']), 8),
+  statement: words(600), reason: words(600), alternatives: listOf(part({ option: words(200), rejected_because: words(300) }, ['option', 'rejected_because']), 5),
+  subject: words(200), provider_paths: listOf(words(200), 20, 1), consumer_paths: listOf(words(200), 20), terms: listOf(words(300), 12, 1),
+  rule: words(600), check: part({ command: words(300) }, ['command']), symptom: words(600), cause: words(600), avoid: words(600),
+  tried: words(600), failed_because: words(600), constraint: words(600), ...(lead && { task_id: words(200) }),
+});
+const proposeMemory = lead => definition('propose_memory',
+  'Propose team memory: a decision, contract, constraint, pitfall or dead_end. It is stored as an UNVERIFIED 待核实 draft under your name; Agentrix alone '
+  + 'verifies it, on a passing check with a proven anchor, a review by another model family or the owner’s confirmation. Give only the fields of the kind: '
+  + 'decision statement, reason, alternatives; contract subject, provider_paths, consumer_paths, terms; constraint rule, check; pitfall symptom, cause, avoid; '
+  + 'dead_end tried, failed_because, constraint. paths: the repository paths or globs it applies to (required for a constraint, pitfall and dead_end). '
+  + 'anchors: evidence as a commit, check id, file path or run id, never another memory entry. Reuse key to propose a new version of an entry.',
+  proposalFields(lead), ['kind', 'title']);
+const ROLE_MEMORY = [...MEMORY_READS, proposeMemory(false),
   definition('my_task', 'Read the task and upstream status. Answer a marked owner @ message using reply_owner, then continue the task.', {}, [], true),
   definition('update_my_task', 'Record progress on this role’s own running task.',
     { status: oneOf('running', 'waiting', 'blocked'), note: { ...str, maxLength: 500 }, blocked_by: str }, ['status', 'note']),
 ];
 const attributionFields = { introduced_by_commit: str, attribution_evidence: str };
-const LEAD_MEMORY = [...MEMORY_READS,
+const LEAD_MEMORY = [...MEMORY_READS, proposeMemory(true),
   definition('plan_task', 'Add a planned task to the project board.',
     { title: str, description: str, seat: str, parent_task_id: str, depends_on: strings, allow: strings, read_only: flag }, ['title', 'description']),
   definition('update_task', 'Change task status using recorded evidence. For acceptance, cite an owner_action linked to this task or received after its last handback.', {
@@ -172,11 +194,32 @@ function updateBoundTask(memory, binding, args) {
   return writer.updateMyTask(run ? { ...binding, seat: run.seat } : binding, args);
 }
 
+// The author of a proposal is never an argument: a role's is its bound run, the lead's the orchestrator seat of this conversation.
+function proposeEntry(memory, { binding, env, cwd }, args) {
+  const advice = 'Stored as an UNVERIFIED draft. Agentrix promotes it on a passing check with a proven anchor, a review by another model family or the owner.';
+  let result;
+  if (binding) {
+    const pending = memory.pendingRunWrites?.(binding.runId);
+    if (pending?.has('finalizeRun')) return memoryStatus('role_run_ended');
+    const author = { kind: 'role', run_id: binding.runId, task_id: binding.taskId, root: binding.gitRoot ?? binding.cwd };
+    result = (pending?.size ? memory.deferWrites() : memory.writer).proposeEntry(author, args);
+  } else {
+    const model = liveSeatMap(env.AGENTRIX_BOOTSTRAP)?.orchestrator?.model ?? null;
+    result = memory.writer.proposeEntry({ kind: 'orchestrator', model, agent: model && agentOfModel(model), root: cwd }, args);
+  }
+  return result?.available === false ? result : { ...result, next: advice };
+}
+
 function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, openMemory, fingerprint, observedCheck, conductor, gitTools }) {
+  // Team memory is read as the caller: the lead sees every entry, a role what its bound run may see (team-projection.cjs).
+  const viewer = conductor ? { lead: true } : { runId: binding?.runId, taskId: binding?.taskId };
   return Object.fromEntries(definitions.map(({ name, inputSchema, annotations }) => [name, async (args = {}) => {
-    if (!validInput(args, inputSchema)) throw new Error(`Invalid ${name} arguments`);
+    const proposal = name === 'propose_memory';
+    // A proposal is checked by the write gate, whose refusal names the key or field; the generic check here cannot.
+    if (!proposal && !validInput(args, inputSchema)) throw new Error(`Invalid ${name} arguments`);
     if (ssh) return memoryStatus('ssh_memory_on_desktop');
     if (unavailable) return memoryStatus(unavailable);
+    if (!cwd && proposal) throw new Error('Memory proposal refused: this role has no bound task.');
     if (!cwd) return memoryStatus('role_task_unbound');
     const readOnly = annotations?.readOnlyHint === true;
     if (conductor && !readOnly && !conductor()) throw new Error('Conductor mode is off: project memory cannot be changed.');
@@ -190,7 +233,8 @@ function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, 
         return memoryStatus(memory.reason ?? 'memory_db_unavailable');
       }
       let result;
-      if (Object.hasOwn(readOps, name)) result = await memory.reader[readOps[name]](args);
+      if (Object.hasOwn(readOps, name)) result = await memory.reader[readOps[name]](args, viewer);
+      else if (proposal) result = proposeEntry(memory, { binding, env, cwd }, args);
       else if (name === 'check_result') {
         const state = await fingerprint(cwd, env);
         if (!state) return memoryStatus('code_fingerprint_unavailable');

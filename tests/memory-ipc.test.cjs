@@ -334,6 +334,38 @@ test('an acceptance refused during a running task does not leave an unused grade
   });
 });
 
+test('the owner lists team memory and confirms a draft over IPC with a proof made in the main process, and an SSH project answers unavailable', async () => {
+  await withMemory(async (memory, project) => {
+    const { dbPath } = resolveDbPath(project.path, { create: true });
+    using db = openMemoryDb(dbPath);
+    const draft = createMemoryWriter(db, { spoolDir: null }).proposeEntry({ kind: 'orchestrator', agent: 'claude', model: 'opus' },
+      { kind: 'decision', title: 'SQLite holds the cache', statement: 'One local file', reason: 'No server to run' });
+    await memory.openProjectMemory(project, 'handoff', {});
+    const handlers = new Map(), broadcasts = [];
+    registerMemoryIpc({ handle: (key, handler) => handlers.set(key, handler), findProject: () => project, openProjectMemory: memory.openProjectMemory,
+      broadcast: () => broadcasts.push('changed') });
+    const listed = await handlers.get('memory:entries')('test-project');
+    assert.deepEqual([listed.available, listed.viewer, listed.entries.map(entry => [entry.id, entry.state, entry.author.model, entry.events.length])],
+      [true, 'lead', [[draft.entry_id, 'draft', 'opus', 1]]]);
+    // The window names the entry and nothing else: a proof it sends is not read.
+    const forged = { entryId: draft.entry_id, proof: { kind: 'role' }, evidence: 'ipc:memory:entry-confirm:forged' };
+    const confirmed = await handlers.get('memory:entry-confirm')('test-project', forged);
+    assert.deepEqual([confirmed.available, confirmed.state, confirmed.layer], [true, 'verified', 'team']);
+    const event = db.prepare("SELECT actor_kind,evidence_kind,evidence_ref FROM team_entry_events WHERE to_state='verified'").get();
+    assert.deepEqual([event.actor_kind, event.evidence_kind], ['owner', 'owner_confirm']);
+    assert.match(event.evidence_ref, /^ipc:memory:entry-confirm:[0-9a-f-]{36}$/);
+    assert.deepEqual(broadcasts, ['changed']);
+    await assert.rejects(handlers.get('memory:entry-confirm')('test-project', { entryId: draft.entry_id }), { code: 'memory.entry_not_draft' });
+    await assert.rejects(handlers.get('memory:entry-confirm')('test-project', {}), /无效的团队记忆请求/);
+    assert.throws(() => handlers.get('memory:entries')('not a project id'), /无效的团队记忆请求/);
+    const remote = new Map();
+    registerMemoryIpc({ handle: (key, handler) => remote.set(key, handler), findProject: () => ({ kind: 'ssh' }),
+      openProjectMemory: () => assert.fail('an SSH project opened desktop team memory') });
+    assert.deepEqual(remote.get('memory:entries')('test-project'), { available: false, reason: 'ssh_memory_on_desktop', entries: [] });
+    assert.deepEqual(await remote.get('memory:entry-confirm')('test-project', { entryId: draft.entry_id }), { available: false, reason: 'ssh_memory_on_desktop' });
+  });
+});
+
 test('writes replay a queued run first and a control queued under lock retains its original run', async () => {
   await withMemory(async (memory, project, warnings) => {
     const { dir, dbPath } = resolveDbPath(project.path, { create: true });

@@ -5,7 +5,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
   SCHEMA_VERSION, acquireInitLock, batchChangedPaths, bytes, checkpointMemoryWal, checkSelfMemoryWrite, drainSpool, enforceSingleActiveRun, insertRow,
-  hasRunFacts, isUnavailable, memoryError, normalizeTimelineKind, openMemoryDb, quickCheck, recoveryMarkerOf, recoveryOrphans,
+  hasRunFacts, hasTeamEntries, isUnavailable, memoryError, normalizeTimelineKind, openMemoryDb, quickCheck, recoveryMarkerOf, recoveryOrphans,
   replayRecoveryWrites, runInTx, syncDirectory,
 } = require('./db.cjs');
 const { applySpoolOperation, createMemoryWriter, repairTimelineRounds, repairClaudeBackfills, repairTranscriptReplies } = require('./write.cjs');
@@ -20,19 +20,24 @@ const TABLES = [
   'checks', 'check_files', 'bugs', 'bug_files', 'bug_events', 'bug_protections', 'bug_regressions', 'timeline', 'timeline_aliases', 'rules', 'memory_writes',
 ];
 const invalidBackup = () => memoryError('memory.invalid_backup', 'Memory backup is incomplete or invalid');
-// Keep the v5 row stream readable by older releases: run facts ride in the header, under the same checksum.
+// Keep the v5 row stream readable by older releases: run facts and team memory ride in the header, under the same checksum.
 // A backup an older release wrote may also carry the retired keyed memories there; restore reads past them.
-const HEADER_FIELDS = ['runFacts', 'memoryKeyRevisions', 'memoryKeyEdits'];
+const HEADER_TABLES = [
+  ['runFacts', 'run_facts', hasRunFacts], ['teamEntries', 'team_entries', hasTeamEntries],
+  ['teamEntryAnchors', 'team_entry_anchors', hasTeamEntries], ['teamEntryEvents', 'team_entry_events', hasTeamEntries],
+];
+const HEADER_FIELDS = [...HEADER_TABLES.map(([field]) => field), 'memoryKeyRevisions', 'memoryKeyEdits'];
 
 function* snapshot(db, checkDeadline) {
   const header = { format: FORMAT, version: SCHEMA_VERSION };
-  if (hasRunFacts(db)) {
+  for (const [field, table, present] of HEADER_TABLES) {
+    if (!present(db)) continue;
     const rows = [];
-    for (const row of db.prepare('SELECT * FROM run_facts ORDER BY rowid').iterate()) {
+    for (const row of db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').iterate()) {
       checkDeadline();
       rows.push(row);
     }
-    if (rows.length) header.runFacts = rows;
+    if (rows.length) header[field] = rows;
   }
   yield header;
   for (const table of TABLES) {
@@ -51,7 +56,7 @@ function readBackup(text, apply) {
       if (record?.format !== FORMAT || !Number.isInteger(record.version) || record.version < 1 || record.version > SCHEMA_VERSION) throw invalidBackup();
       version = record.version;
       if (HEADER_FIELDS.some(field => record[field] !== undefined && (version !== 5 || !Array.isArray(record[field])))) throw invalidBackup();
-      if (apply) for (const row of record.runFacts ?? []) apply({ table: 'run_facts', row }, version);
+      if (apply) for (const [field, table] of HEADER_TABLES) for (const row of record[field] ?? []) apply({ table, row }, version);
     } else if (typeof record?.sha256 === 'string') {
       if (record.rows !== rows || digest.digest('hex') !== record.sha256) throw invalidBackup();
       sha256 = record.sha256;
@@ -259,7 +264,7 @@ function exportBackupJsonl(db, backupDir = db?.backupDir, { pruneRecovery = true
 }
 
 function restoreRows(db, text) {
-  const columns = Object.fromEntries([...TABLES, 'run_facts']
+  const columns = Object.fromEntries([...TABLES, ...HEADER_TABLES.map(([, table]) => table)]
     .map(table => [table, db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name)]));
   return runInTx(db, () => {
     db.exec('PRAGMA defer_foreign_keys = ON; DROP INDEX idx_runs_active_task');

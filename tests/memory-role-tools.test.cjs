@@ -67,7 +67,7 @@ test('memory MCP with same-signature stand-ins binds role writes and never opens
   });
   const worker = createRoleMemoryTools({ binding, openMemory, fingerprint: () => 'observed' });
   assert.deepEqual(worker.list().map(tool => tool.name).sort(),
-    ['check_result', 'file_history', 'memory_get', 'memory_search', 'my_task', 'task_board', 'update_my_task']);
+    ['check_result', 'file_history', 'memory_get', 'memory_search', 'my_task', 'propose_memory', 'task_board', 'update_my_task']);
   assert.equal((await worker.tools.my_task({})).task_id, binding.taskId);
   assert.equal((await worker.tools.check_result({ command: 'node --test a' })).check.code_fingerprint, 'observed');
   await assert.rejects(worker.tools.update_my_task({ task_id: randomUUID(), status: 'running', note: 'spoof' }), /Invalid/);
@@ -460,7 +460,7 @@ test('the common worker allowlist grants only the role MCP tools in Claude and a
   assert.equal(replies.length, ROLE_MCP_TOOLS.length);
 });
 
-test('no role or lead tool writes or recalls shared memory, the retired kinds are refused and a long search reply stays within 12 KiB', async t => {
+test('the retired remember and recall tools and kinds are refused for roles and the lead, and a long search reply stays within 12 KiB', async t => {
   const { cwd, env, close } = fixture(t);
   const memory = openDispatchMemory(cwd, { env });
   close.push(memory.close);

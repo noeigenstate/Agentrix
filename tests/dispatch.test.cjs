@@ -23,7 +23,7 @@ const { PLAIN_REPLIES, ROLE_ANSWER_RULE, REPORT_RULES_SECTION, HANDING_BACK_SECT
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
 const session = '22222222-2222-4222-8222-222222222222';
-const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result',
+const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'propose_memory', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result',
   'reply_owner', 'ask_role', 'reply_role'];
 const checkReuseRule = '- Use check_result before running a check. Skip a rerun only when check.reusable is true. '
   + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.\n';

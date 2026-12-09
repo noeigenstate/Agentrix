@@ -2713,6 +2713,8 @@
   "查看检查结果": "Looking up a check result",
   "查看自己的任务": "Reading its own task",
   "记下任务进展": "Noting its progress",
+  "提出一条待核实的团队记忆：{title}": "Proposing unverified team memory: {title}",
+  "提出一条待核实的团队记忆": "Proposing unverified team memory",
   "交回最终结果": "Handing back its final answer",
   "{step}，但项目记录不可用": "{step}, but the project record is unavailable",
   "项目记录 {count} 条": "{count} project record steps",

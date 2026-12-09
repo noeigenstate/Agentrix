@@ -141,6 +141,7 @@ function recentRounds(rounds, budget) {
 const HISTORY_TOOL = 'with node:sqlite by the previous session id and memory_get';
 const BASE_PARTS = {
   'Owner rules': { rank: 3, unit: 'rules', where: 'with memory_search' },
+  'Team memory': { rank: 4, unit: 'entries', where: 'with memory_search (kinds ["entry"])' },
   Tasks: { rank: 4, unit: 'tasks', where: 'with task_board' },
   'Open issues': { rank: 5, unit: 'issues', where: 'with memory_search' },
   'Failed checks': { rank: 5, unit: 'checks', where: 'with check_result or memory_search' },

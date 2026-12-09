@@ -96,7 +96,8 @@ test('a role brief, the lead switch handoff and the role tools read the evidence
   assert.match(brief, /node --test tests\/ledger\.test\.cjs/);
   assert.match(brief, /The banner reads its text from src\/billing\/messages\.cjs/);
   assert.doesNotMatch(brief, KNOWLEDGE);
-  assert.equal(brief.split('\n').at(-1), 'Use my_task, task_board, memory_search, file_history or check_result for details.');
+  assert.equal(brief.split('\n').at(-1), 'Use my_task, task_board, memory_search, file_history or check_result for details. '
+    + 'Propose what the team should keep with propose_memory; it stays an UNVERIFIED draft until Agentrix verifies it.');
 
   // The lead switch handoff: the owner's messages, rules, tasks and open evidence.
   const handoff = renderHandoff(db, reader);
@@ -110,7 +111,7 @@ test('a role brief, the lead switch handoff and the role tools read the evidence
     openMemory: (_cwd, opts) => openDispatchMemory(dir, { ...opts, dbPath }),
   });
   const names = roleTools.list().map(tool => tool.name);
-  assert.deepEqual(names, ['memory_search', 'memory_get', 'task_board', 'file_history', 'check_result', 'my_task', 'update_my_task']);
+  assert.deepEqual(names, ['memory_search', 'memory_get', 'task_board', 'file_history', 'check_result', 'propose_memory', 'my_task', 'update_my_task']);
   assert.deepEqual(Object.keys(roleTools.tools).sort(), [...names].sort());
   const searched = await roleTools.tools.memory_search({ query: 'banner' });
   assert.deepEqual(Object.keys(searched).sort(), ['has_more', 'items', 'mode', 'took_ms']);
